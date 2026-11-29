@@ -219,7 +219,10 @@ test('the MCP server ends a runner from this computer with a token here, and sen
   // this computer, as the person. Said as asked and taken, never as gone.
   const text = await call(() => 'gho_mine');
   assert.match(text, /Asked GitHub to cancel gha-me-runners-4242-1's run \(4242 in me\/runners\), as you, from this computer, and GitHub took it\. It goes within about a minute, and every session on it goes with it\./);
-  assert.equal(sent.find((s) => s.url.endsWith('/cancel') && s.url.includes('api.github.com'))?.auth, 'Bearer gho_mine');
+  // THE WHOLE ADDRESS, not a part of one: the token is the person's, and a
+  // test that passed for any host with "api.github.com" somewhere in it would
+  // pass for the token going somewhere else.
+  assert.equal(sent.find((s) => s.url === 'https://api.github.com/repos/me/runners/actions/runs/4242/cancel')?.auth, 'Bearer gho_mine');
   for (const s of sent.filter((x) => new URL(x.url).hostname === 'fleet.example')) {
     assert.ok(!JSON.stringify(s).includes('gho_mine'), 'the GitHub token never goes to the fleet');
   }
