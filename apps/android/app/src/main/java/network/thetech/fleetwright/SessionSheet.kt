@@ -1,20 +1,27 @@
 package network.thetech.fleetwright
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,8 +34,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -40,26 +51,38 @@ import java.text.DateFormat
 import java.util.Date
 
 /**
- * One session, everything about it, on a sheet of its own. The Android half
- * of iOS's SessionView, in the same order and the same words.
+ * One session, everything about it, on a page of its own. The Android half
+ * of iOS's SessionView, in the same order and the same words. It is called a
+ * sheet because it was one, an AlertDialog; the name is older than the
+ * layout, and MainActivity and TasksScreen open it by that name.
  *
- * WHY THIS EXISTS. The card carries the question and its answers, the
- * actions and a line of context, and Peek dropped one frozen copy of the pane
- * into the status box at the top of the list, where the next refresh wiped
- * it. docs/plan.md calls the session screen "the one state the product exists
- * for"; this is where the pane is WATCHED rather than glanced at.
+ * WHY THIS EXISTS. The card carries the question and its answers and a line
+ * of context, and Peek dropped one frozen copy of the pane into the status box
+ * at the top of the list, where the next refresh wiped it. docs/plan.md calls
+ * the session screen "the one state the product exists for"; this is where the
+ * pane is WATCHED rather than glanced at.
  *
- * THREE THINGS, IN THIS ORDER. The state sentence, in the title size. Then
- * whatever needs a person: the question and its answers when there is one,
- * and Remote Control front and centre when there is not, because until there
- * is a prompt it is the only way to say anything and after there is one it is
- * still the only way to say anything the option list cannot. Then the pane.
+ * THE PAGE IS ITS SCREEN, WITH THE REPLY UNDER THE THUMB. As a dialog it was a
+ * narrow card with a scroll inside it: the question and its answers above the
+ * pane they were about, so a person answered before they had read, a section
+ * headed Actions under that, and Close in the corner. Now it is a page
+ * (FullScreen), the pane is its body, and the bottom edge holds the way to
+ * reply: the question and its answers when it is asking, Remote Control when
+ * it runs and is not, Resume when it is stopped, and nothing at all when there
+ * is nothing to reply to. Read first, then decide, and the decision is in the
+ * same place every time (docs/psychology.md, §1).
+ *
+ * TOP TO BOTTOM. The state sentence, in the title size; the facts under it;
+ * the engine; the pane; the page's own actions on one line with no heading;
+ * the result. Then the dock, under the scrolling page and never taller than
+ * 360dp: past that its own content scrolls, so a question with many answers
+ * cannot cover the screen it is about.
  *
  * THE PANE IS WATCHED, AND THEN IT STOPS BEING WATCHED. `peek` is pinned:
  * every tick is a routed round trip down one host's single socket and a
  * capture-pane fork on the box running the session. Ten looks three seconds
  * apart while somebody is deciding, nine ten seconds apart, then a button.
- * A sheet left open must not poll a production host forever; dismissing it
+ * A page left open must not poll a production host forever; closing it
  * cancels the effect, which is the whole of the mechanism.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -81,14 +104,14 @@ fun SessionSheet(
     onOpenPort: (() -> Unit)? = null,
     /**
      * The task this session is work on, opened by id (docs/tasks.md). Null
-     * where this sheet was itself opened from that task's page, and then
+     * where this page was itself opened from that task's page, and then
      * the way back is Done and no button is drawn.
      */
     onTask: ((String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
-    // Seeded from what the list already has: a sheet that opened blank to
+    // Seeded from what the list already has: a page that opened blank to
     // ask a question it was handed the answer to is the fault the fleet
     // screen was rebuilt for.
     var session by remember { mutableStateOf(initial) }
@@ -135,9 +158,9 @@ fun SessionSheet(
         }
     }
 
-    // BACK IN FRONT: the picture on this sheet is from before the pocket. One
-    // fresh look and the short watch again, as if the sheet had just opened; a
-    // sheet left open all afternoon still stops. The session's own sentence is
+    // BACK IN FRONT: the picture on this page is from before the pocket. One
+    // fresh look and the short watch again, as if the page had just opened; a
+    // page left open all afternoon still stops. The session's own sentence is
     // reloaded too, so a Stop or an answer from the other phone moves it. The
     // first resume is the opening, which the effect below already covers.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -154,7 +177,7 @@ fun SessionSheet(
         }
     }
 
-    // THE SCHEDULE, IN ONE PLACE. Cancelled when the sheet leaves
+    // THE SCHEDULE, IN ONE PLACE. Cancelled when the page leaves
     // composition, restarted when the generation changes.
     LaunchedEffect(watchGeneration, session.isRunning) {
         watchEnded = false
@@ -178,16 +201,24 @@ fun SessionSheet(
         )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(session.label) },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Design.Space.inside),
-            ) {
-                // THE STATE SENTENCE, FIRST AND IN THE TITLE SIZE: the answer
-                // to "what is it doing" before anything else on the sheet.
+    val prompt = session.prompt
+    // Read once into a local: `session` is delegated state, so the compiler
+    // cannot smart-cast its members and a null check would not carry into a
+    // click.
+    val rcUrl = session.rcUrl?.takeIf { it.isNotBlank() }
+    // Whether there is anything to reply with: the same cases as the dock
+    // below, so the dock is drawn exactly when it has something in it.
+    val hasDock = prompt != null || (session.isRunning && rcUrl != null) || (!session.isRunning && session.resumable)
+
+    FullScreen(
+        title = session.label,
+        onDismiss = onDismiss,
+        // THE PAGE, in the order it is read; the dock under it follows.
+        content = {
+            // THE STATE SENTENCE, FIRST AND IN THE TITLE SIZE: the answer to "what
+            // is it doing" before anything else on the page. On the ground, no
+            // card.
+            Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
                 Text(
                     session.stateSentence,
                     style = Design.Style.title,
@@ -207,16 +238,16 @@ fun SessionSheet(
                     style = Design.Style.micro,
                     color = Design.Palette.inkDim.now,
                 )
-                // WORKING VERSUS WAITING, AND WHAT IT COST, under the facts
-                // above and in the same quiet type: they answer "how is it
-                // going" for somebody who opened this sheet, and the list's rows
-                // stay one shape. Each line is absent when the host could not
-                // say, never drawn as zero.
+                // WORKING VERSUS WAITING, AND WHAT IT COST, under the facts above
+                // and in the same quiet type: they answer "how is it going" for
+                // somebody who opened this page, and the list's rows stay one
+                // shape. Each line is absent when the host could not say, never
+                // drawn as zero.
                 session.timeLine()?.let { Text(it, style = Design.Style.micro, color = Design.Palette.inkDim.now) }
                 session.spentLine()?.let { Text(it, style = Design.Style.micro, color = Design.Palette.inkDim.now) }
-                // WHERE ITS WORK GOES BEFORE IT STOPS, and whether the last
-                // push landed. A failed one is said in words and in the error
-                // colour, never in colour alone.
+                // WHERE ITS WORK GOES BEFORE IT STOPS, and whether the last push
+                // landed. A failed one is said in words and in the error colour,
+                // never in colour alone.
                 session.archiveLine?.let { line ->
                     SelectionContainer {
                         Text(
@@ -226,78 +257,46 @@ fun SessionSheet(
                         )
                     }
                 }
-                // THE TASK THIS SESSION IS WORK ON, and the way to it: the
-                // brief it was given, whose it is, and what came back
-                // (docs/tasks.md). Drawn only for a session its box says was
-                // started on one.
-                val taskId = session.taskId
-                if (taskId != null && onTask != null) {
-                    OutlinedButton(
-                        onClick = { onTask(taskId) },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) { Text("Task $taskId") }
-                }
-                // THE ENGINE IT IS ON, of the ones its member names: which
-                // one, each move to the next with why, and how its last turn
-                // ended (docs/engines.md). Only for a session whose machine
-                // named its engines. One that named none is Claude Code, as
-                // before, and gets no heading: nothing is not "no engine".
-                SessionEngineLines(session)
+            }
+            // THE TASK THIS SESSION IS WORK ON, and the way to it: the brief it
+            // was given, whose it is, and what came back (docs/tasks.md). Drawn
+            // only for a session its box says was started on one.
+            val taskId = session.taskId
+            if (taskId != null && onTask != null) {
+                OutlinedButton(
+                    onClick = { onTask(taskId) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Task $taskId") }
+            }
+            // THE ENGINE IT IS ON, of the ones its member names: which one, each
+            // move to the next with why, and how its last turn ended
+            // (docs/engines.md). Only for a session whose machine named its
+            // engines. One that named none is Claude Code, as before, and gets no
+            // heading: nothing is not "no engine".
+            SessionEngineLines(session)
 
-                val prompt = session.prompt
-                // Read once into a local: `session` is delegated state, so the
-                // compiler cannot smart-cast its members and the null check
-                // above would not carry into the click.
-                val rcUrl = session.rcUrl?.takeIf { it.isNotBlank() }
-                if (prompt != null && prompt.options.isNotEmpty()) {
-                    Text("It is asking", style = Design.Style.section, color = Design.Palette.ink.now)
-                    // AS LOUD AS ON THE CARD: this is where somebody came to think.
-                    prompt.question?.let { Text(it, style = Design.Style.title, color = Design.Palette.ink.now) }
-                    prompt.options.forEach { option ->
-                        OutlinedButton(
-                            onClick = { act { it.answer(session.name, option.index, prompt.id, session.hostId) } },
-                            enabled = !busy,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        ) {
-                            Text("${option.index}", fontFamily = FontFamily.Monospace, color = Design.Palette.inkDim.now)
-                            Spacer(Modifier.padding(horizontal = Design.Space.hair))
-                            Text(option.label)
-                        }
-                    }
-                } else if (prompt != null) {
-                    // A QUESTION THIS APP CANNOT SHOW: a permission dialog
-                    // names a command, and without the fleet switch its words
-                    // do not leave the machine. The one action is the button
-                    // under it, where the question can be read and answered.
-                    Text("It is asking", style = Design.Style.section, color = Design.Palette.ink.now)
+            // THE PANE IS THE BODY OF THE PAGE. A small heading with whether it
+            // is live on the same line: Live while it is watched, when it was last
+            // read once it is not, and the button that reads it again.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PageHead("On its screen")
+                Spacer(Modifier.weight(1f))
+                paneAt?.let { at ->
+                    val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
                     Text(
-                        "It's asking something this app can't show.",
-                        style = Design.Style.bodySmall,
+                        if (watchEnded) "Updated $time" else "Live",
+                        style = Design.Style.label,
                         color = Design.Palette.inkDim.now,
                     )
-                    if (rcUrl != null) {
-                        OutlinedButton(
-                            onClick = { uriHandler.openUri(rcUrl) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        ) { Text("Continue in Remote Control") }
-                    }
-                } else if (session.isRunning && rcUrl != null) {
-                    // FRONT AND CENTRE WHEN THERE IS NO PROMPT. Demoting this
-                    // to a footer would be wrong: it is the only way to say
-                    // anything to a session the option list cannot express,
-                    // which is every session not asking a yes-or-no question.
-                    OutlinedButton(
-                        onClick = { uriHandler.openUri(rcUrl) },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    ) { Text("Continue in Remote Control") }
-                    Text(
-                        "Opens this session in Claude, where you can type to it.",
-                        style = Design.Style.micro,
-                        color = Design.Palette.inkDim.now,
-                    )
+                    if (watchEnded) TextButton(onClick = { watchGeneration += 1 }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Look again") }
                 }
-
-                Text("On its screen", style = Design.Style.section, color = Design.Palette.ink.now)
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Design.Palette.inner.now, RoundedCornerShape(Design.Radius.row))
+                    .padding(Design.Space.inside),
+            ) {
                 val screen = pane
                 when {
                     screen != null && screen.isBlank() -> Text(
@@ -307,9 +306,9 @@ fun SessionSheet(
                     )
                     // MONOSPACED, UNWRAPPED, SCROLLED SIDEWAYS. A pane is drawn
                     // for a terminal of 70 to 100 columns and its box-drawing
-                    // borders must never reflow: a wrapped pane is not a
-                    // smaller picture of the same thing, it is a different
-                    // picture. softWrap = false is the whole of that rule.
+                    // borders must never reflow: a wrapped pane is not a smaller
+                    // picture of the same thing, it is a different picture.
+                    // softWrap = false is the whole of that rule.
                     screen != null -> Text(
                         screen,
                         style = Design.Style.label,
@@ -319,48 +318,29 @@ fun SessionSheet(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                     )
                     session.isRunning -> Text("Reading the screen…", style = Design.Style.bodySmall, color = Design.Palette.inkDim.now)
-                    // No screen to read: the buttons below say what there is
-                    // to do about it, and promise nothing this one does not.
+                    // No screen to read: the dock and the line under this say what
+                    // there is to do about it, and promise nothing this one does not.
                     else -> Text("Not running.", style = Design.Style.bodySmall, color = Design.Palette.inkDim.now)
                 }
-                // LIVE WHILE IT IS WATCHED, and when it was last read once it
-                // is not, with the button that reads it again.
-                paneAt?.let { at ->
-                    Row {
-                        val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
-                        Text(
-                            if (watchEnded) "Updated $time" else "Live",
-                            style = Design.Style.micro,
-                            color = Design.Palette.inkDim.now,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        if (watchEnded) TextButton(onClick = { watchGeneration += 1 }) { Text("Look again") }
-                    }
-                }
+            }
 
-                Text("Actions", style = Design.Style.section, color = Design.Palette.ink.now)
-                // WRAPS rather than clips: four actions do not fit one line of
-                // a dialog at 390dp with the type turned up.
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                    if (session.isRunning) {
-                        TextButton(onClick = { act { it.stop(session.name, session.hostId) } }, enabled = !busy) { Text("Stop") }
-                    } else if (session.resumable && resumeKept != null) {
-                        // The reason, where the fleet would refuse the button (C-2).
-                        Text(resumeKept, style = Design.Style.bodySmall, color = Design.Palette.inkDim.now)
-                    } else if (session.resumable) {
-                        TextButton(onClick = { act { it.resume(session.name, "summary", session.hostId) } }, enabled = !busy) { Text("Resume") }
-                    }
+            // THE PAGE'S OWN ACTIONS, ON ONE LINE AND WITH NO HEADING. They were
+            // a run headed Actions, with Stop first beside Files as if the two
+            // weighed the same. Stop (or Forget) now stands apart at the trailing
+            // end, and the rest wrap rather than clip with the type turned up.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
                     // THE WORKSPACE, on running and stopped sessions alike:
                     // "collect what it produced" is a thing to do after.
                     TextButton(onClick = onFiles, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Files") }
                     // WHAT THE SESSION IS SERVING, a dev server usually, through
-                    // its own machine. Only while it runs: nothing listens in
-                    // a stopped one.
+                    // its own machine. Only while it runs: nothing listens in a
+                    // stopped one.
                     if (session.isRunning && onOpenPort != null) {
                         TextButton(onClick = onOpenPort, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) { Text(BrowseWords.OPEN_PORT) }
                     }
-                    // What it SAID, as against what it looks like: the
-                    // container's output outlives the pane.
+                    // What it SAID, as against what it looks like: the container's
+                    // output outlives the pane.
                     TextButton(
                         onClick = {
                             act(nothingSaid = "No output yet.") {
@@ -368,20 +348,152 @@ fun SessionSheet(
                             }
                         },
                         enabled = !busy,
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) { Text("Output") }
-                    if (!session.isRunning) {
-                        TextButton(onClick = { confirmingForget = true }, enabled = !busy) { Text("Forget", color = MaterialTheme.colorScheme.error) }
-                    }
                 }
+                if (session.isRunning) {
+                    TextButton(onClick = { act { it.stop(session.name, session.hostId) } }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Stop") }
+                } else {
+                    TextButton(onClick = { confirmingForget = true }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Forget", color = Design.Palette.bad.now) }
+                }
+            }
 
-                if (result.isNotBlank()) {
-                    Text("Result", style = Design.Style.section, color = Design.Palette.ink.now)
-                    Text(result, style = Design.Style.label, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)
+            if (result.isNotBlank()) {
+                PageHead("Result")
+                Text(
+                    result,
+                    style = Design.Style.label,
+                    fontFamily = FontFamily.Monospace,
+                    color = Design.Palette.ink.now,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Design.Palette.inner.now, RoundedCornerShape(Design.Radius.row))
+                        .padding(Design.Space.inside),
+                )
+            }
+        },
+        bottomBar = {
+            if (hasDock) {
+                Column(Modifier.fillMaxWidth().background(Design.Palette.bg.now)) {
+                    // The edge between the page and its dock, in the palette's
+                    // ring colour: a separator, not a card border.
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Design.Palette.ring.now))
+                    // THE WAY TO REPLY, AND NOTHING ELSE. The bar sits on the
+                    // bottom edge, so the navigation bar's inset is its to
+                    // keep clear; the Scaffold insets only the page above it.
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = Design.Space.groupTight, vertical = Design.Space.inside),
+                        verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+                    ) {
+                        if (prompt != null) {
+                            // THE ASK CARD, the one thing on the page that
+                            // wears a tone: the question as loud as on the
+                            // list's card, its answers in the same rows as
+                            // there, and Remote Control for anything they
+                            // cannot say.
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now)
+                                    .padding(Design.Space.groupTight),
+                                verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+                            ) {
+                                if (prompt.options.isNotEmpty()) {
+                                    prompt.question?.let { Text(it, style = Design.Style.title, color = Design.Palette.ink.now) }
+                                    // THE SAME ROWS AS ON THE LIST'S CARD. They
+                                    // were outlined buttons here, plainer than
+                                    // there, on the page somebody came to in
+                                    // order to decide. 48dp whatever the label.
+                                    prompt.options.forEach { option ->
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(Design.Radius.row))
+                                                .clickable(enabled = !busy, role = Role.Button) {
+                                                    act { it.answer(session.name, option.index, prompt.id, session.hostId) }
+                                                }
+                                                .background(Design.Palette.inner.now)
+                                                .border(1.dp, Design.Palette.ring.now, RoundedCornerShape(Design.Radius.row))
+                                                .heightIn(min = 48.dp)
+                                                .padding(horizontal = Design.Space.inside),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+                                        ) {
+                                            // The ordinal, because an ordinal is what
+                                            // is sent: the label never leaves the box.
+                                            Text(
+                                                "${option.index}",
+                                                Modifier
+                                                    .background(Design.Palette.track.now, RoundedCornerShape(Design.Radius.chip))
+                                                    .padding(horizontal = Design.Space.insideTight),
+                                                style = Design.Style.label,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = Design.Palette.inkDim.now,
+                                            )
+                                            Text(option.label, style = Design.Style.bodySmall, color = Design.Palette.ink.now)
+                                        }
+                                    }
+                                } else {
+                                    // A QUESTION THIS APP CANNOT SHOW: a
+                                    // permission dialog names a command, and
+                                    // without the fleet switch its words do not
+                                    // leave the machine. The one action is the
+                                    // button under it, where the question can be
+                                    // read and answered.
+                                    Text(
+                                        "It's asking something this app can't show.",
+                                        style = Design.Style.bodySmall,
+                                        color = Design.Palette.inkDim.now,
+                                    )
+                                }
+                                if (rcUrl != null) {
+                                    TextButton(
+                                        onClick = { uriHandler.openUri(rcUrl) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) { Text("Continue in Remote Control") }
+                                }
+                            }
+                        } else if (session.isRunning && rcUrl != null) {
+                            // THE ONLY WAY TO SAY ANYTHING to a session that is
+                            // not asking a question the option list can carry.
+                            TextButton(
+                                onClick = { uriHandler.openUri(rcUrl) },
+                                shape = RoundedCornerShape(Design.Radius.row),
+                                colors = ButtonDefaults.textButtonColors(containerColor = Design.Palette.inner.now, contentColor = Design.Palette.ink.now),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            ) { Text("Continue in Remote Control", style = Design.Style.body) }
+                            Text(
+                                "Opens this session in Claude, where you can type to it.",
+                                style = Design.Style.micro,
+                                color = Design.Palette.inkDim.now,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else if (session.isRunning) {
+                            // Running with no link to it: nothing on this phone
+                            // can reply, and hasDock draws no dock.
+                        } else if (session.resumable && resumeKept != null) {
+                            // The reason, where the fleet would refuse the button (C-2).
+                            Text(resumeKept, style = Design.Style.bodySmall, color = Design.Palette.inkDim.now)
+                        } else if (session.resumable) {
+                            TextButton(onClick = { act { it.resume(session.name, "summary", session.hostId) } }, enabled = !busy, shape = RoundedCornerShape(Design.Radius.row), colors = ButtonDefaults.textButtonColors(containerColor = Design.Palette.inner.now, contentColor = Design.Palette.ink.now), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Resume") }
+                        }
+                    }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
     )
+}
+
+/** A heading over a part of the page, small and quiet: the page has one subject, and these only say where in it you are. */
+@Composable
+private fun PageHead(text: String) {
+    Text(text, style = Design.Style.label, color = Design.Palette.inkDim.now)
 }
 
 /** Ten looks three seconds apart, then nine ten seconds apart: two minutes of watching, and then a button. */

@@ -342,7 +342,9 @@ test('a session whose machine named no engines shows no engine line, and one tha
   has(ANDROID, /engines = \w+\(o\.optJSONArray\("engines"\)\)\.takeIf \{ it\.isNotEmpty\(\) \},/, 'Android reads a session that named no engines as having some');
   has(ANDROID, /engineAt = if \(o\.has\("engineAt"\) && !o\.isNull\("engineAt"\)\) o\.optInt\("engineAt", -1\)\.takeIf \{ it >= 0 \} else null,/, 'Android reads a missing `engineAt` as the first engine');
   // The section is drawn under that condition and nowhere else.
-  has(IOS, /if session\.\w+ != nil \{\s*Section \{\s*\w+\(session: session\)\s*\} header: \{\s*sectionHead\("Engine"\)/, 'iOS draws the Engine section for a session that named no engines');
+  // The heading and its lines, both inside that condition: the page is a
+  // scroll of parts now, not a List of sections.
+  has(IOS, /if session\.\w+ != nil \{\s*VStack\([^)]*\) \{\s*\w+\("Engine"\)\s*\w+\(session: session\)\s*\}\s*\}/, 'iOS draws the Engine section for a session that named no engines');
   has(IOS, /var body: some View \{\s*if let (\w+) = session\.\w+ \{\s*if let \w+ = \w+\(\1, at: session\.engineAt\)/, 'iOS draws an engine line for a session that named no engines');
   has(ANDROID, /val (\w+) = session\.engines\?\.takeIf \{ it\.isNotEmpty\(\) \} \?: return\s*Text\("Engine", style = Design\.Style\.section,[^\n]*\n\s*\w+\(\1, session\.engineAt\)\?\.let/, 'Android draws an engine line for a session that named no engines');
   for (const [name, src] of BOTH) assert.equal(count(src, '("Engine"'), 1, `${name} draws the Engine heading somewhere its condition does not cover`);

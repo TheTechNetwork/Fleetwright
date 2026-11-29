@@ -35,10 +35,21 @@ import androidx.compose.ui.window.DialogProperties
  * it, a single "Done" in the corner, and a keyboard that covered whichever
  * field was at its foot. A machine's page, Credentials, Devices and the rest
  * are pages, so they get the whole screen, a title, and room for the IME.
+ *
+ * `bottomBar` is pinned under the scrolling page, for a page whose bottom edge
+ * is the point of it (a session's, where the reply sits under the thumb). The
+ * page scrolls above it and never under it. It is drawn to the screen's edge,
+ * so it keeps clear of the navigation bar itself; empty, the page is inset
+ * from that bar exactly as before.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FullScreen(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun FullScreen(
+    title: String,
+    onDismiss: () -> Unit,
+    bottomBar: @Composable () -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -52,6 +63,7 @@ fun FullScreen(title: String, onDismiss: () -> Unit, content: @Composable Column
                     actions = { TextButton(onClick = onDismiss) { Text("Done") } },
                 )
             },
+            bottomBar = bottomBar,
         ) { padding ->
             Column(
                 Modifier

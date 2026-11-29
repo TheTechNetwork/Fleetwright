@@ -48,17 +48,20 @@ test('the pane is read through peek, shown unwrapped, and watched on a schedule 
   assert.match(SCREEN, /Nothing is on \\\(session\.label\)'s screen right now\./);
 });
 
-test('Remote Control is front and centre when nothing is being asked, and the question when it is', () => {
-  // The order in the source is the order on the page: the sentence, then
-  // whatever needs a person, then the pane, then the actions.
+test('the page reads its screen first, and the reply is the last thing, at the bottom edge', () => {
+  // The order in the source is the order a person sees: the sentence, the
+  // screen, the page's own actions, and then the dock, where the question
+  // and Remote Control are. The question used to come before the screen it
+  // was asking about, so a person answered before they had read.
   const sentence = SCREEN.indexOf('session.stateSentence');
-  const asking = SCREEN.indexOf('sectionHead("It is asking")');
+  const pane = SCREEN.indexOf('"On its screen"');
+  const actions = SCREEN.indexOf('"Output"');
   const rc = SCREEN.indexOf('Continue in Remote Control');
-  const pane = SCREEN.indexOf('sectionHead("On its screen")');
-  const actions = SCREEN.indexOf('sectionHead("Actions")');
-  assert.ok(sentence > 0 && sentence < asking && asking < rc && rc < pane && pane < actions, 'the page is out of order');
+  assert.ok(sentence > 0 && sentence < pane && pane < actions && actions < rc, 'the page is out of order');
+  // No heading over the question or the actions: the page has one subject.
+  assert.ok(!SCREEN.includes('"It is asking"') && !SCREEN.includes('"Actions"'), 'a heading the page dropped is back');
   // RC only when there is no prompt: the `else if` that reaches it is the
-  // prompt branches' own.
+  // prompt branch's own.
   assert.match(SCREEN, /\} else if session\.isRunning, let url = session\.rcUrl/);
 });
 
@@ -131,11 +134,11 @@ test('the sheet watches the pane on the same schedule, unwrapped, and stops', ()
 
 test('both phones put the same things in the same order, and say the same sentences', () => {
   const sentence = SHEET.indexOf('session.stateSentence');
-  const asking = SHEET.indexOf('Text("It is asking"');
+  const pane = SHEET.indexOf('"On its screen"');
+  const actions = SHEET.indexOf('"Output"');
   const rc = SHEET.indexOf('Continue in Remote Control');
-  const pane = SHEET.indexOf('Text("On its screen"');
-  const actions = SHEET.indexOf('Text("Actions"');
-  assert.ok(sentence > 0 && sentence < asking && asking < rc && rc < pane && pane < actions, 'the sheet is out of order');
+  assert.ok(sentence > 0 && sentence < pane && pane < actions && actions < rc, 'the page is out of order');
+  assert.ok(!SHEET.includes('"It is asking"') && !SHEET.includes('"Actions"'), 'a heading the page dropped is back');
   for (const s of [
     'Continue in Remote Control',
     'Opens this session in Claude, where you can type to it.',
