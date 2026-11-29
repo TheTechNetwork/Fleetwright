@@ -1122,6 +1122,13 @@ private fun MachinePage(
             // anybody.
             OpenRow(rentedLink ?: "On your hypervisor: console, SSH, size and end") { poolPage = true }
         }
+        // YOUR OWN RUNNER ENDS HERE, before its minutes run out: GitHub is
+        // asked to cancel its run, and it asks first (EndRunner.kt). Only a
+        // runner of the person signed in, still enrolled (C-2). The same as
+        // iOS (HostView).
+        if (EndRunnerWords.offered(member, hostId, settings.signedInAs)) {
+            EndRunnerControl(settings, hostId)
+        }
         // NOR FOR ONE THE COORDINATOR REFUSES: a reboot's first step names
         // every session on the machine, whoever's, and its second ends them.
         // AND NOT WHERE THE MACHINE PINS ITS ADMINS AND THIS PERSON IS NOT ONE.

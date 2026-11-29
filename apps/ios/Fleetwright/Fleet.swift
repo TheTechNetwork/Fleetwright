@@ -895,6 +895,34 @@ struct Fleet {
                                 extra: start.map { ["start": $0] } ?? [:])
     }
 
+    /// End one of your runners before its minutes run out, by cancelling the
+    /// GitHub Actions run it is, with the same GitHub sign-in that started it.
+    ///
+    /// THE TWO WAYS `provision` STARTS ONE, IN THE SAME ORDER. Signed in to
+    /// GitHub here, the coordinator says which run is this person's
+    /// (`/api/runners/cancel`) and this phone asks GitHub itself
+    /// (PhoneGitHub.cancelRunner). A coordinator too old to have that route
+    /// answers 404, and then, as with no sign-in here, the fleet places
+    /// `endrunner` on a box with this person's GitHub connection, under the
+    /// same delegation `provision` carries there.
+    ///
+    /// It does not end the machine here: the runner leaves the fleet when
+    /// GitHub has stopped it, and the list drops it then (C-5).
+    func endRunner(_ runner: String) async throws -> Reply {
+        let phone = PhoneGitHub(settings: settings)
+        if phone.signedIn {
+            do {
+                let asked = try await exchange("POST", "/api/runners/cancel", body: ["runner": runner])
+                if asked.status != 404 {
+                    return try await phone.cancelRunner(self, plan: Self.object(asked.data))
+                }
+            } catch {
+                return Reply(ok: false, text: error.localizedDescription, sessions: nil)
+            }
+        }
+        return try await intent("endrunner", params: ["runner": runner])
+    }
+
     /// What a runner repository check found, as data — so a screen shows each
     /// answer rather than parsing the sentence. NIL IS "CANNOT TELL", not
     /// "no": a personal GitHub token cannot see whether the Fleetwright app is
@@ -3811,6 +3839,11 @@ struct Fleet {
         /// vault by (PhoneVault). Nil from a coordinator too old to list it.
         var publicJwk: PublicKey?
         var ephemeral: Bool?
+        /// Whose temporary machine this is, by email. The coordinator shows a
+        /// member only their own and nil for anybody else's (core.js
+        /// enrolledHostsFor), and an admin every one, so a page compares it
+        /// with who is signed in rather than reading present as "mine".
+        var owner: String?
 
         struct PublicKey: Codable, Hashable {
             let kty: String
@@ -3998,6 +4031,17 @@ struct Fleet {
         body: [String: Any]?,
         authenticated: Bool = true
     ) async throws -> Data {
+        try await exchange(method, path, body: body, authenticated: authenticated).data
+    }
+
+    /// `send`, with the status beside the body, for the one caller that has
+    /// to tell a route this coordinator does not have (404) from its answer.
+    private func exchange(
+        _ method: String,
+        _ path: String,
+        body: [String: Any]?,
+        authenticated: Bool = true
+    ) async throws -> (data: Data, status: Int) {
         // Already normalised by Settings — scheme present, no whitespace, no
         // trailing slash — so this is a parse, not a repair.
         guard let url = URL(string: settings.coordinatorURL + path) else {
@@ -4050,7 +4094,7 @@ struct Fleet {
             }
             throw FleetError.message("That was refused.")
         }
-        return data
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 }
 

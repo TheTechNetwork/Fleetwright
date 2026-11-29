@@ -1660,6 +1660,37 @@ class Fleet(
         )
     }
 
+    /**
+     * End one of your runners before its minutes run out, by cancelling the
+     * GitHub Actions run it is, with the same GitHub sign-in that started it.
+     *
+     * THE TWO WAYS [provision] STARTS ONE, IN THE SAME ORDER. Signed in to
+     * GitHub here, the coordinator says which run is this person's
+     * (`/api/runners/cancel`) and this phone asks GitHub itself
+     * (PhoneGitHub.cancelRunner). A coordinator too old to have that route
+     * answers 404, and then, as with no sign-in here, the fleet places
+     * `endrunner` on a box with this person's GitHub connection, under the
+     * same delegation `provision` carries there. The same as iOS.
+     *
+     * It does not end the machine here: the runner leaves the fleet when
+     * GitHub has stopped it, and the list drops it then (C-5).
+     */
+    suspend fun endRunner(runner: String): Reply {
+        val phone = PhoneGitHub(settings)
+        if (phone.signedIn) {
+            val asked = runCatching {
+                withContext(Dispatchers.IO) { exchange("POST", "/api/runners/cancel", JSONObject().put("runner", runner)) }
+            }.getOrElse { return Reply(false, it.message ?: "could not reach your fleet", emptyList()) }
+            if (asked.first != 404) {
+                val plan = runCatching { JSONObject(asked.second) }.getOrNull()
+                    ?: return Reply(false, "The reply could not be read.", emptyList())
+                return runCatching { phone.cancelRunner(this, plan) }
+                    .getOrElse { Reply(false, it.message ?: "that did not work", emptyList()) }
+            }
+        }
+        return intent("endrunner", mapOf("runner" to runner))
+    }
+
     /** Where to start a runner from this phone, and the ticket to start it with. */
     suspend fun prepareRunnerDispatch(platform: String, minutes: Int?, start: Map<String, String>?, image: String? = null): JSONObject =
         withContext(Dispatchers.IO) {
@@ -3822,6 +3853,7 @@ class Fleet(
                     lastSeenAt = o.optLong("lastSeenAt", 0L).takeIf { it > 0L },
                     publicJwk = o.optJSONObject("publicJwk"),
                     ephemeral = o.optBoolean("ephemeral", false),
+                    owner = o.optString("owner").takeIf { it.isNotBlank() && it != "null" },
                 )
             }
         }.getOrDefault(emptyList())
@@ -3898,6 +3930,13 @@ class Fleet(
         val lastSeenAt: Long? = null,
         val publicJwk: JSONObject? = null,
         val ephemeral: Boolean = false,
+        /**
+         * Whose temporary machine this is, by email. The coordinator shows a
+         * member only their own and null for anybody else's (core.js
+         * enrolledHostsFor), and an admin every one, so a page compares it
+         * with who is signed in rather than reading present as "mine".
+         */
+        val owner: String? = null,
     )
 
     /**
@@ -4900,6 +4939,21 @@ class Fleet(
         body: JSONObject?,
         authenticated: Boolean = true,
     ): JSONObject {
+        val (status, text) = exchange(method, path, body, authenticated)
+        return runCatching { JSONObject(text) }
+            .getOrElse { throw IllegalStateException("Unexpected reply (HTTP $status)") }
+    }
+
+    /**
+     * [send], with the status beside the body, for the one caller that has
+     * to tell a route this coordinator does not have (404) from its answer.
+     */
+    private fun exchange(
+        method: String,
+        path: String,
+        body: JSONObject?,
+        authenticated: Boolean = true,
+    ): Pair<Int, String> {
         val base = settings.coordinatorUrl.trimEnd('/')
         val url = URL("$base$path")
         // NOT OVER CLEARTEXT — see res/xml/network_security_config.xml, which
@@ -4946,8 +5000,7 @@ class Fleet(
                     ?: "That was refused.",
             )
         }
-        return runCatching { JSONObject(text) }
-            .getOrElse { throw IllegalStateException("Unexpected reply (HTTP $status)") }
+        return status to text
     }
 }
 

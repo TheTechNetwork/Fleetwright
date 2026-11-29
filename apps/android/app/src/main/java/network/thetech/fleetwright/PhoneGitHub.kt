@@ -220,6 +220,40 @@ internal class PhoneGitHub(private val settings: Settings) {
     }
 
     /**
+     * End a runner from this phone: the coordinator has said which run is
+     * this person's ([plan], from /api/runners/cancel), and this phone asks
+     * GitHub to cancel it with its own sign-in, as it asked GitHub to start
+     * it. PhoneGitHub.swift's cancelRunner is the same on iOS.
+     *
+     * WHAT GOES IN THE URL IS CHECKED FIRST: the repository in the shape the
+     * coordinator keeps one (intents.js REPO_RE) and the run as digits, so a
+     * coordinator's answer can only ever name a run to cancel, never a path.
+     *
+     * 202 IS ASKED, NOT ENDED. GitHub has taken the cancel and stops the job
+     * shortly; the machine leaves the fleet when it does (C-5). A 409 is a
+     * run that is no longer running, which is said, and is not a failure.
+     */
+    suspend fun cancelRunner(fleet: Fleet, plan: JSONObject): Fleet.Reply {
+        if (plan.optBoolean("ok") != true) {
+            return Fleet.Reply(false, plan.optString("text").takeIf { it.isNotBlank() && it != "null" } ?: EndRunnerWords.REFUSED, emptyList())
+        }
+        val repo = plan.optString("repo")
+        val run = plan.opt("run")?.toString().orEmpty()
+        if (!EndRunnerWords.isRepo(repo) || !EndRunnerWords.isRun(run)) {
+            return Fleet.Reply(false, EndRunnerWords.NO_RUN, emptyList())
+        }
+        val token = accessToken(fleet)
+        return withContext(Dispatchers.IO) {
+            val sent = github("POST", "https://api.github.com/repos/$repo/actions/runs/$run/cancel", token, JSONObject())
+            when (sent.first) {
+                202 -> Fleet.Reply(true, EndRunnerWords.ASKED, emptyList())
+                409 -> Fleet.Reply(true, EndRunnerWords.NOT_RUNNING, emptyList())
+                else -> Fleet.Reply(false, refusal(sent.first, "run $run in $repo"), emptyList())
+            }
+        }
+    }
+
+    /**
      * Keep your Claude login with the minter for your runners, or forget it
      * ([claudeToken] null). Sealed to the minter's key with this phone's GitHub token
      * inside, which is how the minter learns whose it is without asking the

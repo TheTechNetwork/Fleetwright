@@ -230,6 +230,40 @@ struct PhoneGitHub {
         }
     }
 
+    /// End a runner from this phone: the coordinator has said which run is
+    /// this person's (`plan`, from /api/runners/cancel), and this phone asks
+    /// GitHub to cancel it with its own sign-in, as it asked GitHub to start
+    /// it. PhoneGitHub.kt's cancelRunner is the same on Android.
+    ///
+    /// WHAT GOES IN THE URL IS CHECKED FIRST: the repository in the shape the
+    /// coordinator keeps one (intents.js REPO_RE) and the run as digits, so a
+    /// coordinator's answer can only ever name a run to cancel, never a path.
+    ///
+    /// 202 IS ASKED, NOT ENDED. GitHub has taken the cancel and stops the job
+    /// shortly; the machine leaves the fleet when it does (C-5). A 409 is a
+    /// run that is no longer running, which is said, and is not a failure.
+    func cancelRunner(_ fleet: Fleet, plan: [String: Any]) async throws -> Fleet.Reply {
+        guard plan["ok"] as? Bool == true else {
+            return Fleet.Reply(ok: false, text: plan["text"] as? String ?? EndRunnerWords.refused, sessions: nil)
+        }
+        let run = (plan["run"] as? String) ?? (plan["run"] as? Int).map(String.init)
+        guard let repo = plan["repo"] as? String, EndRunnerWords.isRepo(repo),
+              let run, EndRunnerWords.isRun(run)
+        else {
+            return Fleet.Reply(ok: false, text: EndRunnerWords.noRun, sessions: nil)
+        }
+        let token = try await accessToken(fleet)
+        let sent = try await github("POST", "https://api.github.com/repos/\(repo)/actions/runs/\(run)/cancel", token: token, body: [:])
+        switch sent.status {
+        case 202:
+            return Fleet.Reply(ok: true, text: EndRunnerWords.asked, sessions: nil)
+        case 409:
+            return Fleet.Reply(ok: true, text: EndRunnerWords.notRunning, sessions: nil)
+        default:
+            return Fleet.Reply(ok: false, text: Self.refusal(sent.status, "run \(run) in \(repo)"), sessions: nil)
+        }
+    }
+
     /// Keep your Claude login with the minter for your runners, or forget it
     /// (`claudeToken` nil). Sealed to the minter's key with this phone's GitHub token
     /// inside, which is how the minter learns whose it is without asking the
