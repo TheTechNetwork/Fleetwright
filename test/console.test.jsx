@@ -120,6 +120,87 @@ test('every state carries a word, so colour is never the only carrier', () => {
   }
 });
 
+test('an asking session is said once, as its question, and not again as a row', () => {
+  // It was said twice: its card, then a row for the same session wearing a
+  // second amber ring, so the one thing that needed a person read as two.
+  const html = render(<Console snap={{ hosts: [HEALTHY], sessions: [WORKING, WAITING], events: [], enrolled: 1, now: NOW }} />);
+  assert.equal(html.split('upgrade the payment SDK').length - 1, 1, 'the asking session is listed twice');
+  assert.match(html, /refactor the billing importer/, 'and the calm one is still listed');
+});
+
+test('the page reads in the order a person needs it: asks, sessions, machines, what happened', () => {
+  // The machines came first in the markup because they are the left rail on a
+  // wide screen, so on a phone, in the tab order and to a screen reader, three
+  // healthy machines came before the question. The rails are placed by the
+  // stylesheet now; the document leads with what needs a person.
+  const html = render(<Console snap={{ hosts: [HEALTHY], sessions: [WORKING, WAITING], events: [], enrolled: 1, now: NOW }} />);
+  const at = (/** @type {string} */ s) => {
+    const i = html.indexOf(s);
+    assert.ok(i >= 0, `missing: ${s}`);
+    return i;
+  };
+  const order = [
+    at('<h1'),
+    at('>Needs you</h2>'),
+    at('Resume this session from a summary'),
+    at('>Sessions</h2>'),
+    at('refactor the billing importer'),
+    at('>Machines</h2>'),
+    at('deb13-staging</span>'),
+    at('>What happened</h2>'),
+  ];
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+});
+
+test('"Needs you" is a heading only when something does, and "Nothing is running" only when the page can say so', () => {
+  const connected = { hosts: [HEALTHY], events: [], enrolled: 1, now: NOW };
+  const calm = render(<Console snap={{ ...connected, sessions: [WORKING] }} />);
+  assert.doesNotMatch(calm, /Needs you/);
+
+  // Only asks: the question, and no empty "Sessions" under it.
+  const asks = render(<Console snap={{ ...connected, sessions: [WAITING] }} />);
+  assert.match(asks, />Needs you</);
+  assert.doesNotMatch(asks, />Sessions</);
+
+  // Nothing running, from a page talking to a connected machine: said.
+  assert.match(render(<Console snap={{ ...connected, sessions: [] }} />), /Nothing is running\./);
+  // The same empty list from a page that is not being updated, or that no
+  // machine is reporting to, is "cannot tell", never "nothing" (C-5).
+  assert.doesNotMatch(render(<Console snap={{ ...connected, reachable: false, sessions: [] }} />), /Nothing is running/);
+  assert.doesNotMatch(render(<Console snap={{ hosts: [], sessions: [], events: [], enrolled: 0 }} />), /Nothing is running|>Machines</);
+});
+
+test('a healthy machine is a row, and one that needs a look is a card with its reason, first', () => {
+  // The reason is the registry's own sentence and the whole point of showing
+  // the machine; the card is what says it is the one to read. `host` is the
+  // card and `row` the row: the stylesheet gives those two their only meaning.
+  const degraded = { hostId: 'attic-pi', state: 'degraded', connected: true, healthAt: NOW, reason: 'claude is not logged in on this host' };
+  const html = render(<Console snap={{ hosts: [HEALTHY, degraded], sessions: [], events: [], enrolled: 2, now: NOW }} />);
+  const machines = html.slice(html.indexOf('>Machines</h2>'));
+  const card = machines.slice(machines.indexOf('<li class="host'), machines.indexOf('</li>', machines.indexOf('<li class="host')));
+  assert.match(card, /attic-pi/);
+  assert.match(card, /claude is not logged in on this host/);
+  assert.doesNotMatch(card, /deb13-staging/);
+  assert.ok(machines.indexOf('attic-pi') < machines.indexOf('deb13-staging'), 'the machine that needs a look comes first');
+  assert.match(machines, /<li class="row">[^]*deb13-staging[^]*Healthy[^]*linux/);
+
+  // A machine with no labels is still a row that says what it is.
+  const bare = render(<HostCard host={{ hostId: 'workshop', state: 'healthy', connected: true }} />);
+  assert.match(bare, /workshop/);
+  assert.match(bare, /Healthy/);
+});
+
+test('every session row says its state in a word and a glyph, never colour alone', () => {
+  // docs/psychology.md §5, for the rows: the tone only agrees with the word.
+  const each = { working: WORKING, ready: { ...WORKING, atRest: true }, stopped: { ...WORKING, status: 'stopped' }, finished: { ...WORKING, status: 'ended' }, broken: { ...WORKING, status: 'error' } };
+  for (const [state, session] of Object.entries(each)) {
+    const v = SESSION_STATES[state];
+    const html = render(<Wall sessions={[session]} vouched />);
+    assert.match(html, new RegExp(`aria-hidden="true">${v.glyph.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</span>`), `${state} has no glyph`);
+    assert.ok(html.includes(`>${v.word}</span>`), `${state} has no word`);
+  }
+});
+
 test('a waiting session is asked about first, above everything else', () => {
   const html = render(<Wall sessions={[WORKING, WAITING]} />);
   assert.ok(

@@ -181,8 +181,10 @@ test('a card is separated without a border, and gets one back where shadows are 
   // and a 1px ring. Forced-colours mode paints none of those, and a borderless
   // card there is three panes of text running together — so the borders come
   // back in exactly that mode and nowhere else.
-  const cards = COMPONENTS.filter((r) => /^\.(confidence|host|ask|srow)$/.test(r.selector.trim()));
-  assert.equal(cards.length, 4, 'the cards are not the cards this test thinks they are');
+  // Three, and a session row is no longer one of them: a calm thing is a row
+  // on the page's ground, and a card means something is asking.
+  const cards = COMPONENTS.filter((r) => /^\.(confidence|host|ask)$/.test(r.selector.trim()));
+  assert.equal(cards.length, 3, 'the cards are not the cards this test thinks they are');
   for (const card of cards) {
     for (const { prop, value } of declarations(card.body)) {
       if (prop === 'border') assert.equal(value, '0', `${card.selector} draws a border`);
@@ -198,5 +200,11 @@ test('a card is separated without a border, and gets one back where shadows are 
   assert.ok(
     forced.some((r) => declarations(r.body).some((d) => d.prop === 'border')),
     'forced-colours mode gets no border back',
+  );
+  // The hairline between two rows is a shadow too, so a list of rows there is
+  // a list with nothing between its lines unless a rule comes back with it.
+  assert.ok(
+    forced.some((r) => r.selector.includes('.row') && declarations(r.body).some((d) => d.prop.startsWith('border'))),
+    'forced-colours mode gets no separator back between rows',
   );
 });
