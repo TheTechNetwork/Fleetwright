@@ -78,15 +78,18 @@ test('the coordinator still says why, so "Your admin can resume it" has an answe
 });
 
 test('iOS: every Resume on a session gives way to who can where the fleet would refuse it', () => {
-  // The card: the verdict. The page: the sentence.
-  const card = IOS.match(/\} else if session\.isResumable, resumeKept != nil \{[\s\S]*?Text\(Fleet\.FleetHost\.resumeKeptRow\)[\s\S]*?\} else if session\.isResumable \{\s*Button\("Resume"\)/g) ?? [];
-  assert.equal(card.length, 1, 'the card');
+  // The list's row: the verdict, and "Stopped" rather than "can be resumed".
+  // Resume left the list for the session's page (the Sessions list is cards
+  // for what is asking and rows for the rest), so the page is the one Resume.
+  assert.match(IOS, /session\.status == "stopped" && session\.isResumable && resumeKept\(session\) != nil/, 'the row');
+  assert.match(IOS, /resumeIsKept\(session\) \? "Stopped" : session\.stateSentence/, 'the row claims a Resume the fleet refuses');
+  assert.match(IOS, /resumeIsKept\(session\) \? Fleet\.FleetHost\.resumeKeptRow : nil/, 'the row does not say who can');
   const page = IOS.match(/\} else if session\.isResumable, let why = resumeKept \{[^}]*?Text\(why\)[^}]*?\} else if session\.isResumable \{\s*Button\("Resume"\)/g) ?? [];
   assert.equal(page.length, 1, 'the session page');
-  assert.equal((IOS.match(/Button\("Resume"\)/g) ?? []).length, 2, 'a Resume that is not behind the rule');
-  // Both are told by the list's own read of the session's machine.
+  assert.equal((IOS.match(/Button\("Resume"\)/g) ?? []).length, 1, 'a Resume that is not behind the rule');
+  // All are told by the list's own read of the session's machine.
   assert.match(IOS, /private func resumeKept\(_ session: Fleet\.Session\) -> String\? \{\s*fleetHosts\.first \{ \$0\.hostId == session\.hostId \}\?\.resumeKept/);
-  assert.equal((IOS.match(/resumeKept: resumeKept\(session\)/g) ?? []).length, 2, 'the card and the page opened from a notification');
+  assert.equal((IOS.match(/resumeKept: resumeKept\(session\)/g) ?? []).length, 3, 'the ask card, the row, and the page opened from a notification');
   // And the page does not promise a Resume it does not offer: the pane says
   // only that nothing is running, and the buttons below say what there is.
   assert.match(IOS, /Text\("Not running\."\)/);

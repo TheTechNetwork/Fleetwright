@@ -30,12 +30,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -1001,13 +998,20 @@ fun FleetScreen(
                 },
                 modifier = inner,
             ) {
+                // ONLY A SESSION THAT IS ASKING IS A CARD; THE REST ARE ROWS.
+                // The asking ones first, then the others, each in the order
+                // the fleet sent them: no sort is added here.
+                val asking = sessions.filter { it.prompt != null }
+                val calm = sessions.filter { it.prompt == null }
+                // NO SPACING FROM THE LIST ITSELF. It put 16dp between every
+                // item, which is right between cards and wrong between rows,
+                // which sit together with a hairline; each item says its own.
                 LazyColumn(
                     Modifier.padding(horizontal = Design.Space.page),
-                    verticalArrangement = Arrangement.spacedBy(Design.Space.groupTight),
                 ) {
                     item {
                         Column(
-                            Modifier.padding(top = Design.Space.groupTight),
+                            Modifier.padding(top = Design.Space.groupTight, bottom = Design.Space.groupTight),
                             verticalArrangement = Arrangement.spacedBy(Design.Space.groupTight),
                         ) {
                             if (busy && !refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1164,30 +1168,47 @@ fun FleetScreen(
                             }
                         }
                     }
-                    items(sessions, key = { "${it.hostId}/${it.name}" }) { session ->
-                        // FILES, OUTPUT AND FORGET ARE ON THE SESSION'S SHEET,
-                        // and only there. The card carried the same row of
-                        // actions as the sheet it opens, plus Peek, which the
-                        // sheet already does by watching the screen.
-                        //
-                        // A CARD MOVES TO WHERE IT NOW BELONGS: one that started
-                        // asking goes to the top, a new one arrives, a forgotten
-                        // one leaves. No travel when animations are off.
-                        SessionCard(
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = Design.Motion.change(),
-                                placementSpec = Design.Motion.settle(reduced),
-                                fadeOutSpec = Design.Motion.change(),
-                            ),
-                            session = session,
-                            busy = busy,
-                            resumeKept = binHosts.firstOrNull { it.hostId == session.hostId }?.resumeKept,
-                            onStop = { act { fleet.stop(session.name, session.hostId) } },
-                            onAnswer = { option -> act { fleet.answer(session.name, option, session.prompt?.id, session.hostId) } },
-                            onInspect = { inspecting = session },
-                            onResume = { act { fleet.resume(session.name, "summary", session.hostId) } },
-                            onOpen = { url -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) },
+                    // Every session was the same tall card with its own Stop
+                    // and Remote Control, so a calm fleet of eight was eight
+                    // control panels and the one asking differed from the rest
+                    // only by its ring. Now the asking ones are cards and the
+                    // rest are rows, and the list's only buttons are answers.
+                    //
+                    // STOP, RESUME, FILES, OUTPUT AND FORGET ARE ON THE
+                    // SESSION'S PAGE, and only there. Stop and Resume were one
+                    // tap from the list and are now two; that is the trade,
+                    // made on purpose (docs/app-parity.md).
+                    //
+                    // A CARD MOVES TO WHERE IT NOW BELONGS: a new one arrives,
+                    // a forgotten one leaves, and a session that starts asking
+                    // leaves the rows and arrives as a card at the top, because
+                    // the key says which it is. No travel when animations are off.
+                    items(asking + calm, key = { (if (it.prompt != null) "ask/" else "row/") + "${it.hostId}/${it.name}" }) { session ->
+                        val motion = Modifier.animateItem(
+                            fadeInSpec = Design.Motion.change(),
+                            placementSpec = Design.Motion.settle(reduced),
+                            fadeOutSpec = Design.Motion.change(),
                         )
+                        if (session.prompt != null) {
+                            AskCard(
+                                modifier = motion.padding(bottom = Design.Space.groupTight),
+                                session = session,
+                                busy = busy,
+                                onAnswer = { option -> act { fleet.answer(session.name, option, session.prompt?.id, session.hostId) } },
+                                onInspect = { inspecting = session },
+                                onOpen = { url -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) },
+                            )
+                        } else {
+                            Column(motion) {
+                                // The list's separator, between two rows only.
+                                if (session != calm.first()) RowHairline()
+                                SessionListRow(
+                                    session = session,
+                                    resumeKept = binHosts.firstOrNull { it.hostId == session.hostId }?.resumeKept,
+                                    onInspect = { inspecting = session },
+                                )
+                            }
+                        }
                     }
                     item { Spacer(Modifier.heightIn(min = 88.dp)) }
                 }
@@ -1231,31 +1252,41 @@ private fun EmptySessions(
     }
 }
 
+/**
+ * A session that is asking something: the one kind of card on this list.
+ *
+ * It was every session's card, with a status chip, Stop or Resume, and Remote
+ * Control, so it carried the same controls whether the session wanted a person
+ * or not. Now only a session with a published prompt is drawn as one, and it
+ * carries what answering needs: the question, its options, and Remote Control
+ * when there is a link. Stop and Resume are on the session's page. The chip is
+ * gone: the state sentence leads the meta line instead, in the same words a row
+ * uses, so the phones and the console no longer disagree on words.
+ */
 @Composable
-private fun SessionCard(
+private fun AskCard(
     modifier: Modifier = Modifier,
     session: Fleet.Session,
     busy: Boolean,
-    /** Why Resume is not offered here, or null where it is (Fleet.FleetHost.resumeKept). */
-    resumeKept: String?,
-    onStop: () -> Unit,
-    onResume: () -> Unit,
     onAnswer: (Int) -> Unit,
     onOpen: (String) -> Unit,
-    /** The session's own sheet: the way to look, and Files, Output and Forget. */
+    /** The session's own page: the pane, Stop, Resume, Files, Output and Forget. */
     onInspect: () -> Unit,
 ) {
     // NO BORDER, AND A RING THAT MEANS SOMETHING. The one card that wears a
     // tone is the one asking a question.
     //
-    // AND IT TAKES THE TONE ON as the question arrives, rather than being
-    // swapped for it.
+    // AND IT TAKES THE TONE ON as the card arrives, rather than arriving
+    // already lit: a session that started asking is a change of state, and it
+    // reads as one. Saved with the item, so scrolling the card away and back
+    // does not light it a second time.
+    var lit by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { lit = true }
     val ring by animateColorAsState(
-        if (session.prompt != null) Design.Palette.attention.now else Design.Palette.ring.now,
+        if (lit) Design.Palette.attention.now else Design.Palette.ring.now,
         Design.Motion.change(),
         label = "ring",
     )
-    val reduced = Design.Motion.reduced()
     Column(
         modifier
             .fillMaxWidth()
@@ -1282,23 +1313,14 @@ private fun SessionCard(
                 )
                 Text(" ›", style = Design.Style.bodyStrong, color = Design.Palette.inkDim.now)
             }
-            // Colour AND the word, never colour alone. The word crossfades
-            // into the next one: a session changing state is the news.
-            AnimatedContent(
-                targetState = session.status,
-                modifier = Modifier
-                    .background(Design.Palette.inner.now, RoundedCornerShape(Design.Radius.chip))
-                    .padding(horizontal = Design.Space.insideTight, vertical = Design.Space.hair),
-                transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
-                label = "status",
-            ) { status ->
-                Text(status, style = Design.Style.label, color = statusColour(status))
-            }
         }
         if (session.label != session.name) {
             Text(session.name, style = Design.Style.micro, fontFamily = FontFamily.Monospace, color = Design.Palette.inkDim.now)
         }
-        // Where, how long, and whose account — one line, secondary.
+        // THE STATE, IN WORDS, AT THE HEAD OF THE META LINE, where the chip's
+        // raw status ("awaiting-input") used to sit apart on the title line.
+        // "Waiting for you · 12m" in the attention tone, then where, how long
+        // and whose account in the dim ink, wrapping rather than cut off.
         val context = listOfNotNull(
             session.hostId?.let { "on $it" },
             session.workspace,
@@ -1311,22 +1333,27 @@ private fun SessionCard(
             session.engineOnRow,
             session.contextLine,
         )
-        if (context.isNotEmpty()) {
-            Text(context.joinToString(" · "), style = Design.Style.micro, color = Design.Palette.inkDim.now)
+        Row {
+            Text(session.stateSentence, style = Design.Style.micro, color = Design.Palette.attention.now)
+            if (context.isNotEmpty()) {
+                Text(
+                    " · " + context.joinToString(" · "),
+                    Modifier.weight(1f, fill = false),
+                    style = Design.Style.micro,
+                    color = Design.Palette.inkDim.now,
+                )
+            }
         }
-        // HOW LONG IT HAS BEEN QUIET. Null under five minutes.
-        session.quietFor?.let { Text(it, style = Design.Style.micro, color = Design.Palette.inkDim.now) }
         // WHAT IT IS ASKING, and the answer as rows. The options are the ones
         // the HOST published; an ordinal is sent, never text.
-        // THE QUESTION UNFOLDS from under the title it belongs to; with
-        // animations off it fades in where it will sit.
-        AnimatedVisibility(
-            visible = session.prompt != null,
-            enter = if (reduced) fadeIn(Design.Motion.change())
-            else fadeIn(Design.Motion.change()) + expandVertically(Design.Motion.settle(false)!!),
-            exit = fadeOut(Design.Motion.change()) + shrinkVertically(Design.Motion.change()),
-        ) {
-        session.prompt?.let { prompt ->
+        // A NEW QUESTION ON A CARD STILL ASKING crossfades in over the one it
+        // replaces, rather than swapping in place.
+        session.prompt?.let { asked ->
+        AnimatedContent(
+            targetState = asked,
+            transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
+            label = "question",
+        ) { prompt ->
             if (prompt.options.isNotEmpty()) {
                 Column(
                     Modifier.padding(top = Design.Space.insideTight),
@@ -1364,11 +1391,12 @@ private fun SessionCard(
                 }
             } else {
                 // A permission dialog names a command, so without the fleet
-                // switch its labels do not leave the machine. The card says
-                // the state; the sheet says that this app cannot show the
-                // question, with Remote Control under it.
+                // switch its labels do not leave the machine. The meta line
+                // already says it is waiting; this says why it cannot be
+                // answered here, in the page's own sentence.
                 Text(
-                    "Waiting for you",
+                    "It's asking something this app can't show.",
+                    Modifier.padding(top = Design.Space.insideTight),
                     style = Design.Style.bodySmall,
                     color = Design.Palette.inkDim.now,
                 )
@@ -1376,44 +1404,88 @@ private fun SessionCard(
         }
         }
 
-        // ONE PRIMARY ACTION, at 48dp.
-        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-            if (session.status == "running") {
-                TextButton(onClick = onStop, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Stop") }
-                session.rcUrl?.let { url ->
-                    // The button that turns a notification into actually
-                    // driving the session. The same words as its sheet.
-                    TextButton(onClick = { onOpen(url) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Continue in Remote Control") }
-                }
-            } else if (session.resumable && resumeKept != null) {
-                // THE VERDICT, IN PLACE OF A BUTTON THE FLEET WOULD REFUSE
-                // (C-2): the machine runs sessions without the sandbox, or has
-                // not said, and this person does not administer it. The
-                // sentence (resumeKept) is the sheet's.
-                Text(Fleet.FleetHost.RESUME_KEPT_ROW, style = Design.Style.bodySmall, color = Design.Palette.inkDim.now)
-            } else if (session.resumable) {
-                TextButton(onClick = onResume, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) { Text("Resume") }
-            }
+        // ONE THING, at 48dp: the way to drive the session from Claude, when
+        // there is a link. Stop and Resume left the list for the session's
+        // page; an answer is the only other control a card offers.
+        session.rcUrl?.let { url ->
+            // The button that turns a notification into actually driving the
+            // session. The same words as its page.
+            TextButton(onClick = { onOpen(url) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Continue in Remote Control") }
         }
     }
 }
 
 /**
- * A colour per session state, as reinforcement only.
- *
- * Every caller shows the status word beside it. Nothing in this app is
- * distinguishable by colour alone, which matters for the eight percent of men
- * with a colour vision deficiency and for anybody using the phone outdoors.
+ * A session that is not asking anything: a row that opens its page (ListRow,
+ * Rows.kt). Line two is the state sentence, where, how long, and the engine
+ * when it is not Claude Code. Nothing else: the name, the workspace, the
+ * account and the context count are on the page.
  */
 @Composable
-private fun statusColour(status: String): Color = when (status) {
+private fun SessionListRow(
+    modifier: Modifier = Modifier,
+    session: Fleet.Session,
+    /** Why Resume is not offered on the page, or null where it is (Fleet.FleetHost.resumeKept). */
+    resumeKept: String?,
+    /** The session's own page. */
+    onInspect: () -> Unit,
+) {
+    // "STOPPED · CAN BE RESUMED" is true for whoever may resume it, and where
+    // the fleet would refuse this person it is a claim with no answer behind
+    // it (C-5). So the row says "Stopped" and, in place of a Resume the fleet
+    // would refuse (C-2), who can. The sentence (resumeKept) is the page's.
+    val kept = session.status == "stopped" && session.resumable && resumeKept != null
+    ListRow(
+        mark = session.rowGlyph,
+        tone = session.rowTone(),
+        name = session.label,
+        state = if (kept) "Stopped" else session.stateSentence,
+        rest = listOfNotNull(
+            if (kept) Fleet.FleetHost.RESUME_KEPT_ROW else null,
+            session.hostId,
+            session.age,
+            session.engineOnRow,
+        ).joinToString(" · "),
+        onOpen = onInspect,
+        modifier = modifier,
+    )
+}
+
+/**
+ * A row's mark: the console's glyph for the state (src/web/console/state.js),
+ * so the state is a shape as well as a word. Waiting for a person is `!`
+ * whatever the raw status.
+ */
+private val Fleet.Session.rowGlyph: String
+    get() = when {
+        isWaitingOnYou -> "!"
+        isRunning && atRest -> "."
+        isRunning -> ">"
+        status == "stopped" -> "="
+        status == "ended" -> "o"
+        else -> "?"
+    }
+
+/**
+ * The tone of a row's mark and state words, as reinforcement only: the words
+ * are always beside it. "Working" is `active`, "Waiting for you" is
+ * `attention`, everything else is `inkDim`.
+ *
+ * Nothing in this app is distinguishable by colour alone, which matters for the
+ * eight percent of men with a colour vision deficiency and for anybody using the
+ * phone outdoors.
+ */
+@Composable
+private fun Fleet.Session.rowTone(): Color = when {
+    isWaitingOnYou -> Design.Palette.attention.now
     // `active`, not the accent: the accent means "you can tap this", and a
-    // status is not an action. A badge that borrows it teaches it two meanings.
-    "running" -> Design.Palette.active.now
-    "awaiting-input" -> Design.Palette.attention.now
-    // NOT `ok`: an ended session may have crashed, and green would say it
-    // did its job. And not `idle`, which as label-sized text is 3.6:1 on the
-    // dark inner surface and 2.3:1 on the light one; `inkDim` is the
-    // palette's colour for "stopped" and passes AA in both.
+    // state is not an action. Exactly when stateSentence says "Working":
+    // running, not at its own prompt, and not quiet for five minutes or more.
+    isRunning && !atRest && idleFor == null -> Design.Palette.active.now
+    // NOT `ok`: an ended session may have crashed, and green would say it did
+    // its job. And not `idle`, which is a tone for a mark rather than for
+    // words and fails 4.5:1 as text in light; `inkDim` is the palette's colour
+    // for "stopped" and clears it on the ground in both themes (6.3:1 dark,
+    // 5.6:1 light).
     else -> Design.Palette.inkDim.now
 }

@@ -404,25 +404,52 @@ struct FleetView: View {
                     }
                 }
                 .fleetRow()
-                ForEach(sessions) { session in
-                    // FILES, OUTPUT AND FORGET ARE ON THE SESSION'S PAGE, and
-                    // only there. The card carried the same row of actions as
-                    // the page it opens, so every session was two complete
-                    // control surfaces, and Output's answer landed in the box
-                    // at the top of the list, off screen for the sixth card
-                    // of eight. The card answers, stops, resumes and opens;
-                    // the page does the rest, with its reply beside it.
-                    SessionRow(session: session, busy: busy, resumeKept: resumeKept(session), opensPorts: opensPorts(session), fleet: fleet,
-                               stop: { await act { try await fleet.stop(session.name, host: session.hostId) } },
-                               resume: { await act { try await fleet.resume(session.name, choice: "summary", host: session.hostId) } },
-                               answer: { option in
-                                   await act {
-                                       try await fleet.answer(session.name, option: option,
-                                                              promptId: session.prompt?.id, host: session.hostId)
-                                   }
-                               },
-                               changed: { await refresh(keepStatus: true) })
+                // ONLY A SESSION THAT IS ASKING IS A CARD; THE REST ARE ROWS.
+                //
+                // Every session was the same tall card with its own Stop and
+                // Remote Control, so a calm fleet of eight was eight control
+                // panels and the one asking a question differed from the
+                // others only by its ring. Now the sessions with a question
+                // come first, as cards, in the order the fleet sent them, and
+                // every other session is a row under them in the same order:
+                // the list's only buttons are answers.
+                //
+                // STOP, RESUME, FILES, OUTPUT AND FORGET ARE ON THE SESSION'S
+                // PAGE, and only there. Stop and Resume were one tap from the
+                // list and are now two; that is the trade, made on purpose
+                // (docs/app-parity.md). No sort is added here: the fleet's
+                // order is kept within each group.
+                ForEach(sessions.filter { $0.prompt != nil }) { session in
+                    AskCard(session: session, busy: busy, resumeKept: resumeKept(session), opensPorts: opensPorts(session), fleet: fleet,
+                            answer: { option in
+                                await act {
+                                    try await fleet.answer(session.name, option: option,
+                                                           promptId: session.prompt?.id, host: session.hostId)
+                                }
+                            },
+                            changed: { await refresh(keepStatus: true) })
                         .fleetRow()
+                }
+                // THE ROWS ARE ONE LIST ROW, so they sit together with a
+                // hairline between each and none of the card spacing the
+                // List puts between its own rows. Each still arrives, leaves
+                // and moves under the `withAnimation` in refresh().
+                let calm = sessions.filter { $0.prompt == nil }
+                if !calm.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(calm) { session in
+                            if session.id != calm.first?.id { RowHairline() }
+                            ListRow(mark: session.rowMark, tone: session.rowTone, name: session.label,
+                                    state: rowState(session), rest: rowRest(session),
+                                    destination: {
+                                        SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session),
+                                                    onChange: { await refresh(keepStatus: true) })
+                                            // A NEW PAGE FOR A NEW SESSION: see AskCard's link.
+                                            .id(session.id)
+                                    })
+                        }
+                    }
+                    .fleetRow()
                 }
             }
             // A STACK OF CARDS, NOT A TABLE. `.plain` drops the grouped
@@ -766,6 +793,33 @@ struct FleetView: View {
         fleetHosts.first { $0.hostId == session.hostId }?.resumeKept
     }
 
+    /// Whether this row would claim a Resume the fleet refuses this person:
+    /// stopped, resumable, and on a machine that keeps it for its admin.
+    private func resumeIsKept(_ session: Fleet.Session) -> Bool {
+        session.status == "stopped" && session.isResumable && resumeKept(session) != nil
+    }
+
+    /// A row's state words: the session's own sentence (Fleet.Session.stateSentence),
+    /// with one exception. "Stopped · can be resumed" is true for whoever may
+    /// resume it, and where the fleet would refuse this person it is a claim
+    /// with no answer behind it (C-5), so the row says "Stopped" and who can.
+    private func rowState(_ session: Fleet.Session) -> String {
+        resumeIsKept(session) ? "Stopped" : session.stateSentence
+    }
+
+    /// The rest of a row's second line: where, how long, and the engine when
+    /// it is not Claude Code. Nothing else: the name, the workspace, the
+    /// account and the context count are on the session's page.
+    private func rowRest(_ session: Fleet.Session) -> String {
+        // THE VERDICT, IN PLACE OF A RESUME THE FLEET WOULD REFUSE (C-2): the
+        // machine runs sessions without the sandbox, or has not said, and this
+        // person does not administer it. The sentence (`resumeKept`) is the page's.
+        let kept: String? = resumeIsKept(session) ? Fleet.FleetHost.resumeKeptRow : nil
+        return [kept, session.hostId, session.age, session.engineOnRow]
+            .compactMap { $0 }
+            .joined(separator: " · ")
+    }
+
     /// Whether this session's machine opens its sessions' ports for a phone
     /// (Fleet.FleetHost.opensSessionPorts).
     private func opensPorts(_ session: Fleet.Session) -> Bool {
@@ -800,44 +854,80 @@ struct FleetView: View {
     }
 }
 
-private struct SessionRow: View {
+/// A session that is asking something: the one kind of card on this list.
+///
+/// It was every session's card, with a status chip, Stop or Resume, and Remote
+/// Control, so it carried the same controls whether the session wanted a person
+/// or not. Now only a session with a published prompt is drawn as one, and it
+/// carries what answering needs: the question, its options, and Remote Control
+/// when there is a link. Stop and Resume are on the session's page. The chip is
+/// gone: the state sentence leads the meta line instead, in the same words a
+/// row uses, so the phones and the console no longer disagree on words.
+private struct AskCard: View {
     let session: Fleet.Session
     let busy: Bool
-    /// Why Resume is not offered here, or nil where it is (Fleet.FleetHost.resumeKept).
+    /// Why Resume is not offered on the page, or nil where it is (Fleet.FleetHost.resumeKept).
     let resumeKept: String?
     /// Whether the session's machine opens its ports for this phone.
     let opensPorts: Bool
     /// The client, for the one action that is a DESTINATION rather than a
-    /// closure: browsing pushes a screen, and a screen needs something to call
-    /// while it is open.
+    /// closure: the page is pushed, and a page needs something to call while
+    /// it is open.
     let fleet: Fleet
-    let stop: () async -> Void
-    let resume: () async -> Void
     let answer: (Int) async -> Void
     /// Called when the session's own page changed something the list should
-    /// know about — a stop, an answer — so the row moves with it.
+    /// know about — a stop, an answer — so the card moves with it.
     let changed: () async -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// The question unfolds from under the title it belongs to; under Reduce
-    /// Motion it fades in where it will sit.
+    /// Whether the ring has taken on its tone. False for the first frame the
+    /// card is on screen, so the ring moves from the hairline to attention as
+    /// the card arrives, rather than arriving already lit: a session that
+    /// started asking is a change of state, and it reads as one.
+    @State private var lit = false
+
+    /// A NEW QUESTION ON A CARD STILL ASKING unfolds from under the title it
+    /// belongs to; under Reduce Motion it fades in where it will sit.
     private var questionArrives: AnyTransition {
         reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top))
     }
 
-    /// A session that is asking something wears the attention ring, and it is
-    /// the only card on the screen that ever wears anything but the hairline.
+    /// The attention ring: the only card on the screen that ever wears
+    /// anything but the hairline.
     private var ring: Color {
-        session.prompt != nil ? Design.Palette.attention.opacity(0.55) : Design.Palette.ring
+        lit ? Design.Palette.attention.opacity(0.55) : Design.Palette.ring
+    }
+
+    /// Where, how long, and whose account, after the state sentence: the
+    /// questions about a session somebody started yesterday. The engine only
+    /// when it is not Claude Code, and the account only when it is not the
+    /// shared one, or every card would say the same thing.
+    private var meta: String {
+        var parts: [String] = []
+        if let host = session.hostId { parts.append("on \(host)") }
+        if let workspace = session.workspace { parts.append(workspace) }
+        if let age = session.age { parts.append(age) }
+        // STARTED AS A MEMBER: whose it runs as, in place of the account,
+        // which for an agent is an address nobody holds.
+        if let asMember = session.asMember {
+            parts.append(asMember)
+        } else if let account = session.account, account != "shared" {
+            parts.append(account)
+        }
+        if let engine = session.engineOnRow { parts.append(engine) }
+        // How full its window is, when the host read it. A count, not a bar:
+        // the window's size is not something the host knows.
+        if let context = session.contextLine { parts.append(context) }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.hair) {
             // THE TITLE IS THE WAY IN. A session is a subject and has a page
-            // (SessionView) — the pane, the state sentence, Files, Output and
-            // Forget. The row keeps answering and stopping, so the list stays
-            // the place to act on what is asking; the page is where to look.
+            // (SessionView): the pane, the state sentence, Stop, Resume,
+            // Files, Output and Forget. The card answers; the page is where
+            // to look and to act on the session itself.
             NavigationLink {
                 SessionView(fleet: fleet, initial: session, resumeKept: resumeKept, opensPorts: opensPorts, onChange: changed)
                     // A NEW PAGE FOR A NEW SESSION. Beside the list (an iPad,
@@ -858,8 +948,8 @@ private struct SessionRow: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .accessibilityHidden(true)
                     Spacer(minLength: 0)
-                    StatusBadge(status: session.status)
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -868,44 +958,20 @@ private struct SessionRow: View {
             if session.label != session.name {
                 Text(session.name).fleetType(.microMono).foregroundStyle(Design.Palette.inkDim)
             }
-            // Where, how long, and whose account — the three questions about a
-            // session somebody started yesterday. One line, secondary, because
-            // they are context rather than the point.
-            HStack(spacing: Design.Space.hair) {
-                if let host = session.hostId { Text("on \(host)") }
-                if let workspace = session.workspace { Text("· \(workspace)") }
-                if let age = session.age { Text("· \(age)") }
-                if let asMember = session.asMember {
-                    // STARTED AS A MEMBER: whose it runs as, in place of the
-                    // account, which for an agent is an address nobody holds.
-                    Text("· \(asMember)")
-                } else if let account = session.account, account != "shared" {
-                    // Only when it is NOT the shared account: on a fleet where
-                    // nobody has linked one, this line would say the same
-                    // thing on every row and mean nothing.
-                    Text("· \(account)")
+            // THE STATE, IN WORDS, AT THE HEAD OF THE META LINE, where the
+            // chip's raw status ("awaiting-input") used to sit apart on the
+            // title line. "Waiting for you · 12m" in the attention tone, then
+            // the context in the dim ink, wrapping rather than cut off.
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Text(session.stateSentence)
+                    .foregroundStyle(Design.Palette.attention)
+                    .layoutPriority(1)
+                if !meta.isEmpty {
+                    Text(" · \(meta)")
+                        .foregroundStyle(Design.Palette.inkDim)
                 }
-                // WHICH ENGINE, only when it is not Claude Code: on a fleet
-                // that runs nothing else this would be the same word on
-                // every row.
-                if let engine = session.engineOnRow { Text("· \(engine)") }
-                // How full its window is, when the host read it. A count,
-                // not a bar: the window's size is not something the host
-                // knows, and a bar needs one.
-                if let context = session.contextLine { Text("· \(context)") }
             }
             .fleetType(.micro)
-            .foregroundStyle(Design.Palette.inkDim)
-            // HOW LONG IT HAS BEEN QUIET. "Running" was doing two jobs: a
-            // session mid-build and one that has not moved since Tuesday
-            // looked identical, and the difference is the whole question
-            // somebody opens this app to ask. Nil under five minutes, so a
-            // working session never wears it.
-            if let quiet = session.quietFor {
-                Label(quiet, systemImage: "pause.circle")
-                    .fleetType(.micro)
-                    .foregroundStyle(Design.Palette.inkDim)
-            }
             // WHAT IT IS ASKING, and the answer as a row of buttons.
             //
             // This is the whole point of a notification that carries the
@@ -967,66 +1033,53 @@ private struct SessionRow: View {
                     }
                 }
                 .padding(.top, Design.Space.insideTight)
+                // Keyed on the prompt, so a second question on a card that is
+                // still asking replaces the first visibly rather than in place.
+                .id(prompt.id)
                 .transition(questionArrives)
-            } else if session.prompt != nil {
+            } else {
                 // A permission dialog names a command, so without the fleet
-                // switch its labels do not leave the machine. The row says
-                // the state; the page says that this app cannot show the
-                // question, with Remote Control under it.
-                Text("Waiting for you")
+                // switch its labels do not leave the machine. The meta line
+                // already says it is waiting; this says why it cannot be
+                // answered here, in the page's own sentence.
+                Text("It's asking something this app can't show.")
                     .fleetType(.bodySmall)
                     .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            // ONE PRIMARY ACTION, at the height a thumb can hit. These were
-            // borderless buttons in the small type with no minimum height, so
-            // the row under 44pt was the one control on the card a person
-            // could miss.
-            HStack(spacing: Design.Space.groupTight) {
-                if session.isRunning {
-                    Button("Stop") { Task { await stop() } }.disabled(busy)
-                    if let url = session.rcUrl, let link = URL(string: url) {
-                        // The button that turns a notification into actually
-                        // driving the session. The same words as its page.
-                        Link("Continue in Remote Control", destination: link)
-                    }
-                } else if session.isResumable, resumeKept != nil {
-                    // THE VERDICT, IN PLACE OF A BUTTON THE FLEET WOULD REFUSE
-                    // (C-2): the machine runs sessions without the sandbox, or
-                    // has not said, and this person does not administer it.
-                    // The sentence (`resumeKept`) is the page's.
-                    Text(Fleet.FleetHost.resumeKeptRow)
-                        .foregroundStyle(Design.Palette.inkDim)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if session.isResumable {
-                    Button("Resume") { Task { await resume() } }.disabled(busy)
-                }
+            // ONE THING, at the height a thumb can hit: the way to drive the
+            // session from Claude, when there is a link. Stop and Resume left
+            // the list for the session's page; an answer is the only other
+            // control a card offers, and its options are above.
+            if let url = session.rcUrl, let link = URL(string: url) {
+                // The button that turns a notification into actually
+                // driving the session. The same words as its page.
+                Link("Continue in Remote Control", destination: link)
+                    .fleetType(.bodySmall)
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
             }
-            .fleetType(.bodySmall)
-            .buttonStyle(.borderless)
-            .frame(minHeight: 44)
         }
         .fleetCard(radius: Design.Radius.cardSmall, ring: ring)
-        // THE RING TAKES ON THE TONE as the question arrives, rather than
-        // being swapped for it: the one card asking something comes forward.
-        .animation(Design.Motion.change, value: session.prompt != nil)
+        // THE RING TAKES ON THE TONE as the card arrives, rather than arriving
+        // already lit, and a new question unfolds: the one card asking
+        // something comes forward. Both are crossfades or nil under Reduce
+        // Motion (questionArrives).
+        .animation(Design.Motion.change, value: lit)
+        .animation(Design.Motion.change, value: session.prompt?.id)
+        .onAppear { lit = true }
     }
 }
 
-/// A session's state, as a symbol AND a word.
-///
-/// Never colour alone. The symbol is a shape and the word is a word; the tint
-/// only reinforces what both already say. That is what "differentiate without
-/// colour" asks for, and it is also the difference between a glanceable list
-/// and a pretty one — colour vision deficiency affects around one man in
-/// twelve, and everybody loses colour in bright sun.
-private struct StatusBadge: View {
-    let status: String
-
-    private var symbol: String {
+private extension Fleet.Session {
+    /// A row's mark: a symbol, so the state is a shape as well as a word.
+    /// The same symbols the status chip used, which is what a person already
+    /// knows; waiting for a person is the bubble whatever the raw status.
+    var rowMark: String {
+        if isWaitingOnYou { return "exclamationmark.bubble.fill" }
         switch status {
         case "running": return "play.circle.fill"
-        case "awaiting-input": return "exclamationmark.bubble.fill"
         case "stopped": return "pause.circle"
         // A stop sign, not a tick: an ended session may have crashed.
         case "ended": return "stop.circle"
@@ -1034,51 +1087,25 @@ private struct StatusBadge: View {
         }
     }
 
-    /// The tone, which only ever agrees with the word beside it.
+    /// The tone of a row's mark and state words, which only ever agrees with
+    /// the words. "Working" is `active`, "Waiting for you" is `attention`,
+    /// everything else is `inkDim`.
     ///
-    /// `running` is the design system's `active` — a sky blue — rather than the
-    /// app's accent. The accent means "you can tap this"; a status is not an
-    /// action, and a badge that borrows the accent teaches the accent to mean
-    /// two things.
-    private var tint: Color {
-        switch status {
-        case "running": return Design.Palette.active
-        case "awaiting-input": return Design.Palette.attention
-        // NOT `ok`. A crash and a success both end as "ended", and green
-        // would claim the one this badge cannot know (C-5).
-        //
-        // AND NOT `idle`, which is a tone for a mark rather than for words:
-        // as 13pt text on the inner surface it is 3.6:1 in dark and 2.3:1 in
-        // light, under the 4.5:1 a word this size needs. `inkDim` is the
-        // palette's own colour for "stopped" and clears it in both themes.
-        default: return Design.Palette.inkDim
-        }
-    }
-
-    var body: some View {
-        HStack(spacing: Design.Space.hair) {
-            // Decorative: the word beside it is the label, and VoiceOver
-            // announcing "play circle fill, running" is worse than "running".
-            Image(systemName: symbol)
-                // The symbol becomes the next one rather than being swapped
-                // for it: a play mark turning into a hand is the news.
-                .contentTransition(.symbolEffect(.replace))
-                .accessibilityHidden(true)
-            Text(status)
-                .contentTransition(.opacity)
-        }
-        .fleetType(.label)
-        .foregroundStyle(tint)
-        .animation(Design.Motion.change, value: status)
-        .padding(.horizontal, Design.Space.insideTight)
-        .padding(.vertical, Design.Space.hair)
-        .background(
-            Design.Palette.inner,
-            in: RoundedRectangle(cornerRadius: Design.Radius.chip, style: .continuous)
-        )
+    /// `active` is a sky blue rather than the app's accent: the accent means
+    /// "you can tap this", and a state is not an action. NOT `ok` for an ended
+    /// session: a crash and a success both end as "ended", and green would
+    /// claim the one this cannot know (C-5). And not `idle`, which is a tone
+    /// for a mark rather than for words and fails 4.5:1 as text in light;
+    /// `inkDim` is the palette's own colour for "stopped" and clears it on the
+    /// ground in both themes (6.3:1 dark, 5.6:1 light).
+    var rowTone: Color {
+        if isWaitingOnYou { return Design.Palette.attention }
+        // Exactly when stateSentence says "Working": running, not at its own
+        // prompt, and not quiet for five minutes or more.
+        if isRunning, atRest != true, idleFor == nil { return Design.Palette.active }
+        return Design.Palette.inkDim
     }
 }
-
 
 /// Editing the words Siri will recognise.
 ///

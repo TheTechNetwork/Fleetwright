@@ -362,8 +362,11 @@ test('a session whose machine named no engines shows no engine line, and one tha
   // row would otherwise say the same thing and mean nothing.
   has(IOS, new RegExp(`return (\\w+) == ${IOS_DEFAULT} \\? nil : \\w+\\(\\1\\)\\n`), 'iOS puts Claude Code on every session’s row');
   has(ANDROID, new RegExp(`return if \\((\\w+) == ${ANDROID_DEFAULT}\\) null else \\w+\\(\\1\\)\\n`), 'Android puts Claude Code on every session’s row');
-  has(IOS, /if let (\w+) = session\.\w+ \{ Text\("· \\\(\1\)"\) \}\n\s*\/\/ How full its window is/, 'iOS does not say a session’s engine on its row');
-  has(ANDROID, /session\.asMember \?: session\.account\?\.takeIf \{ it != "shared" \},[\s\S]{0,220}?session\.\w+,\s*session\.contextLine,/, 'Android does not say a session’s engine on its row');
+  // On the card of a session that is asking, and on the row of one that is not.
+  has(IOS, /if let (\w+) = session\.\w+ \{ parts\.append\(\1\) \}\n\s*\/\/ How full its window is/, 'iOS does not say a session’s engine on its card');
+  has(ANDROID, /session\.asMember \?: session\.account\?\.takeIf \{ it != "shared" \},[\s\S]{0,220}?session\.\w+,\s*session\.contextLine,/, 'Android does not say a session’s engine on its card');
+  has(IOS, /session\.hostId, session\.age, session\.engineOnRow\]/, 'iOS does not say a session’s engine on its row');
+  has(ANDROID, /session\.hostId,\s*session\.age,\s*session\.engineOnRow,\s*\)/, 'Android does not say a session’s engine on its row');
 });
 
 test('a move to another engine has a label in Recent activity, the same on both phones', () => {

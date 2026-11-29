@@ -28,15 +28,19 @@ test('iOS: the session list and the machine list move their cards, unless motion
 });
 
 test('iOS: a status, the assurance line and a question change rather than swap', () => {
-  // The badge's symbol becomes the next symbol, and the word crossfades.
-  assert.match(IOS, /\.contentTransition\(\.symbolEffect\(\.replace\)\)[\s\S]{0,200}?Text\(status\)\s*\.contentTransition\(\.opacity\)/);
-  assert.match(IOS, /\.animation\(Design\.Motion\.change, value: status\)/);
+  // A row's mark becomes the next symbol, and its state words crossfade
+  // (ListRow, Rows.swift: the row the session and machine lists share).
+  assert.match(IOS, /Image\(systemName: mark\)\s*(?:\/\/[^\n]*\s*)*\.contentTransition\(\.symbolEffect\(\.replace\)\)/);
+  assert.match(IOS, /Text\(state\)\s*\.contentTransition\(\.opacity\)/);
+  assert.match(IOS, /\.animation\(Design\.Motion\.change, value: state\)/);
+  assert.match(IOS, /\.animation\(Design\.Motion\.change, value: mark\)/);
   // The first line on the screen says it changed, and its counts roll.
   assert.match(IOS, /\.animation\(Design\.Motion\.change, value: summary\.headline\)/);
   assert.match(IOS, /\.contentTransition\(reduceMotion \? ContentTransition\.opacity : \.numericText\(\)\)/);
-  // The question unfolds; the card's ring takes on the tone as it does.
-  assert.match(IOS, /\.transition\(questionArrives\)/);
-  assert.match(IOS, /\.animation\(Design\.Motion\.change, value: session\.prompt != nil\)/);
+  // The ask card's ring takes on the tone as the card arrives, rather than
+  // arriving lit, and a new question on a card still asking unfolds.
+  assert.match(IOS, /\.animation\(Design\.Motion\.change, value: lit\)\s*\.animation\(Design\.Motion\.change, value: session\.prompt\?\.id\)\s*\.onAppear \{ lit = true \}/);
+  assert.match(IOS, /\.id\(prompt\.id\)\s*\.transition\(questionArrives\)/);
 });
 
 test('iOS: what the fleet did with an action is felt, and a refusal feels different', () => {
@@ -57,12 +61,15 @@ test('Android: the session list and the machine list move their cards, unless an
 });
 
 test('Android: a status, the assurance line and a question change rather than swap', () => {
-  assert.match(ANDROID, /AnimatedContent\(\s*targetState = session\.status,/);
+  // A row's mark and its state words crossfade (ListRow, Rows.kt).
+  assert.match(ANDROID, /AnimatedContent\(\s*targetState = mark,/);
+  assert.match(ANDROID, /AnimatedContent\(\s*targetState = state,/);
   assert.match(ANDROID, /AnimatedContent\(\s*targetState = summary\.headline,/);
-  assert.match(ANDROID, /AnimatedVisibility\(\s*visible = session\.prompt != null,/);
-  // The ring takes on the tone rather than being swapped for it, on the card
-  // that is asking and on the assurance card.
-  assert.match(ANDROID, /val ring by animateColorAsState\(\s*if \(session\.prompt != null\)/);
+  // A new question on a card still asking crossfades over the old one.
+  assert.match(ANDROID, /AnimatedContent\(\s*targetState = asked,/);
+  // The ring takes on the tone rather than arriving with it, on the card that
+  // is asking (lit once, saved with the item) and on the assurance card.
+  assert.match(ANDROID, /var lit by rememberSaveable \{ mutableStateOf\(false\) \}\s*LaunchedEffect\(Unit\) \{ lit = true \}\s*val ring by animateColorAsState\(\s*if \(lit\)/);
   assert.match(ANDROID, /val ring by animateColorAsState\(if \(summary\.settled\)/);
 });
 
