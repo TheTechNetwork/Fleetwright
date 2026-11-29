@@ -54,6 +54,7 @@ import { reconcileRcUrl, extractRcUrl, isRemoteControlOnline } from './pane.js';
 import { SessionWatcher } from './watcher.js';
 import { promptId, describePrompt } from './prompt.js';
 import { redactCommandLine } from '../../core/redact.js';
+import { boxAvailableBytes } from '../../core/box-memory.js';
 import { emailFromActor } from '../../core/accounts.js';
 import { LOG_SOURCES, unitInstalled, tidyPane } from '../../core/logs.js';
 import { verifyRunnerJob } from '../coordinator/oidc.js';
@@ -3168,7 +3169,11 @@ export class Sidecar {
       // or a three-core runner at the start of a simulator boot, and the frame
       // said only the 20. Null never: every Node can count its cores.
       cpus,
-      freeMemBytes: os.freemem(),
+      // AVAILABLE, the number the hub counts sessions against, and not
+      // os.freemem(): on a Mac that is the free pages alone, and an idle
+      // runner said "0.3GB available" beside a refusal for memory when it
+      // had gigabytes of cache to give (core/box-memory.js).
+      freeMemBytes: boxAvailableBytes(),
       totalMemBytes: os.totalmem(),
       uptimeSec: Math.round(os.uptime()),
     };
