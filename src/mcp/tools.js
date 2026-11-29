@@ -501,6 +501,17 @@ const OVERRIDE = {
       "For what a SESSION printed, use fleet_read_log instead.",
     omit: ['name'],
   },
+  // ENDING A RUNNER is sent to a permanent box with the person's GitHub
+  // connection, never to the runner, so this tool's `host` is that box and
+  // the runner is named in `runner`. Every tool's own words for `host` say it
+  // is how a temporary host is reached, and an agent would put the runner
+  // there. No `tag` either: nothing reads one for this verb (scheduler.js).
+  endrunner: {
+    omit: ['tag'],
+    host:
+      'Leave this out. Only when the fleet asks which: the permanent machine with your GitHub connection that cancels the run. ' +
+      'Never the runner itself, which is named in `runner`.',
+  },
   // THE ONE TOOL WHOSE NAME IS NOT ITS VERB'S. A verb is one word on the wire
   // (`enginesignin`); a tool is read by an agent choosing among sixty, and
   // `fleet_enginesignin` reads as one word nobody would search for. Still
@@ -656,6 +667,7 @@ export function toolsFor({ allow = null, deny = DEFAULT_DENY, budgetMinutes = 15
         update: 'Pulls this project\'s code on one host and can restart its services. Sessions SURVIVE that restart — fleetwright keeps the tmux server outside its own cgroup for exactly this reason. Use it when a host refuses a verb because it is behind.',
         forget: 'Only sessions you started here. Recoverable for seven days — `restore` brings one back — which is why this is offered and `purge` is not.',
         stop: 'Only sessions you started here. Anything else belongs to somebody who is probably still using it. Collect the output with fleet_read_log FIRST — stopping a session throws its console output away.',
+        endrunner: 'Collect what you need from its sessions with fleet_read_log BEFORE ending it: every session on it goes with it, and their output with them. A Mac that is only busy is waited out, not ended.',
         peek: 'How you find out whether work is done. There is no completion signal; reading the pane is the signal.',
       };
       const description = [OVERRIDE[verb]?.description || def.summary || verb, notes[verb]].filter(Boolean).join(' ');

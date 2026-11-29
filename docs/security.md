@@ -785,6 +785,15 @@ permanent box"), so two more routes carry something through the coordinator.
   dispatches there with the person's own token, which is a dispatch the person
   could have made themselves and one the device's own screen names. It cannot
   make the device send it the token: the dispatch goes to `api.github.com`.
+- **`POST /api/runners/cancel`** gives the signed-in person which Actions run
+  a runner of theirs is, so a device holding its own GitHub sign-in can end it
+  early (`endrunner` does the same through a box). Only the runner's owner is
+  answered, admins included, and somebody else's runner, a name that is not a
+  runner and one that has gone get the same refusal, so it says nothing about
+  which runners exist. Nothing in it is a credential. A compromised
+  coordinator can name another run, and the device then cancels a run the
+  person's own token can cancel, which is something the person could have
+  done themselves; it cannot make the device send it the token.
 - **`/api/github/device`** relays a phone's GitHub sign-in to the minting
   Worker. The code GitHub sends back passes through the coordinator's callback,
   and is useless without the PKCE verifier, which is only on the phone and in

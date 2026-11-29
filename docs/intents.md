@@ -139,6 +139,7 @@ and "dead host" is the one it retries.
 | `renew` | `provider`, `clientId`, `refresh`, `client` | ✅ | `/renew <provider> <client-id> <refresh> <secret>` |
 | `exchange` | `provider` (`github`\|`cloudflare`), `code`, `clientId`, `origin` | ✅ | sidecar-local — refused for a person before the code is spent: their GitHub is finished by the minter for their phone ([vault.md](./vault.md)) |
 | `provision` | `platform` (`macos`\|`windows`\|`linux`\|`android`), `minutes?` (5–350), `ticket`, `repo?` (v6), `image?` (one of `RUNNER_IMAGES` for that platform, v16) | ✅ | `/provision <platform> [minutes] [--image <image>]` |
+| `endrunner` | `runner` (a runner's name, `gha-…`, v23), `repo` (`owner/repo`, v23), `run` (an Actions run id, v23) | ✅ | `/endrunner <owner/repo> <run>` — cancels the run with the asking person's own GitHub sign-in from their vault; `repo` and `run` are the coordinator's, from the runner's enrolment. Sent to a permanent machine with that person's connection, never to the runner. Owner only. See [runner-central.md](./runner-central.md#ending-a-runner-early) |
 | `runnerrepo` | `repo` (`owner/repo`, v6) | | `/runnerrepo <owner/repo>` |
 | `linkrepo` | `role` (`archive`\|`runners`\|`templates`, v11), `repo` (`owner/repo`, v11) | | `/linkrepo <role> <owner/repo>` |
 | `setuptoken` | `code?` (secret), `reply?` (a P-256 public key), `kind?` (`token`\|`login`, v15) | ✅ | `/setuptoken` starts `claude setup-token` in a pane and returns the sign-in page; `/setuptoken <code> <reply>` finishes it and returns the token sealed to `reply`. `--login` (`kind: login`) makes the whole `claude auth login` sign-in instead, which Remote Control needs, read from its own directory only and sealed to `reply` as `signIn` |
@@ -165,6 +166,16 @@ before a repository is saved — public, reached by the Fleetwright GitHub App
 with Actions write, and which runner workflows it carries — asked with the
 person's own GitHub connection and changing nothing. See
 [runner-central.md](./runner-central.md#your-own-runner-repository).
+
+`endrunner` is `provision` run backwards, and holds to the same rule: the
+caller says which runner and nothing else. `repo` and `run` are set by the
+coordinator from the runner's enrolment, the repository and the run GitHub's
+own job token named when it joined, and replace anything that arrived, so a
+caller cannot point a person's GitHub connection at a run of its choosing.
+Only the runner's owner may ask, an admin included; somebody else's runner, a
+name that is not a runner and one that has gone are refused alike
+(`unknown_host`), so asking is not a way to learn which exist. A box older
+than 23 is refused by name before anything is sent.
 
 `linkrepo` is `runnerrepo` for any role of a linked repository: `archive`
 (private and writable), `runners` (the runner check itself) or `templates`

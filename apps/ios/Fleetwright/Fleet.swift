@@ -3081,7 +3081,7 @@ struct Fleet {
     /// somebody else is working on).
     static let mcpVerbs = [
         "peek", "start", "channel", "sandbox", "secrets", "resume", "stop", "logs", "files", "readfile",
-        "forget", "verify", "provision", "vmctl", "runnerrepo", "linkrepo", "xoprobe",
+        "forget", "verify", "provision", "vmctl", "endrunner", "runnerrepo", "linkrepo", "xoprobe",
     ]
 
     /// Let an MCP client act as you, on any box, for `days`. `members` are

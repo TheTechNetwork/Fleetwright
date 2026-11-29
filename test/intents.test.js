@@ -54,6 +54,11 @@ test('the verb set is exactly what is documented', () => {
     // decides whether a bump is needed.
     'copyfile',
     'deletefile',
+    // A runner ended before its minutes run out, by cancelling its Actions run
+    // with the owner's own GitHub connection (v23, docs/runner-central.md).
+    // A new verb, versioned as enginesignin is, so an older box is refused by
+    // name before anything is sent.
+    'endrunner',
     // An engine signed in on the machine it runs on, for one member, with the
     // engine's own device code (v22, docs/engines.md). A new verb, and the
     // number with it is how the coordinator knows which boxes have it.
@@ -298,8 +303,10 @@ test('only state-changing verbs are marked mutating', () => {
     // enginesignin starts and ends a sign-in on the box and writes how it
     // ended; its `status` reads, and a verb is mutating or it is not. The key
     // is what stops a retried start beginning a second attempt.
+    // endrunner cancels a runner's run; a retry must not come back as "the run
+    // had already ended" for the one it just cancelled.
     // files/readfile are reads and are deliberately absent.
-    ['answer', 'channel', 'connect', 'copyfile', 'deletefile', 'enginesignin', 'exchange', 'forget', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
+    ['answer', 'channel', 'connect', 'copyfile', 'deletefile', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
   );
   for (const readOnly of ['list', 'status', 'peek', 'health', 'files', 'readfile']) {
     assert.equal(isMutating(readOnly), false, `${readOnly} must not be mutating`);

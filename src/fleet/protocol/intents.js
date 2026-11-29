@@ -536,8 +536,21 @@ export const PVESETUP_STEPS = Object.freeze([
 // grant that names members only to a box that speaks 22, and where such a
 // grant is the only one that covers a request an older box would want signed
 // it refuses, by name, as a machine to update (core.js, `send`).
+//
+// v23, 29 Nov 2026: A RUNNER ENDED BEFORE ITS MINUTES RUN OUT. `endrunner`
+// asks a permanent box holding the person's GitHub connection to cancel the
+// Actions run a runner of theirs is, with that connection, the one that
+// dispatched it: the job ending is the runner's disconnect, and the
+// disconnect retires the host. Before this nothing could end one early, and a
+// machine that turned out to be the wrong one was paid for until its timer
+// ran out. Which run is the coordinator's to say, from the runner's
+// enrolment (`repo` and `run`, set by the fleet), and only the runner's own
+// owner may ask (docs/runner-central.md, "Ending a runner early"). A new verb,
+// which an older host answers `unknown_verb` to; it carries a version all the
+// same, as `enginesignin` does, so the coordinator refuses an older box by
+// name, as a machine to update, before anything is sent.
 /** @type {number} */
-export const PROTOCOL_VERSION = 22;
+export const PROTOCOL_VERSION = 23;
 
 /**
  * The GitHub images each runner platform may run on, newest first, and the
@@ -785,6 +798,15 @@ export const PIN_SENTENCES = Object.freeze({
  * both sides admitted `../x`, which is a path segment rather than a name the
  * moment it is put into `https://api.github.com/repos/…`. */
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+
+/**
+ * A runner's host id, as the coordinator derives it at enrolment and `status`
+ * names it: `gha-`, the repository with every run of anything but letters and
+ * digits made one hyphen, the Actions run id and the attempt (fleet-do.js,
+ * `/api/enroll/actions`). Its shape and nothing more: whether one is a runner
+ * that exists, and whose, is the coordinator's enrolment to say.
+ */
+export const RUNNER_HOST_RE = /^gha-[A-Za-z0-9-]{1,150}-\d{1,20}-\d{1,4}$/;
 
 /**
  * What a linked repository is FOR. One word on each link, because the three
@@ -1910,6 +1932,64 @@ export const VERBS = Object.freeze({
     summary:
       'Work a machine from your own hypervisor: reboot it, extend it (up to 350 minutes from when it was made), resize ' +
       'it (vCPUs and memory, which restarts it), or stop it, which removes it and everything on it. Yours only.',
+  },
+
+  // ENDING A RUNNER BEFORE ITS MINUTES RUN OUT (v23). A runner is a GitHub
+  // Actions job that sleeps for the minutes it was asked for, and until this
+  // nothing could end one early: a machine that turned out to be the wrong
+  // one was paid for until its timer ran out.
+  //
+  // HOW IT ENDS is the run being cancelled, with the asking person's own
+  // GitHub connection, the credential that dispatched it (`provision`). The
+  // job ending is the runner's disconnect, and the disconnect already retires
+  // the host, so nothing else is cleaned up and nothing new can be left behind.
+  //
+  // SENT TO A PERMANENT BOX, NEVER TO THE RUNNER. The box holds the person's
+  // connection; the runner holds none, and a machine asked to end itself
+  // would be trusted to say it had.
+  //
+  // WHICH RUN is the coordinator's to say, never the caller's: `repo` and
+  // `run` are read from the runner's enrolment, which GitHub's own job token
+  // made, and replace anything that arrived. A caller names the runner and
+  // nothing else, so this cannot be pointed at a run in somebody else's
+  // repository. On the wire for the reason `provision.repo` is: the box
+  // validates every field it is given.
+  endrunner: {
+    params: {
+      runner: {
+        type: 'text',
+        required: true,
+        max: 180,
+        pattern: RUNNER_HOST_RE,
+        shapeName: 'a runner’s name (gha-…)',
+        since: 23,
+        describe: 'The runner to end, by its name as status shows it (gha-…). Yours only.',
+      },
+      repo: {
+        type: 'text',
+        required: false,
+        max: 161,
+        pattern: REPO_RE,
+        shapeName: 'owner/repo',
+        since: 23,
+        setBy: 'fleet',
+        describe: 'Set by the coordinator from the runner’s enrolment: the repository its job runs in. Anything sent here is replaced.',
+      },
+      run: {
+        type: 'text',
+        required: false,
+        max: 20,
+        pattern: /^\d{1,20}$/,
+        shapeName: 'an Actions run id',
+        since: 23,
+        setBy: 'fleet',
+        describe: 'Set by the coordinator from the runner’s enrolment: the Actions run it is. Anything sent here is replaced.',
+      },
+    },
+    mutating: true,
+    summary:
+      'End a temporary machine now, before its minutes run out: its GitHub Actions run is cancelled with your own ' +
+      'GitHub connection, the machine is destroyed and every session on it goes with it. Yours only.',
   },
 
   // A POOL'S PAGE THROUGH A BOX THAT HOLDS ITS TOKEN, for a phone that cannot

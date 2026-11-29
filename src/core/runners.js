@@ -1,4 +1,4 @@
-// Asking GitHub for a machine, with the asking person's own token.
+// Asking GitHub for a machine, and ending one early, with the asking person's own token.
 //
 // WHICH CREDENTIAL, AND WHY IT IS THIS ONE
 //
@@ -22,7 +22,7 @@
 // made themselves, from a repository they can already run workflows in. It
 // cannot exceed them, so nothing here has to be careful on their behalf.
 //
-// The token never leaves this process. It authenticates two calls to
+// The token never leaves this process. It authenticates the calls to
 // api.github.com and is not passed to the workflow, not written to the run, and
 // not readable from the runner — the machine that comes up authenticates to the
 // fleet with its own key and to Claude with the repository's API key.
@@ -216,6 +216,79 @@ export async function dispatchRunner({
   } catch (e) {
     return { ok: false, message: `Could not reach GitHub: ${/** @type {Error} */ (e).message}` };
   }
+}
+
+/**
+ * End a runner before its minutes run out, by cancelling the Actions run it is.
+ *
+ * WITH THE SAME TOKEN THAT DISPATCHED IT, the asking person's own, for the
+ * reason the dispatch uses it: a cancel made with it is one they could have
+ * made themselves on github.com, so nothing here has to be careful on their
+ * behalf. The job ending is the runner's disconnect, and the disconnect
+ * retires the host, so this is the whole of ending one.
+ *
+ * NEVER THROWS, like dispatchRunner, and for the same reason: each failure is
+ * something a person can act on, and the message names it. Never the token.
+ *
+ * WHAT IT SAYS IS WHAT GITHUB SAID, and no more (C-5). 202 is GitHub taking
+ * the cancel, not the machine being gone: GitHub stops the job, and the
+ * runner leaves the fleet when it does. 409 is a run that is no longer
+ * running, so nothing was cancelled, and it says the run had already ended
+ * rather than that this ended it.
+ *
+ * @param {{ repo: string, run: string|number, token: string, fetchImpl?: typeof globalThis.fetch }} args
+ * @returns {Promise<{ ok: true, state: 'cancelling'|'ended', message: string } | { ok: false, message: string }>}
+ */
+export async function cancelRunner({ repo, run, token, fetchImpl = fetch }) {
+  // CHECKED AGAIN HERE, as dispatchRunner checks its repository: both go
+  // into a URL path, and this is reachable from a command registry anything
+  // on the box can type into.
+  if (!REPO_RE.test(String(repo || ''))) {
+    return { ok: false, message: 'The runner’s repository is not a valid owner/repo, so nothing was asked of GitHub.' };
+  }
+  const id = String(run ?? '');
+  if (!/^\d{1,20}$/.test(id)) {
+    return { ok: false, message: 'That is not an Actions run id, so nothing was asked of GitHub.' };
+  }
+  let res;
+  try {
+    res = await fetchImpl(`https://api.github.com/repos/${repo}/actions/runs/${id}/cancel`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28',
+        'user-agent': 'fleetwright',
+      },
+      signal: AbortSignal.timeout(DISPATCH_TIMEOUT_MS),
+    });
+  } catch (e) {
+    return { ok: false, message: `Could not reach GitHub, so the run was not cancelled: ${/** @type {Error} */ (e).message}` };
+  }
+  if (res.status === 202) {
+    return { ok: true, state: 'cancelling', message: `GitHub was asked to cancel run ${id} in ${repo}, and took it.` };
+  }
+  if (res.status === 409) {
+    return { ok: true, state: 'ended', message: `Run ${id} in ${repo} had already ended, so there was nothing to cancel.` };
+  }
+  if (res.status === 401) return { ok: false, message: refusal(res, `run ${id} in ${repo}`) };
+  if (res.status === 403) {
+    return {
+      ok: false,
+      message:
+        `GitHub refused to cancel run ${id} in ${repo} (403). The connection is missing Actions write on that repository: ` +
+        'open the Fleetwright installation on github.com and check the repository is selected and the permission granted.',
+    };
+  }
+  if (res.status === 404) {
+    return {
+      ok: false,
+      message:
+        `GitHub answered 404 for run ${id} in ${repo}. The repository is not one this connection can see, ` +
+        'or the run is gone. It ends by itself when its minutes run out.',
+    };
+  }
+  return { ok: false, message: `GitHub answered ${res.status} to cancelling run ${id} in ${repo}. Try again, or cancel it on github.com.` };
 }
 
 /**

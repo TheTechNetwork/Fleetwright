@@ -2762,13 +2762,14 @@ const OPENAPI = JSON.stringify({
                       "xolook",
                       "xoact",
                       "vmlogin",
-                      "enginesignin"
+                      "enginesignin",
+                      "endrunner"
                     ]
                   },
                   "params": {
                     "type": "object",
                     "additionalProperties": true,
-                    "description": "The verb's parameters. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it."
+                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-\u2026); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it."
                   },
                   "actor": {
                     "type": "string"
@@ -4854,6 +4855,51 @@ const OPENAPI = JSON.stringify({
           },
           "422": {
             "description": "nowhere to start one: no runner repository is set for you or for the fleet"
+          }
+        }
+      }
+    },
+    "/api/runners/cancel": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "End a runner of yours from your own device",
+        "description": "Says which GitHub Actions run a temporary machine of yours is, so that a caller holding its own GitHub sign-in can end it early: `repo` and `run` are what to send GitHub's `POST /repos/{repo}/actions/runs/{run}/cancel` with that sign-in. GitHub answers 202 when it accepts, and 409 when the run has already ended. The runner goes when its job ends, and every session on it goes with it. Only the runner's owner is told, admins included: somebody else's runner, a name that is not a runner and one that has gone are all refused with `unknown_host` in the same words. Nothing in the answer is a credential. The `endrunner` verb does the same through a permanent box holding your GitHub connection. See docs/runner-central.md.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "runner"
+                ],
+                "properties": {
+                  "runner": {
+                    "type": "string",
+                    "pattern": "^gha-[A-Za-z0-9-]{1,150}-\\d{1,20}-\\d{1,4}$",
+                    "description": "the runner's name, as status shows it"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`runner`, `repo`, `run` and `text`"
+          },
+          "400": {
+            "description": "not a runner's name"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not signed in as a person"
+          },
+          "422": {
+            "description": "`unknown_host`: not a runner of yours that is still in the fleet; `no_run`: yours, but it joined before the fleet kept which run it is"
           }
         }
       }

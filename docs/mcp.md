@@ -221,6 +221,18 @@ coordinator that predates the route, a box with your GitHub connection
 dispatches, as before. The hosted server has no token of yours and always asks
 a box.
 
+**And `fleet_endrunner` ends one early**, for the same reason a session can
+stop what it started: a runner that turned out to be the wrong machine is
+otherwise paid for until its minutes run out. It names the runner and nothing
+else; the fleet says which Actions run that is, and only to the runner's
+owner. With a GitHub token on your computer it asks `/api/runners/cancel` and
+cancels the run itself, as you; without one, or against a coordinator that
+predates the route, a box with your GitHub connection cancels it. Either way
+the reply says GitHub was asked and took it, or that the run had already
+ended, never that the machine is gone: it goes when its job does, within about
+a minute, and every session on it with it. Collect a session's log first. A
+Mac that is only busy booting a simulator is waited out, not ended.
+
 (`update` and `forget` were deliberately taken **off** this list: `update`
 because `KillMode=process` means it ends nobody's work, and `forget` because
 the seven-day bin made it the recoverable one — `DEFAULT_DENY` in

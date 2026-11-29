@@ -20,7 +20,7 @@
 // Framing is newline-delimited JSON, which is what the stdio transport uses.
 
 import { toolsFor, verbOfTool, DEFAULT_DENY } from './tools.js';
-import { dispatchRunner } from '../core/runners.js';
+import { dispatchRunner, cancelRunner } from '../core/runners.js';
 import { describeRunnerAuth } from '../core/runner-auth-words.js';
 import { oneLine, LABEL_RE } from '../core/text.js';
 import { hostReported, rcLink } from '../fleet/coordinator/core.js';
@@ -912,6 +912,10 @@ export class McpServer {
       'one job, belongs to whoever started it, and is destroyed when its job ends — taking any session',
       'on it with it. It is never chosen for you, so reaching one means naming it. Work left running',
       'there is not saved anywhere and is billed until the runner expires.',
+      'A runner of yours you no longer need is ended with fleet_endrunner, naming it in `runner`: its run is',
+      'cancelled with your own GitHub connection, and it goes within about a minute with every session on it.',
+      'Collect what you need with fleet_read_log first. A Mac that is only busy (a simulator booting, above) is',
+      'waited out, not ended.',
       '',
       'TAGS PICK A KIND OF MACHINE. Pass `tag: "macos"` or `tag: "linux"` and the fleet finds a permanent',
       'host carrying it. If the only match is temporary you are told its name rather than sent there — a',
@@ -1186,6 +1190,14 @@ export class McpServer {
       if (here) return here;
     }
 
+    // ENDING A RUNNER FROM THIS COMPUTER, with the person's own GitHub
+    // sign-in here, so no box has to hold it. See #cancelHere; anything it
+    // cannot do falls through to the box path, as provision's does.
+    if (tool.verb === 'endrunner' && this.githubToken && !host) {
+      const here = await this.#cancelHere(params);
+      if (here) return here;
+    }
+
     // A SESSION ON A TASK, named by its id alone (docs/tasks.md). The words,
     // the assignee and the branch are the task's own, read from the fleet and
     // sent as the start's parameters, so an agent names the task and does not
@@ -1402,6 +1414,64 @@ export class McpServer {
       `Asked GitHub for a ${params.platform} machine${sent.image ? ` on ${sent.image}` : ''} from ${plan.repo}, as you, from this computer. ` +
         'It takes a few minutes to boot and then appears in the fleet as a host of yours; fleet_list shows it ' +
         'when it has joined.',
+    );
+  }
+
+  /**
+   * End a runner from this computer, as the person, with no permanent box.
+   *
+   * The coordinator says which run it is, and only to its owner
+   * (`/api/runners/cancel`); the cancel is made here with the person's own
+   * GitHub token, which never leaves this computer, by the function a box
+   * uses (cancelRunner), so both ask GitHub the same question.
+   *
+   * Null when it cannot even begin: no token here, or a coordinator too old
+   * to serve the route. The caller then sends the verb, and a box with the
+   * person's connection does it.
+   *
+   * @param {Record<string, any>} params
+   */
+  async #cancelHere(params) {
+    let token = null;
+    try {
+      token = await /** @type {() => any} */ (this.githubToken)();
+    } catch {
+      token = null;
+    }
+    if (!token) return null;
+    /** @type {any} */
+    let plan;
+    try {
+      const res = await this.fetch(`${this.coordinator}/api/runners/cancel`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${this.credential}` },
+        body: JSON.stringify({ runner: params.runner }),
+      });
+      if (res.status === 404) return null;
+      if (res.status === 401 || res.status === 403) {
+        return this.#text('this credential was refused — it may have been revoked from the app', true);
+      }
+      plan = await res.json();
+    } catch (e) {
+      return this.#text(describeFailure(e), true);
+    }
+    if (plan?.ok !== true) return this.#text(String(plan?.text || 'The fleet would not say which run that runner is.'), true);
+    const done = await cancelRunner({
+      repo: plan.repo,
+      run: plan.run,
+      token: String(token),
+      fetchImpl: (url, init) => this.fetch(url, init),
+    });
+    if (!done.ok) return this.#text(String(done.message), true);
+    // WHAT IS KNOWN, AND NOT MORE (C-5): GitHub took the cancel, or the run
+    // had already ended. Neither is the machine having gone, which is the
+    // fleet's to see when its job ends.
+    return this.#text(
+      done.state === 'ended'
+        ? `${plan.runner}'s run (${plan.run} in ${plan.repo}) had already ended, so there was nothing to cancel. ` +
+            'It leaves the fleet as its job finishes, if it has not already.'
+        : `Asked GitHub to cancel ${plan.runner}'s run (${plan.run} in ${plan.repo}), as you, from this computer, and GitHub took it. ` +
+            'It goes within about a minute, and every session on it goes with it.',
     );
   }
 

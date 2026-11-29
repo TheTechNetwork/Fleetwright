@@ -172,6 +172,20 @@ const DELEGATION_MEMBERS_PROTOCOL = 22;
  */
 const ENGINE_SIGNIN_PROTOCOL = 22;
 /**
+ * The protocol a box must speak to end a runner by cancelling its Actions run
+ * (`endrunner`, intents.js, v23). An older one answers `unknown_verb`.
+ */
+const END_RUNNER_PROTOCOL = 23;
+/**
+ * What somebody is told who names a runner they cannot end: somebody else's,
+ * a name that is not a runner, and one that has gone, in the same words, so
+ * asking is not a way to learn which runners exist or whose they are.
+ *
+ * @param {string} runner
+ */
+const NO_SUCH_RUNNER = (runner) =>
+  `${runner} is not a temporary machine of yours that is still in the fleet, so there is nothing of yours to end.`;
+/**
  * How long a task's lock is kept for a start whose box never answered, PAST
  * THE TIME THE START ITSELF IS WAITED FOR (`intentTimeoutMs`). After it the
  * start is taken not to have happened; a session that did start is taken up
@@ -4295,6 +4309,9 @@ export class CoordinatorCore {
           `${spec.params?.name ? ` ${spec.params.name}` : ''}` +
           `${spec.params?.provider ? ` ${spec.params.provider}` : ''}` +
           `${spec.params?.scope === 'host' ? ' for the box itself' : ''}` +
+          // WHICH RUNNER, for an ending: the name as asked, and never a run
+          // or a repository, which are the coordinator's to fill in.
+          `${spec.verb === 'endrunner' && typeof shaped.params.runner === 'string' ? ` ${shaped.params.runner}` : ''}` +
           `${spec.verb === 'enginesignin' ? ` ${shaped.params.action} of ${shaped.params.engine} for ${shaped.params.member}` : ''}`,
       });
     }
@@ -4457,6 +4474,19 @@ export class CoordinatorCore {
     }
     if (spec.verb === 'provision' && (shaped.params.platform === 'vm' || shaped.params.platform === 'lab')) return this.#provisionVm(spec, shaped.params);
     if (spec.verb === 'vmctl') return this.#vmctl(spec, shaped.params);
+    // ENDING A RUNNER (v23): which run it is, read from its enrolment and
+    // never from the caller, and only for the person whose runner it is.
+    // `repo` and `run` are replaced whatever arrived. Then it is placed as
+    // `provision` is, on a permanent box holding that person's connection.
+    if (spec.verb === 'endrunner') {
+      // Recorded above with the other intents, with which runner was named,
+      // before this refuses or places anything: a refused attempt is the
+      // one an audit wants. An event of its own would be a kind neither
+      // phone has a word for.
+      const found = this.#runnerToEnd(spec.requester, String(shaped.params.runner));
+      if (found.ok === false) return found;
+      spec = { ...spec, params: { runner: found.runner, repo: found.repo, run: found.run } };
+    }
     if (spec.verb === 'xolook' || spec.verb === 'xoact') return this.#poolPage(spec, shaped.params);
     if (spec.verb === 'provision') {
       const imageProblem = runnerImageProblem(shaped.params.platform, shaped.params.image);
@@ -4508,7 +4538,7 @@ export class CoordinatorCore {
       // and move on only when the whole answer was "not connected for you
       // here", which is a reply that dispatched nothing. Anything else — a
       // dispatch, a refusal from GitHub — is the answer.
-      if ((spec.verb === 'provision' || spec.verb === 'runnerrepo' || spec.verb === 'linkrepo') && placement.code === 'ambiguous_host') {
+      if ((spec.verb === 'provision' || spec.verb === 'runnerrepo' || spec.verb === 'linkrepo' || spec.verb === 'endrunner') && placement.code === 'ambiguous_host') {
         return this.#askEachBox(spec);
       }
       // `why` rides beside a host_unavailable code (scheduler.js
@@ -7550,6 +7580,21 @@ export class CoordinatorCore {
           `Update fleetwright on ${host?.hostId}, or pick another machine.`,
       };
     }
+    // ENDING A RUNNER, which an older box would answer `unknown_verb` to:
+    // said here as which machine and what to do about it, before anything is
+    // sent, the way an engine sign-in is.
+    if (spec.verb === 'endrunner') {
+      const speaks = Number(host?.health?.protocol);
+      if (Number.isInteger(speaks) && speaks >= END_RUNNER_PROTOCOL) return null;
+      return {
+        ok: false,
+        error: { code: 'host_outdated' },
+        text:
+          `${host?.hostId} is too old to end a runner. It speaks protocol ` +
+          `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${END_RUNNER_PROTOCOL}. ` +
+          `Update fleetwright on ${host?.hostId}, or name another machine with your GitHub connection.`,
+      };
+    }
     // A RELAY, which dropped would answer for the machine's own network, or
     // begin a job that has no way to Xen Orchestra.
     if ((spec.verb === 'xoprobe' || spec.verb === 'xosetup') && spec.params?.relay) {
@@ -7682,11 +7727,13 @@ export class CoordinatorCore {
       .sort((a, b) => a.hostId.localeCompare(b.hostId));
     /** @type {string[]} */
     const skipped = [];
+    let askedAny = false;
     for (const host of boxes) {
       if (this.#cannotCarry(host, spec)) {
         skipped.push(`${host.hostId} (needs updating)`);
         continue;
       }
+      askedAny = true;
       let answer;
       try {
         answer = explainUnknownVerb(await this.send(host, spec), host);
@@ -7701,6 +7748,18 @@ export class CoordinatorCore {
         continue;
       }
       return { ...answer, hostId: host.hostId };
+    }
+    // NOT ASKED IS NOT "NOT CONNECTED", for ending a runner: when every box
+    // was too old to be sent it, none was asked about GitHub, and telling the
+    // person to connect it would send them to fix the wrong thing (C-5).
+    if (spec.verb === 'endrunner' && !askedAny) {
+      return {
+        ok: false,
+        error: { code: 'host_outdated' },
+        text:
+          `None of the permanent boxes that could ask GitHub for you is new enough to end a runner: ${skipped.join(', ')}. ` +
+          `It needs protocol ${END_RUNNER_PROTOCOL}. Update one and ask again; until then the runner ends when its minutes run out.`,
+      };
     }
     if (spec.verb === 'mint') {
       // SAID AS WHICH HALF IS MISSING, because they are fixed by different
@@ -7722,7 +7781,9 @@ export class CoordinatorCore {
         `None of the permanent boxes could ask GitHub for you: ${skipped.join(', ')}. ` +
         (spec.verb === 'linkrepo'
           ? 'Connect GitHub in the app — the repository is checked with your own connection — and ask again.'
-          : 'Connect GitHub in the app — it is your own connection that starts the machine — and ask again.'),
+          : spec.verb === 'endrunner'
+            ? 'Connect GitHub in the app, or update a box that has it: it is your own connection that cancels the run. Until then the runner ends when its minutes run out.'
+            : 'Connect GitHub in the app — it is your own connection that starts the machine — and ask again.'),
     };
   }
 
@@ -7880,6 +7941,109 @@ export class CoordinatorCore {
       text:
         `Start it by dispatching ${RUNNER_WORKFLOWS[platform]} in ${minted.repository} with your own GitHub sign-in. ` +
         'The ticket is good once, for forty-five minutes.',
+    };
+  }
+
+  /**
+   * Which Actions run a runner is, for the person whose runner it is: the
+   * part of `endrunner` that does not need a box, shared by the verb and by
+   * `prepareRunnerCancel` as `#mintRunnerTicket` is shared by the two ways a
+   * runner starts.
+   *
+   * ITS OWNER ONLY, admins included. A runner bills the person who asked for
+   * it and runs their sessions; ending somebody else's is ending their work,
+   * which an admin does by removing the host, not by spending their own
+   * GitHub connection on another person's run (which GitHub would refuse
+   * anyway, unless the admin could reach that repository).
+   *
+   * THE SAME REFUSAL for somebody else's runner, a name that is not a runner
+   * and one that has gone (NO_SUCH_RUNNER), so this is not an oracle for
+   * which runners exist.
+   *
+   * WHICH RUN, from the enrolment: the repository GitHub's job token named
+   * (`enrolledBy`, `actions:owner/repo`) and the run id it named (`runId`),
+   * never parsed back out of the runner's name.
+   *
+   * @param {{ email?: string|null }|null|undefined} requester
+   * @param {string} runner
+   * @returns {{ ok: true, owner: string, runner: string, repo: string, run: string }
+   *   | { ok: false, error: { code: string }, text: string }}
+   */
+  #runnerToEnd(requester, runner) {
+    const owner = String(requester?.email || '').toLowerCase();
+    if (!owner) {
+      return {
+        ok: false,
+        error: { code: 'not_signed_in' },
+        text:
+          'A runner is ended by the person it belongs to, so this needs a signed-in identity. ' +
+          'Sign in on a device and use its credential rather than the fleet-wide admin token.',
+      };
+    }
+    const name = String(runner || '');
+    const enrolled = this.hostIds?.get(name);
+    const by = String(enrolled?.enrolledBy || '');
+    if (
+      !enrolled || enrolled.revokedAt || !enrolled.ephemeral || !by.startsWith('actions:') ||
+      String(enrolled.owner || '').toLowerCase() !== owner
+    ) {
+      return { ok: false, error: { code: 'unknown_host' }, text: NO_SUCH_RUNNER(name) };
+    }
+    const repo = by.slice('actions:'.length);
+    const run = typeof enrolled.runId === 'string' ? enrolled.runId : '';
+    // THEIRS, AND NOT ENDABLE FROM HERE: a runner that joined before the
+    // fleet kept the run it is. Said only to its owner, so it tells nobody
+    // anything about a runner that is not theirs.
+    if (!REPO_RE.test(repo) || !/^\d{1,20}$/.test(run)) {
+      return {
+        ok: false,
+        error: { code: 'no_run' },
+        text:
+          `${name} joined before the fleet kept which Actions run it is, so it cannot be ended from here. ` +
+          `Cancel its run on github.com in ${REPO_RE.test(repo) ? repo : 'its runner repository'}, or it ends by itself when its minutes run out.`,
+      };
+    }
+    return { ok: true, owner, runner: name, repo, run };
+  }
+
+  /**
+   * Everything a person's own device needs to end a runner of theirs itself:
+   * which run to cancel, for a phone or a computer holding its own GitHub
+   * sign-in, the way `prepareRunnerDispatch` gives one what to dispatch.
+   *
+   * Nothing in the answer is a credential. The repository and the run are
+   * what anybody who can read a public runner repository's Actions page can
+   * already see; what this adds is that the coordinator says which one is
+   * the person's runner, and only to them.
+   *
+   * @param {{ email?: string|null }|null} requester
+   * @param {{ runner?: unknown }|null} body
+   * @returns {Promise<Record<string, any>>}
+   */
+  async prepareRunnerCancel(requester, body) {
+    const shaped = checkParams('endrunner', { runner: body?.runner });
+    if (shaped.ok === false) return { ok: false, error: { code: 'bad_params' }, text: shaped.error };
+    // RECORDED AS THE VERB IS, before the answer, refused or not, and with
+    // the same kind (`intent`, verb `endrunner`), which both phones already
+    // label: who asked, and which runner.
+    if (requester?.email) {
+      this.record({
+        event: 'intent',
+        verb: 'endrunner',
+        actor: requester.email,
+        text: `${requester.email} asked for endrunner ${shaped.params.runner} from their own device`,
+      });
+    }
+    const found = this.#runnerToEnd(requester, String(shaped.params.runner));
+    if (found.ok === false) return found;
+    return {
+      ok: true,
+      runner: found.runner,
+      repo: found.repo,
+      run: found.run,
+      text:
+        `End it by cancelling run ${found.run} in ${found.repo} with your own GitHub sign-in. ` +
+        `${found.runner} goes within about a minute of the run ending, and every session on it goes with it.`,
     };
   }
 
