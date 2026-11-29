@@ -201,6 +201,20 @@ test('every session row says its state in a word and a glyph, never colour alone
   }
 });
 
+test('a broken session is listed where the headline points: after a question, before the calm ones', () => {
+  // The headline says "One session broke". It was the bottom row, under a
+  // stopped and a finished one, for the reader to hunt for.
+  const broken = { ...WORKING, name: 'cc-grey-stoat', title: 'fix the flaky upload test', status: 'error' };
+  const stopped = { ...WORKING, name: 'cc-plain-heron', title: 'nightly dependency audit', status: 'stopped' };
+  const finished = { ...WORKING, name: 'cc-calm-wren', title: 'write the release notes', status: 'ended' };
+  const html = render(<Wall sessions={[finished, stopped, WORKING, broken, WAITING]} />);
+  const at = (/** @type {string} */ s) => html.indexOf(s);
+  assert.ok(at('Resume this session') < at('fix the flaky upload test'), 'the question still comes first');
+  for (const calm of ['refactor the billing importer', 'nightly dependency audit', 'write the release notes']) {
+    assert.ok(at('fix the flaky upload test') < at(calm), `the broken session is listed after "${calm}"`);
+  }
+});
+
 test('a waiting session is asked about first, above everything else', () => {
   const html = render(<Wall sessions={[WORKING, WAITING]} />);
   assert.ok(

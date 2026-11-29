@@ -9,19 +9,31 @@
 // NEVER COLOUR ALONE (docs/psychology.md §5). Every entry carries a word and a
 // glyph; the tint only agrees with what those already say.
 
-/** What a session is doing, in the words a person should see. */
+/**
+ * What a session is doing, in the words a person should see.
+ *
+ * `rank` is the order of the list, and TROUBLE COMES FORWARD: waiting, then
+ * broken, then the calm ones. Broken was ranked last, under stopped and
+ * finished, so the headline said "One session broke" and the session it
+ * named was the bottom row of the list, for the reader to hunt for. It now
+ * sits directly under anything asking.
+ *
+ * Directly under, and still a row. A broken session is not asking a question,
+ * and on this page a card means something is asking; its word and its tone
+ * are what bring it forward, not a surface. Do not give it a card.
+ */
 export const SESSION_STATES = {
   waiting: { word: 'Waiting for you', glyph: '!', tone: 'attention', rank: 0 },
-  working: { word: 'Working', glyph: '>', tone: 'active', rank: 1 },
+  broken: { word: 'Broken', glyph: 'x', tone: 'bad', rank: 1 },
+  working: { word: 'Working', glyph: '>', tone: 'active', rank: 2 },
   // AT ITS OWN PROMPT: finished, or between things, and needing nothing. Not
   // "finished", because a session between two steps looks exactly the same,
   // and not "working", which is what every running session was called here
   // while the phones had learned to tell the two apart. The same words the
   // phones' stateSentence uses, so the console and the apps agree.
-  ready: { word: 'At its prompt', glyph: '.', tone: 'idle', rank: 2 },
-  stopped: { word: 'Stopped', glyph: '=', tone: 'idle', rank: 3 },
-  finished: { word: 'Finished', glyph: 'o', tone: 'idle', rank: 4 },
-  broken: { word: 'Broken', glyph: 'x', tone: 'bad', rank: 5 },
+  ready: { word: 'At its prompt', glyph: '.', tone: 'idle', rank: 3 },
+  stopped: { word: 'Stopped', glyph: '=', tone: 'idle', rank: 4 },
+  finished: { word: 'Finished', glyph: 'o', tone: 'idle', rank: 5 },
 };
 
 /**
