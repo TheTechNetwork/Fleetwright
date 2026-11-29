@@ -843,6 +843,12 @@ struct HostView: View {
                         .map { $0.onOwnBox ? SandboxWords.ownHostLink($0.providerName) : SandboxWords.hostLink($0.providerName) }
                 }
             }
+            // YOUR OWN RUNNER ENDS HERE, before its minutes run out: GitHub
+            // is asked to cancel its run, and it asks first (EndRunner.swift).
+            // Only a runner of the person signed in, still enrolled (C-2).
+            if EndRunnerWords.offered(enrolled, hostId: hostId, signedInAs: settings.signedInAs) {
+                EndRunnerControl(settings: settings, hostId: hostId)
+            }
             // ONE STEP AT A TIME, AND ONLY THE ONE YOU ARE ON.
             //
             // This showed all three at once — a Reboot button, a PIN field, a
