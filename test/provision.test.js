@@ -883,7 +883,8 @@ test('a job that presents a ticket enrols as that person’s runner, once', asyn
     else process.env.FLEETWRIGHT_ACTIONS_REPOS = repos;
   });
 
-  const c = new Coordinator({});
+  const stateFile = join(mkdtempSync(join(tmpdir(), 'provision-enrol-')), 'state.json');
+  const c = new Coordinator({ stateFile });
   const port = await c.listen(0, '127.0.0.1');
   t.after(() => c.close());
 
@@ -908,6 +909,33 @@ test('a job that presents a ticket enrols as that person’s runner, once', asyn
   // key.
   assert.equal(first.hostId, 'gha-me-runners-99-1');
   assert.equal(c.core.hostIds.get('gha-me-runners-99-1')?.owner, 'eli@example.com');
+  // WHOSE, as the actor of the event, so only they and an admin see it, as
+  // the Worker's copy records it.
+  assert.equal(c.core.events.find((e) => e.event === 'host.enrolled')?.actor, 'eli@example.com');
+
+  // WHICH RUN IT IS, kept with the enrolment and through a restart, so its
+  // owner can end it early: asked of a coordinator that has only the saved
+  // state, the owner is told the run, and anybody else is told nothing.
+  const back = new Coordinator({ stateFile });
+  back.loadState();
+  const backPort = await back.listen(0, '127.0.0.1');
+  t.after(() => back.close());
+  /** @param {string} email */
+  const cancel = async (email) => {
+    const { token: credential } = await back.core.clients.issue('a phone', { email });
+    const res = await fetch(`http://127.0.0.1:${backPort}/api/runners/cancel`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${credential}` },
+      body: JSON.stringify({ runner: 'gha-me-runners-99-1' }),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const owners = await cancel('eli@example.com');
+  assert.equal(owners.status, 200, owners.body.text);
+  assert.deepEqual([owners.body.repo, owners.body.run], ['me/runners', '99']);
+  const strangers = await cancel('mallory@example.com');
+  assert.deepEqual([strangers.status, strangers.body.error?.code], [422, 'unknown_host']);
+  assert.equal(JSON.stringify(strangers.body).includes('me/runners'), false, 'nothing of the run is told to anybody else');
 
   // And the ticket is spent. A second job presenting it — a re-run, or somebody
   // who read it out of a public run log — is refused.
@@ -1064,6 +1092,29 @@ test('the Worker coordinator does the same, and writes the spent ticket down', a
   assert.equal(fleet.core.hostIds.get(first.hostId)?.owner, 'eli@example.com');
   // Written down, not merely forgotten in memory.
   assert.deepEqual(storage.get('runnerTickets'), []);
+
+  // AND WHICH RUN IT IS, written down with it: a Fleet rebuilt from storage,
+  // as an evicted Durable Object is, tells the owner the run to cancel and
+  // tells anybody else nothing.
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(storage.get('hostIds')?.find((/** @type {any} */ h) => h.hostId === first.hostId)?.runId, '99');
+  const woken = new Fleet(state, { FLEETWRIGHT_ACTIONS_REPOS: 'me/runners' });
+  await new Promise((r) => setTimeout(r, 0));
+  /** @param {string} email */
+  const cancel = async (email) => {
+    const { token: credential } = await woken.core.clients.issue('a phone', { email });
+    const res = await woken.fetch(new Request('https://fleet.example/api/runners/cancel', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${credential}` },
+      body: JSON.stringify({ runner: first.hostId }),
+    }));
+    return { status: res.status, body: /** @type {any} */ (await res.json()) };
+  };
+  const owners = await cancel('eli@example.com');
+  assert.equal(owners.status, 200, owners.body.text);
+  assert.deepEqual([owners.body.runner, owners.body.repo, owners.body.run], [first.hostId, 'me/runners', '99']);
+  const strangers = await cancel('mallory@example.com');
+  assert.deepEqual([strangers.status, strangers.body.error?.code], [422, 'unknown_host']);
 
   const second = await (await enrol()).json();
   assert.equal(second.ok, false);

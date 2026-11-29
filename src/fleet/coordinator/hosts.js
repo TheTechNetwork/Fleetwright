@@ -116,6 +116,8 @@ const NONCE_SECRET_BYTES = 32;
  *   whose it is: a ticket the fleet minted for one dispatch, or a reusable runner
  *   token whoever presses Run workflow spends
  * @property {string} [actorId]  for a RUNNER, the GitHub account id that started its job
+ * @property {string} [runId]  for a RUNNER, the Actions run it is, from GitHub's own job
+ *   token: what `endrunner` cancels (core.js #runnerToEnd)
  */
 
 /**
@@ -290,9 +292,9 @@ export class HostIdentities {
    * dead entries nobody dares delete.
    *
    * @param {{ hostId: string, publicJwk: any, enrolledBy?: string|null, owner?: string|null, readmit?: boolean, boundToThisHost?: boolean, ephemeral?: boolean,
-   *   admittedBy?: 'ticket'|'runner-token'|null, actorId?: string|null }} spec
+   *   admittedBy?: 'ticket'|'runner-token'|null, actorId?: string|null, runId?: string|null }} spec
    */
-  async enrol({ hostId, publicJwk, enrolledBy = null, owner = null, readmit = false, boundToThisHost = false, ephemeral = false, admittedBy = null, actorId = null }) {
+  async enrol({ hostId, publicJwk, enrolledBy = null, owner = null, readmit = false, boundToThisHost = false, ephemeral = false, admittedBy = null, actorId = null, runId = null }) {
     const id = String(hostId || '').trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(id)) {
       return { ok: false, error: 'a host id is letters, digits, dot, dash and underscore' };
@@ -421,6 +423,12 @@ export class HostIdentities {
       // account recorded here (CoordinatorCore#onRunnerMint).
       ...(ephemeral && (admittedBy === 'ticket' || admittedBy === 'runner-token') ? { admittedBy } : {}),
       ...(ephemeral && actorId ? { actorId: String(actorId) } : {}),
+      // WHICH ACTIONS RUN IT IS, kept rather than read back out of its name
+      // when somebody ends it early (`endrunner`): the name is a display
+      // string built from the run id, and a repository whose name ends in
+      // digits and a hyphen would make reading it back a guess. Digits only,
+      // because it becomes part of a URL on GitHub's API.
+      ...(ephemeral && typeof runId === 'string' && /^\d{1,20}$/.test(runId) ? { runId } : {}),
     };
     this.hosts.set(id, host);
     return {

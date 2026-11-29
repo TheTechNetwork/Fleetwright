@@ -553,7 +553,11 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
   // machine as theirs. A box another member enrolled answered a member's
   // runner-repository check with a repository of its own choosing, and was
   // handed the runner ticket for it (core.js #askEachBox).
-  if (verb === 'provision' || verb === 'runnerrepo' || verb === 'linkrepo') {
+  //
+  // AND `endrunner`, which spends the same connection the other way: it
+  // cancels the run a runner of the person's is. Never the runner itself,
+  // which holds no connection and would be trusted to say it had ended.
+  if (verb === 'provision' || verb === 'runnerrepo' || verb === 'linkrepo' || verb === 'endrunner') {
     const permanent = registry.reachable().filter((h) => !h.ephemeral);
     const durable = permanent.filter((h) => mayActFor(h, whose));
     if (!durable.length) {
@@ -565,8 +569,11 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
           : verb === 'linkrepo'
             ? `${describeWhyNoHosts(registry)} A repository is checked with your GitHub connection on a permanent ` +
               'host, and this fleet has none to ask.'
-            : `${describeWhyNoHosts(registry)} A runner is dispatched BY a permanent host, using the GitHub ` +
-              'connection stored there — so a fleet with no permanent host has nothing to ask.',
+            : verb === 'endrunner'
+              ? `${describeWhyNoHosts(registry)} A runner is ended by a permanent host cancelling its run with your ` +
+                'GitHub connection there, and this fleet has none to ask. It still ends when its minutes run out.'
+              : `${describeWhyNoHosts(registry)} A runner is dispatched BY a permanent host, using the GitHub ` +
+                'connection stored there — so a fleet with no permanent host has nothing to ask.',
       };
     }
     if (preferHost) {
@@ -593,7 +600,9 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
       code: 'ambiguous_host',
       reason:
         `Which box should ask for it? ${durable.map((h) => h.hostId).join(', ')}. ` +
-        'It is dispatched with your GitHub connection, so name the host you connected GitHub on.',
+        (verb === 'endrunner'
+          ? 'Its run is cancelled with your GitHub connection, so name the host you connected GitHub on.'
+          : 'It is dispatched with your GitHub connection, so name the host you connected GitHub on.'),
     };
   }
 

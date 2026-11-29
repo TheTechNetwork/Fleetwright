@@ -72,6 +72,7 @@ const BASELINE = Object.freeze({
   xoact: { address: 13, method: 13, args: 13 },
   vmlogin: { name: 1, key: 1 },
   enginesignin: { member: 22, engine: 22, action: 22, reply: 22 },
+  endrunner: { runner: 23, repo: 23, run: 23 },
 });
 
 /** @param {import('../src/fleet/protocol/intents.js').ParamSpec} ps */

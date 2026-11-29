@@ -123,7 +123,7 @@ import { pickCredentialSource, sandboxImageStatus } from '../core/podman.js';
 import { runUpdate, updateStatus, updateAvailable, canSelfRestart, restartSelf, refreshSandboxImageStep } from '../core/update.js';
 import { applyRelease, currentVersion, versionDrift } from '../core/release-apply.js';
 import { armConfirmation } from '../core/update-confirm.js';
-import { PROTOCOL_VERSION, LINK_ROLES, REPO_RE, runnerImageProblem } from '../fleet/protocol/intents.js';
+import { PROTOCOL_VERSION, LINK_ROLES, REPO_RE, RUNNER_HOST_RE, runnerImageProblem } from '../fleet/protocol/intents.js';
 import { listSecretNames } from '../core/secret-store.js';
 import { readChannel, writeChannel, pinnedByEnv, aptSuite, switchAptSuite } from '../core/channel.js';
 import { readVariant, writeVariant, sessionImage, pinnedByEnv as sandboxPinned } from '../core/sandbox-variant.js';
@@ -147,7 +147,7 @@ import { identity as fleetIdentity, enrol as fleetEnrol, sidecarConfig } from '.
 import { readLogs, readSessionLogs, resolveSource, unitInstalled, LOG_SOURCES } from '../core/logs.js';
 import { readHouseRules, describeHouseRules } from '../core/rules.js';
 import { listFiles, readFile, writeFile, copyFile, deleteFile } from '../core/files.js';
-import { dispatchRunner, checkRunnerRepo, RUNNER_WORKFLOWS, DEFAULT_MINUTES, MAX_MINUTES } from '../core/runners.js';
+import { dispatchRunner, cancelRunner, checkRunnerRepo, RUNNER_WORKFLOWS, DEFAULT_MINUTES, MAX_MINUTES } from '../core/runners.js';
 import { checkRepoAccess } from '../core/repo-tokens.js';
 import { checkLinkedRepo } from '../core/linked-repo-check.js';
 import { archiveSession } from '../core/archive.js';
@@ -2148,6 +2148,56 @@ export const COMMANDS = {
           + `${r.minutes} minutes. It is not here yet: runners take a few minutes to boot, and it will appear in `
           + '`status` as a temporary host owned by you. Anything it runs is lost when it goes, so collect what you '
           + 'need before then.',
+      };
+    },
+  },
+
+  endrunner: {
+    usage: '/endrunner <owner/repo> <run> [runner]',
+    short: 'End a runner of yours now, by cancelling its Actions run',
+    help:
+      'Cancels a GitHub Actions run with YOUR GitHub connection on this box, which ends the runner that run is: '
+      + 'it leaves the fleet when its job ends, and every session on it goes with it. The coordinator names the run, '
+      + 'from the runner\u2019s enrolment, and asks this only for the runner\u2019s owner. See docs/runner-central.md.',
+    run: async (ctx, args) => {
+      const [repo = '', run = '', runner = ''] = args.map(String);
+      // EACH ONE SHAPED HERE as well as by the protocol: two of them go into a
+      // URL on GitHub's API, and this registry is reachable from anything on
+      // the box that can type a command.
+      if (!REPO_RE.test(repo) || !/^\d{1,20}$/.test(run) || (runner && !RUNNER_HOST_RE.test(runner))) {
+        return { ok: false, text: 'Usage: /endrunner <owner/repo> <run> [runner]' };
+      }
+      // WHOSE GITHUB, as `provision` resolves it and for the same reason: the
+      // run is cancelled as the person who asked, never as the box's own row,
+      // which belongs to whoever connected GitHub for the machine.
+      const row = rowForActor(ctx.actor);
+      if (row === null || row === HOST_ROW) {
+        return { ok: false, text: 'Could not tell whose GitHub connection to cancel the run with, so nothing was asked of GitHub.' };
+      }
+      // FROM THEIR VAULT, as everything of a fleet person's is (vault-store.js).
+      const token = vaultToken(ctx.cfg, row, 'github');
+      if (!token) {
+        return {
+          ok: false,
+          text:
+            'Your vault gives this box no GitHub sign-in, and a runner is ended with your own. '
+            + 'Keep GitHub in your vault under You › Credentials, approve this box, and ask again \u2014 nothing needs restarting.',
+          // AS DATA, as `provision`'s is: nothing was asked of GitHub, so a
+          // coordinator with several boxes asks the next one.
+          needsConnection: 'github',
+        };
+      }
+      const r = await cancelRunner({ repo, run, token, ...(ctx.fetch ? { fetchImpl: ctx.fetch } : {}) });
+      if (!r.ok) return { ok: false, text: r.message };
+      const which = runner ? `${runner}\u2019s run (${run} in ${repo})` : `run ${run} in ${repo}`;
+      return {
+        ok: true,
+        // WHAT GITHUB SAID AND NOTHING MORE (C-5). Taking the cancel is not
+        // the machine being gone, so it is said as asked and taken, with when
+        // it goes; a run that was not running was not cancelled by this.
+        text: r.state === 'ended'
+          ? `${runner ? which : `Run ${run} in ${repo}`} had already ended, so there was nothing to cancel. It leaves the fleet as its job finishes, if it has not already.`
+          : `Asked GitHub to cancel ${which} with your GitHub connection, and GitHub took it. It goes within about a minute, and every session on it goes with it.`,
       };
     },
   },

@@ -817,6 +817,8 @@ export class Coordinator {
         // Which claim, and who started the job — see the Worker's copy.
         admittedBy: ticket ? 'ticket' : 'runner-token',
         actorId: job.actorId,
+        // WHICH RUN, so its owner can end it early (`endrunner`).
+        runId: job.runId,
       });
       this.saveState();
       if (!result.ok || !result.host) {
@@ -834,6 +836,9 @@ export class Coordinator {
         event: 'host.enrolled',
         hostId: result.host.hostId,
         fingerprint: result.host.fingerprint,
+        // Whose runner, as the actor, so only they and an admin see it, as the
+        // Worker's copy records it.
+        actor: owner,
         text: `a runner from ${job.repository} (${job.workflowRef}) enrolled itself`,
       });
       return json(res, 200, { ok: true, hostId, fingerprint: result.host.fingerprint, ephemeral: true });
@@ -1371,6 +1376,15 @@ export class Coordinator {
       }
       const origin = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || 'localhost'}`;
       const r = await this.core.prepareRunnerDispatch(requesterFor(client), await readJson(req), origin);
+      return json(res, r.ok ? 200 : /** @type {any} */ (r).error?.code === 'bad_params' ? 400 : 422, r);
+    }
+
+    // Ending a runner of yours from your own device — see the Worker's copy.
+    if (p === '/api/runners/cancel' && req.method === 'POST') {
+      if (!client?.email) {
+        return json(res, 403, { ok: false, error: { code: 'not_signed_in' }, text: 'Sign in first — a runner belongs to a person.' });
+      }
+      const r = await this.core.prepareRunnerCancel(requesterFor(client), await readJson(req));
       return json(res, r.ok ? 200 : /** @type {any} */ (r).error?.code === 'bad_params' ? 400 : 422, r);
     }
 

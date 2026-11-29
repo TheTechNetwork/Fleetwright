@@ -306,6 +306,51 @@ not choose, the coordinator refuses to send such a dispatch to that host at
 all. Adding `provision` itself cost nothing: an old host answers
 `unknown_verb`. See [`intents.md`](./intents.md).
 
+## Ending a runner early
+
+A runner sleeps for the minutes it was asked for, and until protocol 23
+nothing could end one sooner: a machine that turned out to be the wrong one was
+paid for until its timer ran out. Now its owner can end it, and the way it ends
+is the credential question answered again: **the fleet cancels the runner's
+Actions run with the owner's own GitHub sign-in**, the one that dispatched it.
+The job ending is the runner's disconnect, and the disconnect already retires
+the host, so there is nothing else to clean up.
+
+```
+endrunner { runner: gha-… }                     (repo and run: the coordinator's)
+POST /api/runners/cancel { runner: "gha-…" }    → { runner, repo, run, text }
+```
+
+**Which run is the coordinator's to say.** When a runner enrols, GitHub's job
+token names its repository and its run, and the coordinator keeps both with the
+enrolment (`enrolledBy` and `runId`). `endrunner` takes a runner's name and
+nothing else; `repo` and `run` are filled in from that record and replace
+anything a caller sent, so nobody can point a person's GitHub connection at a
+run of their choosing.
+
+**Yours only, and the refusal is the same for everything else.** Only the
+person the runner belongs to may end it, and an admin is not an exception: a
+runner is somebody's work and money, and an admin removes a host rather than
+spending their own GitHub connection on another person's run. Somebody else's
+runner, a name that is not a runner and a runner that has gone are all refused
+with `unknown_host`, in the same words, so asking is not a way to find out
+which runners exist. A runner of yours that joined before the run was kept is
+refused as that (`no_run`), and ends when its minutes do.
+
+**Who makes the call.** The same three as a dispatch. A permanent box with your
+GitHub connection is sent `endrunner`, found as `provision` finds one, never
+the runner itself, and a box older than 23 is refused by name as one to update.
+A device with its own GitHub sign-in asks `/api/runners/cancel`, which answers
+only its owner, and makes the call itself: `fleetwright-mcp` with a token on
+your computer does, and so can a phone.
+
+**What it says is what GitHub said.** `202` is GitHub taking the cancel, and the
+reply says it was asked, not that the machine has gone: it goes within about a
+minute, when its job ends, and every session on it goes with it. `409` is a run
+that was no longer running, and the reply says the run had already ended. So
+collect a session's log before ending its runner. A Mac that is only busy
+booting a simulator is waited out, not ended.
+
 ## The four platforms
 
 | platform | images, newest (the default) first | for |

@@ -709,7 +709,14 @@ export class Fleet {
         // CoordinatorCore#onRunnerMint.
         admittedBy: ticket ? 'ticket' : 'runner-token',
         actorId: job.actorId,
+        // WHICH RUN, so its owner can end it early (`endrunner`).
+        runId: job.runId,
       });
+      // THE NEW HOST, WRITTEN DOWN HERE, as the pin route writes its own. It
+      // was left to whichever write came next, so a Fleet evicted before one
+      // came back without this runner's row, and without the run its owner
+      // ends it by.
+      await this.#saveHosts();
       await this.#saveEnrollment();
       // The spent ticket, written down as well as the new host. Both halves or
       // neither: a host recorded without its ticket being consumed leaves a
@@ -1200,6 +1207,20 @@ export class Fleet {
       // The ticket and any held session are saved by onStateChanged, before
       // this answers, as they are for `provision`.
       const r = await this.core.prepareRunnerDispatch(requesterFor(client), await readJson(request), url.origin);
+      return json(r, r.ok ? 200 : /** @type {any} */ (r).error?.code === 'bad_params' ? 400 : 422);
+    }
+
+    // ENDING A RUNNER OF YOURS FROM YOUR OWN DEVICE: which Actions run to
+    // cancel, for a phone or a computer that holds its own GitHub sign-in and
+    // makes the cancel itself, as /api/runners/dispatch is for starting one.
+    // Only its owner is told; anyone else gets the words a runner that does
+    // not exist gets (CoordinatorCore#prepareRunnerCancel).
+    if (url.pathname === '/api/runners/cancel' && request.method === 'POST') {
+      if (!client?.email) {
+        return json({ ok: false, error: { code: 'not_signed_in' }, text: 'Sign in first \u2014 a runner belongs to a person.' }, 403);
+      }
+      // The event it records is saved with the rest of the ring (onEvents).
+      const r = await this.core.prepareRunnerCancel(requesterFor(client), await readJson(request));
       return json(r, r.ok ? 200 : /** @type {any} */ (r).error?.code === 'bad_params' ? 400 : 422);
     }
 

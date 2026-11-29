@@ -5433,5 +5433,5 @@ fun describeUntil(epochMs: Long, now: Long = System.currentTimeMillis()): String
  */
 internal val MCP_DELEGATED_VERBS = listOf(
     "peek", "start", "channel", "sandbox", "secrets", "resume", "stop", "logs", "files", "readfile",
-    "forget", "verify", "provision", "vmctl", "runnerrepo", "linkrepo", "xoprobe",
+    "forget", "verify", "provision", "vmctl", "endrunner", "runnerrepo", "linkrepo", "xoprobe",
 )

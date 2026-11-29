@@ -45,7 +45,7 @@
 
 import { BootConsoles, bootLogAnswer } from './pve-console.js';
 import os from 'node:os';
-import { validateIntent, isMutating, PROTOCOL_VERSION, PROTOCOL_MIN, REPO_RE, LINK_ROLES } from '../protocol/intents.js';
+import { validateIntent, isMutating, PROTOCOL_VERSION, PROTOCOL_MIN, REPO_RE, RUNNER_HOST_RE, LINK_ROLES } from '../protocol/intents.js';
 import { readConfigFrame } from '../protocol/config-frame.js';
 import { PendingVerifiers } from './pkce.js';
 import { exchangeCode, exchangeCloudflareCode, connectedText } from '../coordinator/oauth.js';
@@ -3975,6 +3975,18 @@ export function toCommandLine({ verb, params, actor }) {
       // starts with a dash, so it too is one token that cannot become a flag.
       return ['/provision', p.platform, p.minutes, ...(p.image ? ['--image', p.image] : [])]
         .filter((x) => x !== undefined && x !== null).join(' ');
+    case 'endrunner':
+      // THE RUN THE COORDINATOR NAMED, from the runner's enrolment: three
+      // tokens, each held to one shape by the protocol and again here, the
+      // last place one could still become part of a line. `owner/repo` and
+      // digits have no space or leading dash, and a runner's name starts
+      // `gha-`. A run without the repository and the run id was not sent by
+      // a coordinator that speaks 23, and is refused rather than guessed.
+      if (!REPO_RE.test(String(p.repo || '')) || !/^\d{1,20}$/.test(String(p.run || ''))) {
+        throw new Error('endrunner needs the repository and the run the coordinator names');
+      }
+      if (!RUNNER_HOST_RE.test(String(p.runner || ''))) throw new Error('endrunner needs a runner\u2019s name');
+      return `/endrunner ${p.repo} ${p.run} ${p.runner}`;
     case 'runnerrepo':
       // `owner/repo`, held to that shape by the protocol's pattern before this
       // is reached — so it is one token with no space, quote or leading dash,
