@@ -10,8 +10,12 @@
 //
 //   memory   the box keeps FLEETWRIGHT_MEMORY_FLOOR_MB available for itself,
 //            and each new session needs FLEETWRIGHT_SESSION_MEMORY_MB above
-//            that. "Available" is the kernel's MemAvailable (what os.freemem()
-//            reads on Linux): page cache it can drop counts, because it will
+//            that. "Available" is what the kernel would give something
+//            new: page cache it can drop counts, because it will. On Linux
+//            that is MemAvailable, which os.freemem() reads. On a Mac
+//            os.freemem() is the free pages alone, a few hundred MB on an
+//            idle machine, so the cache is counted there from `vm_stat`
+//            (box-memory.js)
 //   load     the one-minute load per core under FLEETWRIGHT_MAX_LOAD_PER_CORE.
 //            A box already that busy is not given more, whatever its memory
 //   ceiling  FLEETWRIGHT_MAX_SESSIONS, when set, is still a hard limit. A box

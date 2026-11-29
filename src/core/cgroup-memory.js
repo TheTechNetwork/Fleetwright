@@ -2,8 +2,9 @@
 // box has.
 //
 // WHY. capacity.js counts sessions against the memory that is available, and
-// that number was asked of the kernel for the whole box (os.freemem(), which
-// is MemAvailable). A hub is not always given the whole box. The one inside a
+// that number was asked of the kernel for the whole box (box-memory.js:
+// MemAvailable on Linux, free and cache on a Mac). A hub is not always given
+// the whole box. The one inside a
 // machine made on a box (src/core/machines.js) runs in a container started
 // with `--memory`, what that box gives a session, and a container's
 // /proc/meminfo is the box's: allowed 8 GB on a box with 60 free, it would
@@ -39,8 +40,8 @@
 // there: the smoke starts one session and asks how many more.
 
 import { readFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { boxAvailableBytes } from './box-memory.js';
 
 /** A file that holds one whole number, or null: `max` is no limit, and so is a file that is not there. @param {string} file */
 function whole(file) {
@@ -100,9 +101,9 @@ export function cgroupRoomBytes({ root = '/sys/fs/cgroup', self = '/proc/self/cg
  * available, or what this process's cgroup leaves it, whichever is less.
  * What capacity.js is told is free (src/index.js).
  *
- * @param {{ free?: number, root?: string, self?: string }} [where]  `free` is the box's own number, os.freemem() unless said
+ * @param {{ free?: number, root?: string, self?: string }} [where]  `free` is the box's own number, box-memory.js's unless said
  */
-export function availableMemoryBytes({ free = os.freemem(), root, self } = {}) {
+export function availableMemoryBytes({ free = boxAvailableBytes(), root, self } = {}) {
   const room = cgroupRoomBytes({ ...(root ? { root } : {}), ...(self ? { self } : {}) });
   return room === null ? free : Math.min(free, room);
 }

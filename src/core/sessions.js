@@ -39,6 +39,7 @@ import { ContextReader, cleanTranscriptPath } from './context-usage.js';
 import { SpentReader } from './spent.js';
 import { emailFromActor, normaliseEmail } from './accounts.js';
 import { capacity, WARMUP_MS } from './capacity.js';
+import { boxAvailableBytes } from './box-memory.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -65,11 +66,12 @@ export class SessionManager {
    */
   constructor(cfg, registry, hooks = null) {
     this.cfg = cfg;
-    // What capacity() measures. A field so a test can say what the box has;
-    // os.freemem() is the kernel's MemAvailable on Linux.
+    // What capacity() measures. A field so a test can say what the box has.
+    // Available memory is the box's own count (box-memory.js): os.freemem()
+    // is that on Linux and is not on a Mac, where it took no session at all.
     /** @type {{ freeMemBytes: () => number, load1: () => number, cpus: () => number }} */
     this.machine = {
-      freeMemBytes: () => os.freemem(),
+      freeMemBytes: () => boxAvailableBytes(),
       load1: () => os.loadavg()[0],
       cpus: () => os.availableParallelism?.() ?? os.cpus().length,
     };

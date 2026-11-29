@@ -34,6 +34,8 @@ on:
       - 'src/core/logs.js'
       - 'src/core/env-file.js'
       - 'src/core/which.js'
+      - 'src/core/box-memory.js'
+      - 'src/core/capacity.js'
       - '.github/workflows/mac-host.yml'
   pull_request:
     paths:
@@ -42,6 +44,8 @@ on:
       - 'src/core/logs.js'
       - 'src/core/env-file.js'
       - 'src/core/which.js'
+      - 'src/core/box-memory.js'
+      - 'src/core/capacity.js'
       - '.github/workflows/mac-host.yml'
   workflow_dispatch:
 
@@ -145,6 +149,53 @@ jobs:
           grep -q '"ok":true' /tmp/logs.json || { echo "::error::/logs hub did not answer ok"; exit 1; }
           grep -q 'last [0-9]* lines' /tmp/logs.json || { echo "::error::/logs hub did not read the launchd log file"; exit 1; }
           fleetwright doctor | tee /tmp/doctor.log || true
+
+      - name: A Mac with nothing running has room for a session, by the hub's own count
+        # Two runners in a row took no session at all on 29 November 2026,
+        # each saying 0.3 GB available: the count was os.freemem(), which on a
+        # Mac is the free pages alone (src/core/box-memory.js). The tests read
+        # captures somebody typed; this is the only place the real `vm_stat`
+        # of a GitHub Mac is read, so it is printed too, for the next person
+        # who needs a real one.
+        #
+        # LOAD IS NOT JUDGED. A Mac that has just installed something is busy,
+        # a busy Mac still works, and the answer to it is to wait. So what is
+        # asked is whether MEMORY would refuse a session, twice: by the sum
+        # from this runner's own numbers, and by what the installed hub says.
+        run: |
+          set -euo pipefail
+          vm_stat > /tmp/vm_stat.txt
+          TOKEN="$(sudo cat /var/lib/fleetwright/api-token)"
+          curl -sf -H "authorization: Bearer $TOKEN" http://127.0.0.1:8790/api/state > /tmp/state.json
+          node --input-type=module - <<'JS' | tee -a "$GITHUB_STEP_SUMMARY"
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import { vmStatAvailableBytes } from './src/core/box-memory.js';
+          import { capacity } from './src/core/capacity.js';
+          const said = fs.readFileSync('/tmp/vm_stat.txt', 'utf8');
+          const state = JSON.parse(fs.readFileSync('/tmp/state.json', 'utf8'));
+          const gb = (b) => `${(b / 1024 ** 3).toFixed(2)} GB`;
+          const available = vmStatAvailableBytes(said);
+          console.log('### What this Mac has for a session\n');
+          console.log('```\n' + said.trimEnd() + '\n```\n');
+          console.log(`- the box has ${gb(os.totalmem())}`);
+          console.log(`- os.freemem() says ${gb(os.freemem())}`);
+          console.log(`- counted with its file cache: ${available === null ? 'not read' : gb(available)}`);
+          console.log(`- the hub: ${JSON.stringify({ maxSessions: state.maxSessions, free: state.free, capacity: state.capacity })}`);
+          const fail = (why) => { console.log(`\n**${why}**`); console.error(`::error::${why}`); process.exitCode = 1; };
+          if (available === null) fail('this vm_stat was not read, so the hub is counting the free pages alone');
+          else if (available > os.totalmem()) fail('more was counted available than this Mac has');
+          else {
+            const byMemory = capacity({
+              running: 0,
+              cfg: { maxSessions: null, sessionMemoryMb: 1024, memoryFloorMb: 768, maxLoadPerCore: 1.5 },
+              machine: { freeMemBytes: available, load1: 0, cpus: os.cpus().length },
+            });
+            console.log(`- by memory alone it would take ${byMemory.free}`);
+            if (byMemory.free < 1) fail('by its own numbers this Mac has no memory for one session with nothing running on it');
+          }
+          if (state.capacity?.bound === 'memory') fail(`the installed hub refuses a session for memory: ${state.capacity.why}`);
+          JS
 
       - name: --upgrade restarts both daemons on the new code
         run: |
