@@ -4,14 +4,17 @@
 //
 //   node --test test/box-memory.test.js
 //
-// THE CAPTURES ARE IN `vm_stat`'S FORMAT WITH THE REPORT'S NUMBERS, not taken
-// from the runners that failed: those were gone before anybody could ask
-// them. What a real GitHub Mac prints, and how many sessions its hub then
+// ONE CAPTURE IS REAL: test/fixtures/vm_stat-macos-26-github-runner.txt is
+// what a GitHub macos-26 runner printed on 29 November 2026 (7 GB, 3 cores,
+// run 46300168036 of the macOS host job), where os.freemem() said 0.29 GB.
+// The others are in `vm_stat`'s format with numbers chosen for the case, and
+// say so. What a GitHub Mac prints today, and how many sessions its hub then
 // takes, is the macOS host job's to say on every run
 // (.github/workflows/mac-host.yml).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { boxMemory, vmStatAvailableBytes, READING_MS } from '../src/core/box-memory.js';
 import { capacity } from '../src/core/capacity.js';
 
@@ -24,8 +27,9 @@ const vmStat = (pages) =>
   `Mach Virtual Memory Statistics: (page size of ${PAGE} bytes)\n` +
   Object.entries(pages).map(([label, n]) => `${`${label}:`.padEnd(40)}${String(n).padStart(12)}.`).join('\n') + '\n';
 
-// A 7 GB runner with nothing started on it: 0.3 GB of pages hold nothing, and
-// 2.9 GB hold files it would drop at once.
+// Numbers chosen for the report, before there was a real capture: a 7 GB
+// runner with nothing started on it, 0.3 GB of pages holding nothing and
+// 2.9 GB holding files it would drop at once.
 const IDLE_MAC = vmStat({
   'Pages free': 19200,
   'Pages active': 120000,
@@ -55,6 +59,17 @@ test('a Mac with nothing running takes a session: its file cache is counted, as 
   const now = capacity({ running: 0, cfg, machine: { freeMemBytes: available, load1: 0.4, cpus: 3 } });
   assert.equal(now.free, 2);
   assert.equal(now.bound, null);
+});
+
+test('what a real GitHub Mac printed: 0.3 GB of free pages, and room for three sessions', () => {
+  const said = readFileSync(new URL('./fixtures/vm_stat-macos-26-github-runner.txt', import.meta.url), 'utf8');
+  // Free and speculative pages, its file cache and what is purgeable.
+  const available = vmStatAvailableBytes(said);
+  assert.equal(available, (16074 + 4333 + 231197 + 1064) * PAGE);
+  const free = (16074 + 4333) * PAGE;
+  assert.equal(boxMemory({ platform: 'darwin', free: () => free, total: () => 7 * GB, vmStat: () => said })(), available);
+  assert.equal(capacity({ running: 0, cfg, machine: { freeMemBytes: free, load1: 0, cpus: 3 } }).free, 0);
+  assert.equal(capacity({ running: 0, cfg, machine: { freeMemBytes: Number(available), load1: 0, cpus: 3 } }).free, 3);
 });
 
 test('memory apps hold is not counted, however long since they touched it', () => {
