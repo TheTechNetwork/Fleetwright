@@ -235,3 +235,72 @@ test('the MCP server ends a runner from this computer with a token here, and sen
     assert.ok(!sent.some((s) => new URL(s.url).hostname === 'api.github.com'), 'GitHub was not asked from here');
   }
 });
+
+// --- the box's half -----------------------------------------------------------
+
+test('the sidecar hands the hub the run the coordinator named, and refuses one that names none', async (t) => {
+  const { Sidecar } = await import('../src/fleet/host/sidecar.js');
+  const { HubClient } = await import('../src/fleet/host/hub-client.js');
+  const { startStubHub } = await import('./helpers/stub-hub.js');
+  const { PROTOCOL_VERSION } = await import('../src/fleet/protocol/intents.js');
+  const stub = await startStubHub({});
+  t.after(() => stub.close());
+  const sidecar = new Sidecar({
+    hub: new HubClient({ baseUrl: stub.baseUrl, readTimeoutMs: 2000 }),
+    transport: /** @type {any} */ ({ origin: 'https://coord.example', onMessage() {}, send() {}, start: async () => true, stop: async () => true }),
+    hostId: 'deb14',
+    healthIntervalMs: 0,
+    watch: false,
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+  });
+  /** @param {string} id @param {Record<string, string>} params */
+  const ask = (id, params) => sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', id, verb: 'endrunner', params, issuedAt: Date.now(), actor: ELI.email });
+
+  await ask('idem-end-0001', { runner: RUNNER, repo: 'me/runners', run: '4242' });
+  assert.deepEqual(stub.commands, [`/endrunner me/runners 4242 ${RUNNER}`]);
+  assert.equal(stub.bodies.at(-1).actor, `fleet:${ELI.email}`, 'as the person who asked, whose GitHub it is');
+
+  // FROM A COORDINATOR THAT NAMED NO RUN: nothing to cancel, and nothing guessed.
+  const r = /** @type {any} */ (await ask('idem-end-0002', { runner: RUNNER }));
+  assert.equal(r.ok, false);
+  assert.equal(stub.commands.length, 1, 'the hub was not asked');
+});
+
+test('the hub command cancels with the asker’s own GitHub sign-in, and says so when there is none here', async () => {
+  const { COMMANDS } = await import('../src/adapters/commands.js');
+  const { applyVault } = await import('../src/core/vault-store.js');
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const args = ['me/runners', '4242', RUNNER];
+
+  // NO CONNECTION FOR THIS PERSON HERE: said as data too, so the coordinator
+  // asks the next box, and GitHub is not asked.
+  const bare = { stateDir: mkdtempSync(join(tmpdir(), 'endrunner-')) };
+  let asked = 0;
+  const none = await COMMANDS.endrunner.run({ cfg: bare, actor: `fleet:${ELI.email}`, fetch: async () => { asked++; return new Response(null, { status: 202 }); } }, args);
+  assert.deepEqual([none.ok, none.needsConnection], [false, 'github']);
+  assert.equal(asked, 0);
+  // The box's own row is never somebody's runner's to spend.
+  const boxRow = await COMMANDS.endrunner.run({ cfg: bare, actor: 'telegram:12345' }, args);
+  assert.match(boxRow.text, /Could not tell whose GitHub connection/);
+
+  // WITH ONE, the cancel is made with it, and the reply is what GitHub said.
+  const stateDir = mkdtempSync(join(tmpdir(), 'endrunner-'));
+  applyVault({ stateDir }, { accounts: [{ email: ELI.email, items: [{ name: 'github', value: 'ghu_eli', expiresAt: Date.now() + 3_600_000 }] }] });
+  for (const [status, words] of /** @type {Array<[number, RegExp]>} */ ([
+    [202, /^Asked GitHub to cancel gha-me-runners-4242-1’s run \(4242 in me\/runners\) with your GitHub connection, and GitHub took it\. It goes within about a minute, and every session on it goes with it\.$/],
+    [409, /^gha-me-runners-4242-1’s run \(4242 in me\/runners\) had already ended, so there was nothing to cancel\./],
+  ])) {
+    /** @type {string[]} */
+    const auth = [];
+    const r = await COMMANDS.endrunner.run({
+      cfg: { stateDir }, actor: `fleet:${ELI.email}`,
+      fetch: /** @type {any} */ (async (/** @type {any} */ _url, /** @type {any} */ init) => { auth.push(String(init.headers.authorization)); return new Response(null, { status }); }),
+    }, args);
+    assert.equal(r.ok, true, r.text);
+    assert.match(r.text, words);
+    assert.deepEqual(auth, ['Bearer ghu_eli']);
+    assert.doesNotMatch(r.text, /ghu_eli/);
+  }
+});
