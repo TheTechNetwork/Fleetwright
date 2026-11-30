@@ -119,6 +119,51 @@ export const SCENARIOS = {
     },
   },
 
+  idle: {
+    label: 'Machines, and nothing running',
+    snap: {
+      reachable: true,
+      enrolled: 2,
+      now,
+      hosts: [
+        { hostId: 'deb13-staging', connected: true, state: 'healthy', healthAt: now - 4000, health: { labels: ['linux'] } },
+        // No labels: a machine is still a row with its state in words.
+        { hostId: 'workshop', connected: true, state: 'healthy', healthAt: now - 6000 },
+      ],
+      sessions: [],
+      events: [],
+    },
+  },
+
+  // The widths a phone actually meets: a title somebody typed as a sentence,
+  // a host id an installer generated, and every state a session can be in.
+  crowded: {
+    label: 'Long names, every state',
+    snap: {
+      reachable: true,
+      enrolled: 3,
+      now,
+      hosts: [
+        { hostId: 'gha-runners-4630-1-ubuntu-24-04-x64-large-eastus2', connected: true, state: 'healthy', healthAt: now - 3000, health: { labels: ['linux', 'x64', 'runner'] } },
+        { hostId: 'workshop', connected: true, state: 'unknown', healthAt: now - 71000, reason: 'last health report was 71s ago, and the socket is still open' },
+        { hostId: 'attic-pi', connected: true, state: 'healthy', healthAt: now - 9000 },
+      ],
+      sessions: [
+        {
+          name: 'cc-brave-otter',
+          title: 'refactor the billing importer so that a partial CSV from the bank no longer aborts the whole nightly run',
+          status: 'running',
+          hostId: 'gha-runners-4630-1-ubuntu-24-04-x64-large-eastus2',
+        },
+        { name: 'cc-quiet-badger', title: 'write the release notes', status: 'running', atRest: true, hostId: 'attic-pi' },
+        { name: 'cc-plain-heron', title: 'nightly dependency audit', status: 'stopped', hostId: 'attic-pi' },
+        { name: 'cc-calm-wren', status: 'ended', hostId: 'attic-pi' },
+        { name: 'cc-grey-stoat', title: 'fix the flaky upload test', status: 'error', hostId: 'workshop' },
+      ],
+      events: [{ event: 'session.ended', hostId: 'attic-pi', name: 'cc-calm-wren', text: 'finished cleanly', at: now - 90000 }],
+    },
+  },
+
   empty: {
     label: 'No machines yet',
     snap: { reachable: true, enrolled: 0, now, hosts: [], sessions: [], events: [] },

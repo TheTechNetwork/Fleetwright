@@ -187,6 +187,10 @@ nothing on it exists to bring anybody back to it.
    sentence *verbatim and never truncated*, the consequence of that state, the
    **remedy** for it, then capacity (`running of maxSessions`, `free`),
    `loadavg[0]`, `freeMemBytes` of `totalMemBytes`, `uptimeSec`, `labels`.
+   A machine that needs a look is a card ringed in its state's tone; a
+   healthy one is a row. It is the left column from 900px, placed there by
+   the grid: in the markup, and so on a phone and in the tab order, it comes
+   after the sessions.
 5. **The detail pane.** For the selected session: the state sentence, its prompt
    if it has one, the peek (≤ 60 lines, monospace, `pre`), and the Remote
    Control link.
@@ -636,7 +640,7 @@ that exist in every system font we will meet.
 |---|---|
 | The assurance headline | `--t-greeting`, 26px, tracking -0.9px |
 | The question an Ask is asking | `--t-title`, 22px, tracking -0.8px |
-| Pane headings (Machines, What happened) | `--t-section`, 19px, tracking -0.7px |
+| Section headings (Needs you, Sessions, Machines, What happened) | `--t-section`, 19px, tracking -0.7px |
 | Session rows, claims, option labels | `--t-body` / `--t-body-small` |
 | Badges, hostIds, ordinals | `--t-label` |
 | The name under a title, ledger actors | `--t-micro` |
