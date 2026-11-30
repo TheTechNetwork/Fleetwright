@@ -90,27 +90,26 @@ internal fun TerminalPage(settings: Settings, machine: String, address: String, 
                     actions = { TextButton(onClick = onDismiss) { Text("Done") } },
                 )
             },
+            // FULL-BLEED: the terminal keeps the screen, and its chrome is
+            // the page's own ground, its title and quiet buttons
+            // (docs/design-system.md, one design for every page).
             bottomBar = {
-                BottomAppBar(containerColor = Design.Palette.card.now) {
-                    TextButton(onClick = { term.keyboard() }, enabled = term.connected, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(Manage.Words.keyboard)
-                    }
+                BottomAppBar(containerColor = Design.Palette.bg.now) {
+                    QuietButton(Manage.Words.keyboard, onClick = { term.keyboard() }, enabled = term.connected)
                 }
             },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
                 term.line?.let { line ->
                     Column(
-                        Modifier.fillMaxWidth().background(Design.Palette.card.now).padding(Design.Space.inside),
+                        Modifier.fillMaxWidth().background(Design.Palette.bg.now).padding(Design.Space.inside),
                         verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
                     ) {
                         Text(line, style = Design.Style.label, color = if (term.troubled) Design.Palette.bad.now else Design.Palette.inkDim.now)
                         if (term.needsKey) {
-                            TextButton(onClick = { term.addKey() }, enabled = !term.adding, modifier = Modifier.heightIn(min = 48.dp)) {
-                                Text(if (term.adding) TerminalWords.ADDING else TerminalWords.ADD_KEY)
-                            }
+                            QuietButton(if (term.adding) TerminalWords.ADDING else TerminalWords.ADD_KEY, onClick = { term.addKey() }, enabled = !term.adding)
                         } else if (term.retry) {
-                            TextButton(onClick = { term.restart() }, modifier = Modifier.heightIn(min = 48.dp)) { Text(Manage.Words.openAgain) }
+                            QuietButton(Manage.Words.openAgain, onClick = { term.restart() })
                         }
                     }
                 } ?: term.via?.let { via ->
