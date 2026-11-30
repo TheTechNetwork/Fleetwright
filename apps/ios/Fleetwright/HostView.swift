@@ -762,7 +762,7 @@ struct HostView: View {
                             newAdmin = ""
                             run { try await fleet.pinAdmin(host: hostId, email: email, add: true) }
                         }
-                            .buttonStyle(.fleetQuiet)
+                        .buttonStyle(.fleetQuiet)
                         .disabled(busy || !newAdmin.contains("@"))
                     }
                     Text("Only these people can update or reboot this machine. The last one is removed on the machine itself.")
@@ -876,7 +876,7 @@ struct HostView: View {
                         rebootStage = .asking
                         Task { await askToReboot() }
                     }
-                        .buttonStyle(.fleetQuiet)
+                    .buttonStyle(.fleetQuiet)
                 }
             case .asking:
                 Text("Asking \(hostId) for a PIN…")
@@ -907,20 +907,20 @@ struct HostView: View {
                     Button("Reboot \(hostId)", role: .destructive) {
                         Task { await sendReboot(confirm: rebootConfirm) }
                     }
-                        .buttonStyle(.fleetQuiet)
+                    .buttonStyle(.fleetQuiet)
                     .disabled(rebootConfirm != hostId || rebootPin.isEmpty)
                 } else {
                     Button("Confirm reboot", role: .destructive) {
                         Task { await confirmReboot() }
                     }
-                        .buttonStyle(.fleetQuiet)
+                    .buttonStyle(.fleetQuiet)
                     .disabled(rebootPin.isEmpty)
                 }
                 Button("Cancel") {
                     rebootStage = .idle
                     rebootPin = ""
                 }
-                    .buttonStyle(.fleetQuiet)
+                .buttonStyle(.fleetQuiet)
             }
             // AN ADMIN'S, AND DRAWN FOR AN ADMIN. The coordinator refuses it to
             // anybody else, and the refusal used to arrive after the
@@ -949,7 +949,7 @@ struct HostView: View {
                     catch { result = error.localizedDescription }
                 }
             }
-                .buttonStyle(.fleetQuiet)
+            .buttonStyle(.fleetQuiet)
         } header: {
             SectionHead("This machine")
         }
