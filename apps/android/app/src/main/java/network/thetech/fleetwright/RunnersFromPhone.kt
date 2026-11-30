@@ -111,19 +111,22 @@ internal fun PhoneGitHubSignIn(settings: Settings, onChanged: () -> Unit = {}) {
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Ascii,
                     ),
+                    colors = fleetFieldColors(),
                 )
-                OutlinedButton(
+                QuietButton(
+                    if (busy) "Checking…" else "Check and save key",
                     enabled = !busy && pinDraft.isNotBlank() && pinDraft != pin,
                     onClick = {
                         act {
                             phone.checkPin(Fleet(settings), pinDraft).onSuccess { pin = settings.minterPin }
                         }
                     },
-                ) { Text(if (busy) "Checking…" else "Check and save key") }
+                )
             }
 
             if (haveKey) {
-                OutlinedButton(
+                QuietButton(
+                    "Sign in to GitHub",
                     enabled = !busy,
                     onClick = {
                         act {
@@ -134,7 +137,7 @@ internal fun PhoneGitHubSignIn(settings: Settings, onChanged: () -> Unit = {}) {
                             }
                         }
                     },
-                ) { Text("Sign in to GitHub") }
+                )
             }
         }
 

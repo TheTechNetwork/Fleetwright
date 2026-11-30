@@ -8,10 +8,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -281,7 +279,7 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
             title = { Text("Forget $title?") },
             text = { Text(PhoneVault.forgetting(itemName)) },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton("Forget", destructive = true, onClick = {
                     forgetting = false
                     scope.launch {
                         busy = true
@@ -293,9 +291,9 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                         load()
                         busy = false
                     }
-                }) { Text("Forget") }
+                })
             },
-            dismissButton = { TextButton(onClick = { forgetting = false }) { Text("Cancel") } },
+            dismissButton = { QuietButton("Cancel", onClick = { forgetting = false }) },
         )
     }
 
@@ -306,7 +304,7 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
             why != null -> {
                 Hint("Could not load your saved credentials.", color = Design.Palette.bad.now)
                 SelectionContainer { Hint(why) }
-                OutlinedButton(onClick = { asked++ }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Try again") }
+                QuietButton("Try again", onClick = { asked++ })
             }
             !answered -> Hint("Asking your vault…")
             else -> {
@@ -321,16 +319,19 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                     ) {
                         Text(title, style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
                         Text("Kept", style = Design.Style.label, color = Design.Palette.inkDim.now)
-                        TextButton(
+                        QuietButton(
+                            "Replace",
                             enabled = !busy,
                             onClick = { replacing = !replacing },
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Replace $title" },
-                        ) { Text("Replace") }
-                        TextButton(
+                            modifier = Modifier.semantics { contentDescription = "Replace $title" },
+                        )
+                        QuietButton(
+                            "Forget",
                             enabled = !busy,
+                            destructive = true,
                             onClick = { forgetting = true },
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Forget $title" },
-                        ) { Text("Forget", color = Design.Palette.bad.now) }
+                            modifier = Modifier.semantics { contentDescription = "Forget $title" },
+                        )
                     }
                     taskTime(keptAt)?.let { Text("Since $it", style = Design.Style.label, color = Design.Palette.ink.now) }
                 }
@@ -352,6 +353,7 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = secret,
+                        colors = fleetFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (isKept) Hint(SandboxWords.REPLACE_LINE)
@@ -361,7 +363,8 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                     // past the twelve the vault keeps.
                     SectionHead("Templates")
                     if (templates.isEmpty()) Hint("No templates yet.")
-                    templates.forEach { template ->
+                    templates.forEachIndexed { i, template ->
+                        if (i > 0) RowHairline()
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -373,14 +376,16 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                                     Text(template.id, style = Design.Style.label, fontFamily = FontFamily.Monospace, color = Design.Palette.inkDim.now)
                                 }
                             }
-                            TextButton(
+                            QuietButton(
+                                "Remove",
                                 enabled = !busy,
+                                destructive = true,
                                 onClick = {
                                     templates = templates.filter { it.id != template.id }
                                     message = ""
                                 },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove ${template.name}" },
-                            ) { Text("Remove", color = Design.Palette.bad.now) }
+                                modifier = Modifier.semantics { contentDescription = "Remove ${template.name}" },
+                            )
                         }
                     }
                     if (templates.size < SANDBOX_TEMPLATE_LIMIT) {
@@ -391,6 +396,7 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                             placeholder = { Text("As ${provider.says} names it") },
                             singleLine = true,
                             keyboardOptions = plain,
+                            colors = fleetFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         OutlinedTextField(
@@ -400,10 +406,12 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                             placeholder = { Text("Optional") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                            colors = fleetFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         if (templateProblem.isNotEmpty()) Hint(templateProblem, color = Design.Palette.bad.now)
-                        OutlinedButton(
+                        QuietButton(
+                            "Add the template",
                             enabled = !busy && newId.isNotBlank(),
                             // Put on the list, once. An id the vault would
                             // drop is refused here, in a sentence, and the
@@ -425,8 +433,7 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                                     }
                                 }
                             },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("Add the template") }
+                        )
                     } else {
                         Hint("That is all $SANDBOX_TEMPLATE_LIMIT. Remove one to add another.")
                     }
@@ -439,7 +446,8 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                     SandboxWords.before(provider.says).forEach { line ->
                         Text(line, style = Design.Style.bodySmall, color = Design.Palette.ink.now)
                     }
-                    OutlinedButton(
+                    PrimaryButton(
+                        if (busy) "Keeping…" else "Keep in your vault",
                         enabled = !busy && key.isNotBlank() && templates.isNotEmpty(),
                         // The key and every template, then what the vault
                         // said, then the vault as it is now. The key is
@@ -460,8 +468,7 @@ internal fun SandboxProviderScreen(settings: Settings, onDismiss: () -> Unit) {
                                 busy = false
                             }
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (busy) "Keeping…" else "Keep in your vault") }
+                    )
                     if (templates.isEmpty()) Hint(SandboxWords.NEEDS_TEMPLATE)
                 }
             }

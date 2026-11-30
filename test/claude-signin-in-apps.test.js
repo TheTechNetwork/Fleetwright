@@ -59,5 +59,5 @@ test('Android: no machine’s page signs anybody in, with the same words about a
   assert.match(ANDROID, /if \(item\.name == "claude" && item\.kind == "token"\) "No Remote Control" else "Saved"/);
   // The empty list asks the vault, as iOS does.
   assert.match(ANDROID, /needsSetup = binHosts\.isNotEmpty\(\) && \(claude == ClaudeKept\.Missing \|\| claude == ClaudeKept\.NeedsGitHub\)/);
-  assert.match(ANDROID, /OutlinedButton\(onClick = onSetUp\) \{ Text\("Set up Claude"\) \}/);
+  assert.match(ANDROID, /PrimaryButton\(text = "Set up Claude", onClick = onSetUp\)/);
 });

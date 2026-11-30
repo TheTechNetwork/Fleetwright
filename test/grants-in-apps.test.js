@@ -80,7 +80,7 @@ test('Android draws Reboot only where the box allows it, and nothing in its plac
   // Only the case that is news is said: "allowed" is the ordinary state.
   assert.match(ANDROID, /h\.grantUpgrades\?\.let \{ allowed ->\s*if \(!allowed\) \{\s*Hint\("System upgrades: Off"\)\s*GrantOff\("To turn it on, run this on the machine:", grantLine\("upgrades"\)\)/);
   // The mechanism, once, behind the page's one "How this works".
-  assert.match(ANDROID, /Text\("How this works"\)[\s\S]{0,400}?Hint\("Each one is a root-owned rule on the machine/);
+  assert.match(ANDROID, /Button\("How this works"[\s\S]{0,400}?Hint\("Each one is a root-owned rule on the machine/);
   assert.match(ANDROID, /fun grantLine\(name: String\): String = "sudo fleetwright grant \$name on"/);
   // Copyable, and not a fault colour: an answer, not a fault.
   assert.match(ANDROID, /fun GrantOff\(fact: String, line: String\) \{[\s\S]*?SelectionContainer \{\s*Text\(line, style = Design\.Style\.bodySmall, fontFamily = FontFamily\.Monospace/);

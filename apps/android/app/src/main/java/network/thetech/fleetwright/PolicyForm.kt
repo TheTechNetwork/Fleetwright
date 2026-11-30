@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -529,11 +528,12 @@ private fun Stepper(
         Text(label, style = Design.Style.body, color = Design.Palette.ink.now)
         Text(bound, style = Design.Style.label, color = Design.Palette.inkDim.now)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-            OutlinedButton(
+            QuietButton(
+                "−",
                 enabled = enabled && value > min,
                 onClick = { onValue((value - step).coerceIn(min, max)) },
-                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = less },
-            ) { Text("−") }
+                modifier = Modifier.semantics { contentDescription = less },
+            )
             Text(
                 shown,
                 style = Design.Style.bodyStrong,
@@ -541,11 +541,12 @@ private fun Stepper(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.widthIn(min = 72.dp),
             )
-            OutlinedButton(
+            QuietButton(
+                "+",
                 enabled = enabled && value < max,
                 onClick = { onValue((value + step).coerceIn(min, max)) },
-                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = more },
-            ) { Text("+") }
+                modifier = Modifier.semantics { contentDescription = more },
+            )
         }
     }
 }

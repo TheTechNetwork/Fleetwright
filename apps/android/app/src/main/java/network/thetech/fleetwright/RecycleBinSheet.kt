@@ -1,21 +1,14 @@
 package network.thetech.fleetwright
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import kotlinx.coroutines.launch
 
 /**
@@ -49,92 +42,106 @@ fun RecycleBinSheet(settings: Settings, hosts: List<Fleet.FleetHost>, onDismiss:
     val items = hosts.flatMap { host -> host.bin.map { Triple(host.hostId, it, host.mayRestore(it, settings.signedInAs)) } }
         .sortedBy { it.second.expiresAt }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Recycle bin") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Design.Space.inside),
-            ) {
-                if (items.isEmpty()) {
-                    // Says what the feature IS, to somebody who has never used
-                    // it. An empty screen that only says "empty" teaches
-                    // nothing, and this is the answer to a mistake people make
-                    // at most once.
-                    Text("Nothing here.", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "Forgetting a session puts it here for seven days rather than deleting it. Its "
-                            + "conversation and workspace are kept, and restoring brings both back.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+    // THE ITEM WHOSE PAGE IS OPEN, by machine and name. Looked up in the bin
+    // as it is now, so an item restored or deleted from its page closes it.
+    var open by remember { mutableStateOf<Pair<String, String>?>(null) }
 
-                items.forEach { (hostId, item, restorable) ->
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair / 2)) {
-                        Text(item.title ?: item.name, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            listOfNotNull(item.title?.let { item.name }, "on $hostId", item.remaining)
-                                .joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                            // ONLY WHERE THE MACHINE TAKES IT FROM THIS PERSON (C-2).
-                            if (restorable) TextButton(
-                                enabled = !busy,
-                                onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        val reply = Fleet(settings).restore(item.name, hostId)
-                                        // THE APP WRITES ITS OWN SENTENCE. The
-                                        // host's reply is written for chat and
-                                        // ends in "/restore <name> brings it
-                                        // back" — correct there, nonsense here,
-                                        // where there is nothing to type and a
-                                        // button that already did it.
-                                        result = if (!reply.ok) reply.text else "Restored ${item.name}."
-                                        busy = false
-                                        onChanged()
-                                    }
-                                },
-                            ) { Text("Restore") }
-                            TextButton(enabled = !busy, onClick = { purgeTarget = hostId to item.name }) { Text("Delete now") }
+    // A SENTENCE, SO A DIALOG: the one step here that cannot be undone asks
+    // first, in the same words, with its two answers as quiet buttons.
+    purgeTarget?.let { (targetHost, target) ->
+        AlertDialog(
+            onDismissRequest = { purgeTarget = null },
+            title = { Text("Delete $target for good?") },
+            text = {
+                Text(
+                    "The conversation and the workspace go with it. This is the only step here that "
+                        + "cannot be undone — forgetting was reversible, this is not.",
+                )
+            },
+            confirmButton = {
+                QuietButton(
+                    text = "Delete",
+                    enabled = !busy,
+                    destructive = true,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            val reply = Fleet(settings).purge(target, targetHost)
+                            result = if (!reply.ok) reply.text else "Deleted $target."
+                            purgeTarget = null
+                            busy = false
+                            onChanged()
                         }
-                    }
-                }
+                    },
+                )
+            },
+            dismissButton = { QuietButton(text = "Cancel", onClick = { purgeTarget = null }) },
+        )
+    }
 
-                purgeTarget?.let { (targetHost, target) ->
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                        Text("Delete $target for good?", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "The conversation and the workspace go with it. This is the only step here that "
-                                + "cannot be undone — forgetting was reversible, this is not.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                            TextButton(
-                                enabled = !busy,
-                                onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        val reply = Fleet(settings).purge(target, targetHost)
-                                        result = if (!reply.ok) reply.text else "Deleted $target."
-                                        purgeTarget = null
-                                        busy = false
-                                        onChanged()
-                                    }
-                                },
-                            ) { Text("Delete") }
-                            TextButton(onClick = { purgeTarget = null }) { Text("Cancel") }
+    // AN ITEM'S PAGE: what it is, where, how long is left, and its two
+    // actions. Restore is the step somebody came here for, so it is the one
+    // filled button; Delete now is quiet, in the bad tone, and asks first.
+    open?.let { (openHost, openName) ->
+        items.firstOrNull { it.first == openHost && it.second.name == openName }?.let { (hostId, item, restorable) ->
+            FullScreen(title = item.title ?: item.name, onDismiss = { open = null }) {
+                Hint(listOfNotNull(item.title?.let { item.name }, "on $hostId", item.remaining).joinToString(" · "))
+                // ONLY WHERE THE MACHINE TAKES IT FROM THIS PERSON (C-2).
+                if (restorable) PrimaryButton(
+                    text = "Restore",
+                    enabled = !busy,
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            val reply = Fleet(settings).restore(item.name, hostId)
+                            // THE APP WRITES ITS OWN SENTENCE. The host's
+                            // reply is written for chat and ends in
+                            // "/restore <name> brings it back" — correct
+                            // there, nonsense here, where there is nothing to
+                            // type and a button that already did it.
+                            result = if (!reply.ok) reply.text else "Restored ${item.name}."
+                            busy = false
+                            onChanged()
                         }
-                    }
-                }
-
-                if (result.isNotBlank()) {
-                    Text(result, style = MaterialTheme.typography.bodySmall)
-                }
+                    },
+                )
+                QuietButton(text = "Delete now", enabled = !busy, destructive = true, onClick = { purgeTarget = hostId to item.name })
+                if (result.isNotBlank()) Hint(result)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+        }
+    }
+
+    // A LIST OF THINGS: each forgotten session is a row (ListRow), soonest to
+    // go first, opening its page. Nothing in the bin is asking anything, so
+    // nothing here is a card.
+    FullScreen(title = "Recycle bin", onDismiss = onDismiss) {
+        if (items.isEmpty()) {
+            // Says what the feature IS, to somebody who has never used it. An
+            // empty screen that only says "empty" teaches nothing, and this is
+            // the answer to a mistake people make at most once.
+            Text("Nothing here.", style = Design.Style.body, color = Design.Palette.ink.now)
+            Hint(
+                "Forgetting a session puts it here for seven days rather than deleting it. Its "
+                    + "conversation and workspace are kept, and restoring brings both back.",
+            )
+        }
+        Column {
+            items.forEachIndexed { i, (hostId, item, _) ->
+                // The list's separator, between two rows only.
+                if (i > 0) RowHairline()
+                // The state leads line two: how long is left, then which
+                // session and where.
+                val words = listOfNotNull(item.remaining, item.title?.let { item.name }, "on $hostId")
+                ListRow(
+                    mark = "o",
+                    tone = Design.Palette.inkDim.now,
+                    name = item.title ?: item.name,
+                    state = words.first(),
+                    rest = words.drop(1).joinToString(" · "),
+                    onOpen = { open = hostId to item.name },
+                )
+            }
+        }
+        if (result.isNotBlank()) Hint(result)
+    }
 }

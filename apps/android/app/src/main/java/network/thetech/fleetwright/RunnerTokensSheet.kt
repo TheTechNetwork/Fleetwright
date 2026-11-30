@@ -2,15 +2,13 @@ package network.thetech.fleetwright
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -18,8 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import kotlinx.coroutines.launch
 import java.text.DateFormat
@@ -79,7 +77,7 @@ fun RunnerTokensSheet(settings: Settings, onDismiss: () -> Unit) {
                 Text("The next run that presents it is refused. Put a new one in the repository's secret to let it back in.")
             },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton("Revoke", destructive = true, onClick = {
                     confirming = null
                     scope.launch {
                         busy = true
@@ -87,96 +85,96 @@ fun RunnerTokensSheet(settings: Settings, onDismiss: () -> Unit) {
                         if (minted?.first == token.id) minted = null
                         load()
                     }
-                }) { Text("Revoke") }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } },
+            dismissButton = { QuietButton("Cancel", onClick = { confirming = null }) },
         )
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Runner tokens") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Design.Space.inside),
-            ) {
-                Text("Mint a token for a repository", style = MaterialTheme.typography.titleSmall)
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    placeholder = { Text("owner/repo") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TextButton(
-                    enabled = !busy && name.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            try {
-                                minted = Fleet(settings).mintRunnerToken(name.trim())
-                                name = ""
-                                result = ""
-                            } catch (e: Exception) {
-                                result = e.message ?: "could not mint a runner token"
-                            }
-                            load()
-                        }
-                    },
-                ) { Text("Mint a token") }
-                minted?.let { (_, token) ->
-                    // MONOSPACE, because the next thing that happens to it is
-                    // a paste into a repository secret. Said where, rather than
-                    // leaving the value to explain itself.
-                    Text(token, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                    Text(
-                        "Shown once. Put it in the repository's FLEETWRIGHT_RUNNER_TOKEN secret.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
-                }
-                Text(
-                    "A workflow started by hand presents this to join a runner to the fleet as you. It cannot "
-                        + "call the API and cannot admit a machine on its own — GitHub proves the job is real first.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-
-                Text("Tokens", style = MaterialTheme.typography.titleSmall)
-                if (tokens.isEmpty() && loaded) {
-                    Text(
-                        "No runner tokens. A run not started by hand carries a single-use ticket instead, "
-                            + "and needs none of these.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                tokens.forEach { token ->
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair / 2)) {
-                        Text(token.name ?: "unnamed", style = MaterialTheme.typography.bodyMedium)
-                        Text(describeToken(token), style = MaterialTheme.typography.bodySmall)
-                        TextButton(enabled = !busy, onClick = { confirming = token }) { Text("Revoke") }
+    // A PAGE, NOT A DIALOG (docs/design-system.md, one design for every
+    // page): a field, a list and a paragraph were a narrow card with a scroll
+    // inside it. The revoke question above stays a dialog: one action, one
+    // sentence.
+    FullScreen(title = "Runner tokens", onDismiss = onDismiss) {
+        SectionHead("Mint a token for a repository")
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            placeholder = { Text("owner/repo") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+            ),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        PrimaryButton(
+            "Mint a token",
+            enabled = !busy && name.isNotBlank(),
+            onClick = {
+                scope.launch {
+                    busy = true
+                    try {
+                        minted = Fleet(settings).mintRunnerToken(name.trim())
+                        name = ""
+                        result = ""
+                    } catch (e: Exception) {
+                        result = e.message ?: "could not mint a runner token"
                     }
+                    load()
                 }
-                // SAID BEFORE IT MATTERS: revoking is refused at the next
-                // enrolment, and a runner already in the fleet stays until its
-                // job ends.
-                Text(
-                    "Revoking stops the next run from joining. A runner already joined keeps working "
-                        + "until its job ends.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            },
+        )
+        minted?.let { (_, token) ->
+            // MONOSPACE, because the next thing that happens to it is
+            // a paste into a repository secret. Said where, rather than
+            // leaving the value to explain itself.
+            Quoted(token)
+            Hint("Shown once. Put it in the repository's FLEETWRIGHT_RUNNER_TOKEN secret.", Design.Palette.attention.now)
+        }
+        Hint(
+            "A workflow started by hand presents this to join a runner to the fleet as you. It cannot "
+                + "call the API and cannot admit a machine on its own — GitHub proves the job is real first.",
+        )
 
-                if (result.isNotBlank()) {
-                    Text(result, style = MaterialTheme.typography.bodySmall)
+        SectionHead("Tokens")
+        if (tokens.isEmpty() && loaded) {
+            Hint(
+                "No runner tokens. A run not started by hand carries a single-use ticket instead, "
+                    + "and needs none of these.",
+            )
+        }
+        // A token has no page of its own to open, so it is not a ListRow:
+        // a row on the ground, its name and what somebody deciding what to
+        // revoke is asking, with Revoke beside it and a hairline between.
+        Column {
+            tokens.forEachIndexed { i, token ->
+                if (i > 0) RowHairline()
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = Design.Space.insideTight),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Design.Space.hair / 2)) {
+                        Text(token.name ?: "unnamed", style = Design.Style.bodyStrong, color = Design.Palette.ink.now)
+                        Text(describeToken(token), style = Design.Style.micro, color = Design.Palette.inkDim.now)
+                    }
+                    QuietButton("Revoke", onClick = { confirming = token }, enabled = !busy, destructive = true)
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+        }
+        // SAID BEFORE IT MATTERS: revoking is refused at the next
+        // enrolment, and a runner already in the fleet stays until its
+        // job ends.
+        Hint(
+            "Revoking stops the next run from joining. A runner already joined keeps working "
+                + "until its job ends.",
+        )
+
+        if (result.isNotBlank()) {
+            Text(result, style = Design.Style.bodySmall, color = Design.Palette.ink.now)
+        }
+    }
 }
 
 /**

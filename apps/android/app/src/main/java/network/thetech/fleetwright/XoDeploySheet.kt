@@ -19,11 +19,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -276,14 +274,12 @@ internal fun XoDeploySheet(settings: Settings, startAddress: String, startProbes
                 if (fleetNote.isNotBlank()) Hint(fleetNote)
                 when {
                     setup != null && (setup.state == "running" || setup.state == "waiting") && !cancelAccepted ->
-                        TextButton(enabled = !cancelling, onClick = { cancelJob(setup) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text(if (cancelling) "Cancelling…" else "Cancel")
-                        }
+                        QuietButton(if (cancelling) "Cancelling…" else "Cancel", onClick = { cancelJob(setup) }, enabled = !cancelling)
                     setup != null && setup.state == "done" ->
-                        TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
+                        PrimaryButton("Done", onClick = onDismiss)
                     setup != null && setup.state != "running" && setup.state != "waiting" ->
                         // A new begin, because the key was for the job that ended.
-                        TextButton(onClick = { startAgain() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Try again") }
+                        PrimaryButton("Try again", onClick = { startAgain() })
                 }
             }
             waitingOn != null -> {
@@ -292,9 +288,10 @@ internal fun XoDeploySheet(settings: Settings, startAddress: String, startProbes
                 SelectionContainer {
                     Text(PhoneVault.fingerprint(waitingOn.setup.hostKey!!), style = Design.Style.title, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                    OutlinedButton(onClick = { unvouched = null; scope.launch { run(waitingOn) } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("They match") }
-                    TextButton(
+                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight), verticalAlignment = Alignment.CenterVertically) {
+                    PrimaryButton("They match", onClick = { unvouched = null; scope.launch { run(waitingOn) } }, modifier = Modifier.weight(1f))
+                    QuietButton(
+                        "Cancel",
                         onClick = {
                             unvouched = null
                             rootPassword = ""
@@ -302,8 +299,7 @@ internal fun XoDeploySheet(settings: Settings, startAddress: String, startProbes
                             refusal = "Nothing was sent."
                             scope.launch { runCatching { fleet.xosetup("cancel", job = waitingOn.setup.job) } }
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Cancel") }
+                    )
                 }
             }
             else -> {
@@ -328,11 +324,14 @@ internal fun XoDeploySheet(settings: Settings, startAddress: String, startProbes
                     enabled = !beginning,
                     isError = address.isNotBlank() && !addressOk,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                    colors = fleetFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedButton(enabled = !probing && !beginning && addressOk, onClick = { probe() }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(if (probing) "Asking your machines…" else "Find a machine that can reach it over SSH")
-                }
+                QuietButton(
+                    if (probing) "Asking your machines…" else "Find a machine that can reach it over SSH",
+                    onClick = { probe() },
+                    enabled = !probing && !beginning && addressOk,
+                )
                 if (probeText.isNotBlank()) Hint(probeText, color = Design.Palette.bad.now)
 
                 val found = probes
@@ -389,6 +388,7 @@ internal fun XoDeploySheet(settings: Settings, startAddress: String, startProbes
                         enabled = !beginning,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+                        colors = fleetFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -400,6 +400,7 @@ internal fun XoDeploySheet(settings: Settings, startAddress: String, startProbes
                         isError = adminPassword.isNotEmpty() && !XoDeploy.adminPasswordOk(adminPassword),
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+                        colors = fleetFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     // Said in words, not only by the field turning red.
@@ -411,11 +412,11 @@ internal fun XoDeploySheet(settings: Settings, startAddress: String, startProbes
                     // for how long, for whoever asks.
                     OpenRow(if (custodyOpen) "${XoDeploy.CUSTODY_TITLE} ▾" else XoDeploy.CUSTODY_TITLE) { custodyOpen = !custodyOpen }
                     if (custodyOpen) Hint(XoDeploy.custody(pick.hostId))
-                    OutlinedButton(
+                    PrimaryButton(
+                        if (beginning) "Checking ${pick.hostId}'s key…" else "Install on ${pick.hostId}",
                         enabled = !beginning && matched && rootPassword.isNotEmpty() && XoDeploy.adminPasswordOk(adminPassword),
                         onClick = { begin() },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (beginning) "Checking ${pick.hostId}'s key…" else "Install on ${pick.hostId}") }
+                    )
                 }
             }
         }

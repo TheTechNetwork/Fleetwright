@@ -8,11 +8,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -247,7 +245,7 @@ internal fun RoutingScreen(
                 // Organization says it: the reason is there to be copied.
                 Hint("Could not load the routing.", color = Design.Palette.bad.now)
                 SelectionContainer { Hint(why) }
-                OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                QuietButton(text = "Try again", onClick = { asked++ })
             }
             // NOT A FAILURE, AND NOT "OFF". The fleet answered, with no
             // routing record and nothing to say about it, which is what one
@@ -282,6 +280,8 @@ internal fun RoutingScreen(
                 // of work until the fleet refuses it, and a kind is then no
                 // identity.
                 rules.forEachIndexed { index, rule ->
+                    // The list's separator, between two rules only.
+                    if (index > 0) RowHairline()
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -296,14 +296,16 @@ internal fun RoutingScreen(
                             )
                         }
                         if (isAdmin) {
-                            TextButton(
+                            QuietButton(
+                                text = "Remove",
                                 enabled = !busy,
+                                destructive = true,
                                 onClick = {
                                     rules = rules.filterIndexed { i, _ -> i != index }
                                     result = ""
                                 },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove the rule for ${rule.workType}" },
-                            ) { Text("Remove", color = Design.Palette.bad.now) }
+                                modifier = Modifier.semantics { contentDescription = "Remove the rule for ${rule.workType}" },
+                            )
                         }
                     }
                 }
@@ -319,6 +321,7 @@ internal fun RoutingScreen(
                         placeholder = { Text("backend") },
                         singleLine = true,
                         keyboardOptions = plain,
+                        colors = fleetFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text("Goes to", style = Design.Style.label, color = Design.Palette.inkDim.now)
@@ -326,7 +329,8 @@ internal fun RoutingScreen(
                         RoutingMemberChoice(member.name, role = member.role, selected = newMember == member.id) { newMember = member.id }
                     }
                     Hint("A kind of work is a short word, like backend or review. Each kind goes to one member.")
-                    OutlinedButton(
+                    QuietButton(
+                        text = "Add the rule",
                         enabled = !busy && newKind.isNotBlank() && newMember.isNotEmpty(),
                         // Put on the draft. Whether a kind may have it is
                         // the fleet's to say when the draft is saved.
@@ -336,10 +340,11 @@ internal fun RoutingScreen(
                             newMember = ""
                             result = ""
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Add the rule") }
+                    )
 
-                    OutlinedButton(
+                    // THE PAGE'S ONE STEP FORWARD: nothing is sent until it.
+                    PrimaryButton(
+                        text = if (busy) "Saving…" else "Save",
                         enabled = !busy && changed,
                         // The mode and every rule, and then what the fleet
                         // said. Its sentence is the line either way, and a
@@ -365,8 +370,7 @@ internal fun RoutingScreen(
                                 busy = false
                             }
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (busy) "Saving…" else "Save") }
+                    )
                     // A DRAFT IS NOT THE FLEET'S SETTING, and the page says
                     // which one is on the screen.
                     if (changed) Hint("Not saved yet.")

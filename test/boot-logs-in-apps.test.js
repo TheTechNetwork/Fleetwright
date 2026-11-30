@@ -36,5 +36,5 @@ test('the page is offered where the box lists boot among its logs, and not as a 
   assert.match(host, /if logs\.contains\("boot"\) \{\s*NavigationLink\(BootWords\.title\)/);
   const machines = read(`${A}/MachinesScreen.kt`);
   assert.match(machines, /logs\.filter \{ it != "boot" \}/);
-  assert.match(machines, /if \("boot" in logs\) OutlinedButton\(onClick = \{ bootPage = true \}\) \{ Text\(BootWords\.TITLE\) \}/);
+  assert.match(machines, /if \("boot" in logs\) OpenRow\(BootWords\.TITLE\) \{ bootPage = true \}/);
 });

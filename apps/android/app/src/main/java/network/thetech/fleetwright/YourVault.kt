@@ -2,16 +2,12 @@ package network.thetech.fleetwright
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -20,7 +16,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -28,7 +23,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
@@ -81,6 +75,8 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
     var failed by remember { mutableStateOf(false) }
     // The item a Forget is waiting on, until the dialog is answered.
     var forgetting by remember { mutableStateOf<String?>(null) }
+    // The saved credential whose page is open, by its name in the vault.
+    var openItem by remember { mutableStateOf<String?>(null) }
     // The machine whose approval for this member's vault is open, if any.
     var approving by remember { mutableStateOf<Fleet.Host?>(null) }
     // The member every request here is for, by id, or null for this person's own vault.
@@ -167,12 +163,12 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
             title = { Text("Forget ${PhoneVault.label(name)}?") },
             text = { Text(member?.let { PhoneVault.forgetting(name, it.name) } ?: PhoneVault.forgetting(name)) },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton(text = "Forget", destructive = true, onClick = {
                     forgetting = null
                     act { vault.forget(Fleet(settings), name, whose) }
-                }) { Text("Forget") }
+                })
             },
-            dismissButton = { TextButton(onClick = { forgetting = null }) { Text("Cancel") } },
+            dismissButton = { QuietButton(text = "Cancel", onClick = { forgetting = null }) },
         )
     }
 
@@ -206,6 +202,44 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
         }
     }
 
+    // A SAVED CREDENTIAL'S PAGE: its name, its one status word, and its
+    // actions. Looked up in the vault as it was last listed, so one forgotten
+    // from its page closes it.
+    //
+    // TEST, BECAUSE SAVED IS NOT WORKS. A Claude token Claude had revoked sat
+    // here as saved until a runner stopped at its first message. Offered only
+    // where there is a service to ask (C-2).
+    //
+    // FORGET ASKS FIRST. It was one tap, beside the button people come here
+    // to press, and it took the Claude login out from under every runner
+    // without a word.
+    openItem?.let { name ->
+        contents?.items?.firstOrNull { it.name == name }?.let { item ->
+            val label = PhoneVault.label(item.name)
+            FullScreen(title = label, onDismiss = { openItem = null }) {
+                Text(status(item), style = Design.Style.body, color = Design.Palette.ink.now)
+                if (PhoneVault.isTestable(item.name)) {
+                    QuietButton(
+                        text = "Test",
+                        enabled = !busy,
+                        onClick = { act { vault.test(Fleet(settings), item.name, whose) } },
+                        modifier = Modifier.semantics { contentDescription = "Test $label" },
+                    )
+                }
+                QuietButton(
+                    text = "Forget",
+                    enabled = !busy,
+                    destructive = true,
+                    onClick = { forgetting = item.name },
+                    modifier = Modifier.semantics { contentDescription = "Forget $label" },
+                )
+                if (result.isNotBlank()) {
+                    Hint(result, color = if (failed) Design.Palette.bad.now else Design.Palette.ink.now)
+                }
+            }
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
         Hint(
             member?.let { "Saved once, for sessions started as ${it.name}, on the machines approved below." }
@@ -219,48 +253,30 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
             if (kept.items.isEmpty()) {
                 Text("Nothing saved yet.", style = Design.Style.bodySmall, color = Design.Palette.ink.now)
             }
-            // ONE ROW PER SAVED CREDENTIAL: its name, one status word, and its
-            // actions on the row. It was a sentence listing the names and then
-            // a column of Test and Forget buttons under it, naming each again.
-            // The button says the verb; the item it acts on is the row's name,
-            // and the content description says both for TalkBack.
-            //
-            // TEST, BECAUSE SAVED IS NOT WORKS. A Claude token Claude had
-            // revoked sat here as saved until a runner stopped at its first
-            // message. Offered only where there is a service to ask (C-2).
-            //
-            // FORGET ASKS FIRST. It was one tap, beside the button people come
-            // here to press, and it took the Claude login out from under every
-            // runner without a word.
+            // ONE ROW PER SAVED CREDENTIAL (ListRow): its name and one status
+            // word, opening its page, where Test and Forget are. It was a
+            // sentence listing the names and then a column of Test and Forget
+            // buttons under it, naming each again; then a row carrying both
+            // buttons, which made every saved credential a control panel. A
+            // saved credential is not asking anything, so none is a card.
             //
             // THE ONES AN ENGINE RUNS ON have rows of their own below, with
             // a paste field and where a Codex sign-in is held, so they are
             // left out of this list and not drawn twice.
-            kept.items.filter { it.name !in ENGINE_VAULT_ITEMS }.forEach { item ->
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
-                ) {
-                    Text(
-                        PhoneVault.label(item.name),
-                        style = Design.Style.body,
-                        color = Design.Palette.ink.now,
-                        modifier = Modifier.weight(1f),
+            val listed = kept.items.filter { it.name !in ENGINE_VAULT_ITEMS }
+            Column {
+                listed.forEachIndexed { i, item ->
+                    // The list's separator, between two rows only.
+                    if (i > 0) RowHairline()
+                    val saved = status(item) == "Saved"
+                    ListRow(
+                        mark = if (saved) "+" else "?",
+                        tone = if (saved) Design.Palette.ok.now else Design.Palette.inkDim.now,
+                        name = PhoneVault.label(item.name),
+                        state = status(item),
+                        rest = "",
+                        onOpen = { openItem = item.name },
                     )
-                    Text(status(item), style = Design.Style.label, color = Design.Palette.inkDim.now)
-                    if (PhoneVault.isTestable(item.name)) {
-                        TextButton(
-                            enabled = !busy,
-                            onClick = { act { vault.test(Fleet(settings), item.name, whose) } },
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Test ${PhoneVault.label(item.name)}" },
-                        ) { Text("Test") }
-                    }
-                    TextButton(
-                        enabled = !busy,
-                        onClick = { forgetting = item.name },
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Forget ${PhoneVault.label(item.name)}" },
-                    ) { Text("Forget") }
                 }
             }
             engineItemsOffered(whoseEngines, kept.items.map { it.name }).forEach { name ->
@@ -308,12 +324,8 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
             ClaudeSetup(settings) { scope.launch { reload() } }
         }
 
-        OutlinedButton(enabled = !busy, onClick = { act { vault.connect(context, Fleet(settings), "github", whose) } }) {
-            Text("Add GitHub")
-        }
-        OutlinedButton(enabled = !busy, onClick = { act { vault.connect(context, Fleet(settings), "cloudflare", whose) } }) {
-            Text("Add Cloudflare")
-        }
+        QuietButton(text = "Add GitHub", enabled = !busy, onClick = { act { vault.connect(context, Fleet(settings), "github", whose) } })
+        QuietButton(text = "Add Cloudflare", enabled = !busy, onClick = { act { vault.connect(context, Fleet(settings), "cloudflare", whose) } })
 
         OutlinedTextField(
             value = secretName,
@@ -321,6 +333,8 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
             label = { Text("Secret name") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
             value = secretValue,
@@ -329,8 +343,11 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedButton(
+        QuietButton(
+            text = "Save secret",
             enabled = !busy && secretName.isNotBlank() && secretValue.isNotEmpty(),
             onClick = {
                 act {
@@ -340,7 +357,7 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
                     }
                 }
             },
-        ) { Text("Save secret") }
+        )
 
         if (kept != null) {
             // WORKED OUT HERE, from the keys the fleet listed, never the
@@ -371,15 +388,18 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
                     fontFamily = FontFamily.Monospace,
                     color = Design.Palette.inkDim.now,
                 )
-                TextButton(enabled = !busy, onClick = { act { vault.remove(Fleet(settings), grant, whose) } }) { Text("Remove") }
+                QuietButton(text = "Remove", enabled = !busy, destructive = true, onClick = { act { vault.remove(Fleet(settings), grant, whose) } })
             }
             if (member != null) {
                 // A MEMBER'S MACHINES ARE APPROVED FROM HERE. Each opens the
                 // same approval a machine's own page shows, and only a
                 // machine the fleet listed a key for is offered (C-2).
                 Hint("Approve a machine for ${member.name}:")
-                boxes.filter { it.publicJwk != null }.forEach { box ->
-                    OpenRow(box.hostId) { approving = box }
+                Column {
+                    boxes.filter { it.publicJwk != null }.forEachIndexed { i, box ->
+                        if (i > 0) RowHairline()
+                        OpenRow(box.hostId) { approving = box }
+                    }
                 }
             } else {
                 Hint("Approve a machine from its page.")
@@ -468,14 +488,16 @@ internal fun VaultApproval(settings: Settings, host: Fleet.Host, member: Fleet.M
                     style = Design.Style.bodySmall,
                     color = Design.Palette.ok.now,
                 )
-                TextButton(enabled = !busy, onClick = { act { vault.remove(Fleet(settings), held, member?.id) } }) { Text("Remove") }
+                QuietButton(text = "Remove", enabled = !busy, destructive = true, onClick = { act { vault.remove(Fleet(settings), held, member?.id) } })
             }
             else -> {
                 Hint("Check this matches fleetwright-sidecar identity on the machine before approving.")
                 SelectionContainer {
                     Text(fingerprint, style = Design.Style.label, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)
                 }
-                OutlinedButton(enabled = !busy, onClick = { act { vault.approve(Fleet(settings), host, member?.id) } }) { Text("Approve") }
+                // APPROVING IS THIS SECTION'S STEP FORWARD, and the one filled
+                // button in it, once the two keys have been compared.
+                PrimaryButton(text = "Approve", enabled = !busy, onClick = { act { vault.approve(Fleet(settings), host, member?.id) } })
             }
         }
         if (result.isNotBlank()) {

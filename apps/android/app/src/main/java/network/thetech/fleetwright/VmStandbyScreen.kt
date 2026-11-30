@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -110,10 +108,11 @@ fun VmStandbyScreen(settings: Settings, images: List<Fleet.VmImage>, onDismiss: 
         }
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Keep $count ready", style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
-            TextButton(onClick = { count-- }, enabled = !busy && count > 0, modifier = Modifier.semantics { contentDescription = "Fewer" }) { Text("−") }
-            TextButton(onClick = { count++ }, enabled = !busy && count < 3, modifier = Modifier.semantics { contentDescription = "More" }) { Text("+") }
+            QuietButton("−", onClick = { count-- }, enabled = !busy && count > 0, modifier = Modifier.semantics { contentDescription = "Fewer" })
+            QuietButton("+", onClick = { count++ }, enabled = !busy && count < 3, modifier = Modifier.semantics { contentDescription = "More" })
         }
-        OutlinedButton(
+        PrimaryButton(
+            if (count == 0) "Stop keeping any" else "Keep them ready",
             onClick = {
                 scope.launch {
                     busy = true
@@ -125,8 +124,7 @@ fun VmStandbyScreen(settings: Settings, images: List<Fleet.VmImage>, onDismiss: 
                 }
             },
             enabled = !busy && (count == 0 || chosen != null),
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text(if (count == 0) "Stop keeping any" else "Keep them ready") }
+        )
         if (message.isNotBlank()) Hint(message, if (failed) Design.Palette.bad.now else Design.Palette.ink.now)
         Hint(
             "A session from this image starts on a ready one at once, and another is made behind it. Each uses a machine’s worth of your pool all the time, and is replaced when its 350 minutes run out.",

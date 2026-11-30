@@ -513,6 +513,7 @@ internal fun EngineSignInRow(
                         textStyle = Design.Style.label.copy(fontFamily = FontFamily.Monospace),
                         keyboardOptions = secret,
                         modifier = Modifier.fillMaxWidth(),
+                        colors = fleetFieldColors(),
                     )
                 } else {
                     Text(pastedHiddenLine(pasted.length), style = Design.Style.bodySmall, color = Design.Palette.ink.now)
@@ -548,6 +549,7 @@ internal fun EngineSignInRow(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = secret,
                     modifier = Modifier.fillMaxWidth(),
+                    colors = fleetFieldColors(),
                 )
                 Hint(apiKeyBillingLine(provider))
             } else {
@@ -570,9 +572,11 @@ internal fun EngineSignInRow(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = secret,
                     modifier = Modifier.fillMaxWidth(),
+                    colors = fleetFieldColors(),
                 )
             }
-            OutlinedButton(
+            QuietButton(
+                if (item == null) "Keep it" else "Replace it",
                 enabled = !busy && pasted.isNotBlank(),
                 onClick = {
                     scope.launch {
@@ -586,8 +590,7 @@ internal fun EngineSignInRow(
                         }
                     }
                 },
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text(if (item == null) "Keep it" else "Replace it") }
+            )
         }
     }
 }
@@ -657,6 +660,7 @@ internal fun MemberEnginesEditor(engines: List<EngineChoice>, onChange: (List<En
                 singleLine = true,
                 keyboardOptions = plain,
                 modifier = Modifier.fillMaxWidth(),
+                colors = fleetFieldColors(),
             )
             if (choice.engine == "opencode") Hint(OPENCODE_MODEL_LINE)
             if (engines.size > 1) {
@@ -687,10 +691,10 @@ internal fun MemberEnginesEditor(engines: List<EngineChoice>, onChange: (List<En
     // The engines the list does not name yet. None at three.
     val addable = if (engines.size >= ENGINE_LIMIT) emptyList() else ENGINE_IDS.filter { id -> engines.none { it.engine == id } }
     addable.forEach { id ->
-        OutlinedButton(
+        QuietButton(
+            "Add ${engineName(id)}",
             onClick = { onChange(engines + EngineChoice(id)) },
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("Add ${engineName(id)}") }
+        )
     }
     Hint("A session starts on the first of these its machine runs, and moves to the next when one stops at its limit.")
 }

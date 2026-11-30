@@ -95,7 +95,7 @@ test('Android starts a sign-in only on a machine it was given, so it never has t
   // with a picker is one Android never asks.
   const kt = read('apps/android/app/src/main/java/network/thetech/fleetwright/CredentialsSheet.kt');
   assert.match(kt, /host: String\?,/);
-  assert.match(kt, /if \(!linkedOnly && host != null\) TextButton\(/,
+  assert.match(kt, /if \(!linkedOnly && host != null\) \{\s*val connect: \(\) -> Unit = \{/,
     'a sign-in can start with no machine named — it now needs the picker too');
   assert.match(kt, /if \(p\.isSignIn && host != null\) Fleet\(settings\)\.link\(host,/);
 });

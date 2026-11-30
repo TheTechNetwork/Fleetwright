@@ -16,12 +16,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -241,9 +238,12 @@ fun YouScreen(
                 placeholder = { Text("https://fleet.thetech.network") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                colors = fleetFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Button(
+            // THE PAGE'S ONE STEP FORWARD on first run.
+            PrimaryButton(
+                text = "Sign in with Google",
                 enabled = url.isNotBlank() && !busy,
                 onClick = {
                     scope.launch {
@@ -272,8 +272,7 @@ fun YouScreen(
                         busy = false
                     }
                 },
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text("Sign in with Google") }
+            )
             // WHY IT IS GREY, SAID OUT LOUD, about the field that really is just
             // above it now. Sign-in exchanges an identity with one fleet.
             if (url.isBlank()) {
@@ -282,7 +281,7 @@ fun YouScreen(
             if (signInResult.isNotBlank()) Hint(signInResult)
             // ONE TAP INTO A FLEET THAT ISN'T REAL. The real coordinator is
             // REMEMBERED rather than discarded.
-            TextButton(onClick = {
+            QuietButton(text = "Look around the demo fleet", onClick = {
                 if (settings.coordinatorUrl.isNotBlank() && !Demo.isActive(settings.coordinatorUrl)) {
                     settings.urlBeforeDemo = settings.coordinatorUrl
                 }
@@ -293,7 +292,7 @@ fun YouScreen(
                 identity = Demo.LABEL
                 signedIn = true
                 onSignedIn()
-            }) { Text("Look around the demo fleet") }
+            })
             // Said before somebody taps and gets a refusal they cannot
             // interpret. What this device is given, and how it is kept, is
             // Devices' to say.
@@ -302,18 +301,23 @@ fun YouScreen(
             SectionHead("You")
             // Said plainly, and never as "signed in".
             Text("Demo — invented hosts and sessions", style = Design.Style.body, color = Design.Palette.ink.now)
-            OutlinedButton(onClick = {
+            QuietButton(text = "Leave the demo", onClick = {
                 settings.coordinatorUrl = settings.urlBeforeDemo
                 url = settings.urlBeforeDemo
                 settings.urlBeforeDemo = ""
                 signOut()
-            }) { Text("Leave the demo") }
+            })
         } else {
             SectionHead("Account")
             Text("Signed in as ${identity.ifBlank { "this device" }}", style = Design.Style.body, color = Design.Palette.ink.now)
-            OpenRow("Devices") { open = "devices" }
-            OpenRow("Delegations") { open = "delegations" }
-            TextButton(onClick = { signOut() }) { Text("Sign out", color = Design.Palette.bad.now) }
+            // THE SETTINGS ROWS: each opens its page, with the list's
+            // hairline between two rows and never above or below them.
+            Column {
+                OpenRow("Devices") { open = "devices" }
+                RowHairline()
+                OpenRow("Delegations") { open = "delegations" }
+            }
+            QuietButton(text = "Sign out", destructive = true, onClick = { signOut() })
             // SAID BEFORE THE TAP, because it is the one thing signing out
             // takes that the next sign-in does not give back by itself.
             // Same words as iOS.
@@ -328,6 +332,7 @@ fun YouScreen(
 
             Column {
                 OpenRow("Credentials") { open = "credentials" }
+                RowHairline()
                 OpenRow(
                     "Temporary machines",
                     value = if (runnersAnswered) describeTemporaryMachines(runnersSaved, runnersFleet) else null,
@@ -336,12 +341,14 @@ fun YouScreen(
                 // (#346). Drawn only once the fleet has answered for this
                 // person: an older coordinator, or a credential that is not a
                 // person's, has nothing it could link.
+                if (linkedCount != null) RowHairline()
                 linkedCount?.let { count ->
                     OpenRow("Linked repositories", value = describeLinkedRepos(count)) { open = "linked" }
                 }
                 // WHO DOES WHAT HERE, for everybody in the fleet: the
                 // members, the tree they sit in, and for a manager their
                 // team (docs/members.md). Drawn only once the list answered.
+                if (orgCount != null) RowHairline()
                 orgCount?.let { count ->
                     OpenRow("Organization", value = describeOrganization(count)) { open = "org" }
                 }
@@ -355,6 +362,7 @@ fun YouScreen(
                 // ones that came back first (docs/tasks.md). Drawn only once
                 // the fleet answered with a list, and the row says how many
                 // are waiting on somebody, or nothing.
+                if (tasksBack != null) RowHairline()
                 tasksBack?.let { back ->
                     OpenRow("Tasks", value = describeTasks(back)) { open = "tasks" }
                 }
@@ -367,14 +375,15 @@ fun YouScreen(
 
         if (signedIn) {
             SectionHead("Notifications")
-            OutlinedButton(
+            QuietButton(
+                text = "Send a test notification",
                 onClick = {
                     scope.launch {
                         pushResult = "sending…"
                         pushResult = Fleet(settings).testPush(null).text
                     }
                 },
-            ) { Text("Send a test notification") }
+            )
             if (pushResult.isNotBlank()) Hint(pushResult)
             // A KEY THIS PHONE COULD NOT USE, OR A SEAL IT DID NOT OPEN, SAID
             // WHERE NOTIFICATIONS ARE. Nothing else would say it: the
@@ -617,57 +626,57 @@ internal fun TemporaryMachinesSheet(settings: Settings, onDismiss: () -> Unit) {
                     autoCorrectEnabled = false,
                     keyboardType = KeyboardType.Uri,
                 ),
+                colors = fleetFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                OutlinedButton(
-                    enabled = !busy && runnerRepoDraft.isNotBlank(),
+            // THE PAGE'S ONE STEP FORWARD; clearing it is the quiet one under it.
+            PrimaryButton(
+                text = if (busy) "Checking…" else "Check and save",
+                enabled = !busy && runnerRepoDraft.isNotBlank(),
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        runnerRepoMessage = ""
+                        Fleet(settings).setRunnerRepo(runnerRepoDraft)
+                            .onSuccess { r ->
+                                runnerCheck = r.runnerRepo
+                                runnerRepoMessage = r.text ?: ""
+                                if (r.ok == true && r.repo != null) {
+                                    // Another repository's owner has not said, so the fleet
+                                    // turns larger machines off for it; the same one keeps its setting.
+                                    if (large != null && !r.repo.equals(runnerRepoSaved, ignoreCase = true)) large = false
+                                    runnerRepoSaved = r.repo
+                                    runnerRepoDraft = r.repo
+                                }
+                            }
+                            .onFailure { runnerRepoMessage = it.message ?: "that did not work" }
+                        busy = false
+                    }
+                },
+            )
+            if (runnerRepoSaved != null) {
+                // Says what clearing leads to: the fleet's repository when
+                // there is one, and nothing at all when not.
+                QuietButton(
+                    text = if (runnerRepoFleet == null) "Remove your runner repository" else "Use the fleet's repository instead",
+                    enabled = !busy,
                     onClick = {
                         scope.launch {
                             busy = true
-                            runnerRepoMessage = ""
-                            Fleet(settings).setRunnerRepo(runnerRepoDraft)
+                            Fleet(settings).clearRunnerRepo()
                                 .onSuccess { r ->
-                                    runnerCheck = r.runnerRepo
                                     runnerRepoMessage = r.text ?: ""
-                                    if (r.ok == true && r.repo != null) {
-                                        // Another repository's owner has not said, so the fleet
-                                        // turns larger machines off for it; the same one keeps its setting.
-                                        if (large != null && !r.repo.equals(runnerRepoSaved, ignoreCase = true)) large = false
-                                        runnerRepoSaved = r.repo
-                                        runnerRepoDraft = r.repo
-                                    }
+                                    runnerRepoSaved = null
+                                    runnerCheck = null
+                                    runnerRepoDraft = ""
+                                    // The setting went with the repository it was said of.
+                                    if (large != null) large = false
                                 }
                                 .onFailure { runnerRepoMessage = it.message ?: "that did not work" }
                             busy = false
                         }
                     },
-                ) { Text(if (busy) "Checking…" else "Check and save") }
-                if (runnerRepoSaved != null) {
-                    // Says what clearing leads to: the fleet's repository when
-                    // there is one, and nothing at all when not.
-                    TextButton(
-                        enabled = !busy,
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                Fleet(settings).clearRunnerRepo()
-                                    .onSuccess { r ->
-                                        runnerRepoMessage = r.text ?: ""
-                                        runnerRepoSaved = null
-                                        runnerCheck = null
-                                        runnerRepoDraft = ""
-                                        // The setting went with the repository it was said of.
-                                        if (large != null) large = false
-                                    }
-                                    .onFailure { runnerRepoMessage = it.message ?: "that did not work" }
-                                busy = false
-                            }
-                        },
-                    ) {
-                        Text(if (runnerRepoFleet == null) "Remove your runner repository" else "Use the fleet's repository instead")
-                    }
-                }
+                )
             }
             Hint(describeRunnerRepoSetting(runnerRepoSaved, runnerRepoFleet))
             runnerCheck?.let { check ->
@@ -774,6 +783,8 @@ private fun DevicesSheet(settings: Settings, admin: Boolean?, onDismiss: () -> U
     var loaded by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
     var confirmRevoke by remember { mutableStateOf<Fleet.Client?>(null) }
+    // The device whose page is open, by id.
+    var opened by remember { mutableStateOf<String?>(null) }
     val canRevoke = admin == true
 
     LaunchedEffect(Unit) {
@@ -793,7 +804,7 @@ private fun DevicesSheet(settings: Settings, admin: Boolean?, onDismiss: () -> U
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton(text = "Revoke", destructive = true, onClick = {
                     val target = c
                     confirmRevoke = null
                     scope.launch {
@@ -802,10 +813,23 @@ private fun DevicesSheet(settings: Settings, admin: Boolean?, onDismiss: () -> U
                         result = Fleet(settings).revokeClient(target.id).text
                         clients = Fleet(settings).clients()
                     }
-                }) { Text("Revoke") }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirmRevoke = null }) { Text("Cancel") } },
+            dismissButton = { QuietButton(text = "Cancel", onClick = { confirmRevoke = null }) },
         )
+    }
+
+    // A DEVICE'S PAGE: what it is, when it was last used, and Revoke for the
+    // one person the fleet takes it from. Looked up in the list as it is now,
+    // so a device revoked from its page closes it.
+    opened?.let { id ->
+        clients.firstOrNull { it.id == id }?.let { c ->
+            FullScreen(title = c.name ?: "unnamed device", onDismiss = { opened = null }) {
+                Hint(describeClient(c, settings.signedInAs, canRevoke))
+                if (canRevoke) QuietButton(text = "Revoke", destructive = true, onClick = { confirmRevoke = c })
+                if (result.isNotBlank()) Hint(result)
+            }
+        }
     }
 
     FullScreen(title = "Devices", onDismiss = onDismiss) {
@@ -817,16 +841,22 @@ private fun DevicesSheet(settings: Settings, admin: Boolean?, onDismiss: () -> U
         // IN USE FIRST, newest first; the abandoned ones last.
         val ordered = clients.filter { it.lastSeenAt != null }.sortedByDescending { it.lastSeenAt } +
             clients.filter { it.lastSeenAt == null }
-        for (c in ordered) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(c.name ?: "unnamed device", style = Design.Style.body, color = Design.Palette.ink.now)
-                    Hint(describeClient(c, settings.signedInAs, canRevoke))
-                }
-                if (canRevoke) TextButton(onClick = { confirmRevoke = c }) { Text("Revoke") }
+        // A LIST OF THINGS: each device a row (ListRow) opening its page,
+        // where Revoke is. A device is never asking anything, so none is a
+        // card. When it was last used leads line two.
+        Column {
+            ordered.forEachIndexed { i, c ->
+                // The list's separator, between two rows only.
+                if (i > 0) RowHairline()
+                val words = clientWords(c, settings.signedInAs, canRevoke)
+                ListRow(
+                    mark = ".",
+                    tone = Design.Palette.inkDim.now,
+                    name = c.name ?: "unnamed device",
+                    state = words.first(),
+                    rest = words.drop(1).joinToString(" · "),
+                    onOpen = { opened = c.id },
+                )
             }
         }
         if (result.isNotBlank()) Hint(result)
@@ -841,9 +871,12 @@ private fun DevicesSheet(settings: Settings, admin: Boolean?, onDismiss: () -> U
  */
 @Composable
 private fun CouldNotLoadRow(what: String, why: String, again: () -> Unit) {
+    // It sits among the rows under You, always after one, so it starts with
+    // the list's separator as a row would.
+    RowHairline()
     Hint(what, color = Design.Palette.bad.now)
     SelectionContainer { Hint(why) }
-    OutlinedButton(onClick = again, modifier = Modifier.heightIn(min = 48.dp)) { Text("Try again") }
+    QuietButton(text = "Try again", onClick = again)
 }
 
 /**
@@ -876,6 +909,8 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
     var confirmRevoke by remember { mutableStateOf<Fleet.Delegation?>(null) }
+    // The delegation whose page is open, by id.
+    var opened by remember { mutableStateOf<String?>(null) }
     // The members this person may start a session as, as the fleet lists
     // them. Empty until it answers, and from a fleet older than members.
     var startable by remember { mutableStateOf<List<Fleet.Member>>(emptyList()) }
@@ -906,7 +941,7 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
             title = { Text("Revoke this delegation?") },
             text = { Text("Machines refuse it from the next key list they take, within ten minutes. What it was for asks you to sign again.") },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton(text = "Revoke", destructive = true, onClick = {
                     val target = d
                     confirmRevoke = null
                     scope.launch {
@@ -914,10 +949,23 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
                         result = Fleet(settings).revokeDelegation(target).text
                         load()
                     }
-                }) { Text("Revoke") }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirmRevoke = null }) { Text("Cancel") } },
+            dismissButton = { QuietButton(text = "Cancel", onClick = { confirmRevoke = null }) },
         )
+    }
+
+    // A DELEGATION'S PAGE: what it is for, where and until when, whom it may
+    // start sessions as, and Revoke. Looked up in the list as it is now, so
+    // one revoked from its page closes it.
+    opened?.let { id ->
+        delegations.firstOrNull { it.id == id }?.let { d ->
+            FullScreen(title = describeDelegation(d), onDismiss = { opened = null }) {
+                Hint(delegationScope(d) + delegationStartsAs(d, startable))
+                QuietButton(text = "Revoke", destructive = true, onClick = { confirmRevoke = d })
+                if (result.isNotBlank()) Hint(result)
+            }
+        }
     }
 
     FullScreen(title = "Delegations", onDismiss = onDismiss) {
@@ -925,21 +973,26 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
         if (delegations.isEmpty()) {
             Hint(if (loaded) "Nothing is delegated. What the app sends now, it signs as it sends it." else "Loading…")
         }
-        for (d in delegations) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(describeDelegation(d), style = Design.Style.body, color = Design.Palette.ink.now)
-                    Hint(delegationScope(d) + delegationStartsAs(d, startable))
-                }
-                TextButton(onClick = { confirmRevoke = d }) { Text("Revoke") }
+        // A LIST OF THINGS: each delegation a row (ListRow) opening its
+        // page, where Revoke is. Until when leads line two, because a standing
+        // permission is read for how long it stands.
+        Column {
+            delegations.forEachIndexed { i, d ->
+                // The list's separator, between two rows only.
+                if (i > 0) RowHairline()
+                ListRow(
+                    mark = ".",
+                    tone = Design.Palette.inkDim.now,
+                    name = describeDelegation(d),
+                    state = delegationUntil(d),
+                    rest = delegationMachines(d) + delegationStartsAs(d, startable),
+                    onOpen = { opened = d.id },
+                )
             }
         }
         if (result.isNotBlank()) Hint(result)
 
-        Text("An MCP client", style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.padding(top = 16.dp))
+        SectionHead("An MCP client")
         Hint(
             "Lets an MCP client signed in as you start, read, stop and resume sessions and make machines, on any machine, until it runs out. " +
                 "It cannot reboot or upgrade a machine, or move your credentials.",
@@ -961,11 +1014,12 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
             Hint(MCP_MEMBERS_SENTENCE)
             Hint(MCP_MEMBERS_OLDER_MACHINE)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // TWO EQUAL CHOICES, so neither is the page's filled button.
+        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
             for ((label, days) in listOf("Allow for a day" to 1, "Allow for a week" to 7)) {
-                OutlinedButton(
+                QuietButton(
+                    text = label,
                     enabled = !busy,
-                    modifier = Modifier.heightIn(min = 48.dp),
                     onClick = {
                         scope.launch {
                             busy = true
@@ -974,7 +1028,7 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
                             busy = false
                         }
                     },
-                ) { Text(label) }
+                )
             }
         }
     }
@@ -1020,11 +1074,15 @@ internal fun delegationStartsAs(d: Fleet.Delegation, names: List<Fleet.Member>):
 }
 
 /** Where, and until when. */
-private fun delegationScope(d: Fleet.Delegation): String {
-    val until = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(d.expires))
-    val machines = if (d.hosts == listOf("*")) "any machine" else d.hosts.joinToString(", ")
-    return "$machines · until $until"
-}
+private fun delegationScope(d: Fleet.Delegation): String = "${delegationMachines(d)} · ${delegationUntil(d)}"
+
+/** "until 3 Mar 2026, 14:00": how long it stands. */
+private fun delegationUntil(d: Fleet.Delegation): String =
+    "until " + java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(d.expires))
+
+/** Which machines take it. */
+private fun delegationMachines(d: Fleet.Delegation): String =
+    if (d.hosts == listOf("*")) "any machine" else d.hosts.joinToString(", ")
 
 /**
  * "last used 2 hours ago", and the address only when it is somebody else's:
@@ -1033,9 +1091,17 @@ private fun delegationScope(d: Fleet.Delegation): String {
 private fun describeClient(c: Fleet.Client, me: String, canRevoke: Boolean): String {
     val parts = mutableListOf<String>()
     c.email?.takeIf { it.isNotBlank() && it != me }?.let { parts.add(it) }
-    parts.add(c.lastSeenAt?.let { "last used ${relative(it)}" } ?: if (canRevoke) "never used — safe to revoke" else "never used")
+    parts.add(clientUsed(c, canRevoke))
     return parts.joinToString(" · ")
 }
+
+/** When a device was last used, in words: the state that leads its row. */
+private fun clientUsed(c: Fleet.Client, canRevoke: Boolean): String =
+    c.lastSeenAt?.let { "last used ${relative(it)}" } ?: if (canRevoke) "never used — safe to revoke" else "never used"
+
+/** A device's row: when it was last used first, then whose it is when that is news. */
+private fun clientWords(c: Fleet.Client, me: String, canRevoke: Boolean): List<String> =
+    listOfNotNull(clientUsed(c, canRevoke), c.email?.takeIf { it.isNotBlank() && it != me })
 
 /**
  * What turning the switch on gives a manager, said under it. The same

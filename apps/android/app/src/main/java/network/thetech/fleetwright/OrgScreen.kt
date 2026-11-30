@@ -1,6 +1,5 @@
 package network.thetech.fleetwright
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,11 +13,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -303,13 +300,15 @@ internal fun OrgScreen(
                 // repositories says it: the reason is there to be copied.
                 Hint("Could not load the organization.", color = Design.Palette.bad.now)
                 Hint(why)
-                OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                QuietButton(text = "Try again", onClick = { asked++ })
             }
             !answered -> Hint("Loading…")
             else -> {
                 if (team.isNotEmpty()) {
                     SectionHead("My team")
-                    team.forEach { member ->
+                    team.forEachIndexed { i, member ->
+                        // The list's separator, between two rows only.
+                        if (i > 0) RowHairline()
                         MemberRow(
                             member = member,
                             trailing = memberSignInWord(signIns[member.id]),
@@ -324,21 +323,30 @@ internal fun OrgScreen(
                 // THE TREE, a report indented under whoever it reports to,
                 // and every row the same shape. Person or Agent is a word on
                 // the row, never a colour.
-                orgRows(members).forEach { row ->
+                orgRows(members).forEachIndexed { i, row ->
+                    if (i > 0) RowHairline()
                     MemberRow(
                         member = row.member,
                         trailing = memberKindWord(row.member.kind),
                         depth = row.depth,
                     ) { opened = row.member.id }
                 }
-                if (canAdd) OpenRow("Add a member") { adding = true }
-                // The row is for everybody: it also lists a person's own
-                // asks. How many wait on this one is beside the name when
-                // any do.
-                OpenRow("Approvals", value = approvalsWaiting?.let { describeApprovals(it) }) { approvals = true }
-                // The row is for everybody, and its page draws a control
-                // only for an admin.
-                OpenRow("Routing") { routing = true }
+                // THE ROWS THAT OPEN PAGES, a hairline between each, under
+                // the members and apart from them.
+                Column {
+                    if (canAdd) {
+                        OpenRow("Add a member") { adding = true }
+                        RowHairline()
+                    }
+                    // The row is for everybody: it also lists a person's own
+                    // asks. How many wait on this one is beside the name when
+                    // any do.
+                    OpenRow("Approvals", value = approvalsWaiting?.let { describeApprovals(it) }) { approvals = true }
+                    RowHairline()
+                    // The row is for everybody, and its page draws a control
+                    // only for an admin.
+                    OpenRow("Routing") { routing = true }
+                }
 
                 // CUSTODY AS THE VAULT HOLDS IT, for the whole organization
                 // (the header). Each row is drawn only for somebody the
@@ -360,18 +368,14 @@ internal fun OrgScreen(
                             style = Design.Style.bodySmall,
                             color = Design.Palette.ink.now,
                         )
-                        OutlinedButton(enabled = !filingAll, onClick = { becomeFirstAdmin() }) {
-                            Text("Become its first admin")
-                        }
+                        QuietButton(text = "Become its first admin", enabled = !filingAll, onClick = { becomeFirstAdmin() })
                     } else if (mine) {
                         Text(custodyWaitingLine(waiting.size), style = Design.Style.bodySmall, color = Design.Palette.ink.now)
-                        OutlinedButton(enabled = !filingAll, onClick = { fileAll() }) {
-                            Text(if (filingAll) "Filing…" else fileAllLabel(waiting.size))
-                        }
+                        QuietButton(text = if (filingAll) "Filing…" else fileAllLabel(waiting.size), enabled = !filingAll, onClick = { fileAll() })
                     } else if (cannotTell) {
                         Text("The vault could not be asked.", style = Design.Style.bodySmall, color = Design.Palette.ink.now)
                         SelectionContainer { Hint(vaultFailed.orEmpty()) }
-                        OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                        QuietButton(text = "Try again", onClick = { asked++ })
                     }
                     if (filedReport.isNotBlank()) {
                         SelectionContainer {
@@ -387,7 +391,8 @@ internal fun OrgScreen(
                 if (isAdmin) {
                     SectionHead("Files")
                     Hint("Each member is one markdown file: the record, then the instructions. No credential is in one.")
-                    OutlinedButton(
+                    QuietButton(
+                        text = if (fileBusy) "Loading…" else "Export as files",
                         enabled = !fileBusy,
                         onClick = {
                             scope.launch {
@@ -405,8 +410,9 @@ internal fun OrgScreen(
                                 fileBusy = false
                             }
                         },
-                    ) { Text(if (fileBusy) "Loading…" else "Export as files") }
-                    files.forEach { file ->
+                    )
+                    files.forEachIndexed { i, file ->
+                        if (i > 0) RowHairline()
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -419,15 +425,16 @@ internal fun OrgScreen(
                                 color = Design.Palette.ink.now,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(
+                            QuietButton(
+                                text = "Copy",
                                 onClick = {
                                     context.getSystemService(android.content.ClipboardManager::class.java)
                                         ?.setPrimaryClip(android.content.ClipData.newPlainText("Member file", file.text))
                                     fileResult = "Copied ${file.name}."
                                     fileFailed = false
                                 },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Copy ${file.name}" },
-                            ) { Text("Copy") }
+                                modifier = Modifier.semantics { contentDescription = "Copy ${file.name}" },
+                            )
                         }
                     }
                     OutlinedTextField(
@@ -436,9 +443,11 @@ internal fun OrgScreen(
                         label = { Text("Paste a member file") },
                         minLines = 3,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                        colors = fleetFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedButton(
+                    QuietButton(
+                        text = "Import a file",
                         enabled = !fileBusy && importText.isNotBlank(),
                         onClick = {
                             scope.launch {
@@ -459,7 +468,7 @@ internal fun OrgScreen(
                                 fileBusy = false
                             }
                         },
-                    ) { Text("Import a file") }
+                    )
                     if (fileResult.isNotBlank()) {
                         SelectionContainer {
                             Hint(fileResult, color = if (fileFailed) Design.Palette.bad.now else Design.Palette.ink.now)
@@ -472,28 +481,24 @@ internal fun OrgScreen(
 }
 
 /**
- * One member in a list: the name, the role under it, one word at the end,
- * and 48dp of target whatever the type size. [depth] indents a report under
- * whoever it reports to.
+ * One member in a list, as a row (ListRow, Rows.kt): the name, then its one
+ * word (whether it keeps a Claude sign-in on My team, Person or Agent under
+ * Everyone) leading line two, then its role. [depth] indents a report under
+ * whoever it reports to. A member is never asking anything here, so none is
+ * a card; the mark agrees with the word, `+` for a sign-in kept and `.` for
+ * everything else.
  */
 @Composable
 private fun MemberRow(member: Fleet.Member, trailing: String, strong: Boolean = false, depth: Int = 0, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = Design.Space.groupTight * minOf(depth, 4)),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(member.name, style = Design.Style.body, color = Design.Palette.ink.now)
-            Text(member.role, style = Design.Style.label, color = Design.Palette.inkDim.now)
-        }
-        Text(trailing, style = Design.Style.label, color = if (strong) Design.Palette.ink.now else Design.Palette.inkDim.now)
-        Text("›", style = Design.Style.body, color = Design.Palette.inkDim.now)
-    }
+    ListRow(
+        mark = if (strong) "+" else ".",
+        tone = if (strong) Design.Palette.ok.now else Design.Palette.inkDim.now,
+        name = member.name,
+        state = trailing,
+        rest = member.role,
+        onOpen = onClick,
+        modifier = Modifier.padding(start = Design.Space.groupTight * minOf(depth, 4)),
+    )
 }
 
 /**
@@ -502,7 +507,9 @@ private fun MemberRow(member: Fleet.Member, trailing: String, strong: Boolean = 
  * screen and never pushes its own name off the row.
  */
 @Composable
-private fun MemberFact(label: String, value: String) {
+private fun MemberFact(label: String, value: String, first: Boolean = false) {
+    // Facts are rows on the page's ground, a hairline between two of them.
+    if (!first) RowHairline()
     Column(Modifier.fillMaxWidth()) {
         Text(label, style = Design.Style.label, color = Design.Palette.inkDim.now)
         Text(value, style = Design.Style.body, color = Design.Palette.ink.now)
@@ -722,21 +729,21 @@ private fun MemberPage(
             title = { Text("Remove ${member.name}?") },
             text = { Text(removalCost(member.name, member.kind)) },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton(text = "Remove member", destructive = true, onClick = {
                     removing = false
                     scope.launch {
                         busy = true
                         remove()
                         busy = false
                     }
-                }) { Text("Remove member") }
+                })
             },
-            dismissButton = { TextButton(onClick = { removing = false }) { Text("Cancel") } },
+            dismissButton = { QuietButton(text = "Cancel", onClick = { removing = false }) },
         )
     }
 
     FullScreen(title = member.name, onDismiss = onDismiss) {
-        MemberFact("Role", member.role)
+        MemberFact("Role", member.role, first = true)
         member.title?.takeIf { it.isNotBlank() }?.let { MemberFact("Title", it) }
         MemberFact("Kind", memberKindWord(member.kind))
         MemberFact("Reports to", reportsToName)
@@ -771,13 +778,15 @@ private fun MemberPage(
             Hint("Its sessions open with these.")
         }
 
-        if (mayEdit) OpenRow("Edit") { editing = true }
-        // Offered only to somebody the vault itself lists for this member.
-        if (mayOpenCredentials) OpenRow("Credentials") { credentials = true }
+        Column {
+            if (mayEdit) OpenRow("Edit") { editing = true }
+            if (mayEdit && mayOpenCredentials) RowHairline()
+            // Offered only to somebody the vault itself lists for this member.
+            if (mayOpenCredentials) OpenRow("Credentials") { credentials = true }
+        }
         if (mayStart) {
-            OutlinedButton(onClick = { starting = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Start a session as ${member.name}")
-            }
+            // THE PAGE'S ONE STEP FORWARD, where it is offered.
+            PrimaryButton(text = "Start a session as ${member.name}", onClick = { starting = true })
             // THE START'S ANSWER, ON THIS PAGE, as iOS draws it: the
             // fleet's sentence, or for a start that waits for approval or
             // stopped at a budget what can be done about it from here
@@ -801,7 +810,7 @@ private fun MemberPage(
                 // on an answer that did not come.
                 Text("The vault could not be asked.", style = Design.Style.bodySmall, color = Design.Palette.ink.now)
                 SelectionContainer { Hint(why) }
-                OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                QuietButton(text = "Try again", onClick = { asked++ })
             }
             held == null -> Hint("Checking…")
             else -> {
@@ -815,9 +824,7 @@ private fun MemberPage(
                         color = Design.Palette.ink.now,
                     )
                     if (isAdmin) {
-                        OutlinedButton(enabled = !busy, onClick = { act { vault.fileOrgAdmin(Fleet(settings), me) } }) {
-                            Text("Become its first admin")
-                        }
+                        QuietButton(text = "Become its first admin", enabled = !busy, onClick = { act { vault.fileOrgAdmin(Fleet(settings), me) } })
                     }
                 } else if (filed == null || custodyDiffers(filed, member)) {
                     // THE FLEET'S RECORD AND THE VAULT'S TREE DISAGREE about
@@ -840,14 +847,15 @@ private fun MemberPage(
                     if (who != null) {
                         SelectionContainer { Hint(who) }
                     } else {
-                        OutlinedButton(
+                        QuietButton(
                             enabled = !busy,
                             onClick = {
                                 act {
                                     vault.fileOrgMember(Fleet(settings), member.id, member.kind, member.email, member.reportsTo, member.managers)
                                 }
                             },
-                        ) { Text("File it") }
+                            text = "File it",
+                        )
                     }
                 }
                 if (filed != null && filed.kind == "agent") {
@@ -862,7 +870,8 @@ private fun MemberPage(
                     // first.
                     Text("Custodians", style = Design.Style.bodyStrong, color = Design.Palette.ink.now)
                     if (filed.may.isEmpty()) Hint("None yet.")
-                    filed.may.forEach { address ->
+                    filed.may.forEachIndexed { i, address ->
+                        if (i > 0) RowHairline()
                         Row(
                             Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -872,11 +881,13 @@ private fun MemberPage(
                             if (address !in filed.custodians) {
                                 Text("Manager", style = Design.Style.label, color = Design.Palette.inkDim.now)
                             } else if (me in filed.may && filed.custodians.size > 1) {
-                                TextButton(
+                                QuietButton(
                                     enabled = !busy,
                                     onClick = { removingCustodian = address },
-                                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove $address" },
-                                ) { Text("Remove", color = Design.Palette.bad.now) }
+                                    modifier = Modifier.semantics { contentDescription = "Remove $address" },
+                                    text = "Remove",
+                                    destructive = true,
+                                )
                             }
                         }
                     }
@@ -889,12 +900,12 @@ private fun MemberPage(
                             title = { Text("Remove this custodian?") },
                             text = { Text(removeCustodianSentence(address, member.name)) },
                             confirmButton = {
-                                TextButton(onClick = {
+                                QuietButton(onClick = {
                                     removingCustodian = null
                                     act { vault.setCustodian(Fleet(settings), filed.id, address, remove = true) }
-                                }) { Text("Remove custodian") }
+                                }, text = "Remove custodian", destructive = true)
                             },
-                            dismissButton = { TextButton(onClick = { removingCustodian = null }) { Text("Cancel") } },
+                            dismissButton = { QuietButton(text = "Cancel", onClick = { removingCustodian = null }) },
                         )
                     }
                     if (me in filed.may) {
@@ -908,15 +919,17 @@ private fun MemberPage(
                                 capitalization = KeyboardCapitalization.None,
                                 autoCorrectEnabled = false,
                             ),
+                            colors = fleetFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedButton(
+                        QuietButton(
+                            text = "Add custodian",
                             enabled = !busy && "@" in newCustodian,
                             onClick = {
                                 val address = newCustodian.trim().lowercase()
                                 act { vault.setCustodian(Fleet(settings), filed.id, address).onSuccess { newCustodian = "" } }
                             },
-                        ) { Text("Add custodian") }
+                        )
                     }
                 } else if (filed != null) {
                     // WHOEVER ADDED THEM MANAGES WHAT THEY KEEP, as the
@@ -930,11 +943,12 @@ private fun MemberPage(
                             color = Design.Palette.ink.now,
                         )
                         if (address == me || held.youAdmin) {
-                            TextButton(
+                            QuietButton(
                                 enabled = !busy,
                                 onClick = { stopping = address },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text("Stop managing their credentials", color = Design.Palette.bad.now) }
+                                text = "Stop managing their credentials",
+                                destructive = true,
+                            )
                         }
                     }
                     // ASKED FIRST, because it is not given back: nobody is
@@ -945,12 +959,12 @@ private fun MemberPage(
                             title = { Text("Stop managing their credentials?") },
                             text = { Text(STOP_MANAGING_SENTENCE) },
                             confirmButton = {
-                                TextButton(onClick = {
+                                QuietButton(onClick = {
                                     stopping = null
                                     act { vault.setCustodian(Fleet(settings), filed.id, address, remove = true) }
-                                }) { Text("Stop managing") }
+                                }, text = "Stop managing", destructive = true)
                             },
-                            dismissButton = { TextButton(onClick = { stopping = null }) { Text("Cancel") } },
+                            dismissButton = { QuietButton(text = "Cancel", onClick = { stopping = null }) },
                         )
                     }
                     // EVERY OTHER MANAGER waits on the person's own switch,
@@ -971,11 +985,7 @@ private fun MemberPage(
         }
 
         if (mayEdit) {
-            TextButton(
-                enabled = !busy,
-                onClick = { removing = true },
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text("Remove member", color = Design.Palette.bad.now) }
+            QuietButton(text = "Remove member", enabled = !busy, destructive = true, onClick = { removing = true })
             if (removeResult.isNotBlank()) {
                 SelectionContainer { Hint(removeResult, color = Design.Palette.bad.now) }
             }
@@ -1041,6 +1051,7 @@ private fun MemberForm(
             label = { Text("Name") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         if (creating) {
             // The id is the member's name in every command and file, made
@@ -1054,6 +1065,7 @@ private fun MemberForm(
             placeholder = { Text("software engineer") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         OutlinedTextField(
             value = title,
@@ -1062,6 +1074,7 @@ private fun MemberForm(
             placeholder = { Text("Optional") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         if (creating) {
             Text("Kind", style = Design.Style.label, color = Design.Palette.inkDim.now)
@@ -1085,6 +1098,7 @@ private fun MemberForm(
                     autoCorrectEnabled = false,
                 ),
                 modifier = Modifier.fillMaxWidth(),
+                colors = fleetFieldColors(),
             )
         }
         Text("Reports to", style = Design.Style.label, color = Design.Palette.inkDim.now)
@@ -1100,6 +1114,7 @@ private fun MemberForm(
             label = { Text("What this member is for") },
             minLines = 2,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         OutlinedTextField(
             value = workTypes,
@@ -1109,6 +1124,7 @@ private fun MemberForm(
             singleLine = true,
             keyboardOptions = plain,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
 
         SectionHead("Instructions")
@@ -1118,6 +1134,7 @@ private fun MemberForm(
             label = { Text("What its sessions open with") },
             minLines = 4,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         Hint("Its sessions open with these, before the task.")
 
@@ -1136,6 +1153,7 @@ private fun MemberForm(
             singleLine = true,
             keyboardOptions = plain,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         OutlinedTextField(
             value = budget,
@@ -1146,6 +1164,7 @@ private fun MemberForm(
             // Decimal, so cents can be typed with the locale's own mark.
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         Hint("Dollars a month, at API prices. Approvals decides what happens when it is passed.")
 
@@ -1162,13 +1181,16 @@ private fun MemberForm(
                     autoCorrectEnabled = false,
                 ),
                 modifier = Modifier.fillMaxWidth(),
+                colors = fleetFieldColors(),
             )
             Hint("Fleet addresses that manage this member beside the tree, separated by commas. At most 4.")
         }
 
         // Not sent with no engine, or with an OpenCode that names no model:
         // the line under Engines says what is missing.
-        OutlinedButton(
+        // THE PAGE'S ONE STEP FORWARD.
+        PrimaryButton(
+            text = if (busy) "Saving…" else "Save",
             enabled = !busy && name.isNotBlank() && role.isNotBlank() && memberEnginesToSend(engines).list != null,
             onClick = {
                 scope.launch {
@@ -1229,8 +1251,7 @@ private fun MemberForm(
                     busy = false
                 }
             },
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text(if (busy) "Saving…" else "Save") }
+        )
         if (result.isNotBlank()) {
             SelectionContainer { Hint(result, color = Design.Palette.bad.now) }
         }

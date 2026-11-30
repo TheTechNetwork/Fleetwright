@@ -20,13 +20,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
@@ -46,7 +44,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -150,18 +147,22 @@ internal fun BrowsePage(settings: Settings, host: String, session: String?, star
                     actions = { TextButton(onClick = onDismiss) { Text("Done") } },
                 )
             },
+            // FULL-BLEED: the page keeps its content, and its chrome is the
+            // page's own ground, its title and quiet buttons
+            // (docs/design-system.md, one design for every page). The bars
+            // were the card surface, a third shade under a page of its own.
             bottomBar = {
-                BottomAppBar(containerColor = Design.Palette.card.now) {
-                    TextButton(onClick = { page.back() }, enabled = page.canGoBack, modifier = Modifier.heightIn(min = 48.dp)) { Text(BrowseWords.BACK) }
-                    TextButton(onClick = { page.forward() }, enabled = page.canGoForward, modifier = Modifier.heightIn(min = 48.dp)) { Text(BrowseWords.FORWARD) }
+                BottomAppBar(containerColor = Design.Palette.bg.now) {
+                    QuietButton(BrowseWords.BACK, onClick = { page.back() }, enabled = page.canGoBack)
+                    QuietButton(BrowseWords.FORWARD, onClick = { page.forward() }, enabled = page.canGoForward)
                     Row(Modifier.weight(1f)) {}
-                    TextButton(onClick = { page.reload() }, enabled = page.showsPage, modifier = Modifier.heightIn(min = 48.dp)) { Text(BrowseWords.RELOAD) }
+                    QuietButton(BrowseWords.RELOAD, onClick = { page.reload() }, enabled = page.showsPage)
                 }
             },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
                 Column(
-                    Modifier.fillMaxWidth().background(Design.Palette.card.now)
+                    Modifier.fillMaxWidth().background(Design.Palette.bg.now)
                         .padding(horizontal = Design.Space.inside, vertical = Design.Space.insideTight),
                     verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
                 ) {
@@ -173,26 +174,24 @@ internal fun BrowsePage(settings: Settings, host: String, session: String?, star
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
                             keyboardActions = KeyboardActions(onGo = { page.go() }),
+                            colors = fleetFieldColors(),
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(
-                            onClick = { page.go() },
-                            enabled = page.connected && page.typed.isNotBlank(),
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text(BrowseWords.GO) }
+                        QuietButton(BrowseWords.GO, onClick = { page.go() }, enabled = page.connected && page.typed.isNotBlank())
                     }
                     if (page.insecure) {
                         Text(BrowseWords.NOT_SECURE, style = Design.Style.micro, color = Design.Palette.attention.now)
                     }
                 }
+                RowHairline()
                 page.line?.let { line ->
                     Column(
-                        Modifier.fillMaxWidth().background(Design.Palette.card.now).padding(Design.Space.inside),
+                        Modifier.fillMaxWidth().background(Design.Palette.bg.now).padding(Design.Space.inside),
                         verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
                     ) {
                         Text(line, style = Design.Style.label, color = if (page.troubled) Design.Palette.bad.now else Design.Palette.inkDim.now)
                         if (page.retry) {
-                            TextButton(onClick = { page.restart() }, modifier = Modifier.heightIn(min = 48.dp)) { Text(BrowseWords.OPEN_AGAIN) }
+                            QuietButton(BrowseWords.OPEN_AGAIN, onClick = { page.restart() })
                         }
                     }
                 }
@@ -219,7 +218,7 @@ internal fun BrowsePage(settings: Settings, host: String, session: String?, star
                             items(opens.hosts) { entry ->
                                 val url = BrowseWords.openable(entry)
                                 if (url != null) {
-                                    TextButton(onClick = { page.load(url) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(entry) }
+                                    QuietButton(entry, onClick = { page.load(url) })
                                 } else {
                                     Text(entry, style = Design.Style.label, color = Design.Palette.inkDim.now)
                                 }
@@ -443,32 +442,27 @@ internal class BrowseBridge(
     }
 }
 
-/** Which port of a running session to open. */
+/**
+ * Which port of a running session to open: a page, not a dialog, because it
+ * has a field (docs/design-system.md, one design for every page), and a
+ * dialog's field sat under the keyboard. Open is its one step.
+ */
 @Composable
 internal fun BrowsePortDialog(session: String, host: String, onOpen: (String) -> Unit, onDismiss: () -> Unit) {
     var port by remember { mutableStateOf("") }
     val valid = port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(BrowseWords.session(session, host)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = { port = it.filter(Char::isDigit).take(5) },
-                    label = { Text(BrowseWords.PORT_FIELD) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { valid?.let { onOpen("http://localhost:$it/") } }),
-                )
-                Text(BrowseWords.PORT_HINT, style = Design.Style.label, color = Design.Palette.inkDim.now)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { valid?.let { onOpen("http://localhost:$it/") } }, enabled = valid != null, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(BrowseWords.PORT_OPEN)
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") } },
-    )
+    FullScreen(title = BrowseWords.session(session, host), onDismiss = onDismiss) {
+        OutlinedTextField(
+            value = port,
+            onValueChange = { port = it.filter(Char::isDigit).take(5) },
+            label = { Text(BrowseWords.PORT_FIELD) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { valid?.let { onOpen("http://localhost:$it/") } }),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Hint(BrowseWords.PORT_HINT)
+        PrimaryButton(BrowseWords.PORT_OPEN, onClick = { valid?.let { onOpen("http://localhost:$it/") } }, enabled = valid != null)
+    }
 }

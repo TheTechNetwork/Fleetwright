@@ -330,7 +330,7 @@ test('a key’s row is named for its provider, pasted into a field that hides it
   // PASTED INTO A FIELD THAT HIDES IT, with that line straight under it, in
   // the branch a provider's key has.
   has(IOS, new RegExp(`\\} else if let (\\w+) = \\w+\\(item: name\\) \\{[\\s\\S]{0,260}?SecureField\\("\\\\\\(\\1\\.\\w+\\) API key", text: \\$\\w+\\)[\\s\\S]{0,160}?Text\\(${iosLine[0]}\\(\\1\\)\\)`), 'iOS shows an API key as it is typed, or does not say who bills it under the field');
-  has(ANDROID, new RegExp(`\\} else if \\((\\w+) != null\\) \\{[\\s\\S]{0,400}?label = \\{ Text\\("\\$\\{\\1\\.\\w+\\} API key"\\) \\},\\s*singleLine = true,\\s*visualTransformation = PasswordVisualTransformation\\(\\),[\\s\\S]{0,160}?Hint\\(${androidLine[0]}\\(\\1\\)\\)`), 'Android shows an API key as it is typed, or does not say who bills it under the field');
+  has(ANDROID, new RegExp(`\\} else if \\((\\w+) != null\\) \\{[\\s\\S]{0,400}?label = \\{ Text\\("\\$\\{\\1\\.\\w+\\} API key"\\) \\},\\s*singleLine = true,\\s*visualTransformation = PasswordVisualTransformation\\(\\),[\\s\\S]{0,220}?Hint\\(${androidLine[0]}\\(\\1\\)\\)`), 'Android shows an API key as it is typed, or does not say who bills it under the field');
   has(PAGE, /var value = (\w+) \? field\('The ' \+ \1\.says \+ ' API key', 'password'\) : /, 'the signing page shows an API key as it is typed');
   has(PAGE, /form\.appendChild\(value\);\s*(?:\/\/[^\n]*\n\s*)*if \((\w+)\) form\.appendChild\(el\('p', 'lede', S\.apiKeyBillingLine\(\1\.says\)\)\);/, 'the signing page does not say who bills an API key under its field');
 
@@ -528,12 +528,12 @@ test('the sandbox form sends `put sandbox:<provider>` with a record the vault re
   has(IOS, new RegExp(`\\.onDisappear \\{ ${iosKey} = "" \\}`), 'iOS leaves a sandbox provider’s key in the field when the screen is left');
   has(IOS, new RegExp(`ForEach\\(${iosList}\\) \\{`), 'iOS draws one list of templates and sends another');
   const [androidKey, androidList] = caught(ANDROID, new RegExp(`\\.${androidKeep[0]}\\(Fleet\\(settings\\), \\w+\\.\\w+, (\\w+), (\\w+)\\)`), 'Android does not keep the key and the templates on the screen');
-  has(ANDROID, new RegExp(`enabled = !busy && ${androidKey}\\.isNotBlank\\(\\) && ${androidList}\\.isNotEmpty\\(\\),[\\s\\S]{0,1200}?\\) \\{ Text\\(if \\(busy\\) "Keeping…" else "Keep in your vault"\\) \\}`), 'Android offers Keep for a sandbox provider with no key or no template');
+  has(ANDROID, new RegExp(`Button\\(\\s*if \\(busy\\) "Keeping…" else "Keep in your vault",\\s*enabled = !busy && ${androidKey}\\.isNotBlank\\(\\) && ${androidList}\\.isNotEmpty\\(\\),`), 'Android offers Keep for a sandbox provider with no key or no template');
   has(ANDROID, new RegExp(`value = ${androidKey},\\s*onValueChange = \\{ ${androidKey} = it\\.trim\\(\\) \\},[\\s\\S]{0,160}?visualTransformation = PasswordVisualTransformation\\(\\),`), 'Android shows a sandbox provider’s key as it is typed');
   has(ANDROID, new RegExp(`var ${androidKey} by remember \\{ mutableStateOf\\(""\\) \\}`), 'Android may write a sandbox provider’s key into the screen’s saved state');
   has(ANDROID, new RegExp(`if \\(\\w+\\.isSuccess\\) \\{\\s*${androidKey} = ""\\n`), 'Android leaves a sandbox provider’s key in the field after it was kept');
   has(ANDROID, new RegExp(`DisposableEffect\\(Unit\\) \\{ onDispose \\{ ${androidKey} = "" \\} \\}`), 'Android leaves a sandbox provider’s key in the field when the screen is left');
-  has(ANDROID, new RegExp(`\\b${androidList}\\.forEach \\{ \\w+ ->`), 'Android draws one list of templates and sends another');
+  has(ANDROID, new RegExp(`\\b${androidList}\\.forEach(?:Indexed)? \\{ (?:\\w+, )?\\w+ ->`), 'Android draws one list of templates and sends another');
 
   // WHAT THE VAULT SAID IS THE LINE, a refusal's sentence included.
   has(IOS, new RegExp(`(\\w+) = try await \\w+\\.${iosKeep[0]}\\([\\s\\S]{0,200}?\\} catch \\{\\s*\\1 = error\\.localizedDescription`), 'iOS does not show what the vault said of a sandbox provider it refused');
@@ -602,7 +602,7 @@ test('what a sandbox provider costs is said before Keep, in the same five lines 
   assert.equal(page.length, 5);
   // BEFORE THE BUTTON, not in a footer under it.
   has(IOS, new RegExp(`ForEach\\(\\w+\\.${ios[0]}\\(\\w+\\.\\w+\\), id: \\\\\\.self\\) \\{ (\\w+) in\\s*Text\\(\\1\\)[\\s\\S]{0,300}?\\}\\s*Button\\(\\w+ \\? "Keeping…" : "Keep in your vault"\\)`), 'iOS says what a sandbox provider costs somewhere other than before Keep');
-  has(ANDROID, new RegExp(`\\w+\\.${android[0]}\\(\\w+\\.\\w+\\)\\.forEach \\{ (\\w+) ->\\s*Text\\(\\1,[^\\n]*\\n\\s*\\}\\s*OutlinedButton\\(\\s*enabled = !busy && \\w+\\.isNotBlank\\(\\) && \\w+\\.isNotEmpty\\(\\),`), 'Android says what a sandbox provider costs somewhere other than before Keep');
+  has(ANDROID, new RegExp(`\\w+\\.${android[0]}\\(\\w+\\.\\w+\\)\\.forEach \\{ (\\w+) ->\\s*Text\\(\\1,[^\\n]*\\n\\s*\\}\\s*PrimaryButton\\(\\s*if \\(busy\\) "Keeping…" else "Keep in your vault",\\s*enabled = !busy && \\w+\\.isNotBlank\\(\\) && \\w+\\.isNotEmpty\\(\\),`), 'Android says what a sandbox provider costs somewhere other than before Keep');
   const form = found(PAGE, /function sandboxForm\(r, \w+, \w+\) \{([\s\S]*?)\n {2}\}\n/, 'the signing page has no form for a sandbox provider');
   assert.ok(form.indexOf('S.sandboxBefore(') > 0 && form.indexOf('S.sandboxBefore(') < form.indexOf("go.type = 'submit'"), 'the signing page says what a sandbox provider costs somewhere other than before Keep');
 });
@@ -773,7 +773,7 @@ test('a rented machine’s page says whose cloud it is on, its state and when it
     assert.ok(work.includes('"More time"'), `${name}’s rented machine has no More time`);
     has(work, /act\("extend", (?:minutes: )?\w+\)/, `${name}’s More time does not ask for more time`);
     assert.ok(work.includes('"End it now"'), `${name}’s rented machine cannot be ended`);
-    has(work, name === 'iOS' ? /Button\("End it now", role: \.destructive\) \{ asking = \.end \}/ : /onClick = \{ asking = "stop" \},[^\n]*\n\s*Text\("End it now"/, `${name} ends a rented machine without asking`);
+    has(work, name === 'iOS' ? /Button\("End it now", role: \.destructive\) \{ asking = \.end \}/ : /QuietButton\("End it now", onClick = \{ asking = "stop" \}, enabled = !busy, destructive = true\)/, `${name} ends a rented machine without asking`);
     // AND NOTHING THE MACHINE THAT MADE IT REFUSES (C-2): no restart, no
     // new size, no console, no terminal, no sign-in handed to it.
     for (const [what, re] of /** @type {const} */ ([
@@ -1011,8 +1011,8 @@ test('a machine on a box of your own has the short page: More time and End and n
       assert.equal(count(work, 'Button('), 4, 'iOS offers something other than three lengths of more time and End');
       assert.ok(!/Button\(|Menu\(|Toggle\(|Stepper\(|Picker\(|onTapGesture/.test(facts), 'iOS offers something to press in what a machine is');
     } else {
-      assert.equal(count(work, 'OutlinedButton('), 2, 'Android offers something other than more time, drawn once for its three lengths, and End');
-      assert.ok(!/TextButton\(|\bButton\(|clickable|toggleable|Switch\(|Slider\(/.test(work), 'Android offers something other than more time and End');
+      assert.equal(count(work, 'QuietButton('), 2, 'Android offers something other than more time, drawn once for its three lengths, and End');
+      assert.ok(!/TextButton\(|PrimaryButton\(|\bButton\(|clickable|toggleable|Switch\(|Slider\(/.test(work), 'Android offers something other than more time and End');
       assert.ok(!/Button\(|clickable|toggleable|Switch\(/.test(facts), 'Android offers something to press in what a machine is');
     }
     // WHAT IT HAS NOT GOT IS SAID, once, as a line of text under what it

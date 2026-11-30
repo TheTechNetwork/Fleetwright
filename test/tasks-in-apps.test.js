@@ -192,22 +192,22 @@ test('every /api/tasks route has a caller on both phones', () => {
 test('each action is drawn only where the fleet would take it (C-2)', () => {
   // Start: only with something to sign.
   has(IOS, /if let start \{\s*NavigationLink\("Start a session"\)/, 'iOS offers Start with nothing to sign');
-  has(ANDROID, /start\?\.let \{\s*OutlinedButton\(onClick = \{ starting = true \}[^\n]*\{\s*Text\("Start a session"\)/, 'Android offers Start with nothing to sign');
+  has(ANDROID, /start\?\.let \{\s*PrimaryButton\(onClick = \{ starting = true \}, enabled = !busy,\s*text = "Start a session",/, 'Android offers Start with nothing to sign');
   // Reassign: an open task no session holds.
   has(IOS, /if task\.lock == nil, task\.state == "open" \{\s*NavigationLink\("Reassign"\)/, 'iOS offers Reassign on a task that is held or not open');
   has(ANDROID, /if \(shown\.lock == null && shown\.state == "open"\) \{\s*OpenRow\("Reassign"\)/, 'Android offers Reassign on a task that is held or not open');
   // Release: a lock to end.
   has(IOS, /if task\.lock != nil \{\s*Button\("Release"\)/, 'iOS offers Release with no lock');
-  has(ANDROID, /if \(shown\.lock != null\) \{\s*OutlinedButton\(onClick = \{ confirmingRelease = true \}[^\n]*\{\s*Text\("Release"\)/, 'Android offers Release with no lock');
+  has(ANDROID, /if \(shown\.lock != null\) \{\s*QuietButton\(onClick = \{ confirmingRelease = true \}, enabled = !busy,\s*text = "Release",/, 'Android offers Release with no lock');
   // Accept: a result waiting.
   has(IOS, /if task\.state == "returned" \{\s*Button\("Accept the result"\)/, 'iOS offers Accept on a task that has not come back');
-  has(ANDROID, /if \(shown\.state == "returned"\) \{\s*OutlinedButton\(onClick = \{ act\("accept"\) \}[^\n]*\{\s*Text\("Accept the result"\)/, 'Android offers Accept on a task that has not come back');
+  has(ANDROID, /if \(shown\.state == "returned"\) \{\s*PrimaryButton\(onClick = \{ act\("accept"\) \}, enabled = !busy,\s*text = "Accept the result",/, 'Android offers Accept on a task that has not come back');
   // Reopen: came back, or done.
   has(IOS, /if task\.state == "returned" \|\| task\.state == "done" \{\s*NavigationLink\("Reopen"\)/, 'iOS offers Reopen on a task that neither came back nor is done');
   has(ANDROID, /if \(shown\.state == "returned" \|\| shown\.state == "done"\) \{\s*OpenRow\("Reopen"\)/, 'Android offers Reopen on a task that neither came back nor is done');
   // Edit and Cancel: until it is finished.
   has(IOS, /if task\.state != "done", task\.state != "cancelled" \{\s*NavigationLink\("Edit"\)[\s\S]{0,700}?Button\("Cancel task", role: \.destructive\) \{ confirmingCancel = true \}/, 'iOS offers Edit or Cancel on a finished task');
-  has(ANDROID, /if \(shown\.state != "done" && shown\.state != "cancelled"\) \{\s*OpenRow\("Edit"\)[^\n]*\n\s*TextButton\(onClick = \{ confirmingCancel = true \}[^\n]*\{\s*Text\("Cancel task"/, 'Android offers Edit or Cancel on a finished task');
+  has(ANDROID, /if \(shown\.state != "done" && shown\.state != "cancelled"\) \{\s*OpenRow\("Edit"\)[^\n]*\n\s*QuietButton\(onClick = \{ confirmingCancel = true \}, enabled = !busy, destructive = true,\s*text = "Cancel task"/, 'Android offers Edit or Cancel on a finished task');
   // And the three whose names are theirs alone are drawn once, under that
   // condition and nowhere else. (Edit is also a member's, and Start a
   // session a Shortcut's.)
@@ -237,7 +237,7 @@ test('Release and Cancel ask first, and the button that asks is not the one that
 test('Reopen cannot be sent without a note', () => {
   // The button waits for one.
   has(IOS, /Button\(busy \? "Reopening…" : "Reopen"\) \{ Task \{ await send\(\) \} \}\s*\.disabled\(busy \|\| note\.isBlank \|\| /, 'iOS lets Reopen be pressed with no note');
-  has(ANDROID, /OutlinedButton\(\s*enabled = !busy && note\.isNotBlank\(\) && [^\n]*\n[\s\S]{0,1200}?Text\(if \(busy\) "Reopening…" else "Reopen"\)/, 'Android lets Reopen be pressed with no note');
+  has(ANDROID, /PrimaryButton\(\s*enabled = !busy && note\.isNotBlank\(\) && [^\n]*\n[\s\S]{0,1200}?text = if \(busy\) "Reopening…" else "Reopen",/, 'Android lets Reopen be pressed with no note');
   // And the request is not made without one, whatever pressed it.
   has(IOS, /guard !said\.isEmpty else \{ return \}[\s\S]{0,200}?actOnTask\(id: taskId, action: "reopen", note: said\)/, 'iOS can send a reopen with no note');
   has(ANDROID, /if \(said\.isNotEmpty\(\)\) \{[\s\S]{0,200}?actOnTask\(taskId, "reopen", said\)/, 'Android can send a reopen with no note');
@@ -254,7 +254,7 @@ test('Start shows the words, then signs and sends the fleet’s own parameters a
 
   // The words are on the screen before the button that signs them.
   has(IOS, /Text\(start\["task"\] \?\? ""\)[\s\S]{0,2200}?Button\("Sign and start"\)/, 'iOS signs words it did not show');
-  has(ANDROID, /start\["task"\]\.orEmpty\(\),[\s\S]{0,1800}?Text\("Sign and start"\)/, 'Android signs words it did not show');
+  has(ANDROID, /start\["task"\]\.orEmpty\(\),[\s\S]{0,1800}?text = "Sign and start",/, 'Android signs words it did not show');
 
   // What is sent is the `start` the task's own route answered with, whole:
   // read off the reply, kept as it came, handed to the intent as it is.
@@ -322,7 +322,7 @@ test('the form holds a title, a brief and a note to what the fleet takes, and sa
 
 test('a session started on a task says so on its page, and that opens the task', () => {
   has(IOS, /if let taskId = session\.taskId, !taskId\.isEmpty \{\s*NavigationLink\("Task \\\(taskId\)"\) \{\s*TaskView\(settings: fleet\.settings, id: taskId\)/, 'iOS does not open the task from its session');
-  has(ANDROID, /val taskId = session\.taskId\s*if \(taskId != null && onTask != null\) \{\s*OutlinedButton\(\s*onClick = \{ onTask\(taskId\) \},[\s\S]{0,120}?\{ Text\("Task \$taskId"\) \}/, 'Android does not say which task a session is on');
+  has(ANDROID, /val taskId = session\.taskId\s*if \(taskId != null && onTask != null\) \{\s*QuietButton\(\s*"Task \$taskId",\s*onClick = \{ onTask\(taskId\) \},/, 'Android does not say which task a session is on');
   has(ANDROID, /onTask = \{ id -> taskFor = id \}/, 'Android’s Task button opens nothing');
   has(ANDROID, /taskFor\?\.let \{ id ->\s*TaskPage\(/, 'Android does not open the task from its session');
   // The id is read off the session only when its box sent one.
@@ -340,7 +340,7 @@ test('a start on a task is answered on the task’s page on both phones, whether
   has(IOS, /NavigationLink\("Start a session"\)[\s\S]{0,900}?RefusedStartView\(settings: settings, refused: \w+\)[\s\S]{0,200}?\} else if !(\w+)\.isBlank \{\s*Text\(\1\)/, 'iOS no longer draws a start’s answer on the task’s page');
   // Outside the Start button's own condition: a start that was taken locks
   // the task, and the fleet then sends nothing to start.
-  has(ANDROID, /start\?\.let \{\s*OutlinedButton\([^\n]*\n\s*Text\("Start a session"\)\s*\}\s*\}\n[\s\S]{0,700}?RefusedStartCard\(settings, (\w+)\) \{ onStart\(\1\.request\) \}\s*\} else if \((\w+) != null && \2\.text\.isNotBlank\(\)\) \{\s*SelectionContainer \{ Hint\(\2\.text\) \}/, 'Android does not draw a start’s answer on the task’s page');
+  has(ANDROID, /start\?\.let \{\s*PrimaryButton\([^\n]*\n\s*text = "Start a session",\s*\)\s*\}\n[\s\S]{0,700}?RefusedStartCard\(settings, (\w+)\) \{ onStart\(\1\.request\) \}\s*\} else if \((\w+) != null && \2\.text\.isNotBlank\(\)\) \{\s*SelectionContainer \{ Hint\(\2\.text\) \}/, 'Android does not draw a start’s answer on the task’s page');
   // It is this task's answer and no other's: known by the task's id in the
   // parameters the fleet gave (`taskId`, src/fleet/protocol/tasks.js).
   has(ANDROID, /\.takeIf \{ it\.request\.onTask\?\.get\("taskId"\) == id \}/, 'Android draws a start’s answer on a task it was not for');

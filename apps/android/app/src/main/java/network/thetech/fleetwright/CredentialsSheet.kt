@@ -5,17 +5,10 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -176,266 +168,292 @@ fun CredentialsSheet(
         linkedOnly -> connections.catalogue.filter { connections.linked(it.provider) != null }
         else -> connections.catalogue
     }
-    FullScreen(title = title, onDismiss = onDismiss) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // ONE SENTENCE: the result, not the mechanism (docs/reviews/
-                // copy-2026-11-06.md, 123 to 125). "Signing in to Claude is per
-                // machine: that one is a login the box performs" was true and
-                // is not any more. A machine has no Claude account — see
-                // docs/one-account-per-person.md — and a sentence describing
-                // one is how somebody spends an evening looking for a button
-                // that should not exist. The same words as iOS.
-                Text(
-                    when {
-                        linkedOnly -> "Older links. Sessions you start no longer use them."
-                        onlyClaude -> "Sessions here run on your own Claude account."
-                        else -> "Your sessions use these, on any machine. Nobody else's sessions do."
-                    },
-                    style = Design.Style.bodySmall,
-                    color = Design.Palette.inkDim.now,
-                )
-                if (linkedOnly && connections.catalogue.isNotEmpty() && shown.isEmpty()) {
-                    Hint("Nothing is linked on a machine.")
+    // THE PROVIDER WHOSE PAGE IS OPEN, by its id. Looked up in what is shown
+    // now, so one forgotten from "Linked on machines" closes its page.
+    var openProvider by remember { mutableStateOf<String?>(null) }
+
+    // A CONNECTION FLOW THAT HAS LEFT THE APP, numbered, because it leaves and
+    // comes back, and "tap the link, then paste" was two controls with no
+    // order between them. Drawn on its provider's page, where Connect was
+    // tapped, and on the list if that page was closed with it still open.
+    val pendingSteps: @Composable (Fleet.Connections.Available) -> Unit = { p ->
+        Column(verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
+            // The person is in a browser on somebody else's website and has
+            // to know what they are coming back to do.
+            p.url?.let { url ->
+                // ONE TAP FOR A FLOW THAT COMES BACK. An app authorization
+                // redirects to our own scheme when it is done, so a Custom Tab
+                // can close itself and the screen below refreshes — no step 2,
+                // and no "Done" button asking somebody to report an event the
+                // app already received. It is the flow's one step, so it is
+                // the filled button.
+                //
+                // The paste route keeps ACTION_VIEW and its numbers. It does
+                // NOT come back: there is a token to copy and no redirect to
+                // wait for, so an in-app browser would open a window that
+                // never closes itself. Its step 1 is quiet; step 3 is filled.
+                val open: () -> Unit = {
+                    if (p.isAppFlow) WebAuth.open(context, url)
+                    else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                 }
-
-                shown.forEach { provider ->
-                    val linked = connections.linked(provider.provider)
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair / 2)) {
-                        Text(provider.label, style = MaterialTheme.typography.titleSmall)
-                        // ONE STATUS PER ROW. It used to stack up to five
-                        // lines: the account, the usage, a reconnect paragraph
-                        // and the missing scopes. The row now says the one
-                        // thing that matters most (describeStatus), and the
-                        // rest is one tap away under Details, the way the
-                        // scope list already was.
-                        val status = describeStatus(linked)
-                        Text(status.first, style = MaterialTheme.typography.bodySmall, color = status.second.now)
-                        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                            if (!linkedOnly && host != null) TextButton(
-                                enabled = !busy,
-                                onClick = {
-                                    secret = ""
-                                    result = ""
-                                    // A TOKEN PROVIDER ALREADY PUBLISHED ITS
-                                    // PAGE, so there is nothing to ask the box
-                                    // for. Claude has no such page — its URL is
-                                    // minted per attempt in a pane on that host
-                                    // — so the box is asked, and the URL comes
-                                    // back as a field rather than scraped out
-                                    // of prose.
-                                    if (!provider.isSignIn) {
-                                        pending = provider
-                                    } else {
-                                        scope.launch {
-                                            busy = true
-                                            val reply = Fleet(settings).connect(host, provider.provider)
-                                            reply.connections?.let { fresh ->
-                                                connections = fresh
-                                                pending = fresh.catalogue.firstOrNull { it.provider == provider.provider }
-                                            }
-                                            if (!reply.ok) result = reply.text
-                                            busy = false
-                                        }
-                                    }
-                                },
-                            ) { Text(actionLabel(provider, linked)) }
-
-                            // ON A MACHINE'S PAGE, Claude is that machine's;
-                            // fleet-wide, a Claude sign-in has no one box to
-                            // forget it from, so it is shown as a fact and
-                            // forgotten from the machine it is on.
-                            if (linked != null && (host != null || !provider.isSignIn)) {
-                                // TEST, because "connected" is a fact about
-                                // storage and not about the token — it can be
-                                // revoked, expire, or have its permissions
-                                // narrowed at the provider long after it was
-                                // stored, and nothing here would know until a
-                                // session failed four hours in.
-                                TextButton(
-                                    enabled = !busy,
-                                    onClick = {
-                                        scope.launch {
-                                            busy = true
-                                            val reply = Fleet(settings).verify(host, provider.provider)
-                                            if (reply.check != null) {
-                                                checks = checks + (provider.provider to reply.check)
-                                                tested = tested - provider.provider
-                                                expanded = expanded + provider.provider
-                                            } else {
-                                                checks = checks - provider.provider
-                                                tested = tested + (provider.provider to (reply.text to reply.ok))
-                                            }
-                                            busy = false
-                                        }
-                                    },
-                                ) { Text("Test") }
-                                TextButton(
-                                    enabled = !busy,
-                                    onClick = {
-                                        scope.launch {
-                                            busy = true
-                                            val reply = if (provider.isSignIn && host != null) Fleet(settings).unlink(host, provider.provider)
-                                                else Fleet(settings).unlinkEverywhere(provider.provider)
-                                            result = reply.text
-                                            reply.connections?.let { connections = it }
-                                            busy = false
-                                        }
-                                    },
-                                ) { Text("Forget") }
-                            }
-                        }
-
-                        // THE REST, once there is any: the account's usage,
-                        // the scopes it is missing, how long a reconnect can
-                        // wait, and what a Test found. Closed by default and
-                        // opened by a Test: a list of scopes is the answer to
-                        // a question, not something to read every time this
-                        // screen opens.
-                        val details = detailLines(provider, linked, checks[provider.provider])
-                        if (details.isNotEmpty()) {
-                            val open = provider.provider in expanded
-                            TextButton(
-                                onClick = { expanded = if (open) expanded - provider.provider else expanded + provider.provider },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text(if (open) "Hide details" else "Details") }
-                            if (open) {
-                                details.forEach { line ->
-                                    Text(line.text, style = MaterialTheme.typography.bodySmall, color = line.tone.now)
-                                }
-                            }
-                        }
-                        tested[provider.provider]?.let { (text, ok) ->
-                            Text(
-                                text,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (ok) Design.Palette.inkDim.now else MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
+                if (p.isAppFlow) {
+                    PrimaryButton(text = "Connect ${p.label}", enabled = !busy, onClick = open)
+                } else {
+                    QuietButton(
+                        text = if (p.isSignIn) "1. Open the sign-in page" else "1. Open ${p.label} and create the token",
+                        enabled = !busy,
+                        onClick = open,
+                    )
                 }
-
-                pending?.let { p ->
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                        // NUMBERED, because this flow leaves the app and comes
-                        // back, and "tap the link, then paste" was two controls
-                        // with no order between them. The person is in a browser
-                        // on somebody else's website and has to know what they
-                        // are coming back to do.
-                        p.url?.let { url ->
-                            TextButton(
-                                enabled = !busy,
-                                onClick = {
-                                    // ONE TAP FOR A FLOW THAT COMES BACK. An
-                                    // app authorization redirects to our own
-                                    // scheme when it is done, so a Custom Tab
-                                    // can close itself and the screen below
-                                    // refreshes — no step 2, and no "Done"
-                                    // button asking somebody to report an
-                                    // event the app already received.
-                                    //
-                                    // The paste route keeps ACTION_VIEW and
-                                    // its numbers. It does NOT come back:
-                                    // there is a token to copy and no redirect
-                                    // to wait for, so an in-app browser would
-                                    // open a window that never closes itself.
-                                    if (p.isAppFlow) WebAuth.open(context, url)
-                                    else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                },
-                            ) {
-                                Text(
-                                    if (p.isAppFlow) "Connect ${p.label}"
-                                    else if (p.isSignIn) "1. Open the sign-in page"
-                                    else "1. Open ${p.label} and create the token",
-                                )
-                            }
-                        }
-                        Text(p.hint, style = MaterialTheme.typography.bodySmall)
-                        // NO PASTE FIELD FOR AN APP FLOW, because there is
-                        // nothing to copy. The provider sends the result back
-                        // through the coordinator's page to this screen, which
-                        // finishes it. A token field here would be asking for
-                        // something that does not exist.
-                        if (!p.isAppFlow) Text(
-                            if (p.isSignIn) "2. Come back and paste the code"
-                            else "2. Come back and paste the token",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        // THE FAILURE THE CLI ITSELF ASKS ABOUT. Its refusal
-                        // reads "Invalid code. Please make sure the full code
-                        // was copied" — a partial copy is the common way this
-                        // goes wrong, and on a phone it is easy: the code is
-                        // long, it wraps, and a selection drag stops early.
-                        // Saying so before the round trip is cheaper than a
-                        // refusal after it.
-                        if (p.isSignIn) Text(
-                            "Copy the whole thing, including anything after a #.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        // The one field in this app that holds a live
-                        // credential. Password transformation and no
-                        // autocapitalisation: Android would otherwise offer to
-                        // capitalise a token and keep it in the keyboard's
-                        // learned-words cache.
-                        if (!p.isAppFlow) OutlinedTextField(
-                            value = secret,
-                            onValueChange = { secret = it },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
-                            label = { Text(if (p.isSignIn) "Code" else "Token") },
-                            modifier = Modifier.fillMaxWidth(),
-                            // ONE TAP INSTEAD OF A LONG PRESS, and it reads the
-                            // clipboard only when tapped — nothing here sees
-                            // what was copied unless somebody asks it to.
-                            trailingIcon = {
-                                TextButton(onClick = {
-                                    val clip = context.getSystemService(ClipboardManager::class.java)
-                                    val text = clip?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                                    if (!text.isNullOrBlank()) secret = text.trim()
-                                }) { Text("Paste") }
-                            },
-                        )
-                        Text(
-                            if (p.isSignIn) "Signing in on ${host ?: "that machine"}."
-                            else "Checked with ${p.label} before saving.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                            if (!p.isAppFlow) TextButton(
-                                enabled = secret.isNotBlank() && !busy,
-                                onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        // Cleared the moment it leaves, whether
-                                        // or not it worked: a failed paste is
-                                        // still a live credential sitting
-                                        // behind a screen somebody is about to
-                                        // hand back to a colleague.
-                                        val sending = secret.trim()
-                                        secret = ""
-                                        // A token goes fleet-wide; a Claude
-                                        // code goes to the box whose pane is
-                                        // waiting for it.
-                                        val reply = if (p.isSignIn && host != null) Fleet(settings).link(host, p.provider, sending)
-                                            else Fleet(settings).linkEverywhere(p.provider, sending)
-                                        result = reply.text
-                                        reply.connections?.let { connections = it }
-                                        if (reply.ok) pending = null
-                                        busy = false
-                                    }
-                                },
-                            ) { Text("3. Connect ${p.label}") }
-                            TextButton(onClick = {
-                                pending = null
-                                secret = ""
-                            }) { Text("Cancel") }
-                        }
-                    }
-                }
-
-                if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall)
             }
+            Hint(p.hint)
+            // NO PASTE FIELD FOR AN APP FLOW, because there is nothing to
+            // copy. The provider sends the result back through the
+            // coordinator's page to this screen, which finishes it. A token
+            // field here would be asking for something that does not exist.
+            if (!p.isAppFlow) Hint(
+                if (p.isSignIn) "2. Come back and paste the code"
+                else "2. Come back and paste the token",
+            )
+            // THE FAILURE THE CLI ITSELF ASKS ABOUT. Its refusal reads
+            // "Invalid code. Please make sure the full code was copied" — a
+            // partial copy is the common way this goes wrong, and on a phone
+            // it is easy: the code is long, it wraps, and a selection drag
+            // stops early. Saying so before the round trip is cheaper than a
+            // refusal after it.
+            if (p.isSignIn) Hint("Copy the whole thing, including anything after a #.")
+            // The one field in this app that holds a live credential.
+            // Password transformation and no autocapitalisation: Android would
+            // otherwise offer to capitalise a token and keep it in the
+            // keyboard's learned-words cache.
+            if (!p.isAppFlow) OutlinedTextField(
+                value = secret,
+                onValueChange = { secret = it },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
+                label = { Text(if (p.isSignIn) "Code" else "Token") },
+                colors = fleetFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+                // ONE TAP INSTEAD OF A LONG PRESS, and it reads the clipboard
+                // only when tapped — nothing here sees what was copied unless
+                // somebody asks it to.
+                trailingIcon = {
+                    QuietButton(text = "Paste", onClick = {
+                        val clip = context.getSystemService(ClipboardManager::class.java)
+                        val text = clip?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                        if (!text.isNullOrBlank()) secret = text.trim()
+                    })
+                },
+            )
+            Hint(
+                if (p.isSignIn) "Signing in on ${host ?: "that machine"}."
+                else "Checked with ${p.label} before saving.",
+            )
+            // STEP 3 IS WHERE THE PAGE GOES NEXT, so it is the one filled
+            // button while a flow is open.
+            if (!p.isAppFlow) PrimaryButton(
+                text = "3. Connect ${p.label}",
+                enabled = secret.isNotBlank() && !busy,
+                onClick = {
+                    scope.launch {
+                        busy = true
+                        // Cleared the moment it leaves, whether or not it
+                        // worked: a failed paste is still a live credential
+                        // sitting behind a screen somebody is about to hand
+                        // back to a colleague.
+                        val sending = secret.trim()
+                        secret = ""
+                        // A token goes fleet-wide; a Claude code goes to the
+                        // box whose pane is waiting for it.
+                        val reply = if (p.isSignIn && host != null) Fleet(settings).link(host, p.provider, sending)
+                            else Fleet(settings).linkEverywhere(p.provider, sending)
+                        result = reply.text
+                        reply.connections?.let { connections = it }
+                        if (reply.ok) pending = null
+                        busy = false
+                    }
+                },
+            )
+            QuietButton(text = "Cancel", onClick = {
+                pending = null
+                secret = ""
+            })
+        }
+    }
+
+    // A PROVIDER'S PAGE: its one status line, its actions as quiet buttons
+    // (the first connection, where nothing is stored yet, is the filled one),
+    // the rest under Details, and the flow once it has started.
+    openProvider?.let { id ->
+        shown.firstOrNull { it.provider == id }?.let { provider ->
+            val linked = connections.linked(provider.provider)
+            FullScreen(title = provider.label, onDismiss = { openProvider = null }) {
+                // ONE STATUS. It used to stack up to five lines: the account,
+                // the usage, a reconnect paragraph and the missing scopes. The
+                // page says the one thing that matters most (describeStatus),
+                // and the rest is one tap away under Details, the way the
+                // scope list already was.
+                val status = describeStatus(linked)
+                Text(status.first, style = Design.Style.body, color = status.second.now)
+                // NOTHING STORED YET AND NO FLOW OPEN: connecting is this
+                // page's next step, and the one filled button. Otherwise it is
+                // one action among the others, and quiet.
+                if (!linkedOnly && host != null) {
+                    val connect: () -> Unit = {
+                        secret = ""
+                        result = ""
+                        // A TOKEN PROVIDER ALREADY PUBLISHED ITS PAGE, so
+                        // there is nothing to ask the box for. Claude has no
+                        // such page — its URL is minted per attempt in a pane
+                        // on that host — so the box is asked, and the URL
+                        // comes back as a field rather than scraped out of
+                        // prose.
+                        if (!provider.isSignIn) {
+                            pending = provider
+                        } else {
+                            scope.launch {
+                                busy = true
+                                val reply = Fleet(settings).connect(host, provider.provider)
+                                reply.connections?.let { fresh ->
+                                    connections = fresh
+                                    pending = fresh.catalogue.firstOrNull { it.provider == provider.provider }
+                                }
+                                if (!reply.ok) result = reply.text
+                                busy = false
+                            }
+                        }
+                    }
+                    if (linked == null && pending == null) {
+                        PrimaryButton(text = actionLabel(provider, linked), enabled = !busy, onClick = connect)
+                    } else {
+                        QuietButton(text = actionLabel(provider, linked), enabled = !busy, onClick = connect)
+                    }
+                }
+
+                // ON A MACHINE'S PAGE, Claude is that machine's; fleet-wide, a
+                // Claude sign-in has no one box to forget it from, so it is
+                // shown as a fact and forgotten from the machine it is on.
+                if (linked != null && (host != null || !provider.isSignIn)) {
+                    // TEST, because "connected" is a fact about storage and
+                    // not about the token — it can be revoked, expire, or have
+                    // its permissions narrowed at the provider long after it
+                    // was stored, and nothing here would know until a session
+                    // failed four hours in.
+                    QuietButton(
+                        text = "Test",
+                        enabled = !busy,
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                val reply = Fleet(settings).verify(host, provider.provider)
+                                if (reply.check != null) {
+                                    checks = checks + (provider.provider to reply.check)
+                                    tested = tested - provider.provider
+                                    expanded = expanded + provider.provider
+                                } else {
+                                    checks = checks - provider.provider
+                                    tested = tested + (provider.provider to (reply.text to reply.ok))
+                                }
+                                busy = false
+                            }
+                        },
+                    )
+                    QuietButton(
+                        text = "Forget",
+                        enabled = !busy,
+                        destructive = true,
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                val reply = if (provider.isSignIn && host != null) Fleet(settings).unlink(host, provider.provider)
+                                    else Fleet(settings).unlinkEverywhere(provider.provider)
+                                result = reply.text
+                                reply.connections?.let { connections = it }
+                                busy = false
+                            }
+                        },
+                    )
+                }
+
+                // THE REST, once there is any: the account's usage, the scopes
+                // it is missing, how long a reconnect can wait, and what a
+                // Test found. Closed by default and opened by a Test: a list
+                // of scopes is the answer to a question, not something to read
+                // every time this page opens.
+                val details = detailLines(provider, linked, checks[provider.provider])
+                if (details.isNotEmpty()) {
+                    val open = provider.provider in expanded
+                    QuietButton(
+                        text = if (open) "Hide details" else "Details",
+                        onClick = { expanded = if (open) expanded - provider.provider else expanded + provider.provider },
+                    )
+                    if (open) {
+                        details.forEach { line ->
+                            Text(line.text, style = Design.Style.bodySmall, color = line.tone.now)
+                        }
+                    }
+                }
+                tested[provider.provider]?.let { (text, ok) ->
+                    Hint(text, color = if (ok) Design.Palette.inkDim.now else Design.Palette.bad.now)
+                }
+
+                pending?.takeIf { it.provider == provider.provider }?.let { pendingSteps(it) }
+
+                if (result.isNotBlank()) Hint(result)
+            }
+        }
+    }
+
+    FullScreen(title = title, onDismiss = onDismiss) {
+        // ONE SENTENCE: the result, not the mechanism (docs/reviews/
+        // copy-2026-11-06.md, 123 to 125). "Signing in to Claude is per
+        // machine: that one is a login the box performs" was true and is not
+        // any more. A machine has no Claude account — see
+        // docs/one-account-per-person.md — and a sentence describing one is
+        // how somebody spends an evening looking for a button that should not
+        // exist. The same words as iOS.
+        Hint(
+            when {
+                linkedOnly -> "Older links. Sessions you start no longer use them."
+                onlyClaude -> "Sessions here run on your own Claude account."
+                else -> "Your sessions use these, on any machine. Nobody else's sessions do."
+            },
+        )
+        if (linkedOnly && connections.catalogue.isNotEmpty() && shown.isEmpty()) {
+            Hint("Nothing is linked on a machine.")
+        }
+
+        // A LIST OF THINGS: each provider a row (ListRow) with its one status
+        // line, opening its page, where Connect, Test, Forget and Details are.
+        // A row that needs a reconnect says so in the bad tone with the `!`
+        // mark; it is still a row, because the remedy is one tap away on its
+        // page and nothing else on this list is asking.
+        Column {
+            shown.forEachIndexed { i, provider ->
+                // The list's separator, between two rows only.
+                if (i > 0) RowHairline()
+                val linked = connections.linked(provider.provider)
+                val status = describeStatus(linked)
+                ListRow(
+                    mark = when {
+                        linked == null -> "."
+                        linked.needsReconnect -> "!"
+                        else -> "+"
+                    },
+                    tone = status.second.now,
+                    name = provider.label,
+                    state = status.first,
+                    rest = "",
+                    onOpen = { openProvider = provider.provider },
+                )
+            }
+        }
+
+        // A flow whose page was closed while it was still open stays in view.
+        pending?.takeIf { it.provider != openProvider }?.let { pendingSteps(it) }
+
+        if (result.isNotBlank()) Hint(result)
     }
 }
 

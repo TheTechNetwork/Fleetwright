@@ -1,9 +1,7 @@
 package network.thetech.fleetwright
 
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,7 +14,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
@@ -83,6 +80,7 @@ internal fun SshKeysScreen(settings: Settings, onDismiss: () -> Unit) {
             textStyle = Design.Style.label.copy(fontFamily = FontFamily.Monospace),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
             minLines = 4,
+            colors = fleetFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         if (notKeys.isNotEmpty()) {
@@ -91,17 +89,19 @@ internal fun SshKeysScreen(settings: Settings, onDismiss: () -> Unit) {
                 Design.Palette.bad.now,
             )
         }
-        OutlinedButton(
+        // THE PAGE'S ONE STEP FORWARD, and the only filled button on it.
+        PrimaryButton(
+            text = if (busy) "Keeping…" else "Keep in your vault",
             onClick = { run { vault.keepSecret(Fleet(settings), SSH_SECRET, lines.joinToString("\n")) } },
             enabled = !busy && lines.isNotEmpty() && notKeys.isEmpty(),
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text(if (busy) "Keeping…" else "Keep in your vault") }
+        )
         if (keptAt != null) {
-            OutlinedButton(
+            QuietButton(
+                text = "Forget them",
                 onClick = { run { vault.forget(Fleet(settings), "secret:$SSH_SECRET") } },
                 enabled = !busy,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text("Forget them", color = Design.Palette.bad.now) }
+                destructive = true,
+            )
         }
         if (message.isNotBlank()) Hint(message, if (failed) Design.Palette.bad.now else Design.Palette.ink.now)
         Hint(
@@ -114,11 +114,11 @@ internal fun SshKeysScreen(settings: Settings, onDismiss: () -> Unit) {
         SectionHead(TerminalWords.PHONE_HEADER)
         when (phoneKept) {
             true -> Hint(TerminalWords.PHONE_KEPT)
-            false -> OutlinedButton(
+            false -> QuietButton(
+                text = if (busy) TerminalWords.ADDING else TerminalWords.ADD_KEY,
                 onClick = { run { PhoneSshKey.add(settings) } },
                 enabled = !busy,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text(if (busy) TerminalWords.ADDING else TerminalWords.ADD_KEY) }
+            )
             null -> {}
         }
         Hint(TerminalWords.PHONE_FOOTER)

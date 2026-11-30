@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -84,6 +87,74 @@ fun FullScreen(
 fun SectionHead(text: String) {
     Text(text, style = Design.Style.section, color = Design.Palette.ink.now, modifier = Modifier.padding(top = Design.Space.insideTight))
 }
+
+// ONE DESIGN FOR EVERY PAGE. docs/design-system.md, "Every page is one of
+// three kinds". Asked for: "all pages need to be on same design cant have
+// multiple design". Material's own buttons drew two more kinds beside the
+// design's: an outlined one on almost every page, and a filled one in
+// Material's primary. These are the two a page has now, the same two as iOS
+// (Page.swift), and the field colours that go with them.
+
+/**
+ * The one filled button on a page: the brand blue at the row radius, white
+ * words, the full width and 48dp whatever the type size.
+ *
+ * It began as the dock's button on a session's page, where ink on the
+ * `inner` surface (1.13:1 from the page) read as switched off in the first
+ * picture of it on a phone. `accentDeep` is the colour docs/design-system.md
+ * keeps for a fill; white on it is 5.20:1 in both themes. Not Material's own
+ * filled button: its `primary` is the lifted tint in dark, and white on that
+ * is 3.3:1. One per page, for its next step. Disabled, while an action is in
+ * flight, it is the same button at half strength, as on iOS.
+ */
+@Composable
+fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(Design.Radius.row),
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = Design.Palette.accentDeep.now,
+            contentColor = Design.Palette.onAccent.now,
+            disabledContainerColor = Design.Palette.accentDeep.now.copy(alpha = 0.5f),
+            disabledContentColor = Design.Palette.onAccent.now.copy(alpha = 0.5f),
+        ),
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
+    ) { Text(text, style = Design.Style.bodyStrong) }
+}
+
+/**
+ * Every other button: its words in the accent, which means "you can tap
+ * this", or in `bad` for one that destroys something; no fill and no border,
+ * and 48dp of target. It replaces Material's OutlinedButton, which drew a
+ * box around every action on every page.
+ */
+@Composable
+fun QuietButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, destructive: Boolean = false) {
+    val tone = if (destructive) Design.Palette.bad.now else Design.Palette.accent.now
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        colors = ButtonDefaults.textButtonColors(contentColor = tone, disabledContentColor = tone.copy(alpha = 0.4f)),
+        modifier = modifier.heightIn(min = 48.dp),
+    ) { Text(text, style = Design.Style.body) }
+}
+
+/**
+ * A text field's colours: the `inner` surface as its ground, the ring as its
+ * edge at rest and the accent when it has the keyboard, so a field on a page
+ * whose rows have no fill still reads as somewhere to type. The same ground
+ * as iOS (Page.swift, fleetField).
+ */
+@Composable
+fun fleetFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedContainerColor = Design.Palette.inner.now,
+    unfocusedContainerColor = Design.Palette.inner.now,
+    disabledContainerColor = Design.Palette.inner.now,
+    focusedBorderColor = Design.Palette.accent.now,
+    unfocusedBorderColor = Design.Palette.ring.now,
+    errorContainerColor = Design.Palette.inner.now,
+)
 
 /** A sentence under a section, in the dim body style. */
 @Composable
