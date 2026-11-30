@@ -41,8 +41,9 @@ struct ShortcutSetupView: View {
                 Section {
                     TextField("What do you want to say?", text: $phrase)
                         .autocorrectionDisabled()
+                        .fleetField()
                 } header: {
-                    Text("Your phrase")
+                    SectionHead("Your phrase")
                 } footer: {
                     Text("""
                     Anything you like. It does not have to mention this app — that rule only \
@@ -51,11 +52,13 @@ struct ShortcutSetupView: View {
                 }
 
                 if phrase.isEmpty {
-                    Section("Examples") {
+                    Section {
                         ForEach(examples, id: \.self) { example in
                             Button(example) { phrase = example }
-                                .foregroundStyle(Design.Palette.ink)
+                                .buttonStyle(.fleetQuiet)
                         }
+                    } header: {
+                        SectionHead("Examples")
                     }
                 }
 
@@ -71,6 +74,8 @@ struct ShortcutSetupView: View {
                     } label: {
                         Label("Copy and open Shortcuts", systemImage: "arrow.up.forward.app")
                     }
+                    // The page's one step forward.
+                    .buttonStyle(.fleetPrimary)
                     .disabled(phrase.trimmingCharacters(in: .whitespaces).isEmpty)
                 } footer: {
                     // Numbered, short, and written for somebody holding a phone
@@ -90,7 +95,7 @@ struct ShortcutSetupView: View {
                 }
 
                 if !settings.customPhrase.isEmpty {
-                    Section("Saved") {
+                    Section {
                         Text("\"Hey Siri, \(settings.customPhrase)\"")
                             .font(.system(.body, design: .rounded))
                         // Not a claim that it works — we cannot know whether
@@ -100,14 +105,13 @@ struct ShortcutSetupView: View {
                         Text("Saved here. It works once you have finished the steps above in Shortcuts.")
                             .fleetType(.label)
                             .foregroundStyle(Design.Palette.inkDim)
+                    } header: {
+                        SectionHead("Saved")
                     }
                 }
             }
-            // The design's ground, and the rows on the card colour, so this screen
-            // belongs to the same app as the one that pushed it.
-            .scrollContentBackground(.hidden)
-            .background(Design.Palette.bg)
-            .listRowBackground(Design.Palette.card)
+            // The design's page: its ground, and rows on it with a hairline between.
+            .fleetPage()
             .navigationTitle("Say it your way")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

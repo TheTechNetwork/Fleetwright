@@ -42,7 +42,7 @@ test('iOS: Apply update and Apply system upgrade only where this person may', ()
   assert.match(PAGE, /if mayActOnBox && health\?\.updates\?\.appUpdatePending == true \{\s*Button\("Apply update"\)/);
   assert.match(PAGE, /if mayActOnBox && health\?\.updates\?\.systemPending == true && health\?\.updates\?\.grants\?\.upgrades != false \{\s*Button\("Apply system upgrade"\)/);
   // Check stays: asking what is waiting changes nothing.
-  assert.match(PAGE, /Button\("Check for updates"\) \{ run \{ try await fleet\.updates\(host: hostId\) \} \}\s*if mayActOnBox/);
+  assert.match(PAGE, /Button\("Check for updates"\) \{ run \{ try await fleet\.updates\(host: hostId\) \} \}\s*(?:\.buttonStyle\(\.\w+\)\s*)?if mayActOnBox/);
   // Why the rest of the page reads as answers, said once.
   assert.match(PAGE, /if !mayAdminister \{\s*Text\("Only an admin can change this machine\."\)/);
 });

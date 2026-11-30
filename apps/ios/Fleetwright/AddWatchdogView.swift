@@ -126,9 +126,7 @@ struct AddWatchdogView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle(WatchdogWords.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: job) { await follow() }
@@ -139,6 +137,7 @@ struct AddWatchdogView: View {
     private var whereSection: some View {
         Section {
             TextField("Address of the pool master", text: $address)
+                .fleetField()
                 .textContentType(.URL)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -153,6 +152,7 @@ struct AddWatchdogView: View {
                     toCompare = nil
                 }
             Button(probing ? "Asking your machines…" : "Find a machine that can reach it over SSH") { Task { await probe() } }
+                .stepStyle(primary: chosen == nil && job == nil)
                 .disabled(probing || busy || job != nil || !XOSetupKey.isAddress(trimmedAddress))
                 .frame(minHeight: 44)
             if !probeText.isBlank {
@@ -161,7 +161,7 @@ struct AddWatchdogView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         } header: {
-            sectionHead("The pool master")
+            SectionHead("The pool master")
         } footer: {
             Text(WatchdogWords.whereFooter(filled))
         }
@@ -187,7 +187,7 @@ struct AddWatchdogView: View {
                 }
             }
         } header: {
-            sectionHead("Which machine adds it")
+            SectionHead("Which machine adds it")
         }
     }
 
@@ -247,7 +247,7 @@ struct AddWatchdogView: View {
             .frame(minHeight: 44)
             .disabled(busy || toCompare != nil)
         } header: {
-            sectionHead("Its SSH host key")
+            SectionHead("Its SSH host key")
         } footer: {
             Text("The root password goes only to a server that answers with this key.")
         }
@@ -258,6 +258,7 @@ struct AddWatchdogView: View {
     private func passwordSection(_ probe: Fleet.Probe) -> some View {
         Section {
             SecureField("Root password of the pool master", text: $rootPassword)
+                .fleetField()
                 .textContentType(.password)
                 .disabled(busy || toCompare != nil)
             // WHAT WILL HAPPEN, said before the button rather than after it:
@@ -270,6 +271,7 @@ struct AddWatchdogView: View {
                 compareRows(toCompare)
             } else {
                 Button(busy ? "Beginning…" : WatchdogWords.addFrom(probe.hostId)) { Task { await begin(probe) } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy || !matched || rootPassword.isEmpty || !XOSetupKey.isAddress(xoAddress))
                     .frame(minHeight: 44)
             }
@@ -283,7 +285,7 @@ struct AddWatchdogView: View {
             }
             .disabled(busy)
         } header: {
-            sectionHead("Root password")
+            SectionHead("Root password")
         } footer: {
             Text(WatchdogWords.passwordFooter)
         }
@@ -299,9 +301,11 @@ struct AddWatchdogView: View {
             .foregroundStyle(Design.Palette.ink)
             .textSelection(.enabled)
         Button(busy ? "Sending…" : "They match") { Task { await send() } }
+            .buttonStyle(.fleetPrimary)
             .disabled(busy)
             .frame(minHeight: 44)
         Button("Cancel", role: .cancel) { Task { await abandon() } }
+            .buttonStyle(.fleetQuiet)
             .disabled(busy)
             .frame(minHeight: 44)
     }
@@ -340,20 +344,23 @@ struct AddWatchdogView: View {
             .padding(.vertical, Design.Space.hair)
             if running, !cancelRequested {
                 Button("Cancel", role: .destructive) { Task { await cancel(job) } }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy)
                     .frame(minHeight: 44)
             } else if running {
                 EmptyView()
             } else if progress?.state == "done" {
                 Button("Done") { dismiss() }
+                    .buttonStyle(.fleetPrimary)
                     .frame(minHeight: 44)
             } else {
                 // A new begin, because the key was for the job that ended.
                 Button("Try again") { reset() }
+                    .buttonStyle(.fleetPrimary)
                     .frame(minHeight: 44)
             }
         } header: {
-            sectionHead("On \(hostId)")
+            SectionHead("On \(hostId)")
         }
     }
 
@@ -575,9 +582,6 @@ struct AddWatchdogView: View {
         failed = true
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 }
 
 /// Adding the watchdog's words, the same on Android (XoWatchdog.kt).

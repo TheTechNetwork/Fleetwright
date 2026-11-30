@@ -367,9 +367,7 @@ struct AddHypervisorView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle(isPolicy ? "What the fleet may use" : isReconnect ? Manage.Words.reconnectServers : "Add a hypervisor")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: job) { await follow() }
@@ -417,6 +415,7 @@ struct AddHypervisorView: View {
                     keepingInFleet = false
                 }
             }
+            .buttonStyle(.fleetQuiet)
             .disabled(keepingInFleet)
             .frame(minHeight: 44)
             if !fleetNote.isBlank {
@@ -425,7 +424,7 @@ struct AddHypervisorView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         } header: {
-            sectionHead("Machines from this pool")
+            SectionHead("Machines from this pool")
         } footer: {
             Text("Your approved machines can then create VMs here.")
         }
@@ -436,6 +435,7 @@ struct AddHypervisorView: View {
     private var whereSection: some View {
         Section {
             TextField("Address of Xen Orchestra", text: $address)
+                .fleetField()
                 .textContentType(.URL)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -465,6 +465,7 @@ struct AddHypervisorView: View {
             Button(probing ? "Asking your machines…" : askFirst ? "Ask your machines to reach \(trimmedAddress)" : "Find a machine that can reach it") {
                 Task { await probe() }
             }
+            .stepStyle(primary: chosen == nil && job == nil)
             .disabled(probing || busy || job != nil || !XOSetupKey.isAddress(trimmedAddress))
             if !probeText.isBlank {
                 Text(probeText)
@@ -472,7 +473,7 @@ struct AddHypervisorView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         } header: {
-            sectionHead("Where")
+            SectionHead("Where")
         } footer: {
             // A policy's address is filled in and disabled, so nothing is
             // said under it. A reconnect says what it does in one sentence.
@@ -506,6 +507,7 @@ struct AddHypervisorView: View {
                         .fleetType(.label)
                         .foregroundStyle(Design.Palette.inkDim)
                     Button(probing ? "Asking through this phone…" : "Try through this phone") { Task { await probeThroughPhone(via) } }
+                        .buttonStyle(.fleetQuiet)
                         .disabled(probing || busy)
                         .frame(minHeight: 44)
                 }
@@ -516,7 +518,7 @@ struct AddHypervisorView: View {
                 }
             }
         } header: {
-            sectionHead("Which machine runs it")
+            SectionHead("Which machine runs it")
         }
     }
 
@@ -669,12 +671,14 @@ struct AddHypervisorView: View {
                 }
             }
             TextField("Xen Orchestra admin email", text: $email)
+                .fleetField()
                 .textContentType(.emailAddress)
                 .keyboardType(.emailAddress)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .disabled(busy || toCompare != nil)
             SecureField("Its password", text: $password)
+                .fleetField()
                 .textContentType(.password)
                 .disabled(busy || toCompare != nil)
             // OFFERED ONLY WHERE IT CAN BE KEPT: a phone with no Face ID or
@@ -716,10 +720,11 @@ struct AddHypervisorView: View {
                 compareRows(toCompare)
             } else {
                 Button(busy ? "Beginning…" : "Begin on \(chosen.hostId)") { Task { await begin(chosen) } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy || email.isBlank || password.isEmpty || !accepted(chosen))
             }
         } header: {
-            sectionHead("Sign in to Xen Orchestra")
+            SectionHead("Sign in to Xen Orchestra")
         } footer: {
             Text(signInFooter(chosen))
         }
@@ -881,8 +886,10 @@ struct AddHypervisorView: View {
             .foregroundStyle(Design.Palette.ink)
             .textSelection(.enabled)
         Button(busy ? "Sending…" : "They match") { Task { await send() } }
+            .buttonStyle(.fleetPrimary)
             .disabled(busy)
         Button("Cancel", role: .cancel) { Task { await abandon() } }
+            .buttonStyle(.fleetQuiet)
             .disabled(busy)
     }
 
@@ -969,6 +976,7 @@ struct AddHypervisorView: View {
             .padding(.vertical, Design.Space.hair)
             if running, !cancelRequested {
                 Button("Cancel", role: .destructive) { Task { await cancel(job) } }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy)
             } else if running {
                 // Asked for, and the machine stops between steps; its own
@@ -976,6 +984,7 @@ struct AddHypervisorView: View {
                 EmptyView()
             } else if progress?.state == "done" {
                 Button("Done") { dismiss() }
+                    .buttonStyle(.fleetPrimary)
             } else {
                 // Stopped or cancelled. A new begin, because the key was for
                 // the job that ended; the machine picks up where it got to.
@@ -988,9 +997,10 @@ struct AddHypervisorView: View {
                     reset()
                     if askAll { Task { await probe() } }
                 }
+                .buttonStyle(.fleetPrimary)
             }
         } header: {
-            sectionHead("On \(hostId)")
+            SectionHead("On \(hostId)")
         }
     }
 
@@ -1050,7 +1060,7 @@ struct AddHypervisorView: View {
                     serverRow(server)
                 }
             } header: {
-                sectionHead("Xen Orchestra’s servers")
+                SectionHead("Xen Orchestra’s servers")
             }
             Section {
                 if let sentence = XOReconnect.noPools(outcome.pools) {
@@ -1066,7 +1076,7 @@ struct AddHypervisorView: View {
                     }
                 }
             } header: {
-                sectionHead("Pools it shows now")
+                SectionHead("Pools it shows now")
             }
         } else if outcomeUnopened {
             Section {
@@ -1135,7 +1145,7 @@ struct AddHypervisorView: View {
                 }
             }
         } header: {
-            sectionHead("Storage")
+            SectionHead("Storage")
         } footer: {
             Text("Where the fleet’s VMs may put their disks.")
         }
@@ -1158,7 +1168,7 @@ struct AddHypervisorView: View {
                 }
             }
         } header: {
-            sectionHead("Networks")
+            SectionHead("Networks")
         } footer: {
             Text("The networks the fleet’s VMs may be attached to.")
         }
@@ -1300,7 +1310,7 @@ struct AddHypervisorView: View {
                 edgeDiskRow(inv)
             }
         } header: {
-            sectionHead("Internet access")
+            SectionHead("Internet access")
         } footer: {
             Text(wayOutFooter(canEdge: canEdge, anyWayOut: anyWayOut))
         }
@@ -1507,7 +1517,7 @@ struct AddHypervisorView: View {
             .frame(minHeight: 44)
             .disabled(busy)
         } header: {
-            sectionHead("Machines that work together")
+            SectionHead("Machines that work together")
         } footer: {
             Text("VMs in the same group can reach each other. Pick a group when you start a session.")
         }
@@ -1544,7 +1554,7 @@ struct AddHypervisorView: View {
                 .disabled(busy)
             }
         } header: {
-            sectionHead("Labs")
+            SectionHead("Labs")
         } footer: {
             Text("One VM per lab. Up to four labs."
                  + (choice.labsEachChoice ? " Labs per person caps how many one person holds at once." : ""))
@@ -1581,7 +1591,7 @@ struct AddHypervisorView: View {
             .frame(minHeight: 44)
             .disabled(busy)
         } header: {
-            sectionHead("Machines made here")
+            SectionHead("Machines made here")
         } footer: {
             Text(XOPolicy.machineGrantsFooter)
         }
@@ -1609,7 +1619,7 @@ struct AddHypervisorView: View {
             .frame(minHeight: 44)
             .disabled(busy)
         } header: {
-            sectionHead("Limits")
+            SectionHead("Limits")
         } footer: {
             Text("The most the fleet’s VMs may use between them. Xen Orchestra holds them to it.")
         }
@@ -1645,10 +1655,12 @@ struct AddHypervisorView: View {
             }
             Button(busy ? "Applying…" : "Apply") { Task { await applyPolicy(inv, job: job) } }
                 .disabled(busy || problem != nil)
+                .buttonStyle(.fleetPrimary)
             Button("Cancel", role: .destructive) { Task { await cancel(job) } }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy)
         } header: {
-            sectionHead("On \(hostId)")
+            SectionHead("On \(hostId)")
         }
     }
 
@@ -2571,9 +2583,6 @@ struct AddHypervisorView: View {
         failed = true
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 }
 
 /// What a certificate's problems and dates read as, in the same words on
@@ -2613,5 +2622,20 @@ enum CertificateWords {
         precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         guard let when = precise.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else { return nil }
         return when.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+extension View {
+    /// The forward step's style while it is the step, and quiet once a
+    /// later step is on the page: one filled button at a time. For the
+    /// setups that ask for an address and then a machine (this one, Xen
+    /// Orchestra's install, the watchdog, Proxmox VE through a machine),
+    /// where Find stays on the page after the next step has arrived.
+    @ViewBuilder func stepStyle(primary: Bool) -> some View {
+        if primary {
+            buttonStyle(.fleetPrimary)
+        } else {
+            buttonStyle(.fleetQuiet)
+        }
     }
 }

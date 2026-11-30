@@ -86,8 +86,7 @@ struct VMMachineView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
+        .fleetPage()
         .navigationTitle(name)
         .refreshable { await load() }
         .task { await load() }
@@ -140,7 +139,7 @@ struct VMMachineView: View {
             fact("Size", sizeWords(m))
             fact("Ends", endWords(m))
         } header: {
-            sectionHead("This machine")
+            SectionHead("This machine")
         }
     }
 
@@ -157,7 +156,7 @@ struct VMMachineView: View {
             fact("Made from", m.image ?? "Not reported")
             fact("Ends", endWords(m))
         } header: {
-            sectionHead("This machine")
+            SectionHead("This machine")
         } footer: {
             // ONE OF YOUR OWN MACHINES IS NOBODY'S CLOUD: what it is, and
             // then, quietly, what it is not, where a machine on your
@@ -187,6 +186,7 @@ struct VMMachineView: View {
             .disabled(busy)
             .frame(minHeight: 44)
             Button("End it now", role: .destructive) { asking = .end }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy)
                 .frame(minHeight: 44)
             if !message.isBlank {
@@ -196,7 +196,7 @@ struct VMMachineView: View {
                     .textSelection(.enabled)
             }
         } header: {
-            sectionHead("Work it")
+            SectionHead("Work it")
         } footer: {
             Text(m.onOwnBox ? SandboxWords.ownTimeFooter : SandboxWords.timeFooter(m.providerName))
         }
@@ -222,7 +222,7 @@ struct VMMachineView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         } header: {
-            sectionHead("On the network")
+            SectionHead("On the network")
         } footer: {
             // Who counted is the one fact that makes the figure trustworthy:
             // nothing on the machine can change the hypervisor's count. That
@@ -267,6 +267,7 @@ struct VMMachineView: View {
                         .textSelection(.enabled)
                     Spacer(minLength: Design.Space.insideTight)
                     Button("Copy") { UIPasteboard.general.string = ssh }
+                        .buttonStyle(.fleetQuiet)
                         .frame(minHeight: 44)
                         .accessibilityLabel("Copy the SSH command")
                 }
@@ -316,7 +317,7 @@ struct VMMachineView: View {
                 }
             }
         } header: {
-            sectionHead("Reach it")
+            SectionHead("Reach it")
         } footer: {
             Text("SSH uses the keys under You › SSH keys, on machines made after you add them." + consoleFooter(m))
         }
@@ -337,6 +338,7 @@ struct VMMachineView: View {
     private func work(_ m: Fleet.VMMachine) -> some View {
         Section {
             Button("Restart") { asking = .restart }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy || m.state != "Running")
                 .frame(minHeight: 44)
             // LONGER, up to its longest life from when it was made. Not drawn
@@ -355,9 +357,11 @@ struct VMMachineView: View {
             Stepper("\(memoryGiB) GiB of memory", value: $memoryGiB, in: 1...512)
                 .disabled(busy)
             Button("Restart with this size") { asking = .resize }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy || (cpus == m.cpus && Int64(memoryGiB) * gib == Int64(m.memory ?? -1)))
                 .frame(minHeight: 44)
             Button("End it now", role: .destructive) { asking = .end }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy)
                 .frame(minHeight: 44)
             if !message.isBlank {
@@ -367,7 +371,7 @@ struct VMMachineView: View {
                     .textSelection(.enabled)
             }
         } header: {
-            sectionHead("Work it")
+            SectionHead("Work it")
         } footer: {
             // The one limit every button here runs into. A size the pool
             // refuses is said in the reply when it happens, not in advance.
@@ -405,9 +409,6 @@ struct VMMachineView: View {
 
     private let gib: Int64 = 1024 * 1024 * 1024
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 
     // MARK: Asking
 

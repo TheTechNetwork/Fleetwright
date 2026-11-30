@@ -111,9 +111,7 @@ struct ProxmoxThroughMachineView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle(ProxmoxThroughWords.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: job) { await follow() }
@@ -128,6 +126,7 @@ struct ProxmoxThroughMachineView: View {
     private var whereSection: some View {
         Section {
             TextField("The node's address", text: $address)
+                .fleetField()
                 .textContentType(.URL)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -142,6 +141,7 @@ struct ProxmoxThroughMachineView: View {
                     toCompare = nil
                 }
             Button(probing ? "Asking your machines…" : "Find a machine that can reach it over SSH") { Task { await probe() } }
+                .stepStyle(primary: chosen == nil && job == nil)
                 .disabled(probing || busy || job != nil || !XOSetupKey.isAddress(trimmedAddress))
                 .frame(minHeight: 44)
             if !probeText.isBlank {
@@ -150,7 +150,7 @@ struct ProxmoxThroughMachineView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         } header: {
-            sectionHead("The node")
+            SectionHead("The node")
         } footer: {
             Text("Its host name or address, as you would SSH to it as root.")
         }
@@ -176,7 +176,7 @@ struct ProxmoxThroughMachineView: View {
                 }
             }
         } header: {
-            sectionHead("Which machine sets it up")
+            SectionHead("Which machine sets it up")
         }
     }
 
@@ -234,7 +234,7 @@ struct ProxmoxThroughMachineView: View {
             .frame(minHeight: 44)
             .disabled(busy || toCompare != nil)
         } header: {
-            sectionHead("Its SSH host key")
+            SectionHead("Its SSH host key")
         } footer: {
             Text("The root password goes only to a server that answers with this key.")
         }
@@ -245,12 +245,14 @@ struct ProxmoxThroughMachineView: View {
     private func passwordSection(_ probe: Fleet.Probe) -> some View {
         Section {
             SecureField("Root password of the node", text: $rootPassword)
+                .fleetField()
                 .textContentType(.password)
                 .disabled(busy || toCompare != nil)
             if let toCompare {
                 compareRows(toCompare)
             } else {
                 Button(busy ? "Beginning…" : "Set it up from \(probe.hostId)") { Task { await begin(probe) } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy || !matched || rootPassword.isEmpty)
                     .frame(minHeight: 44)
             }
@@ -264,7 +266,7 @@ struct ProxmoxThroughMachineView: View {
             }
             .disabled(busy)
         } header: {
-            sectionHead("Root password")
+            SectionHead("Root password")
         } footer: {
             Text(ProxmoxThroughWords.passwordFooter)
         }
@@ -279,9 +281,11 @@ struct ProxmoxThroughMachineView: View {
             .foregroundStyle(Design.Palette.ink)
             .textSelection(.enabled)
         Button(busy ? "Sending…" : "They match") { Task { await send() } }
+            .buttonStyle(.fleetPrimary)
             .disabled(busy)
             .frame(minHeight: 44)
         Button("Cancel", role: .cancel) { Task { await abandon() } }
+            .buttonStyle(.fleetQuiet)
             .disabled(busy)
             .frame(minHeight: 44)
     }
@@ -322,24 +326,28 @@ struct ProxmoxThroughMachineView: View {
             .padding(.vertical, Design.Space.hair)
             if running, !cancelRequested {
                 Button("Cancel", role: .destructive) { Task { await cancel(job) } }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy)
                     .frame(minHeight: 44)
             } else if running {
                 EmptyView()
             } else if progress?.state == "done", lineKept {
                 Button("Done") { dismiss() }
+                    .buttonStyle(.fleetPrimary)
                     .frame(minHeight: 44)
             } else if progress?.state == "done", keepAgain, let state = progress {
                 Button("Add the cluster") { Task { await apply(state) } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy)
                     .frame(minHeight: 44)
             } else {
                 // A new begin, because the key was for the job that ended.
                 Button("Try again") { reset() }
+                    .buttonStyle(.fleetPrimary)
                     .frame(minHeight: 44)
             }
         } header: {
-            sectionHead("On \(hostId)")
+            SectionHead("On \(hostId)")
         }
     }
 
@@ -594,9 +602,6 @@ struct ProxmoxThroughMachineView: View {
         failed = true
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 }
 
 /// Setting up Proxmox VE through a machine's words, and its one piece of

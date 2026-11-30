@@ -360,9 +360,10 @@ struct StartSheet: View {
                 Section {
                     TextField("What is this about?", text: $brief, axis: .vertical)
                         .lineLimit(2...5)
+                        .fleetField()
                         .onChange(of: brief) { _, _ in scheduleSuggestion() }
                 } header: {
-                    Text("About").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                    SectionHead("About")
                 } footer: {
                     // Said plainly, because "we will generate a name" reads as
                     // "we will send this somewhere" unless it does not.
@@ -385,6 +386,7 @@ struct StartSheet: View {
                             .onChange(of: title) { _, now in
                                 if now != lastSuggested { titleIsUntouched = false }
                             }
+                            .fleetField()
                         if suggesting { ProgressView().controlSize(.small) }
                     }
                     // Only offered when there is something to work from and a
@@ -395,10 +397,11 @@ struct StartSheet: View {
                         // Explicitly asking overrides the "they edited it"
                         // guard: they know they edited it, they are asking anyway.
                         Button("Suggest again") { Task { titleIsUntouched = true; await suggest() } }
+                            .buttonStyle(.fleetQuiet)
                             .disabled(suggesting)
                     }
                 } header: {
-                    Text("Title").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                    SectionHead("Title")
                 }
 
                 // WHAT IT WILL DO, and it is above Kind and Where because it
@@ -417,6 +420,7 @@ struct StartSheet: View {
                 Section {
                     TextField("What should it do?", text: $task, axis: .vertical)
                         .lineLimit(3...8)
+                        .fleetField()
                         // Two first messages is one too many, and the host
                         // refuses the pair, so writing one clears the other.
                         .onChange(of: task) { _, now in
@@ -444,7 +448,7 @@ struct StartSheet: View {
                         }
                     }
                 } header: {
-                    Text("Task").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                    SectionHead("Task")
                 } footer: {
                     Text(!taskIsEmpty
                          ? "It starts with these words and gets to work. Say what to do, where, and what to report back: nothing can be added once it is going."
@@ -476,7 +480,7 @@ struct StartSheet: View {
                             if owners.count == 1, let only = owners.first { host = only }
                         }
                     } header: {
-                        Text("Secret").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                        SectionHead("Secret")
                     } footer: {
                         // Where the value lives (on the machine, never here) is
                         // the comment above this section's, not the footer's.
@@ -519,7 +523,7 @@ struct StartSheet: View {
                             }
                         }
                     } header: {
-                        Text("Kind").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                        SectionHead("Kind")
                     }
                 }
 
@@ -534,7 +538,7 @@ struct StartSheet: View {
                             asRow(id: choice.id, name: choice.name, role: choice.role)
                         }
                     } header: {
-                        Text("As").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                        SectionHead("As")
                     } footer: {
                         if let chosen = asChoices.first(where: { $0.id == chosenMember }) {
                             asFooter(chosen)
@@ -651,7 +655,7 @@ struct StartSheet: View {
                             Stepper("For \(machineMinutes) minutes", value: $machineMinutes, in: 5...350, step: 5)
                         }
                     } header: {
-                        Text("Where").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                        SectionHead("Where")
                     } footer: {
                         // HOW LONG, AND WHAT HAPPENS AT THE END: the two facts
                         // somebody choosing a new machine needs. Whether the
@@ -716,7 +720,7 @@ struct StartSheet: View {
                         }
                     }
                 } header: {
-                    Text("Permissions").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                    SectionHead("Permissions")
                 } footer: {
                     Text(permissionLine)
                         .fleetType(.label)
@@ -749,9 +753,10 @@ struct StartSheet: View {
                                  : "Set up Claude first, or this session may not start.")
                                 .fleetType(.bodySmall)
                                 .foregroundStyle(Design.Palette.attention)
-                            ClaudeSetup(settings: settings) { claude = .kept }
+                            // Quiet here: Start is this page's one filled button.
+                            ClaudeSetup(settings: settings, primary: false) { claude = .kept }
                         } header: {
-                            Text("Claude").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                            SectionHead("Claude")
                         }
                     }
                 }
@@ -762,12 +767,10 @@ struct StartSheet: View {
                     }
                 }
             }
-            // The form's own ground rather than the system's grouped grey, and
-            // its rows on the card colour: the sheet is part of the same app as
-            // the list behind it, which is not what two different greys say.
-            .scrollContentBackground(.hidden)
-            .background(Design.Palette.bg)
-            .listRowBackground(Design.Palette.card)
+            // The design's page rather than the system's grouped grey: the
+            // sheet is part of the same app as the list behind it, which is not
+            // what two different greys say.
+            .fleetPage()
             .task {
                 // Only the machines a start would reach (C-2): not one that is
                 // offline, not one that is degraded, and never a pool's own
@@ -818,21 +821,28 @@ struct StartSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Label("Cancel", systemImage: "xmark") }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    // Never disabled on account of an empty title or brief.
-                    // Both are optional and the whole point is that this is
-                    // answerable without them.
-                    //
-                    // No busy state, because there is nothing to be busy for:
-                    // this closes on tap and the work happens behind it.
-                    Button { start() } label: { Label("Start", systemImage: "play.fill") }
-                    // THE ONE PRIMARY ACTION IN THE APP, and the only place a
-                    // prominent glass button earns its weight. Used sparingly
-                    // on purpose: a screen where everything is prominent has
-                    // nothing that is.
-                    .buttonStyle(.glassProminent)
-                        .disabled(!settings.configured)
-                }
+            }
+            // START IS THE PAGE'S ONE FILLED BUTTON, under the thumb at the
+            // bottom edge as a session's page docks its reply, and always in
+            // view however long the form runs. It was a prominent glass
+            // button in the toolbar: a second kind of filled button beside
+            // the design's, and the only one.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // Never disabled on account of an empty title or brief.
+                // Both are optional and the whole point is that this is
+                // answerable without them.
+                //
+                // No busy state, because there is nothing to be busy for:
+                // this closes on tap and the work happens behind it.
+                Button { start() } label: { Label("Start", systemImage: "play.fill") }
+                    .buttonStyle(.fleetPrimary)
+                    .disabled(!settings.configured)
+                    .padding(.horizontal, Design.Space.groupTight)
+                    .padding(.vertical, Design.Space.inside)
+                    .background(Design.Palette.bg)
+                    // The edge between the form and the button: the list's
+                    // hairline, not a card's border.
+                    .overlay(alignment: .top) { RowHairline() }
             }
         }
     }

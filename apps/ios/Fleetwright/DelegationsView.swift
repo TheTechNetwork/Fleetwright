@@ -36,6 +36,8 @@ struct DelegationsView: View {
     @State private var startable: [Fleet.Member] = []
     /// The members the next grant to an MCP client names. None, until chosen.
     @State private var chosen: Set<String> = []
+    /// The delegation whose page is open.
+    @State private var opened: Fleet.Delegation?
 
     var body: some View {
         List {
@@ -44,11 +46,15 @@ struct DelegationsView: View {
                     Text(loaded ? "Nothing is delegated. What the app sends now, it signs as it sends it." : "Loading…")
                         .fleetType(.label).foregroundStyle(Design.Palette.inkDim)
                 }
+                // A DELEGATION IS A ROW (ListRow), each its own row of the
+                // list so the swipe the footer promises still works on it,
+                // and its page holds the same Revoke. Nothing here asks
+                // anything: each runs until it runs out.
                 ForEach(delegations) { d in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(Self.what(d)).fleetType(.body)
-                        Text(Self.scope(d) + Self.startsAs(d, names: startable)).fleetType(.label).foregroundStyle(Design.Palette.inkDim)
-                    }
+                    ListRow(mark: "checkmark.seal", tone: Design.Palette.ok, name: Self.what(d),
+                            state: "until \(Self.until(d))",
+                            rest: Self.machines(d) + Self.startsAs(d, names: startable),
+                            action: { opened = d })
                     .swipeActions {
                         Button("Revoke", role: .destructive) { confirmingRevoke = d }
                     }
@@ -81,23 +87,28 @@ struct DelegationsView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                // The page's one step forward is the shorter grant; the
+                // longer one is the same step, quieter.
                 Button("Allow for a day") { Task { await allowMCP(days: 1) } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy)
                 Button("Allow for a week") { Task { await allowMCP(days: 7) } }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy)
             } header: {
-                Text("An MCP client")
+                SectionHead("An MCP client")
             } footer: {
                 Text("Lets an MCP client signed in as you start, read, stop and resume sessions and make machines, on any machine, until it runs out. "
                      + "It cannot reboot or upgrade a machine, or move your credentials.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Delegations")
         .refreshable { await load() }
         .task { await load() }
+        .navigationDestination(item: $opened) { d in
+            DelegationPage(delegation: d, line: Self.scope(d) + Self.startsAs(d, names: startable)) { await revoke(d) }
+        }
         .alert(
             "Revoke this delegation?",
             isPresented: Binding(
@@ -112,7 +123,7 @@ struct DelegationsView: View {
                 Task { await revoke(d) }
             }
         } message: {
-            Text("Machines refuse it from the next key list they take, within ten minutes. What it was for asks you to sign again.")
+            Text(revokeDelegationSentence)
         }
     }
 
@@ -127,10 +138,17 @@ struct DelegationsView: View {
 
     /// Where, and until when.
     static func scope(_ d: Fleet.Delegation) -> String {
-        let until = Date(timeIntervalSince1970: d.expires / 1000)
-            .formatted(date: .abbreviated, time: .shortened)
-        let machines = d.hosts == ["*"] ? "any machine" : d.hosts.joined(separator: ", ")
-        return "\(machines) · until \(until)"
+        "\(machines(d)) · until \(until(d))"
+    }
+
+    /// When it runs out.
+    static func until(_ d: Fleet.Delegation) -> String {
+        Date(timeIntervalSince1970: d.expires / 1000).formatted(date: .abbreviated, time: .shortened)
+    }
+
+    /// Where it is taken.
+    static func machines(_ d: Fleet.Delegation) -> String {
+        d.hosts == ["*"] ? "any machine" : d.hosts.joined(separator: ", ")
     }
 
     /// Whom a delegation may start sessions as, for the end of its row: by
@@ -200,3 +218,48 @@ let mcpMembersSentence = "The MCP client may start a session as a member turned 
 /// machine, where this used to say only a start as a member was refused.
 /// The same sentence as Android.
 let mcpMembersOlderMachine = "A machine from before members could be named refuses everything sent under a grant that names one, not only a start as a member. Update that machine before turning a member on."
+
+/// What revoking a delegation does, said before the tap, on the list's swipe
+/// and on the delegation's page alike.
+private let revokeDelegationSentence = "Machines refuse it from the next key list they take, within ten minutes. What it was for asks you to sign again."
+
+/// One delegation: what it is for, where and until when, and Revoke, asked
+/// first. This is where a person who does not swipe finds the button.
+private struct DelegationPage: View {
+    let delegation: Fleet.Delegation
+    let line: String
+    let revoke: () async -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirming = false
+
+    var body: some View {
+        Form {
+            Section {
+                Text(line)
+                    .fleetType(.body)
+                    .foregroundStyle(Design.Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Revoke", role: .destructive) { confirming = true }
+                    .buttonStyle(.fleetQuiet)
+            }
+        }
+        .fleetPage()
+        .navigationTitle(DelegationsView.what(delegation))
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("Revoke this delegation?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            Button("Revoke", role: .destructive) { Task { await revokeAndLeave() } }
+        } message: {
+            Text(revokeDelegationSentence)
+        }
+    }
+
+    /// Back to the list once it is done, where the line under the
+    /// delegations says what the fleet answered.
+    @MainActor
+    private func revokeAndLeave() async {
+        await revoke()
+        dismiss()
+    }
+}

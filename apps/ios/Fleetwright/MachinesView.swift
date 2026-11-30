@@ -143,23 +143,27 @@ struct MachinesView: View {
                 } label: {
                     Label("Keep machines ready", systemImage: "bolt.horizontal")
                         .fleetType(.body)
+                        .foregroundStyle(Design.Palette.accent)
                         .frame(minHeight: 44)
                 }
-                .fleetCard(radius: Design.Radius.cardSmall)
                 .fleetRow()
             }
 
             if settings.configured {
                 // ONE ROW, AFTER THE LIST. Adding a machine is something done
-                // once per machine; the list is read every time.
+                // once per machine; the list is read every time. These three
+                // ways on (Keep machines ready, Add a machine, Hypervisors) are
+                // rows with their words in the accent, as on the hypervisors'
+                // page: they were cards, and a card on this list means a
+                // machine is asking.
                 NavigationLink {
                     AddMachineView(settings: settings)
                 } label: {
                     Label("Add a machine", systemImage: "plus")
                         .fleetType(.body)
+                        .foregroundStyle(Design.Palette.accent)
                         .frame(minHeight: 44)
                 }
-                .fleetCard(radius: Design.Radius.cardSmall)
                 .fleetRow()
             }
 
@@ -178,9 +182,9 @@ struct MachinesView: View {
                 } label: {
                     Label("Hypervisors", systemImage: "square.stack.3d.up")
                         .fleetType(.body)
+                        .foregroundStyle(Design.Palette.accent)
                         .frame(minHeight: 44)
                 }
-                .fleetCard(radius: Design.Radius.cardSmall)
                 .fleetRow()
             }
         }
@@ -218,26 +222,26 @@ struct MachinesView: View {
         let onBoxes = poolMachines.filter(\.onOwnBox)
         let onHypervisor = poolMachines.filter { !$0.onSandbox }
         if !onHypervisor.isEmpty {
-            poolMachineHeading("On your hypervisor")
+            SectionHead("On your hypervisor")
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Design.Space.insideTight)
+                .fleetRow()
             poolMachineLinks(onHypervisor)
         }
         if !rented.isEmpty {
-            poolMachineHeading(SandboxWords.rentedHeader)
+            SectionHead(SandboxWords.rentedHeader)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Design.Space.insideTight)
+                .fleetRow()
             poolMachineLinks(rented)
         }
         if !onBoxes.isEmpty {
-            poolMachineHeading(SandboxWords.ownHeader)
+            SectionHead(SandboxWords.ownHeader)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Design.Space.insideTight)
+                .fleetRow()
             poolMachineLinks(onBoxes)
         }
-    }
-
-    private func poolMachineHeading(_ text: String) -> some View {
-        Text(text)
-            .fleetType(.section)
-            .foregroundStyle(Design.Palette.ink)
-            .accessibilityAddTraits(.isHeader)
-            .padding(.top, Design.Space.insideTight)
-            .fleetRow()
     }
 
     /// A pool machine is a row (ListRow): its name, then its state in words

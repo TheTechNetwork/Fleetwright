@@ -44,8 +44,8 @@ struct VMConsoleView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if model.retry {
                         Button(Manage.Words.openAgain) { model.restart() }
+                            .buttonStyle(.fleetQuiet)
                             .frame(minHeight: 44)
-                            .tint(Design.Palette.accent)
                     }
                 }
                 .padding(Design.Space.inside)

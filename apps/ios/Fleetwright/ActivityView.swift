@@ -31,49 +31,89 @@ struct ActivityView: View {
         return out
     }
 
-    private struct EventRun: Identifiable {
+    private struct EventRun: Identifiable, Hashable {
         let event: Fleet.Event
         var count: Int
         var id: String { event.id }
     }
+
+    /// The event whose page is open.
+    @State private var opened: EventRun?
 
     var body: some View {
         List {
             if events.isEmpty {
                 Text(loaded ? "Nothing recorded yet." : "Loading…")
                     .fleetType(.label).foregroundStyle(Design.Palette.inkDim)
-            }
-            // NEWEST FIRST HERE, oldest-first on the wire: right for a log and
-            // wrong for a screen somebody opens to find out what they missed.
-            // THE LABEL AND ITS SUBJECT ON THE ROW, THE SENTENCE ON A TAP.
-            // The fleet's `text` is its log line: "eli@example.com asked for
-            // start reviewer-3 on deb132" is the record, and a screen that
-            // printed it per row was the log again (docs/design-system.md,
-            // Words). The row says what kind of thing happened and to what;
-            // the sentence opens under it for whoever wants the detail. A
-            // row with no sentence has nothing to open.
-            ForEach(runs) { run in
-                if let text = run.event.text, !text.isEmpty {
-                    DisclosureGroup {
-                        Text(text)
-                            .fleetType(.label)
-                            .foregroundStyle(Design.Palette.inkDim)
-                            .textSelection(.enabled)
-                    } label: {
-                        eventRow(run)
+            } else {
+                // NEWEST FIRST HERE, oldest-first on the wire: right for a log
+                // and wrong for a screen somebody opens to find out what they
+                // missed. THE LABEL AND ITS SUBJECT ON THE ROW, THE SENTENCE
+                // ON ITS PAGE. The fleet's `text` is its log line: "eli@example.com
+                // asked for start reviewer-3 on deb132" is the record, and a
+                // screen that printed it per row was the log again
+                // (docs/design-system.md, Words). Each is a row (ListRow): what
+                // kind of thing happened, then when, to what and by whom; a
+                // tap opens the sentence. News is not asking, so none is a card.
+                VStack(spacing: 0) {
+                    ForEach(runs) { run in
+                        if run.id != runs.first?.id { RowHairline() }
+                        ListRow(mark: "clock", tone: Design.Palette.inkDim,
+                                name: ReasonWords.activity(run.event.event, verb: run.event.verb)
+                                    + (run.count > 1 ? " ×\(run.count)" : ""),
+                                state: relativeTime(run.event.at),
+                                rest: describeEventRest(run.event),
+                                action: { opened = run })
                     }
-                    .frame(minHeight: 44)
-                } else {
-                    eventRow(run).frame(minHeight: 44)
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Recent activity")
         .refreshable { await load() }
         .task { await load() }
+        .navigationDestination(item: $opened) { run in eventPage(run) }
+    }
+
+    /// One event: the kind's label, its subject in mono, a count for a run,
+    /// who and when under it, and the fleet's sentence, there to be copied.
+    /// The label is ReasonWords.activity, which knows every kind the
+    /// coordinator records and shows the kind itself for one it does not
+    /// (C-5: a word is not made up for news this build has never met). The
+    /// subject is what the event names: a session or a pool by `name`, else
+    /// the machine.
+    private func eventPage(_ run: EventRun) -> some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: Design.Space.hair) {
+                    HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
+                        Text(ReasonWords.activity(run.event.event, verb: run.event.verb)).fleetType(.body)
+                        if let subject = describeEventSubject(run.event) {
+                            Text(subject).fleetType(.labelMono).foregroundStyle(Design.Palette.inkDim)
+                        }
+                        if run.count > 1 {
+                            Text("×\(run.count)")
+                                .fleetType(.label)
+                                .foregroundStyle(Design.Palette.inkDim)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    Text(describeEventWho(run.event))
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.inkDim)
+                }
+                .frame(minHeight: 44)
+                if let text = run.event.text, !text.isEmpty {
+                    Text(text)
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.inkDim)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .fleetPage()
+        .navigationTitle(ReasonWords.activity(run.event.event, verb: run.event.verb))
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     @MainActor
@@ -84,32 +124,6 @@ struct ActivityView: View {
         loaded = true
     }
 
-    /// One row: the kind's label, its subject in mono, a count for a run,
-    /// and who and when under it. The label is ReasonWords.activity, which
-    /// knows every kind the coordinator records and shows the kind itself
-    /// for one it does not (C-5: a word is not made up for news this build
-    /// has never met). The subject is what the event names: a session or a
-    /// pool by `name`, else the machine.
-    private func eventRow(_ run: EventRun) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
-                Text(ReasonWords.activity(run.event.event, verb: run.event.verb)).fleetType(.body)
-                if let subject = describeEventSubject(run.event) {
-                    Text(subject).fleetType(.labelMono).foregroundStyle(Design.Palette.inkDim)
-                }
-                if run.count > 1 {
-                    Text("×\(run.count)")
-                        .fleetType(.label)
-                        .foregroundStyle(Design.Palette.inkDim)
-                }
-                Spacer(minLength: 0)
-            }
-            Text(describeEventWho(run.event))
-                .fleetType(.label)
-                .foregroundStyle(Design.Palette.inkDim)
-        }
-    }
-
     /// What the event is about: its `name` (a session, a pool's address), else
     /// its machine, or nil for news about the fleet as a whole. "coordinator"
     /// is not a machine (describeEventWho says the same).
@@ -117,6 +131,21 @@ struct ActivityView: View {
         if let n = e.name, !n.isEmpty { return n }
         if let h = e.hostId, !h.isEmpty, h != "coordinator" { return h }
         return nil
+    }
+
+    /// A row's line after the time: the subject, the machine where the
+    /// subject was something else, and who asked when it was not you. The
+    /// same parts as describeEventWho, led by what the row names.
+    private func describeEventRest(_ e: Fleet.Event) -> String {
+        var parts: [String] = []
+        if let subject = describeEventSubject(e) { parts.append(subject) }
+        if let h = e.hostId, !h.isEmpty, h != "coordinator", !(e.name ?? "").isEmpty { parts.append("on \(h)") }
+        if let a = e.actor, !a.isEmpty {
+            if a != settings.signedInAs { parts.append(a) }
+        } else {
+            parts.append("the fleet")
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// "on deb132 · 20 minutes ago", and who asked when it was not you. The

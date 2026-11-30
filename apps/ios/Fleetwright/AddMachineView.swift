@@ -48,6 +48,7 @@ struct AddMachineView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                 }
                 Button("New pairing code") { Task { await mint() } }
+                    .buttonStyle(.fleetPrimary)
                 if !pin.isEmpty {
                     VStack(alignment: .leading, spacing: Design.Space.hair) {
                         Text(formattedPin)
@@ -77,7 +78,7 @@ struct AddMachineView: View {
                     Text(result).fleetType(.label).foregroundStyle(Design.Palette.bad)
                 }
             } header: {
-                sectionHead("A machine you have")
+                SectionHead("A machine you have")
             } footer: {
                 Text("A pairing code works once, for ten minutes, typed on the machine.")
             }
@@ -98,7 +99,7 @@ struct AddMachineView: View {
                     }
                     NavigationLink("Temporary machines") { TemporaryMachinesView(settings: settings) }
                 } header: {
-                    sectionHead("A machine for a while")
+                    SectionHead("A machine for a while")
                 }
             }
 
@@ -107,14 +108,12 @@ struct AddMachineView: View {
                 // runner as you.
                 NavigationLink("Runner tokens") { RunnerTokensView(settings: settings) }
             } header: {
-                sectionHead("A repository's workflow")
+                SectionHead("A repository's workflow")
             } footer: {
                 Text("Only a workflow you start yourself needs one, for its repository.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Add a machine")
         .task {
             // NIL INSIDE A SUCCESS IS THE ANSWER "no runner repository"; a
@@ -141,7 +140,4 @@ struct AddMachineView: View {
         }
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 }

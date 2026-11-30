@@ -183,6 +183,7 @@ struct RoutingView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await reload() } }
+                        .buttonStyle(.fleetQuiet)
                 }
             case .absent:
                 // NOT A FAILURE, AND NOT "OFF". The fleet answered, with no
@@ -206,9 +207,7 @@ struct RoutingView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Routing")
         .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
@@ -242,7 +241,7 @@ struct RoutingView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            routingSectionHead("When a task has no member")
+            SectionHead("When a task has no member")
         } footer: {
             Text(routingAlwaysLine)
         }
@@ -309,14 +308,13 @@ struct RoutingView: View {
                         Button("Remove", role: .destructive) { remove(index) }
                             .accessibilityLabel("Remove the rule for \(rule.workType)")
                             .disabled(busy)
-                            .frame(minHeight: 44)
                     }
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.fleetQuiet)
                 .frame(minHeight: 44)
             }
         } header: {
-            routingSectionHead("Rules")
+            SectionHead("Rules")
         }
     }
 
@@ -328,6 +326,7 @@ struct RoutingView: View {
                     .multilineTextAlignment(.trailing)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .fleetField()
             }
             Picker("Goes to", selection: $newMember) {
                 Text("Nobody yet").tag("")
@@ -336,10 +335,10 @@ struct RoutingView: View {
                 }
             }
             Button("Add the rule") { add() }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy || newKind.isBlank || newMember.isEmpty)
-                .frame(minHeight: 44)
         } header: {
-            routingSectionHead("Add a rule")
+            SectionHead("Add a rule")
         } footer: {
             Text("A kind of work is a short word, like backend or review. Each kind goes to one member.")
         }
@@ -347,9 +346,10 @@ struct RoutingView: View {
 
     @ViewBuilder private var saveSection: some View {
         Section {
+            // The page's one step forward: sending the draft.
             Button(busy ? "Saving…" : "Save") { Task { await save() } }
+                .buttonStyle(.fleetPrimary)
                 .disabled(busy || !changed)
-                .frame(minHeight: 44)
             // A DRAFT IS NOT THE FLEET'S SETTING, and the page says which
             // one is on the screen.
             if changed {
@@ -437,8 +437,4 @@ struct RoutingView: View {
             result = error.localizedDescription
         }
     }
-}
-
-private func routingSectionHead(_ text: String) -> some View {
-    Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
 }

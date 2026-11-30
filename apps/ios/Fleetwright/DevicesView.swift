@@ -28,6 +28,9 @@ struct DevicesView: View {
         clients.filter { $0.lastSeenAt == nil }
     }
 
+    /// The device whose page is open.
+    @State private var opened: Fleet.Client?
+
     var body: some View {
         List {
             Section {
@@ -58,12 +61,13 @@ struct DevicesView: View {
                      : "Each sign-in mints a credential for that device alone. Lost one? This fleet's admin can revoke it.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Devices")
         .refreshable { await load() }
         .task { await load() }
+        .navigationDestination(item: $opened) { c in
+            DevicePage(client: c, line: describeClient(c), canRevoke: canRevoke) { await revoke(c) }
+        }
         .alert(
             "Revoke \(confirmingRevoke?.name ?? "this device")?",
             isPresented: Binding(
@@ -75,33 +79,40 @@ struct DevicesView: View {
             Button("Revoke", role: .destructive) {
                 guard let c = confirmingRevoke else { return }
                 confirmingRevoke = nil
-                Task {
-                    // The refusal reaches the screen: a discarded error reads
-                    // as "it came back".
-                    do {
-                        result = try await Fleet(settings: settings).revokeClient(c.id).text ?? ""
-                    } catch {
-                        result = error.localizedDescription
-                    }
-                    await load()
-                }
+                Task { await revoke(c) }
             }
         } message: {
-            Text("That device stops being able to reach this fleet, and its push notifications "
-                 + "stop. Every other device keeps working. Signing in again on it mints a new one.")
+            Text(revokeDeviceSentence)
         }
     }
 
+    /// A DEVICE IS A ROW (ListRow), each its own row of the list so the
+    /// swipe the footer promises still works on it, and its page holds the
+    /// same Revoke. In use is a check in `ok`; never used is a dashed circle
+    /// in `idle`, and the words say which.
     @ViewBuilder private func clientRow(_ c: Fleet.Client) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(c.name ?? "unnamed device").fleetType(.body)
-            Text(describeClient(c)).fleetType(.label).foregroundStyle(Design.Palette.inkDim)
-        }
+        ListRow(mark: c.lastSeenAt != nil ? "checkmark.circle" : "circle.dashed",
+                tone: c.lastSeenAt != nil ? Design.Palette.ok : Design.Palette.inkDim,
+                name: c.name ?? "unnamed device", state: clientState(c),
+                rest: otherAddress(c),
+                action: { opened = c })
         .swipeActions {
             if canRevoke {
                 Button("Revoke", role: .destructive) { confirmingRevoke = c }
             }
         }
+    }
+
+    /// The refusal reaches the screen: a discarded error reads as "it came
+    /// back".
+    @MainActor
+    private func revoke(_ c: Fleet.Client) async {
+        do {
+            result = try await Fleet(settings: settings).revokeClient(c.id).text ?? ""
+        } catch {
+            result = error.localizedDescription
+        }
+        await load()
     }
 
     /// "last used 2 hours ago", and the address only when it is somebody
@@ -119,9 +130,72 @@ struct DevicesView: View {
         return parts.joined(separator: " · ")
     }
 
+    /// The address a device was minted for, only when it is somebody
+    /// else's: on the row, after its state, as describeClient puts it.
+    private func otherAddress(_ c: Fleet.Client) -> String {
+        guard let email = c.email, !email.isEmpty, email != settings.signedInAs else { return "" }
+        return email
+    }
+
+    /// The row's state words, which lead its second line: the same words
+    /// describeClient ends with.
+    private func clientState(_ c: Fleet.Client) -> String {
+        if let seen = c.lastSeenAt { return "last used \(relativeTime(seen))" }
+        return canRevoke ? "never used — safe to revoke" : "never used"
+    }
+
     @MainActor
     private func load() async {
         if let got = try? await Fleet(settings: settings).clients() { clients = got }
         loaded = true
+    }
+}
+
+/// What revoking a device does, said before the tap, on the list's swipe and
+/// on the device's page alike.
+private let revokeDeviceSentence = "That device stops being able to reach this fleet, and its push notifications "
+    + "stop. Every other device keeps working. Signing in again on it mints a new one."
+
+/// One device: its name, what is known about it, and Revoke for the admin,
+/// asked first. The list's row says the same line; this is where a person
+/// who does not swipe finds the button.
+private struct DevicePage: View {
+    let client: Fleet.Client
+    let line: String
+    let canRevoke: Bool
+    let revoke: () async -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirming = false
+
+    var body: some View {
+        Form {
+            Section {
+                Text(line)
+                    .fleetType(.body)
+                    .foregroundStyle(client.lastSeenAt != nil ? Design.Palette.ok : Design.Palette.inkDim)
+                if canRevoke {
+                    Button("Revoke", role: .destructive) { confirming = true }
+                        .buttonStyle(.fleetQuiet)
+                }
+            }
+        }
+        .fleetPage()
+        .navigationTitle(client.name ?? "unnamed device")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("Revoke \(client.name ?? "this device")?", isPresented: $confirming) {
+            Button("Cancel", role: .cancel) {}
+            Button("Revoke", role: .destructive) { Task { await revokeAndLeave() } }
+        } message: {
+            Text(revokeDeviceSentence)
+        }
+    }
+
+    /// Back to the list once it is done, where the line under the devices
+    /// says what the fleet answered.
+    @MainActor
+    private func revokeAndLeave() async {
+        await revoke()
+        dismiss()
     }
 }

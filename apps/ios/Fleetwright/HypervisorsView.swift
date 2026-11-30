@@ -9,12 +9,18 @@ import SwiftUI
 /// could not use was invisible for hours that way.
 ///
 /// WHAT THIS PAGE IS FOR: is each hypervisor usable, and if not, why. So each
-/// row is the same shape (RHYTHM 1): its address, which kind it is, and one
-/// short status from a fixed set (`HypervisorWords.status`). The why, the
+/// row is the same shape (RHYTHM 1): its address, one short status from a
+/// fixed set (`HypervisorWords.status`), and which kind it is. The why, the
 /// machines and the counts are on its page, not in the row (the copy review
-/// of 2026-11-06, finding 59). A row that wears the attention ring is one no
-/// machine can use, or a cluster too old for the fleet. Calm recedes, trouble
-/// comes forward.
+/// of 2026-11-06, finding 59).
+///
+/// A CARD MEANS IT IS ASKING (docs/design-system.md). A hypervisor no machine
+/// can use, one waiting for a machine the fleet said it has none of, a
+/// cluster too old for the fleet (`HypervisorWords.wantsSomething`), and one
+/// of your own machines that says why it has no image yet (`ownProblem`): each
+/// is a card with the attention ring, above the rest. Every other one is a
+/// row (ListRow) on the page's ground with a hairline between. It was a card
+/// of one shape for every hypervisor, the usable as heavy as the broken.
 ///
 /// A SANDBOX PROVIDER IS LISTED HERE TOO (docs/api-engines.md), because this
 /// is the page of places a machine can be made. Its row is the same shape
@@ -39,6 +45,8 @@ struct HypervisorsView: View {
     @State private var fleet: [Fleet.Hypervisor]?
     @State private var loaded = false
     @State private var failed = false
+    /// The hypervisor a row or a card opened; the List pushes its page.
+    @State private var showing: Row?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// One row per hypervisor: the fleet's, and this phone's pools the fleet
@@ -84,6 +92,13 @@ struct HypervisorsView: View {
             guard ownBox else { return nil }
             return fleet?.boxes.compactMap { $0.problem }.first { !$0.isEmpty }
         }
+        /// WHETHER IT IS ASKING FOR A LOOK, which makes it a card with the
+        /// attention ring on the list and on its page: nothing of the
+        /// fleet's can use it (`wantsSomething`), or one of your own
+        /// machines says why it has no image yet.
+        var asksForALook: Bool {
+            HypervisorWords.wantsSomething(fleet, onPhone: onPhone) || ownProblem != nil
+        }
     }
 
     var body: some View {
@@ -109,24 +124,34 @@ struct HypervisorsView: View {
                     .foregroundStyle(Design.Palette.attention)
                     .fleetRow()
             }
-            ForEach(rows) { row in
-                NavigationLink {
-                    page(row)
-                } label: {
-                    card(row)
+            // WHAT IS ASKING FIRST, a card each, in the list's order.
+            ForEach(rows.filter(\.asksForALook)) { row in
+                Button { showing = row } label: { card(row) }
+                    .buttonStyle(.plain)
+                    .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
+                    .fleetRow()
+            }
+            // THEN THE CALM ONES, as rows: one List row, a hairline between.
+            let calm = rows.filter { !$0.asksForALook }
+            if !calm.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(calm) { row in
+                        if row.id != calm.first?.id { RowHairline() }
+                        calmRow(row)
+                    }
                 }
-                .fleetCard(radius: Design.Radius.cardSmall, ring: HypervisorWords.wantsSomething(row.fleet, onPhone: row.onPhone) ? Design.Palette.attention.opacity(0.55) : Design.Palette.ring)
                 .fleetRow()
             }
-            // ONE WAY TO ADD, after the list, which is read every time.
+            // ONE WAY TO ADD, after the list, which is read every time: a
+            // row that opens the setup, its words in the accent.
             NavigationLink {
                 AddHypervisorChoiceView(settings: settings)
             } label: {
                 Label("Add a hypervisor", systemImage: "plus")
                     .fleetType(.body)
+                    .foregroundStyle(Design.Palette.accent)
                     .frame(minHeight: 44)
             }
-            .fleetCard(radius: Design.Radius.cardSmall)
             .fleetRow()
             // AND A SANDBOX PROVIDER, which is a key and its templates
             // rather than an address to look at. The same row opens the
@@ -136,18 +161,52 @@ struct HypervisorsView: View {
             } label: {
                 Label("Add a sandbox provider", systemImage: "plus")
                     .fleetType(.body)
+                    .foregroundStyle(Design.Palette.accent)
                     .frame(minHeight: 44)
             }
-            .fleetCard(radius: Design.Radius.cardSmall)
             .fleetRow()
         }
         .listStyle(.plain)
         .listRowSpacing(Design.Space.groupTight)
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
+        .fleetPage()
         .navigationTitle("Hypervisors")
+        .navigationDestination(item: $showing) { row in page(row) }
         .refreshable { await load() }
         .task { await load() }
+    }
+
+    /// A calm hypervisor as a row: its name, its one status first in words,
+    /// then which kind it is and, for a pool this phone reads itself, when it
+    /// last did. The mark agrees with the word: a tick for Ready, a question
+    /// mark for Unknown, an hourglass for anything still on its way.
+    private func calmRow(_ row: Row) -> some View {
+        let status = HypervisorWords.status(row.fleet, onPhone: row.onPhone, answered: fleet != nil)
+        let mark: String
+        let tone: Color
+        switch status {
+        case HypervisorWords.ready:
+            mark = "checkmark.circle"
+            tone = Design.Palette.ok
+        case HypervisorWords.unknown:
+            mark = "questionmark.circle"
+            tone = Design.Palette.unsure
+        default:
+            mark = "hourglass"
+            tone = Design.Palette.inkDim
+        }
+        return ListRow(mark: mark, tone: tone, name: row.title, state: status,
+                       rest: ([row.kindName] + (row.onPhone ? [lookedLine(row)] : [])).joined(separator: " · "),
+                       action: { showing = row })
+            .accessibilityHint("Opens its page")
+    }
+
+    /// HOW CURRENT ITS PAGE WILL BE, for a pool this phone reads itself:
+    /// nothing watches a pool while the app is closed, so the row says when
+    /// this phone last read it rather than letting the page's first frame
+    /// pass for now.
+    private func lookedLine(_ row: Row) -> String {
+        Manage.lastLooked(row.address).map { HypervisorWords.updated(relativeTime($0.timeIntervalSince1970 * 1000)) }
+            ?? HypervisorWords.neverOpened
     }
 
     @ViewBuilder private func page(_ row: Row) -> some View {
@@ -160,12 +219,18 @@ struct HypervisorsView: View {
         }
     }
 
+    /// A hypervisor that is asking, as a card: its name and a way in, its
+    /// kind, then its status in the attention tone.
     private func card(_ row: Row) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.hair) {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
                 Text(row.title)
                     .fleetType(.bodyStrong)
                     .foregroundStyle(Design.Palette.ink)
+                Image(systemName: "chevron.right")
+                    .fleetType(.micro)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .accessibilityHidden(true)
                 Spacer(minLength: 0)
                 Text(row.kindName)
                     .fleetType(.label)
@@ -188,13 +253,9 @@ struct HypervisorsView: View {
                     .fleetType(.label)
                     .foregroundStyle(HypervisorWords.wantsSomething(row.fleet, onPhone: row.onPhone) ? Design.Palette.attention : Design.Palette.inkDim)
             }
-            // HOW CURRENT ITS PAGE WILL BE, for a pool this phone reads
-            // itself: nothing watches a pool while the app is closed, so the
-            // row says when this phone last read it rather than letting the
-            // page's first frame pass for now.
+            // HOW CURRENT ITS PAGE WILL BE, as on a row (`lookedLine`).
             if row.onPhone {
-                Text(Manage.lastLooked(row.address).map { HypervisorWords.updated(relativeTime($0.timeIntervalSince1970 * 1000)) }
-                     ?? HypervisorWords.neverOpened)
+                Text(lookedLine(row))
                     .fleetType(.label)
                     .foregroundStyle(Design.Palette.inkDim)
             }
@@ -229,15 +290,21 @@ struct HypervisorsView: View {
 /// One hypervisor the fleet reports: a Proxmox VE cluster, or a Xen
 /// Orchestra pool this phone does not hold.
 ///
-/// THE SAME PAGE AS A POOL'S (PoolManageView), card for card, because the
-/// two side by side were "Two completely dif UIs": how current it is first,
-/// the edge routers second on the very card a pool's page has
-/// (EdgeRoutersCard), then what it is made of under a heading, then what can
-/// be done, each its own card at the foot. What differs is only what the
-/// hypervisor has: a cluster has machines that reach it and its own machine
-/// where a pool has hosts and VMs.
+/// THE SAME PAGE AS A POOL'S (PoolManageView), part for part, because the
+/// two side by side were "Two completely dif UIs": how it is first, the edge
+/// routers second in the very section a pool's page has (EdgeRoutersCard),
+/// then what it is made of under a heading, then what can be done at the
+/// foot. What differs is only what the hypervisor has: a cluster has machines
+/// that reach it and its own machine where a pool has hosts and VMs.
 ///
-/// MOTION: the router words crossfade on the card, which is all that moves.
+/// ONE CARD AT MOST, AND ONLY FOR WHAT IS ASKING: the verdict, when nothing
+/// can use the hypervisor (the same test that rings its card on the list),
+/// a router in trouble or short of memory. Everything else is on the page's
+/// ground: the machines that checked it as lines with a hairline between,
+/// its own machine as a line, and what can be done as rows that open their
+/// setup, words in the accent. They were each a card of one shape.
+///
+/// MOTION: the router words and the verdict crossfade, which is all that moves.
 ///
 /// A SANDBOX PROVIDER'S PAGE IS THE SAME ONE WITH LESS ON IT: the sentence,
 /// how many templates and machines, and each machine of yours that was
@@ -260,6 +327,8 @@ struct HypervisorPageView: View {
     @State private var edges: Fleet.VMEdges?
     @State private var edgesAsked = false
     @State private var edgesFailed = false
+    /// The routers' own page, opened from their rows or their card.
+    @State private var routersPage: Fleet.VMEdges?
 
     var body: some View {
         List {
@@ -276,9 +345,9 @@ struct HypervisorPageView: View {
         }
         .listStyle(.plain)
         .listRowSpacing(Design.Space.groupTight)
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
+        .fleetPage()
         .navigationTitle(row.title)
+        .edgeRoutersPage($routersPage)
         .refreshable { await loadEdges() }
         // THE ROUTERS, every half minute while the page is open, as on a
         // pool's page: the machine reading them does so on the same beat.
@@ -293,9 +362,20 @@ struct HypervisorPageView: View {
     // MARK: How it is
 
     /// The verdict in a sentence, and the facts the machines could tell
-    /// under it, the way a pool's card has who it signed in as and where its
-    /// master answers.
+    /// under it, the way a pool's page has who it signed in as and where its
+    /// master answers. A card with the attention ring when it is asking (the
+    /// list's own test, `wantsSomething`, or one of your own machines saying
+    /// why it has no image); otherwise the page's first lines, on its ground.
+    @ViewBuilder
     private var statusCard: some View {
+        if row.asksForALook {
+            status.fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
+        } else {
+            status
+        }
+    }
+
+    private var status: some View {
         VStack(alignment: .leading, spacing: Design.Space.insideTight) {
             // ONE OF YOUR OWN MACHINES WITH NO IMAGE YET: its own sentence
             // on why, reached or not, where the verdict would be. "Ready.
@@ -332,7 +412,6 @@ struct HypervisorPageView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(minHeight: 44, alignment: .leading)
-        .fleetCard(radius: Design.Radius.cardSmall)
     }
 
     // MARK: The edge routers
@@ -348,13 +427,14 @@ struct HypervisorPageView: View {
                 return EdgeRoutersCard(
                     edges: edges,
                     note: (HypervisorWords.edgeThere(running: running, blocks: blocks, pair: pair), !running),
-                    empty: edgesAsked ? (edgesFailed ? HypervisorWords.edgeUnchecked : HypervisorWords.edgeNoReading) : HypervisorWords.checking
+                    empty: edgesAsked ? (edgesFailed ? HypervisorWords.edgeUnchecked : HypervisorWords.edgeNoReading) : HypervisorWords.checking,
+                    open: { routersPage = $0 }
                 )
             case .none:
-                return EdgeRoutersCard(edges: nil, empty: HypervisorWords.edgeNone)
+                return EdgeRoutersCard(edges: nil, empty: HypervisorWords.edgeNone, open: { routersPage = $0 })
             }
         }
-        if let e = edges, !e.routers.isEmpty { return EdgeRoutersCard(edges: e, empty: "") }
+        if let e = edges, !e.routers.isEmpty { return EdgeRoutersCard(edges: e, empty: "", open: { routersPage = $0 }) }
         return nil
     }
 
@@ -407,12 +487,18 @@ struct HypervisorPageView: View {
 
     // MARK: What it is made of
 
-    /// The machines that checked it, one card each, under their heading as a
-    /// pool's hosts are: the name, the one word beside it, and the machine's
-    /// own words on why under Details.
+    /// The machines that checked it, under their heading as a pool's hosts
+    /// are: the name, the one word beside it, and the machine's own words on
+    /// why under Details. One List row, a hairline between each: a machine
+    /// here opens nothing, so it is a line of facts rather than a ListRow,
+    /// and the verdict above is where a machine that cannot reach it is
+    /// said to matter.
     @ViewBuilder
     private var machines: some View {
-        heading(HypervisorWords.machinesHeader)
+        SectionHead(HypervisorWords.machinesHeader)
+            .accessibilityAddTraits(.isHeader)
+            .padding(.top, Design.Space.insideTight)
+            .fleetRow()
         let boxes = row.fleet?.boxes ?? []
         if boxes.isEmpty {
             Text(HypervisorWords.noBox)
@@ -420,48 +506,60 @@ struct HypervisorPageView: View {
                 .foregroundStyle(Design.Palette.inkDim)
                 .fleetRow()
         }
-        ForEach(boxes, id: \.hostId) { box in
-            VStack(alignment: .leading, spacing: Design.Space.hair) {
-                HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
-                    Text(box.hostId)
-                        .fleetType(.bodyStrong)
-                        .foregroundStyle(Design.Palette.ink)
-                    Spacer(minLength: 0)
-                    Text(HypervisorWords.reach(box.reachable))
-                        .fleetType(.label)
-                        .foregroundStyle(box.reachable == true ? Design.Palette.ok : box.reachable == false ? Design.Palette.attention : Design.Palette.inkDim)
-                        .contentTransition(.opacity)
-                        .animation(Design.Motion.change, value: box.reachable)
-                }
-                // THE MACHINE'S OWN WORDS on why, under Details: the row's
-                // verdict is the word beside the name, and the sentence is the
-                // mechanism (docs/design-system.md, Words), selectable because
-                // it names a path and a status, which is what gets searched for.
-                // One of your own machines says it at the head of this page
-                // instead, in the open, so it is not said twice.
-                if !row.ownBox {
-                    if let why = box.problem, !why.isEmpty {
-                        DisclosureGroup("Details") {
-                            Text(why).fleetType(.label).foregroundStyle(Design.Palette.inkDim).textSelection(.enabled)
-                        }
-                        .fleetType(.label)
-                        .frame(minHeight: 44)
-                    }
+        if !boxes.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(boxes, id: \.hostId) { box in
+                    if box.hostId != boxes.first?.hostId { RowHairline() }
+                    boxLine(box)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .fleetCard(radius: Design.Radius.cardSmall)
             .fleetRow()
         }
     }
 
-    /// ITS OWN MACHINE (docs/proxmox.md), a card under its heading: its name
+    private func boxLine(_ box: Fleet.Hypervisor.Box) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.hair) {
+            HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
+                Text(box.hostId)
+                    .fleetType(.bodyStrong)
+                    .foregroundStyle(Design.Palette.ink)
+                Spacer(minLength: 0)
+                Text(HypervisorWords.reach(box.reachable))
+                    .fleetType(.label)
+                    .foregroundStyle(box.reachable == true ? Design.Palette.ok : box.reachable == false ? Design.Palette.attention : Design.Palette.inkDim)
+                    .contentTransition(.opacity)
+                    .animation(Design.Motion.change, value: box.reachable)
+            }
+            // THE MACHINE'S OWN WORDS on why, under Details: the row's
+            // verdict is the word beside the name, and the sentence is the
+            // mechanism (docs/design-system.md, Words), selectable because
+            // it names a path and a status, which is what gets searched for.
+            // One of your own machines says it at the head of this page
+            // instead, in the open, so it is not said twice.
+            if !row.ownBox {
+                if let why = box.problem, !why.isEmpty {
+                    DisclosureGroup("Details") {
+                        Text(why).fleetType(.label).foregroundStyle(Design.Palette.inkDim).textSelection(.enabled)
+                    }
+                    .fleetType(.label)
+                    .frame(minHeight: 44)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .padding(.vertical, Design.Space.insideTight)
+    }
+
+    /// ITS OWN MACHINE (docs/proxmox.md), a line under its heading: its name
     /// and whether it runs, or that there is none. Unsaid by an older box,
     /// so nothing is drawn.
     @ViewBuilder
     private var ownMachine: some View {
         if row.proxmox, let own = row.fleet?.holder {
-            heading(HypervisorWords.ownHeader)
+            SectionHead(HypervisorWords.ownHeader)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Design.Space.insideTight)
+                .fleetRow()
             Group {
                 switch own {
                 case let .there(name, running):
@@ -475,14 +573,13 @@ struct HypervisorPageView: View {
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .fleetCard(radius: Design.Radius.cardSmall)
             .fleetRow()
         }
     }
 
     // MARK: What can be done
 
-    /// Each its own card at the foot, as a pool's are, with what it costs
+    /// Each its own row at the foot, as a pool's are, with what it costs
     /// under it where it costs something. All of them are the same setup
     /// with the address filled in and an option already on.
     @ViewBuilder
@@ -535,6 +632,7 @@ struct HypervisorPageView: View {
             VStack(alignment: .leading, spacing: Design.Space.hair) {
                 Label(title, systemImage: symbol)
                     .fleetType(.body)
+                    .foregroundStyle(Design.Palette.accent)
                 if let cost {
                     Text(cost)
                         .fleetType(.label)
@@ -543,18 +641,9 @@ struct HypervisorPageView: View {
             }
             .frame(minHeight: 44, alignment: .leading)
         }
-        .fleetCard(radius: Design.Radius.cardSmall)
         .fleetRow()
     }
 
-    private func heading(_ text: String) -> some View {
-        Text(text)
-            .fleetType(.section)
-            .foregroundStyle(Design.Palette.ink)
-            .accessibilityAddTraits(.isHeader)
-            .padding(.top, Design.Space.insideTight)
-            .fleetRow()
-    }
 }
 
 /// Add a hypervisor: its address, and the kind found from what answers there.
@@ -601,7 +690,10 @@ struct AddHypervisorChoiceView: View {
                         note = nil
                     }
                     .frame(minHeight: 44)
+                    .fleetField()
+                // THE ONE STEP FORWARD on this page, so the one filled button.
                 Button(finding ? "Checking…" : "Find it") { Task { await find() } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(trimmed.isEmpty || finding)
                     .frame(minHeight: 44)
             } footer: {
@@ -635,9 +727,10 @@ struct AddHypervisorChoiceView: View {
                     .frame(minHeight: 44, alignment: .leading)
                 }
             } header: {
-                Text("Which hypervisor is it")
+                SectionHead("Which hypervisor is it")
             }
         }
+        .fleetPage()
         .navigationTitle("Add a hypervisor")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $found) { what in

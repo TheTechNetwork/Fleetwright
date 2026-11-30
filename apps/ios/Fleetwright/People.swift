@@ -29,6 +29,8 @@ struct PeopleView: View {
     @State private var result = ""
     @State private var busy = false
     @State private var loaded = false
+    /// The invitation whose page is open.
+    @State private var opened: Fleet.Invite?
 
     var body: some View {
         List {
@@ -38,15 +40,19 @@ struct PeopleView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.emailAddress)
+                    .fleetField()
                 // Optional, and worth having: six months later "who is
                 // e6591050@gmail.com" is a real question, and the answer is
                 // cheapest to record now.
                 TextField("what they are here for (optional)", text: $note)
                     .textInputAutocapitalization(.sentences)
+                    .fleetField()
+                // The page's one step forward.
                 Button("Invite") { Task { await add() } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy || !email.contains("@"))
             } header: {
-                Text("Invite somebody")
+                SectionHead("Invite somebody")
             } footer: {
                 Text("They sign in as themselves with Apple or Google — there is no link to send and nothing "
                      + "to leak. Send them the app. They will bring their own Claude, GitHub and Cloudflare "
@@ -59,42 +65,41 @@ struct PeopleView: View {
                          + "they were set when it was deployed.")
                         .fleetType(.label).foregroundStyle(Design.Palette.inkDim)
                 }
-                ForEach(invites) { invite in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(invite.email)
-                        if let note = invite.note, !note.isEmpty {
-                            Text(note).fleetType(.micro).foregroundStyle(Design.Palette.inkDim)
+                // AN INVITATION IS A ROW (ListRow) opening its page, where
+                // Withdraw is. Nothing here asks this person anything: an
+                // invitation waits for somebody else to sign in.
+                if !invites.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(invites) { invite in
+                            if invite.id != invites.first?.id { RowHairline() }
+                            ListRow(mark: "envelope", tone: Design.Palette.inkDim, name: invite.email,
+                                    state: describeInvite(invite).isEmpty ? "Invited" : describeInvite(invite),
+                                    rest: invite.note ?? "",
+                                    action: { opened = invite })
                         }
-                        Text(describeInvite(invite)).fleetType(.micro).foregroundStyle(Design.Palette.inkDim)
-                        Button("Withdraw", role: .destructive) { Task { await withdraw(invite) } }
-                            .fleetType(.micro)
-                            .buttonStyle(.borderless)
-                            .disabled(busy)
                     }
-                    .padding(.vertical, Design.Space.hair / 2)
                 }
             } header: {
-                Text("Invited")
+                SectionHead("Invited")
             } footer: {
                 // SAID BEFORE IT MATTERS. Withdrawing stops a future sign-in
                 // and does nothing to a phone already signed in — which is a
                 // smaller action than the word suggests, and the gap is exactly
                 // where somebody would assume otherwise.
-                Text("Withdrawing stops them signing in again. A phone they have already signed in on keeps "
-                     + "working until you revoke it under Devices.")
+                Text(withdrawSentence)
             }
 
             if !result.isBlank {
                 Section { Text(result).fleetType(.bodySmall) }
             }
         }
-        // The design's ground, and the rows on the card colour, so this screen
-        // belongs to the same app as the one that pushed it.
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        // The design's page: its ground, and rows on it with a hairline between.
+        .fleetPage()
         .navigationTitle("People")
         .task { await load() }
+        .navigationDestination(item: $opened) { invite in
+            InvitePage(invite: invite, busy: busy) { await withdraw(invite) }
+        }
     }
 
     @MainActor
@@ -147,4 +152,48 @@ private func describeInvite(_ invite: Fleet.Invite) -> String {
         parts.append(Date(timeIntervalSince1970: at / 1000).formatted(date: .abbreviated, time: .omitted))
     }
     return parts.joined(separator: " · ")
+}
+
+/// What withdrawing does, and what it does not, said under the list and on an
+/// invitation's page.
+private let withdrawSentence = "Withdrawing stops them signing in again. A phone they have already signed in on keeps "
+    + "working until you revoke it under Devices."
+
+/// One invitation: the address, what it is for, who sent it and when, and
+/// Withdraw.
+private struct InvitePage: View {
+    let invite: Fleet.Invite
+    let busy: Bool
+    let withdraw: () async -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Form {
+            Section {
+                if let note = invite.note, !note.isEmpty {
+                    Text(note).fleetType(.body).foregroundStyle(Design.Palette.ink)
+                }
+                if !describeInvite(invite).isEmpty {
+                    Text(describeInvite(invite)).fleetType(.label).foregroundStyle(Design.Palette.inkDim)
+                }
+                Button("Withdraw", role: .destructive) { Task { await withdrawAndLeave() } }
+                    .buttonStyle(.fleetQuiet)
+                    .disabled(busy)
+            } footer: {
+                Text(withdrawSentence)
+            }
+        }
+        .fleetPage()
+        .navigationTitle(invite.email)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Back to the list once it is done, where the line under it says what
+    /// the fleet answered.
+    @MainActor
+    private func withdrawAndLeave() async {
+        await withdraw()
+        dismiss()
+    }
 }

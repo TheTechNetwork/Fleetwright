@@ -263,9 +263,18 @@ test('a ready machine that did not come says its word on the line and its senten
 
 test('Activity rows show the label and the subject, and the sentence on a tap', () => {
   const ios = IOS('ActivityView.swift');
-  assert.match(ios, /Text\(ReasonWords\.activity\(run\.event\.event, verb: run\.event\.verb\)\)\.fleetType\(\.body\)/);
-  assert.match(ios, /if let subject = describeEventSubject\(run\.event\) \{\s*Text\(subject\)\.fleetType\(\.labelMono\)/);
-  assert.match(ios, /if let text = run\.event\.text, !text\.isEmpty \{\s*DisclosureGroup \{\s*Text\(text\)/);
+  // The row is a ListRow: the label is its name and the subject leads what
+  // follows the time. A tap opens the event's page, which carries the label,
+  // the subject in mono and the sentence; the sentence is never on the row.
+  const row = ios.slice(ios.indexOf('ListRow('), ios.indexOf('action: { opened = run })'));
+  assert.match(row, /name: ReasonWords\.activity\(run\.event\.event, verb: run\.event\.verb\)/);
+  assert.match(row, /rest: describeEventRest\(run\.event\)/);
+  assert.doesNotMatch(row, /\.text\b/, 'the sentence is no longer the row');
+  assert.match(ios, /if let subject = describeEventSubject\(e\) \{ parts\.append\(subject\) \}/);
+  const page = ios.slice(ios.indexOf('private func eventPage('));
+  assert.match(page, /Text\(ReasonWords\.activity\(run\.event\.event, verb: run\.event\.verb\)\)\.fleetType\(\.body\)/);
+  assert.match(page, /if let subject = describeEventSubject\(run\.event\) \{\s*Text\(subject\)\.fleetType\(\.labelMono\)/);
+  assert.match(page, /if let text = run\.event\.text, !text\.isEmpty \{\s*Text\(text\)/);
   assert.doesNotMatch(ios, /private func describeEvent\(/, 'the sentence is no longer the row');
   const android = ANDROID('ActivitySheet.kt');
   // Android draws each event as a row (ListRow): the label is its name, the

@@ -62,20 +62,19 @@ struct VMStandbyView: View {
                 }
                 Stepper("Keep \(count) ready", value: $count, in: 0...3)
                 Button(count == 0 ? "Stop keeping any" : "Keep them ready") { Task { await save() } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy || (count > 0 && chosen == nil))
                     .frame(minHeight: 44)
                 if !message.isBlank {
                     Text(message).fleetType(.label).foregroundStyle(failed ? Design.Palette.bad : Design.Palette.ink)
                 }
             } header: {
-                Text("Keep machines ready").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                SectionHead("Keep machines ready")
             } footer: {
                 Text("A session from this image starts on a ready one at once, and another is made behind it. Each uses a machine’s worth of your pool all the time, and is replaced when its 350 minutes run out.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Keep machines ready")
         .task {
             await load()

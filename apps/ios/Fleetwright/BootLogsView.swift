@@ -15,6 +15,8 @@ struct BootLogsView: View {
 
     @State private var machines: [Fleet.BootMachine]?
     @State private var failed: String?
+    /// The machine a row opened; the List pushes its boot.
+    @State private var opened: String?
 
     var body: some View {
         List {
@@ -29,11 +31,15 @@ struct BootLogsView: View {
                             .fleetType(.label)
                             .foregroundStyle(Design.Palette.inkDim)
                     }
-                    ForEach(machines, id: \.self) { m in
-                        NavigationLink {
-                            BootLogView(fleet: fleet, hostId: hostId, machine: m.name)
-                        } label: {
-                            row(m)
+                    // ONE ROW EACH (ListRow), a hairline between, each opening
+                    // that machine's boot. They were the platform's cells on
+                    // the card colour, a second look beside every other list.
+                    if !machines.isEmpty {
+                        VStack(spacing: 0) {
+                            ForEach(machines, id: \.self) { m in
+                                if m != machines.first { RowHairline() }
+                                row(m)
+                            }
                         }
                     }
                 } else {
@@ -44,34 +50,28 @@ struct BootLogsView: View {
             } footer: {
                 Text(BootWords.footer)
             }
-            .listRowBackground(Design.Palette.card)
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
+        .fleetPage()
         .navigationTitle(BootWords.title)
+        .navigationDestination(item: $opened) { name in
+            BootLogView(fleet: fleet, hostId: hostId, machine: name)
+        }
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
     }
 
+    /// A machine's boot as a row: its name, then whether it joined, first,
+    /// in words, then its address and when. The mark agrees with the word: a
+    /// tick for joined, an hourglass while it is still being read, a
+    /// warning for one that did not join, in the attention tone the word was.
     private func row(_ m: Fleet.BootMachine) -> some View {
         let state = BootWords.state(joined: m.joined, reading: m.reading)
-        return VStack(alignment: .leading, spacing: Design.Space.hair) {
-            HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
-                Text(m.name)
-                    .fleetType(.bodyStrong)
-                    .foregroundStyle(Design.Palette.ink)
-                Spacer(minLength: 0)
-                Text(state.word)
-                    .fleetType(.label)
-                    .foregroundStyle(state.trouble ? Design.Palette.attention : Design.Palette.inkDim)
-            }
-            Text([m.address, m.at.map { relativeTime($0) }].compactMap { $0 }.joined(separator: " · "))
-                .fleetType(.label)
-                .foregroundStyle(Design.Palette.inkDim)
-        }
-        .frame(minHeight: 44, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        return ListRow(mark: state.trouble ? "exclamationmark.triangle" : m.joined == true ? "checkmark.circle" : "hourglass",
+                       tone: state.trouble ? Design.Palette.attention : m.joined == true ? Design.Palette.ok : Design.Palette.inkDim,
+                       name: m.name, state: state.word,
+                       rest: [m.address, m.at.map { relativeTime($0) }].compactMap { $0 }.joined(separator: " · "),
+                       action: { opened = m.name })
     }
 
     private func load() async {

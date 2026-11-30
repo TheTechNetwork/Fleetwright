@@ -84,14 +84,17 @@ struct AddProxmoxView: View {
         Form {
             Section {
                 TextField("The node's address", text: $node)
+                    .fleetField()
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .disabled(since != nil || kept)
                     .onChange(of: node) { _, _ in offered = nil; trusted = nil; choices = nil; choicesText = "" }
                 SecureField("Its root password", text: $password)
+                    .fleetField()
                     .disabled(since != nil || kept)
                 TextField("VM IDs, such as 9000-9099 (optional)", text: $vmids)
+                    .fleetField()
                     .keyboardType(.numbersAndPunctuation)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -137,6 +140,7 @@ struct AddProxmoxView: View {
                         }
                     } else {
                         TextField("Storage (found by itself when empty)", text: $options.storage)
+                            .fleetField()
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
@@ -150,11 +154,13 @@ struct AddProxmoxView: View {
                         }
                     } else {
                         TextField("Bridge (vmbr0 when empty)", text: $options.bridge)
+                            .fleetField()
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                     }
                     if choices == nil {
                         Button(choicesBusy ? ProxmoxWords.choicesReading : ProxmoxWords.choicesRead) { Task { await readChoices() } }
+                            .buttonStyle(.fleetQuiet)
                             .disabled(choicesBusy || nodeKey.isEmpty || password.isEmpty || since != nil)
                             .frame(minHeight: 44)
                         if !choicesText.isEmpty {
@@ -233,11 +239,13 @@ struct AddProxmoxView: View {
                         offered = nil
                         Task { await connectOrStart() }
                     }
+                    .stepStyle(primary: parsed == nil)
                     .frame(minHeight: 44)
                 } else if since == nil && !kept && !nodeKey.isEmpty && !password.isEmpty && vmidsOk && options.problem == nil {
                     Button(sshBusy ? "Reaching the node…" : "Set it up") {
                         Task { await connectOrStart() }
                     }
+                    .stepStyle(primary: parsed == nil)
                     .disabled(sshBusy)
                     .frame(minHeight: 44)
                 }
@@ -271,7 +279,7 @@ struct AddProxmoxView: View {
                         .foregroundStyle(since != nil ? Design.Palette.inkDim : Design.Palette.bad)
                 }
             } header: {
-                sectionHead("Set it up")
+                SectionHead("Set it up")
             } footer: {
                 // THE RESULT IN ONE SENTENCE. The route (the phone first, a
                 // machine when it cannot reach the node) and the password's
@@ -287,8 +295,10 @@ struct AddProxmoxView: View {
                     UIPasteboard.general.string = command
                     copied = true
                 }
+                .buttonStyle(.fleetQuiet)
                 .frame(minHeight: 44)
                 TextField("fleetwright-pve:1:…", text: $line, axis: .vertical)
+                    .fleetField()
                     .fleetType(.microMono)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -310,11 +320,12 @@ struct AddProxmoxView: View {
                 // DRAWN ONLY WHEN THERE IS A LINE TO KEEP (C-2).
                 if let record = parsed, !kept {
                     Button(busy ? "Adding…" : "Add the cluster") { Task { await keep(record) } }
+                        .buttonStyle(.fleetPrimary)
                         .disabled(busy)
                         .frame(minHeight: 44)
                 }
             } header: {
-                sectionHead("Or by hand, on the node")
+                SectionHead("Or by hand, on the node")
             } footer: {
                 Text("Run it in Datacenter › node › Shell, then paste what it prints.")
             }
@@ -325,13 +336,11 @@ struct AddProxmoxView: View {
                         .fleetType(.label)
                         .foregroundStyle(failed ? Design.Palette.bad : Design.Palette.ink)
                         .textSelection(.enabled)
-                    if kept { Button("Done") { password = ""; dismiss() }.frame(minHeight: 44) }
+                    if kept { Button("Done") { password = ""; dismiss() }.buttonStyle(.fleetPrimary).frame(minHeight: 44) }
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Add Proxmox VE")
         // FOLLOWING THE JOB while the screen is open, every three seconds. A
         // poll that fails (the phone slept, the network blinked) is said and
@@ -545,9 +554,6 @@ struct AddProxmoxView: View {
         result = "Saved. Within 10 minutes it appears under New session › Where, as Proxmox at \(address)."
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 }
 
 /// EVERY OPTION THE SETUP TAKES, as this phone sets them. Asked for:

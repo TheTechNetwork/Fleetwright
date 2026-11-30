@@ -151,7 +151,6 @@ struct HostView: View {
             Section {
                 summary
             }
-            .listRowBackground(Design.Palette.card)
 
             // THE POOL IT HOLDS, and the one thing done to a pool's own
             // machine from the pool's side: Make it again, which removes it,
@@ -177,9 +176,8 @@ struct HostView: View {
                         .frame(minHeight: 44)
                     }
                 } header: {
-                    sectionHead(holds)
+                    SectionHead(holds)
                 }
-                .listRowBackground(Design.Palette.card)
             }
 
             // A PROXMOX VE CLUSTER'S OWN MACHINE, made again the way the
@@ -200,9 +198,8 @@ struct HostView: View {
                         .frame(minHeight: 44)
                     }
                 } header: {
-                    sectionHead(holds)
+                    SectionHead(holds)
                 }
-                .listRowBackground(Design.Palette.card)
             }
 
             // PAGES THROUGH THIS MACHINE: see pagesSection.
@@ -210,8 +207,10 @@ struct HostView: View {
 
             Section {
                 Button("Check for updates") { run { try await fleet.updates(host: hostId) } }
+                    .buttonStyle(.fleetQuiet)
                 if mayActOnBox && health?.updates?.appUpdatePending == true {
                     Button("Apply update") { run { try await fleet.update(host: hostId, restart: true) } }
+                        .buttonStyle(.fleetPrimary)
                 }
                 // ONLY WHERE IT WOULD WORK. A box that has not granted the
                 // upgrade refuses it with a paragraph; the button that earns
@@ -219,6 +218,7 @@ struct HostView: View {
                 // (an older host) and keeps the button — the refusal explains.
                 if mayActOnBox && health?.updates?.systemPending == true && health?.updates?.grants?.upgrades != false {
                     Button("Apply system upgrade") { run { try await fleet.upgrade(host: hostId, apply: true) } }
+                        .buttonStyle(.fleetQuiet)
                 }
                 // WHAT THE LAST UPDATE DID NOT FINISH, in the host's words:
                 // the session image it could not pull, the root repair sudo
@@ -242,9 +242,8 @@ struct HostView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                 }
             } header: {
-                sectionHead("Software")
+                SectionHead("Software")
             }
-            .listRowBackground(Design.Palette.card)
 
             // BESIDE THE BUTTONS IT DECIDES, so a missing Apply update reads
             // as this machine's rule and not as a fault.
@@ -283,9 +282,8 @@ struct HostView: View {
                     VaultApproval(settings: settings, host: member)
                 }
             } header: {
-                sectionHead("Identity")
+                SectionHead("Identity")
             }
-            .listRowBackground(Design.Palette.card)
 
             // HOW IT IS SET UP, after what is wrong with it. Each of these is
             // decided once and read rarely.
@@ -317,8 +315,7 @@ struct HostView: View {
                 .listRowBackground(Design.Palette.inner)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
+        .fleetPage()
         .navigationTitle(hostId)
         .navigationBarTitleDisplayMode(.inline)
         .disabled(busy)
@@ -446,11 +443,10 @@ struct HostView: View {
                 .pickerStyle(.segmented)
             }
         } header: {
-            sectionHead("Releases")
+            SectionHead("Releases")
         } footer: {
             Text("Stable takes published releases. Rolling takes the newest build of main, on every merge.")
         }
-        .listRowBackground(Design.Palette.card)
     }
 
     /// WHICH IMAGE A SESSION HERE GETS. Two states, so a segmented control —
@@ -500,11 +496,10 @@ struct HostView: View {
                 }
             }
         } header: {
-            sectionHead("Session image")
+            SectionHead("Session image")
         } footer: {
             Text("Browser includes Chromium. Running sessions keep the image they started in.")
         }
-        .listRowBackground(Design.Palette.card)
     }
 
     /// WHAT WORK AIMED AT PART OF THE FLEET WILL FIND HERE.
@@ -551,16 +546,17 @@ struct HostView: View {
                         .autocorrectionDisabled()
                         .fleetType(.label)
                         .onSubmit(addLabel)
+                        .fleetField()
                     Button("Add", action: addLabel)
+                        .buttonStyle(.fleetQuiet)
                         .disabled(newLabel.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         } header: {
-            sectionHead("Labels")
+            SectionHead("Labels")
         } footer: {
             Text("Sessions asked for with a label run on machines that have it.")
         }
-        .listRowBackground(Design.Palette.card)
     }
 
     /// WHAT THIS BOX PUTS INTO EVERY SESSION, and what it costs.
@@ -589,11 +585,10 @@ struct HostView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                 }
             } header: {
-                sectionHead("House rules")
+                SectionHead("House rules")
             } footer: {
                 Text("Edit it on the machine. New sessions pick it up.")
             }
-            .listRowBackground(Design.Palette.card)
         }
     }
 
@@ -620,6 +615,7 @@ struct HostView: View {
                 }
                 ForEach(logs.filter { $0 != "boot" }, id: \.self) { source in
                     Button(logName(source)) { run { try await fleet.logs(host: hostId, service: source) } }
+                        .buttonStyle(.fleetQuiet)
                 }
                 // WHAT THE MACHINES IT MADE SHOWED AS THEY BOOTED, a page of
                 // its own rather than forty lines in the box below: it is a
@@ -639,11 +635,10 @@ struct HostView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         } header: {
-            sectionHead("Logs")
+            SectionHead("Logs")
         } footer: {
             Text("The last 40 lines. A session's own output is on its page, as Output.")
         }
-        .listRowBackground(Design.Palette.card)
     }
 
     /// What a journal is called on a button. The host's own words for each,
@@ -723,9 +718,8 @@ struct HostView: View {
                     .frame(minHeight: 44)
                 }
             } header: {
-                sectionHead(BrowseWords.pagesHead)
+                SectionHead(BrowseWords.pagesHead)
             }
-            .listRowBackground(Design.Palette.card)
         }
     }
 
@@ -750,7 +744,7 @@ struct HostView: View {
                                 Button("Remove", role: .destructive) {
                                     run { try await fleet.pinAdmin(host: hostId, email: email, add: false) }
                                 }
-                                .buttonStyle(.borderless)
+                                .buttonStyle(.fleetQuiet)
                                 .accessibilityLabel("Remove \(email)")
                                 .disabled(busy)
                             }
@@ -762,11 +756,13 @@ struct HostView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .fleetType(.label)
+                            .fleetField()
                         Button("Add") {
                             let email = newAdmin.trimmingCharacters(in: .whitespacesAndNewlines)
                             newAdmin = ""
                             run { try await fleet.pinAdmin(host: hostId, email: email, add: true) }
                         }
+                        .buttonStyle(.fleetQuiet)
                         .disabled(busy || !newAdmin.contains("@"))
                     }
                     Text("Only these people can update or reboot this machine. The last one is removed on the machine itself.")
@@ -778,9 +774,8 @@ struct HostView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                 }
             } header: {
-                sectionHead("This machine’s admins")
+                SectionHead("This machine’s admins")
             }
-            .listRowBackground(Design.Palette.card)
         }
     }
 
@@ -816,9 +811,8 @@ struct HostView: View {
                 }
                 .fleetType(.label)
             } header: {
-                sectionHead("Allowed from the app")
+                SectionHead("Allowed from the app")
             }
-            .listRowBackground(Design.Palette.card)
         }
     }
 
@@ -882,6 +876,7 @@ struct HostView: View {
                         rebootStage = .asking
                         Task { await askToReboot() }
                     }
+                    .buttonStyle(.fleetQuiet)
                 }
             case .asking:
                 Text("Asking \(hostId) for a PIN…")
@@ -903,30 +898,36 @@ struct HostView: View {
                 TextField("PIN from \(hostId)", text: $rebootPin)
                     .fleetType(.labelMono)
                     .keyboardType(.numberPad)
+                    .fleetField()
                 if needsTypedConfirmation {
                     TextField("Type \(hostId) to confirm", text: $rebootConfirm)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
+                        .fleetField()
                     Button("Reboot \(hostId)", role: .destructive) {
                         Task { await sendReboot(confirm: rebootConfirm) }
                     }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(rebootConfirm != hostId || rebootPin.isEmpty)
                 } else {
                     Button("Confirm reboot", role: .destructive) {
                         Task { await confirmReboot() }
                     }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(rebootPin.isEmpty)
                 }
                 Button("Cancel") {
                     rebootStage = .idle
                     rebootPin = ""
                 }
+                .buttonStyle(.fleetQuiet)
             }
             // AN ADMIN'S, AND DRAWN FOR AN ADMIN. The coordinator refuses it to
             // anybody else, and the refusal used to arrive after the
             // confirmation dialog.
             if enrolled?.isRevoked == false && settings.showsAdmin {
                 Button("Remove this machine", role: .destructive) { confirmingRevoke = true }
+                    .buttonStyle(.fleetQuiet)
             }
             if !pin.isEmpty {
                 LabeledContent("Pairing code") { Text(pin).fleetType(.labelMono).textSelection(.enabled) }
@@ -948,10 +949,10 @@ struct HostView: View {
                     catch { result = error.localizedDescription }
                 }
             }
+            .buttonStyle(.fleetQuiet)
         } header: {
-            sectionHead("This machine")
+            SectionHead("This machine")
         }
-        .listRowBackground(Design.Palette.card)
         .alert("Remove \(hostId)?", isPresented: $confirmingRevoke) {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) {
@@ -1119,9 +1120,6 @@ struct HostView: View {
         if let now = mine.health?.houseRules { houseRules = now }
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 
     /// One action, one place the busy flag and the answer are set.
     private func run(_ work: @escaping () async throws -> Fleet.Reply) {
