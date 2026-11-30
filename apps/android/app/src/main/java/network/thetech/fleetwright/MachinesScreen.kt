@@ -21,11 +21,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.InputChip
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -794,12 +792,12 @@ private fun MachinePage(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton("Remove", destructive = true, onClick = {
                     confirmingRevoke = false
                     run { it.revokeHost(hostId) }
-                }) { Text("Remove") }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirmingRevoke = false }) { Text("Cancel") } },
+            dismissButton = { QuietButton("Cancel", onClick = { confirmingRevoke = false }) },
         )
     }
 
@@ -931,9 +929,9 @@ private fun MachinePage(
             }
             // CHECK ALWAYS; APPLY ONLY WHEN THERE IS SOMETHING TO APPLY.
             Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                OutlinedButton(enabled = !busy, onClick = { run { it.updates(hostId) } }) { Text("Check") }
+                QuietButton("Check", enabled = !busy, onClick = { run { it.updates(hostId) } })
                 if (h.appPending && actsOnBox) {
-                    OutlinedButton(enabled = !busy, onClick = { run { it.update(hostId, restart = true) } }) { Text("Apply update") }
+                    QuietButton("Apply update", enabled = !busy, onClick = { run { it.update(hostId, restart = true) } })
                 }
             }
             // WHAT THE LAST UPDATE DID NOT FINISH, in the host's words: the
@@ -946,7 +944,7 @@ private fun MachinePage(
                 // ONLY WHERE IT WOULD WORK. Null is cannot tell (an older host) and
                 // keeps the button; the box's own refusal explains.
                 if (h.systemPending && h.grantUpgrades != false && actsOnBox) {
-                    OutlinedButton(enabled = !busy, onClick = { run { it.upgrade(hostId, apply = true) } }) { Text("Apply upgrade") }
+                    QuietButton("Apply upgrade", enabled = !busy, onClick = { run { it.upgrade(hostId, apply = true) } })
                 }
                 // WHAT THIS MACHINE ALLOWS FROM THE APP, said only when it is
                 // off: the allowed case is the ordinary one and not news. Said
@@ -971,7 +969,7 @@ private fun MachinePage(
                     }
                 }
                 if (h.grantUpgrades == false || h.grantReboot == false) {
-                    TextButton(onClick = { howGrantsWork = !howGrantsWork }, modifier = Modifier.heightIn(min = 48.dp)) { Text("How this works") }
+                    QuietButton("How this works", onClick = { howGrantsWork = !howGrantsWork })
                     AnimatedVisibility(
                         visible = howGrantsWork,
                         enter = fadeIn(Design.Motion.change()),
@@ -1007,11 +1005,13 @@ private fun MachinePage(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(email, style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
                             if (pinned.size > 1) {
-                                TextButton(
+                                QuietButton(
+                                    "Remove",
                                     enabled = !busy,
+                                    destructive = true,
                                     onClick = { run { it.pinAdmin(hostId, email, add = false) } },
-                                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove $email" },
-                                ) { Text("Remove", color = Design.Palette.bad.now) }
+                                    modifier = Modifier.semantics { contentDescription = "Remove $email" },
+                                )
                             }
                         }
                     }
@@ -1027,17 +1027,19 @@ private fun MachinePage(
                                 keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Done,
                             ),
+                            colors = fleetFieldColors(),
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(Design.Space.insideTight))
-                        TextButton(
+                        QuietButton(
+                            "Add",
                             enabled = !busy && "@" in newAdmin,
                             onClick = {
                                 val email = newAdmin.trim()
                                 newAdmin = ""
                                 run { it.pinAdmin(hostId, email, add = true) }
                             },
-                        ) { Text("Add") }
+                        )
                     }
                     Hint("Only these people can update or reboot this machine. The last one is removed on the machine itself.")
                 } else if (admins.left == null && admins.count != null) {
@@ -1056,12 +1058,13 @@ private fun MachinePage(
                 logs.isEmpty() -> Hint("No logs here")
                 else -> {
                     logs.filter { it != "boot" }.forEach { source ->
-                        OutlinedButton(onClick = { run { it.logs(hostId, service = source) } }, enabled = !busy) { Text(logName(source)) }
+                        QuietButton(logName(source), onClick = { run { it.logs(hostId, service = source) } }, enabled = !busy)
                     }
                     // WHAT THE MACHINES IT MADE SHOWED AS THEY BOOTED, a page of
                     // its own: a list to pick the machine that did not join
-                    // from. Only where the box says it keeps them. Same as iOS.
-                    if ("boot" in logs) OutlinedButton(onClick = { bootPage = true }) { Text(BootWords.TITLE) }
+                    // from. Only where the box says it keeps them. A row that
+                    // opens a page, as iOS's is. Same as iOS.
+                    if ("boot" in logs) OpenRow(BootWords.TITLE) { bootPage = true }
                 }
             }
             Hint("The last 40 lines. A session's own output is on its page, as Output.")
@@ -1179,10 +1182,11 @@ private fun MachinePage(
                         autoCorrectEnabled = false,
                         imeAction = ImeAction.Done,
                     ),
+                    colors = fleetFieldColors(),
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(Design.Space.insideTight))
-                TextButton(onClick = { addLabel() }, enabled = !busy && newLabel.isNotBlank()) { Text("Add") }
+                QuietButton("Add", onClick = { addLabel() }, enabled = !busy && newLabel.isNotBlank())
             }
             Hint("Sessions asked for with a label run on machines that have it.")
 
@@ -1227,20 +1231,19 @@ private fun MachinePage(
         // by test/grants-in-apps.test.js.
         if (h != null && actsOnBox && h.grantReboot != false) {
             if (!rebooting) {
-                OutlinedButton(enabled = !busy, onClick = { rebooting = true; rebootPin = ""; rebootConfirm = "" }) {
-                    Text("Reboot", color = Design.Palette.bad.now)
-                }
+                QuietButton("Reboot", enabled = !busy, destructive = true, onClick = { rebooting = true; rebootPin = ""; rebootConfirm = "" })
             } else {
                 // TWO STEPS, and the second asks for the hostname typed out. The
                 // pin is issued by the BOX: a coordinator that could mint it
                 // could reboot the fleet.
                 Hint("Every session on this machine ends.")
-                OutlinedButton(enabled = !busy, onClick = { run { it.reboot(hostId) } }) { Text("Ask $hostId for a PIN") }
+                QuietButton("Ask $hostId for a PIN", enabled = !busy, onClick = { run { it.reboot(hostId) } })
                 OutlinedTextField(
                     value = rebootPin,
                     onValueChange = { rebootPin = it },
                     singleLine = true,
                     label = { Text("PIN from $hostId") },
+                    colors = fleetFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -1248,17 +1251,20 @@ private fun MachinePage(
                     onValueChange = { rebootConfirm = it },
                     singleLine = true,
                     label = { Text("Type $hostId to confirm") },
+                    colors = fleetFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                    OutlinedButton(
+                    QuietButton(
+                        "Reboot",
                         enabled = rebootPin.isNotBlank() && rebootConfirm == hostId && !busy,
+                        destructive = true,
                         onClick = {
                             run { it.reboot(hostId, rebootPin, rebootConfirm) }
                             rebooting = false
                         },
-                    ) { Text("Reboot", color = Design.Palette.bad.now) }
-                    TextButton(onClick = { rebooting = false }) { Text("Cancel") }
+                    )
+                    QuietButton("Cancel", onClick = { rebooting = false })
                 }
             }
         }
@@ -1266,13 +1272,14 @@ private fun MachinePage(
             // AN ADMIN'S, AND DRAWN FOR AN ADMIN. The coordinator refuses it to
             // anybody else, and the refusal used to arrive after the dialog.
             if (!member.revoked && admin == true) {
-                TextButton(enabled = !busy, onClick = { confirmingRevoke = true }) { Text("Remove this machine", color = Design.Palette.bad.now) }
+                QuietButton("Remove this machine", enabled = !busy, destructive = true, onClick = { confirmingRevoke = true })
             }
             // THE TWO CASES AN UNBOUND PIN IS REFUSED FOR, each with its own
             // pin bound to this machine: Let it back in for a revoked one, a
             // New pairing code for one that was reinstalled
             // (test/bound-pin.test.js).
-            OutlinedButton(
+            QuietButton(
+                if (member.revoked) "Let it back in" else "New pairing code",
                 enabled = !busy,
                 onClick = {
                     scope.launch {
@@ -1283,7 +1290,7 @@ private fun MachinePage(
                         busy = false
                     }
                 },
-            ) { Text(if (member.revoked) "Let it back in" else "New pairing code") }
+            )
             if (pin.isNotBlank()) {
                 SelectionContainer {
                     Text(
@@ -1377,7 +1384,9 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
         if (ephemeralPin) {
             Hint("Removed the moment it disconnects. Never chosen for work automatically.")
         }
-        OutlinedButton(
+        // THE PAGE'S ONE STEP: a code to type on the machine.
+        PrimaryButton(
+            "New pairing code",
             enabled = !busy,
             onClick = {
                 scope.launch {
@@ -1390,7 +1399,7 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
                     busy = false
                 }
             },
-        ) { Text("New pairing code") }
+        )
         if (pin.isNotBlank()) {
             // 123 456 — read down a phone, typed into a terminal.
             SelectionContainer {

@@ -75,7 +75,7 @@ test('Android offers no first pin, and changes pins only as a pinned admin', () 
   assert.match(ANDROID, /if \(administers && admins != null && admins\.count != 0\) \{/);
   assert.match(ANDROID, /if \(admins\.you == true && admins\.left == null\) \{[\s\S]*?pinned\.forEach \{ email ->/);
   assert.match(ANDROID, /\} else if \(admins\.left == null && admins\.count != null\) \{/);
-  assert.match(ANDROID, /if \(pinned\.size > 1\) \{\s*TextButton\([\s\S]{0,200}?run \{ it\.pinAdmin\(hostId, email, add = false\) \}/);
+  assert.match(ANDROID, /if \(pinned\.size > 1\) \{\s*QuietButton\(\s*"Remove",[\s\S]{0,200}?run \{ it\.pinAdmin\(hostId, email, add = false\) \}/);
   assert.match(ANDROID, /run \{ it\.pinAdmin\(hostId, email, add = true\) \}/);
   assert.match(ANDROID, /intent\("pinadmin", mapOf\("email" to email, "op" to if \(add\) "add" else "remove"\), host = host\)/);
 });
