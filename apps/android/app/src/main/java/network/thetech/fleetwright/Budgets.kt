@@ -12,12 +12,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -255,7 +253,8 @@ internal fun RefusedStartCard(settings: Settings, refused: RefusedStart, again: 
             Text(refused.text, style = Design.Style.bodySmall, color = Design.Palette.ink.now)
         }
         if (mine != null) {
-            OutlinedButton(
+            QuietButton(
+                text = if (busy) "Approving…" else "Approve and start",
                 enabled = !busy,
                 onClick = {
                     scope.launch {
@@ -264,14 +263,14 @@ internal fun RefusedStartCard(settings: Settings, refused: RefusedStart, again: 
                         busy = false
                     }
                 },
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) { Text(if (busy) "Approving…" else "Approve and start") }
+            )
             Hint("Approves this one start and sends it again.")
         } else if (refused.code == "needs_approval") {
-            OutlinedButton(
+            QuietButton(
+                text = "Try again",
                 onClick = again,
-                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Try again: sends the same start again" },
-            ) { Text("Try again") }
+                modifier = Modifier.semantics { contentDescription = "Try again: sends the same start again" },
+            )
         }
         if (problem.isNotBlank()) {
             SelectionContainer { Hint(problem, color = Design.Palette.bad.now) }
@@ -365,6 +364,8 @@ internal fun ApprovalsScreen(settings: Settings, onDismiss: () -> Unit, onStart:
     var declining by remember { mutableStateOf<Fleet.Approval?>(null) }
     // The task whose page is open, by id, and whether the rules are.
     var taskOpen by remember { mutableStateOf<String?>(null) }
+    // The calm approval whose page is open, by id.
+    var approvalOpen by remember { mutableStateOf<String?>(null) }
     var rules by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
@@ -407,7 +408,7 @@ internal fun ApprovalsScreen(settings: Settings, onDismiss: () -> Unit, onStart:
             title = { Text(approvalAskWords(approval) + "?") },
             text = { Text(approvalConfirmWords(approval)) },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton(text = "Approve", onClick = {
                     approving = null
                     scope.launch {
                         busy = true
@@ -420,9 +421,9 @@ internal fun ApprovalsScreen(settings: Settings, onDismiss: () -> Unit, onStart:
                             }
                         busy = false
                     }
-                }) { Text("Approve") }
+                })
             },
-            dismissButton = { TextButton(onClick = { approving = null }) { Text("Cancel") } },
+            dismissButton = { QuietButton(text = "Cancel", onClick = { approving = null }) },
         )
     }
     declining?.let { approval ->
@@ -442,6 +443,15 @@ internal fun ApprovalsScreen(settings: Settings, onDismiss: () -> Unit, onStart:
     }
     // WHAT NEEDS APPROVAL, one tap away, as Routing is from Organization.
     if (rules) BudgetSettingsScreen(settings, onDismiss = { rules = false })
+    // A CALM APPROVAL'S PAGE: everything it says, and its task. One asking
+    // this person is a card on the list with its answers, and has no page.
+    approvalOpen?.let { id ->
+        approvals?.firstOrNull { it.id == id }?.let { approval ->
+            FullScreen(title = approvalAskWords(approval), onDismiss = { approvalOpen = null }) {
+                ApprovalFacts(approval) { taskOpen = it }
+            }
+        }
+    }
 
     FullScreen(title = "Approvals", onDismiss = onDismiss) {
         val why = failed
@@ -450,7 +460,7 @@ internal fun ApprovalsScreen(settings: Settings, onDismiss: () -> Unit, onStart:
             why != null -> {
                 Hint("Could not load the approvals.", color = Design.Palette.bad.now)
                 SelectionContainer { Hint(why) }
-                OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                QuietButton(text = "Try again", onClick = { asked++ })
             }
             // NOT A FAILURE, AND NOT "NONE". The fleet answered with no list
             // and nothing to say about it, which is what one from before
@@ -465,32 +475,35 @@ internal fun ApprovalsScreen(settings: Settings, onDismiss: () -> Unit, onStart:
                 if (list.isEmpty()) {
                     Hint("No approvals yet. A start that needs one is listed here.")
                 } else {
-                    // THE ONES ASKING THIS PERSON, each the same shape with
-                    // its two answers under it. With none, the page says so
-                    // in the calm colour: nothing waiting is the answer most
-                    // people open this for.
+                    // THE ONES ASKING THIS PERSON are cards with the
+                    // attention ring, above everything else, each with its
+                    // two answers on it. With none, the page says so in the
+                    // calm colour: nothing waiting is the answer most people
+                    // open this for.
                     SectionHead("Waiting on you")
                     if (onYou.isEmpty()) Hint("Nothing is waiting on you.")
                     onYou.forEach { approval ->
-                        ApprovalFacts(approval) { taskOpen = it }
-                        if (approvalWaitsOnYou(approval)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                                OutlinedButton(
-                                    enabled = !busy,
-                                    onClick = { approving = approval },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("Approve") }
-                                TextButton(
-                                    enabled = !busy,
-                                    onClick = { declining = approval },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text("Decline") }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now)
+                                .padding(Design.Space.groupTight),
+                            verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+                        ) {
+                            ApprovalFacts(approval) { taskOpen = it }
+                            if (approvalWaitsOnYou(approval)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
+                                    QuietButton(text = "Approve", enabled = !busy, onClick = { approving = approval })
+                                    QuietButton(text = "Decline", enabled = !busy, onClick = { declining = approval })
+                                }
                             }
                         }
                     }
+                    // THE REST ARE ROWS, each opening its page: nothing in
+                    // them is asking this person anything.
                     if (mine.isNotEmpty()) {
                         SectionHead("Your asks")
-                        mine.forEach { approval -> ApprovalFacts(approval) { taskOpen = it } }
+                        ApprovalRows(mine) { approvalOpen = it }
                     }
                     // APPROVED, DECLINED, USED AND RUN OUT, behind one row.
                     if (finished.isNotEmpty()) {
@@ -507,7 +520,7 @@ internal fun ApprovalsScreen(settings: Settings, onDismiss: () -> Unit, onStart:
                             Text("Finished", style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
                             Text(if (finishedOpen) "Hide" else "Show", style = Design.Style.label, color = Design.Palette.inkDim.now)
                         }
-                        if (finishedOpen) finished.forEach { approval -> ApprovalFacts(approval) { taskOpen = it } }
+                        if (finishedOpen) ApprovalRows(finished) { approvalOpen = it }
                     }
                 }
                 if (result.isNotBlank()) {
@@ -519,6 +532,37 @@ internal fun ApprovalsScreen(settings: Settings, onDismiss: () -> Unit, onStart:
                 // only for an admin.
                 OpenRow("What needs approval") { rules = true }
             }
+        }
+    }
+}
+
+/**
+ * Approvals that are not asking this person, as rows (ListRow) with a hairline
+ * between: what is asked, and where it stands in words, leading line two.
+ * Each opens its page. The mark agrees with the words: `.` waiting, `+`
+ * approved, `o` used or run out, `=` declined, `?` a state this build has
+ * never met.
+ */
+@Composable
+private fun ApprovalRows(list: List<Fleet.Approval>, onOpen: (String) -> Unit) {
+    Column {
+        list.forEachIndexed { i, approval ->
+            // The list's separator, between two rows only.
+            if (i > 0) RowHairline()
+            ListRow(
+                mark = when (approval.state) {
+                    "waiting" -> "."
+                    "approved" -> "+"
+                    "used", "expired" -> "o"
+                    "declined" -> "="
+                    else -> "?"
+                },
+                tone = Design.Palette.inkDim.now,
+                name = approvalAskWords(approval),
+                state = approvalStateWords(approval.state, approval.decidedBy, approval.mayAnswer),
+                rest = approvalAskedLine(approval.askedBy, taskTime(approval.askedAt)),
+                onOpen = { onOpen(approval.id) },
+            )
         }
     }
 }
@@ -583,6 +627,7 @@ private fun ApprovalDeclinePage(
             label = { Text("Note") },
             placeholder = { Text("Why, if you want to say") },
             minLines = 3,
+            colors = fleetFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
@@ -592,7 +637,9 @@ private fun ApprovalDeclinePage(
         )
         Hint("Optional. The note is told to the person who asked.")
 
-        OutlinedButton(
+        // THE PAGE'S ONE STEP: declining, with the note or without.
+        PrimaryButton(
+            text = if (busy) "Declining…" else "Decline",
             enabled = !busy && !over,
             onClick = {
                 scope.launch {
@@ -612,8 +659,7 @@ private fun ApprovalDeclinePage(
                     busy = false
                 }
             },
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text(if (busy) "Declining…" else "Decline") }
+        )
         if (result.isNotBlank()) {
             SelectionContainer { Hint(result, color = Design.Palette.bad.now) }
         }
@@ -706,7 +752,7 @@ internal fun BudgetSettingsScreen(settings: Settings, onDismiss: () -> Unit) {
             why != null -> {
                 Hint("Could not load what needs approval.", color = Design.Palette.bad.now)
                 SelectionContainer { Hint(why) }
-                OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                QuietButton(text = "Try again", onClick = { asked++ })
             }
             // NOT A FAILURE, AND NOT "COUNT ONLY". No choice is drawn that
             // nobody sent (C-5).
@@ -792,7 +838,9 @@ internal fun BudgetSettingsScreen(settings: Settings, onDismiss: () -> Unit) {
                 SectionHead("Kinds of work that need approval")
                 Hint("A start on a task of one of these kinds waits for approval.")
                 if (workTypes.isEmpty()) Hint("No kinds of work yet.")
-                workTypes.forEach { kind ->
+                workTypes.forEachIndexed { i, kind ->
+                    // The list's separator, between two kinds only.
+                    if (i > 0) RowHairline()
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -800,14 +848,16 @@ internal fun BudgetSettingsScreen(settings: Settings, onDismiss: () -> Unit) {
                     ) {
                         Text(kind, style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
                         if (isAdmin) {
-                            TextButton(
+                            QuietButton(
+                                text = "Remove",
                                 enabled = !busy,
+                                destructive = true,
                                 onClick = {
                                     workTypes = workTypes.filter { it != kind }
                                     result = ""
                                 },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Remove $kind" },
-                            ) { Text("Remove", color = Design.Palette.bad.now) }
+                                modifier = Modifier.semantics { contentDescription = "Remove $kind" },
+                            )
                         }
                     }
                 }
@@ -825,9 +875,11 @@ internal fun BudgetSettingsScreen(settings: Settings, onDismiss: () -> Unit) {
                             placeholder = { Text("deploy") },
                             singleLine = true,
                             keyboardOptions = plain,
+                            colors = fleetFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedButton(
+                        QuietButton(
+                            text = "Add the kind",
                             enabled = !busy && newKind.isNotBlank(),
                             // Put on the draft, once. Whether the word is
                             // one the fleet takes is its to say when the
@@ -838,14 +890,15 @@ internal fun BudgetSettingsScreen(settings: Settings, onDismiss: () -> Unit) {
                                 newKind = ""
                                 result = ""
                             },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text("Add the kind") }
+                        )
                     } else {
                         Hint("That is all $BUDGET_WORK_TYPE_LIMIT. Remove one to add another.")
                     }
                     Hint("A kind of work is a short word, like deploy or billing. At most $BUDGET_WORK_TYPE_LIMIT.")
 
-                    OutlinedButton(
+                    // THE PAGE'S ONE STEP FORWARD: nothing is sent until it.
+                    PrimaryButton(
+                        text = if (busy) "Saving…" else "Save",
                         enabled = !busy && changed,
                         // The choice, the switch and every kind of work, then
                         // the paid-key switch where there is one, and then
@@ -884,8 +937,7 @@ internal fun BudgetSettingsScreen(settings: Settings, onDismiss: () -> Unit) {
                                 busy = false
                             }
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (busy) "Saving…" else "Save") }
+                    )
                     // A DRAFT IS NOT THE FLEET'S SETTING, and the page says
                     // which one is on the screen.
                     if (changed) Hint("Not saved yet.")
