@@ -2867,7 +2867,9 @@ as an install's, which would also make a VM. Then:
 
 On Android it is **Add the reconnect watchdog**, an admin's row on the pool's
 page (`XoWatchdogSheet.kt`): the pool master's address, filled in from the
-record an install kept and typed otherwise, a machine that reaches it over
+record an install kept, else from the addresses setup read off the pool for
+its master (`masters`, which the pool's page shows), and typed only when the
+record has neither; a machine that reaches it over
 SSH, its host key compared as an install's is, a sentence saying Xen
 Orchestra goes away for a minute or two, and the root password. The address
 the phone keeps the pool under is sealed beside it, and is how the machine
@@ -2884,14 +2886,24 @@ before anything is written, with the VM started again.
 
 On the iPhone it is **Add the reconnect watchdog**, an admin's row on the
 pool's page (`AddWatchdogView.swift`): the pool master's address, filled in
-when the phone's record for the pool names the one it was installed through;
+as on Android;
 a machine that reaches it over SSH, found with the same probe an install
 uses; its host key compared; the root password; and what will happen said
 before the button. The phone checks the job's key under `xowatchdog-key`
 before it seals anything, and Xen Orchestra's address in the seal is the one
 the phone has saved for the pool. The steps then show on the screen and the
 Lock Screen as a watchdog's, and the machine's last sentence is the result.
-Android has no screen for it yet.
+
+**Why the pool master's address and not Xen Orchestra's.** Asked for it, the
+obvious address to type is Xen Orchestra's, and a machine that finds Xen
+Orchestra at an address does not look for SSH there. Every machine then came
+back with nothing to say about SSH, and both phones read that as machines
+needing an update. They now say that the address is Xen Orchestra itself and
+ask for the XCP-ng host its VM runs on. The field used to be empty for every
+Xen Orchestra Fleetwright did not install, which is the case this is for,
+because only an install's record names the address it began with; it is now
+filled from what setup read off the pool for its master when the record has
+that.
 
 *From a shell on that machine*, as root, from a copy of `xo-plugin`:
 

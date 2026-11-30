@@ -47,15 +47,47 @@ const TITLES = Object.freeze({
   cancelled: 'Adding the watchdog cancelled',
 });
 
-test('iOS: the pool’s page offers Add the reconnect watchdog to an admin, and the screen starts from the pool master the record names', () => {
+test('iOS: the pool’s page offers Add the reconnect watchdog to an admin, and the screen starts from the pool master the record knows', () => {
   assert.match(
     PAGE,
     /if settings\.showsAdmin, XOSetupKey\.isAddress\(pool\.address\) \{\s*NavigationLink \{\s*AddWatchdogView\(settings: settings, xoAddress: pool\.address\)\s*\} label: \{\s*Label\(WatchdogWords\.title,/,
   );
   assert.match(SCREEN, /static let title = "Add the reconnect watchdog"/);
-  // Filled in only from what an install's record says, never guessed.
-  assert.match(SCREEN, /let master = XOSetupHandoff\.poolMaster\(of: xoAddress\)\s*_address = State\(initialValue: master \?\? ""\)/);
+  // Filled in from the record, never guessed: the address an install began
+  // with, else the first setup read off the pool for its master. Only an
+  // install's record has the first, so for a Xen Orchestra Fleetwright did
+  // not install, the one this screen is for, the field was always empty.
+  assert.match(SCREEN, /let installed = XOSetupHandoff\.poolMaster\(of: xoAddress\)\s*let read = XOSetupHandoff\.masters\(of: xoAddress\)\s*_address = State\(initialValue: installed \?\? read\.first \?\? ""\)/);
   assert.match(IOS, /let master = object\["poolMaster"\] as\? String, XOSetupKey\.isAddress\(master\)/);
+  assert.match(IOS, /let masters = object\["masters"\] as\? \[String\][\s\S]{0,120}?masters\.filter \{ XOSetupKey\.isAddress\(\$0\) \}/);
+});
+
+test('both phones say where the address came from, and that Xen Orchestra’s own address is not the pool master’s', () => {
+  // Typed here, Xen Orchestra's address got "need an update": a machine that
+  // finds Xen Orchestra does not look for SSH, and an answer with no SSH in
+  // it was read as a machine too old to have looked. The wrong cause and the
+  // wrong fix, for the address a person is most likely to type.
+  const android = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/XoWatchdog.kt', import.meta.url), 'utf8');
+  const sheet = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/XoWatchdogSheet.kt', import.meta.url), 'utf8');
+  const isXo = 'is Xen Orchestra itself. Enter the pool master’s address: the XCP-ng host its VM runs on.';
+  assert.ok(SCREEN.includes(`"\\(address) ${isXo}"`), 'iOS does not say it');
+  assert.ok(android.includes(`"$address ${isXo}"`), 'Android does not say it');
+  // Said only when no machine reached SSH and one found Xen Orchestra.
+  assert.match(SCREEN, /if !probes\.contains\(where: \{ \$0\.ssh\?\.reachable == true \}\), probes\.contains\(where: \{ \$0\.xo == true \}\) \{ return isXo\(address\) \}/);
+  assert.match(android, /probes\.none \{ it\.ssh\?\.reachable == true \} && probes\.any \{ it\.xo == true \}\) isXo\(address\)/);
+  // And it is what the screens show, not an install's words.
+  assert.match(SCREEN, /if let nobody = WatchdogWords\.nobody\(probes \?\? \[\], address: trimmedAddress\)/);
+  assert.ok(sheet.includes('XoWatchdog.nobody(found, address.trim())') && !sheet.includes('XoDeploy.nobody('), 'Android shows an install’s words');
+  // Where the address came from, in the same words.
+  for (const words of [
+    'Filled in from when Fleetwright installed this Xen Orchestra.',
+    'Filled in from the pool’s master, as Xen Orchestra named it.',
+    ' It also answers on ',
+    'The host that runs Xen Orchestra’s VM, or its pool’s master.',
+  ]) {
+    assert.ok(SCREEN.includes(words), `iOS lost: ${words}`);
+    assert.ok(android.includes(words), `Android lost: ${words}`);
+  }
 });
 
 test('iOS: the job is begun as phase `watchdog`, pinned to the host key the person compared, on the machine chosen', () => {
