@@ -321,15 +321,35 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// the notification, whose button opens Machines. iOS gives this a few
     /// seconds and no promise of running at all, so the card on Machines
     /// does the same when it is next on screen.
+    ///
+    /// THE COMPLETION-HANDLER FORM, AND ONLY STRINGS GO ON. The async form of
+    /// this requirement hands its payload, a dictionary of Any, to whatever
+    /// runs the implementation: to the main actor when the implementation was
+    /// the delegate's own, and off it when it was nonisolated. Either is a
+    /// crossing Swift 6 refuses for a type that is not Sendable. This form is
+    /// called on the main thread and returns at once, so the payload is read
+    /// where it arrives, and only the two strings it needs go on to the work.
     func application(
         _ application: UIApplication,
-        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
-    ) async -> UIBackgroundFetchResult {
-        guard userInfo["kind"] as? String == "holder-join", let hostId = userInfo["hostId"] as? String, !hostId.isEmpty else { return .noData }
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        guard userInfo["kind"] as? String == "holder-join", let hostId = userInfo["hostId"] as? String, !hostId.isEmpty else {
+            completionHandler(.noData)
+            return
+        }
+        let name = userInfo["name"] as? String ?? "holder-join-\(hostId)"
+        Task { @MainActor in
+            completionHandler(await admitHolder(hostId: hostId, name: name))
+        }
+    }
+
+    /// The holder named in a join push, let in by this phone if it made it.
+    @MainActor
+    private func admitHolder(hostId: String, name: String) async -> UIBackgroundFetchResult {
         let settings = self.settings ?? Settings()
         guard settings.configured, let outcome = await HolderJoin.admit(named: hostId, settings: settings), outcome.isIn else { return .noData }
         let center = UNUserNotificationCenter.current()
-        let name = userInfo["name"] as? String ?? "holder-join-\(hostId)"
         let asked = await center.deliveredNotifications().filter { $0.request.content.userInfo["name"] as? String == name }.map(\.request.identifier)
         center.removeDeliveredNotifications(withIdentifiers: asked)
         LocalNotice.post(title: HolderJoin.joinedTitle(hostId), body: outcome.said ?? "", id: name)

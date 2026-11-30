@@ -209,14 +209,27 @@ private final class ConnectThrough: ChannelDuplexHandler, RemovableChannelHandle
         let rest = text.utf8.count - text[end.upperBound...].utf8.count
         head.moveReaderIndex(forwardBy: rest)
         let leftover = head
-        let pipeline = context.pipeline
-        let ssh = then
         // ADDED TO A CHANNEL ALREADY ACTIVE, the SSH handler starts its
         // handshake at once (as NIO's handlers do in handlerAdded), and what
         // came after the proxy's reply is the server's first bytes.
-        _ = pipeline.addHandler(ssh, position: .after(self)).flatMap { pipeline.removeHandler(self) }.map {
-            if leftover.readableBytes > 0 { pipeline.fireChannelRead(NIOAny(leftover)) }
+        //
+        // SYNCHRONOUSLY, ON THIS EVENT LOOP, which is where channelRead runs.
+        // It was three futures chained through the pipeline's own methods,
+        // whose closures carried the SSH handler (not Sendable) and whose
+        // last step re-entered the pipeline with a value wrapped in NIOAny
+        // (deprecated, because NIOAny is not Sendable). Nothing here leaves
+        // the loop, so none of that was needed: add the SSH handler after
+        // this one, hand it the leftover bytes directly as this handler's
+        // next, then take this handler out.
+        let sync = context.pipeline.syncOperations
+        do {
+            try sync.addHandler(then, position: .after(self))
+        } catch {
+            context.close(promise: nil)
+            return
         }
+        if leftover.readableBytes > 0 { context.fireChannelRead(wrapInboundOut(leftover)) }
+        sync.removeHandler(context: context, promise: nil)
     }
 }
 
