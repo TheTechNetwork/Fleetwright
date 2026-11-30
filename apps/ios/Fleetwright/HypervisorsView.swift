@@ -92,6 +92,13 @@ struct HypervisorsView: View {
             guard ownBox else { return nil }
             return fleet?.boxes.compactMap { $0.problem }.first { !$0.isEmpty }
         }
+        /// WHETHER IT IS ASKING FOR A LOOK, which makes it a card with the
+        /// attention ring on the list and on its page: nothing of the
+        /// fleet's can use it (`wantsSomething`), or one of your own
+        /// machines says why it has no image yet.
+        var asksForALook: Bool {
+            HypervisorWords.wantsSomething(fleet, onPhone: onPhone) || ownProblem != nil
+        }
     }
 
     var body: some View {
@@ -118,14 +125,14 @@ struct HypervisorsView: View {
                     .fleetRow()
             }
             // WHAT IS ASKING FIRST, a card each, in the list's order.
-            ForEach(rows.filter { asks($0) }) { row in
+            ForEach(rows.filter(\.asksForALook)) { row in
                 Button { showing = row } label: { card(row) }
                     .buttonStyle(.plain)
                     .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
                     .fleetRow()
             }
             // THEN THE CALM ONES, as rows: one List row, a hairline between.
-            let calm = rows.filter { !asks($0) }
+            let calm = rows.filter { !$0.asksForALook }
             if !calm.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(calm) { row in
@@ -166,12 +173,6 @@ struct HypervisorsView: View {
         .navigationDestination(item: $showing) { row in page(row) }
         .refreshable { await load() }
         .task { await load() }
-    }
-
-    /// Whether a hypervisor is asking for a look: nothing of the fleet's can
-    /// use it, or one of your own machines says why it has no image yet.
-    private func asks(_ row: Row) -> Bool {
-        HypervisorWords.wantsSomething(row.fleet, onPhone: row.onPhone) || row.ownProblem != nil
     }
 
     /// A calm hypervisor as a row: its name, its one status first in words,
@@ -367,7 +368,7 @@ struct HypervisorPageView: View {
     /// why it has no image); otherwise the page's first lines, on its ground.
     @ViewBuilder
     private var statusCard: some View {
-        if HypervisorWords.wantsSomething(row.fleet, onPhone: row.onPhone) || row.ownProblem != nil {
+        if row.asksForALook {
             status.fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
         } else {
             status

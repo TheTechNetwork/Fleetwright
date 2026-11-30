@@ -422,8 +422,8 @@ struct SandboxProviderView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button(busy ? "Keeping…" : "Keep in your vault") { Task { await keep() } }
-                .buttonStyle(.fleetPrimary)
                 .disabled(busy || key.isBlank || templates.isEmpty)
+                .buttonStyle(.fleetPrimary)
                 .frame(minHeight: 44)
             if templates.isEmpty {
                 Text(SandboxWords.needsTemplate)
