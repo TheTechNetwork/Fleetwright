@@ -58,18 +58,24 @@ import kotlinx.coroutines.launch
  * VM was started again; nothing here claims it was (C-5).
  *
  * THE POOL MASTER'S ADDRESS starts as the one an install kept, when this
- * phone has a record that names one, and empty otherwise: a guess at which
- * host is the master would send a root password to ask.
+ * phone has a record that names one, else as the first of the addresses
+ * setup read off the pool for its master ([readMasters], which the pool's
+ * page already shows), and empty only when the record has neither. Never a
+ * guess at which host is the master, and the host key is compared before
+ * anything is sent. The second source is new: only an install's record
+ * names the address it began with, so for a Xen Orchestra Fleetwright did
+ * not install, the one this sheet is for, the field was always empty.
  *
  * THE PASSWORD IS IN MEMORY FOR AS LONG AS IT TAKES TO SEAL IT, and not in
  * rememberSaveable, for the reason HypervisorSheet gives.
  */
 @Composable
-internal fun XoWatchdogSheet(settings: Settings, xoAddress: String, startPoolMaster: String?, onDismiss: () -> Unit) {
+internal fun XoWatchdogSheet(settings: Settings, xoAddress: String, startPoolMaster: String?, readMasters: List<String>, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val fleet = remember { Fleet(settings) }
 
-    var address by rememberSaveable { mutableStateOf(startPoolMaster.orEmpty()) }
+    val filled = remember { XoWatchdog.filled(startPoolMaster, readMasters) }
+    var address by rememberSaveable { mutableStateOf(startPoolMaster ?: readMasters.firstOrNull().orEmpty()) }
     var probing by remember { mutableStateOf(false) }
     var probes by remember { mutableStateOf<List<Fleet.Probe>?>(null) }
     var probeText by remember { mutableStateOf("") }
@@ -293,7 +299,7 @@ internal fun XoWatchdogSheet(settings: Settings, xoAddress: String, startPoolMas
                         }
                     },
                     label = { Text("Address of the pool master") },
-                    supportingText = { Text(XoWatchdog.whereHint(prefilled = startPoolMaster != null)) },
+                    supportingText = { Text(XoWatchdog.whereHint(filled)) },
                     singleLine = true,
                     enabled = !beginning,
                     isError = address.isNotBlank() && !addressOk,
@@ -308,7 +314,7 @@ internal fun XoWatchdogSheet(settings: Settings, xoAddress: String, startPoolMas
                 val found = probes
                 if (found != null) {
                     SectionHead("Which machine does it")
-                    XoDeploy.nobody(found, address.trim())?.let { Hint(it, color = Design.Palette.attention.now) }
+                    XoWatchdog.nobody(found, address.trim())?.let { Hint(it, color = Design.Palette.attention.now) }
                     found.filter { it.ssh?.reachable == true }.forEach { p ->
                         if (XoDeploy.canInstall(p)) {
                             Row(
