@@ -41,6 +41,11 @@ struct ClaudeSetup: View {
     let settings: Settings
     /// The member whose vault this keeps it in, or nil for this person's own.
     var member: Fleet.Member? = nil
+    /// Whether the step that moves this forward is the page's one filled
+    /// button. False where the page already has one, as New session does
+    /// with Start: two filled buttons is a page that has not said which it
+    /// means.
+    var primary = true
     /// Told once the minter has kept it, so the place showing this can stop.
     var onKept: () -> Void = {}
 
@@ -90,12 +95,14 @@ struct ClaudeSetup: View {
                 SecureField("Code from the sign-in page", text: $code)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button(busy ? "Saving…" : member == nil ? "3. Save my Claude login" : "3. \(saveLabel)") { Task { await keepFromMachine() } }
-                    .disabled(busy || code.isBlank)
+                    .fleetField()
+                step(Button(busy ? "Saving…" : member == nil ? "3. Save my Claude login" : "3. \(saveLabel)") { Task { await keepFromMachine() } }
+                    .disabled(busy || code.isBlank), forward: true)
                 Button("Cancel", role: .cancel) {
                     self.page = nil
                     code = ""
                 }
+                .buttonStyle(.fleetQuiet)
             } else {
                 // WRITTEN BECAUSE IT WAS ASKED FOR: "If a host is available why
                 // not offer to run it, return the link, open the page, capture
@@ -107,8 +114,10 @@ struct ClaudeSetup: View {
                             ForEach(machines, id: \.self) { Text($0).tag($0) }
                         }
                     }
-                    Button(busy ? "Starting…" : "Make it on \(machine)") { Task { await startOnMachine() } }
-                        .disabled(busy || machine.isEmpty)
+                    // WITH A MACHINE, MAKING IT THERE IS THE WAY FORWARD; the
+                    // token below is the other way, and quieter.
+                    step(Button(busy ? "Starting…" : "Make it on \(machine)") { Task { await startOnMachine() } }
+                        .disabled(busy || machine.isEmpty), forward: true)
                     Text("Works with Remote Control. \(machine) keeps no copy.")
                         .fleetType(.label)
                         .foregroundStyle(Design.Palette.inkDim)
@@ -125,7 +134,8 @@ struct ClaudeSetup: View {
                 SecureField("Token from claude setup-token", text: $draft)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button(busy ? "Saving…" : saveLabel) {
+                    .fleetField()
+                step(Button(busy ? "Saving…" : saveLabel) {
                     Task {
                         busy = true
                         defer { busy = false }
@@ -145,7 +155,7 @@ struct ClaudeSetup: View {
                         }
                     }
                 }
-                .disabled(busy || draft.isBlank)
+                .disabled(busy || draft.isBlank), forward: machines.isEmpty)
             }
         }
         if !result.isBlank {
@@ -157,6 +167,16 @@ struct ClaudeSetup: View {
 
     /// The machines that could make it: every connected one. Nil from the
     /// fleet leaves the list empty, which offers nothing rather than guessing.
+    /// A button in the design's style: the page's one filled button when it
+    /// is the step forward and this view may have it, quiet otherwise.
+    @ViewBuilder private func step<B: View>(_ button: B, forward: Bool) -> some View {
+        if forward && primary {
+            button.buttonStyle(.fleetPrimary)
+        } else {
+            button.buttonStyle(.fleetQuiet)
+        }
+    }
+
     @MainActor
     private func loadMachines() async {
         guard machines.isEmpty, let hosts = try? await Fleet(settings: settings).fleetHosts() else { return }
@@ -214,12 +234,10 @@ struct ClaudeSetupView: View {
             Section {
                 ClaudeSetup(settings: settings) { dismiss() }
             } header: {
-                Text("Claude for your sessions").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                SectionHead("Claude for your sessions")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Set up Claude")
         .navigationBarTitleDisplayMode(.inline)
     }

@@ -42,7 +42,7 @@ struct CredentialsHome: View {
                     PhoneGitHubSignIn(settings: settings)
                 }
             } header: {
-                sectionHead("Your vault")
+                SectionHead("Your vault")
             }
 
             // ONLY FOR SOMEBODY SOMEBODY ELSE MAY MANAGE: a member of their
@@ -110,7 +110,7 @@ struct CredentialsHome: View {
                             .textSelection(.enabled)
                     }
                 } header: {
-                    sectionHead("Your managers")
+                    SectionHead("Your managers")
                 }
             }
 
@@ -122,9 +122,7 @@ struct CredentialsHome: View {
                 Text("Everything a session you start uses comes from your vault, on the machines you approve.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Credentials")
     }
 
@@ -145,10 +143,6 @@ struct CredentialsHome: View {
             custodyFailed = true
         }
         if let now = try? await vault.list(fleet) { custody = now.custody }
-    }
-
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
     }
 }
 

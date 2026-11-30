@@ -144,6 +144,7 @@ struct YouView: View {
                             }
                         }
                     }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(!settings.configured)
                     if !pushResult.isBlank {
                         Text(pushResult).fleetType(.label).foregroundStyle(Design.Palette.inkDim)
@@ -161,7 +162,7 @@ struct YouView: View {
                             .foregroundStyle(Design.Palette.attention)
                     }
                 } header: {
-                    sectionHead("Notifications")
+                    SectionHead("Notifications")
                 }
             }
 
@@ -173,9 +174,7 @@ struct YouView: View {
                 fleetSection
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("You")
         .navigationDestination(item: $opening) { page in
             // A TASK'S PAGE, asked for by id, which the page then asks the
@@ -237,6 +236,7 @@ struct YouView: View {
                 .textInputAutocapitalization(.never)
                 .keyboardType(.URL)
                 .textContentType(.URL)
+                .fleetField()
             // NOT DRAWN UNTIL THERE IS A FLEET TO SIGN IN TO, rather than
             // drawn disabled. `SignInWithAppleButton` ignores `.disabled` in
             // how it LOOKS: it stays the same solid black button and simply
@@ -273,8 +273,9 @@ struct YouView: View {
                 settings.signedInAs = Demo.label
                 settings.credential = Demo.credential
             }
+            .buttonStyle(.fleetQuiet)
         } header: {
-            sectionHead("Your fleet")
+            SectionHead("Your fleet")
         } footer: {
             // Said before somebody hits the button and gets a refusal they
             // cannot interpret: a fleet is a list of allowed addresses, and
@@ -293,8 +294,9 @@ struct YouView: View {
                 settings.coordinatorURL = settings.urlBeforeDemo
                 settings.urlBeforeDemo = ""
             }
+            .buttonStyle(.fleetQuiet)
         } header: {
-            sectionHead("You")
+            SectionHead("You")
         }
     }
 
@@ -306,13 +308,14 @@ struct YouView: View {
             NavigationLink("Devices") { DevicesView(settings: settings) }
             NavigationLink("Delegations") { DelegationsView(settings: settings) }
             Button("Sign out", role: .destructive) { settings.signOut() }
+                .buttonStyle(.fleetQuiet)
             // SAID BEFORE THE TAP, because it is the one thing signing out
             // takes that the next sign-in does not give back by itself.
             Text("Signing out also removes the hypervisor tokens and saved sign-ins this phone holds. A pool whose token you saved to your fleet is still there; one kept only on this phone will need setting up again.")
                 .fleetType(.label)
                 .foregroundStyle(Design.Palette.inkDim)
         } header: {
-            sectionHead("Account")
+            SectionHead("Account")
         }
         // THE OTHER ACCOUNT THIS PHONE HOLDS. It was under Add a machine as
         // "Runners from this phone"; it starts your temporary machines and it
@@ -321,7 +324,7 @@ struct YouView: View {
         Section {
             PhoneGitHubSignIn(settings: settings)
         } header: {
-            sectionHead("GitHub")
+            SectionHead("GitHub")
         }
     }
 
@@ -349,7 +352,7 @@ struct YouView: View {
                 }
             }
         } header: {
-            sectionHead("This fleet")
+            SectionHead("This fleet")
         } footer: {
             // WHICH BUILD THIS IS. The marketing version is the same across
             // every TestFlight build of a release, so "it is still broken" and
@@ -385,6 +388,7 @@ struct YouView: View {
                 .textSelection(.enabled)
         }
         Button("Try again") { Task { await loadRunners() } }
+            .buttonStyle(.fleetQuiet)
     }
 
     // MARK: - actions
@@ -464,10 +468,6 @@ struct YouView: View {
             }
         }
     }
-
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 }
 
 /// Siri and Shortcuts, on a screen of its own: the words Siri hears, a phrase
@@ -488,9 +488,7 @@ struct VoiceView: View {
                 Text("Say \"start a dev session on my fleet\". Saying \"and open it\" brings the app forward.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Siri and Shortcuts")
     }
 }

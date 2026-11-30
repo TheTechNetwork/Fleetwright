@@ -47,7 +47,8 @@ test('iOS: Forget asks first, and says what forgetting costs', () => {
 test('iOS: the vault makes a Claude token on a machine, as Set up Claude does', () => {
   // The paste field here wanted a command run on a computer, from somebody
   // holding a phone; Set up Claude already offered a machine to run it.
-  assert.match(IOS, /ClaudeSetup\(settings: settings\) \{ Task \{ await reload\(\) \} \}/);
+  // Quiet there (primary: false): the vault is a page of several things to keep.
+  assert.match(IOS, /ClaudeSetup\(settings: settings, primary: false\) \{ Task \{ await reload\(\) \} \}/);
   assert.doesNotMatch(IOS, /Forget my Claude login/);
 });
 

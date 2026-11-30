@@ -298,7 +298,7 @@ test('Approve and Decline are drawn only for an approval that is waiting and tha
   assert.equal(places(code(ANDROID), /\bmayAnswer = /).length, 1, 'Android decides who may answer somewhere other than the fleet’s answer');
 
   for (const [name, src, page, asks, approve, decline] of /** @type {const} */ ([
-    ['iOS', IOS, I_APPROVALS, I_ASKS, /Button\("Approve"\) \{ (\w+) = \w+ \}/, /NavigationLink\("Decline"\) \{/],
+    ['iOS', IOS, I_APPROVALS, I_ASKS, /Button\("Approve"\) \{ (\w+) = \w+ \}/, /Button\("Decline"\) \{ (\w+) = \w+ \}/],
     ['Android', ANDROID, A_APPROVALS, A_ASKS, /onClick = \{ (\w+) = \w+ \},\s*modifier = [^\n]*\n\s*\) \{ Text\("Approve"\) \}/, /onClick = \{ (\w+) = \w+ \},\s*modifier = [^\n]*\n\s*\) \{ Text\("Decline"\) \}/],
   ])) {
     const gate = new RegExp(`^if \\(?${asks}\\(\\w+\\)\\)? \\{$`);
@@ -314,7 +314,9 @@ test('Approve and Decline are drawn only for an approval that is waiting and tha
     const opened = approving[1];
     assert.equal(places(page.text, new RegExp(`\\b${opened} = (?!nil\\b|null\\b)`)).length, 1, `${name} opens Approve’s question from somewhere other than its button`);
   }
-  // On Android the Decline page opens the same way, from its button alone.
+  // The Decline page opens the same way, from its button alone, on both phones.
+  const iDeclining = named(I_APPROVALS.text, /Button\("Decline"\) \{ (\w+) = \w+ \}/, 'iOS’s Approvals has no Decline');
+  assert.equal(places(I_APPROVALS.text, new RegExp(`\\b${iDeclining} = (?!nil\\b)`)).length, 1, 'iOS opens Decline’s page from somewhere other than its button');
   const aDeclining = named(A_APPROVALS.text, /onClick = \{ (\w+) = \w+ \},\s*modifier = [^\n]*\n\s*\) \{ Text\("Decline"\) \}/, 'Android’s Approvals has no Decline');
   assert.equal(places(A_APPROVALS.text, new RegExp(`\\b${aDeclining} = (?!null\\b)`)).length, 1, 'Android opens Decline’s page from somewhere other than its button');
 });
