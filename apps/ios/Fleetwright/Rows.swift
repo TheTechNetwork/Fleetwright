@@ -32,53 +32,35 @@ import SwiftUI
 ///   the next symbol and the words crossfade (docs/design-system.md, Motion).
 ///   Both are crossfades, so Reduce Motion keeps them.
 ///
-/// Two ways in: a destination pushed by a NavigationLink, which is what a list
-/// in a NavigationStack wants, or an action, for a list whose pages are opened
-/// some other way.
-struct ListRow<Destination: View>: View {
+/// ONE WAY IN: THE ROW IS A BUTTON, and the list that draws it pushes the
+/// page (`.navigationDestination(item:)` on a piece of state the button
+/// sets). It also took a destination and wrapped itself in a NavigationLink,
+/// and that is what a List punishes: it gives every link in one of its rows a
+/// disclosure chevron of its own, beside the one drawn here, so the first
+/// time these screens ran on a phone every session read "› ›". A button gets
+/// nothing added. The link form is gone rather than kept for lists that are
+/// not a List, because the next caller would not know which kind it was in.
+struct ListRow: View {
+    /// An SF Symbol name.
     let mark: String
+    /// The mark's and the state words' colour, from Design.Palette.
     let tone: Color
     let name: String
-    let monospacedName: Bool
+    /// True for a name that is an identifier (a host id).
+    var monospacedName = false
+    /// The state in words; it leads line two.
     let state: String
+    /// The rest of line two, already joined with " · ", or empty.
     let rest: String
-    let spoken: String?
-    private let destination: (() -> Destination)?
-    private let action: (() -> Void)?
-
-    /// A row that pushes `destination`.
-    ///
-    /// - Parameters:
-    ///   - mark: an SF Symbol name.
-    ///   - tone: the mark's and the state words' colour, from Design.Palette.
-    ///   - monospacedName: true for a name that is an identifier (a host id).
-    ///   - state: the state in words; it leads line two.
-    ///   - rest: the rest of line two, already joined with " · ", or empty.
-    ///   - spoken: what VoiceOver reads; name, state and rest when nil.
-    init(mark: String, tone: Color, name: String, monospacedName: Bool = false,
-         state: String, rest: String, spoken: String? = nil,
-         @ViewBuilder destination: @escaping () -> Destination) {
-        self.mark = mark
-        self.tone = tone
-        self.name = name
-        self.monospacedName = monospacedName
-        self.state = state
-        self.rest = rest
-        self.spoken = spoken
-        self.destination = destination
-        self.action = nil
-    }
+    /// What VoiceOver reads; name, state and rest when nil.
+    var spoken: String?
+    /// Opens the row's page.
+    let action: () -> Void
 
     var body: some View {
-        Group {
-            if let destination {
-                NavigationLink { destination() } label: { content }
-            } else {
-                Button { action?() } label: { content }
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(spoken ?? [name, state, rest].filter { !$0.isEmpty }.joined(separator: ", ")))
+        Button(action: action) { content }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text(spoken ?? [name, state, rest].filter { !$0.isEmpty }.joined(separator: ", ")))
     }
 
     private var content: some View {
@@ -123,24 +105,6 @@ struct ListRow<Destination: View>: View {
         .contentShape(Rectangle())
         .animation(Design.Motion.change, value: state)
         .animation(Design.Motion.change, value: mark)
-    }
-}
-
-extension ListRow where Destination == EmptyView {
-    /// A row that runs `action` when tapped, for a page opened some other way
-    /// than a push.
-    init(mark: String, tone: Color, name: String, monospacedName: Bool = false,
-         state: String, rest: String, spoken: String? = nil,
-         action: @escaping () -> Void) {
-        self.mark = mark
-        self.tone = tone
-        self.name = name
-        self.monospacedName = monospacedName
-        self.state = state
-        self.rest = rest
-        self.spoken = spoken
-        self.destination = nil
-        self.action = action
     }
 }
 

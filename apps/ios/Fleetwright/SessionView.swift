@@ -559,19 +559,42 @@ struct SessionView: View {
     }
 }
 
-/// The dock's one full-width control, Remote Control or Resume: the inner
-/// surface at the row radius, 44pt whatever the type size, and the whole
-/// width is the target, not only the words.
+/// The dock's one full-width control, Remote Control or Resume: the brand
+/// blue at the row radius, 44pt whatever the type size, and the whole width
+/// is the target, not only the words.
 private struct DockButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .fleetType(.body)
-            .foregroundStyle(Design.Palette.ink)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .background(Design.Palette.inner,
-                        in: RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous))
-            .opacity(configuration.isPressed ? 0.6 : 1)
+        Face(label: configuration.label, pressed: configuration.isPressed)
+    }
+
+    /// THE BRAND BLUE, FILLED, WITH WHITE WORDS. It was the body ink on the
+    /// `inner` surface, and on the page's ground that surface is 1.13:1: the
+    /// first picture of this page on a phone showed "Resume" as a line of
+    /// plain text in the middle of an empty strip, and it read as a button
+    /// that was switched off. The dock holds the one thing to do next, so it
+    /// is the one place in the app that spends `accentDeep` as a fill, which
+    /// is what docs/design-system.md keeps that colour for. White on it is
+    /// 5.20:1 in both themes; the fill against the ground is 3.74:1 in dark
+    /// and 4.89:1 in light.
+    ///
+    /// A view of its own because a style cannot read the environment, and a
+    /// custom style does not dim itself when the button is disabled: this one
+    /// does, while an action is in flight.
+    private struct Face: View {
+        let label: ButtonStyleConfiguration.Label
+        let pressed: Bool
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            label
+                .fleetType(.bodyStrong)
+                .foregroundStyle(Design.Palette.onAccent)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Design.Palette.accentDeep,
+                            in: RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous))
+                .opacity(!enabled ? 0.5 : pressed ? 0.8 : 1)
+        }
     }
 }
 

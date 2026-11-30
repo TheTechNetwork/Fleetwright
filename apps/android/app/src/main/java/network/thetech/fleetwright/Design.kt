@@ -185,6 +185,15 @@ object Design {
         val accentDeep = Tone(dark = 0xFF3866d6, light = 0xFF3866d6)
 
         /**
+         * The words on an `accentDeep` fill: white in both themes, because the
+         * fill is the same blue in both. 5.20:1, measured. Not in the shared
+         * token table: only the phones fill anything with the accent (the one
+         * button in a session's dock), so there is no third surface for it to
+         * agree with.
+         */
+        val onAccent = Tone(dark = 0xFFffffff, light = 0xFFffffff)
+
+        /**
          * The states. The word always carries the meaning; these only agree
          * with it. `active` is a sky blue rather than a second indigo:
          * "working" must not be mistakable for "tappable".

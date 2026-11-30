@@ -420,14 +420,14 @@ struct FleetView: View {
                 // (docs/app-parity.md). No sort is added here: the fleet's
                 // order is kept within each group.
                 ForEach(sessions.filter { $0.prompt != nil }) { session in
-                    AskCard(session: session, busy: busy, resumeKept: resumeKept(session), opensPorts: opensPorts(session), fleet: fleet,
+                    AskCard(session: session, busy: busy,
+                            open: { opened = session },
                             answer: { option in
                                 await act {
                                     try await fleet.answer(session.name, option: option,
                                                            promptId: session.prompt?.id, host: session.hostId)
                                 }
-                            },
-                            changed: { await refresh(keepStatus: true) })
+                            })
                         .fleetRow()
                 }
                 // THE ROWS ARE ONE LIST ROW, so they sit together with a
@@ -439,14 +439,17 @@ struct FleetView: View {
                     VStack(spacing: 0) {
                         ForEach(calm) { session in
                             if session.id != calm.first?.id { RowHairline() }
+                            // A BUTTON THAT SETS `opened`, NOT A NavigationLink.
+                            // A link inside a List row is given a disclosure
+                            // chevron by the List, on top of the one the row
+                            // draws for itself, so every session read "› ›"
+                            // the first time these screens ran on a phone. A
+                            // button gets nothing added, and the page is
+                            // pushed by the one destination below, the same
+                            // one a tapped notification uses.
                             ListRow(mark: session.rowMark, tone: session.rowTone, name: session.label,
                                     state: rowState(session), rest: rowRest(session),
-                                    destination: {
-                                        SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session),
-                                                    onChange: { await refresh(keepStatus: true) })
-                                            // A NEW PAGE FOR A NEW SESSION: see AskCard's link.
-                                            .id(session.id)
-                                    })
+                                    action: { opened = session })
                         }
                     }
                     .fleetRow()
@@ -562,7 +565,13 @@ struct FleetView: View {
             .navigationDestination(item: $opened) { session in
                 SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session),
                             onChange: { await refresh(keepStatus: true) })
-                    // A NEW PAGE FOR A NEW SESSION: see the row's link below.
+                    // A NEW PAGE FOR A NEW SESSION. Beside the list (an iPad,
+                    // an unfolded Duo) tapping another row put the other
+                    // session's page where the first one was, and SwiftUI kept
+                    // the first one's state there: the page copies its session
+                    // in once, so it went on showing the session opened first
+                    // and every other row looked as if it did not take the tap.
+                    // Keyed on the session, the page is built afresh for each.
                     .id(session.id)
             }
         }
@@ -573,8 +582,9 @@ struct FleetView: View {
         unwell.count == 1 ? "Opens \(unwell[0])" : "Opens the machines"
     }
 
-    /// The session a notification tap opened, pushed programmatically. Nil
-    /// the rest of the time: the rows push their own pages by link.
+    /// The session whose page is open, or nil on the list. Every way in sets
+    /// it: a row, the title of a card that is asking, and a tapped
+    /// notification. One destination pushes the page for all three.
     @State private var opened: Fleet.Session?
 
     /// One queue for the screen, not one per computed Fleet — the whole point
@@ -866,18 +876,10 @@ struct FleetView: View {
 private struct AskCard: View {
     let session: Fleet.Session
     let busy: Bool
-    /// Why Resume is not offered on the page, or nil where it is (Fleet.FleetHost.resumeKept).
-    let resumeKept: String?
-    /// Whether the session's machine opens its ports for this phone.
-    let opensPorts: Bool
-    /// The client, for the one action that is a DESTINATION rather than a
-    /// closure: the page is pushed, and a page needs something to call while
-    /// it is open.
-    let fleet: Fleet
+    /// Opens the session's page. The list pushes it, so the card holds no
+    /// client and no page of its own.
+    let open: () -> Void
     let answer: (Int) async -> Void
-    /// Called when the session's own page changed something the list should
-    /// know about — a stop, an answer — so the card moves with it.
-    let changed: () async -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -928,17 +930,9 @@ private struct AskCard: View {
             // (SessionView): the pane, the state sentence, Stop, Resume,
             // Files, Output and Forget. The card answers; the page is where
             // to look and to act on the session itself.
-            NavigationLink {
-                SessionView(fleet: fleet, initial: session, resumeKept: resumeKept, opensPorts: opensPorts, onChange: changed)
-                    // A NEW PAGE FOR A NEW SESSION. Beside the list (an iPad,
-                    // an unfolded Duo) tapping another row put the other
-                    // session's page where the first one was, and SwiftUI kept
-                    // the first one's state there: the page copies its session
-                    // in once, so it went on showing the session opened first
-                    // and every other row looked as if it did not take the tap.
-                    // Keyed on the session, the page is built afresh for each.
-                    .id(session.id)
-            } label: {
+            // A button and not a NavigationLink, for the reason on the rows:
+            // the List adds a second chevron to a link.
+            Button(action: open) {
                 HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
                     Text(session.label)
                         .fleetType(.bodyStrong)

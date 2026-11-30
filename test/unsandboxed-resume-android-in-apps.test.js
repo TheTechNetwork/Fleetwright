@@ -63,9 +63,9 @@ test('Android: every Resume on a session gives way to who can where the fleet wo
   assert.match(ANDROID, /val kept = session\.status == "stopped" && session\.resumable && resumeKept != null/, 'the row');
   assert.match(ANDROID, /state = if \(kept\) "Stopped" else session\.stateSentence/, 'the row claims a Resume the fleet refuses');
   assert.match(ANDROID, /if \(kept\) Fleet\.FleetHost\.RESUME_KEPT_ROW else null/, 'the row does not say who can');
-  const sheet = ANDROID.match(/\} else if \(session\.resumable && resumeKept != null\) \{\s*Text\(resumeKept,[^\n]*\n\s*\} else if \(session\.resumable\) \{\s*TextButton\([^\n]*\{ Text\("Resume"\) \}/g) ?? [];
+  const sheet = ANDROID.match(/\} else if \(session\.resumable && resumeKept != null\) \{\s*Text\(resumeKept,[^\n]*\n\s*\} else if \(session\.resumable\) \{\s*TextButton\([^\n]*\{ Text\("Resume"[,)]/g) ?? [];
   assert.equal(sheet.length, 1, 'the session sheet');
-  assert.equal((ANDROID.match(/Text\("Resume"\)/g) ?? []).length, 1, 'a Resume that is not behind the rule');
+  assert.equal((ANDROID.match(/Text\("Resume"[,)]/g) ?? []).length, 1, 'a Resume that is not behind the rule');
   // Both are told by the list's own read of the session's machine.
   assert.equal((ANDROID.match(/resumeKept = binHosts\.firstOrNull \{ it\.hostId == session\.hostId \}\?\.resumeKept,/g) ?? []).length, 2);
   // And the sheet does not promise a Resume it does not offer.

@@ -34,6 +34,8 @@ struct MachinesView: View {
     @State private var loaded = false
     /// The machine whose page is showing.
     @State private var showing: String?
+    /// The pool machine whose page is showing, by name.
+    @State private var showingMachine: String?
     /// The pool page, or the reconnect, a notification opened.
     @State private var showingPool: PoolAsk?
     /// The pools this phone holds a token for (XOSetupHandoff), read when
@@ -193,6 +195,10 @@ struct MachinesView: View {
         .onChange(of: openingPool) { _, _ in openPoolAsked() }
         .navigationDestination(item: $showing) { id in hostPage(id) }
         .navigationDestination(item: $showingPool) { ask in poolPage(ask) }
+        .navigationDestination(item: $showingMachine) { name in
+            VMMachineView(settings: settings, name: name)
+                .id(name)
+        }
         // Back from adding one, the new pool is listed. And a pool asked
         // for before this tab was first drawn is opened now.
         .onAppear {
@@ -249,10 +255,7 @@ struct MachinesView: View {
                 ListRow(mark: m.state == "Running" ? "checkmark.circle" : "exclamationmark.triangle",
                         tone: m.state == "Running" ? Design.Palette.ok : Design.Palette.attention,
                         name: m.name, state: vmStateWords(m.state), rest: poolMachineLine(m),
-                        destination: {
-                            VMMachineView(settings: settings, name: m.name)
-                                .id(m.name)
-                        })
+                        action: { showingMachine = m.name })
             }
         }
         .fleetRow()
@@ -290,6 +293,7 @@ struct MachinesView: View {
         hypervisors = XOSetupHandoff.heldPools()
         guard wanted.reconnect || hypervisors.contains(where: { $0.address == wanted.address }) else { return }
         showing = nil
+        showingMachine = nil
         showingPool = wanted
     }
 

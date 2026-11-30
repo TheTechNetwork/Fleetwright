@@ -464,9 +464,9 @@ fun SessionSheet(
                             TextButton(
                                 onClick = { uriHandler.openUri(rcUrl) },
                                 shape = RoundedCornerShape(Design.Radius.row),
-                                colors = ButtonDefaults.textButtonColors(containerColor = Design.Palette.inner.now, contentColor = Design.Palette.ink.now),
+                                colors = dockButtonColors(),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            ) { Text("Continue in Remote Control", style = Design.Style.body) }
+                            ) { Text("Continue in Remote Control", style = Design.Style.bodyStrong) }
                             Text(
                                 "Opens this session in Claude, where you can type to it.",
                                 style = Design.Style.micro,
@@ -481,7 +481,7 @@ fun SessionSheet(
                             // The reason, where the fleet would refuse the button (C-2).
                             Text(resumeKept, style = Design.Style.bodySmall, color = Design.Palette.inkDim.now)
                         } else if (session.resumable) {
-                            TextButton(onClick = { act { it.resume(session.name, "summary", session.hostId) } }, enabled = !busy, shape = RoundedCornerShape(Design.Radius.row), colors = ButtonDefaults.textButtonColors(containerColor = Design.Palette.inner.now, contentColor = Design.Palette.ink.now), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Resume") }
+                            TextButton(onClick = { act { it.resume(session.name, "summary", session.hostId) } }, enabled = !busy, shape = RoundedCornerShape(Design.Radius.row), colors = dockButtonColors(), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Resume", style = Design.Style.bodyStrong) }
                         }
                     }
                 }
@@ -489,6 +489,30 @@ fun SessionSheet(
         },
     )
 }
+
+/**
+ * The dock's one full-width button, Remote Control or Resume: the brand blue,
+ * filled, with white words.
+ *
+ * It was the body ink on the `inner` surface, and on the page's ground that
+ * surface is 1.13:1, so the button was a line of plain text in an empty strip
+ * and read as switched off (seen on iOS, where the same colours were first
+ * photographed). The dock holds the one thing to do next, so it is the one
+ * place that spends `accentDeep` as a fill, which is what
+ * docs/design-system.md keeps that colour for. White on it is 5.20:1 in both
+ * themes. Not Material's own filled button: its `primary` is the lifted tint
+ * in dark, and white on that is 3.3:1.
+ *
+ * Disabled, while an action is in flight, it is the same button at half
+ * strength, as on iOS.
+ */
+@Composable
+private fun dockButtonColors() = ButtonDefaults.textButtonColors(
+    containerColor = Design.Palette.accentDeep.now,
+    contentColor = Design.Palette.onAccent.now,
+    disabledContainerColor = Design.Palette.accentDeep.now.copy(alpha = 0.5f),
+    disabledContentColor = Design.Palette.onAccent.now.copy(alpha = 0.5f),
+)
 
 /** A heading over a part of the page, small and quiet: the page has one subject, and these only say where in it you are. */
 @Composable

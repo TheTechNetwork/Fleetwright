@@ -89,7 +89,9 @@ test('iOS: every Resume on a session gives way to who can where the fleet would 
   assert.equal((IOS.match(/Button\("Resume"\)/g) ?? []).length, 1, 'a Resume that is not behind the rule');
   // All are told by the list's own read of the session's machine.
   assert.match(IOS, /private func resumeKept\(_ session: Fleet\.Session\) -> String\? \{\s*fleetHosts\.first \{ \$0\.hostId == session\.hostId \}\?\.resumeKept/);
-  assert.equal((IOS.match(/resumeKept: resumeKept\(session\)/g) ?? []).length, 3, 'the ask card, the row, and the page opened from a notification');
+  // One page, pushed from one place, whichever way a person got to it: a
+  // row, the card that is asking, or a tapped notification.
+  assert.equal((IOS.match(/resumeKept: resumeKept\(session\)/g) ?? []).length, 1, 'the one place the session\u2019s page is pushed from');
   // And the page does not promise a Resume it does not offer: the pane says
   // only that nothing is running, and the buttons below say what there is.
   assert.match(IOS, /Text\("Not running\."\)/);
