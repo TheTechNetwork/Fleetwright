@@ -1,3 +1,5 @@
+import SwiftUI
+
 /// One session, everything about it, on a page of its own.
 ///
 /// WHY THIS EXISTS. The session row on the fleet screen carries the question
