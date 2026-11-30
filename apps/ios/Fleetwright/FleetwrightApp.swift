@@ -322,17 +322,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// seconds and no promise of running at all, so the card on Machines
     /// does the same when it is next on screen.
     ///
-    /// NONISOLATED, AND ONLY STRINGS CROSS. The requirement is nonisolated and
-    /// this delegate is the main actor's, so the payload, a dictionary of
-    /// Any, was sent across to it, which Swift 6 refuses. The two strings
-    /// this needs are read here, and only they go to the main actor.
-    nonisolated func application(
+    /// THE COMPLETION-HANDLER FORM, AND ONLY STRINGS GO ON. The async form of
+    /// this requirement hands its payload, a dictionary of Any, to whatever
+    /// runs the implementation: to the main actor when the implementation was
+    /// the delegate's own, and off it when it was nonisolated. Either is a
+    /// crossing Swift 6 refuses for a type that is not Sendable. This form is
+    /// called on the main thread and returns at once, so the payload is read
+    /// where it arrives, and only the two strings it needs go on to the work.
+    func application(
         _ application: UIApplication,
-        didReceiveRemoteNotification userInfo: [AnyHashable: Any]
-    ) async -> UIBackgroundFetchResult {
-        guard userInfo["kind"] as? String == "holder-join", let hostId = userInfo["hostId"] as? String, !hostId.isEmpty else { return .noData }
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        guard userInfo["kind"] as? String == "holder-join", let hostId = userInfo["hostId"] as? String, !hostId.isEmpty else {
+            completionHandler(.noData)
+            return
+        }
         let name = userInfo["name"] as? String ?? "holder-join-\(hostId)"
-        return await admitHolder(hostId: hostId, name: name)
+        Task { @MainActor in
+            completionHandler(await admitHolder(hostId: hostId, name: name))
+        }
     }
 
     /// The holder named in a join push, let in by this phone if it made it.
