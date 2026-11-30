@@ -322,7 +322,7 @@ test('the form holds a title, a brief and a note to what the fleet takes, and sa
 
 test('a session started on a task says so on its page, and that opens the task', () => {
   has(IOS, /if let taskId = session\.taskId, !taskId\.isEmpty \{\s*NavigationLink\("Task \\\(taskId\)"\) \{\s*TaskView\(settings: fleet\.settings, id: taskId\)/, 'iOS does not open the task from its session');
-  has(ANDROID, /val taskId = session\.taskId\s*if \(taskId != null && onTask != null\) \{\s*OutlinedButton\(\s*onClick = \{ onTask\(taskId\) \},[\s\S]{0,120}?\{ Text\("Task \$taskId"\) \}/, 'Android does not say which task a session is on');
+  has(ANDROID, /val taskId = session\.taskId\s*if \(taskId != null && onTask != null\) \{\s*QuietButton\(\s*"Task \$taskId",\s*onClick = \{ onTask\(taskId\) \},/, 'Android does not say which task a session is on');
   has(ANDROID, /onTask = \{ id -> taskFor = id \}/, 'Android’s Task button opens nothing');
   has(ANDROID, /taskFor\?\.let \{ id ->\s*TaskPage\(/, 'Android does not open the task from its session');
   // The id is read off the session only when its box sent one.

@@ -262,10 +262,10 @@ fun SessionSheet(
             // only for a session its box says was started on one.
             val taskId = session.taskId
             if (taskId != null && onTask != null) {
-                OutlinedButton(
+                QuietButton(
+                    "Task $taskId",
                     onClick = { onTask(taskId) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) { Text("Task $taskId") }
+                )
             }
             // THE ENGINE IT IS ON, of the ones its member names: which one, each
             // move to the next with why, and how its last turn ended

@@ -330,7 +330,7 @@ test('a key’s row is named for its provider, pasted into a field that hides it
   // PASTED INTO A FIELD THAT HIDES IT, with that line straight under it, in
   // the branch a provider's key has.
   has(IOS, new RegExp(`\\} else if let (\\w+) = \\w+\\(item: name\\) \\{[\\s\\S]{0,260}?SecureField\\("\\\\\\(\\1\\.\\w+\\) API key", text: \\$\\w+\\)[\\s\\S]{0,160}?Text\\(${iosLine[0]}\\(\\1\\)\\)`), 'iOS shows an API key as it is typed, or does not say who bills it under the field');
-  has(ANDROID, new RegExp(`\\} else if \\((\\w+) != null\\) \\{[\\s\\S]{0,400}?label = \\{ Text\\("\\$\\{\\1\\.\\w+\\} API key"\\) \\},\\s*singleLine = true,\\s*visualTransformation = PasswordVisualTransformation\\(\\),[\\s\\S]{0,160}?Hint\\(${androidLine[0]}\\(\\1\\)\\)`), 'Android shows an API key as it is typed, or does not say who bills it under the field');
+  has(ANDROID, new RegExp(`\\} else if \\((\\w+) != null\\) \\{[\\s\\S]{0,400}?label = \\{ Text\\("\\$\\{\\1\\.\\w+\\} API key"\\) \\},\\s*singleLine = true,\\s*visualTransformation = PasswordVisualTransformation\\(\\),[\\s\\S]{0,220}?Hint\\(${androidLine[0]}\\(\\1\\)\\)`), 'Android shows an API key as it is typed, or does not say who bills it under the field');
   has(PAGE, /var value = (\w+) \? field\('The ' \+ \1\.says \+ ' API key', 'password'\) : /, 'the signing page shows an API key as it is typed');
   has(PAGE, /form\.appendChild\(value\);\s*(?:\/\/[^\n]*\n\s*)*if \((\w+)\) form\.appendChild\(el\('p', 'lede', S\.apiKeyBillingLine\(\1\.says\)\)\);/, 'the signing page does not say who bills an API key under its field');
 

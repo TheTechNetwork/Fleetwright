@@ -203,7 +203,7 @@ test('the list is reordered with buttons that say what they move, and Add and Re
   has(IOS, /(\w+)\.count >= engineLimit \? \[\] : \w+\.filter \{ (\w+) in !\1\.contains \{ \$0\.engine == \2 \} \}/, 'iOS offers to add an engine the list already has, or a fourth');
   has(IOS, /Button\("Add \\\(\w+\(\w+\)\)"\)/, 'iOS has no way to add an engine');
   has(ANDROID, /if \((\w+)\.size >= ENGINE_LIMIT\) emptyList\(\) else \w+\.filter \{ (\w+) -> \1\.none \{ it\.engine == \2 \} \}/, 'Android offers to add an engine the list already has, or a fourth');
-  has(ANDROID, /Text\("Add \$\{\w+\(\w+\)\}"\)/, 'Android has no way to add an engine');
+  has(ANDROID, /(?:Text|QuietButton)\(\s*"Add \$\{\w+\(\w+\)\}"/, 'Android has no way to add an engine');
 });
 
 test('what an engine runs on is kept by `put` under the vault’s own names and no other, in the vault the screen is pointed at', () => {

@@ -158,7 +158,7 @@ test('Android: Hypervisors on Machines lists the pools this phone holds, for adm
   const page = file('HypervisorsScreen.kt');
   // ONE ROW on Machines, for an admin, to the one page (HypervisorsScreen),
   // which is given the pools this phone holds.
-  assert.match(machines, /if \(admin == true\) \{\s*OpenRow\("Hypervisors"\) \{ listingHypervisors = true \}/);
+  assert.match(machines, /if \(admin == true\) \{\s*(?:RowHairline\(\)\s*)?OpenRow\("Hypervisors"\) \{ listingHypervisors = true \}/);
   assert.match(machines, /HypervisorsScreen\(\s*settings,\s*held = held,/);
   // Each pool held here opens its page (PoolPage, docs/manage.md), and the
   // policy is a row on that page, for an admin, as it is on iOS.

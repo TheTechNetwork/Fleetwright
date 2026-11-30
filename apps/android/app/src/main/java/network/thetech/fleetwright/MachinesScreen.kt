@@ -417,16 +417,19 @@ fun MachinesScreen(
             // image is, and only then.
             if (poolImages.isNotEmpty()) {
                 item {
-                    Column(gap.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+                    Column(gap.fillMaxWidth()) {
                         OpenRow("Keep machines ready") { keepingReady = true }
                     }
                 }
             }
             if (settings.configured) {
                 // ONE ROW, AFTER THE LIST. Adding a machine is something done
-                // once per machine; the list is read every time.
+                // once per machine; the list is read every time. These ways on
+                // (Keep machines ready, Add a machine, Hypervisors) are rows on
+                // the page's ground, as on iOS: they were cards, and a card on
+                // this list means a machine is asking.
                 item {
-                    Column(gap.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+                    Column(gap.fillMaxWidth()) {
                         OpenRow("Add a machine") { adding = true }
                         // ADMINS ONLY, drawn only for true: the verbs behind it
                         // refuse a member, and a member should not meet a row
@@ -439,6 +442,7 @@ fun MachinesScreen(
                         // phone's pools, three rows for one thing that showed
                         // no Proxmox cluster at all.
                         if (admin == true) {
+                            RowHairline()
                             OpenRow("Hypervisors") { listingHypervisors = true }
                         }
                     }

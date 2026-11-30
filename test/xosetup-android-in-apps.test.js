@@ -24,7 +24,7 @@ const file = (/** @type {string} */ name) => readFileSync(new URL(name, DIR), 'u
 
 test('Android: Add a hypervisor is on the Hypervisors page, reached from Machines for admins only', () => {
   const machines = file('MachinesScreen.kt');
-  assert.match(machines, /if \(admin == true\) \{\s*OpenRow\("Hypervisors"\)/);
+  assert.match(machines, /if \(admin == true\) \{\s*(?:RowHairline\(\)\s*)?OpenRow\("Hypervisors"\)/);
   assert.ok(machines.includes('OpenRow("Add a machine")'), 'beside Add a machine, not instead of it');
   // There, one Add, which asks which kind and opens that kind's own setup.
   const page = file('HypervisorsScreen.kt');
