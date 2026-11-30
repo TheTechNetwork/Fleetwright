@@ -224,9 +224,12 @@ test('Android: the words are the machine’s and iOS’s', () => {
 test('Android: the form is the design’s tokens, 48dp, with nothing offered that cannot be done', () => {
   const form = file('PolicyForm.kt');
   assert.doesNotMatch(form, /Color\(0x|Color\.(Red|Green|Blue|Yellow|Gray|White|Black)\b/, 'no colour outside the palette');
-  const buttons = form.match(/OutlinedButton\(/g)?.length ?? 0;
-  const tall = form.match(/modifier = Modifier\.heightIn\(min = 48\.dp\)/g)?.length ?? 0;
-  assert.equal(tall, buttons, `${buttons} buttons, ${tall} of them 48dp`);
+  // Every button is one of the design's two, which are 48dp whatever the
+  // type size (Screens.kt); a Material button here would be a third kind and
+  // its own height.
+  assert.doesNotMatch(form, /\b(?:OutlinedButton|Button|TextButton)\(/, 'a button that is not the design’s');
+  assert.ok((form.match(/QuietButton\(/g)?.length ?? 0) >= 2, 'the steppers’ buttons are the quiet button');
+  assert.match(file('Screens.kt'), /fun QuietButton\([\s\S]{0,500}?modifier = modifier\.heightIn\(min = 48\.dp\)/, 'the quiet button is 48dp');
   for (const role of ['Role.Checkbox', 'Role.RadioButton']) {
     assert.match(form, new RegExp(`\\.heightIn\\(min = 48\\.dp\\)\\s*\\.(?:toggleable|selectable)\\([^\\n]*role = ${role.replace('.', '\\.')}`));
   }

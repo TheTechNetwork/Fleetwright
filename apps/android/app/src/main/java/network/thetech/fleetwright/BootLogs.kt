@@ -1,24 +1,14 @@
 package network.thetech.fleetwright
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 
 /**
  * What the Proxmox VE machines a box made printed as they booted, kept by that
@@ -53,8 +43,15 @@ internal fun BootLogsPage(settings: Settings, hostId: String, onDismiss: () -> U
             failed != null -> Hint(failed ?: "", color = Design.Palette.attention.now)
             list == null -> Hint(BootWords.READING)
             list.isEmpty() -> Hint(BootWords.NONE)
-            else -> Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
-                list.forEach { m -> BootRow(m) { showing = m.name } }
+            // A LIST OF THINGS, so rows on the ground with a hairline between
+            // (Rows.kt), not a card: none of them is asking anything of you.
+            // The one that did not join says so in words and in the attention
+            // tone, and opens what its screen showed.
+            else -> Column(Modifier.fillMaxWidth()) {
+                list.forEachIndexed { i, m ->
+                    if (i > 0) RowHairline()
+                    BootRow(m) { showing = m.name }
+                }
             }
         }
         Hint(BootWords.FOOTER)
@@ -64,22 +61,20 @@ internal fun BootLogsPage(settings: Settings, hostId: String, onDismiss: () -> U
 @Composable
 private fun BootRow(m: Fleet.BootMachine, onClick: () -> Unit) {
     val (word, trouble) = BootWords.state(m.joined, m.reading)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics(mergeDescendants = true) {}
-            .padding(vertical = Design.Space.insideTight),
-        verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(m.name, style = Design.Style.bodyStrong, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
-            Text(word, style = Design.Style.label, color = if (trouble) Design.Palette.attention.now else Design.Palette.inkDim.now)
-            Text("  ›", style = Design.Style.body, color = Design.Palette.inkDim.now)
-        }
-        Text(listOfNotNull(m.address, m.at?.let { relative(it).toString() }).joinToString(" · "), style = Design.Style.label, color = Design.Palette.inkDim.now)
+    // The console's glyphs: `!` wants a look, `>` still at work, `+` joined.
+    val (mark, tone) = when {
+        trouble -> "!" to Design.Palette.attention.now
+        m.reading && !m.joined -> ">" to Design.Palette.active.now
+        else -> "+" to Design.Palette.ok.now
     }
+    ListRow(
+        mark = mark,
+        tone = tone,
+        name = m.name,
+        state = word,
+        rest = listOfNotNull(m.address, m.at?.let { relative(it).toString() }).joinToString(" · "),
+        onOpen = onClick,
+    )
 }
 
 /**
