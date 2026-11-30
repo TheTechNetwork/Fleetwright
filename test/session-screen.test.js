@@ -125,7 +125,11 @@ test('the dock\u2019s button reads as a button, in the same colours on both phon
   }
   assert.deepEqual(pairs.iOS, pairs.Android, 'the two phones fill the dock\u2019s button differently');
   // And the button wears them, on each phone.
-  assert.match(SCREEN, /\.foregroundStyle\(Design\.Palette\.onAccent\)[\s\S]{0,120}\.background\(Design\.Palette\.accentDeep,/);
+  // iOS: the page's one filled button (Page.swift, PrimaryButton), which the
+  // dock's two actions wear.
+  const page = readFileSync(new URL('../apps/ios/Fleetwright/Page.swift', import.meta.url), 'utf8');
+  assert.match(page, /\.foregroundStyle\(Design\.Palette\.onAccent\)[\s\S]{0,120}\.background\(Design\.Palette\.accentDeep,/);
+  assert.equal((SCREEN.match(/\.buttonStyle\(\.fleetPrimary\)/g) ?? []).length, 2, 'Remote Control and Resume, on iOS');
   const sheet = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/SessionSheet.kt', import.meta.url), 'utf8');
   assert.match(sheet, /containerColor = Design\.Palette\.accentDeep\.now,\s*contentColor = Design\.Palette\.onAccent\.now,/);
   assert.equal((sheet.match(/colors = dockButtonColors\(\)/g) ?? []).length, 2, 'Remote Control and Resume');
