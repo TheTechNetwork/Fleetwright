@@ -44,7 +44,8 @@ test('iOS: Sessions asks for a Claude login once signed in, and only when it kno
 
 test('iOS: New session says so when a new machine is chosen with no login kept, and offers the field there', () => {
   assert.match(IOS, /if chosenPlatform != nil, claude == \.missing \|\| claude == \.needsGitHub \{/);
-  assert.match(IOS, /ClaudeSetup\(settings: settings\) \{ claude = \.kept \}/);
+  // Quiet there (primary: false): Start is that page's one filled button.
+  assert.match(IOS, /ClaudeSetup\(settings: settings, primary: false\) \{ claude = \.kept \}/);
 });
 
 test('iOS: a refused start is not announced as a ready session', () => {

@@ -127,7 +127,7 @@ struct CredentialsView: View {
                     row(provider)
                 }
             } header: {
-                Text(headerText)
+                SectionHead(headerText)
             } footer: {
                 // "Signing in to Claude is per machine: that one is a login the
                 // box performs" was true and is not any more. A machine has no
@@ -157,6 +157,8 @@ struct CredentialsView: View {
                             } label: {
                                 Label("Connect \(pending.label)", systemImage: "arrow.up.forward.app")
                             }
+                            // The flow's one step forward.
+                            .buttonStyle(.fleetPrimary)
                             .disabled(busy)
                         } else if let link = URL(string: url) {
                             // NUMBERED, because this flow does NOT come back:
@@ -184,6 +186,7 @@ struct CredentialsView: View {
                         // "Done" existed only so somebody could tell the app
                         // what it could have watched for itself.
                         Button("Cancel", role: .cancel) { clear() }
+                            .buttonStyle(.fleetQuiet)
                     } else {
                         Text(pending.isSignIn ? "2. Come back and paste the code" : "2. Come back and paste the token")
                             .fleetType(.micro)
@@ -207,6 +210,7 @@ struct CredentialsView: View {
                             SecureField(pending.isSignIn ? "Code" : "Token", text: $secret)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
+                                .fleetField()
                             // ONE TAP INSTEAD OF A LONG PRESS. PasteButton is
                             // user-initiated and consented by construction — it
                             // reads the clipboard only when tapped, so nothing
@@ -219,12 +223,15 @@ struct CredentialsView: View {
                             .buttonBorderShape(.capsule)
                         }
 
+                        // The flow's one step forward.
                         Button("3. Connect \(pending.label)") { Task { await link(pending) } }
+                            .buttonStyle(.fleetPrimary)
                             .disabled(secret.isEmpty || busy)
                         Button("Cancel", role: .cancel) { clear() }
+                            .buttonStyle(.fleetQuiet)
                     }
                 } header: {
-                    Text(pending.label)
+                    SectionHead(pending.label)
                 } footer: {
                     // `host` is optional now that this screen is fleet-wide, and
                     // interpolating an optional renders `Optional("deb132")` to
@@ -240,11 +247,8 @@ struct CredentialsView: View {
                 Section { Text(result).fleetType(.bodySmall) }
             }
         }
-        // The design's ground, and the rows on the card colour, so this screen
-        // belongs to the same app as the one that pushed it.
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        // The design's page: its ground, and rows on it with a hairline between.
+        .fleetPage()
         .navigationTitle(linkedOnly ? "Linked on machines" : onlyClaude ? "Claude" : "Credentials")
         // A dialog rather than a picker in the row: this is a one-off choice
         // that starts something, not a setting to leave sitting there. The
@@ -317,7 +321,7 @@ struct CredentialsView: View {
                 }
             }
             .fleetType(.micro)
-            .buttonStyle(.borderless)
+            .buttonStyle(.fleetQuiet)
             .disabled(busy)
 
             // THE REST, once there is any: the account's usage, the scopes it

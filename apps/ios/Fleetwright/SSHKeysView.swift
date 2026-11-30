@@ -58,24 +58,26 @@ struct SSHKeysView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .frame(minHeight: 120)
+                    .fleetField()
                     .accessibilityLabel("Your SSH public keys, one a line")
                 if !notKeys.isEmpty {
                     Text("Only public keys, one a line, starting ssh-ed25519, ssh-rsa or ecdsa-sha2. This line is not one: \(notKeys[0].prefix(40))")
                         .fleetType(.label).foregroundStyle(Design.Palette.bad)
                 }
+                // The page's one step forward.
                 Button(busy ? "Keeping…" : "Keep in your vault") { Task { await keep() } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy || lines.isEmpty || !notKeys.isEmpty)
-                    .frame(minHeight: 44)
                 if keptAt != nil {
                     Button("Forget them", role: .destructive) { Task { await forget() } }
+                        .buttonStyle(.fleetQuiet)
                         .disabled(busy)
-                        .frame(minHeight: 44)
                 }
                 if !message.isBlank {
                     Text(message).fleetType(.label).foregroundStyle(failed ? Design.Palette.bad : Design.Palette.ink)
                 }
             } header: {
-                Text("SSH keys").fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                SectionHead("SSH keys")
             } footer: {
                 Text("A machine made on your hypervisor after you keep them lets you in as fleetwright, with sudo: "
                      + "ssh fleetwright@ and its address, on its page under Machines. Machines already running keep what they were made with.")
@@ -88,18 +90,16 @@ struct SSHKeysView: View {
                     Text(TerminalWords.phoneKept).fleetType(.label).foregroundStyle(Design.Palette.inkDim)
                 } else if phoneKept == false {
                     Button(busy ? TerminalWords.adding : TerminalWords.addKey) { Task { await addPhoneKey() } }
+                        .buttonStyle(.fleetQuiet)
                         .disabled(busy)
-                        .frame(minHeight: 44)
                 }
             } header: {
-                Text(TerminalWords.phoneHeader).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+                SectionHead(TerminalWords.phoneHeader)
             } footer: {
                 Text(TerminalWords.phoneFooter)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("SSH keys")
         .task { await load() }
     }

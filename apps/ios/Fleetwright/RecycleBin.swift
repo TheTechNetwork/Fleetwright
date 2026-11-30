@@ -18,16 +18,17 @@ struct RecycleBinView: View {
 
     @State private var busy: String?
     @State private var result = ""
-    @State private var purgeTarget: (host: String, name: String)?
+    /// The binned session whose page is open.
+    @State private var opened: BinEntry?
 
     /// Everything binned anywhere, soonest to go first. Flattened across hosts
     /// on purpose: the deadline is what somebody is deciding on, and which
     /// machine holds the volume is a detail they can see but need not sort by.
-    private var items: [(host: String, item: Fleet.Binned, restorable: Bool)] {
+    private var items: [BinEntry] {
         hosts
             .flatMap { host in
                 (host.health?.bin ?? []).map {
-                    (host: host.hostId, item: $0, restorable: host.health?.mayRestore($0, as: settings.signedInAs) ?? true)
+                    BinEntry(host: host.hostId, item: $0, restorable: host.health?.mayRestore($0, as: settings.signedInAs) ?? true)
                 }
             }
             .sorted { ($0.item.expiresAt ?? 0) < ($1.item.expiresAt ?? 0) }
@@ -47,44 +48,20 @@ struct RecycleBinView: View {
                     Text("Forgetting a session puts it here for seven days rather than deleting it. "
                          + "Its conversation and workspace are kept, and restoring brings both back.")
                 }
-            }
-
-            ForEach(items, id: \.item.name) { entry in
+            } else {
+                // A BINNED SESSION IS A ROW (ListRow) opening its page, where
+                // Restore and Delete now are. Nothing in the bin is asking:
+                // one about to go wears `attention` on its words, which say so.
                 Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(entry.item.title ?? entry.item.name).fleetType(.bodyStrong)
-                        Text(describeBinned(entry.item, on: entry.host))
-                            .fleetType(.micro)
-                            .foregroundStyle((entry.item.remaining ?? "").hasPrefix("goes")
-                                             ? Design.Palette.attention : Design.Palette.inkDim)
-                        HStack(spacing: 16) {
-                            // ONLY WHERE THE MACHINE TAKES IT FROM THIS PERSON
-                            // (C-2): one that pins its admins restores
-                            // somebody else's work for those admins alone
-                            // (HostHealth.mayRestore).
-                            if entry.restorable {
-                                Button("Restore") { Task { await act(entry.host, entry.item.name, restore: true) } }
-                            }
-                            Button("Delete now", role: .destructive) {
-                                purgeTarget = (entry.host, entry.item.name)
-                            }
+                    VStack(spacing: 0) {
+                        ForEach(items) { entry in
+                            if entry.id != items.first?.id { RowHairline() }
+                            ListRow(mark: "trash", tone: binTone(entry.item), name: entry.item.title ?? entry.item.name,
+                                    state: entry.item.remaining ?? "in the bin",
+                                    rest: describeBinned(entry.item, on: entry.host, withRemaining: false),
+                                    action: { opened = entry })
                         }
-                        .buttonStyle(.borderless)
-                        .disabled(busy != nil)
                     }
-                }
-            }
-
-            if let target = purgeTarget {
-                Section {
-                    Text("Delete \(target.name) for good?")
-                    Text("The conversation and the workspace go with it. This is the only step here that cannot be undone — forgetting was reversible, this is not.")
-                        .fleetType(.micro)
-                        .foregroundStyle(Design.Palette.inkDim)
-                    Button("Delete", role: .destructive) {
-                        Task { await act(target.host, target.name, restore: false) }
-                    }
-                    Button("Cancel", role: .cancel) { purgeTarget = nil }
                 }
             }
 
@@ -92,12 +69,13 @@ struct RecycleBinView: View {
                 Section { Text(result).fleetType(.label).foregroundStyle(Design.Palette.inkDim) }
             }
         }
-        // The design's ground, and the rows on the card colour, so this screen
-        // belongs to the same app as the one that pushed it.
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        // The design's page: its ground, and rows on it with a hairline between.
+        .fleetPage()
         .navigationTitle("Recycle bin")
+        .navigationDestination(item: $opened) { entry in
+            BinnedPage(entry: entry, busy: busy != nil,
+                       act: { restore in await act(entry.host, entry.item.name, restore: restore) })
+        }
     }
 
     @MainActor
@@ -116,17 +94,90 @@ struct RecycleBinView: View {
         } catch {
             result = error.localizedDescription
         }
-        purgeTarget = nil
         onChanged()
     }
 }
 
+/// One binned session, where it is, and whether this person may restore it.
+private struct BinEntry: Identifiable, Hashable {
+    let host: String
+    let item: Fleet.Binned
+    let restorable: Bool
+    var id: String { item.name }
+}
+
 /// "on deb132 · 6 days left". The machine is shown because a name can exist on
-/// two of them, not because anybody is choosing by it.
-private func describeBinned(_ item: Fleet.Binned, on host: String) -> String {
+/// two of them, not because anybody is choosing by it. A row leads with the
+/// time left, so it asks for the rest without it.
+private func describeBinned(_ item: Fleet.Binned, on host: String, withRemaining: Bool = true) -> String {
     var parts: [String] = []
     if item.title != nil { parts.append(item.name) }
     parts.append("on \(host)")
-    if let remaining = item.remaining { parts.append(remaining) }
+    if withRemaining, let remaining = item.remaining { parts.append(remaining) }
     return parts.joined(separator: " · ")
+}
+
+/// The time left in `attention` once it says it goes soon, and quiet before.
+private func binTone(_ item: Fleet.Binned) -> Color {
+    (item.remaining ?? "").hasPrefix("goes") ? Design.Palette.attention : Design.Palette.inkDim
+}
+
+/// One binned session: how long it has left, Restore where this person may,
+/// and Delete now, which asks first.
+private struct BinnedPage: View {
+    let entry: BinEntry
+    let busy: Bool
+    /// True restores; false deletes for good.
+    let act: (Bool) async -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        List {
+            Section {
+                Text(describeBinned(entry.item, on: entry.host))
+                    .fleetType(.body)
+                    .foregroundStyle((entry.item.remaining ?? "").hasPrefix("goes") ? Design.Palette.attention : Design.Palette.ink)
+                // ONLY WHERE THE MACHINE TAKES IT FROM THIS PERSON (C-2):
+                // one that pins its admins restores somebody else's work for
+                // those admins alone (HostHealth.mayRestore). Restoring is
+                // the page's one step forward.
+                if entry.restorable {
+                    Button("Restore") { Task { await finish(restore: true) } }
+                        .buttonStyle(.fleetPrimary)
+                        .disabled(busy)
+                }
+                Button("Delete now", role: .destructive) { confirmingDelete = true }
+                    .buttonStyle(.fleetQuiet)
+                    .disabled(busy)
+            }
+
+            if confirmingDelete {
+                Section {
+                    Text("Delete \(entry.item.name) for good?")
+                    Text("The conversation and the workspace go with it. This is the only step here that cannot be undone — forgetting was reversible, this is not.")
+                        .fleetType(.micro)
+                        .foregroundStyle(Design.Palette.inkDim)
+                    Button("Delete", role: .destructive) {
+                        Task { await finish(restore: false) }
+                    }
+                    .buttonStyle(.fleetQuiet)
+                    Button("Cancel", role: .cancel) { confirmingDelete = false }
+                        .buttonStyle(.fleetQuiet)
+                }
+            }
+        }
+        .fleetPage()
+        .navigationTitle(entry.item.title ?? entry.item.name)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Back to the bin once it is done, where the line under it says what
+    /// happened.
+    @MainActor
+    private func finish(restore: Bool) async {
+        await act(restore)
+        dismiss()
+    }
 }

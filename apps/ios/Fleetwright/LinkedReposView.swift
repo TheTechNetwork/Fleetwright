@@ -33,6 +33,9 @@ struct LinkedReposView: View {
     @State private var messages: [String: String] = [:]
     @State private var checks: [String: Fleet.LinkedRepoCheck] = [:]
 
+    /// The role whose page is open.
+    @State private var opened: String?
+
     var body: some View {
         Form {
             switch load {
@@ -55,61 +58,40 @@ struct LinkedReposView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await reload() } }
+                        .buttonStyle(.fleetQuiet)
                 }
             case .answered:
-                ForEach(linkedRoles, id: \.self) { role in
-                    roleSection(role)
+                // ONE ROW A ROLE, each opening its page. The three were three
+                // forms on one screen, each with its own Check and link, so
+                // the page had three next steps and said none of them louder.
+                // Now the list says what is linked, and a role's page is
+                // where it is linked, with its one button.
+                Section {
+                    VStack(spacing: 0) {
+                        ForEach(linkedRoles, id: \.self) { role in
+                            if role != linkedRoles.first { RowHairline() }
+                            ListRow(mark: links[role] != nil || (role == "runners" && fleetRunners != nil) ? "link" : "minus.circle",
+                                    tone: links[role] != nil || (role == "runners" && fleetRunners != nil) ? Design.Palette.ok : Design.Palette.inkDim,
+                                    name: linkedRoleTitle(role),
+                                    state: linkedRoleRowState(role, linked: links[role], fleetRunners: fleetRunners),
+                                    rest: links[role] ?? (role == "runners" ? fleetRunners ?? "" : ""),
+                                    action: { opened = role })
+                        }
+                    }
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Linked repositories")
         .task { await reload() }
         .refreshable { await reload() }
-    }
-
-    @ViewBuilder private func roleSection(_ role: String) -> some View {
-        Section {
-            Text(linkedRoleSentence(role))
-                .fleetType(.label)
-                .foregroundStyle(Design.Palette.inkDim)
-                .fixedSize(horizontal: false, vertical: true)
-            if links[role] == nil, let starter = linkedRoleStarter(role) {
-                Link("Create one from the starter", destination: starter)
-            }
-            TextField(linkedRoleField(role), text: draftBinding(role))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .textContentType(.URL)
-            Button(busy == role ? "Checking…" : "Check and link") { Task { await link(role) } }
-                .disabled(busy != nil || (drafts[role] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
-            if links[role] != nil {
-                Button("Unlink", role: .destructive) { Task { await unlink(role) } }
-                    .disabled(busy != nil)
-            }
-            Text(describeLinkedRole(role, linked: links[role], fleetRunners: fleetRunners))
-                .fleetType(.label)
-                .foregroundStyle(Design.Palette.ink)
-            if let check = checks[role] {
-                Text(describeLinkedCheck(check))
-                    .fleetType(.labelMono)
-                    .foregroundStyle(check.ok ? Design.Palette.ink : Design.Palette.bad)
-            }
-            if let message = messages[role], !message.isBlank {
-                Text(message)
-                    .fleetType(.label)
-                    .foregroundStyle(checks[role]?.ok == false ? Design.Palette.bad : Design.Palette.ink)
-                    .textSelection(.enabled)
-            }
-        } header: {
-            Text(linkedRoleTitle(role)).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+        .navigationDestination(item: $opened) { role in
+            // BINDINGS, NOT COPIES: the page's button changes what this list
+            // holds, and the page shows what the check said as it says it.
+            LinkedRolePage(role: role, links: $links, fleetRunners: $fleetRunners, drafts: $drafts,
+                           busy: $busy, messages: $messages, checks: $checks,
+                           link: { await link($0) }, unlink: { await unlink($0) })
         }
-    }
-
-    private func draftBinding(_ role: String) -> Binding<String> {
-        Binding(get: { drafts[role] ?? "" }, set: { drafts[role] = $0 })
     }
 
     @MainActor
@@ -161,6 +143,71 @@ struct LinkedReposView: View {
     }
 }
 
+/// One role's page: what it is for, the field, and its one button.
+private struct LinkedRolePage: View {
+    let role: String
+    @Binding var links: [String: String]
+    @Binding var fleetRunners: String?
+    @Binding var drafts: [String: String]
+    @Binding var busy: String?
+    @Binding var messages: [String: String]
+    @Binding var checks: [String: Fleet.LinkedRepoCheck]
+    let link: (String) async -> Void
+    let unlink: (String) async -> Void
+
+    var body: some View {
+        Form {
+            Section {
+                Text(linkedRoleSentence(role))
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                if links[role] == nil, let starter = linkedRoleStarter(role) {
+                    Link("Create one from the starter", destination: starter)
+                        .frame(minHeight: 44)
+                }
+                TextField(linkedRoleField(role), text: draftBinding(role))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.URL)
+                    .fleetField()
+                // The page's one step forward.
+                Button(busy == role ? "Checking…" : "Check and link") { Task { await link(role) } }
+                    .buttonStyle(.fleetPrimary)
+                    .disabled(busy != nil || (drafts[role] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+                if links[role] != nil {
+                    Button("Unlink", role: .destructive) { Task { await unlink(role) } }
+                        .buttonStyle(.fleetQuiet)
+                        .disabled(busy != nil)
+                }
+                Text(describeLinkedRole(role, linked: links[role], fleetRunners: fleetRunners))
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.ink)
+                if let check = checks[role] {
+                    Text(describeLinkedCheck(check))
+                        .fleetType(.labelMono)
+                        .foregroundStyle(check.ok ? Design.Palette.ink : Design.Palette.bad)
+                }
+                if let message = messages[role], !message.isBlank {
+                    Text(message)
+                        .fleetType(.label)
+                        .foregroundStyle(checks[role]?.ok == false ? Design.Palette.bad : Design.Palette.ink)
+                        .textSelection(.enabled)
+                }
+            } header: {
+                SectionHead(linkedRoleTitle(role))
+            }
+        }
+        .fleetPage()
+        .navigationTitle(linkedRoleTitle(role))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func draftBinding(_ role: String) -> Binding<String> {
+        Binding(get: { drafts[role] ?? "" }, set: { drafts[role] = $0 })
+    }
+}
+
 /// The roles, in the order the screen draws them. Append only, like the
 /// protocol's: a role this app has never heard of is not drawn.
 let linkedRoles = ["archive", "runners", "templates"]
@@ -188,6 +235,13 @@ func linkedRoleSentence(_ role: String) -> String {
     default:
         return ""
     }
+}
+
+/// A role's row, in words: what applies, before the repository's name.
+func linkedRoleRowState(_ role: String, linked: String?, fleetRunners: String?) -> String {
+    if linked != nil { return "Linked" }
+    if role == "runners", fleetRunners != nil { return "Using the fleet's" }
+    return "Nothing linked"
 }
 
 /// The field's placeholder for a role.

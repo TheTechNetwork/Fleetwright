@@ -1126,9 +1126,11 @@ struct SessionKindsView: View {
                         TextField("Word", text: $kind.word)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
+                            .fleetField()
                         TextField("Title prefix (optional)", text: $kind.titlePrefix)
                             .fleetType(.label)
                             .foregroundStyle(Design.Palette.inkDim)
+                            .fleetField()
                         // HOW A START OF THIS KIND RUNS. The machine's setting
                         // saves no mode, so the machine's own setting decides;
                         // prompts on asks for them wherever it starts.
@@ -1167,24 +1169,23 @@ struct SessionKindsView: View {
                     idx.map { kinds[$0].id }.forEach(SessionKinds.remove)
                     kinds.remove(atOffsets: idx)
                 }
-                HStack {
-                    TextField("Add a word", text: $newWord)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    Button("Add") {
-                        let word = newWord.trimmingCharacters(in: .whitespaces)
-                        guard !word.isEmpty else { return }
-                        kinds.append(SessionKind(word: word))
-                        newWord = ""
-                        SessionKinds.save(kinds)
-                    }
-                    .disabled(newWord.trimmingCharacters(in: .whitespaces).isEmpty)
+                TextField("Add a word", text: $newWord)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .fleetField()
+                // The page's one step forward, under its field rather than
+                // beside it: a filled button the width of the page.
+                Button("Add") {
+                    let word = newWord.trimmingCharacters(in: .whitespaces)
+                    guard !word.isEmpty else { return }
+                    kinds.append(SessionKind(word: word))
+                    newWord = ""
+                    SessionKinds.save(kinds)
                 }
+                .buttonStyle(.fleetPrimary)
+                .disabled(newWord.trimmingCharacters(in: .whitespaces).isEmpty)
             } header: {
-                Text("Words")
-                    .fleetType(.section)
-                    .foregroundStyle(Design.Palette.ink)
-                    .textCase(nil)
+                SectionHead("Words")
             } footer: {
                 // What a word is for, and what a prefix does: the two things
                 // somebody adding one needs. The permissions sentence is under
@@ -1192,11 +1193,8 @@ struct SessionKindsView: View {
                 Text("Say \"start a dev session\". A prefix groups sessions: \"dev: refactor auth\".")
             }
         }
-        // The design's ground, and the rows on the card colour, so this screen
-        // belongs to the same app as the one that pushed it.
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        // The design's page: its ground, and rows on it with a hairline between.
+        .fleetPage()
         .navigationTitle("Session kinds")
         .task { profiles = (try? await Fleet(settings: settings).profiles()) ?? [] }
         // Saved on the way out rather than on every keystroke: this writes the

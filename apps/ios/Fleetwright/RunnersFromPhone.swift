@@ -246,8 +246,8 @@ struct YourVault: View {
             // ONE ROW PER SAVED CREDENTIAL: its name, one status word, and
             // its actions on the row. It was a sentence listing the names and
             // then a column of Test and Forget buttons under it, naming each
-            // again. Borderless, as on Credentials, so each button takes its
-            // own tap inside the row; the row itself is the 44pt target.
+            // again. Quiet buttons, as on Credentials, so each takes its own
+            // tap inside the row and is 44pt tall.
             //
             // TEST, BECAUSE SAVED IS NOT WORKS. A Claude token Claude had
             // revoked sat here as saved until a runner stopped at its first
@@ -281,7 +281,7 @@ struct YourVault: View {
                         .disabled(busy)
                 }
                 .frame(minHeight: 44)
-                .buttonStyle(.borderless)
+                .buttonStyle(.fleetQuiet)
             }
             ForEach(engineItemsOffered(engines: whoseEngines, kept: kept.items.map(\.name)), id: \.self) { name in
                 // SIGNED IN ON A MACHINE, for the two an engine signs in
@@ -317,27 +317,33 @@ struct YourVault: View {
         // so a machine can make the token here too, rather than a paste field
         // that wanted a computer from somebody holding a phone. Its own Forget
         // went: it was a second button doing what Forget Claude above does.
+        // Quiet here: the vault is a page of several things to keep, none of
+        // them its one next step.
         if let member {
-            ClaudeSetup(settings: settings, member: member) { Task { await reload() } }
+            ClaudeSetup(settings: settings, member: member, primary: false) { Task { await reload() } }
         } else {
-            ClaudeSetup(settings: settings) { Task { await reload() } }
+            ClaudeSetup(settings: settings, primary: false) { Task { await reload() } }
         }
 
         Button("Add GitHub") {
             act { try await vault.connect(fleet, provider: "github", for: whose) }
         }
+        .buttonStyle(.fleetQuiet)
         .disabled(busy)
         Button("Add Cloudflare") {
             act { try await vault.connect(fleet, provider: "cloudflare", for: whose) }
         }
+        .buttonStyle(.fleetQuiet)
         .disabled(busy)
 
         TextField("Secret name", text: $secretName)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
+            .fleetField()
         SecureField("Secret value", text: $secretValue)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
+            .fleetField()
         Button("Save secret") {
             act {
                 let text = try await vault.keepSecret(fleet, name: secretName, value: secretValue, for: whose)
@@ -346,6 +352,7 @@ struct YourVault: View {
                 return text
             }
         }
+        .buttonStyle(.fleetQuiet)
         .disabled(busy || secretName.isBlank || secretValue.isEmpty)
 
         if contents != nil {
@@ -365,6 +372,7 @@ struct YourVault: View {
                 Button("Remove", role: .destructive) {
                     act { try await vault.remove(fleet, grant: grant, for: whose) }
                 }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy)
             }
             if let member {
@@ -382,9 +390,7 @@ struct YourVault: View {
                                 VaultApproval(settings: settings, host: box, member: member)
                             }
                         }
-                        .scrollContentBackground(.hidden)
-                        .background(Design.Palette.bg)
-                        .listRowBackground(Design.Palette.card)
+                        .fleetPage()
                         .navigationTitle(box.hostId)
                         .navigationBarTitleDisplayMode(.inline)
                         // COMING BACK ASKS THE VAULT AGAIN. The page under
