@@ -30,7 +30,10 @@ test('iOS: the session list and the machine list move their cards, unless motion
 test('iOS: a status, the assurance line and a question change rather than swap', () => {
   // A row's mark becomes the next symbol, and its state words crossfade
   // (ListRow, Rows.swift: the row the session and machine lists share).
-  assert.match(IOS, /Image\(systemName: mark\)\s*(?:\/\/[^\n]*\s*)*\.contentTransition\(\.symbolEffect\(\.replace\)\)/);
+  // Comment lines may sit between the two, each matched whole and once: a
+  // pattern that let a comment's text and the space after it overlap is one
+  // a long run of slashes makes exponential.
+  assert.match(IOS, /Image\(systemName: mark\)\n(?:[ \t]*\/\/[^\n]*\n)*[ \t]*\.contentTransition\(\.symbolEffect\(\.replace\)\)/);
   assert.match(IOS, /Text\(state\)\s*\.contentTransition\(\.opacity\)/);
   assert.match(IOS, /\.animation\(Design\.Motion\.change, value: state\)/);
   assert.match(IOS, /\.animation\(Design\.Motion\.change, value: mark\)/);
