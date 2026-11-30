@@ -104,6 +104,18 @@ func approvalStateWords(state: String?, decidedBy: String?, mayAnswer: Bool) -> 
     }
 }
 
+/// The mark on an approval's row: the shape of where it stands, beside the
+/// words that say it.
+func approvalMark(_ state: String?) -> String {
+    switch state ?? "" {
+    case "waiting": return "hourglass"
+    case "approved", "used": return "checkmark.circle"
+    case "declined": return "xmark.circle"
+    case "expired": return "clock"
+    default: return "questionmark.circle"
+    }
+}
+
 /// What approving does, said before it is done: the reasons, each in the
 /// fleet's own sentence, and that it is for one start.
 func approvalConfirmWords(_ approval: Fleet.Approval) -> String {
@@ -343,6 +355,12 @@ struct ApprovalsView: View {
     @State private var finishedOpen = false
     /// Approve is waiting on its dialog for this one.
     @State private var approving: Fleet.Approval?
+    /// Decline's page is open for this one.
+    @State private var declining: Fleet.Approval?
+    /// The page of an approval that is not asking this person.
+    @State private var opened: Fleet.Approval?
+    /// The task a card's Task opened, by id.
+    @State private var openedTask: String?
     @State private var busy = false
     @State private var result = ""
     @State private var failed = false
@@ -371,6 +389,7 @@ struct ApprovalsView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await reload() } }
+                        .buttonStyle(.fleetQuiet)
                 }
             case .absent:
                 // NOT A FAILURE, AND NOT "NONE". The fleet answered with no
@@ -407,13 +426,21 @@ struct ApprovalsView: View {
                 rulesSection
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Approvals")
         .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
         .refreshable { await reload() }
+        // EVERY PAGE FROM HERE IS PUSHED FROM A BUTTON'S STATE. A link inside
+        // a card in a list row makes the whole row the link, and Approve
+        // beside it with it.
+        .navigationDestination(item: $declining) { approval in
+            ApprovalDeclineView(settings: settings, approval: approval) { reply in
+                show(reply)
+            }
+        }
+        .navigationDestination(item: $opened) { approval in approvalPage(approval) }
+        .navigationDestination(item: $openedTask) { id in TaskView(settings: settings, id: id) }
         // APPROVE ASKS ONCE, with the reasons in front of it and what an
         // approval is good for.
         .confirmationDialog(
@@ -428,9 +455,11 @@ struct ApprovalsView: View {
         }
     }
 
-    /// The ones asking this person, each a section of the same shape with
-    /// its two answers under it. With none, the page says so in the calm
-    /// colour: nothing waiting is the answer most people open this for.
+    /// The ones asking this person, each a card with the attention ring and
+    /// its two answers on it, above everything calm: these are the only
+    /// things on the page asking a question. With none, the page says so in
+    /// the calm colour: nothing waiting is the answer most people open this
+    /// for.
     @ViewBuilder private var waitingSections: some View {
         if onYou.isEmpty {
             Section {
@@ -438,52 +467,83 @@ struct ApprovalsView: View {
                     .fleetType(.label)
                     .foregroundStyle(Design.Palette.inkDim)
             } header: {
-                approvalsSectionHead("Waiting on you")
+                SectionHead("Waiting on you")
             }
         }
         ForEach(Array(onYou.enumerated()), id: \.element.id) { index, approval in
             Section {
-                facts(approval)
-                taskLink(approval)
-                if approvalWaitsOnYou(approval) {
-                    Button("Approve") { approving = approval }
-                        .disabled(busy)
-                        .frame(minHeight: 44)
-                    NavigationLink("Decline") {
-                        ApprovalDeclineView(settings: settings, approval: approval) { reply in
-                            show(reply)
+                VStack(alignment: .leading, spacing: Design.Space.insideTight) {
+                    facts(approval)
+                    taskButton(approval)
+                    if approvalWaitsOnYou(approval) {
+                        // Both quiet: a page with several cards would
+                        // otherwise have several filled buttons.
+                        HStack(spacing: Design.Space.groupTight) {
+                            Button("Approve") { approving = approval }
+                                .disabled(busy)
+                            Button("Decline") { declining = approval }
+                                .disabled(busy)
                         }
+                        .buttonStyle(.fleetQuiet)
                     }
-                    .disabled(busy)
                 }
+                .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
+                .fleetRow()
             } header: {
-                if index == 0 { approvalsSectionHead("Waiting on you") }
+                if index == 0 { SectionHead("Waiting on you") }
             }
         }
     }
 
-    /// This person's own asks that somebody else has still to answer.
+    /// This person's own asks that somebody else has still to answer: rows
+    /// (ListRow), each opening its page. They ask somebody else, not this
+    /// person, so none is a card.
     @ViewBuilder private var askedSections: some View {
-        ForEach(Array(asked.enumerated()), id: \.element.id) { index, approval in
+        if !asked.isEmpty {
             Section {
-                facts(approval)
-                taskLink(approval)
+                approvalRows(asked)
             } header: {
-                if index == 0 { approvalsSectionHead("Your asks") }
+                SectionHead("Your asks")
             }
         }
     }
 
-    /// Approved, declined, used and run out, behind one row.
+    /// Approved, declined, used and run out, behind one row, as rows.
     @ViewBuilder private var finishedSection: some View {
         Section {
             DisclosureGroup("Finished", isExpanded: $finishedOpen) {
-                ForEach(finished) { approval in
-                    facts(approval)
-                    taskLink(approval)
-                }
+                approvalRows(finished)
             }
         }
+    }
+
+    /// Calm approvals as rows with a hairline between: what is asked for,
+    /// where it stands in words, and who asked. The mark is the shape of
+    /// where it stands; the tone stays quiet, since none of these is asking.
+    private func approvalRows(_ list: [Fleet.Approval]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(list) { approval in
+                if approval.id != list.first?.id { RowHairline() }
+                ListRow(mark: approvalMark(approval.state), tone: Design.Palette.inkDim,
+                        name: approvalAskWords(approval),
+                        state: approvalStateWords(state: approval.state, decidedBy: approval.decidedBy, mayAnswer: approval.mayAnswer == true),
+                        rest: approvalAskedLine(by: approval.askedBy, at: taskTime(approval.askedAt)),
+                        action: { opened = approval })
+            }
+        }
+    }
+
+    /// One approval's page: the same facts, and its task.
+    private func approvalPage(_ approval: Fleet.Approval) -> some View {
+        Form {
+            Section {
+                facts(approval)
+                taskLink(approval)
+            }
+        }
+        .fleetPage()
+        .navigationTitle(approvalAskWords(approval))
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     /// WHAT NEEDS APPROVAL, one tap away, as Routing is from Organization.
@@ -531,6 +591,16 @@ struct ApprovalsView: View {
         }
         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+
+    /// The task on a card, as a button: a link inside a card in a list row
+    /// would make the whole card the link. The id is read as a task's id or
+    /// not at all.
+    @ViewBuilder private func taskButton(_ approval: Fleet.Approval) -> some View {
+        if let task = approval.task, let id = taskPageId(taskPagePrefix + task) {
+            Button("Task \(id)") { openedTask = id }
+                .buttonStyle(.fleetQuiet)
+        }
     }
 
     /// The task a start is on, which opens that task's page. The id is read
@@ -614,6 +684,7 @@ struct ApprovalDeclineView: View {
             Section {
                 TextField("Why, if you want to say", text: $note, axis: .vertical)
                     .lineLimit(3...8)
+                    .fleetField()
                     .accessibilityLabel("Note")
                 // Over the limit it takes the error colour, and the line
                 // itself says by how much: never the colour alone.
@@ -623,15 +694,16 @@ struct ApprovalDeclineView: View {
                     .fleetType(.micro)
                     .foregroundStyle(noteBytes > approvalNoteLimit ? Design.Palette.bad : Design.Palette.inkDim)
             } header: {
-                approvalsSectionHead("Note")
+                SectionHead("Note")
             } footer: {
                 Text("Optional. The note is told to the person who asked.")
             }
 
             Section {
+                // The page's one step forward.
                 Button(busy ? "Declining…" : "Decline") { Task { await send() } }
                     .disabled(busy || noteBytes > approvalNoteLimit)
-                    .frame(minHeight: 44)
+                    .buttonStyle(.fleetPrimary)
                 if !result.isBlank {
                     Text(result)
                         .fleetType(.label)
@@ -641,9 +713,7 @@ struct ApprovalDeclineView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle(approvalAskWords(approval))
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -734,6 +804,7 @@ struct BudgetSettingsView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await reload() } }
+                        .buttonStyle(.fleetQuiet)
                 }
             case .absent:
                 // NOT A FAILURE, AND NOT "COUNT ONLY". No choice is drawn
@@ -756,9 +827,7 @@ struct BudgetSettingsView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("What needs approval")
         .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
@@ -793,7 +862,7 @@ struct BudgetSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            approvalsSectionHead("When a member is past its budget")
+            SectionHead("When a member is past its budget")
         } footer: {
             Text(budgetCountingLine)
         }
@@ -873,7 +942,7 @@ struct BudgetSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            approvalsSectionHead("Before a start")
+            SectionHead("Before a start")
         }
     }
 
@@ -896,14 +965,13 @@ struct BudgetSettingsView: View {
                         Button("Remove", role: .destructive) { remove(kind) }
                             .accessibilityLabel("Remove \(kind)")
                             .disabled(busy)
-                            .frame(minHeight: 44)
                     }
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.fleetQuiet)
                 .frame(minHeight: 44)
             }
         } header: {
-            approvalsSectionHead("Kinds of work that need approval")
+            SectionHead("Kinds of work that need approval")
         } footer: {
             Text("A start on a task of one of these kinds waits for approval.")
         }
@@ -919,10 +987,11 @@ struct BudgetSettingsView: View {
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .fleetField()
                 }
                 Button("Add the kind") { add() }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy || newKind.isBlank)
-                    .frame(minHeight: 44)
             } else {
                 Text("That is all \(budgetWorkTypeLimit). Remove one to add another.")
                     .fleetType(.label)
@@ -936,9 +1005,10 @@ struct BudgetSettingsView: View {
 
     @ViewBuilder private var saveSection: some View {
         Section {
+            // The page's one step forward: sending the draft.
             Button(busy ? "Saving…" : "Save") { Task { await save() } }
+                .buttonStyle(.fleetPrimary)
                 .disabled(busy || !changed)
-                .frame(minHeight: 44)
             // A DRAFT IS NOT THE FLEET'S SETTING, and the page says which
             // one is on the screen.
             if changed {
@@ -1066,6 +1136,7 @@ struct MemberPageByID: View {
                     .foregroundStyle(Design.Palette.inkDim)
                     .textSelection(.enabled)
                 Button("Try again") { Task { await reload() } }
+                    .buttonStyle(.fleetQuiet)
                     .frame(minHeight: 44)
             }
             .padding(Design.Space.page)
@@ -1094,8 +1165,4 @@ struct MemberPageByID: View {
             load = .failed(error.localizedDescription)
         }
     }
-}
-
-private func approvalsSectionHead(_ text: String) -> some View {
-    Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
 }

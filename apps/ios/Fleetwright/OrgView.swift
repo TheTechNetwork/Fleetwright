@@ -67,6 +67,8 @@ struct OrgView: View {
     /// What filing everybody did, in words, and whether the vault refused any.
     @State private var filedReport = ""
     @State private var filedRefused = false
+    /// The member whose page is open, by id.
+    @State private var opened: String?
 
     private var isAdmin: Bool { you?.admin == true }
     private var manages: [String] { you?.manages ?? [] }
@@ -98,6 +100,7 @@ struct OrgView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await reload() } }
+                        .buttonStyle(.fleetQuiet)
                 }
             case .answered:
                 if !team.isEmpty { teamSection }
@@ -107,32 +110,35 @@ struct OrgView: View {
                 if isAdmin { filesSection }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Organization")
         .task { await reload() }
         .refreshable { await reload() }
+        // ONE WAY TO A MEMBER'S PAGE, from either list: the row sets which.
+        .navigationDestination(item: $opened) { id in
+            if let member = members.first(where: { $0.id == id }) {
+                page(member)
+            }
+        }
     }
 
+    /// A TEAM MEMBER IS A ROW (ListRow): its name, then whether its vault
+    /// keeps a Claude sign-in, which is what a manager opens this to learn,
+    /// then its role. Kept is a check in `ok`; anything else is quiet, and
+    /// the words say which, "Not checked" included (C-5).
     @ViewBuilder private var teamSection: some View {
         Section {
-            ForEach(team) { member in
-                NavigationLink {
-                    page(member)
-                } label: {
-                    HStack(spacing: Design.Space.insideTight) {
-                        nameAndRole(member)
-                        Spacer(minLength: 0)
-                        Text(memberSignInWord(signIns[member.id]))
-                            .fleetType(.label)
-                            .foregroundStyle(signIns[member.id] == .kept ? Design.Palette.ink : Design.Palette.inkDim)
-                    }
-                    .frame(minHeight: 44)
+            VStack(spacing: 0) {
+                ForEach(team) { member in
+                    if member.id != team.first?.id { RowHairline() }
+                    ListRow(mark: signIns[member.id] == .kept ? "checkmark.circle" : "circle",
+                            tone: signIns[member.id] == .kept ? Design.Palette.ok : Design.Palette.inkDim,
+                            name: member.name, state: memberSignInWord(signIns[member.id]), rest: member.role,
+                            action: { opened = member.id })
                 }
             }
         } header: {
-            orgSectionHead("My team")
+            SectionHead("My team")
         }
     }
 
@@ -144,21 +150,19 @@ struct OrgView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
             // THE TREE, a report indented under whoever it reports to, and
-            // every row the same shape. Person or Agent is a word on the row,
-            // never a colour.
-            ForEach(orgRows(members)) { row in
-                NavigationLink {
-                    page(row.member)
-                } label: {
-                    HStack(spacing: Design.Space.insideTight) {
-                        nameAndRole(row.member)
-                        Spacer(minLength: 0)
-                        Text(memberKindWord(row.member.kind))
-                            .fleetType(.label)
-                            .foregroundStyle(Design.Palette.inkDim)
+            // every row the same shape (ListRow). Person or Agent is a word
+            // on the row, and its mark a shape, never a colour alone.
+            let rows = orgRows(members)
+            if !rows.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(rows) { row in
+                        if row.id != rows.first?.id { RowHairline() }
+                        ListRow(mark: row.member.kind == "person" ? "person" : "cpu",
+                                tone: Design.Palette.inkDim,
+                                name: row.member.name, state: memberKindWord(row.member.kind), rest: row.member.role,
+                                action: { opened = row.member.id })
+                            .padding(.leading, CGFloat(min(row.depth, 4)) * Design.Space.groupTight)
                     }
-                    .padding(.leading, CGFloat(min(row.depth, 4)) * Design.Space.groupTight)
-                    .frame(minHeight: 44)
                 }
             }
             if canAdd {
@@ -169,7 +173,7 @@ struct OrgView: View {
                 }
             }
         } header: {
-            orgSectionHead("Everyone")
+            SectionHead("Everyone")
         }
     }
 
@@ -191,12 +195,14 @@ struct OrgView: View {
                         .fleetType(.label)
                         .foregroundStyle(Design.Palette.ink)
                     Button("Become its first admin") { Task { await becomeFirstAdmin() } }
+                        .buttonStyle(.fleetQuiet)
                         .disabled(filingAll)
                 } else if mine {
                     Text(custodyWaitingLine(waiting.count))
                         .fleetType(.label)
                         .foregroundStyle(Design.Palette.ink)
                     Button(filingAll ? "Filing…" : fileAllLabel(waiting.count)) { Task { await fileAll() } }
+                        .buttonStyle(.fleetQuiet)
                         .disabled(filingAll)
                 } else if cannotTell {
                     Text("The vault could not be asked.")
@@ -207,6 +213,7 @@ struct OrgView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await askVault() } }
+                        .buttonStyle(.fleetQuiet)
                 }
                 if !filedReport.isBlank {
                     Text(filedReport)
@@ -216,7 +223,7 @@ struct OrgView: View {
                         .textSelection(.enabled)
                 }
             } header: {
-                orgSectionHead("Custody")
+                SectionHead("Custody")
             }
         }
     }
@@ -250,6 +257,7 @@ struct OrgView: View {
     @ViewBuilder private var filesSection: some View {
         Section {
             Button(fileBusy ? "Loading…" : "Export as files") { Task { await export() } }
+                .buttonStyle(.fleetQuiet)
                 .disabled(fileBusy)
             ForEach(files, id: \.name) { file in
                 HStack {
@@ -262,17 +270,18 @@ struct OrgView: View {
                         fileResult = "Copied \(file.name)."
                         fileFailed = false
                     }
-                    .frame(minHeight: 44)
                     .accessibilityLabel("Copy \(file.name)")
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.fleetQuiet)
             }
             TextField("Paste a member file", text: $importText, axis: .vertical)
                 .lineLimit(3...8)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .fleetType(.labelMono)
+                .fleetField()
             Button("Import a file") { Task { await importFile() } }
+                .buttonStyle(.fleetQuiet)
                 .disabled(fileBusy || importText.isBlank)
             if !fileResult.isBlank {
                 Text(fileResult)
@@ -281,20 +290,9 @@ struct OrgView: View {
                     .textSelection(.enabled)
             }
         } header: {
-            orgSectionHead("Files")
+            SectionHead("Files")
         } footer: {
             Text("Each member is one markdown file: the record, then the instructions. No credential is in one.")
-        }
-    }
-
-    private func nameAndRole(_ member: Fleet.Member) -> some View {
-        VStack(alignment: .leading, spacing: Design.Space.hair) {
-            Text(member.name)
-                .fleetType(.body)
-                .foregroundStyle(Design.Palette.ink)
-            Text(member.role)
-                .fleetType(.label)
-                .foregroundStyle(Design.Palette.inkDim)
         }
     }
 
@@ -555,9 +553,7 @@ struct MemberView: View {
             custodySection
             if mayEdit { removeSection }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle(shown.name)
         .navigationBarTitleDisplayMode(.inline)
         .task { await askVault() }
@@ -653,7 +649,7 @@ struct MemberView: View {
             }
             .frame(maxHeight: 240)
         } header: {
-            orgSectionHead("Instructions")
+            SectionHead("Instructions")
         } footer: {
             Text("Its sessions open with these.")
         }
@@ -678,8 +674,9 @@ struct MemberView: View {
                 }
             }
             if mayStart {
+                // The page's one obvious next step.
                 Button("Start a session as \(shown.name)") { starting = true }
-                    .frame(minHeight: 44)
+                    .buttonStyle(.fleetPrimary)
                 // A START THAT WAITS FOR APPROVAL, OR STOPPED AT A BUDGET:
                 // the fleet's sentence, and what can be done about it from
                 // here (RefusedStartView). Any other answer is the line it
@@ -714,6 +711,7 @@ struct MemberView: View {
                     .foregroundStyle(Design.Palette.inkDim)
                     .textSelection(.enabled)
                 Button("Try again") { Task { await askVault() } }
+                    .buttonStyle(.fleetQuiet)
             case .answered(let org):
                 custodyRows(org)
             }
@@ -724,7 +722,7 @@ struct MemberView: View {
                     .textSelection(.enabled)
             }
         } header: {
-            orgSectionHead("Custody")
+            SectionHead("Custody")
         }
     }
 
@@ -741,6 +739,7 @@ struct MemberView: View {
                 Button("Become its first admin") {
                     act { try await vault.fileOrgAdmin(fleet, address: me) }
                 }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy)
             }
         } else if filed.map({ custodyDiffers($0, shown) }) ?? true {
@@ -769,6 +768,7 @@ struct MemberView: View {
                                                       reportsTo: shown.reportsTo, managers: shown.managers ?? [])
                     }
                 }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy)
             }
         }
@@ -786,7 +786,7 @@ struct MemberView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if address == me || org.youAdmin {
                         Button("Stop managing their credentials", role: .destructive) { stopping = address }
-                        .frame(minHeight: 44)
+                        .buttonStyle(.fleetQuiet)
                         .disabled(busy)
                     }
                 }
@@ -834,7 +834,7 @@ struct MemberView: View {
                 }
             }
             .frame(minHeight: 44)
-            .buttonStyle(.borderless)
+            .buttonStyle(.fleetQuiet)
         }
         if filed.may.contains(me) {
             LabeledContent("Fleet address") {
@@ -844,6 +844,7 @@ struct MemberView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.emailAddress)
+                    .fleetField()
             }
             Button("Add custodian") {
                 let address = newCustodian.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -853,6 +854,7 @@ struct MemberView: View {
                     return said
                 }
             }
+            .buttonStyle(.fleetQuiet)
             .disabled(busy || !newCustodian.contains("@"))
         }
     }
@@ -860,6 +862,7 @@ struct MemberView: View {
     @ViewBuilder private var removeSection: some View {
         Section {
             Button("Remove member", role: .destructive) { removing = true }
+                .buttonStyle(.fleetQuiet)
                 .disabled(busy)
             if !removeResult.isBlank {
                 Text(removeResult)
@@ -1138,18 +1141,20 @@ struct MemberForm: View {
             Section {
                 TextField("What this member is for", text: $about, axis: .vertical)
                     .lineLimit(2...5)
+                    .fleetField()
                 field("Work types", text: $workTypes, prompt: "backend, review")
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             } header: {
-                orgSectionHead("Description")
+                SectionHead("Description")
             }
 
             Section {
                 TextField("What its sessions open with", text: $instructions, axis: .vertical)
                     .lineLimit(4...12)
+                    .fleetField()
             } header: {
-                orgSectionHead("Instructions")
+                SectionHead("Instructions")
             } footer: {
                 Text("Its sessions open with these, before the task.")
             }
@@ -1160,7 +1165,7 @@ struct MemberForm: View {
             Section {
                 MemberEnginesEditor(engines: $engines)
             } header: {
-                orgSectionHead("Engines")
+                SectionHead("Engines")
             } footer: {
                 Text("A session starts on the first of these its machine runs, and moves to the next when one stops at its limit.")
             }
@@ -1170,7 +1175,7 @@ struct MemberForm: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             } header: {
-                orgSectionHead("Where it runs")
+                SectionHead("Where it runs")
             }
 
             Section {
@@ -1194,7 +1199,9 @@ struct MemberForm: View {
             Section {
                 // Not sent with no engine, or with an OpenCode that names
                 // no model: the row under Engines says what is missing.
+                // The page's one step forward.
                 Button(busy ? "Saving…" : "Save") { Task { await save() } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy || name.isBlank || role.isBlank || memberEnginesToSend(engines).list == nil)
                 if !result.isBlank {
                     Text(result)
@@ -1204,9 +1211,7 @@ struct MemberForm: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle(existing.map { "Edit \($0.name)" } ?? "Add a member")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1216,6 +1221,7 @@ struct MemberForm: View {
         LabeledContent(label) {
             TextField(prompt.isEmpty ? label : prompt, text: text)
                 .multilineTextAlignment(.trailing)
+                .fleetField()
         }
     }
 
@@ -1302,16 +1308,10 @@ struct MemberCredentialsView: View {
                 YourVault(settings: settings, member: member)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("\(member.name)'s credentials")
         .navigationBarTitleDisplayMode(.inline)
     }
-}
-
-private func orgSectionHead(_ text: String) -> some View {
-    Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
 }
 
 /// What a team member's vault said about a Claude sign-in: whether it keeps
