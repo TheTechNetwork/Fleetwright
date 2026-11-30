@@ -212,6 +212,56 @@ prompt — swaps its hairline ring for the tone the headline is already carrying
 Everything else keeps the hairline. Calm recedes, trouble comes forward, and
 neither depends on the colour being seen.
 
+### A card means something is asking
+
+A session with a question up, a machine that needs a look or that nobody can
+hear from, the assurance line: those are cards. Everything calm is a **row** on the page's own ground, with no
+fill, no shadow and no ring:
+
+```
+[mark]  The name a person recognises                    ›
+        State in words · where · how long
+```
+
+The mark is a shape, the state is a word and leads the second line, and the
+tone only agrees with them (never colour alone, `psychology.md` §5). A row
+opens its page and carries no buttons.
+
+It was cards all the way down. Every session on both phones was the same tall
+card with its own Stop and Remote Control, and every machine was a card too, so
+a calm fleet of eight was eight control panels and the one asking differed from
+the rest by a ring. *Calm recedes, trouble comes forward* was the rule and the
+list did half of it. Now the only objects with weight on a list are the ones
+that want something, and eight calm sessions fit where three did.
+
+**A machine that has gone quiet is not calm.** It stays a card with the ring,
+whether it was revoked or simply stopped reporting, because "I cannot hear
+this machine" filed under calm is the silence `psychology.md` §7 warns about.
+A row is a reporting machine with nothing to say for itself.
+
+**Rows have one hairline between them**, in the `ring` colour, never above the
+first or below the last. That is a list's separator, not a card's border, and
+"cards have no borders" above stays true: a row is not a card.
+
+**The words on a row are `stateSentence`** on both phones ("Working", "Quiet
+for 20m", "Waiting for you · 12m"), the same words the console uses. The
+registry's own status string (`running`, `awaiting-input`) was on every card's
+chip and is no longer shown to a person anywhere.
+
+**The marks.** iOS uses SF Symbols. Android has no icon set and the console
+ships no font, so both use the console's glyphs in the monospace face
+(`src/web/console/state.js`): `!` waiting, `>` working, `.` at its prompt, `=`
+stopped, `o` ended, `x` broken, `+` a healthy machine, `?` not sure.
+
+**A session's page is its screen, with the reply under the thumb.** The pane
+is the body of the page. The bottom edge holds, always and only, the way to
+reply: the question and its answers when it is asking, Remote Control when it
+is running and not asking, Resume when it is stopped. Where there is nothing
+to reply with there is no dock. Stop, Files, Output and Forget are a line of
+plain actions under the pane, and they are on this page only: the list's cards
+used to carry Stop and Resume, which is one tap fewer and a list where every
+row is a control panel.
+
 **Where shadows are not painted, the borders come back.** Forced-colours mode on
 the web drops every `box-shadow`, and a borderless card there is three panes of
 text running together. `@media (forced-colors: active)` puts a border back, and
@@ -291,16 +341,19 @@ the record here.
 Every screen in both apps is now on the palette, the scale and the spacing
 steps. What differs is how far the *layout* was taken:
 
-**Rebuilt around the system** — the session list and the machine list on both
-phones. Borderless cards on the design's own ground, the 26pt/sp assurance card
-above them, a 22pt/sp question on the card that is asking one (and on the
-session's page, which used to set it smaller), hand-drawn status chips, 48dp/44pt
-option rows, and 44pt/48dp for the one primary action a card carries. A machine
-card is a button that opens its page; every card on that list is the same shape,
-and the attention ring is what says one is different. A pool's page (Machines →
-Hypervisors → the pool, `manage.md`) is built the same way: its pools, hosts,
-VMs and storage are one shape of card, and none wears a ring, because none of
-them is asking anything.
+**Rebuilt around the system** — the session list, the machine list and a
+session's page on both phones, and the console's session and machine lists.
+The 26pt/sp assurance card on the design's own ground, then a card for each
+thing that is asking (a 22pt/sp question, 48dp/44pt option rows, the attention
+ring), then rows for everything that is not. A session's page is its pane with
+the reply docked at the bottom edge; on Android it was a dialog and is a page.
+On the console the same order holds in the markup, so a phone, a keyboard and
+a screen reader all meet what needs a person before the machines.
+
+A pool's page (Machines → Hypervisors → the pool, `manage.md`) has not had
+this pass: its pools, hosts, VMs and storage are still one shape of card, none
+of them wearing a ring. By the rule above they should be rows, and that is the
+next screen to bring in line.
 
 **Restyled in place** — You, credentials, the machine page, a component's page
 on a pool, the start sheet, files, the recycle bin, session kinds. These are `Form`/`List` screens
