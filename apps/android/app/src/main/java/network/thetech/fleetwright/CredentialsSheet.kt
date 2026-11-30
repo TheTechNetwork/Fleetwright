@@ -181,27 +181,30 @@ fun CredentialsSheet(
             // The person is in a browser on somebody else's website and has
             // to know what they are coming back to do.
             p.url?.let { url ->
-                QuietButton(
-                    text = if (p.isAppFlow) "Connect ${p.label}"
-                    else if (p.isSignIn) "1. Open the sign-in page"
-                    else "1. Open ${p.label} and create the token",
-                    enabled = !busy,
-                    onClick = {
-                        // ONE TAP FOR A FLOW THAT COMES BACK. An app
-                        // authorization redirects to our own scheme when it is
-                        // done, so a Custom Tab can close itself and the
-                        // screen below refreshes — no step 2, and no "Done"
-                        // button asking somebody to report an event the app
-                        // already received.
-                        //
-                        // The paste route keeps ACTION_VIEW and its numbers.
-                        // It does NOT come back: there is a token to copy and
-                        // no redirect to wait for, so an in-app browser would
-                        // open a window that never closes itself.
-                        if (p.isAppFlow) WebAuth.open(context, url)
-                        else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                    },
-                )
+                // ONE TAP FOR A FLOW THAT COMES BACK. An app authorization
+                // redirects to our own scheme when it is done, so a Custom Tab
+                // can close itself and the screen below refreshes — no step 2,
+                // and no "Done" button asking somebody to report an event the
+                // app already received. It is the flow's one step, so it is
+                // the filled button.
+                //
+                // The paste route keeps ACTION_VIEW and its numbers. It does
+                // NOT come back: there is a token to copy and no redirect to
+                // wait for, so an in-app browser would open a window that
+                // never closes itself. Its step 1 is quiet; step 3 is filled.
+                val open: () -> Unit = {
+                    if (p.isAppFlow) WebAuth.open(context, url)
+                    else context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+                if (p.isAppFlow) {
+                    PrimaryButton(text = "Connect ${p.label}", enabled = !busy, onClick = open)
+                } else {
+                    QuietButton(
+                        text = if (p.isSignIn) "1. Open the sign-in page" else "1. Open ${p.label} and create the token",
+                        enabled = !busy,
+                        onClick = open,
+                    )
+                }
             }
             Hint(p.hint)
             // NO PASTE FIELD FOR AN APP FLOW, because there is nothing to
