@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -71,10 +69,11 @@ import kotlinx.coroutines.launch
  * has it as it was, though its VM is still shut down and started again, which
  * the sheet says before it asks for anything (XoWatchdogSheet).
  *
- * THE ROWS ARE THE MACHINES TAB'S CARDS: one shape (RHYTHM 1), the name at a
- * hostname's weight, the state word on the right in a tone that only agrees
- * with it, then what it is and the numbers behind how it is. No row wears a
- * ring: nothing here is asking anything.
+ * THE ROWS ARE THE MACHINES TAB'S ROWS (ListRow): one shape (RHYTHM 1), the
+ * name, then the state word in a tone that only agrees with it and what it
+ * is. None is a card: nothing in them is asking anything. What is a card is
+ * what asks: the status when it has stopped or needs setting up again, the
+ * routers when one is in trouble, and a router short of memory.
  *
  * THE FIRST LINE SAYS HOW CURRENT IT IS, in a row's words: Live while the
  * socket is open, Via a machine and when otherwise, and when it was last
@@ -160,11 +159,13 @@ internal fun PoolPage(
             // A heading over nothing promises what the pool does not have.
             if (rows.isNotEmpty()) {
                 SectionHead(Manage.Words.heading(kind))
-                Column(
-                    Modifier.animateContentSize(animationSpec = Design.Motion.settle<IntSize>(reduced) ?: snap()),
-                    verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
-                ) {
-                    rows.forEach { c -> ComponentRow(c, watch.snapshot) { showing = c.id } }
+                // ROWS ON THE PAGE'S GROUND, one hairline between: nothing
+                // here is asking anything, so nothing is a card (Rows.kt).
+                Column(Modifier.animateContentSize(animationSpec = Design.Motion.settle<IntSize>(reduced) ?: snap())) {
+                    rows.forEachIndexed { i, c ->
+                        if (i > 0) RowHairline()
+                        ComponentRow(c, watch.snapshot) { showing = c.id }
+                    }
                 }
             }
         }
@@ -173,9 +174,13 @@ internal fun PoolPage(
         val seen = watch.snapshot.list(Manage.Kind.POOL).map { it.name }
         val reconnect = XoReconnect.offered(admin, watch.phase == PoolWatch.Phase.Live, seen, pool.pools)
         if (admin == true) {
-            Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+            Column(Modifier.fillMaxWidth()) {
                 OpenRow(Manage.Words.changePolicy) { onChangePolicy() }
-                if (reconnect) OpenRow(Manage.Words.reconnectServers) { onReconnect() }
+                if (reconnect) {
+                    RowHairline()
+                    OpenRow(Manage.Words.reconnectServers) { onReconnect() }
+                }
+                RowHairline()
                 OpenRow(Manage.Words.addWatchdog) { onAddWatchdog() }
             }
         }
@@ -200,8 +205,16 @@ private fun StatusCard(watch: PoolWatch, masters: List<String>, onSetUpAgain: ((
     val tone = if (phase is PoolWatch.Phase.Stopped) Design.Palette.attention.now else Design.Palette.ink.now
     // Only where looking again could change the answer (C-2).
     val canLookAgain = phase == PoolWatch.Phase.Idle || (phase is PoolWatch.Phase.Stopped && phase.retry)
+    // A CARD ONLY WHILE IT IS ASKING: a stop, or access that only setting
+    // it up again can get. Otherwise how current the page is is its first
+    // line on the ground, the way a machine's page opens with its state.
+    val asking = phase is PoolWatch.Phase.Stopped || (watch.needsSetup && onSetUpAgain != null)
     Column(
-        Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(Design.Space.groupTight),
+        if (asking) {
+            Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now).padding(Design.Space.groupTight)
+        } else {
+            Modifier.fillMaxWidth()
+        },
         verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
     ) {
         AnimatedContent(
@@ -232,17 +245,13 @@ private fun StatusCard(watch: PoolWatch, masters: List<String>, onSetUpAgain: ((
             }
         }
         if (canLookAgain) {
-            OutlinedButton(onClick = { scope.launch { watch.start() } }, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(Manage.Words.lookAgain)
-            }
+            QuietButton(Manage.Words.lookAgain, onClick = { scope.launch { watch.start() } })
         }
         // THE REMEDY AS A BUTTON (§6): access this phone can only get by
         // setting the pool up again is offered as that, to an admin, rather
-        // than as an instruction inside the sentence.
+        // than as an instruction inside the sentence. The page's one step.
         if (watch.needsSetup && onSetUpAgain != null) {
-            OutlinedButton(onClick = onSetUpAgain, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(Manage.Words.setUpAgain)
-            }
+            PrimaryButton(Manage.Words.setUpAgain, onClick = onSetUpAgain)
         }
     }
 }
@@ -268,9 +277,11 @@ internal fun EdgeCard(e: Fleet.VmEdges?, empty: String, note: Pair<String, Boole
             Text(text, style = Design.Style.label, color = if (trouble) Design.Palette.attention.now else Design.Palette.inkDim.now)
         }
     }
+    // NOTHING READ, OR NONE THERE: the heading and what is known, on the
+    // page's ground. Nothing here can be opened, and nothing is asking.
     if (e == null || e.routers.isEmpty()) {
         Column(
-            Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(Design.Space.groupTight),
+            Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
         ) {
             Text(Manage.Words.edgeHeading, style = Design.Style.section, color = Design.Palette.ink.now, modifier = Modifier.semantics { heading() })
@@ -279,20 +290,61 @@ internal fun EdgeCard(e: Fleet.VmEdges?, empty: String, note: Pair<String, Boole
         }
         return
     }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .fleetCard(radius = Design.Radius.cardSmall)
-            .clickable(onClickLabel = "Opens the routers’ page", role = Role.Button, onClick = onOpen)
-            .heightIn(min = 48.dp)
-            .padding(Design.Space.groupTight),
-        verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
-    ) {
+    // A CARD ONLY WHEN A ROUTER IS IN TROUBLE (docs/design-system.md, "A card
+    // means something is asking"): one nobody reached, one whose way out is
+    // down, or what the hypervisor says of them in the attention tone. Then
+    // it wears the attention ring, and the whole card is the way in, as it
+    // was. Calm routers are rows on the ground, each the way in to the same
+    // page, the way a machine is on Machines.
+    val trouble = note?.second == true || e.routers.any { Manage.Words.edgeStatus(it.reached, it.problem, it.gateway, it.role).second }
+    if (trouble) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now)
+                .clickable(onClickLabel = "Opens the routers’ page", role = Role.Button, onClick = onOpen)
+                .heightIn(min = 48.dp)
+                .padding(Design.Space.groupTight),
+            verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+        ) {
+            Text(Manage.Words.edgeHeading, style = Design.Style.section, color = Design.Palette.ink.now, modifier = Modifier.semantics { heading() })
+            Text(Manage.Words.edgeRead(e.hostId, relative(e.at).toString()), style = Design.Style.label, color = Design.Palette.inkDim.now)
+            noteLine()
+            e.routers.forEach { r -> RouterSummary(r) }
+        }
+        return
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
         Text(Manage.Words.edgeHeading, style = Design.Style.section, color = Design.Palette.ink.now, modifier = Modifier.semantics { heading() })
         Text(Manage.Words.edgeRead(e.hostId, relative(e.at).toString()), style = Design.Style.label, color = Design.Palette.inkDim.now)
         noteLine()
-        e.routers.forEach { r -> RouterSummary(r) }
+        Column(Modifier.fillMaxWidth()) {
+            e.routers.forEachIndexed { i, r ->
+                if (i > 0) RowHairline()
+                RouterRow(r, onOpen)
+            }
+        }
     }
+}
+
+/**
+ * A calm router as a row (Rows.kt): its name, the one word for it, and its
+ * DNS after that, opening the routers' page. `+` for one that answers, `?`
+ * for one nothing has asked yet; one in trouble is never drawn here, it is
+ * on the card above.
+ */
+@Composable
+private fun RouterRow(r: Fleet.VmEdges.Router, onOpen: () -> Unit) {
+    val (word, _) = Manage.Words.edgeStatus(r.reached, r.problem, r.gateway, r.role)
+    val unknown = r.reached == null
+    ListRow(
+        mark = if (unknown) "?" else "+",
+        tone = if (unknown) Design.Palette.unsure.now else Design.Palette.ok.now,
+        name = r.name,
+        state = word,
+        rest = Manage.Words.edgeDnsLine(r.reached, r.dns, r.answered, r.blocked)?.first ?: "",
+        onOpen = onOpen,
+    )
 }
 
 /**
@@ -333,9 +385,9 @@ internal fun EdgeShortPrompt(e: Fleet.VmEdges?, onFix: (() -> Unit)?) {
         // is short, so it is named for the larger of what they need.
         val needs = short.mapNotNull { it.needs }.maxOrNull()
         if (onFix != null && needs != null) {
-            OutlinedButton(onClick = onFix, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(Manage.Words.edgeFix(needs))
-            }
+            // Quiet: the card's ring already brings it forward, and the
+            // pool's page may be offering its one filled step above it.
+            QuietButton(Manage.Words.edgeFix(needs), onClick = onFix)
             Text(HypervisorWords.MAKE_EDGE_AGAIN_FOOTER, style = Design.Style.label, color = Design.Palette.inkDim.now)
         }
     }
@@ -376,14 +428,17 @@ private fun EdgeReport(e: Fleet.VmEdges) {
     Column(verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
         Text(Manage.Words.edgeRead(e.hostId, relative(e.at).toString()), style = Design.Style.label, color = Design.Palette.inkDim.now)
         if (e.listening == false) Text(Manage.Words.edgeNotListening, style = Design.Style.label, color = Design.Palette.attention.now)
-        e.routers.forEach { r ->
-            Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(Design.Space.groupTight)) {
+        // Each router on the ground with a hairline between: this page is
+        // the numbers, and nothing on it is asking.
+        e.routers.forEachIndexed { i, r ->
+            if (i > 0) RowHairline()
+            Column(Modifier.fillMaxWidth().padding(vertical = Design.Space.insideTight)) {
                 RouterRows(r)
             }
         }
         if (e.events.isNotEmpty()) {
             Column(
-                Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(Design.Space.groupTight),
+                Modifier.fillMaxWidth().padding(top = Design.Space.insideTight),
                 verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
             ) {
                 Text(Manage.Words.edgeEvents, style = Design.Style.section, color = Design.Palette.ink.now, modifier = Modifier.semantics { heading() })
@@ -444,38 +499,36 @@ private fun RouterRows(r: Fleet.VmEdges.Router) {
     }
 }
 
-/** One component, as every row on this page is: the same shape whatever it is. */
+/**
+ * One component, as every row on this page is: the same shape whatever it is,
+ * and the one Machines and Sessions use (ListRow, Rows.kt). A VM or a host
+ * leads with its state word, which crossfades when it changes, and says what
+ * it is after it; a pool or a storage has no state, so what it is leads and
+ * its numbers follow. The rest of the numbers are on its page.
+ *
+ * The marks are the console's: `+` running, `=` stopped, suspended or
+ * paused, `!` in maintenance mode (somebody chose it and should not forget),
+ * `?` not known. A pool or a storage, which has no state to mark, gets `.`
+ * in the dim tone.
+ */
 @Composable
 private fun ComponentRow(c: Manage.Component, s: Manage.Snapshot, onClick: () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .fleetCard(radius = Design.Radius.cardSmall)
-            .clickable(onClickLabel = "Opens its page", role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(Design.Space.groupTight),
-        verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(c.name, style = Design.Style.bodyStrong, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
-            Manage.stateWords(c)?.let { word -> StateWord(word, c.state) }
-        }
-        Text(Manage.what(c, s), style = Design.Style.label, color = Design.Palette.inkDim.now)
-        Text(Manage.numbers(c, s), style = Design.Style.micro, color = Design.Palette.inkDim.now)
+    val word = Manage.stateWords(c)
+    val (mark, tone) = when {
+        word == null -> "." to Design.Palette.inkDim.now
+        c.state == Manage.State.RUNNING -> "+" to manageTone(c.state)
+        c.state == Manage.State.MAINTENANCE -> "!" to manageTone(c.state)
+        c.state == null -> "?" to manageTone(c.state)
+        else -> "=" to manageTone(c.state)
     }
-}
-
-/** A state word that crossfades when it changes: news, so it moves, and nothing else about it does. */
-@Composable
-private fun StateWord(word: String, state: Manage.State?) {
-    val tone = manageTone(state)
-    AnimatedContent(
-        targetState = word,
-        transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
-        label = "state word",
-    ) { w ->
-        Text(w, style = Design.Style.label, color = tone)
-    }
+    ListRow(
+        mark = mark,
+        tone = tone,
+        name = c.name,
+        state = word ?: Manage.what(c, s),
+        rest = if (word != null) Manage.what(c, s) else Manage.numbers(c, s),
+        onOpen = onClick,
+    )
 }
 
 /**
@@ -574,31 +627,41 @@ private fun ComponentPage(watch: PoolWatch, id: String, onDismiss: () -> Unit) {
         }
         val s = watch.snapshot
 
+        // A PAGE OF ONE THING: its facts as rows on the ground, label and
+        // value, a hairline between, then what it can do as quiet buttons.
         SectionHead(Manage.Words.whatItIs)
-        Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+        Column(Modifier.fillMaxWidth()) {
             Fact("Kind", Manage.Words.kindTitle(c.kind))
+            RowHairline()
             Fact("Where", Manage.what(c, s))
-            if (c.kind == Manage.Kind.VM || c.kind == Manage.Kind.HOST) Fact("Address", c.address ?: "Unknown")
+            if (c.kind == Manage.Kind.VM || c.kind == Manage.Kind.HOST) {
+                RowHairline()
+                Fact("Address", c.address ?: "Unknown")
+            }
         }
 
         SectionHead(Manage.Words.howItIs)
-        Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
-            Manage.stateWords(c)?.let { Fact("State", it, manageTone(c.state)) }
+        Column(Modifier.fillMaxWidth()) {
+            Manage.stateWords(c)?.let {
+                Fact("State", it, manageTone(c.state))
+                RowHairline()
+            }
             Text(
                 Manage.numbers(c, s),
                 style = Design.Style.label,
                 color = Design.Palette.ink.now,
                 modifier = Modifier.heightIn(min = 48.dp).padding(vertical = Design.Space.inside),
             )
-            if (c.kind == Manage.Kind.VM) s.attachedDisks(c.id).forEach { d -> Fact(d.name, Manage.diskLine(d, s)) }
+            if (c.kind == Manage.Kind.VM) s.attachedDisks(c.id).forEach { d ->
+                RowHairline()
+                Fact(d.name, Manage.diskLine(d, s))
+            }
         }
 
         // THE CONSOLE, for a running VM. Read through one of your machines,
         // it opens through one too (ConsoleTunnel), the TLS still this phone's.
         if (c.kind == Manage.Kind.VM && c.state == Manage.State.RUNNING && !c.holder && watch.phase == PoolWatch.Phase.Live) {
-            Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
-                OpenRow(Manage.Words.console) { console = true }
-            }
+            OpenRow(Manage.Words.console) { console = true }
         }
 
         SectionHead(Manage.Words.whatItCanDo)
@@ -615,19 +678,22 @@ private fun ComponentPage(watch: PoolWatch, id: String, onDismiss: () -> Unit) {
             offered.isEmpty() && !resize && !needsStopped && disks.isEmpty() -> Hint(Manage.Words.nothingOffered)
             else -> {
                 offered.forEach { a ->
-                    OutlinedButton(onClick = { tap(a, c) }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(a.label, color = if (a.cost == Manage.Cost.DESTRUCTIVE) Design.Palette.bad.now else Design.Palette.accent.now)
-                    }
+                    QuietButton(
+                        a.label,
+                        onClick = { tap(a, c) },
+                        enabled = !busy,
+                        destructive = a.cost == Manage.Cost.DESTRUCTIVE,
+                    )
                 }
                 if (resize) {
                     // One tap: a size can be set back.
                     Counter("$cpus vCPU${if (cpus == 1) "" else "s"}", !busy, cpus > 1, cpus < 64, { cpus-- }, { cpus++ })
                     Counter("$memoryGib GiB of memory", !busy, memoryGib > 1, memoryGib < 512, { memoryGib-- }, { memoryGib++ })
-                    OutlinedButton(
+                    QuietButton(
+                        Manage.Words.resizeButton(cpus, memoryGib),
                         onClick = { perform(Run.Resize(cpus, memoryGib)) },
                         enabled = !busy && !(cpus == c.cpus && memoryGib.toLong() * Manage.GIB == c.memory),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(Manage.Words.resizeButton(cpus, memoryGib)) }
+                    )
                 } else if (needsStopped) {
                     Hint(Manage.Words.tuneNeedsStopped)
                 }
@@ -636,14 +702,14 @@ private fun ComponentPage(watch: PoolWatch, id: String, onDismiss: () -> Unit) {
                     val least = (((d.size ?: 0L) + Manage.GIB - 1) / Manage.GIB).toInt() + 1
                     val to = maxOf(growTo[d.id] ?: least, least)
                     Counter("${d.name}: $to GiB", !busy, to > least, to < 16_384, { growTo[d.id] = to - 1 }, { growTo[d.id] = to + 1 })
-                    OutlinedButton(
+                    QuietButton(
+                        Manage.Words.growButton(d.name, to),
                         onClick = {
                             val ask = Manage.growConfirmation(d, to)
                             if (ask is Manage.Confirmation.Ask) asking = Asking(ask.title, d.name, ask.button, Run.Grow(d, to))
                         },
                         enabled = !busy,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(Manage.Words.growButton(d.name, to)) }
+                    )
                 }
             }
         }
@@ -655,11 +721,9 @@ private fun ComponentPage(watch: PoolWatch, id: String, onDismiss: () -> Unit) {
             onDismissRequest = { asking = null },
             title = { Text(ask.title) },
             confirmButton = {
-                TextButton(onClick = { asking = null; perform(ask.run) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(ask.button, color = Design.Palette.accent.now)
-                }
+                QuietButton(ask.button, onClick = { asking = null; perform(ask.run) })
             },
-            dismissButton = { TextButton(onClick = { asking = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") } },
+            dismissButton = { QuietButton("Cancel", onClick = { asking = null }) },
         )
     }
     typing?.let { ask -> TypedConfirm(ask, onConfirm = { perform(ask.run) }, onDismiss = { typing = null }) }
@@ -670,31 +734,30 @@ private fun ComponentPage(watch: PoolWatch, id: String, onDismiss: () -> Unit) {
  * restart, or deleting one. In a list of many VMs the wrong one is the mistake
  * worth preventing, and typing the name is what makes it impossible. The
  * button stays off until the name matches.
+ *
+ * A PAGE, NOT A DIALOG: it has a field, and a dialog's field sat under the
+ * keyboard (Screens.kt, FullScreen). The question one tap answers stays a
+ * dialog above.
  */
 @Composable
 private fun TypedConfirm(ask: Asking, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     var typed by remember(ask) { mutableStateOf("") }
     val matches = typed.trim() == ask.name
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(ask.title) },
-        text = {
-            OutlinedTextField(
-                value = typed,
-                onValueChange = { typed = it },
-                singleLine = true,
-                label = { Text(Manage.Words.typePrompt(ask.name)) },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onDismiss(); onConfirm() }, enabled = matches, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(ask.button, color = if (matches) Design.Palette.bad.now else Design.Palette.inkDim.now)
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Cancel") } },
-    )
+    FullScreen(title = ask.title, onDismiss = onDismiss) {
+        OutlinedTextField(
+            value = typed,
+            onValueChange = { typed = it },
+            singleLine = true,
+            label = { Text(Manage.Words.typePrompt(ask.name)) },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
+            QuietButton(ask.button, onClick = { onDismiss(); onConfirm() }, enabled = matches, destructive = true)
+            QuietButton("Cancel", onClick = onDismiss)
+        }
+    }
 }
 
 @Composable
@@ -710,11 +773,7 @@ private fun Fact(label: String, value: String, tone: Color = Design.Palette.ink.
 private fun Counter(label: String, enabled: Boolean, canLess: Boolean, canMore: Boolean, onLess: () -> Unit, onMore: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
-        TextButton(onClick = onLess, enabled = enabled && canLess, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Less" }) {
-            Text("−")
-        }
-        TextButton(onClick = onMore, enabled = enabled && canMore, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "More" }) {
-            Text("+")
-        }
+        QuietButton("−", onClick = onLess, enabled = enabled && canLess, modifier = Modifier.semantics { contentDescription = "Less" })
+        QuietButton("+", onClick = onMore, enabled = enabled && canMore, modifier = Modifier.semantics { contentDescription = "More" })
     }
 }

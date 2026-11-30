@@ -166,7 +166,7 @@ test('Android: a reconnect for an address this phone does not know asks the flee
 test('Android: the pool’s page offers it to an admin, only when what it read shows a pool gone', () => {
   const page = file('PoolPage.kt');
   assert.match(page, /val reconnect = XoReconnect\.offered\(admin, watch\.phase == PoolWatch\.Phase\.Live, seen, pool\.pools\)/);
-  assert.match(page, /if \(admin == true\) \{[\s\S]{0,300}?OpenRow\(Manage\.Words\.changePolicy\) \{ onChangePolicy\(\) \}\s*if \(reconnect\) OpenRow\(Manage\.Words\.reconnectServers\) \{ onReconnect\(\) \}/);
+  assert.match(page, /if \(admin == true\) \{[\s\S]{0,300}?OpenRow\(Manage\.Words\.changePolicy\) \{ onChangePolicy\(\) \}\s*if \(reconnect\) \{\s*RowHairline\(\)\s*OpenRow\(Manage\.Words\.reconnectServers\) \{ onReconnect\(\) \}/);
   // The pools it read, by name, from the snapshot the page draws.
   assert.ok(page.includes('val seen = watch.snapshot.list(Manage.Kind.POOL).map { it.name }'));
 });
