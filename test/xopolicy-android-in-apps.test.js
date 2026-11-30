@@ -158,7 +158,7 @@ test('Android: Hypervisors on Machines lists the pools this phone holds, for adm
   const page = file('HypervisorsScreen.kt');
   // ONE ROW on Machines, for an admin, to the one page (HypervisorsScreen),
   // which is given the pools this phone holds.
-  assert.match(machines, /if \(admin == true\) \{\s*OpenRow\("Hypervisors"\) \{ listingHypervisors = true \}/);
+  assert.match(machines, /if \(admin == true\) \{\s*(?:RowHairline\(\)\s*)?OpenRow\("Hypervisors"\) \{ listingHypervisors = true \}/);
   assert.match(machines, /HypervisorsScreen\(\s*settings,\s*held = held,/);
   // Each pool held here opens its page (PoolPage, docs/manage.md), and the
   // policy is a row on that page, for an admin, as it is on iOS.
@@ -187,7 +187,7 @@ test('Android: the words are the machine’s and iOS’s', () => {
     assert.ok(form.includes(`SectionHead("${head}")`), `the form has ${head}`);
   }
   assert.ok(form.includes('title = "None yet"'));
-  assert.ok(sheet.includes('Text(if (applying) "Applying…" else "Apply")'));
+  assert.match(sheet, /PrimaryButton\(\s*if \(applying\) "Applying…" else "Apply",/);
   // Internet access says what it is in one sentence; the router is offered
   // by a machine that can build it, with a network for it, and its spec on
   // the row: iOS's words.
@@ -224,9 +224,12 @@ test('Android: the words are the machine’s and iOS’s', () => {
 test('Android: the form is the design’s tokens, 48dp, with nothing offered that cannot be done', () => {
   const form = file('PolicyForm.kt');
   assert.doesNotMatch(form, /Color\(0x|Color\.(Red|Green|Blue|Yellow|Gray|White|Black)\b/, 'no colour outside the palette');
-  const buttons = form.match(/OutlinedButton\(/g)?.length ?? 0;
-  const tall = form.match(/modifier = Modifier\.heightIn\(min = 48\.dp\)/g)?.length ?? 0;
-  assert.equal(tall, buttons, `${buttons} buttons, ${tall} of them 48dp`);
+  // Every button is one of the design's two, which are 48dp whatever the
+  // type size (Screens.kt); a Material button here would be a third kind and
+  // its own height.
+  assert.doesNotMatch(form, /\b(?:OutlinedButton|Button|TextButton)\(/, 'a button that is not the design’s');
+  assert.ok((form.match(/QuietButton\(/g)?.length ?? 0) >= 2, 'the steppers’ buttons are the quiet button');
+  assert.match(file('Screens.kt'), /fun QuietButton\([\s\S]{0,500}?modifier = modifier\.heightIn\(min = 48\.dp\)/, 'the quiet button is 48dp');
   for (const role of ['Role.Checkbox', 'Role.RadioButton']) {
     assert.match(form, new RegExp(`\\.heightIn\\(min = 48\\.dp\\)\\s*\\.(?:toggleable|selectable)\\([^\\n]*role = ${role.replace('.', '\\.')}`));
   }

@@ -195,7 +195,9 @@ function screen(src, title) {
 
 // What draws something a person can press or type into, on each phone.
 const IOS_CONTROL = /\b(?:Button|Picker|TextField|SecureField|Toggle|Stepper|NavigationLink)\s*[({]/;
-const ANDROID_CONTROL = /\b(?:OutlinedButton|TextButton|Button|IconButton|OutlinedTextField|TextField|RadioButton|Switch|Checkbox|FilterChip|OpenRow)\(|\.(?:selectable|clickable|toggleable)\(/;
+// PrimaryButton and QuietButton are the two buttons every page has now
+// (Screens.kt), and a ListRow is a button that opens a page.
+const ANDROID_CONTROL = /\b(?:PrimaryButton|QuietButton|ListRow|OutlinedButton|TextButton|Button|IconButton|OutlinedTextField|TextField|RadioButton|Switch|Checkbox|FilterChip|OpenRow)\(|\.(?:selectable|clickable|toggleable)\(/;
 
 // The two pages, by the titles a person reads.
 const I_APPROVALS = screen(IOS, '.navigationTitle("Approvals")');
@@ -299,7 +301,7 @@ test('Approve and Decline are drawn only for an approval that is waiting and tha
 
   for (const [name, src, page, asks, approve, decline] of /** @type {const} */ ([
     ['iOS', IOS, I_APPROVALS, I_ASKS, /Button\("Approve"\) \{ (\w+) = \w+ \}/, /Button\("Decline"\) \{ (\w+) = \w+ \}/],
-    ['Android', ANDROID, A_APPROVALS, A_ASKS, /onClick = \{ (\w+) = \w+ \},\s*modifier = [^\n]*\n\s*\) \{ Text\("Approve"\) \}/, /onClick = \{ (\w+) = \w+ \},\s*modifier = [^\n]*\n\s*\) \{ Text\("Decline"\) \}/],
+    ['Android', ANDROID, A_APPROVALS, A_ASKS, /QuietButton\(text = "Approve", enabled = !\w+, onClick = \{ (\w+) = \w+ \}\)/, /QuietButton\(text = "Decline", enabled = !\w+, onClick = \{ (\w+) = \w+ \}\)/],
   ])) {
     const gate = new RegExp(`^if \\(?${asks}\\(\\w+\\)\\)? \\{$`);
     // Approve opens its question, and Decline its page, only under that test.
@@ -317,7 +319,7 @@ test('Approve and Decline are drawn only for an approval that is waiting and tha
   // The Decline page opens the same way, from its button alone, on both phones.
   const iDeclining = named(I_APPROVALS.text, /Button\("Decline"\) \{ (\w+) = \w+ \}/, 'iOS’s Approvals has no Decline');
   assert.equal(places(I_APPROVALS.text, new RegExp(`\\b${iDeclining} = (?!nil\\b)`)).length, 1, 'iOS opens Decline’s page from somewhere other than its button');
-  const aDeclining = named(A_APPROVALS.text, /onClick = \{ (\w+) = \w+ \},\s*modifier = [^\n]*\n\s*\) \{ Text\("Decline"\) \}/, 'Android’s Approvals has no Decline');
+  const aDeclining = named(A_APPROVALS.text, /QuietButton\(text = "Decline", enabled = !\w+, onClick = \{ (\w+) = \w+ \}\)/, 'Android’s Approvals has no Decline');
   assert.equal(places(A_APPROVALS.text, new RegExp(`\\b${aDeclining} = (?!null\\b)`)).length, 1, 'Android opens Decline’s page from somewhere other than its button');
 });
 
@@ -341,7 +343,7 @@ test('Approve asks once, restating the reasons, and says it is for one start wit
   assert.equal(APPROVAL_USE_MS, 60 * 60_000, 'the fleet no longer keeps a given approval for an hour, and both phones say “within the hour”');
   for (const [name, src, page, answer, words, shown] of /** @type {const} */ ([
     ['iOS', IOS, I_APPROVALS, I_ANSWER, /func (\w+)\(_ \w+: Fleet\.Approval\) -> String \{(?:(?!\n\})[\s\S])*?"Approving is for this one start, within the hour\."/, (/** @type {string} */ fn) => new RegExp(`\\.confirmationDialog\\((?:(?!\\n    \\})[\\s\\S])*?Button\\("Approve"\\) \\{ (\\w+)\\(\\w+\\) \\}(?:(?!\\n    \\})[\\s\\S])*?Text\\(${fn}\\(\\w+\\)\\)`)],
-    ['Android', ANDROID, A_APPROVALS, A_ANSWER, /fun (\w+)\(\w+: Fleet\.Approval\): String =\s*[^\n]*"Approving is for this one start, within the hour\."/, (/** @type {string} */ fn) => new RegExp(`AlertDialog\\((?:(?!\\n    \\})[\\s\\S])*?text = \\{ Text\\(${fn}\\(\\w+\\)\\) \\},(?:(?!\\n    \\})[\\s\\S])*?\\.(${A_ANSWER})\\(\\w+\\.id, "approve"\\)(?:(?!\\n    \\})[\\s\\S])*?Text\\("Approve"\\)`)],
+    ['Android', ANDROID, A_APPROVALS, A_ANSWER, /fun (\w+)\(\w+: Fleet\.Approval\): String =\s*[^\n]*"Approving is for this one start, within the hour\."/, (/** @type {string} */ fn) => new RegExp(`AlertDialog\\((?:(?!\\n    \\})[\\s\\S])*?text = \\{ Text\\(${fn}\\(\\w+\\)\\) \\},(?:(?!\\n    \\})[\\s\\S])*?QuietButton\\(text = "Approve", onClick = \\{(?:(?!\\n    \\})[\\s\\S])*?\\.(${A_ANSWER})\\(\\w+\\.id, "approve"\\)`)],
   ])) {
     // What the question says: each reason as the fleet wrote it, then what
     // an approval is good for.
@@ -361,7 +363,7 @@ test('Approve asks once, restating the reasons, and says it is for one start wit
 test('Decline takes an optional note, counted in bytes against the fleet’s limit, and says who is told', () => {
   for (const [name, src, counted, waits] of /** @type {const} */ ([
     ['iOS', IOS, /"\\\((\w+)\) of \\\((\w+)\) bytes"\)/, (/** @type {string} */ bytes, /** @type {string} */ limit) => new RegExp(`Button\\([^\\n]*"Decline"\\) \\{[^\\n]*\\}\\s*\\.disabled\\(\\w+ \\|\\| ${bytes} > ${limit}\\)`)],
-    ['Android', ANDROID, /"\$(\w+) of \$(\w+) bytes"/, (/** @type {string} */ bytes, /** @type {string} */ limit) => new RegExp(`val (\\w+) = ${bytes} > ${limit}\\n(?:(?!\\n\\}\\n)[\\s\\S])*?enabled = !\\w+ && !\\1,(?:(?!\\n\\}\\n)[\\s\\S])*?"Decline"\\)`)],
+    ['Android', ANDROID, /"\$(\w+) of \$(\w+) bytes"/, (/** @type {string} */ bytes, /** @type {string} */ limit) => new RegExp(`val (\\w+) = ${bytes} > ${limit}\\n(?:(?!\\n\\}\\n)[\\s\\S])*?PrimaryButton\\(\\s*text = if \\(\\w+\\) "Declining…" else "Decline",\\s*enabled = !\\w+ && !\\1,`)],
   ])) {
     const m = counted.exec(src);
     assert.ok(m, `${name} does not count a decline’s note`);
@@ -400,7 +402,7 @@ test('the list is the ones waiting on you, then your own asks, then the rest beh
   assert.deepEqual([...aOrder].sort((a, b) => a - b), aOrder, 'Android does not draw waiting on you, then your asks, then Finished');
   // Finished is closed until somebody opens it.
   assert.match(I_APPROVALS.text, /DisclosureGroup\("Finished", isExpanded: \$(\w+)\)/, 'iOS draws the finished approvals open');
-  assert.match(A_APPROVALS.text, /if \((\w+)\) \w+\.forEach \{ \w+ -> \w+\(\w+\) \{ \w+ = it \} \}/, 'Android draws the finished approvals without their row being opened');
+  assert.match(A_APPROVALS.text, /if \((\w+)\) \w+\(finished\) \{ \w+ = it \}/, 'Android draws the finished approvals without their row being opened');
 
   // Where one stands, for each of the fleet's five states, in the same words
   // on both phones; a state from a newer fleet is shown as it was sent.
@@ -562,7 +564,7 @@ test('Save sends what happens at a budget, the switch and every kind of work, an
     // What is sent is what is drawn: the mode the mark is on, and the list
     // the rows are made from.
     assert.match(page.text, new RegExp(`\\b${mode} == \\w+`), `${name} marks one choice and sends another`);
-    assert.match(page.text, new RegExp(`(?:ForEach\\(${kinds}, |\\b${kinds}\\.forEach \\{)`), `${name} draws one list of kinds of work and sends another`);
+    assert.match(page.text, new RegExp(`(?:ForEach\\(${kinds}, |\\b${kinds}\\.forEach(?:Indexed)? \\{)`), `${name} draws one list of kinds of work and sends another`);
     // The fleet's sentence, whichever way it answered, and a sentence of
     // the phone's own only when the fleet sent none.
     assert.match(page.text, /= \w+\.text (?:\?\? \(\w+\.ok == true \? "Saved\." : |\?: if \(\w+\.ok == true\) "Saved\." else )"Your fleet refused that\."/, `${name} does not show what the fleet said of a save`);
@@ -615,7 +617,7 @@ test('a start refused for approval is known by the fleet’s code, and its sente
 test('“Approve and start” is offered only where the fleet says the approval is this person’s, approves once and sends the same start once', () => {
   for (const [name, src, answer, press, mine, retry] of /** @type {const} */ ([
     ['iOS', IOS, I_ANSWER, /"Approve and start"\) \{ (\w+)\(\w+\) \}/, /^if let \w+ = \w+\.(\w+) \{$/, /Button\("Try again"\) \{ (\w+)\(\) \}/],
-    ['Android', ANDROID, A_ANSWER, /\w+ = (\w+)\(\w+, \w+, \w+\)\n(?:(?!\n {8}\})[\s\S])*?"Approve and start"/, /^if \((\w+) != null\) \{$/, /onClick = (\w+),\n[^\n]*\n\s*\) \{ Text\("Try again"\) \}/],
+    ['Android', ANDROID, A_ANSWER, /"Approve and start",(?:(?!\n {8}\})[\s\S])*?\w+ = (\w+)\(\w+, \w+, \w+\)\n/, /^if \((\w+) != null\) \{$/, /QuietButton\(\s*text = "Try again",\s*onClick = (\w+),/],
   ])) {
     const at = only(src, '"Approve and start"', name);
     const card = declarationAt(src, at);

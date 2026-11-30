@@ -277,9 +277,14 @@ test('Activity rows show the label and the subject, and the sentence on a tap', 
   assert.match(page, /if let text = run\.event\.text, !text\.isEmpty \{\s*Text\(text\)/);
   assert.doesNotMatch(ios, /private func describeEvent\(/, 'the sentence is no longer the row');
   const android = ANDROID('ActivitySheet.kt');
-  assert.match(android, /Text\(ReasonWords\.activity\(e\.event, e\.verb\), style = Design\.Style\.body/);
-  assert.match(android, /describeEventSubject\(e\)\?\.let \{\s*Text\(it, style = Design\.Style\.label, fontFamily = FontFamily\.Monospace/);
-  assert.match(android, /e\.text\?\.takeIf \{ it\.isNotBlank\(\) \}\?\.let \{ Details\(it\) \}/);
+  // Android draws each event as a row (ListRow): the label is its name, the
+  // subject leads line two, and the fleet's sentence is on the event's page,
+  // quoted, which is the tap.
+  assert.match(android, /val label = ReasonWords\.activity\(e\.event, e\.verb\)/);
+  assert.match(android, /val words = listOfNotNull\(describeEventSubject\(e\), describeEventWho\(e, settings\.signedInAs\)\)/);
+  assert.match(android, /ListRow\([\s\S]{0,120}?name = if \(count > 1\) "\$label ×\$count" else label,\s*state = words\.first\(\)/);
+  assert.match(android, /e\.text\?\.takeIf \{ it\.isNotBlank\(\) \}\?\.let \{ Quoted\(it\) \}/);
+  assert.doesNotMatch(android, /ListRow\([^)]*e\.text/, 'the sentence is not the row');
   assert.doesNotMatch(android, /private fun describeEvent\(/);
   // The subject is the name, else the machine; "coordinator" is not a machine.
   assert.match(ios, /if let n = e\.name, !n\.isEmpty \{ return n \}\s*if let h = e\.hostId, !h\.isEmpty, h != "coordinator" \{ return h \}/);

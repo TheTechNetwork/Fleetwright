@@ -248,7 +248,7 @@ test('Android: the token is the one setup handed back, and no password is reache
 test('Android: an action is drawn only from what the model offers, and asks by what it costs', () => {
   const screen = bare(KT_SCREEN);
   assert.match(screen, /val offered = Manage\.offered\(c, methods\)/);
-  assert.match(screen, /offered\.forEach \{ a ->\s*OutlinedButton\(onClick = \{ tap\(a, c\) \}/);
+  assert.match(screen, /offered\.forEach \{ a ->\s*QuietButton\(\s*a\.label,\s*onClick = \{ tap\(a, c\) \},\s*enabled = !busy,\s*destructive = a\.cost == Manage\.Cost\.DESTRUCTIVE,/);
   for (const d of TABLE.details) {
     assert.ok(!screen.includes(`Text("${d.label}")`), `${d.label} is drawn by the screen rather than offered by the model`);
   }
@@ -256,7 +256,7 @@ test('Android: an action is drawn only from what the model offers, and asks by w
   assert.match(screen, /is Manage\.Confirmation\.TypeName -> typing = /);
   // The typed one is off until the name matches.
   assert.match(screen, /val matches = typed\.trim\(\) == ask\.name/);
-  assert.match(screen, /TextButton\(onClick = \{ onDismiss\(\); onConfirm\(\) \}, enabled = matches/);
+  assert.match(screen, /QuietButton\(ask\.button, onClick = \{ onDismiss\(\); onConfirm\(\) \}, enabled = matches, destructive = true\)/);
   // The same order of reasons as iOS for offering nothing.
   assert.match(screen, /methods == null -> Hint\(Manage\.Words\.methodsUnknown\)\s*offered\.isEmpty\(\) && !resize && !needsStopped && disks\.isEmpty\(\) -> Hint\(Manage\.Words\.nothingOffered\)/);
   assert.match(screen, /\} else if \(needsStopped\) \{\s*Hint\(Manage\.Words\.tuneNeedsStopped\)/);
@@ -264,12 +264,18 @@ test('Android: an action is drawn only from what the model offers, and asks by w
 
 test('Android: every control on the pool’s pages is a 48dp target', () => {
   const screen = bare(KT_SCREEN);
-  const buttons = (screen.match(/OutlinedButton\(|TextButton\(/g) ?? []).length;
-  const tall = (screen.match(/Modifier\.heightIn\(min = 48\.dp\)/g) ?? []).length;
-  assert.ok(buttons > 0);
-  assert.ok(tall >= buttons, `${buttons} buttons and ${tall} 48dp targets`);
-  // And every row is a card the whole of which is the way in.
-  assert.match(screen, /\.clickable\(onClickLabel = "Opens its page", role = Role\.Button, onClick = onClick\)\s*\.heightIn\(min = 48\.dp\)/);
+  // Every button is one of the design's two, each 48dp whatever the type
+  // size (Screens.kt); a Material button would be a third kind and its own
+  // height.
+  assert.doesNotMatch(screen, /\b(?:OutlinedButton|TextButton)\(/, 'a button that is not the design’s');
+  assert.ok((screen.match(/\b(?:QuietButton|PrimaryButton)\(/g) ?? []).length > 0);
+  const screens = bare(read(`${KT_DIR}/Screens.kt`));
+  for (const name of ['PrimaryButton', 'QuietButton']) {
+    assert.match(screens, new RegExp(`fun ${name}\\([\\s\\S]{0,700}?heightIn\\(min = 48\\.dp\\)`), `${name} is 48dp`);
+  }
+  // And every row is a ListRow, the whole of which is the way in, 60dp tall.
+  assert.match(screen, /ListRow\([\s\S]{0,300}?onOpen = onClick,/);
+  assert.match(bare(read(`${KT_DIR}/Rows.kt`)), /\.heightIn\(min = 60\.dp\)\s*\.clickable\(role = Role\.Button, onClick = onOpen\)/);
 });
 
 test('Android: notifications are applied in the order they arrived', () => {
@@ -509,7 +515,7 @@ test('both phones say a router short of memory in the same words, and what the r
   assert.equal(IOS.split(`"${cost}"`).length - 1, 1, 'iOS writes the cost once');
   assert.equal(ANDROID.split(`"${cost}"`).length - 1, 1, 'Android writes the cost once');
   assert.match(bare(IOS_SCREEN), /Text\(Manage\.Words\.edgeFix\(needs: needs\)\)[\s\S]{0,220}?Text\(HypervisorWords\.makeEdgeAgainFooter\)/, 'iOS: the cost under the button');
-  assert.match(bare(KT_SCREEN), /Text\(Manage\.Words\.edgeFix\(needs\)\)\s*\}\s*Text\(HypervisorWords\.MAKE_EDGE_AGAIN_FOOTER,/, 'Android: the cost under the button');
+  assert.match(bare(KT_SCREEN), /QuietButton\(Manage\.Words\.edgeFix\(needs\), onClick = onFix\)\s*Text\(HypervisorWords\.MAKE_EDGE_AGAIN_FOOTER,/, 'Android: the cost under the button');
 });
 
 test('a router is short only when both numbers were read, and a missing one draws nothing', () => {
@@ -561,7 +567,7 @@ test('the rebuild button is drawn only for somebody who can use it', () => {
 
   const kt = bare(KT_SCREEN);
   const ktCluster = bare(KT_HYPERVISORS);
-  assert.match(kt, /if \(onFix != null && needs != null\) \{\s*OutlinedButton\(onClick = onFix, modifier = Modifier\.heightIn\(min = 48\.dp\)\) \{\s*Text\(Manage\.Words\.edgeFix\(needs\)\)/);
+  assert.match(kt, /if \(onFix != null && needs != null\) \{\s*(?:\/\/[^\n]*\n\s*)*QuietButton\(Manage\.Words\.edgeFix\(needs\), onClick = onFix\)/);
   // The pool's page: under the card, for an admin, as the policy row is.
   assert.match(kt, /\{ showingEdges = true \}\s*if \(edgesAsked && edgesKnown\) EdgeShortPrompt\(edges, onFix = if \(admin == true\) onFixEdge else null\)/);
   assert.match(kt, /if \(admin == true\) \{[\s\S]{0,200}?OpenRow\(Manage\.Words\.changePolicy\)/);

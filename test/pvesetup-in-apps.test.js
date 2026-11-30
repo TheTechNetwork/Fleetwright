@@ -224,5 +224,5 @@ test('both phones set every setup option as the script and the machines take it'
   assert.match(script, /its own rules keep this node's web interface and SSH open to the local network/);
   // THE CLUSTER'S PAGE opens the setup with the firewall on where it is off.
   assert.match(rd('apps/ios/Fleetwright/HypervisorsView.swift'), /if row\.fleet\?\.fenced == false \{\s*action\(HypervisorWords\.turnOnFirewall, nil, "lock\.shield"\) \{\s*AddProxmoxView\(settings: settings, startNode: node, startOptions: ProxmoxOptions\(firewall: true\)\)/);
-  assert.match(rd('apps/android/app/src/main/java/network/thetech/fleetwright/HypervisorsScreen.kt'), /if \(row\.fleet\?\.fenced == false\) ActionRow\(HypervisorWords\.TURN_ON_FIREWALL, null, onTurnOnFirewall\)/);
+  assert.match(rd('apps/android/app/src/main/java/network/thetech/fleetwright/HypervisorsScreen.kt'), /if \(row\.fleet\?\.fenced == false\) \{\s*ActionRow\(HypervisorWords\.TURN_ON_FIREWALL, null, onTurnOnFirewall\)/);
 });

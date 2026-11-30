@@ -6,14 +6,11 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -27,7 +24,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
@@ -64,10 +60,15 @@ internal suspend fun claudeKept(settings: Settings): ClaudeKept {
  * that member's vault by one of its custodians and never in this person's
  * own. The sentences name the member, because "my Claude login" over
  * somebody else's vault would be a claim about the wrong one.
+ *
+ * @param primary whether its next step is the page's one filled button: true
+ *   on Set up Claude, where these steps are the page, and false where they sit
+ *   inside a page whose own next step is something else (Credentials, New
+ *   session), which keeps every step quiet.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ClaudeSetup(settings: Settings, member: Fleet.Member? = null, onKept: () -> Unit = {}) {
+internal fun ClaudeSetup(settings: Settings, member: Fleet.Member? = null, primary: Boolean = false, onKept: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val phone = remember { PhoneGitHub(settings) }
     val uri = LocalUriHandler.current
@@ -109,9 +110,7 @@ internal fun ClaudeSetup(settings: Settings, member: Fleet.Member? = null, onKep
                 // is for coming back to it. Numbered, because the person leaves
                 // the app in the middle and has to know what they are coming
                 // back to do.
-                TextButton(onClick = { uri.openUri(opened) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("1. Open the sign-in page")
-                }
+                QuietButton(text = "1. Open the sign-in page", onClick = { uri.openUri(opened) })
                 Hint("2. Sign in to Claude, copy the code the page shows, and paste it here.")
                 OutlinedTextField(
                     value = code,
@@ -124,32 +123,32 @@ internal fun ClaudeSetup(settings: Settings, member: Fleet.Member? = null, onKep
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Password,
                     ),
+                    colors = fleetFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                    OutlinedButton(
-                        enabled = !busy && code.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                val sending = code
-                                code = ""
-                                val r = phone.keepFromMachine(Fleet(settings), pageHost, sending, member?.id)
-                                failed = r.isFailure
-                                result = r.getOrElse { it.message ?: "$pageHost did not sign you in." }
-                                if (r.isSuccess) {
-                                    page = null
-                                    onKept()
-                                }
-                                busy = false
-                            }
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (busy) "Saving…" else if (member == null) "3. Save my Claude login" else "3. $saveLabel") }
-                    TextButton(onClick = { page = null; code = "" }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Cancel")
+                val saveFromMachine: () -> Unit = {
+                    scope.launch {
+                        busy = true
+                        val sending = code
+                        code = ""
+                        val r = phone.keepFromMachine(Fleet(settings), pageHost, sending, member?.id)
+                        failed = r.isFailure
+                        result = r.getOrElse { it.message ?: "$pageHost did not sign you in." }
+                        if (r.isSuccess) {
+                            page = null
+                            onKept()
+                        }
+                        busy = false
                     }
                 }
+                val saveFromMachineLabel = if (busy) "Saving…" else if (member == null) "3. Save my Claude login" else "3. $saveLabel"
+                // STEP 3 IS WHERE THIS PAGE GOES NEXT.
+                if (primary) {
+                    PrimaryButton(text = saveFromMachineLabel, enabled = !busy && code.isNotBlank(), onClick = saveFromMachine)
+                } else {
+                    QuietButton(text = saveFromMachineLabel, enabled = !busy && code.isNotBlank(), onClick = saveFromMachine)
+                }
+                QuietButton(text = "Cancel", onClick = { page = null; code = "" })
             } else {
                 // WRITTEN BECAUSE IT WAS ASKED FOR: "If a host is available why
                 // not offer to run it, return the link, open the page, capture
@@ -163,28 +162,31 @@ internal fun ClaudeSetup(settings: Settings, member: Fleet.Member? = null, onKep
                             }
                         }
                     }
-                    OutlinedButton(
-                        enabled = !busy && machine.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                result = ""
-                                val reply = Fleet(settings).setupToken(machine, kind = "login")
-                                val url = reply.url
-                                if (reply.ok && url != null) {
-                                    page = url
-                                    pageHost = machine
-                                    code = ""
-                                    runCatching { uri.openUri(url) }
-                                } else {
-                                    failed = true
-                                    result = reply.text.ifBlank { "$machine did not start a sign-in." }
-                                }
-                                busy = false
+                    val makeIt: () -> Unit = {
+                        scope.launch {
+                            busy = true
+                            result = ""
+                            val reply = Fleet(settings).setupToken(machine, kind = "login")
+                            val url = reply.url
+                            if (reply.ok && url != null) {
+                                page = url
+                                pageHost = machine
+                                code = ""
+                                runCatching { uri.openUri(url) }
+                            } else {
+                                failed = true
+                                result = reply.text.ifBlank { "$machine did not start a sign-in." }
                             }
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (busy) "Starting…" else "Make it on $machine") }
+                            busy = false
+                        }
+                    }
+                    val makeItLabel = if (busy) "Starting…" else "Make it on $machine"
+                    // A MACHINE MAKING IT IS THE WAY FORWARD where there is one.
+                    if (primary) {
+                        PrimaryButton(text = makeItLabel, enabled = !busy && machine.isNotBlank(), onClick = makeIt)
+                    } else {
+                        QuietButton(text = makeItLabel, enabled = !busy && machine.isNotBlank(), onClick = makeIt)
+                    }
                     Hint("Works with Remote Control. $machine keeps no copy.")
                 }
                 // THE LIMIT IS SAID ONCE. With a machine offered, the line
@@ -209,29 +211,34 @@ internal fun ClaudeSetup(settings: Settings, member: Fleet.Member? = null, onKep
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Password,
                     ),
+                    colors = fleetFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedButton(
-                    enabled = !busy && draft.isNotBlank(),
-                    onClick = {
-                        scope.launch {
-                            busy = true
-                            val r = if (member != null) {
-                                PhoneVault(settings).keepClaude(Fleet(settings), draft, null, member.id)
-                            } else {
-                                phone.depositClaudeLogin(Fleet(settings), draft)
-                            }
-                            failed = r.isFailure
-                            result = r.getOrElse { it.message ?: "Your fleet did not save it." }
-                            if (r.isSuccess) {
-                                draft = ""
-                                onKept()
-                            }
-                            busy = false
+                val savePasted: () -> Unit = {
+                    scope.launch {
+                        busy = true
+                        val r = if (member != null) {
+                            PhoneVault(settings).keepClaude(Fleet(settings), draft, null, member.id)
+                        } else {
+                            phone.depositClaudeLogin(Fleet(settings), draft)
                         }
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text(if (busy) "Saving…" else saveLabel) }
+                        failed = r.isFailure
+                        result = r.getOrElse { it.message ?: "Your fleet did not save it." }
+                        if (r.isSuccess) {
+                            draft = ""
+                            onKept()
+                        }
+                        busy = false
+                    }
+                }
+                val savePastedLabel = if (busy) "Saving…" else saveLabel
+                // The paste is the way forward only where no machine can make
+                // it; beside a machine that can, it is the other way, and quiet.
+                if (primary && machines.isEmpty()) {
+                    PrimaryButton(text = savePastedLabel, enabled = !busy && draft.isNotBlank(), onClick = savePasted)
+                } else {
+                    QuietButton(text = savePastedLabel, enabled = !busy && draft.isNotBlank(), onClick = savePasted)
+                }
             }
         }
         if (result.isNotBlank()) {
@@ -243,10 +250,13 @@ internal fun ClaudeSetup(settings: Settings, member: Fleet.Member? = null, onKep
 /** The onboarding ask, on Sessions, until the login is kept or put off. */
 @Composable
 internal fun ClaudeSetupCard(onSetUp: () -> Unit, onPutOff: () -> Unit) {
+    // A CARD, BECAUSE IT IS ASKING: sessions cannot start until it is
+    // answered. So it wears the attention ring, the one tone a card on the
+    // Sessions list spends, and carries its own two answers.
     Column(
         Modifier
             .fillMaxWidth()
-            .fleetCard(radius = Design.Radius.cardSmall)
+            .fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now)
             .padding(Design.Space.groupTight),
         verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
     ) {
@@ -257,10 +267,8 @@ internal fun ClaudeSetupCard(onSetUp: () -> Unit, onPutOff: () -> Unit) {
             color = Design.Palette.inkDim.now,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-            TextButton(onClick = onSetUp, modifier = Modifier.heightIn(min = 48.dp)) { Text("Set up Claude") }
-            TextButton(onClick = onPutOff, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Not now", color = Design.Palette.inkDim.now)
-            }
+            QuietButton(text = "Set up Claude", onClick = onSetUp)
+            QuietButton(text = "Not now", onClick = onPutOff)
         }
     }
 }
@@ -270,6 +278,6 @@ internal fun ClaudeSetupCard(onSetUp: () -> Unit, onPutOff: () -> Unit) {
 internal fun ClaudeSetupScreen(settings: Settings, onDismiss: () -> Unit) {
     FullScreen(title = "Set up Claude", onDismiss = onDismiss) {
         SectionHead("Claude for your sessions")
-        ClaudeSetup(settings, onKept = onDismiss)
+        ClaudeSetup(settings, primary = true, onKept = onDismiss)
     }
 }

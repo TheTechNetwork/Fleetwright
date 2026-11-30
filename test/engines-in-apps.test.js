@@ -203,7 +203,7 @@ test('the list is reordered with buttons that say what they move, and Add and Re
   has(IOS, /(\w+)\.count >= engineLimit \? \[\] : \w+\.filter \{ (\w+) in !\1\.contains \{ \$0\.engine == \2 \} \}/, 'iOS offers to add an engine the list already has, or a fourth');
   has(IOS, /Button\("Add \\\(\w+\(\w+\)\)"\)/, 'iOS has no way to add an engine');
   has(ANDROID, /if \((\w+)\.size >= ENGINE_LIMIT\) emptyList\(\) else \w+\.filter \{ (\w+) -> \1\.none \{ it\.engine == \2 \} \}/, 'Android offers to add an engine the list already has, or a fourth');
-  has(ANDROID, /Text\("Add \$\{\w+\(\w+\)\}"\)/, 'Android has no way to add an engine');
+  has(ANDROID, /(?:Text|QuietButton)\(\s*"Add \$\{\w+\(\w+\)\}"/, 'Android has no way to add an engine');
 });
 
 test('what an engine runs on is kept by `put` under the vault’s own names and no other, in the vault the screen is pointed at', () => {
@@ -242,7 +242,7 @@ test('the two rows are offered only where an engine runs on them, or one is alre
   has(IOS, /ForEach\(\w+\(engines: \w+, kept: kept\.items\.map\(\\\.name\)\), id: \\\.self\) \{ name in\s[\s\S]{0,1200}?\b(\w+)\(\s*name: name,/, 'iOS draws an engine’s row without asking whether it is offered');
   has(ANDROID, /\w+\(\w+, kept\.items\.map \{ it\.name \}\)\.forEach \{ name ->\s[\s\S]{0,2400}?\b(\w+)\(\s*name = name,/, 'Android draws an engine’s row without asking whether it is offered');
   has(IOS, /ForEach\(kept\.items\.filter \{ !\w+\.contains\(\$0\.name\) \}, id: \\\.name\)/, 'iOS draws an engine’s sign-in twice');
-  has(ANDROID, /kept\.items\.filter \{ it\.name !in \w+ \}\.forEach \{ item ->/, 'Android draws an engine’s sign-in twice');
+  has(ANDROID, /val (\w+) = kept\.items\.filter \{ it\.name !in \w+ \}[\s\S]{0,200}?\b\1\.forEachIndexed \{ i, item ->/, 'Android draws an engine’s sign-in twice');
   // Whose engines: the member the screen is pointed at, or the person's own.
   has(IOS, /member\?\.\w+ \?\? ownEngines/, 'iOS does not read the engines of the member whose vault this is');
   has(ANDROID, /member\?\.engines \?: ownEngines/, 'Android does not read the engines of the member whose vault this is');
@@ -717,7 +717,7 @@ test('a failed check carries nothing over, and Cancel is offered wherever a code
   }
   // Cancel is drawn while a code is shown, and after a check failed on one.
   has(IOS, /if \w+\.code != nil \|\| \w+\.cancel \{\s*Button\(\w+\.cancel, role: \.cancel\) \{/, 'iOS does not offer Cancel where a code is out');
-  has(ANDROID, /if \(\w+\.code != null \|\| \w+\.cancel\) \{\s*TextButton\(/, 'Android does not offer Cancel where a code is out');
+  has(ANDROID, /if \(\w+\.code != null \|\| \w+\.cancel\) \{\s*QuietButton\(\s*\w+\.CANCEL,/, 'Android does not offer Cancel where a code is out');
 });
 
 test('Sign in on a machine is offered only on a machine that runs the engine and is approved for the whole of the member’s vault, and what is missing is said where none is (C-2)', () => {
@@ -746,7 +746,7 @@ test('Sign in on a machine is offered only on a machine that runs the engine and
 
   // THE BUTTON IS DRAWN FROM THAT LIST, and a start is sent to nothing else.
   has(IOS, /if !(\w+)\.offered\.isEmpty \{\s*\w+\(\1\.offered\)[\s\S]{0,700}?\} else if !\1\.missing\.isEmpty \{\s*Text\(\1\.missing\)/, 'iOS draws Sign in on a machine without asking where it can be done');
-  has(ANDROID, /if \((\w+)\.offered\.isNotEmpty\(\)\) \{\s*OutlinedButton\([\s\S]{0,1800}?\} else if \(\1\.missing\.isNotEmpty\(\)\) \{\s*Hint\(\1\.missing\)/, 'Android draws Sign in on a machine without asking where it can be done');
+  has(ANDROID, /if \((\w+)\.offered\.isNotEmpty\(\)\) \{\s*QuietButton\(\s*if \(busy\.isEmpty\(\)\) \w+\.OFFER[\s\S]{0,1800}?\} else if \(\1\.missing\.isNotEmpty\(\)\) \{\s*Hint\(\1\.missing\)/, 'Android draws Sign in on a machine without asking where it can be done');
   has(IOS, /if action == "start", !\w+\.offered\.contains\(host\) \{ return \}/, 'iOS can send a start to a machine it does not offer');
   has(ANDROID, /if \(action == "start" && host !in \w+\.offered\) return/, 'Android can send a start to a machine it does not offer');
   // More than one: it asks which, and each choice names its machine.
@@ -801,7 +801,7 @@ test('Sign out asks first, the code is large, selectable and spoken as character
   // The button only opens the question; the request goes from its answer.
   has(IOS, /Button\(\w+\.signOut, role: \.destructive\) \{ (\w+) = host \}/, 'iOS signs an engine out without asking');
   has(IOS, /\.confirmationDialog\(\w+\.signOutAsk\([^\n]*\n[\s\S]{0,260}?Button\(\w+\.signOut, role: \.destructive\) \{\s*if let (\w+) = \w+ \{\s*(?:\w+ = )?Task \{ await \w+\("signout", of: \1\) \}/, 'iOS signs an engine out without asking');
-  has(ANDROID, /onClick = \{ (\w+) = host \},[\s\S]{0,700}?\{ Text\(\w+\.SIGN_OUT, /, 'Android signs an engine out without asking');
+  has(ANDROID, /QuietButton\(\s*\w+\.SIGN_OUT,[\s\S]{0,200}?onClick = \{ (\w+) = host \},/, 'Android signs an engine out without asking');
   has(ANDROID, /AlertDialog\(\s*onDismissRequest = \{ \w+ = null \},\s*title = \{ Text\(\w+\.signOutAsk\([\s\S]{0,400}?scope\.launch \{ \w+\("signout", \w+\) \}/, 'Android signs an engine out without asking');
 
   // THE CODE: the scale's title size in the monospaced face, selectable,
@@ -832,7 +832,10 @@ test('Sign out asks first, the code is large, selectable and spoken as character
     assert.doesNotMatch(kept, /\bminutes\b *:/, `${name} keeps a count of minutes in what is shown, which is made again, or goes stale, as they pass`);
   }
   // A Sign out that cannot be pressed does not stay red.
-  has(ANDROID, /Text\(\w+\.SIGN_OUT, color = if \(\w+\.isEmpty\(\)\) Design\.Palette\.bad\.now else Color\.Unspecified\)/, 'Android’s Sign out looks live while it cannot be pressed');
+  // It is the design's quiet button in `bad`, disabled while anything is
+  // asked, and that button dims its own tone when it cannot be pressed.
+  has(ANDROID, /QuietButton\(\s*\w+\.SIGN_OUT,\s*enabled = \w+\.isEmpty\(\),\s*destructive = true,/, 'Android’s Sign out looks live while it cannot be pressed');
+  has(ANDROID, /fun QuietButton\([\s\S]{0,400}?disabledContentColor = tone\.copy\(alpha = 0\.\d+f\)/, 'Android’s quiet button keeps its colour while it cannot be pressed');
   // The page opens only an https address, in the browser.
   has(IOS, /url\.scheme\?\.lowercased\(\) == "https"/, 'iOS opens a sign-in page that is not https');
   has(ANDROID, /it\.startsWith\("https:\/\/", ignoreCase = true\)/, 'Android opens a sign-in page that is not https');

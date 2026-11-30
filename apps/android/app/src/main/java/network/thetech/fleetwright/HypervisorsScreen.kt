@@ -25,7 +25,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.input.ImeAction
@@ -44,11 +43,12 @@ import kotlinx.coroutines.withContext
  * holds, and nothing anywhere for a Proxmox VE cluster, whose token lives in
  * the vault and on boxes alone. The same page as iOS (HypervisorsView.swift).
  *
- * Each row is the same shape (RHYTHM 1): its address, which kind, and one
- * short status from a fixed set (`HypervisorWords.status`). The why, the
- * machines and the counts are on its page, not in the row (the copy review of
- * 2026-11-06, finding 59). A row that wears the attention ring is one no
- * machine can use, or a cluster too old for the fleet.
+ * Each row is the same shape (RHYTHM 1, ListRow): its address, one short
+ * status from a fixed set (`HypervisorWords.status`), and which kind. The why,
+ * the machines and the counts are on its page, not in the row (the copy review
+ * of 2026-11-06, finding 59). One that no machine can use, or a cluster too
+ * old for the fleet, is not a row: it is a card with the attention ring, above
+ * the rows, because it is asking for something.
  *
  * A SANDBOX PROVIDER IS LISTED HERE TOO (docs/api-engines.md), because this
  * is the page of places a machine can be made. Its row is the same shape and
@@ -174,19 +174,21 @@ internal fun HypervisorsScreen(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { find() }),
+                colors = fleetFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedButton(enabled = adding.isNotBlank() && !finding, modifier = Modifier.heightIn(min = 48.dp), onClick = { find() }) {
-                Text(if (finding) "Checking…" else "Find it")
-            }
+            PrimaryButton(if (finding) "Checking…" else "Find it", onClick = { find() }, enabled = adding.isNotBlank() && !finding)
             Hint(HypervisorWords.FIND_FOOTER)
             unknown?.let { Hint(it, Design.Palette.attention.now) }
             note?.let { Hint(it) }
             SectionHead("Which hypervisor is it")
-            Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+            // TWO ROWS ON THE GROUND, a hairline between: a choice of which
+            // setup to open is not something asking, so it is not a card.
+            Column(Modifier.fillMaxWidth()) {
                 ChoiceRow("Xen Orchestra", HypervisorWords.XO_CHOICE) { choosing = false; onAddXo(adding.trim()) }
                 // THE ONE THAT ANSWERED says so under its row, quietly, in the ok colour.
                 if (marked == "xo") Hint(HypervisorWords.FOUND_HERE, Design.Palette.ok.now)
+                RowHairline()
                 ChoiceRow("Proxmox VE", HypervisorWords.PVE_CHOICE) { choosing = false; onAddProxmox(HypervisorAddress.node(adding.trim())) }
                 if (marked == "pve") Hint(HypervisorWords.FOUND_HERE, Design.Palette.ok.now)
             }
@@ -205,15 +207,22 @@ internal fun HypervisorsScreen(
             }
         }
         if (loaded && failed && rows.isNotEmpty()) Hint(HypervisorWords.FLEET_SILENT, Design.Palette.attention.now)
-        rows.forEach { row ->
-            val trouble = HypervisorWords.wantsSomething(row.fleet, row.onPhone)
+        // ONLY WHAT IS ASKING IS A CARD (docs/design-system.md, "A card means
+        // something is asking"). Every hypervisor was a card of one shape,
+        // so a calm list of five was five panels and the one no machine can
+        // use differed by a ring. Now the ones that want something (no
+        // machine can use it, or a cluster too old for the fleet, or one of
+        // your own machines that says why it has no image) are cards with
+        // the attention ring, above, and the rest are rows (Rows.kt) on the
+        // page's ground, as Machines draws its machines.
+        val (asking, calm) = rows.partition { HypervisorWords.wantsSomething(it.fleet, it.onPhone) || it.ownProblem != null }
+        val openRow: (HypervisorRow) -> Unit = { row -> if (row.onPhone) onOpenPool(row.address) else open = row }
+        asking.forEach { row ->
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .fleetCard(radius = Design.Radius.cardSmall, ring = if (trouble) Design.Palette.attention.now.copy(alpha = 0.55f) else Design.Palette.ring.now)
-                    .clickable(onClickLabel = "Opens its page", role = Role.Button) {
-                        if (row.onPhone) onOpenPool(row.address) else open = row
-                    }
+                    .fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now)
+                    .clickable(onClickLabel = "Opens its page", role = Role.Button) { openRow(row) }
                     .heightIn(min = 48.dp)
                     .padding(Design.Space.groupTight),
                 verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
@@ -238,33 +247,54 @@ internal fun HypervisorsScreen(
                     Text(
                         HypervisorWords.status(row.fleet, row.onPhone, answered = fleet != null),
                         style = Design.Style.label,
-                        color = if (trouble) Design.Palette.attention.now else Design.Palette.inkDim.now,
+                        color = Design.Palette.attention.now,
                     )
                 }
-                // HOW CURRENT ITS PAGE WILL BE, for a pool this phone reads
-                // itself: nothing watches a pool while the app is closed, so the
-                // row says when this phone last read it.
-                if (row.onPhone) {
-                    Text(
-                        Manage.lastLooked(settings, row.address)?.let { HypervisorWords.updated(relative(it).toString()) } ?: HypervisorWords.NEVER_OPENED,
-                        style = Design.Style.label,
-                        color = Design.Palette.inkDim.now,
+                lookedLine(settings, row)?.let { Text(it, style = Design.Style.label, color = Design.Palette.inkDim.now) }
+            }
+        }
+        if (calm.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth()) {
+                calm.forEachIndexed { i, row ->
+                    if (i > 0) RowHairline()
+                    val status = HypervisorWords.status(row.fleet, row.onPhone, answered = fleet != null)
+                    // The console's marks: `+` ready, `?` not known yet,
+                    // `.` waiting quietly for a machine to pick it up.
+                    val (mark, tone) = when (status) {
+                        HypervisorWords.READY -> "+" to Design.Palette.ok.now
+                        HypervisorWords.WAITING -> "." to Design.Palette.inkDim.now
+                        else -> "?" to Design.Palette.unsure.now
+                    }
+                    ListRow(
+                        mark = mark,
+                        tone = tone,
+                        name = row.title,
+                        state = status,
+                        rest = listOfNotNull(row.kindName, lookedLine(settings, row)).joinToString(" · "),
+                        onOpen = { openRow(row) },
                     )
                 }
             }
         }
-        // ONE WAY TO ADD, after the list, which is read every time.
-        Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+        // ONE WAY TO ADD, after the list, which is read every time; AND A
+        // SANDBOX PROVIDER, which is a key and its templates rather than an
+        // address to look at. The same row opens the kept one, to replace or
+        // forget it. Two rows that open something, a hairline between.
+        Column(Modifier.fillMaxWidth().padding(top = Design.Space.insideTight)) {
             OpenRow("Add a hypervisor") { choosing = true }
-        }
-        // AND A SANDBOX PROVIDER, which is a key and its templates rather
-        // than an address to look at. The same row opens the kept one, to
-        // replace or forget it.
-        Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+            RowHairline()
             OpenRow("Add a sandbox provider") { renting = true }
         }
     }
 }
+
+/**
+ * HOW CURRENT ITS PAGE WILL BE, for a pool this phone reads itself: nothing
+ * watches a pool while the app is closed, so the row says when this phone
+ * last read it. Null for anything else.
+ */
+private fun lookedLine(settings: Settings, row: HypervisorRow): String? =
+    if (row.onPhone) Manage.lastLooked(settings, row.address)?.let { HypervisorWords.updated(relative(it).toString()) } ?: HypervisorWords.NEVER_OPENED else null
 
 /** One row: the fleet's word on a hypervisor, and whether this phone holds its pool. */
 internal data class HypervisorRow(val address: String, val proxmox: Boolean, val fleet: Fleet.Hypervisor?, val onPhone: Boolean) {
@@ -322,10 +352,10 @@ private fun ChoiceRow(title: String, line: String, onClick: () -> Unit) {
  * One hypervisor the fleet reports: a Proxmox VE cluster, or a Xen Orchestra
  * pool this phone does not hold.
  *
- * THE SAME PAGE AS A POOL'S (PoolPage), card for card, because the two side by
- * side were "Two completely dif UIs": how current it is first, the edge
- * routers second on the very card a pool's page has (EdgeCard), then what it
- * is made of under a heading, then what can be done in one card at the foot.
+ * THE SAME PAGE AS A POOL'S (PoolPage), part for part, because the two side by
+ * side were "Two completely dif UIs": how it is first, the edge routers second
+ * drawn by the very function a pool's page uses (EdgeCard), then what it is
+ * made of under a heading, then what can be done in one section at the foot.
  * What differs is only what the hypervisor has: a cluster has machines that
  * reach it and its own machine where a pool has hosts and VMs. Same as iOS.
  *
@@ -371,11 +401,13 @@ private fun HypervisorPage(settings: Settings, row: HypervisorRow, onSetUpAgain:
         return
     }
     FullScreen(title = row.title, onDismiss = onDismiss) {
-        // HOW IT IS: the verdict in a sentence, and the facts the machines
-        // could tell under it, the way a pool's card has who it signed in as
-        // and where its master answers.
+        // HOW IT IS: the verdict in a sentence, in its tone, as the page's
+        // first line, and the facts the machines could tell under it, the
+        // way a pool's page has who it signed in as and where its master
+        // answers. On the page's ground: a page of one thing opens with its
+        // state, not with a card around it.
         Column(
-            Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).heightIn(min = 48.dp).padding(Design.Space.groupTight),
+            Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
         ) {
             // ONE OF YOUR OWN MACHINES WITH NO IMAGE YET: its own sentence
@@ -425,15 +457,17 @@ private fun HypervisorPage(settings: Settings, row: HypervisorRow, onSetUpAgain:
         // so there is nothing a button could send: the sentence alone (C-2).
         // Same as iOS.
         EdgeShortPrompt(edges, onFix = if (row.proxmox && edge != null && edge.there) ({ onMakeEdge(true, edge.blocks, edge.pair) }) else null)
-        // THE MACHINES THAT CHECKED IT, one card each, under their heading as
-        // a pool's hosts are: the name, the one word beside it, and the
-        // machine's own words on why under Details.
+        // THE MACHINES THAT CHECKED IT, one row each on the ground with a
+        // hairline between, under their heading as a pool's hosts are: the
+        // name, the one word beside it, and the machine's own words on why
+        // under Details. Nothing here opens, and nothing asks.
         SectionHead(HypervisorWords.MACHINES_HEADER)
         val boxes = row.fleet?.boxes ?: emptyList()
         if (boxes.isEmpty()) Hint(HypervisorWords.NO_BOX)
-        boxes.forEach { box ->
+        boxes.forEachIndexed { i, box ->
+            if (i > 0) RowHairline()
             Column(
-                Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).heightIn(min = 48.dp).padding(Design.Space.groupTight),
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = Design.Space.insideTight),
                 verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -456,12 +490,12 @@ private fun HypervisorPage(settings: Settings, row: HypervisorRow, onSetUpAgain:
                 if (!row.ownBox) box.problem?.takeIf { it.isNotBlank() }?.let { Details(it) }
             }
         }
-        // ITS OWN MACHINE (docs/proxmox.md), a card under its heading.
+        // ITS OWN MACHINE (docs/proxmox.md), a line under its heading.
         // Unsaid by an older box, so nothing is drawn. Same as iOS.
         val own = row.fleet?.holder
         if (row.proxmox && own != null) {
             SectionHead(HypervisorWords.OWN_HEADER)
-            Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).heightIn(min = 48.dp).padding(Design.Space.groupTight)) {
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 if (own.name != null) {
                     Text(HypervisorWords.ownThere(own.name, own.running), style = Design.Style.body, color = if (own.running) Design.Palette.ink.now else Design.Palette.attention.now)
                 } else {
@@ -469,25 +503,31 @@ private fun HypervisorPage(settings: Settings, row: HypervisorRow, onSetUpAgain:
                 }
             }
         }
-        // WHAT CAN BE DONE, in one card at the foot as on a pool's page, with
-        // what each costs under it where it costs something. All of them are
-        // the same setup with the address filled in and an option already on.
+        // WHAT CAN BE DONE, in one section at the foot as on a pool's page,
+        // with what each costs under it where it costs something. All of
+        // them are the same setup with the address filled in and an option
+        // already on, so each is a row that opens it, a hairline between.
         if (row.proxmox) {
-            Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+            Column(Modifier.fillMaxWidth().padding(top = Design.Space.insideTight)) {
                 if (edge != null) {
                     ActionRow(
                         if (edge.there) HypervisorWords.MAKE_EDGE_AGAIN else HypervisorWords.MAKE_EDGE,
                         if (edge.there) HypervisorWords.MAKE_EDGE_AGAIN_FOOTER else null,
                     ) { onMakeEdge(edge.there, edge.blocks, edge.pair) }
+                    RowHairline()
                 }
                 if (own != null) {
                     ActionRow(
                         if (own.name != null) HypervisorWords.MAKE_OWN_AGAIN else HypervisorWords.MAKE_OWN,
                         if (own.name != null) HypervisorWords.MAKE_OWN_AGAIN_FOOTER else null,
                     ) { onMakeOwn(own.name != null) }
+                    RowHairline()
                 }
                 // THE FIREWALL, where it is off.
-                if (row.fleet?.fenced == false) ActionRow(HypervisorWords.TURN_ON_FIREWALL, null, onTurnOnFirewall)
+                if (row.fleet?.fenced == false) {
+                    ActionRow(HypervisorWords.TURN_ON_FIREWALL, null, onTurnOnFirewall)
+                    RowHairline()
+                }
                 // THE SAME SETUP, again: it finds what it made, keeps the
                 // image, and issues new access.
                 ActionRow(HypervisorWords.SET_UP_AGAIN, HypervisorWords.AGAIN_FOOTER, onSetUpAgain)

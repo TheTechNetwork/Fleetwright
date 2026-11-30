@@ -83,27 +83,26 @@ internal fun ConsolePage(
                     actions = { TextButton(onClick = onDismiss) { Text("Done") } },
                 )
             },
+            // FULL-BLEED: the console keeps the screen, and its chrome is
+            // the page's own ground, its title and quiet buttons
+            // (docs/design-system.md, one design for every page).
             bottomBar = {
-                BottomAppBar(containerColor = Design.Palette.card.now) {
-                    TextButton(onClick = { console.keyboard() }, enabled = console.connected, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(Manage.Words.keyboard)
-                    }
+                BottomAppBar(containerColor = Design.Palette.bg.now) {
+                    QuietButton(Manage.Words.keyboard, onClick = { console.keyboard() }, enabled = console.connected)
                     Row(Modifier.weight(1f)) {}
-                    TextButton(onClick = { console.ctrlAltDel() }, enabled = console.connected, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(Manage.Words.ctrlAltDel)
-                    }
+                    QuietButton(Manage.Words.ctrlAltDel, onClick = { console.ctrlAltDel() }, enabled = console.connected)
                 }
             },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
                 console.line?.let { line ->
                     Column(
-                        Modifier.fillMaxWidth().background(Design.Palette.card.now).padding(Design.Space.inside),
+                        Modifier.fillMaxWidth().background(Design.Palette.bg.now).padding(Design.Space.inside),
                         verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
                     ) {
                         Text(line, style = Design.Style.label, color = if (console.troubled) Design.Palette.bad.now else Design.Palette.inkDim.now)
                         if (console.retry) {
-                            TextButton(onClick = { console.restart() }, modifier = Modifier.heightIn(min = 48.dp)) { Text(Manage.Words.openAgain) }
+                            QuietButton(Manage.Words.openAgain, onClick = { console.restart() })
                         }
                     }
                 } ?: console.via?.let { via ->

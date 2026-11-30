@@ -19,11 +19,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1200,11 +1198,11 @@ internal fun HypervisorSheet(
                             if (pollGone) "No setup with this id is listed for you, so there is nothing more to ask."
                             else "Asked five times with no answer, so this has stopped asking.",
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight), verticalAlignment = Alignment.CenterVertically) {
                             if (!pollGone) {
-                                OutlinedButton(onClick = { asks++ }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Ask again") }
+                                QuietButton("Ask again", onClick = { asks++ })
                             }
-                            TextButton(onClick = { startAgain() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Start again") }
+                            PrimaryButton("Start again", onClick = { startAgain() }, modifier = Modifier.weight(1f))
                         }
                     }
                     // THE FORM, while the machine waits on it, and only then.
@@ -1235,17 +1233,18 @@ internal fun HypervisorSheet(
                                 // a switched-off button is never a mystery.
                                 if (problem != null) Hint(problem, color = Design.Palette.ink.now)
                                 if (choiceRefusal.isNotBlank()) Hint(choiceRefusal, color = Design.Palette.bad.now)
-                                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                                    OutlinedButton(
+                                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight), verticalAlignment = Alignment.CenterVertically) {
+                                    PrimaryButton(
+                                        if (applying) "Applying…" else "Apply",
                                         enabled = !applying && !cancelling && problem == null,
                                         onClick = { applyChoice(setup) },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text(if (applying) "Applying…" else "Apply") }
-                                    TextButton(
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    QuietButton(
+                                        if (cancelling) "Cancelling…" else "Cancel",
                                         enabled = !applying && !cancelling,
                                         onClick = { cancelJob(setup) },
-                                        modifier = Modifier.heightIn(min = 48.dp),
-                                    ) { Text(if (cancelling) "Cancelling…" else "Cancel") }
+                                    )
                                 }
                             }
                             unopened -> {
@@ -1253,11 +1252,11 @@ internal fun HypervisorSheet(
                                     "Could not read the pool. Cancel, and start again.",
                                     color = Design.Palette.attention.now,
                                 )
-                                TextButton(
+                                QuietButton(
+                                    if (cancelling) "Cancelling…" else "Cancel",
                                     enabled = !cancelling,
                                     onClick = { cancelJob(setup) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text(if (cancelling) "Cancelling…" else "Cancel") }
+                                )
                             }
                             else -> Hint("Opening what the pool has…")
                         }
@@ -1266,11 +1265,11 @@ internal fun HypervisorSheet(
                     // step, and a Cancel there would be a button that lied.
                     policy && applied && setup != null && setup.state == "running" -> {}
                     setup != null && (setup.state == "running" || setup.state == "waiting") && !cancelAccepted -> {
-                        TextButton(
+                        QuietButton(
+                            if (cancelling) "Cancelling…" else "Cancel",
                             enabled = !cancelling,
                             onClick = { cancelJob(setup) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text(if (cancelling) "Cancelling…" else "Cancel") }
+                        )
                         Hint(
                             when {
                                 policy -> "It stops between steps, and nothing is changed until you have chosen."
@@ -1283,7 +1282,7 @@ internal fun HypervisorSheet(
                         Hint(cancelText.ifBlank { "Cancelling after this step." }, color = Design.Palette.ink.now)
                     }
                     policy && setup != null && setup.state == "done" -> {
-                        TextButton(onClick = { password = ""; onDismiss() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
+                        PrimaryButton("Done", onClick = { password = ""; onDismiss() })
                     }
                     // WHAT EACH SERVER CAME TO, from the sealed outcome, and
                     // the pools the admin sign-in sees now. Without it, the
@@ -1298,13 +1297,13 @@ internal fun HypervisorSheet(
                             else -> ReconnectOutcome(r, XoHandoff.held(settings).firstOrNull { it.address == address.trim() }?.pools)
                         }
                         if (setup.state == "done") {
-                            TextButton(onClick = { password = ""; onDismiss() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
+                            PrimaryButton("Done", onClick = { password = ""; onDismiss() })
                         } else {
-                            TextButton(onClick = { startAgain() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Start again") }
+                            PrimaryButton("Start again", onClick = { startAgain() })
                         }
                     }
                     setup != null -> {
-                        TextButton(onClick = { startAgain() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Start again") }
+                        PrimaryButton("Start again", onClick = { startAgain() })
                     }
                 }
             }
@@ -1319,21 +1318,22 @@ internal fun HypervisorSheet(
                         color = Design.Palette.ink.now,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                    OutlinedButton(
+                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight), verticalAlignment = Alignment.CenterVertically) {
+                    PrimaryButton(
+                        "They match",
                         onClick = {
                             unvouched = null
                             scope.launch { run(waitingOn) }
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("They match") }
-                    TextButton(
+                        modifier = Modifier.weight(1f),
+                    )
+                    QuietButton(
+                        "Cancel",
                         onClick = {
                             unvouched = null
                             password = ""
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Cancel") }
+                    )
                 }
                 Hint("If they differ, cancel: the sign-in has not left this phone, and will not.")
             }
@@ -1344,7 +1344,8 @@ internal fun HypervisorSheet(
                 // and for keeping it again.
                 if (policy) {
                     SectionHead("Machines from this pool")
-                    OutlinedButton(
+                    QuietButton(
+                        if (keepingInFleet) "Keeping…" else "Let my machines use this pool",
                         enabled = !keepingInFleet,
                         onClick = {
                             scope.launch {
@@ -1353,8 +1354,7 @@ internal fun HypervisorSheet(
                                 keepingInFleet = false
                             }
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (keepingInFleet) "Keeping…" else "Let my machines use this pool") }
+                    )
                     if (fleetNote.isNotBlank()) Hint(fleetNote, color = Design.Palette.ink.now)
                     Hint("Your approved machines can then create VMs here.")
                 }
@@ -1394,6 +1394,7 @@ internal fun HypervisorSheet(
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Uri,
                     ),
+                    colors = fleetFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (askFirst) {
@@ -1403,19 +1404,15 @@ internal fun HypervisorSheet(
                         color = Design.Palette.ink.now,
                     )
                 }
-                OutlinedButton(
+                QuietButton(
+                    when {
+                        probing -> "Asking every machine…"
+                        askFirst -> "Ask your machines to reach $address"
+                        else -> "Find a machine that can reach it"
+                    },
                     enabled = !probing && !beginning && addressOk,
                     onClick = { probe() },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(
-                        when {
-                            probing -> "Asking every machine…"
-                            askFirst -> "Ask your machines to reach $address"
-                            else -> "Find a machine that can reach it"
-                        },
-                    )
-                }
+                )
                 if (probeText.isNotBlank()) Hint(probeText, color = Design.Palette.bad.now)
 
                 val found = probes
@@ -1436,11 +1433,11 @@ internal fun HypervisorSheet(
                             // a machine that can take it (C-2).
                             throughOffer?.let { via ->
                                 Hint(XoRelayWords.throughLine(via))
-                                OutlinedButton(
+                                QuietButton(
+                                    if (probing) "Asking through this phone…" else "Try through this phone",
                                     enabled = !probing && !beginning,
                                     onClick = { probeThroughPhone(via) },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text(if (probing) "Asking through this phone…" else "Try through this phone") }
+                                )
                             }
                         }
                         else -> {
@@ -1498,9 +1495,7 @@ internal fun HypervisorSheet(
                     // machine that reaches the pool, and the fleet refuses one
                     // through a relay.
                     if (!policy && !reconnect && found.isNotEmpty() && found.none { it.through == "phone" } && found.all { !it.reachable || it.xo == false }) {
-                        OutlinedButton(enabled = !beginning, onClick = { password = ""; deploying = true }, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Text("Install Xen Orchestra")
-                        }
+                        QuietButton("Install Xen Orchestra", onClick = { password = ""; deploying = true }, enabled = !beginning)
                         Hint("Needs the pool master’s root password.")
                     }
                 }
@@ -1551,6 +1546,7 @@ internal fun HypervisorSheet(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Email,
                         ),
+                        colors = fleetFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -1565,6 +1561,7 @@ internal fun HypervisorSheet(
                             autoCorrectEnabled = false,
                             keyboardType = KeyboardType.Password,
                         ),
+                        colors = fleetFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     // OFFERED ONLY WHERE IT CAN BE KEPT: a phone with no strong
@@ -1611,20 +1608,16 @@ internal fun HypervisorSheet(
                     // or plain HTTP has been accepted: the host would refuse
                     // anyway, and a button that leads to a refusal is a button
                     // that lied.
-                    OutlinedButton(
+                    PrimaryButton(
+                        when {
+                            beginning -> "Checking ${pick.hostId}'s key…"
+                            policy -> "Read the pool on ${pick.hostId}"
+                            reconnect -> "Reconnect on ${pick.hostId}"
+                            else -> "Set up on ${pick.hostId}"
+                        },
                         enabled = !beginning && email.isNotBlank() && password.isNotEmpty() && consented,
                         onClick = { begin() },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            when {
-                                beginning -> "Checking ${pick.hostId}'s key…"
-                                policy -> "Read the pool on ${pick.hostId}"
-                                reconnect -> "Reconnect on ${pick.hostId}"
-                                else -> "Set up on ${pick.hostId}"
-                            },
-                        )
-                    }
+                    )
                 }
             }
         }
@@ -1645,12 +1638,15 @@ private fun ReconnectOutcome(r: XoReconnect.Result, held: List<String>?) {
     Text(XoReconnect.summary(r), style = Design.Style.bodyStrong, color = Design.Palette.ink.now)
     if (r.servers.isNotEmpty()) {
         SectionHead("Xen Orchestra’s servers")
-        r.servers.forEach { s ->
+        // ROWS ON THE GROUND, not cards: nothing here asks anything, and a
+        // card means something is asking (docs/design-system.md). A server
+        // has no page to open, so it is a plain row with a hairline between.
+        r.servers.forEachIndexed { i, s ->
+            if (i > 0) RowHairline()
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .fleetCard(radius = Design.Radius.cardSmall)
-                    .padding(Design.Space.groupTight)
+                    .padding(vertical = Design.Space.insideTight)
                     .semantics(mergeDescendants = true) {},
                 verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
             ) {

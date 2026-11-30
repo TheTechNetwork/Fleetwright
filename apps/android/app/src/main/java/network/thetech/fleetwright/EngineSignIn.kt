@@ -6,12 +6,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,7 +19,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -30,7 +26,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -910,12 +905,12 @@ internal fun EngineMachineSignIn(
             title = { Text(EngineSigninWords.signOutAsk(engineName(engine), leaving)) },
             text = { Text(EngineSigninWords.signOutCost(memberName, engineName(engine), leaving, pasted)) },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton(EngineSigninWords.SIGN_OUT, destructive = true, onClick = {
                     signingOut = null
                     scope.launch { ask("signout", leaving) }
-                }) { Text(EngineSigninWords.SIGN_OUT) }
+                })
             },
-            dismissButton = { TextButton(onClick = { signingOut = null }) { Text(EngineSigninWords.CANCEL) } },
+            dismissButton = { QuietButton(EngineSigninWords.CANCEL, onClick = { signingOut = null }) },
         )
     }
 
@@ -955,16 +950,18 @@ internal fun EngineMachineSignIn(
                             SelectionContainer {
                                 Text(EngineSigninWords.signedIn(host, who), style = Design.Style.bodySmall, color = Design.Palette.ink.now)
                             }
-                            TextButton(
+                            // Red, and faded with the rest while it cannot be
+                            // pressed: QuietButton dims its own tone when
+                            // disabled, so it never looks live.
+                            QuietButton(
+                                EngineSigninWords.SIGN_OUT,
                                 enabled = busy.isEmpty(),
+                                destructive = true,
                                 onClick = { signingOut = host },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics {
+                                modifier = Modifier.semantics {
                                     contentDescription = EngineSigninWords.signOutOf(engineName(engine), host)
                                 },
-                                // Red only while it can be pressed: a colour
-                                // given here outranks the button's own for
-                                // disabled, and it then looked live.
-                            ) { Text(EngineSigninWords.SIGN_OUT, color = if (busy.isEmpty()) Design.Palette.bad.now else Color.Unspecified) }
+                            )
                         }
                         val code = now.code
                         if (code != null) {
@@ -995,19 +992,16 @@ internal fun EngineMachineSignIn(
                             }
                             val url = EngineSignin.pageUrl(now.page)
                             if (url != null) {
-                                OutlinedButton(
-                                    onClick = { runCatching { uri.openUri(url) } },
-                                    modifier = Modifier.heightIn(min = 48.dp),
-                                ) { Text(EngineSigninWords.OPEN_PAGE) }
+                                QuietButton(EngineSigninWords.OPEN_PAGE, onClick = { runCatching { uri.openUri(url) } })
                             }
-                            OutlinedButton(
+                            QuietButton(
+                                if (copiedCode == code) EngineSigninWords.COPIED else EngineSigninWords.COPY,
                                 onClick = {
                                     context.getSystemService(android.content.ClipboardManager::class.java)
                                         ?.setPrimaryClip(android.content.ClipData.newPlainText("Sign-in code", code))
                                     copiedCode = code
                                 },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            ) { Text(if (copiedCode == code) EngineSigninWords.COPIED else EngineSigninWords.COPY) }
+                            )
                             Text(
                                 EngineSigninWords.waiting(EngineSigninWords.provider(engine), EngineSignin.minutesLeft(now.expiresAt, clock), now.fixedLife),
                                 style = Design.Style.bodySmall,
@@ -1024,11 +1018,12 @@ internal fun EngineMachineSignIn(
                             }
                         }
                         if (now.code != null || now.cancel) {
-                            TextButton(
+                            QuietButton(
+                                EngineSigninWords.CANCEL,
                                 enabled = busy.isEmpty(),
                                 onClick = { scope.launch { ask("cancel", host) } },
-                                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = EngineSigninWords.cancelOn(host) },
-                            ) { Text(EngineSigninWords.CANCEL) }
+                                modifier = Modifier.semantics { contentDescription = EngineSigninWords.cancelOn(host) },
+                            )
                         }
                     }
                 }
@@ -1038,7 +1033,8 @@ internal fun EngineMachineSignIn(
         // code, and a second start is not offered beside it.
         if (codeOutOn == null) {
             if (places.offered.isNotEmpty()) {
-                OutlinedButton(
+                QuietButton(
+                    if (busy.isEmpty()) EngineSigninWords.OFFER else EngineSigninWords.asking(busy),
                     enabled = busy.isEmpty(),
                     onClick = {
                         if (places.offered.size == 1) {
@@ -1047,24 +1043,24 @@ internal fun EngineMachineSignIn(
                             choosing = !choosing
                         }
                     },
-                    modifier = Modifier.heightIn(min = 48.dp).semantics {
+                    modifier = Modifier.semantics {
                         contentDescription = if (busy.isEmpty()) EngineSigninWords.offerOf(engineName(engine)) else EngineSigninWords.asking(busy)
                     },
-                ) { Text(if (busy.isEmpty()) EngineSigninWords.OFFER else EngineSigninWords.asking(busy)) }
+                )
                 // THE SAME BUTTON CHANGES THE ACCOUNT on a machine that is
                 // signed in, and that is said where it is true.
                 if (places.offered.any { shown[it]?.signedIn != null }) Hint(EngineSigninWords.REPLACES)
                 if (choosing && places.offered.size > 1) {
                     Hint(EngineSigninWords.WHICH)
                     for (host in places.offered) {
-                        TextButton(
+                        QuietButton(
+                            EngineSigninWords.on(host),
                             enabled = busy.isEmpty(),
                             onClick = {
                                 choosing = false
                                 scope.launch { ask("start", host) }
                             },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text(EngineSigninWords.on(host)) }
+                        )
                     }
                 }
             } else if (places.missing.isNotEmpty()) {

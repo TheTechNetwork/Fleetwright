@@ -1,39 +1,35 @@
 package network.thetech.fleetwright
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 /**
@@ -98,50 +94,43 @@ fun FilesSheet(
 
     LaunchedEffect(path) { load() }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.padding(horizontal = Design.Space.group).padding(bottom = Design.Space.group)) {
-            Text(
-                if (path.isEmpty()) "Workspace" else path,
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                session,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = { creating = true }, enabled = !saving) {
-                Icon(Icons.Filled.Add, contentDescription = null)
-                Text("  New file")
-            }
-            Spacer(Modifier.padding(Design.Space.hair))
+    // A PAGE, NOT A SHEET (docs/design-system.md, one design for every
+    // page): the workspace is a list of things, on the page's own ground
+    // with a hairline between, and the title is where in it you are.
+    FullScreen(title = if (path.isEmpty()) "Workspace" else path, onDismiss = onDismiss) {
+        Hint(session)
+        QuietButton("New file", onClick = { creating = true }, enabled = !saving)
 
-            problem?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.padding(Design.Space.hair))
-            }
+        problem?.let { Hint(it, Design.Palette.bad.now) }
 
-            if (loading && entries.isEmpty()) {
-                CircularProgressIndicator(Modifier.padding(Design.Space.groupTight))
-            }
+        if (loading && entries.isEmpty()) {
+            CircularProgressIndicator(Modifier.padding(Design.Space.groupTight), color = Design.Palette.active.now)
+        }
 
-            LazyColumn {
-                if (path.isNotEmpty()) {
-                    item {
-                        Text(
-                            "⬆︎  Up",
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { path = parentOf(path) }
-                                .padding(vertical = Design.Space.inside),
-                        )
-                        HorizontalDivider()
-                    }
-                }
-                items(entries, key = { it.name }) { entry ->
+        // A PLAIN COLUMN, not a LazyColumn: the page already scrolls, and a
+        // lazy list inside a scrolling page has no height to measure.
+        Column(Modifier.fillMaxWidth()) {
+            if (path.isNotEmpty()) {
+                Text(
+                    "⬆︎  Up",
+                    style = Design.Style.body,
+                    color = Design.Palette.ink.now,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) { path = parentOf(path) }
+                        .padding(vertical = Design.Space.inside),
+                )
+                RowHairline()
+            }
+            entries.forEachIndexed { i, entry ->
+                if (i > 0) RowHairline()
+                key(entry.name) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .heightIn(min = 48.dp)
+                            .clickable(role = Role.Button) {
                                 if (entry.isDirectory) {
                                     path = joinPath(path, entry.name)
                                 } else {
@@ -160,7 +149,7 @@ fun FilesSheet(
                                     }
                                 }
                             }
-                            .padding(vertical = Design.Space.inside),
+                            .padding(vertical = Design.Space.insideTight),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         // A symlink is drawn as what it is: the host may refuse
@@ -168,50 +157,51 @@ fun FilesSheet(
                         // can see it is a link is not surprised by that.
                         Text(if (entry.isDirectory) "📁" else if (entry.kind == "link") "🔗" else "📄")
                         Spacer(Modifier.padding(horizontal = Design.Space.hair))
-                        Text(entry.name, Modifier.weight(1f))
+                        Text(entry.name, Modifier.weight(1f), style = Design.Style.body, color = Design.Palette.ink.now)
                         if (!entry.isDirectory) {
-                            Text(
-                                humanSize(entry.size),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text(humanSize(entry.size), style = Design.Style.label, color = Design.Palette.inkDim.now)
                         }
-                        TextButton(onClick = {
+                        QuietButton("Copy", onClick = {
                             copying = entry
                             // Prefilled with where it is, so the common case —
                             // a copy beside the original — is an edit rather
                             // than a retype.
                             destination = joinPath(path, entry.name) + ".copy"
-                        }) { Text("Copy") }
+                        })
                         IconButton(onClick = { deleting = entry }) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete ${entry.name}")
+                            Icon(Icons.Filled.Delete, contentDescription = "Delete ${entry.name}", tint = Design.Palette.bad.now)
                         }
                     }
-                    HorizontalDivider()
                 }
-                if (entries.isEmpty() && !loading && problem == null) {
-                    item {
-                        Text(
-                            "This directory is empty.",
-                            Modifier.padding(vertical = Design.Space.inside),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+            }
+            if (entries.isEmpty() && !loading && problem == null) {
+                Hint("This directory is empty.")
             }
         }
     }
 
     reading?.let { (name, body) ->
-        AlertDialog(
-            onDismissRequest = { reading = null },
-            // AN EDITOR, NOT A VIEWER, and Save goes through the same
-            // `writefile` the MCP server withholds by default. What makes that
-            // consistent is that a person tapping Save has decided; an agent
-            // reaching for it has not been asked.
-            confirmButton = {
-                TextButton(
+        // AN EDITOR, NOT A VIEWER, and Save goes through the same
+        // `writefile` the MCP server withholds by default. What makes that
+        // consistent is that a person tapping Save has decided; an agent
+        // reaching for it has not been asked. A page of its own: a file is
+        // longer than a dialog, and its field sat under the keyboard there.
+        FullScreen(title = name, onDismiss = { reading = null }) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                // MONOSPACED. This is source and output, and a proportional
+                // font moves the columns somebody is reading. The page
+                // scrolls, so the field grows with the file.
+                textStyle = Design.Style.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                colors = fleetFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight), verticalAlignment = Alignment.CenterVertically) {
+                PrimaryButton(
+                    "Save",
                     enabled = !saving && draft != body,
+                    modifier = Modifier.weight(1f),
                     onClick = {
                         val target = joinPath(path, name)
                         val toWrite = draft
@@ -224,37 +214,18 @@ fun FilesSheet(
                             load()
                         }
                     },
-                ) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { reading = null }) { Text("Close") } },
-            title = { Text(name) },
-            text = {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    // MONOSPACED. This is source and output, and a proportional
-                    // font moves the columns somebody is reading.
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
                 )
-            },
-        )
+                QuietButton("Close", onClick = { reading = null })
+            }
+        }
     }
 
     if (creating) {
-        AlertDialog(
-            onDismissRequest = { creating = false; newName = "" },
-            title = { Text("New file") },
-            text = {
-                Column {
-                    Text("Relative to this directory. Sub/directories are created as needed.")
-                    OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
+        FullScreen(title = "New file", onDismiss = { creating = false; newName = "" }) {
+            Hint("Relative to this directory. Sub/directories are created as needed.")
+            OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, colors = fleetFieldColors(), modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight), verticalAlignment = Alignment.CenterVertically) {
+                PrimaryButton("Create", modifier = Modifier.weight(1f), onClick = {
                     val name = newName
                     creating = false
                     newName = ""
@@ -270,27 +241,21 @@ fun FilesSheet(
                             load()
                         }
                     }
-                }) { Text("Create") }
-            },
-            dismissButton = { TextButton(onClick = { creating = false; newName = "" }) { Text("Cancel") } },
-        )
+                })
+                QuietButton("Cancel", onClick = { creating = false; newName = "" })
+            }
+        }
     }
 
     copying?.let { source ->
-        AlertDialog(
-            onDismissRequest = { copying = null; destination = "" },
-            title = { Text("Copy ${source.name}") },
-            text = {
-                Column {
-                    // Relative to the WORKSPACE ROOT, not to here. Guessing
-                    // wrong puts somebody's file one directory off, and the
-                    // host cannot know which they meant.
-                    Text("Relative to the workspace root, not to this directory.")
-                    OutlinedTextField(value = destination, onValueChange = { destination = it }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
+        FullScreen(title = "Copy ${source.name}", onDismiss = { copying = null; destination = "" }) {
+            // Relative to the WORKSPACE ROOT, not to here. Guessing
+            // wrong puts somebody's file one directory off, and the
+            // host cannot know which they meant.
+            Hint("Relative to the workspace root, not to this directory.")
+            OutlinedTextField(value = destination, onValueChange = { destination = it }, singleLine = true, colors = fleetFieldColors(), modifier = Modifier.fillMaxWidth())
+            Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight), verticalAlignment = Alignment.CenterVertically) {
+                PrimaryButton("Copy", modifier = Modifier.weight(1f), onClick = {
                     val from = joinPath(path, source.name)
                     val to = destination
                     copying = null
@@ -302,10 +267,10 @@ fun FilesSheet(
                             load()
                         }
                     }
-                }) { Text("Copy") }
-            },
-            dismissButton = { TextButton(onClick = { copying = null; destination = "" }) { Text("Cancel") } },
-        )
+                })
+                QuietButton("Cancel", onClick = { copying = null; destination = "" })
+            }
+        }
     }
 
     deleting?.let { target ->
@@ -318,7 +283,7 @@ fun FilesSheet(
             // reason for the dialog, not its text.
             text = { Text("This can't be undone.") },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton("Delete", destructive = true, onClick = {
                     val entry = target
                     deleting = null
                     scope.launch {
@@ -326,9 +291,9 @@ fun FilesSheet(
                         if (!reply.ok) problem = reply.text.ifBlank { "That could not be deleted." }
                         load()
                     }
-                }) { Text("Delete") }
+                })
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+            dismissButton = { QuietButton("Cancel", onClick = { deleting = null }) },
         )
     }
 }

@@ -131,8 +131,10 @@ test('the dock\u2019s button reads as a button, in the same colours on both phon
   assert.match(page, /\.foregroundStyle\(Design\.Palette\.onAccent\)[\s\S]{0,120}\.background\(Design\.Palette\.accentDeep,/);
   assert.equal((SCREEN.match(/\.buttonStyle\(\.fleetPrimary\)/g) ?? []).length, 2, 'Remote Control and Resume, on iOS');
   const sheet = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/SessionSheet.kt', import.meta.url), 'utf8');
-  assert.match(sheet, /containerColor = Design\.Palette\.accentDeep\.now,\s*contentColor = Design\.Palette\.onAccent\.now,/);
-  assert.equal((sheet.match(/colors = dockButtonColors\(\)/g) ?? []).length, 2, 'Remote Control and Resume');
+  // Android: the page's one filled button (Screens.kt, PrimaryButton).
+  const screens = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/Screens.kt', import.meta.url), 'utf8');
+  assert.match(screens, /containerColor = Design\.Palette\.accentDeep\.now,\s*contentColor = Design\.Palette\.onAccent\.now,/);
+  assert.ok(sheet.includes('PrimaryButton("Continue in Remote Control"') && sheet.includes('PrimaryButton("Resume"'), 'Remote Control and Resume, on Android');
 });
 
 test('the new sentences carry no em dash', () => {
