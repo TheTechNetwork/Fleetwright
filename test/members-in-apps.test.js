@@ -143,10 +143,10 @@ test('giving up custody of a person is offered to whoever holds it or an org adm
   // The vault refuses anybody else (test/vault.test.js), so the button is
   // drawn for nobody else.
   assert.match(IOS, /if address == me \|\| org\.youAdmin \{\s*Button\("Stop managing their credentials", role: \.destructive\) \{ stopping = address \}/);
-  assert.match(ANDROID, /if \(address == me \|\| held\.youAdmin\) \{\s*TextButton\(\s*enabled = !busy,\s*onClick = \{ stopping = address \},/);
+  assert.match(ANDROID, /if \(address == me \|\| held\.youAdmin\) \{\s*QuietButton\(\s*enabled = !busy,\s*onClick = \{ stopping = address \},/);
   // The first press only opens the question; its own button asks the vault.
   assert.match(IOS, /\.confirmationDialog\("Stop managing their credentials\?"[\s\S]{0,260}Button\("Stop managing", role: \.destructive\) \{\s*if let address = stopping \{\s*act \{ try await vault\.setCustodian\(fleet, member: shown\.id, address: address, remove: true\) \}/);
-  assert.match(ANDROID, /title = \{ Text\("Stop managing their credentials\?"\) \},[\s\S]{0,260}act \{ vault\.setCustodian\(Fleet\(settings\), filed\.id, address, remove = true\) \}\s*\}\) \{ Text\("Stop managing"\) \}/);
+  assert.match(ANDROID, /title = \{ Text\("Stop managing their credentials\?"\) \},[\s\S]{0,260}act \{ vault\.setCustodian\(Fleet\(settings\), filed\.id, address, remove = true\) \}\s*\}, text = "Stop managing", destructive = true\)/);
 });
 
 test('removing an agent’s custodian asks first, and is not offered for the last one, which the vault keeps (C-2)', () => {
@@ -158,10 +158,10 @@ test('removing an agent’s custodian asks first, and is not offered for the las
   // one custodian is left: the vault refuses to remove the last
   // (`last_custodian`, src/fleet/minter/org.js).
   assert.match(IOS, /\.custodians\.count > 1 \{\s*Button\("Remove", role: \.destructive\) \{ (\w+) = address \}/);
-  assert.match(ANDROID, /\.custodians\.size > 1\) \{\s*TextButton\(\s*enabled = !busy,\s*onClick = \{ (\w+) = address \},[\s\S]{0,200}?Text\("Remove", /);
+  assert.match(ANDROID, /\.custodians\.size > 1\) \{\s*QuietButton\(\s*enabled = !busy,\s*onClick = \{ (\w+) = address \},[\s\S]{0,200}?text = "Remove",/);
   // Only the question's own button asks the vault.
   assert.match(IOS, /\.confirmationDialog\("Remove this custodian\?"[\s\S]{0,260}?Button\("Remove custodian", role: \.destructive\) \{\s*if let address = \w+ \{\s*act \{ try await vault\.setCustodian\(fleet, member: shown\.id, address: address, remove: true\) \}/);
-  assert.match(ANDROID, /title = \{ Text\("Remove this custodian\?"\) \},[\s\S]{0,300}?act \{ vault\.setCustodian\(Fleet\(settings\), filed\.id, address, remove = true\) \}\s*\}\) \{ Text\("Remove custodian"\) \}/);
+  assert.match(ANDROID, /title = \{ Text\("Remove this custodian\?"\) \},[\s\S]{0,300}?act \{ vault\.setCustodian\(Fleet\(settings\), filed\.id, address, remove = true\) \}\s*\}, text = "Remove custodian", destructive = true\)/);
   // And nothing takes a custodian away at a press: every removal sits in a
   // question's own button.
   for (const [name, src, call] of [['iOS', IOS, /setCustodian\([^\n]*remove: true\)/g], ['Android', ANDROID, /setCustodian\([^\n]*remove = true\)/g]]) {
@@ -193,7 +193,7 @@ test('Remove asks first, says what it costs by kind, and tells the vault before 
   // The button opens the question; only the question's own button removes.
   assert.match(IOS, /Button\("Remove member", role: \.destructive\) \{ removing = true \}/);
   assert.match(IOS, /\.confirmationDialog\("Remove \\\(shown\.name\)\?"/);
-  assert.match(ANDROID, /onClick = \{ removing = true \},[\s\S]{0,120}Text\("Remove member"/);
+  assert.match(ANDROID, /QuietButton\(text = "Remove member", enabled = !busy, destructive = true, onClick = \{ removing = true \}\)/);
   assert.match(ANDROID, /title = \{ Text\("Remove \$\{member\.name\}\?"\) \}/);
   // THE VAULT FIRST. It keeps its own tree and decides custody from it, so
   // a member removed from the fleet alone kept its place there: a removed
@@ -296,9 +296,9 @@ test('File it is drawn only for somebody the vault would take it from, and anybo
   // One or the other, never both: the button is what is drawn when there
   // is nobody else to name.
   assert.match(IOS, /if let \w+ = whoFilesInstead\([^\n]*\) \{\s*Text\(\w+\)[\s\S]{0,300}?\} else \{\s*Button\("File it"\)/);
-  assert.match(ANDROID, /= whoFilesInstead\([^\n]*\)\s*if \(\w+ != null\) \{\s*[^\n]*\n\s*\} else \{\s*OutlinedButton\([\s\S]{0,400}?Text\("File it"\)/);
+  assert.match(ANDROID, /= whoFilesInstead\([^\n]*\)\s*if \(\w+ != null\) \{\s*[^\n]*\n\s*\} else \{\s*QuietButton\([\s\S]{0,400}?text = "File it"/);
   // Every "File it" on a member's page is that one.
-  for (const [name, src, button] of [['iOS', IOS, 'Button("File it")'], ['Android', ANDROID, 'Text("File it")']]) {
+  for (const [name, src, button] of [['iOS', IOS, 'Button("File it")'], ['Android', ANDROID, 'text = "File it"']]) {
     assert.equal(src.split(button).length - 1, 1, `${name} draws File it somewhere the vault's answer does not decide`);
   }
 });
@@ -368,7 +368,7 @@ test('a start from a member’s page is answered on that page on both phones, an
   // they were looking at, and told a timeout to "Pull to refresh" on a page
   // with nothing to pull.
   assert.match(IOS, /Button\("Start a session as \\\(shown\.name\)"\)[\s\S]{0,700}?RefusedStartView\(settings: settings, refused: \w+\)[\s\S]{0,160}?\} else if !(\w+)\.isBlank \{\s*Text\(\1\)/, 'iOS no longer draws a start’s answer on the member’s page');
-  assert.match(ANDROID, /Text\("Start a session as \$\{member\.name\}"\)\s*\}[\s\S]{0,700}?RefusedStartCard\(settings, (\w+)\) \{ onStart\(\1\.request\) \}\s*\} else if \((\w+) != null && \2\.text\.isNotBlank\(\)\) \{\s*SelectionContainer \{ Hint\(\2\.text\) \}/, 'Android does not draw a start’s answer on the member’s page');
+  assert.match(ANDROID, /PrimaryButton\(text = "Start a session as \$\{member\.name\}", onClick = \{ starting = true \}\)[\s\S]{0,700}?RefusedStartCard\(settings, (\w+)\) \{ onStart\(\1\.request\) \}\s*\} else if \((\w+) != null && \2\.text\.isNotBlank\(\)\) \{\s*SelectionContainer \{ Hint\(\2\.text\) \}/, 'Android does not draw a start’s answer on the member’s page');
   // And the person stays there: what sends a start from under You does not
   // change the tab.
   const you = ANDROID.slice(ANDROID.indexOf('"you" -> YouScreen('));
