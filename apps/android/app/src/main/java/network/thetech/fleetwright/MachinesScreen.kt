@@ -290,7 +290,13 @@ fun MachinesScreen(
     }
     watchdogFor?.let { pool ->
         key(pool) {
-            XoWatchdogSheet(settings, xoAddress = pool, startPoolMaster = XoHandoff.poolMaster(settings, pool), onDismiss = { watchdogFor = null })
+            XoWatchdogSheet(
+                settings,
+                xoAddress = pool,
+                startPoolMaster = XoHandoff.poolMaster(settings, pool),
+                readMasters = XoHandoff.masters(settings, pool),
+                onDismiss = { watchdogFor = null },
+            )
         }
     }
 
