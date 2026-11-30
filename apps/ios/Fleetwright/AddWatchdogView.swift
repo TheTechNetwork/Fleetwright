@@ -42,18 +42,29 @@ struct AddWatchdogView: View {
     let xoAddress: String
     @Environment(\.dismiss) private var dismiss
 
-    /// The pool master is filled in when this phone's record for the pool
-    /// names one, which an install's does; otherwise the person types it.
+    /// The pool master is filled in from this phone's record for the pool:
+    /// the address an install began with, or else the first of the addresses
+    /// setup read off the pool for its master (`masters`), which the pool's
+    /// own page already shows. Only when the record has neither does the
+    /// person type it.
+    ///
+    /// THE SECOND SOURCE IS NEW. Only an install's record names the address
+    /// it began with, so for a Xen Orchestra Fleetwright did not install,
+    /// which is the one this screen is for, the field was always empty and
+    /// the person was asked for an address the pool's page was showing
+    /// them. Setup read it from Xen Orchestra (poolMastersOf in
+    /// xo-setup.js); the host key is still compared before anything is sent.
     init(settings: Settings, xoAddress: String) {
         self.settings = settings
         self.xoAddress = xoAddress
-        let master = XOSetupHandoff.poolMaster(of: xoAddress)
-        _address = State(initialValue: master ?? "")
-        _prefilled = State(initialValue: master != nil)
+        let installed = XOSetupHandoff.poolMaster(of: xoAddress)
+        let read = XOSetupHandoff.masters(of: xoAddress)
+        _address = State(initialValue: installed ?? read.first ?? "")
+        _filled = State(initialValue: installed != nil ? .install : read.isEmpty ? nil : .pool(also: Array(read.dropFirst())))
     }
 
     @State private var address = ""
-    @State private var prefilled = false
+    @State private var filled: WatchdogWords.Filled?
     @State private var probing = false
     /// What every machine found, or nil until asked.
     @State private var probes: [Fleet.Probe]?
@@ -152,7 +163,7 @@ struct AddWatchdogView: View {
         } header: {
             SectionHead("The pool master")
         } footer: {
-            Text(WatchdogWords.whereFooter(prefilled: prefilled))
+            Text(WatchdogWords.whereFooter(filled))
         }
     }
 
@@ -573,8 +584,7 @@ struct AddWatchdogView: View {
 
 }
 
-/// Adding the watchdog's words. iOS only for now: Android has no screen for
-/// it yet (docs/app-parity.md).
+/// Adding the watchdog's words, the same on Android (XoWatchdog.kt).
 enum WatchdogWords {
     /// The row on the pool's page, and this screen's title.
     static let title = "Add the reconnect watchdog"
@@ -584,8 +594,33 @@ enum WatchdogWords {
     /// rest of the screen asks for, and docs/hypervisors.md says why.
     static let intro = "Reconnects lost pools automatically. Add it if Fleetwright didn’t install this Xen Orchestra."
 
-    static func whereFooter(prefilled: Bool) -> String {
-        prefilled ? "Filled in from when Fleetwright installed this Xen Orchestra." : "The host that runs Xen Orchestra’s VM, or its pool’s master."
+    /// Where the address in the field came from.
+    enum Filled: Equatable {
+        /// The one an install began with.
+        case install
+        /// The first of the addresses setup read off the pool for its
+        /// master, with the others it answers on.
+        case pool(also: [String])
+    }
+
+    static func whereFooter(_ filled: Filled?) -> String {
+        switch filled {
+        case .install?:
+            return "Filled in from when Fleetwright installed this Xen Orchestra."
+        case .pool(let also)?:
+            return "Filled in from the pool’s master, as Xen Orchestra named it." + (also.isEmpty ? "" : " It also answers on \(also.joined(separator: ", ")).")
+        case nil:
+            return "The host that runs Xen Orchestra’s VM, or its pool’s master."
+        }
+    }
+
+    /// Said when the address typed is Xen Orchestra's own. A machine that
+    /// finds Xen Orchestra at an address does not look for SSH there, so
+    /// every machine came back with nothing to say about SSH, and the screen
+    /// read that as machines needing an update: the wrong cause and the
+    /// wrong fix, for the address a person is most likely to type here.
+    static func isXo(_ address: String) -> String {
+        "\(address) is Xen Orchestra itself. Enter the pool master’s address: the XCP-ng host its VM runs on."
     }
 
     /// What will happen, and what it costs: Xen Orchestra is away for those
@@ -607,5 +642,8 @@ enum WatchdogWords {
 
     /// Why no machine is offered when none reached the SSH server, in an
     /// install's words; nil when one did, and its row says the rest.
-    static func nobody(_ probes: [Fleet.Probe], address: String) -> String? { DeployWords.nobody(probes, address: address) }
+    static func nobody(_ probes: [Fleet.Probe], address: String) -> String? {
+        if !probes.contains(where: { $0.ssh?.reachable == true }), probes.contains(where: { $0.xo == true }) { return isXo(address) }
+        return DeployWords.nobody(probes, address: address)
+    }
 }

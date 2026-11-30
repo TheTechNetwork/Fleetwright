@@ -69,9 +69,39 @@ internal object XoWatchdog {
     /** What it does and when to add it, in one line each; how it gets in is what the rest of the screen asks for. The same words as iOS (WatchdogWords.intro). */
     const val INTRO = "Reconnects lost pools automatically. Add it if Fleetwright didn’t install this Xen Orchestra."
 
-    /** Where the pool master is typed: filled in from an install's record, or said in one line. */
-    fun whereHint(prefilled: Boolean): String =
-        if (prefilled) "Filled in from when Fleetwright installed this Xen Orchestra." else "The host that runs Xen Orchestra’s VM, or its pool’s master."
+    /** Where the pool master is typed: filled in from an install’s record or from setup’s read of the pool, or said in one line. */
+    fun whereHint(filled: Filled?): String = when (filled) {
+        Filled.Install -> "Filled in from when Fleetwright installed this Xen Orchestra."
+        is Filled.Pool -> "Filled in from the pool’s master, as Xen Orchestra named it." +
+            (if (filled.also.isEmpty()) "" else " It also answers on ${filled.also.joinToString(", ")}.")
+        null -> "The host that runs Xen Orchestra’s VM, or its pool’s master."
+    }
+
+    /** Where the address in the field came from: the one an install began with, or the first setup read off the pool for its master. */
+    sealed interface Filled {
+        object Install : Filled
+        data class Pool(val also: List<String>) : Filled
+    }
+
+    fun filled(installed: String?, read: List<String>): Filled? = when {
+        installed != null -> Filled.Install
+        read.isNotEmpty() -> Filled.Pool(read.drop(1))
+        else -> null
+    }
+
+    /**
+     * Said when the address typed is Xen Orchestra's own. A machine that
+     * finds Xen Orchestra at an address does not look for SSH there, so every
+     * machine came back with nothing to say about SSH, and the sheet read
+     * that as machines needing an update: the wrong cause and the wrong fix,
+     * for the address a person is most likely to type here.
+     */
+    fun isXo(address: String): String =
+        "$address is Xen Orchestra itself. Enter the pool master’s address: the XCP-ng host its VM runs on."
+
+    /** Why no machine is offered: [isXo] when Xen Orchestra answered and no machine reached SSH, otherwise an install's words (XoDeploy.nobody). */
+    fun nobody(probes: List<Fleet.Probe>, address: String): String? =
+        if (probes.none { it.ssh?.reachable == true } && probes.any { it.xo == true }) isXo(address) else XoDeploy.nobody(probes, address)
 
     /**
      * What will happen, said before the root password is asked for, because

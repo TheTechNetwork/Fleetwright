@@ -37,14 +37,16 @@ const TITLES = (() => {
   return Object.fromEntries([...body.matchAll(/(\w+): '([^']*)'/g)].map((m) => [m[1], m[2]]));
 })();
 
-test('Android: an admin’s row on the pool’s page opens it, with the pool master an install kept', () => {
+test('Android: an admin’s row on the pool’s page opens it, with the pool master the record knows', () => {
   const page = file('PoolPage.kt');
   assert.match(page, /if \(admin == true\) \{[\s\S]{0,400}?OpenRow\(Manage\.Words\.addWatchdog\) \{ onAddWatchdog\(\) \}/);
   assert.ok(file('Manage.kt').includes('const val addWatchdog = "Add the reconnect watchdog"'));
   // The address it answers on is the one the phone keeps the pool under, and
-  // the pool master is read from that record, never guessed.
-  assert.match(file('MachinesScreen.kt'), /XoWatchdogSheet\(settings, xoAddress = pool, startPoolMaster = XoHandoff\.poolMaster\(settings, pool\)/);
+  // the pool master is read from that record, never guessed: the address an
+  // install began with, else the first setup read off the pool for its master.
+  assert.match(file('MachinesScreen.kt'), /XoWatchdogSheet\(\s*settings,\s*xoAddress = pool,\s*startPoolMaster = XoHandoff\.poolMaster\(settings, pool\),\s*readMasters = XoHandoff\.masters\(settings, pool\),/);
   assert.match(file('XoHandoff.kt'), /fun poolMaster\(settings: Settings, address: String\): String\? = [\s\S]{0,200}?\.optString\("poolMaster"\)/);
+  assert.match(SHEET, /mutableStateOf\(startPoolMaster \?: readMasters\.firstOrNull\(\)\.orEmpty\(\)\)/);
 });
 
 test('Android: it is begun as phase `watchdog`, pinned to the host key the person compared, and only then', () => {
