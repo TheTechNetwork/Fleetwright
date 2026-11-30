@@ -54,13 +54,15 @@ test('iOS: the vault makes a Claude token on a machine, as Set up Claude does', 
 test('Android: Test for the same three, the same Forget dialog, the same Claude rows', () => {
   assert.ok(ANDROID.includes('ask(fleet, "test",'), 'Android never asks the vault to test');
   assert.match(ANDROID, /fun isTestable\(name: String\): Boolean = name in setOf\("claude", "github", "cloudflare"\)/);
-  assert.match(ANDROID, /if \(PhoneVault\.isTestable\(item\.name\)\) \{[\s\S]{0,300}contentDescription = "Test \$\{PhoneVault\.label\(item\.name\)\}"/);
+  // On the saved credential's page, which its row opens; TalkBack names the
+  // credential with the verb.
+  assert.match(ANDROID, /val label = PhoneVault\.label\(item\.name\)[\s\S]{0,300}if \(PhoneVault\.isTestable\(item\.name\)\) \{[\s\S]{0,300}contentDescription = "Test \$label"/);
   assert.match(ANDROID, /if \(answer\.optString\("state"\) != "accepted"\) error\(text\)/);
 
   for (const words of SAID) assert.ok(ANDROID.includes(words), `Android does not say: ${words}`);
   assert.match(ANDROID, /title = \{ Text\("Forget \$\{PhoneVault\.label\(name\)\}\?"\) \}/);
-  // A row action now, and still a question first.
-  assert.match(ANDROID, /TextButton\(\s*enabled = !busy,\s*onClick = \{ forgetting = item\.name \},/);
+  // An action on the credential's page now, and still a question first.
+  assert.match(ANDROID, /QuietButton\(\s*text = "Forget",\s*enabled = !busy,\s*destructive = true,\s*onClick = \{ forgetting = item\.name \},/);
 
   assert.match(ANDROID, /ClaudeSetup\(settings\) \{ scope\.launch \{ reload\(\) \} \}/);
   assert.doesNotMatch(ANDROID, /Forget my Claude login/);

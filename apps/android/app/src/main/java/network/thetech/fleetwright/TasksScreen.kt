@@ -4,23 +4,25 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +34,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -193,12 +196,14 @@ internal fun TasksScreen(settings: Settings, onDismiss: () -> Unit, onStart: (St
                 // Organization says it: the reason is there to be copied.
                 Hint("Could not load the tasks.", color = Design.Palette.bad.now)
                 SelectionContainer { Hint(why) }
-                OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                QuietButton(text = "Try again", onClick = { asked++ })
             }
             !answered -> Hint("Loading…")
             else -> {
                 if (tasks.isEmpty()) Hint("No unfinished tasks. New task makes one.")
-                tasks.forEach { task -> TaskRow(task, members, me) { opened = task.id } }
+                // THE ONES ASKING ARE CARDS, first (the list is already in
+                // that order), and the rest are rows with a hairline between.
+                TaskList(tasks, members, me) { opened = it }
                 OpenRow("New task") { adding = true }
 
                 // DONE AND CANCELLED, behind one row, asked for when it is opened.
@@ -222,12 +227,12 @@ internal fun TasksScreen(settings: Settings, onDismiss: () -> Unit, onStart: (St
                         finishedWhy != null -> {
                             Hint("Could not load the finished tasks.", color = Design.Palette.bad.now)
                             SelectionContainer { Hint(finishedWhy) }
-                            OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                            QuietButton(text = "Try again", onClick = { asked++ })
                         }
                         done == null -> Hint("Loading…")
                         else -> {
                             if (done.isEmpty()) Hint("No finished tasks.")
-                            done.forEach { task -> TaskRow(task, members, me) { opened = task.id } }
+                            TaskList(done, members, me) { opened = it }
                         }
                     }
                 }
@@ -237,42 +242,74 @@ internal fun TasksScreen(settings: Settings, onDismiss: () -> Unit, onStart: (St
 }
 
 /**
- * One task in a list: the title, its id and whose it is, and its state in
- * words, with 48dp of target whatever the type size. Every row is this shape
- * whatever the state, so a row that looks different means something: the
- * attention colour is on a task that is asking (it came back, or it waits
- * for a member to be chosen) and on nothing else, and the words under it say
- * the same thing to somebody who cannot see the colour. [me] is this
- * person's fleet address, so a question put to them says "you".
+ * Tasks in a list. A task that is asking (it came back with a result to
+ * judge, or it waits for a member to be chosen) is a card with the attention
+ * ring, and every other is a row (ListRow) with a hairline between, so a
+ * thing that looks different on this list is different. Each opens its
+ * page, by id.
  */
 @Composable
-private fun TaskRow(task: Fleet.OrgTask, roster: List<Fleet.Member>, me: String, onClick: () -> Unit) {
-    Row(
+private fun TaskList(list: List<Fleet.OrgTask>, roster: List<Fleet.Member>, me: String, onOpen: (String) -> Unit) {
+    val calm = list.filterNot { taskAsks(it) }
+    list.filter { taskAsks(it) }.forEach { task -> TaskCard(task, roster, me) { onOpen(task.id) } }
+    Column {
+        calm.forEachIndexed { i, task ->
+            // The list's separator, between two rows only.
+            if (i > 0) RowHairline()
+            ListRow(
+                mark = when (task.state) {
+                    "working" -> ">"
+                    "open" -> "."
+                    "done" -> "+"
+                    "cancelled" -> "o"
+                    else -> "?"
+                },
+                tone = if (task.state == "working") Design.Palette.active.now else Design.Palette.inkDim.now,
+                name = task.title ?: task.id,
+                state = taskStateWords(task, me),
+                rest = taskRowFacts(task, roster),
+                onOpen = { onOpen(task.id) },
+            )
+        }
+    }
+}
+
+/**
+ * A task that is asking, as a card: the title, its id and whose it is, and
+ * its state in words, in the attention colour, the words saying the same
+ * thing to somebody who cannot see the colour. The whole card is the way to
+ * its page, where the answers are: 48dp at least and a button to TalkBack.
+ * [me] is this person's fleet address, so a question put to them says "you".
+ */
+@Composable
+private fun TaskCard(task: Fleet.OrgTask, roster: List<Fleet.Member>, me: String, onClick: () -> Unit) {
+    Column(
         Modifier
             .fillMaxWidth()
+            .fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now)
+            .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = 48.dp)
-            .clickable(role = Role.Button, onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+            .padding(Design.Space.groupTight),
+        verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(task.title ?: task.id, style = Design.Style.body, color = Design.Palette.ink.now)
-            Text(taskRowFacts(task, roster), style = Design.Style.label, color = Design.Palette.inkDim.now)
-            // A CHANGE OF STATE IS NEWS, and reads as a change: the words
-            // crossfade, which is the one movement animations-off keeps.
-            AnimatedContent(
-                targetState = taskStateWords(task, me),
-                transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
-                label = "task state",
-            ) { words ->
-                Text(
-                    words,
-                    style = Design.Style.label,
-                    color = if (taskAsks(task)) Design.Palette.attention.now else Design.Palette.inkDim.now,
-                )
-            }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(task.title ?: task.id, style = Design.Style.bodyStrong, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
+            Text(" ›", style = Design.Style.bodyStrong, color = Design.Palette.inkDim.now)
         }
-        Text("›", style = Design.Style.body, color = Design.Palette.inkDim.now)
+        Text(taskRowFacts(task, roster), style = Design.Style.label, color = Design.Palette.inkDim.now)
+        // A CHANGE OF STATE IS NEWS, and reads as a change: the words
+        // crossfade, which is the one movement animations-off keeps.
+        AnimatedContent(
+            targetState = taskStateWords(task, me),
+            transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
+            label = "task state",
+        ) { words ->
+            Text(
+                words,
+                style = Design.Style.label,
+                color = if (taskAsks(task)) Design.Palette.attention.now else Design.Palette.inkDim.now,
+            )
+        }
     }
 }
 
@@ -317,13 +354,23 @@ private fun TaskChoice(name: String, role: String?, selected: Boolean, onPick: (
 @Composable
 private fun TaskCandidate(name: String, role: String?, enabled: Boolean, onPick: () -> Unit) {
     val says = if (role.isNullOrBlank()) "Choose $name" else "Choose $name, $role"
-    OutlinedButton(
-        onClick = onPick,
-        enabled = enabled,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = says },
+    // AN ANSWER ROW, the shape a session's card gives its answers: the inner
+    // surface with the ring's edge, the row radius, the full width and 48dp
+    // whatever the label's length.
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Design.Radius.row))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onPick)
+            .background(Design.Palette.inner.now)
+            .border(1.dp, Design.Palette.ring.now, RoundedCornerShape(Design.Radius.row))
+            .heightIn(min = 48.dp)
+            .padding(horizontal = Design.Space.inside, vertical = Design.Space.hair)
+            .semantics { contentDescription = says },
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(name, style = Design.Style.body)
+            Text(name, style = Design.Style.body, color = if (enabled) Design.Palette.accent.now else Design.Palette.inkDim.now)
             if (!role.isNullOrBlank()) Text(role, style = Design.Style.label, color = Design.Palette.inkDim.now)
         }
     }
@@ -582,12 +629,12 @@ internal fun TaskPage(
             title = { Text("Release $id?") },
             text = { Text("Ends the lock, so another session can be started on it. This does not stop the session that holds it.") },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton(text = "Release", onClick = {
                     confirmingRelease = false
                     act("release")
-                }) { Text("Release") }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirmingRelease = false }) { Text("Cancel") } },
+            dismissButton = { QuietButton(text = "Cancel", onClick = { confirmingRelease = false }) },
         )
     }
     // CANCEL ASKS FIRST. Its own dismissal is "Keep it", since a dialog
@@ -598,12 +645,12 @@ internal fun TaskPage(
             title = { Text("Cancel $id?") },
             text = { Text("Closes the task. A session still working on it is not stopped.") },
             confirmButton = {
-                TextButton(onClick = {
+                QuietButton(text = "Cancel task", destructive = true, onClick = {
                     confirmingCancel = false
                     act("cancel")
-                }) { Text("Cancel task", color = Design.Palette.bad.now) }
+                })
             },
-            dismissButton = { TextButton(onClick = { confirmingCancel = false }) { Text("Keep it") } },
+            dismissButton = { QuietButton(text = "Keep it", onClick = { confirmingCancel = false }) },
         )
     }
     inspecting?.let { session ->
@@ -632,7 +679,7 @@ internal fun TaskPage(
             if (why != null) {
                 Hint("Could not load this task.", color = Design.Palette.bad.now)
                 SelectionContainer { Hint(why) }
-                OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                QuietButton(text = "Try again", onClick = { asked++ })
             } else {
                 Hint("Loading…")
             }
@@ -669,7 +716,7 @@ internal fun TaskPage(
             if (why != null) {
                 Hint("Could not reach your fleet. This is the task as the list last had it.", color = Design.Palette.bad.now)
                 SelectionContainer { Hint(why) }
-                OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                QuietButton(text = "Try again", onClick = { asked++ })
             }
 
             // WHICH MEMBER, while the fleet waits for a person to say: the
@@ -681,15 +728,25 @@ internal fun TaskPage(
             // Reassign can change it again, so it asks nothing first.
             val route = shown.route
             if (route != null && route.how == "waiting" && shown.assignee.isNullOrBlank() && shown.lock == null && shown.state == "open") {
-                SectionHead("Choose a member")
-                route.candidates.forEach { candidate ->
-                    TaskCandidate(
-                        name = taskMemberName(candidate, roster) ?: candidate,
-                        role = roster.firstOrNull { it.id == candidate }?.role,
-                        enabled = !busy,
-                    ) { sendRoute(candidate) }
+                // THE PAGE'S QUESTION, as a card with the attention ring: the
+                // one thing on it asking this person something.
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now)
+                        .padding(Design.Space.groupTight),
+                    verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+                ) {
+                    SectionHead("Choose a member")
+                    route.candidates.forEach { candidate ->
+                        TaskCandidate(
+                            name = taskMemberName(candidate, roster) ?: candidate,
+                            role = roster.firstOrNull { it.id == candidate }?.role,
+                            enabled = !busy,
+                        ) { sendRoute(candidate) }
+                    }
+                    OpenRow("Somebody else") { reassigning = true }
                 }
-                OpenRow("Somebody else") { reassigning = true }
             }
 
             // THE BRIEF, in a frame of its own that scrolls: 2400 bytes of
@@ -785,10 +842,12 @@ internal fun TaskPage(
 
             // START, only with something to sign: the fleet sends `start`
             // when the task is open, assigned and unlocked, and null otherwise.
+            // The page's one step forward while it can be started: Start,
+            // Route it and Accept the result are never offered together.
             start?.let {
-                OutlinedButton(onClick = { starting = true }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Start a session")
-                }
+                PrimaryButton(onClick = { starting = true }, enabled = !busy,
+                    text = "Start a session",
+                )
             }
             // THE START'S ANSWER, ON THIS PAGE, as iOS draws it: the
             // fleet's sentence, or for a start that waits for approval or
@@ -812,30 +871,30 @@ internal fun TaskPage(
             // refuses whatever its setting is. Edit is where that is turned
             // back on. Whether the fleet's own routing is on is its to say.
             if (shown.lock == null && shown.state == "open" && shown.assignee.isNullOrBlank() && shown.route?.how != "waiting" && shown.routing != "off") {
-                OutlinedButton(onClick = { sendRoute(null) }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Route it")
-                }
+                PrimaryButton(onClick = { sendRoute(null) }, enabled = !busy,
+                    text = "Route it",
+                )
             }
             // ACCEPT is a person's judgement of a result, so it is offered
             // only where there is one waiting.
             if (shown.state == "returned") {
-                OutlinedButton(onClick = { act("accept") }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Accept the result")
-                }
+                PrimaryButton(onClick = { act("accept") }, enabled = !busy,
+                    text = "Accept the result",
+                )
             }
             if (shown.state == "returned" || shown.state == "done") {
                 OpenRow("Reopen") { reopening = true }
             }
             if (shown.lock != null) {
-                OutlinedButton(onClick = { confirmingRelease = true }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Release")
-                }
+                QuietButton(onClick = { confirmingRelease = true }, enabled = !busy,
+                    text = "Release",
+                )
             }
             if (shown.state != "done" && shown.state != "cancelled") {
                 OpenRow("Edit") { editing = true }
-                TextButton(onClick = { confirmingCancel = true }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Cancel task", color = Design.Palette.bad.now)
-                }
+                QuietButton(onClick = { confirmingCancel = true }, enabled = !busy, destructive = true,
+                    text = "Cancel task",
+                )
             }
             if (result.isNotBlank()) {
                 SelectionContainer {
@@ -847,7 +906,8 @@ internal fun TaskPage(
             // and who.
             if (shown.handoffs.isNotEmpty()) {
                 SectionHead("History")
-                shown.handoffs.forEach { handoff ->
+                shown.handoffs.forEachIndexed { i, handoff ->
+                    if (i > 0) RowHairline()
                     Column(Modifier.fillMaxWidth()) {
                         Text(taskHandoffWords(handoff, roster), style = Design.Style.bodySmall, color = Design.Palette.ink.now)
                         Text(taskHandoffWho(handoff), style = Design.Style.micro, color = Design.Palette.inkDim.now)
@@ -915,11 +975,11 @@ private fun TaskStartPage(
             hosts.forEach { h -> TaskChoice(h, role = null, selected = host == h) { host = h } }
         }
 
-        OutlinedButton(
+        PrimaryButton(
             enabled = settings.configured,
             onClick = { onStart(host.ifBlank { null }) },
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("Sign and start") }
+            text = "Sign and start",
+        )
     }
 }
 
@@ -961,10 +1021,11 @@ private fun TaskReassignPage(
             placeholder = { Text("Why, for the task's history") },
             minLines = 2,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         TaskCount(taskCountLine(noteBytes, TASK_NOTE_LIMIT, "bytes"), over = noteBytes > TASK_NOTE_LIMIT)
 
-        OutlinedButton(
+        PrimaryButton(
             enabled = !busy && assignee != task.assignee.orEmpty() && noteBytes <= TASK_NOTE_LIMIT,
             onClick = {
                 scope.launch {
@@ -985,8 +1046,8 @@ private fun TaskReassignPage(
                     busy = false
                 }
             },
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text(if (busy) "Reassigning…" else "Reassign") }
+            text = if (busy) "Reassigning…" else "Reassign",
+        )
         if (result.isNotBlank()) {
             SelectionContainer { Hint(result, color = Design.Palette.bad.now) }
         }
@@ -1023,11 +1084,12 @@ private fun TaskReopenPage(
             placeholder = { Text("What is wrong, or what is left") },
             minLines = 3,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         TaskCount(taskCountLine(noteBytes, TASK_NOTE_LIMIT, "bytes"), over = noteBytes > TASK_NOTE_LIMIT)
         Hint("Say why. The note is what the next session is told.")
 
-        OutlinedButton(
+        PrimaryButton(
             enabled = !busy && note.isNotBlank() && noteBytes <= TASK_NOTE_LIMIT,
             onClick = {
                 val said = note.trim()
@@ -1049,8 +1111,8 @@ private fun TaskReopenPage(
                     }
                 }
             },
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text(if (busy) "Reopening…" else "Reopen") }
+            text = if (busy) "Reopening…" else "Reopen",
+        )
         if (result.isNotBlank()) {
             SelectionContainer { Hint(result, color = Design.Palette.bad.now) }
         }
@@ -1111,6 +1173,7 @@ private fun TaskForm(
             label = { Text("Title") },
             placeholder = { Text("One line that says what it is") },
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         TaskCount(taskCountLine(titleCount, TASK_TITLE_LIMIT, "characters"), over = titleCount > TASK_TITLE_LIMIT)
 
@@ -1121,6 +1184,7 @@ private fun TaskForm(
             placeholder = { Text("What to do, where, and what to bring back") },
             minLines = 5,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         TaskCount(taskCountLine(briefBytes, TASK_BRIEF_LIMIT, "bytes"), over = briefBytes > TASK_BRIEF_LIMIT)
         Hint("It is all the session gets.")
@@ -1166,6 +1230,7 @@ private fun TaskForm(
             singleLine = true,
             keyboardOptions = plain,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         OutlinedTextField(
             value = workType,
@@ -1175,10 +1240,11 @@ private fun TaskForm(
             singleLine = true,
             keyboardOptions = plain,
             modifier = Modifier.fillMaxWidth(),
+            colors = fleetFieldColors(),
         )
         Hint("Both optional. A kind of work is a short word, like backend or review.")
 
-        OutlinedButton(
+        PrimaryButton(
             enabled = !busy && title.isNotBlank() && brief.isNotBlank() && titleCount <= TASK_TITLE_LIMIT && briefBytes <= TASK_BRIEF_LIMIT,
             onClick = {
                 scope.launch {
@@ -1226,8 +1292,8 @@ private fun TaskForm(
                     busy = false
                 }
             },
-            modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text(if (busy) "Saving…" else if (creating) "Make the task" else "Save") }
+            text = if (busy) "Saving…" else if (creating) "Make the task" else "Save",
+        )
         if (result.isNotBlank()) {
             SelectionContainer { Hint(result, color = Design.Palette.bad.now) }
         }

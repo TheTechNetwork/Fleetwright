@@ -6,16 +6,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Alignment
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -348,530 +344,526 @@ fun StartSheet(
         }
     }
 
-    AlertDialog(
-        onDismissRequest = { onDismiss() },
-        title = { Text("New session") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Design.Space.inside),
-            ) {
-                OutlinedTextField(
-                    value = brief,
-                    onValueChange = { brief = it },
-                    label = { Text("What is this about?") },
-                    supportingText = { Text("Optional. Helps you recognise this session later.") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth(),
+    // A SETTINGS PAGE, NOT A DIALOG: fields, pickers and a sentence each,
+    // which wanted the whole screen and room for the keyboard. Start is the
+    // page's one filled button; Cancel and Done leave without starting.
+    FullScreen(title = "New session", onDismiss = { onDismiss() }) {
+        OutlinedTextField(
+            value = brief,
+            onValueChange = { brief = it },
+            label = { Text("What is this about?") },
+            supportingText = { Text("Optional. Helps you recognise this session later.") },
+            minLines = 2,
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = title,
+            onValueChange = {
+                title = it
+                // Compared against the last suggestion rather than a
+                // plain did-it-change flag: setting the field
+                // programmatically also changes it, which would mark our
+                // own suggestion as edited and stop every later one.
+                if (it != lastSuggested) titleUntouched = false
+            },
+            label = { Text("Title") },
+            singleLine = true,
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        // WHAT IT WILL DO, and it is above Kind and Where because it
+        // is the question that decides whether starting is worth doing
+        // at all. A session with nothing to do comes up idle: correct,
+        // sometimes wanted, and never what somebody expects from a
+        // button labelled Start.
+        //
+        // THE WORDS FIRST, always offered: since protocol v7 a session
+        // can be handed its job in words, and a new machine in no other
+        // way. A profile a host has written down is the alternative,
+        // offered once the fleet has answered that it has some. Writing
+        // a task clears a chosen profile: two first messages is one too
+        // many, and the host refuses the pair.
+        val offered = profiles.orEmpty()
+        Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+            OutlinedTextField(
+                value = task,
+                onValueChange = {
+                    task = it
+                    if (it.isNotBlank()) profile = ""
+                },
+                label = { Text("What should it do?") },
+                minLines = 3,
+                colors = fleetFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (offered.isNotEmpty() && platform.isEmpty() && task.isBlank()) {
+                Text("Or a saved task", style = Design.Style.label, color = Design.Palette.inkDim.now)
+                AssistChip(
+                    onClick = { profile = "" },
+                    label = { Text(if (profile.isEmpty()) "None \u2713" else "None") },
                 )
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = {
-                        title = it
-                        // Compared against the last suggestion rather than a
-                        // plain did-it-change flag: setting the field
-                        // programmatically also changes it, which would mark our
-                        // own suggestion as edited and stop every later one.
-                        if (it != lastSuggested) titleUntouched = false
-                    },
-                    label = { Text("Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                // WHAT IT WILL DO, and it is above Kind and Where because it
-                // is the question that decides whether starting is worth doing
-                // at all. A session with nothing to do comes up idle: correct,
-                // sometimes wanted, and never what somebody expects from a
-                // button labelled Start.
-                //
-                // THE WORDS FIRST, always offered: since protocol v7 a session
-                // can be handed its job in words, and a new machine in no other
-                // way. A profile a host has written down is the alternative,
-                // offered once the fleet has answered that it has some. Writing
-                // a task clears a chosen profile: two first messages is one too
-                // many, and the host refuses the pair.
-                val offered = profiles.orEmpty()
-                Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
-                    OutlinedTextField(
-                        value = task,
-                        onValueChange = {
-                            task = it
-                            if (it.isNotBlank()) profile = ""
+                offered.forEach { p ->
+                    AssistChip(
+                        onClick = {
+                            profile = if (profile == p.name) "" else p.name
+                            // Where it can run is decided by where the
+                            // file IS. A profile only one box has pins
+                            // the host, because `start` elsewhere is
+                            // refused — and a refusal a person cannot
+                            // act on is worse than a picker that moved
+                            // on its own.
+                            val owners = offered.filter { it.name == profile }.mapNotNull { it.hostId }.toSet()
+                            if (owners.size == 1) host = owners.first()
                         },
-                        label = { Text("What should it do?") },
-                        minLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
+                        // The summary, not the name: the name is a
+                        // filename and the summary is the sentence
+                        // somebody wrote to be recognised by.
+                        label = {
+                            val shown = p.summary.ifBlank { p.name }
+                            Text(if (profile == p.name) "$shown \u2713" else shown)
+                        },
                     )
-                    if (offered.isNotEmpty() && platform.isEmpty() && task.isBlank()) {
-                        Text("Or a saved task", style = MaterialTheme.typography.labelMedium)
-                        AssistChip(
-                            onClick = { profile = "" },
-                            label = { Text(if (profile.isEmpty()) "None \u2713" else "None") },
-                        )
-                        offered.forEach { p ->
+                }
+            }
+            Text(
+                when {
+                    task.isNotBlank() ->
+                        "It starts with these words and gets to work. Say what to do, where, and what to report back: nothing can be added once it is going."
+                    profile.isEmpty() -> "Leave it empty and it starts idle, waiting for you."
+                    else -> "It starts with this as its first message."
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        // WHAT IT MAY REACH, optional. Shown only when a box actually
+        // holds a secret — an empty picker offers a control for a
+        // capability nobody set up. Names only: the value stays on the
+        // host and this app never sees it.
+        val secretsOffered = secrets.orEmpty()
+        if (secretsOffered.isNotEmpty() && platform.isEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+                SectionHead("Secret")
+                AssistChip(
+                    onClick = { secret = "" },
+                    label = { Text(if (secret.isEmpty()) "None ✓" else "None") },
+                )
+                secretsOffered.forEach { s ->
+                    AssistChip(
+                        onClick = {
+                            secret = if (secret == s.name) "" else s.name
+                            // Pins the host like a profile: a secret is
+                            // on one box, and `start --secret` elsewhere
+                            // is refused.
+                            val owners = secretsOffered.filter { it.name == secret }.mapNotNull { it.hostId }.toSet()
+                            if (owners.size == 1) host = owners.first()
+                        },
+                        label = { Text(if (secret == s.name) "${s.name} ✓" else s.name) },
+                    )
+                }
+                // Where the value lives (on the machine, never here) is
+                // the comment above this section's, not the line's.
+                Text(
+                    if (secret.isEmpty()) "Optional. The session can use this secret." else "The session can use this secret.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        if (kinds.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+                SectionHead("Kind")
+                kinds.forEach { k ->
+                    AssistChip(
+                        onClick = {
+                            kind = if (kind?.id == k.id) null else k
+                            // A kind that names a host or a task fills
+                            // both pickers, and they stay editable: a
+                            // kind is a default, not a decision made
+                            // last month that cannot be revisited.
+                            kind?.let { chosen ->
+                                if (chosen.host.isNotBlank()) host = chosen.host
+                                // A kind that saved a mode fills that
+                                // too. One that saved none leaves the
+                                // choice where it is, which is the
+                                // machine's setting unless somebody
+                                // moved it. One that saved a bypass no
+                                // machine here allows is the asking
+                                // that earns the hint.
+                                chosen.mode?.takeIf { it == "safe" || (it == "dangerous" && bypassAllowed) }?.let { permission = it }
+                                if (chosen.mode == "dangerous" && !bypassAllowed) askedBypass = true
+                                // Only if the fleet still has it — a
+                                // kind naming a deleted profile would
+                                // otherwise pre-fill a refused start.
+                                if (task.isBlank() && offered.any { it.name == chosen.profile }) profile = chosen.profile
+                            }
+                        },
+                        label = { Text(if (kind?.id == k.id) "${k.displayName} ✓" else k.displayName) },
+                    )
+                }
+            }
+        }
+        // AS WHOM, above Where because it decides where: a member's
+        // session runs on that member's sign-ins and goes where its
+        // custodians approved. Asked only of somebody the fleet says
+        // may start as a member, and Yourself is first and chosen.
+        if (asChoices.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+                SectionHead("As")
+                if (asMember == null) {
+                    AsRow(name = "Yourself", role = null, selected = chosenMember.isEmpty()) { member = "" }
+                }
+                asChoices.forEach { choice ->
+                    AsRow(name = choice.name, role = choice.role, selected = chosenMember == choice.id) {
+                        member = choice.id
+                        // A member's session is not sent to a new
+                        // machine, so one chosen under Where is put
+                        // back to wherever fits.
+                        platform = ""
+                        template = ""
+                    }
+                }
+                asChoices.firstOrNull { it.id == chosenMember }?.let { chosen ->
+                    Text(
+                        "Runs on ${chosen.name}'s sign-ins, on a machine its custodians approved.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    // WHEN A MACHINE IS CHOSEN THAT DOES NOT RUN THE
+                    // MEMBER'S FIRST ENGINE, which engines the
+                    // session will have there (engineStartNote).
+                    // Said before the start and never a block: your
+                    // fleet decides, and its own sentence is what
+                    // comes back.
+                    offeredHosts.firstOrNull { it.hostId == host }?.let { machine -> engineStartNote(chosen, machine) }?.let { note ->
+                        Text(note, style = MaterialTheme.typography.bodySmall, color = Design.Palette.attention.now)
+                    }
+                }
+            }
+        }
+        // Only when there is a choice. One host is not a decision,
+        // and a picker with one entry is furniture. A fleet that can
+        // start a machine always has a choice: here, or a new one.
+        if (hosts.size > 1 || canStartMachine || images.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+                SectionHead("Where")
+                AssistChip(
+                    onClick = { host = ""; platform = ""; template = "" },
+                    label = { Text(if (host.isEmpty() && platform.isEmpty()) "Wherever fits \u2713" else "Wherever fits") },
+                )
+                hosts.forEach { h ->
+                    AssistChip(
+                        onClick = { host = if (host == h) "" else h; platform = ""; template = "" },
+                        label = { Text(if (host == h) "$h \u2713" else h) },
+                    )
+                }
+                // A NEW MACHINE IS FOR A PERSON'S OWN SESSION. One
+                // started as a member goes to a machine that member's
+                // custodians approved, so with a member chosen none
+                // of these is offered (C-2).
+                //
+                // FROM YOUR OWN HYPERVISOR, first among the new
+                // machines: up in a minute or two, and billed to
+                // nobody. Asked for: "Still can't run sessions on it".
+                //
+                // A TEMPLATE AT A SANDBOX PROVIDER is among them, said
+                // by whose cloud it is on (`sandboxLabel`): none is
+                // ever kept ready, so only the others can say "ready
+                // now". An image on one of your own machines is said
+                // the same way, by that machine's name.
+                (if (chosenMember.isEmpty()) images else emptyList()).forEach { image ->
+                    AssistChip(
+                        onClick = {
+                            vmNetwork = ""
+                            vmGroup = ""
+                            vmLab = ""
+                            if (template == image.template) {
+                                template = ""
+                                platform = ""
+                            } else {
+                                template = image.template
+                                platform = "vm"
+                                host = ""
+                                profile = ""
+                                secret = ""
+                            }
+                        },
+                        label = {
+                            val ready = standby?.template == image.template && (standby?.ready ?: 0) > 0
+                            val name = if (ready) "${image.label}, ready now" else image.sandboxLabel ?: image.label
+                            Text(if (template == image.template) "$name \u2713" else name)
+                        },
+                    )
+                }
+                if (canStartMachine) {
+                    newMachineChoices.forEach { choice ->
+                        // Not offered with a member chosen, for the
+                        // reason the machine images above are not.
+                        if (chosenMember.isEmpty()) {
                             AssistChip(
                                 onClick = {
-                                    profile = if (profile == p.name) "" else p.name
-                                    // Where it can run is decided by where the
-                                    // file IS. A profile only one box has pins
-                                    // the host, because `start` elsewhere is
-                                    // refused — and a refusal a person cannot
-                                    // act on is worse than a picker that moved
-                                    // on its own.
-                                    val owners = offered.filter { it.name == profile }.mapNotNull { it.hostId }.toSet()
-                                    if (owners.size == 1) host = owners.first()
+                                    template = ""
+                                    runnerImage = ""
+                                    platform = if (platform == choice.platform) "" else choice.platform
+                                    // A machine that does not exist yet has
+                                    // nothing to do a host, a profile or a
+                                    // secret with, so choosing one clears
+                                    // all three rather than leaving a start
+                                    // that is refused.
+                                    if (platform.isNotEmpty()) { host = ""; profile = ""; secret = "" }
                                 },
-                                // The summary, not the name: the name is a
-                                // filename and the summary is the sentence
-                                // somebody wrote to be recognised by.
-                                label = {
-                                    val shown = p.summary.ifBlank { p.name }
-                                    Text(if (profile == p.name) "$shown \u2713" else shown)
-                                },
+                                label = { Text(if (platform == choice.platform) "${choice.label} \u2713" else choice.label) },
                             )
                         }
                     }
-                    Text(
-                        when {
-                            task.isNotBlank() ->
-                                "It starts with these words and gets to work. Say what to do, where, and what to report back: nothing can be added once it is going."
-                            profile.isEmpty() -> "Leave it empty and it starts idle, waiting for you."
-                            else -> "It starts with this as its first message."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                    )
                 }
-                // WHAT IT MAY REACH, optional. Shown only when a box actually
-                // holds a secret — an empty picker offers a control for a
-                // capability nobody set up. Names only: the value stays on the
-                // host and this app never sees it.
-                val secretsOffered = secrets.orEmpty()
-                if (secretsOffered.isNotEmpty() && platform.isEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
-                        Text("Secret", style = MaterialTheme.typography.labelMedium)
+                // WHERE IT GOES ON YOUR POOL, offered only when the
+                // pool has a network besides the uplink. Behind the
+                // edge router is the default and the safe one: a
+                // network of yours puts the machine beside your own.
+                val networks = images.firstOrNull { it.template == template }?.networks.takeIf { platform == "vm" && vmLab.isEmpty() }
+                if (!networks.isNullOrEmpty()) {
+                    Text("Network", style = Design.Style.label, color = Design.Palette.inkDim.now)
+                    AssistChip(
+                        onClick = { vmNetwork = "" },
+                        // The default is named by what it gives the
+                        // machine, not by the router or firewall that
+                        // gives it: that is the pool page's word. The
+                        // same words as iOS.
+                        label = { Text(if (vmNetwork.isEmpty()) "Default (internet only) \u2713" else "Default (internet only)") },
+                    )
+                    networks.forEach { n ->
                         AssistChip(
-                            onClick = { secret = "" },
-                            label = { Text(if (secret.isEmpty()) "None ✓" else "None") },
+                            onClick = { vmNetwork = if (vmNetwork == n.id) "" else n.id },
+                            label = { Text(if (vmNetwork == n.id) "${n.name} \u2713" else n.name) },
                         )
-                        secretsOffered.forEach { s ->
+                    }
+                }
+                // WITH THE OTHERS IN A GROUP, offered only when the
+                // pool has a group network. Asked for: "the 3 VMs need
+                // to reach each other". Start each of them here with
+                // the same group, and they do.
+                val groups = images.firstOrNull { it.template == template }?.groups.takeIf { platform == "vm" && vmLab.isEmpty() }
+                if (!groups.isNullOrEmpty()) {
+                    Text("Work with others on", style = Design.Style.label, color = Design.Palette.inkDim.now)
+                    AssistChip(
+                        onClick = { vmGroup = "" },
+                        label = { Text(if (vmGroup.isEmpty()) "No group \u2713" else "No group") },
+                    )
+                    groups.forEach { g ->
+                        AssistChip(
+                            onClick = { vmGroup = if (vmGroup == g.id) "" else g.id },
+                            label = { Text(if (vmGroup == g.id) "${g.name} \u2713" else g.name) },
+                        )
+                    }
+                }
+                // IN A LAB OF ITS OWN, offered only when the pool has
+                // labs on its edge router, and each kind only while
+                // one of that kind is free (C-2). docs/hypervisors.md, "Labs".
+                val image = images.firstOrNull { it.template == template }.takeIf { platform == "vm" }
+                if (image != null && !image.labs.isNullOrEmpty()) {
+                    val open = image.freeLab(open = true) != null
+                    val closed = image.freeLab(open = false) != null
+                    if (open || closed) {
+                        Text("In a lab", style = Design.Style.label, color = Design.Palette.inkDim.now)
+                        AssistChip(
+                            onClick = { vmLab = "" },
+                            label = { Text(if (vmLab.isEmpty()) "No lab \u2713" else "No lab") },
+                        )
+                        if (open) {
                             AssistChip(
-                                onClick = {
-                                    secret = if (secret == s.name) "" else s.name
-                                    // Pins the host like a profile: a secret is
-                                    // on one box, and `start --secret` elsewhere
-                                    // is refused.
-                                    val owners = secretsOffered.filter { it.name == secret }.mapNotNull { it.hostId }.toSet()
-                                    if (owners.size == 1) host = owners.first()
-                                },
-                                label = { Text(if (secret == s.name) "${s.name} ✓" else s.name) },
+                                onClick = { vmLab = if (vmLab == "open") "" else "open"; vmNetwork = ""; vmGroup = "" },
+                                label = { Text(if (vmLab == "open") "Open: reaches the internet \u2713" else "Open: reaches the internet") },
                             )
                         }
-                        // Where the value lives (on the machine, never here) is
-                        // the comment above this section's, not the line's.
+                        if (closed) {
+                            AssistChip(
+                                onClick = { vmLab = if (vmLab == "closed") "" else "closed"; vmNetwork = ""; vmGroup = "" },
+                                label = { Text(if (vmLab == "closed") "Closed: only Fleetwright and Claude \u2713" else "Closed: only Fleetwright and Claude") },
+                            )
+                        }
+                    } else {
+                        Text("Every lab on this pool is in use. One is free again when its machine ends.", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                // WHICH IMAGE, for a runner. The newest first and
+                // preselected; only it has Xcode 27 and the iPhone
+                // Duo simulator on macOS.
+                val imageChoices = runnerImageChoices[platform].orEmpty().filter { largeRunners || !isLargerRunnerImage(it.image) }
+                if (imageChoices.size > 1) {
+                    Text("Image", style = Design.Style.label, color = Design.Palette.inkDim.now)
+                    imageChoices.forEachIndexed { index, choice ->
+                        val value = if (index == 0) "" else choice.image
+                        val name = if (index == 0) "${choice.label} (newest)" else choice.label
+                        AssistChip(
+                            onClick = { runnerImage = value },
+                            label = { Text(if (runnerImage == value) "$name \u2713" else name) },
+                        )
+                    }
+                }
+                // The template chosen, when it is one at a sandbox
+                // provider: a rented machine, which is said as one.
+                val rented = images.firstOrNull { it.template == template }?.takeIf { platform == "vm" && it.onSandbox }
+                if (platform.isNotEmpty()) {
+                    // Five-minute steps between the protocol's bounds,
+                    // the same as iOS: a stepper cannot ask for 4 or 351.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+                    ) {
+                        QuietButton(text = "Less", enabled = machineMinutes > 5, onClick = { machineMinutes -= 5 })
+                        Text("For $machineMinutes minutes", style = MaterialTheme.typography.bodyMedium)
+                        QuietButton(text = "More", enabled = machineMinutes < 350, onClick = { machineMinutes += 5 })
+                    }
+                    // HOW LONG, AND WHAT HAPPENS AT THE END: the two
+                    // facts somebody choosing a new machine needs.
+                    // Whether the session starts idle is the Task
+                    // line's sentence, and no link is promised: a
+                    // runner's credential cannot open Remote Control.
+                    // A lab says what it gives the machine, in the same
+                    // words as iOS, wherever the lab lives.
+                    if (platform == "vm" && vmLab.isNotEmpty()) {
                         Text(
-                            if (secret.isEmpty()) "Optional. The session can use this secret." else "The session can use this secret.",
+                            if (vmLab == "open") "Alone on its own network. Reaches the internet only."
+                            else "Alone on its own network. Reaches only Fleetwright and Claude.",
                             style = MaterialTheme.typography.bodySmall,
                         )
+                    } else if (rented != null) {
+                        // A RENTED MACHINE, said as one before it is
+                        // made: whose cloud it is on, and that it ends.
+                        // A CONTAINER ON ONE OF YOUR OWN MACHINES is
+                        // not rented and is on nobody's cloud, and
+                        // says so.
+                        Text(if (rented.onOwnBox) SandboxWords.ownMachine(rented.whereWord) else SandboxWords.rented(rented.whereWord), style = MaterialTheme.typography.bodySmall)
+                    } else if (platform == "vm") {
+                        Text("Ready in about 2 minutes. Deleted with its files when time runs out.", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        Text("Ready in a few minutes. Deleted with its files when time runs out.", style = MaterialTheme.typography.bodySmall)
                     }
-                }
-                if (kinds.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
-                        Text("Kind", style = MaterialTheme.typography.labelMedium)
-                        kinds.forEach { k ->
-                            AssistChip(
-                                onClick = {
-                                    kind = if (kind?.id == k.id) null else k
-                                    // A kind that names a host or a task fills
-                                    // both pickers, and they stay editable: a
-                                    // kind is a default, not a decision made
-                                    // last month that cannot be revisited.
-                                    kind?.let { chosen ->
-                                        if (chosen.host.isNotBlank()) host = chosen.host
-                                        // A kind that saved a mode fills that
-                                        // too. One that saved none leaves the
-                                        // choice where it is, which is the
-                                        // machine's setting unless somebody
-                                        // moved it. One that saved a bypass no
-                                        // machine here allows is the asking
-                                        // that earns the hint.
-                                        chosen.mode?.takeIf { it == "safe" || (it == "dangerous" && bypassAllowed) }?.let { permission = it }
-                                        if (chosen.mode == "dangerous" && !bypassAllowed) askedBypass = true
-                                        // Only if the fleet still has it — a
-                                        // kind naming a deleted profile would
-                                        // otherwise pre-fill a refused start.
-                                        if (task.isBlank() && offered.any { it.name == chosen.profile }) profile = chosen.profile
-                                    }
-                                },
-                                label = { Text(if (kind?.id == k.id) "${k.displayName} ✓" else k.displayName) },
-                            )
-                        }
-                    }
-                }
-                // AS WHOM, above Where because it decides where: a member's
-                // session runs on that member's sign-ins and goes where its
-                // custodians approved. Asked only of somebody the fleet says
-                // may start as a member, and Yourself is first and chosen.
-                if (asChoices.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
-                        Text("As", style = MaterialTheme.typography.labelMedium)
-                        if (asMember == null) {
-                            AsRow(name = "Yourself", role = null, selected = chosenMember.isEmpty()) { member = "" }
-                        }
-                        asChoices.forEach { choice ->
-                            AsRow(name = choice.name, role = choice.role, selected = chosenMember == choice.id) {
-                                member = choice.id
-                                // A member's session is not sent to a new
-                                // machine, so one chosen under Where is put
-                                // back to wherever fits.
-                                platform = ""
-                                template = ""
-                            }
-                        }
-                        asChoices.firstOrNull { it.id == chosenMember }?.let { chosen ->
-                            Text(
-                                "Runs on ${chosen.name}'s sign-ins, on a machine its custodians approved.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                            // WHEN A MACHINE IS CHOSEN THAT DOES NOT RUN THE
-                            // MEMBER'S FIRST ENGINE, which engines the
-                            // session will have there (engineStartNote).
-                            // Said before the start and never a block: your
-                            // fleet decides, and its own sentence is what
-                            // comes back.
-                            offeredHosts.firstOrNull { it.hostId == host }?.let { machine -> engineStartNote(chosen, machine) }?.let { note ->
-                                Text(note, style = MaterialTheme.typography.bodySmall, color = Design.Palette.attention.now)
-                            }
-                        }
-                    }
-                }
-                // Only when there is a choice. One host is not a decision,
-                // and a picker with one entry is furniture. A fleet that can
-                // start a machine always has a choice: here, or a new one.
-                if (hosts.size > 1 || canStartMachine || images.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
-                        Text("Where", style = MaterialTheme.typography.labelMedium)
-                        AssistChip(
-                            onClick = { host = ""; platform = ""; template = "" },
-                            label = { Text(if (host.isEmpty() && platform.isEmpty()) "Wherever fits \u2713" else "Wherever fits") },
-                        )
-                        hosts.forEach { h ->
-                            AssistChip(
-                                onClick = { host = if (host == h) "" else h; platform = ""; template = "" },
-                                label = { Text(if (host == h) "$h \u2713" else h) },
-                            )
-                        }
-                        // A NEW MACHINE IS FOR A PERSON'S OWN SESSION. One
-                        // started as a member goes to a machine that member's
-                        // custodians approved, so with a member chosen none
-                        // of these is offered (C-2).
-                        //
-                        // FROM YOUR OWN HYPERVISOR, first among the new
-                        // machines: up in a minute or two, and billed to
-                        // nobody. Asked for: "Still can't run sessions on it".
-                        //
-                        // A TEMPLATE AT A SANDBOX PROVIDER is among them, said
-                        // by whose cloud it is on (`sandboxLabel`): none is
-                        // ever kept ready, so only the others can say "ready
-                        // now". An image on one of your own machines is said
-                        // the same way, by that machine's name.
-                        (if (chosenMember.isEmpty()) images else emptyList()).forEach { image ->
-                            AssistChip(
-                                onClick = {
-                                    vmNetwork = ""
-                                    vmGroup = ""
-                                    vmLab = ""
-                                    if (template == image.template) {
-                                        template = ""
-                                        platform = ""
-                                    } else {
-                                        template = image.template
-                                        platform = "vm"
-                                        host = ""
-                                        profile = ""
-                                        secret = ""
-                                    }
-                                },
-                                label = {
-                                    val ready = standby?.template == image.template && (standby?.ready ?: 0) > 0
-                                    val name = if (ready) "${image.label}, ready now" else image.sandboxLabel ?: image.label
-                                    Text(if (template == image.template) "$name \u2713" else name)
-                                },
-                            )
-                        }
-                        if (canStartMachine) {
-                            newMachineChoices.forEach { choice ->
-                                // Not offered with a member chosen, for the
-                                // reason the machine images above are not.
-                                if (chosenMember.isEmpty()) {
-                                    AssistChip(
-                                        onClick = {
-                                            template = ""
-                                            runnerImage = ""
-                                            platform = if (platform == choice.platform) "" else choice.platform
-                                            // A machine that does not exist yet has
-                                            // nothing to do a host, a profile or a
-                                            // secret with, so choosing one clears
-                                            // all three rather than leaving a start
-                                            // that is refused.
-                                            if (platform.isNotEmpty()) { host = ""; profile = ""; secret = "" }
-                                        },
-                                        label = { Text(if (platform == choice.platform) "${choice.label} \u2713" else choice.label) },
-                                    )
-                                }
-                            }
-                        }
-                        // WHERE IT GOES ON YOUR POOL, offered only when the
-                        // pool has a network besides the uplink. Behind the
-                        // edge router is the default and the safe one: a
-                        // network of yours puts the machine beside your own.
-                        val networks = images.firstOrNull { it.template == template }?.networks.takeIf { platform == "vm" && vmLab.isEmpty() }
-                        if (!networks.isNullOrEmpty()) {
-                            Text("Network", style = MaterialTheme.typography.labelMedium)
-                            AssistChip(
-                                onClick = { vmNetwork = "" },
-                                // The default is named by what it gives the
-                                // machine, not by the router or firewall that
-                                // gives it: that is the pool page's word. The
-                                // same words as iOS.
-                                label = { Text(if (vmNetwork.isEmpty()) "Default (internet only) \u2713" else "Default (internet only)") },
-                            )
-                            networks.forEach { n ->
-                                AssistChip(
-                                    onClick = { vmNetwork = if (vmNetwork == n.id) "" else n.id },
-                                    label = { Text(if (vmNetwork == n.id) "${n.name} \u2713" else n.name) },
-                                )
-                            }
-                        }
-                        // WITH THE OTHERS IN A GROUP, offered only when the
-                        // pool has a group network. Asked for: "the 3 VMs need
-                        // to reach each other". Start each of them here with
-                        // the same group, and they do.
-                        val groups = images.firstOrNull { it.template == template }?.groups.takeIf { platform == "vm" && vmLab.isEmpty() }
-                        if (!groups.isNullOrEmpty()) {
-                            Text("Work with others on", style = MaterialTheme.typography.labelMedium)
-                            AssistChip(
-                                onClick = { vmGroup = "" },
-                                label = { Text(if (vmGroup.isEmpty()) "No group \u2713" else "No group") },
-                            )
-                            groups.forEach { g ->
-                                AssistChip(
-                                    onClick = { vmGroup = if (vmGroup == g.id) "" else g.id },
-                                    label = { Text(if (vmGroup == g.id) "${g.name} \u2713" else g.name) },
-                                )
-                            }
-                        }
-                        // IN A LAB OF ITS OWN, offered only when the pool has
-                        // labs on its edge router, and each kind only while
-                        // one of that kind is free (C-2). docs/hypervisors.md, "Labs".
-                        val image = images.firstOrNull { it.template == template }.takeIf { platform == "vm" }
-                        if (image != null && !image.labs.isNullOrEmpty()) {
-                            val open = image.freeLab(open = true) != null
-                            val closed = image.freeLab(open = false) != null
-                            if (open || closed) {
-                                Text("In a lab", style = MaterialTheme.typography.labelMedium)
-                                AssistChip(
-                                    onClick = { vmLab = "" },
-                                    label = { Text(if (vmLab.isEmpty()) "No lab \u2713" else "No lab") },
-                                )
-                                if (open) {
-                                    AssistChip(
-                                        onClick = { vmLab = if (vmLab == "open") "" else "open"; vmNetwork = ""; vmGroup = "" },
-                                        label = { Text(if (vmLab == "open") "Open: reaches the internet \u2713" else "Open: reaches the internet") },
-                                    )
-                                }
-                                if (closed) {
-                                    AssistChip(
-                                        onClick = { vmLab = if (vmLab == "closed") "" else "closed"; vmNetwork = ""; vmGroup = "" },
-                                        label = { Text(if (vmLab == "closed") "Closed: only Fleetwright and Claude \u2713" else "Closed: only Fleetwright and Claude") },
-                                    )
-                                }
-                            } else {
-                                Text("Every lab on this pool is in use. One is free again when its machine ends.", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                        // WHICH IMAGE, for a runner. The newest first and
-                        // preselected; only it has Xcode 27 and the iPhone
-                        // Duo simulator on macOS.
-                        val imageChoices = runnerImageChoices[platform].orEmpty().filter { largeRunners || !isLargerRunnerImage(it.image) }
-                        if (imageChoices.size > 1) {
-                            Text("Image", style = MaterialTheme.typography.labelMedium)
-                            imageChoices.forEachIndexed { index, choice ->
-                                val value = if (index == 0) "" else choice.image
-                                val name = if (index == 0) "${choice.label} (newest)" else choice.label
-                                AssistChip(
-                                    onClick = { runnerImage = value },
-                                    label = { Text(if (runnerImage == value) "$name \u2713" else name) },
-                                )
-                            }
-                        }
-                        // The template chosen, when it is one at a sandbox
-                        // provider: a rented machine, which is said as one.
-                        val rented = images.firstOrNull { it.template == template }?.takeIf { platform == "vm" && it.onSandbox }
-                        if (platform.isNotEmpty()) {
-                            // Five-minute steps between the protocol's bounds,
-                            // the same as iOS: a stepper cannot ask for 4 or 351.
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
-                            ) {
-                                TextButton(enabled = machineMinutes > 5, onClick = { machineMinutes -= 5 }) { Text("Less") }
-                                Text("For $machineMinutes minutes", style = MaterialTheme.typography.bodyMedium)
-                                TextButton(enabled = machineMinutes < 350, onClick = { machineMinutes += 5 }) { Text("More") }
-                            }
-                            // HOW LONG, AND WHAT HAPPENS AT THE END: the two
-                            // facts somebody choosing a new machine needs.
-                            // Whether the session starts idle is the Task
-                            // line's sentence, and no link is promised: a
-                            // runner's credential cannot open Remote Control.
-                            // A lab says what it gives the machine, in the same
-                            // words as iOS, wherever the lab lives.
-                            if (platform == "vm" && vmLab.isNotEmpty()) {
-                                Text(
-                                    if (vmLab == "open") "Alone on its own network. Reaches the internet only."
-                                    else "Alone on its own network. Reaches only Fleetwright and Claude.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            } else if (rented != null) {
-                                // A RENTED MACHINE, said as one before it is
-                                // made: whose cloud it is on, and that it ends.
-                                // A CONTAINER ON ONE OF YOUR OWN MACHINES is
-                                // not rented and is on nobody's cloud, and
-                                // says so.
-                                Text(if (rented.onOwnBox) SandboxWords.ownMachine(rented.whereWord) else SandboxWords.rented(rented.whereWord), style = MaterialTheme.typography.bodySmall)
-                            } else if (platform == "vm") {
-                                Text("Ready in about 2 minutes. Deleted with its files when time runs out.", style = MaterialTheme.typography.bodySmall)
-                            } else {
-                                Text("Ready in a few minutes. Deleted with its files when time runs out.", style = MaterialTheme.typography.bodySmall)
-                            }
-                            // SAID OUT LOUD, as docs/runner-central.md says it:
-                            // the Windows runner is written and not yet proven.
-                            if (platform == "windows") {
-                                Text(
-                                    "Windows machines are new and may not work yet.",
-                                    style = Design.Style.bodySmall,
-                                    color = Design.Palette.attention.now,
-                                )
-                            }
-                        }
-                    }
-                }
-                // HOW IT RUNS, after Where because the answer depends on it.
-                // The machine's own setting comes first and is selected: it
-                // sends no mode, so the operator's setting decides, and it is
-                // named from what the machine reported, or not at all when it
-                // has not (C-5). Bypassing is offered only where every machine
-                // this could land on has said it bypasses, because a machine
-                // set to ask refuses it (C-2) and one that has not said may be
-                // set to ask (C-5). Why it is missing is said only to somebody
-                // who reached for it (askedBypass).
-                Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
-                    Text("Permissions", style = MaterialTheme.typography.labelMedium)
-                    val boxDefault = when (boxPermissions) {
-                        "asks" -> "Machine's setting (asks first)"
-                        "bypassed" -> "Machine's setting (no prompts)"
-                        else -> "Machine's setting"
-                    }
-                    AssistChip(
-                        onClick = { permission = "" },
-                        label = { Text(if (permission.isEmpty()) "$boxDefault \u2713" else boxDefault) },
-                    )
-                    AssistChip(
-                        onClick = { permission = "safe" },
-                        label = { Text(if (permission == "safe") "Permission prompts on \u2713" else "Permission prompts on") },
-                    )
-                    if (bypassAllowed) {
-                        AssistChip(
-                            onClick = { permission = "dangerous" },
-                            label = { Text(if (permission == "dangerous") "Permissions bypassed \u2713" else "Permissions bypassed") },
-                        )
-                    }
-                    Text(
-                        permissionLine(permission, boxPermissions, askedBypass && !bypassAllowed),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                // ASKED WHERE IT MATTERS: a runner fetches its owner's Claude
-                // login when it joins, and nothing said so until after it had.
-                //
-                // NOT FOR A RENTED MACHINE (docs/api-engines.md): one at a
-                // sandbox provider is handed no sign-in after it is made and
-                // runs on what its template was given, so a Claude login kept
-                // here would not reach it, and "can't start" would be a claim
-                // this page cannot make.
-                //
-                // ASKED FOR A MACHINE ON ONE OF YOUR OWN, which is handed your
-                // sign-in when it joins as a VM on your hypervisor is: with
-                // none kept its session can't start, and this says so.
-                if (images.none { it.template == template && platform == "vm" && it.onSandbox && !it.onOwnBox }) {
-                    if (platform.isNotEmpty() && (claude == ClaudeKept.Missing || claude == ClaudeKept.NeedsGitHub)) {
-                        SectionHead("Claude")
-                        // "May not" for a runner, which can fall back on the runner
-                        // repository's API key; "can't" for a machine from your
-                        // hypervisor, which has nothing to fall back on. The
-                        // fallback itself is Set up Claude's to explain.
+                    // SAID OUT LOUD, as docs/runner-central.md says it:
+                    // the Windows runner is written and not yet proven.
+                    if (platform == "windows") {
                         Text(
-                            if (platform == "vm") "Set up Claude first, or this session can't start."
-                            else "Set up Claude first, or this session may not start.",
+                            "Windows machines are new and may not work yet.",
                             style = Design.Style.bodySmall,
                             color = Design.Palette.attention.now,
                         )
-                        ClaudeSetup(settings, onKept = { claude = ClaudeKept.Kept })
                     }
                 }
-                if (error.isNotBlank()) {
-                    Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
             }
-        },
-        confirmButton = {
-            // Never disabled for an empty title or brief. Both are optional and
-            // the whole point is that this is answerable without them.
-            // Hand it up and close. Nobody waits.
-            //
-            // This used to await the whole start — a container, a fresh volume,
-            // credentials and the Remote Control check, up to a minute — with
-            // the dialog open throughout. Explaining that wait was still a
-            // wait; nobody needs to be present for it.
-            TextButton(
-                enabled = settings.configured,
-                onClick = {
-                    var finalTitle = title.trim()
-                    val prefix = kind?.titlePrefix.orEmpty()
-                    if (prefix.isNotBlank() && finalTitle.isNotBlank()) finalTitle = "$prefix: $finalTitle"
-                    onStart(
-                        StartRequest(
-                            title = finalTitle.ifBlank { null },
-                            brief = brief.trim().ifBlank { null },
-                            // NO MODE FOR THE BOX DEFAULT, so the box's own
-                            // setting decides, and never a bypass the box
-                            // would refuse.
-                            mode = permission.takeIf { it == "safe" || (it == "dangerous" && bypassAllowed) },
-                            host = host.ifBlank { null }.takeIf { platform.isEmpty() },
-                            profile = profile.ifBlank { null }.takeIf { platform.isEmpty() && task.isBlank() },
-                            task = task.trim().ifBlank { null },
-                            secret = secret.ifBlank { null }.takeIf { platform.isEmpty() },
-                            // A LAB is the same machine in a lab: platform `lab`.
-                            platform = (if (platform == "vm" && vmLab.isNotEmpty()) "lab" else platform).ifBlank { null },
-                            minutes = machineMinutes.takeIf { platform.isNotEmpty() },
-                            runnerImage = runnerImage.ifBlank { null }.takeIf { runnerImageChoices.containsKey(platform) },
-                            template = template.ifBlank { null }.takeIf { platform == "vm" },
-                            imageLabel = images.firstOrNull { it.template == template }?.let { it.sandboxLabel ?: it.label }.takeIf { platform == "vm" },
-                            // A LAB rides in `network`: the first free one of the kind asked.
-                            network = if (vmLab.isNotEmpty()) {
-                                images.firstOrNull { it.template == template }?.freeLab(open = vmLab == "open")?.id.takeIf { platform == "vm" }
-                            } else {
-                                vmNetwork.ifBlank { null }.takeIf { platform == "vm" }
-                            },
-                            group = vmGroup.ifBlank { null }.takeIf { platform == "vm" && vmLab.isEmpty() },
-                            member = chosenMember.ifBlank { null },
-                        ),
-                    )
-                    onDismiss()
-                },
-            ) { Text("Start") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+        // HOW IT RUNS, after Where because the answer depends on it.
+        // The machine's own setting comes first and is selected: it
+        // sends no mode, so the operator's setting decides, and it is
+        // named from what the machine reported, or not at all when it
+        // has not (C-5). Bypassing is offered only where every machine
+        // this could land on has said it bypasses, because a machine
+        // set to ask refuses it (C-2) and one that has not said may be
+        // set to ask (C-5). Why it is missing is said only to somebody
+        // who reached for it (askedBypass).
+        Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+            SectionHead("Permissions")
+            val boxDefault = when (boxPermissions) {
+                "asks" -> "Machine's setting (asks first)"
+                "bypassed" -> "Machine's setting (no prompts)"
+                else -> "Machine's setting"
+            }
+            AssistChip(
+                onClick = { permission = "" },
+                label = { Text(if (permission.isEmpty()) "$boxDefault \u2713" else boxDefault) },
+            )
+            AssistChip(
+                onClick = { permission = "safe" },
+                label = { Text(if (permission == "safe") "Permission prompts on \u2713" else "Permission prompts on") },
+            )
+            if (bypassAllowed) {
+                AssistChip(
+                    onClick = { permission = "dangerous" },
+                    label = { Text(if (permission == "dangerous") "Permissions bypassed \u2713" else "Permissions bypassed") },
+                )
+            }
+            Text(
+                permissionLine(permission, boxPermissions, askedBypass && !bypassAllowed),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        // ASKED WHERE IT MATTERS: a runner fetches its owner's Claude
+        // login when it joins, and nothing said so until after it had.
+        //
+        // NOT FOR A RENTED MACHINE (docs/api-engines.md): one at a
+        // sandbox provider is handed no sign-in after it is made and
+        // runs on what its template was given, so a Claude login kept
+        // here would not reach it, and "can't start" would be a claim
+        // this page cannot make.
+        //
+        // ASKED FOR A MACHINE ON ONE OF YOUR OWN, which is handed your
+        // sign-in when it joins as a VM on your hypervisor is: with
+        // none kept its session can't start, and this says so.
+        if (images.none { it.template == template && platform == "vm" && it.onSandbox && !it.onOwnBox }) {
+            if (platform.isNotEmpty() && (claude == ClaudeKept.Missing || claude == ClaudeKept.NeedsGitHub)) {
+                SectionHead("Claude")
+                // "May not" for a runner, which can fall back on the runner
+                // repository's API key; "can't" for a machine from your
+                // hypervisor, which has nothing to fall back on. The
+                // fallback itself is Set up Claude's to explain.
+                Text(
+                    if (platform == "vm") "Set up Claude first, or this session can't start."
+                    else "Set up Claude first, or this session may not start.",
+                    style = Design.Style.bodySmall,
+                    color = Design.Palette.attention.now,
+                )
+                ClaudeSetup(settings, onKept = { claude = ClaudeKept.Kept })
+            }
+        }
+        if (error.isNotBlank()) {
+            Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        // Never disabled for an empty title or brief. Both are optional and
+        // the whole point is that this is answerable without them.
+        // Hand it up and close. Nobody waits.
+        //
+        // This used to await the whole start — a container, a fresh volume,
+        // credentials and the Remote Control check, up to a minute — with
+        // the dialog open throughout. Explaining that wait was still a
+        // wait; nobody needs to be present for it.
+        PrimaryButton(
+            text = "Start",
+            enabled = settings.configured,
+            onClick = {
+                var finalTitle = title.trim()
+                val prefix = kind?.titlePrefix.orEmpty()
+                if (prefix.isNotBlank() && finalTitle.isNotBlank()) finalTitle = "$prefix: $finalTitle"
+                onStart(
+                    StartRequest(
+                        title = finalTitle.ifBlank { null },
+                        brief = brief.trim().ifBlank { null },
+                        // NO MODE FOR THE BOX DEFAULT, so the box's own
+                        // setting decides, and never a bypass the box
+                        // would refuse.
+                        mode = permission.takeIf { it == "safe" || (it == "dangerous" && bypassAllowed) },
+                        host = host.ifBlank { null }.takeIf { platform.isEmpty() },
+                        profile = profile.ifBlank { null }.takeIf { platform.isEmpty() && task.isBlank() },
+                        task = task.trim().ifBlank { null },
+                        secret = secret.ifBlank { null }.takeIf { platform.isEmpty() },
+                        // A LAB is the same machine in a lab: platform `lab`.
+                        platform = (if (platform == "vm" && vmLab.isNotEmpty()) "lab" else platform).ifBlank { null },
+                        minutes = machineMinutes.takeIf { platform.isNotEmpty() },
+                        runnerImage = runnerImage.ifBlank { null }.takeIf { runnerImageChoices.containsKey(platform) },
+                        template = template.ifBlank { null }.takeIf { platform == "vm" },
+                        imageLabel = images.firstOrNull { it.template == template }?.let { it.sandboxLabel ?: it.label }.takeIf { platform == "vm" },
+                        // A LAB rides in `network`: the first free one of the kind asked.
+                        network = if (vmLab.isNotEmpty()) {
+                            images.firstOrNull { it.template == template }?.freeLab(open = vmLab == "open")?.id.takeIf { platform == "vm" }
+                        } else {
+                            vmNetwork.ifBlank { null }.takeIf { platform == "vm" }
+                        },
+                        group = vmGroup.ifBlank { null }.takeIf { platform == "vm" && vmLab.isEmpty() },
+                        member = chosenMember.ifBlank { null },
+                    ),
+                )
+                onDismiss()
+            },
+        )
+        QuietButton(text = "Cancel", onClick = onDismiss)
+    }
 }
 
 /**

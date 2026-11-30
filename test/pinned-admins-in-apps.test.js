@@ -89,6 +89,7 @@ test('Android draws Update, Upgrade, Reboot, the channel, the image and Restore 
   // `has` first: optInt reads a JSON null as 0, which would make a record the
   // box cannot read into nobody pinned.
   assert.match(ANDROID, /count = a\.takeIf \{ it\.has\("count"\) && !it\.isNull\("count"\) \}\?\.optInt\("count"\)/);
-  assert.match(ANDROID, /if \(restorable\) TextButton\(/);
+  // Restore is offered on the item's page only where the machine takes it.
+  assert.match(ANDROID, /if \(restorable\) PrimaryButton\(\s*text = "Restore",/);
   assert.match(ANDROID, /Triple\(host\.hostId, it, host\.mayRestore\(it, settings\.signedInAs\)\)/);
 });

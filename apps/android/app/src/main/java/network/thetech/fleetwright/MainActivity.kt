@@ -1236,14 +1236,15 @@ private fun EmptySessions(
             !configured -> {
                 Text("Not signed in", style = Design.Style.section, color = Design.Palette.ink.now)
                 Hint("Sign in to a fleet under You, and its sessions are listed here.")
-                OutlinedButton(onClick = onSignIn) { Text("Go to You") }
+                // THE ONE THING TO DO NEXT on an empty list, so the filled button.
+                PrimaryButton(text = "Go to You", onClick = onSignIn)
             }
             needsSetup -> {
                 Text("Set up Claude to start sessions", style = Design.Style.section, color = Design.Palette.ink.now)
                 Hint("Sessions use your Claude account. You sign in once.")
                 // THE VAULT'S CLAUDE ROWS, the same as Set up Claude everywhere
                 // else: one login a person, not one a machine.
-                OutlinedButton(onClick = onSetUp) { Text("Set up Claude") }
+                PrimaryButton(text = "Set up Claude", onClick = onSetUp)
             }
             // The title is the whole of it: the reassurance line above has
             // already said nothing is running, and New session is on screen.

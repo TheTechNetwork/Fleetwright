@@ -178,7 +178,9 @@ function screen(src, title) {
 
 // What draws something a person can press or type into, on each phone.
 const IOS_CONTROL = /\b(?:Button|Picker|TextField|SecureField|Toggle|Stepper|NavigationLink)\s*[({]/;
-const ANDROID_CONTROL = /\b(?:OutlinedButton|TextButton|Button|IconButton|OutlinedTextField|TextField|RadioButton|Switch|Checkbox|FilterChip|OpenRow)\(|\.(?:selectable|clickable|toggleable)\(/;
+// PrimaryButton and QuietButton are the two buttons every page has now
+// (Screens.kt), and a ListRow is a button that opens a page.
+const ANDROID_CONTROL = /\b(?:PrimaryButton|QuietButton|ListRow|OutlinedButton|TextButton|Button|IconButton|OutlinedTextField|TextField|RadioButton|Switch|Checkbox|FilterChip|OpenRow)\(|\.(?:selectable|clickable|toggleable)\(/;
 
 // Names the rules below depend on, each found from the words beside it.
 /** The function that holds the seven heads. */

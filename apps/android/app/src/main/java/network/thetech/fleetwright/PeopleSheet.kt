@@ -1,17 +1,10 @@
 package network.thetech.fleetwright
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,105 +70,126 @@ fun PeopleSheet(settings: Settings, onDismiss: () -> Unit) {
 
     LaunchedEffect(Unit) { load() }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("People") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(Design.Space.inside),
-            ) {
-                Text("Invite somebody", style = MaterialTheme.typography.titleSmall)
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    placeholder = { Text("their@email.com") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                // Optional, and worth having: six months later "who is
-                // e6591050@gmail.com" is a real question, and the answer is
-                // cheapest to record now.
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    placeholder = { Text("what they are here for (optional)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    "They sign in as themselves with Google — there is no link to send and nothing to leak. "
-                        + "Send them the app. They will bring their own Claude, GitHub and Cloudflare accounts, "
-                        + "and see only the sessions they start.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                TextButton(
-                    enabled = !busy && email.contains("@"),
+    // THE INVITATION WHOSE PAGE IS OPEN, by address. Looked up in the list as
+    // it is now, so one withdrawn from its page closes it.
+    var open by remember { mutableStateOf<String?>(null) }
+
+    // AN INVITATION'S PAGE: who, what for, who invited them and when, and the
+    // one thing to do about it.
+    open?.let { address ->
+        invites.firstOrNull { it.email == address }?.let { invite ->
+            FullScreen(title = invite.email, onDismiss = { open = null }) {
+                invite.note?.let { Hint(it) }
+                Hint(describeInvite(invite))
+                QuietButton(
+                    text = "Withdraw",
+                    enabled = !busy,
+                    destructive = true,
                     onClick = {
                         scope.launch {
                             busy = true
-                            val reply = Fleet(settings).invite(email.trim(), note)
-                            result = reply.text
-                            if (reply.ok) {
-                                email = ""
-                                note = ""
-                            }
+                            result = Fleet(settings).uninvite(invite.email).text
                             load()
                         }
                     },
-                ) { Text("Invite") }
-
-                Text("Invited", style = MaterialTheme.typography.titleSmall)
-                if (invites.isEmpty() && loaded) {
-                    Text(
-                        "Nobody invited yet. The people in this deployment's own allow list are not shown here — "
-                            + "they were set when it was deployed.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-                invites.forEach { invite ->
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair / 2)) {
-                        Text(invite.email, style = MaterialTheme.typography.bodyMedium)
-                        invite.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                        Text(describeInvite(invite), style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                            TextButton(
-                                enabled = !busy,
-                                onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        result = Fleet(settings).uninvite(invite.email).text
-                                        load()
-                                    }
-                                },
-                            ) { Text("Withdraw") }
-                        }
-                    }
-                }
+                )
                 // SAID BEFORE IT MATTERS. Withdrawing stops a future sign-in
                 // and does nothing to a phone already signed in — a smaller
                 // action than the word suggests, and the gap is exactly where
                 // somebody would assume otherwise.
-                Text(
-                    "Withdrawing stops them signing in again. A phone they have already signed in on keeps "
-                        + "working until you revoke it under Devices.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-
-                if (result.isNotBlank()) {
-                    Text(result, style = MaterialTheme.typography.bodySmall)
-                }
+                Hint(WITHDRAW_SENTENCE)
+                if (result.isNotBlank()) Hint(result)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-    )
+        }
+    }
+
+    FullScreen(title = "People", onDismiss = onDismiss) {
+        SectionHead("Invite somebody")
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it },
+            placeholder = { Text("their@email.com") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Email,
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+            ),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        // Optional, and worth having: six months later "who is
+        // e6591050@gmail.com" is a real question, and the answer is
+        // cheapest to record now.
+        OutlinedTextField(
+            value = note,
+            onValueChange = { note = it },
+            placeholder = { Text("what they are here for (optional)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Hint(
+            "They sign in as themselves with Google — there is no link to send and nothing to leak. "
+                + "Send them the app. They will bring their own Claude, GitHub and Cloudflare accounts, "
+                + "and see only the sessions they start.",
+        )
+        // THE PAGE'S ONE STEP FORWARD.
+        PrimaryButton(
+            text = "Invite",
+            enabled = !busy && email.contains("@"),
+            onClick = {
+                scope.launch {
+                    busy = true
+                    val reply = Fleet(settings).invite(email.trim(), note)
+                    result = reply.text
+                    if (reply.ok) {
+                        email = ""
+                        note = ""
+                    }
+                    load()
+                }
+            },
+        )
+
+        SectionHead("Invited")
+        if (invites.isEmpty() && loaded) {
+            Hint(
+                "Nobody invited yet. The people in this deployment's own allow list are not shown here — "
+                    + "they were set when it was deployed.",
+            )
+        }
+        // A LIST OF THINGS: each invitation a row (ListRow) opening its page,
+        // where Withdraw is. Nobody invited is asking anything yet, so none is
+        // a card.
+        Column {
+            invites.forEachIndexed { i, invite ->
+                // The list's separator, between two rows only.
+                if (i > 0) RowHairline()
+                val words = listOfNotNull(describeInvite(invite).takeIf { it.isNotBlank() }, invite.note?.takeIf { it.isNotBlank() })
+                ListRow(
+                    mark = ".",
+                    tone = Design.Palette.inkDim.now,
+                    name = invite.email,
+                    state = words.firstOrNull() ?: "",
+                    rest = words.drop(1).joinToString(" · "),
+                    onOpen = { open = invite.email },
+                )
+            }
+        }
+        Hint(WITHDRAW_SENTENCE)
+
+        if (result.isNotBlank()) Hint(result)
+    }
 }
+
+/**
+ * What withdrawing does and does not do, said under the list and on each
+ * invitation's page, before the tap.
+ */
+private const val WITHDRAW_SENTENCE = "Withdrawing stops them signing in again. A phone they have already signed in on keeps " +
+    "working until you revoke it under Devices."
 
 /**
  * "invited by you · 3 Mar 2026" — who and roughly when, which is what somebody

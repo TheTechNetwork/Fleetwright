@@ -242,7 +242,7 @@ test('the two rows are offered only where an engine runs on them, or one is alre
   has(IOS, /ForEach\(\w+\(engines: \w+, kept: kept\.items\.map\(\\\.name\)\), id: \\\.self\) \{ name in\s[\s\S]{0,1200}?\b(\w+)\(\s*name: name,/, 'iOS draws an engine’s row without asking whether it is offered');
   has(ANDROID, /\w+\(\w+, kept\.items\.map \{ it\.name \}\)\.forEach \{ name ->\s[\s\S]{0,2400}?\b(\w+)\(\s*name = name,/, 'Android draws an engine’s row without asking whether it is offered');
   has(IOS, /ForEach\(kept\.items\.filter \{ !\w+\.contains\(\$0\.name\) \}, id: \\\.name\)/, 'iOS draws an engine’s sign-in twice');
-  has(ANDROID, /kept\.items\.filter \{ it\.name !in \w+ \}\.forEach \{ item ->/, 'Android draws an engine’s sign-in twice');
+  has(ANDROID, /val (\w+) = kept\.items\.filter \{ it\.name !in \w+ \}[\s\S]{0,200}?\b\1\.forEachIndexed \{ i, item ->/, 'Android draws an engine’s sign-in twice');
   // Whose engines: the member the screen is pointed at, or the person's own.
   has(IOS, /member\?\.\w+ \?\? ownEngines/, 'iOS does not read the engines of the member whose vault this is');
   has(ANDROID, /member\?\.engines \?: ownEngines/, 'Android does not read the engines of the member whose vault this is');

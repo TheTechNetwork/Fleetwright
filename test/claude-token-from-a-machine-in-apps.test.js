@@ -50,7 +50,7 @@ test('iOS: a code is never held in the outbox', () => {
 
 test('Android: a connected machine is offered, and its page opens by itself', () => {
   assert.match(ANDROID, /machines = Fleet\(settings\)\.fleetHosts\(\)\.filter \{ it\.state != "offline" \}\.map \{ it\.hostId \}\.sorted\(\)/);
-  assert.match(ANDROID, /Text\(if \(busy\) "Starting…" else "Make it on \$machine"\)/);
+  assert.match(ANDROID, /val makeItLabel = if \(busy\) "Starting…" else "Make it on \$machine"/);
   assert.match(ANDROID, /val reply = Fleet\(settings\)\.setupToken\(machine, kind = "login"\)[\s\S]{0,500}?uri\.openUri\(url\)/);
   assert.ok(ANDROID.includes('Token from claude setup-token'));
 });
