@@ -19,7 +19,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { androidSources } from './helpers/android-sources.js';
 
 const read = (/** @type {string} */ p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 /** Comments stripped. Five tripwires in this repo have matched the prose. */
@@ -133,12 +132,16 @@ test('both apps show how long a session has been quiet, and neither shouts about
     [
       'Android',
       read('apps/android/app/src/main/java/network/thetech/fleetwright/Fleet.kt'),
-      androidSources(),
+      read('apps/android/app/src/main/java/network/thetech/fleetwright/MainActivity.kt'),
     ],
   ];
   for (const [name, model, view] of models) {
     assert.match(model, /quietFor/, `${name} does not compute it`);
-    assert.match(view, /quietFor/, `${name} computes it and shows it nowhere`);
+    // The session list says it in the row's state words, "Quiet for 20m",
+    // which are the session's own sentence: it was a line of its own under
+    // the card, and a row has one line for the state.
+    assert.match(model, /"Quiet for \\\(idle\)"|"Quiet for \$it"/, `${name} has no words for it`);
+    assert.match(view, /session\.stateSentence/, `${name} computes it and shows it nowhere`);
     // A FLOOR, and it is what keeps the field meaningful. A pane pauses
     // constantly — waiting on a network call, thinking, between tool calls —
     // and a counter that resets every few seconds is noise that teaches people

@@ -48,27 +48,87 @@ test('the pane is read through peek, shown unwrapped, and watched on a schedule 
   assert.match(SCREEN, /Nothing is on \\\(session\.label\)'s screen right now\./);
 });
 
-test('Remote Control is front and centre when nothing is being asked, and the question when it is', () => {
-  // The order in the source is the order on the page: the sentence, then
-  // whatever needs a person, then the pane, then the actions.
+test('the page reads its screen first, and the reply is the last thing, at the bottom edge', () => {
+  // The order in the source is the order a person sees: the sentence, the
+  // screen, the page's own actions, and then the dock, where the question
+  // and Remote Control are. The question used to come before the screen it
+  // was asking about, so a person answered before they had read.
   const sentence = SCREEN.indexOf('session.stateSentence');
-  const asking = SCREEN.indexOf('sectionHead("It is asking")');
+  const pane = SCREEN.indexOf('"On its screen"');
+  const actions = SCREEN.indexOf('"Output"');
   const rc = SCREEN.indexOf('Continue in Remote Control');
-  const pane = SCREEN.indexOf('sectionHead("On its screen")');
-  const actions = SCREEN.indexOf('sectionHead("Actions")');
-  assert.ok(sentence > 0 && sentence < asking && asking < rc && rc < pane && pane < actions, 'the page is out of order');
+  assert.ok(sentence > 0 && sentence < pane && pane < actions && actions < rc, 'the page is out of order');
+  // No heading over the question or the actions: the page has one subject.
+  assert.ok(!SCREEN.includes('"It is asking"') && !SCREEN.includes('"Actions"'), 'a heading the page dropped is back');
   // RC only when there is no prompt: the `else if` that reaches it is the
-  // prompt branches' own.
+  // prompt branch's own.
   assert.match(SCREEN, /\} else if session\.isRunning, let url = session\.rcUrl/);
 });
 
 test('the row is the way in, and the page tells the list when it changed something', () => {
   const list = readFileSync(new URL('../apps/ios/Fleetwright/FleetView.swift', import.meta.url), 'utf8');
-  assert.match(list, /NavigationLink \{\s*SessionView\(fleet: fleet, initial: session, resumeKept: resumeKept, opensPorts: opensPorts, onChange: changed\)/);
-  assert.match(list, /changed: \{ await refresh\(keepStatus: true\) \}/);
+  // A row, and the title of a card that is asking, open the page by saying
+  // which session; one destination pushes it and tells the list of a change.
+  assert.match(list, /state: rowState\(session\), rest: rowRest\(session\),\s*action: \{ opened = session \}\)/);
+  assert.match(list, /open: \{ opened = session \}/);
+  assert.match(list, /\.navigationDestination\(item: \$opened\) \{ session in\s*SessionView\(fleet: fleet, initial: session, [^\n]*\n\s*onChange: \{ await refresh\(keepStatus: true\) \}\)/);
   // The page's own actions go through one place that reloads the session
   // and tells the list, so a Stop moves the sentence and the row alike.
   assert.match(SCREEN, /await reload\(\)\s*await onChange\(\)/);
+});
+
+test('a row in a list draws one chevron, on iOS', () => {
+  // THE FIRST PICTURES OF THESE SCREENS ON A PHONE showed "› ›" on every
+  // session. A List gives a NavigationLink in one of its rows a disclosure
+  // chevron of its own, beside the one the row draws, and no test or build
+  // can see that: only a device can. So the rule is held here: a row is a
+  // button, and the session's page is pushed from the one destination.
+  const rows = readFileSync(new URL('../apps/ios/Fleetwright/Rows.swift', import.meta.url), 'utf8')
+    .replace(/\/\/[^\n]*/g, '');
+  assert.ok(!rows.includes('NavigationLink'), 'a row wraps itself in a link again, and a List will add a second chevron');
+  assert.equal((rows.match(/Image\(systemName: "chevron\.right"\)/g) ?? []).length, 1);
+  const list = readFileSync(new URL('../apps/ios/Fleetwright/FleetView.swift', import.meta.url), 'utf8')
+    .replace(/\/\/[^\n]*/g, '');
+  assert.equal((list.match(/\bSessionView\(/g) ?? []).length, 1, 'a second way to push the session\u2019s page, which a List row would give its own chevron');
+});
+
+test('the dock\u2019s button reads as a button, in the same colours on both phones', () => {
+  // The other thing the pictures showed: "Resume" in the body ink on a
+  // surface 1.13:1 from the page, which read as a control switched off. The
+  // dock's one action is the brand blue with white words, and the pair is
+  // measured here so a change to either is a change to a number.
+  const hex = (/** @type {string} */ src, /** @type {RegExp} */ re) => {
+    const m = src.match(re);
+    assert.ok(m, `not found: ${re}`);
+    return [m[1], m[2]];
+  };
+  const lum = (/** @type {string} */ h) => {
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (/** @type {string} */ a, /** @type {string} */ b) => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const swift = readFileSync(new URL('../apps/ios/Fleetwright/Design.swift', import.meta.url), 'utf8');
+  const kotlin = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/Design.kt', import.meta.url), 'utf8');
+  const pairs = {
+    iOS: [hex(swift, /static let accentDeep = adaptive\(dark: 0x(\w{6}), light: 0x(\w{6})\)/), hex(swift, /static let onAccent = adaptive\(dark: 0x(\w{6}), light: 0x(\w{6})\)/)],
+    Android: [hex(kotlin, /val accentDeep = Tone\(dark = 0xFF(\w{6}), light = 0xFF(\w{6})\)/), hex(kotlin, /val onAccent = Tone\(dark = 0xFF(\w{6}), light = 0xFF(\w{6})\)/)],
+  };
+  for (const [phone, [fill, words]] of Object.entries(pairs)) {
+    for (const theme of [0, 1]) {
+      const r = ratio(fill[theme], words[theme]);
+      assert.ok(r >= 4.5, `${phone}: the dock button\u2019s words are ${r.toFixed(2)}:1 on its fill in ${theme ? 'light' : 'dark'}`);
+    }
+  }
+  assert.deepEqual(pairs.iOS, pairs.Android, 'the two phones fill the dock\u2019s button differently');
+  // And the button wears them, on each phone.
+  assert.match(SCREEN, /\.foregroundStyle\(Design\.Palette\.onAccent\)[\s\S]{0,120}\.background\(Design\.Palette\.accentDeep,/);
+  const sheet = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/SessionSheet.kt', import.meta.url), 'utf8');
+  assert.match(sheet, /containerColor = Design\.Palette\.accentDeep\.now,\s*contentColor = Design\.Palette\.onAccent\.now,/);
+  assert.equal((sheet.match(/colors = dockButtonColors\(\)/g) ?? []).length, 2, 'Remote Control and Resume');
 });
 
 test('the new sentences carry no em dash', () => {
@@ -131,11 +191,11 @@ test('the sheet watches the pane on the same schedule, unwrapped, and stops', ()
 
 test('both phones put the same things in the same order, and say the same sentences', () => {
   const sentence = SHEET.indexOf('session.stateSentence');
-  const asking = SHEET.indexOf('Text("It is asking"');
+  const pane = SHEET.indexOf('"On its screen"');
+  const actions = SHEET.indexOf('"Output"');
   const rc = SHEET.indexOf('Continue in Remote Control');
-  const pane = SHEET.indexOf('Text("On its screen"');
-  const actions = SHEET.indexOf('Text("Actions"');
-  assert.ok(sentence > 0 && sentence < asking && asking < rc && rc < pane && pane < actions, 'the sheet is out of order');
+  assert.ok(sentence > 0 && sentence < pane && pane < actions && actions < rc, 'the page is out of order');
+  assert.ok(!SHEET.includes('"It is asking"') && !SHEET.includes('"Actions"'), 'a heading the page dropped is back');
   for (const s of [
     'Continue in Remote Control',
     'Opens this session in Claude, where you can type to it.',

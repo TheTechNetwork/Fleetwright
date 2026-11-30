@@ -132,6 +132,13 @@ enum Design {
         /// stays the fill; dark lifts the tint so a hairline clears the ground.
         static let accent = adaptive(dark: 0x5b8bef, light: 0x3866d6)
         static let accentDeep = adaptive(dark: 0x3866d6, light: 0x3866d6)
+        /// The words on an `accentDeep` fill: white in both themes, because
+        /// the fill is the same blue in both. 5.20:1, measured. Not in the
+        /// shared token table: only the phones fill anything with the accent
+        /// (the one button in a session's dock), so there is no third surface
+        /// for it to agree with. It is here so that button does not write a
+        /// colour at its call site.
+        static let onAccent = adaptive(dark: 0xffffff, light: 0xffffff)
 
         /// The states. A word and a glyph always carry the meaning; these only
         /// agree with it. `active` is a sky blue rather than a second indigo:

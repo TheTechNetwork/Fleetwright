@@ -272,18 +272,38 @@ body {
  * available than usual (docs/psychology.md §6). */
 .c-remedy::before { content: '→ '; }
 
-/* --- panes ---------------------------------------------------------------- */
+/* --- panes ----------------------------------------------------------------
+ *
+ * The markup is in the order a person needs it: the asks, the sessions, the
+ * machines, what happened. On a phone that is also the order on screen. From
+ * 900px the machines are the left rail and what happened the right one, and
+ * that is done HERE, by naming grid areas, rather than by putting the machines
+ * first in the markup: that was how three healthy machines came to sit above
+ * the question on a phone, and first in the tab order on every screen. */
 
 .panes { display: flex; flex-direction: column; gap: var(--s-group); }
+.work { display: flex; flex-direction: column; gap: var(--s-group); min-width: 0; }
+/* Nothing to list and nothing the page can vouch for: the column says nothing
+ * rather than leaving a double gap where it would have been. */
+.work:empty { display: none; }
 
 @media (min-width: 900px) {
-  .panes { display: grid; grid-template-columns: 17rem minmax(0, 1fr) 19rem; gap: var(--s-group); align-items: start; }
+  .panes {
+    display: grid;
+    grid-template-columns: 17rem minmax(0, 1fr) 19rem;
+    grid-template-areas: 'machines work happened';
+    gap: var(--s-group);
+    align-items: start;
+  }
+  .work { grid-area: work; }
+  .machines { grid-area: machines; }
+  .happened { grid-area: happened; }
 }
 
 /* Section headings, not shouted labels. The old ones were 12px uppercase with
  * wide tracking, which is a style for a column head in a table and reads as
  * chrome above a card. */
-.rail h2, .side h2 {
+.panes h2 {
   margin: 0 0 var(--s-inside);
   font-size: var(--t-section);
   font-weight: 600;
@@ -291,32 +311,69 @@ body {
   color: var(--ink);
 }
 
-.hosts, .sessions, .asks, .ledger, .options { list-style: none; margin: 0; padding: 0; }
-.hosts, .sessions, .asks { display: flex; flex-direction: column; gap: var(--s-inside); }
+.hosts, .rows, .asks, .ledger, .options { list-style: none; margin: 0; padding: 0; }
+.hosts, .asks { display: flex; flex-direction: column; gap: var(--s-inside); }
+.stack { display: flex; flex-direction: column; gap: var(--s-group-tight); }
 
-/* --- a machine ------------------------------------------------------------
+.mono { font-family: var(--mono); }
+.empty { margin: 0; font-size: var(--t-body-small); color: var(--ink-dim); }
+
+/* --- a row -----------------------------------------------------------------
  *
- * No border, and the state bar is an inset rather than a `border-left`: a
- * 3px edge on a 22px radius clips into a wedge, and the bar is a redundant
- * encoding of something the badge already says in a word. */
+ * Everything calm: a session that is not asking, a healthy machine. A mark in
+ * a column of its own, the name, and one quiet line that leads with the state
+ * in words. No fill, no shadow, no ring: it sits on the page's ground, so the
+ * only lifted things on the page are the ones asking for something.
+ *
+ * Both lines are one line and cut at the tail, and the state words come first
+ * on the second so they are the part that survives a narrow screen. min-width
+ * 0 is what lets a grid track shrink below a long title or host id instead of
+ * pushing the page sideways. */
+
+.row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  column-gap: var(--s-inside-tight);
+  align-content: center;
+  min-height: 60px;
+  padding: var(--s-inside-tight) 0;
+}
+/* THE LIST'S SEPARATOR, NOT A CARD BORDER. One hairline in the ring colour
+ * between two rows, never above the first or below the last; drawn as a
+ * shadow so a row stays borderless like everything else here, and
+ * docs/design-system.md's "cards have no borders" stays true. */
+.row + .row { box-shadow: 0 -1px 0 var(--ring); }
+
+.mark { grid-row: 1; font-family: var(--mono); font-weight: 700; text-align: center; }
+.r-title, .r-line { grid-column: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.r-title { font-weight: 600; }
+.r-title.mono { font-family: var(--mono); }
+.r-line { font-size: var(--t-micro); color: var(--ink-dim); }
+.row .reason { grid-column: 2; }
+
+/* --- a machine that needs a look ------------------------------------------
+ *
+ * A card, and the tone of its state is its ring. It used to be one of three
+ * cards with a coloured stripe down the left edge: an edge on every card, and
+ * on a healthy fleet the same green three times saying nothing. Now a healthy
+ * machine is a row and only this one is lifted. */
 
 .host {
   background: var(--card);
   border-radius: var(--r-card-small);
-  box-shadow: inset var(--s-hair) 0 0 var(--idle), var(--card-shadow);
+  box-shadow: var(--card-shadow);
   padding: var(--s-inside) var(--s-group-tight);
 }
-.host.state-healthy { box-shadow: inset var(--s-hair) 0 0 var(--ok), var(--card-shadow); }
-.host.state-degraded { box-shadow: inset var(--s-hair) 0 0 var(--attention), var(--card-shadow); }
-.host.state-offline { box-shadow: inset var(--s-hair) 0 0 var(--bad), var(--card-shadow); }
-.host.state-unknown { box-shadow: inset var(--s-hair) 0 0 var(--unsure), var(--card-shadow); }
+.host.state-degraded { box-shadow: inset 0 1px 0 var(--highlight), var(--shadow-drop), 0 0 0 1px var(--ring-attention); }
+.host.state-offline { box-shadow: inset 0 1px 0 var(--highlight), var(--shadow-drop), 0 0 0 1px color-mix(in srgb, var(--bad) 55%, transparent); }
+.host.state-unknown { box-shadow: inset 0 1px 0 var(--highlight), var(--shadow-drop), 0 0 0 1px color-mix(in srgb, var(--unsure) 55%, transparent); }
 
-.host-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-inside-tight); }
-.host-id { font-family: var(--mono); font-size: var(--t-label); }
+.host-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s-inside-tight); }
+.host-id { font-family: var(--mono); font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 
 /* Verbatim and never truncated: the registry works to make "we don't know"
  * unrepresentable as a benign value, and nothing used to render it. */
-.reason { margin: var(--s-inside-tight) 0 0; font-size: var(--t-body-small); color: var(--ink-dim); }
+.reason { margin: var(--s-inside-tight) 0 0; font-size: var(--t-body-small); color: var(--ink-dim); overflow-wrap: anywhere; }
 .labels { margin: var(--s-hair) 0 0; font-size: var(--t-micro); color: var(--ink-dim); }
 
 /* --- badges: a word and a glyph, tint agreeing --------------------------- */
@@ -329,6 +386,7 @@ body {
 .tone-active { color: var(--active); }
 .tone-unsure { color: var(--unsure); }
 .tone-idle { color: var(--idle); }
+.tone-dim { color: var(--ink-dim); }
 
 /* --- what is being asked -------------------------------------------------- */
 
@@ -339,9 +397,9 @@ body {
   padding: var(--s-group-tight);
   margin-bottom: var(--s-inside);
 }
-.ask-head { display: flex; justify-content: space-between; gap: var(--s-inside-tight); font-size: var(--t-label); color: var(--ink-dim); }
-.ask-what { font-weight: 600; color: var(--ink); font-size: var(--t-body); }
-.ask-where { font-family: var(--mono); }
+.ask-head { display: flex; flex-direction: column; margin: 0; }
+.ask-what { font-weight: 600; overflow-wrap: anywhere; }
+.ask-head .r-line { white-space: normal; overflow-wrap: anywhere; }
 .question {
   margin: var(--s-inside) 0 var(--s-group-tight);
   font-size: var(--t-title);
@@ -349,7 +407,9 @@ body {
   letter-spacing: var(--ls-title);
 }
 
-.options { display: flex; flex-wrap: wrap; gap: var(--s-inside-tight); }
+/* One answer to a line, the width of the card: a thumb finds a wide target
+ * without aiming, and a long label wraps inside its button. */
+.options { display: flex; flex-direction: column; gap: var(--s-inside-tight); }
 .option {
   display: inline-flex;
   align-items: center;
@@ -361,7 +421,9 @@ body {
   box-shadow: 0 0 0 1px var(--ring);
   /* 44px minimum: this gets used on a phone whether or not it was designed to. */
   min-height: 44px;
-  padding: 0 var(--s-group-tight);
+  width: 100%;
+  text-align: start;
+  padding: var(--s-inside-tight) var(--s-group-tight);
   font: inherit;
   font-size: var(--t-body-small);
   cursor: pointer;
@@ -378,29 +440,6 @@ body {
   font-size: var(--t-label);
 }
 .withheld { margin: 0; font-size: var(--t-body-small); color: var(--ink-dim); }
-
-/* --- the wall ------------------------------------------------------------- */
-
-.srow {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: var(--s-hair) var(--s-inside-tight);
-  align-items: baseline;
-  background: var(--card);
-  border-radius: var(--r-row);
-  box-shadow: var(--card-shadow);
-  padding: var(--s-inside) var(--s-group-tight);
-}
-.s-title { font-weight: 600; }
-.s-name, .s-host {
-  font-family: var(--mono);
-  font-size: var(--t-micro);
-  color: var(--ink-dim);
-}
-.s-name { grid-column: 1; }
-.s-host { grid-column: 1; }
-.srow .badge { grid-row: 1; grid-column: 2; }
-.srow.state-waiting { box-shadow: inset 0 1px 0 var(--highlight), var(--shadow-drop), 0 0 0 1px var(--ring-attention); }
 
 /* --- who did what --------------------------------------------------------- */
 
@@ -428,16 +467,18 @@ body {
  * stale UI tells. */
 .console.stale .panes { filter: saturate(0.35); opacity: 0.75; }
 
-/* --- when the shadows are not there --------------------------------------
- *
- * Forced-colours mode drops every box-shadow, and a borderless card is then a
- * card with nothing around it at all — three panes of text run together. The
- * separation comes back as a border the mode will actually paint. */
 /* A person who asked for less motion gets none, rather than a shorter one. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
 }
 
+/* --- when the shadows are not there --------------------------------------
+ *
+ * Forced-colours mode drops every box-shadow, and a borderless card is then a
+ * card with nothing around it at all — three panes of text run together. The
+ * separation comes back as a border the mode will actually paint, and the
+ * hairline between two rows comes back as a rule above the second. */
 @media (forced-colors: active) {
-  .confidence, .host, .ask, .srow, .option { border: 1px solid; }
+  .confidence, .host, .ask, .option { border: 1px solid; }
+  .row + .row { border-top: 1px solid; }
 }

@@ -3,21 +3,32 @@ import SwiftUI
 /// One session, everything about it, on a page of its own.
 ///
 /// WHY THIS EXISTS. The session row on the fleet screen carries the question
-/// and its answers, the actions, and a line of context — and stops there. It
-/// could not show the one thing a person opening this app most often wants to
-/// see, which is THE PANE: what the session has on its screen right now. iOS
-/// had a `peek` verb on the client for months and no screen that called it,
-/// while Android had a button that dropped a frozen copy into the status box.
-/// docs/plan.md calls this "the one state the product exists for", and this is
-/// the screen it asks for.
+/// and its answers and a line of context, and stops there. It could not show
+/// the one thing a person opening this app most often wants to see, which is
+/// THE PANE: what the session has on its screen right now. iOS had a `peek`
+/// verb on the client for months and no screen that called it, while Android
+/// had a button that dropped a frozen copy into the status box. docs/plan.md
+/// calls this "the one state the product exists for", and this is the screen
+/// it asks for.
 ///
-/// THREE THINGS, IN THIS ORDER. The state sentence, in the title size, so the
-/// answer to "what is it doing" is the first thing on the page. Then whatever
-/// needs a person: the question and its answers when there is one, and
-/// Remote Control, front and centre, when there is not — because until there
-/// is a published prompt it is the only way to reply to anything, and after
-/// there is one it is still the only way to reply to anything the option list
-/// cannot express. Then the pane.
+/// THE PAGE IS ITS SCREEN, WITH THE REPLY UNDER THE THUMB. This was a grouped
+/// `List` of sections in a fixed order: the sentence, then whatever needed a
+/// person, then the pane, then a section headed Actions. On a phone that put
+/// the question above the screen it was asking about, so a person answered
+/// before they had read, and a long question pushed the pane off the bottom
+/// altogether; the tab bar sat under all of it. Now the pane is the body of
+/// the page and the bottom edge, where the thumb already is, holds the way to
+/// reply: the question and its answers when it is asking, Remote Control when
+/// it runs and is not, Resume when it is stopped, and nothing at all when
+/// there is nothing to reply to. Read first, then decide, and the decision is
+/// in the same place every time (docs/psychology.md, §1).
+///
+/// TOP TO BOTTOM. The state sentence, in the title size, so the answer to
+/// "what is it doing" is the first thing on the page; the facts under it; the
+/// engine; the pane; the page's own actions on one line with no heading; the
+/// result. Then the dock, pinned, and never taller than about half a phone:
+/// past that its own content scrolls, so a question with eight answers cannot
+/// cover the screen it is about.
 ///
 /// THE PANE IS WATCHED, AND THEN IT STOPS BEING WATCHED. `peek` is pinned: every
 /// tick is a routed round trip down one host's single outbound socket and a
@@ -81,148 +92,164 @@ struct SessionView: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: Design.Space.hair) {
-                    Text(session.stateSentence)
-                        .fleetType(.title)
-                        .foregroundStyle(session.isWaitingOnYou ? Design.Palette.attention : Design.Palette.ink)
-                    if session.label != session.name {
-                        Text(session.name).fleetType(.microMono).foregroundStyle(Design.Palette.inkDim)
-                    }
-                    HStack(spacing: Design.Space.hair) {
-                        if let host = session.hostId { Text("on \(host)") }
-                        if let workspace = session.workspace { Text("· \(workspace)") }
-                        if let age = session.age { Text("· \(age)") }
-                        if let asMember = session.asMember {
-                            Text("· \(asMember)")
-                        } else if let account = session.account, account != "shared" {
-                            Text("· \(account)")
-                        }
-                        if let context = session.contextLine { Text("· \(context)") }
-                    }
-                    .fleetType(.micro)
-                    .foregroundStyle(Design.Palette.inkDim)
-                    // WORKING VERSUS WAITING, AND WHAT IT COST, under the
-                    // facts above and in the same quiet type: they answer
-                    // "how is it going" for somebody who opened this page,
-                    // and the list's rows stay one shape. Each line is absent
-                    // when the host could not say, never drawn as zero.
-                    if let time = session.timeLine() {
-                        Text(time).fleetType(.micro).foregroundStyle(Design.Palette.inkDim)
-                    }
-                    if let spent = session.spentLine() {
-                        Text(spent).fleetType(.micro).foregroundStyle(Design.Palette.inkDim)
-                    }
-                    // WHERE ITS WORK GOES BEFORE IT STOPS, and whether the
-                    // last push landed. A failed one is said in words and in
-                    // the error colour, never in colour alone.
-                    if let line = session.archiveLine {
-                        Text(line)
-                            .fleetType(.micro)
-                            .foregroundStyle(session.archiveOk == false ? Design.Palette.bad : Design.Palette.inkDim)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
+        ScrollView {
+            VStack(alignment: .leading, spacing: Design.Space.group) {
+                header
+                // THE ENGINE IT IS ON, of the ones its member names: which one,
+                // each move to the next with why, and how its last turn ended
+                // (docs/engines.md). Only for a session whose machine named its
+                // engines. One that named none is Claude Code, as before, and
+                // has no heading: nothing is not "no engine".
+                if session.engineChoices != nil {
+                    VStack(alignment: .leading, spacing: Design.Space.insideTight) {
+                        smallHead("Engine")
+                        SessionEngineLines(session: session)
                     }
                 }
-                .padding(.vertical, Design.Space.hair)
-                // THE TASK THIS SESSION IS WORK ON, and the way to it: the
-                // brief it was given, whose it is, and what came back
-                // (docs/tasks.md). Drawn only for a session its box says was
-                // started on one.
-                if let taskId = session.taskId, !taskId.isEmpty {
-                    NavigationLink("Task \(taskId)") {
-                        TaskView(settings: fleet.settings, id: taskId)
-                    }
-                }
-            }
-            .listRowBackground(Design.Palette.card)
-
-            // THE ENGINE IT IS ON, of the ones its member names: which one,
-            // each move to the next with why, and how its last turn ended
-            // (docs/engines.md). Only for a session whose machine named its
-            // engines. One that named none is Claude Code, as before, and
-            // has no section: nothing is not "no engine".
-            if session.engineChoices != nil {
-                Section {
-                    SessionEngineLines(session: session)
-                } header: {
-                    sectionHead("Engine")
-                }
-                .listRowBackground(Design.Palette.card)
-            }
-
-            if let prompt = session.prompt, let options = prompt.options, !options.isEmpty {
-                Section {
-                    if let question = prompt.question, !question.isEmpty {
-                        // AS LOUD AS ON THE CARD. This is where somebody came
-                        // to think about it, and it was set smaller here than
-                        // on the list that sent them.
-                        Text(question)
-                            .fleetType(.title)
+                screen
+                actions
+                if !result.isBlank {
+                    VStack(alignment: .leading, spacing: Design.Space.insideTight) {
+                        smallHead("Result")
+                        Text(result)
+                            .fleetType(.labelMono)
                             .foregroundStyle(Design.Palette.ink)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Design.Space.inside)
+                            .background(Design.Palette.inner,
+                                        in: RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous))
                     }
-                    ForEach(options) { option in
-                        Button {
-                            act { try await fleet.answer(session.name, option: option.index, promptId: prompt.id, host: session.hostId) }
-                        } label: {
-                            HStack(spacing: Design.Space.insideTight) {
-                                // The ordinal, because an ordinal is what is
-                                // sent — the label never leaves the box.
-                                Text("\(option.index)")
-                                    .fleetType(.labelMono)
-                                    .foregroundStyle(Design.Palette.inkDim)
-                                Text(option.label)
-                                    .fleetType(.bodySmall)
-                                    .foregroundStyle(Design.Palette.ink)
-                                    .multilineTextAlignment(.leading)
-                                Spacer(minLength: 0)
-                            }
-                            .frame(minHeight: 44)
-                        }
-                        .disabled(busy)
-                    }
-                } header: {
-                    sectionHead("It is asking")
                 }
-                .listRowBackground(Design.Palette.card)
-            } else if session.prompt != nil {
-                // A QUESTION THIS APP CANNOT SHOW: a permission dialog names a
-                // command, and without the fleet switch its words do not leave
-                // the machine. The one action is the link under it, where the
-                // question can be read and answered.
-                Section {
-                    Text("It's asking something this app can't show.")
-                        .fleetType(.bodySmall)
-                        .foregroundStyle(Design.Palette.inkDim)
-                    if let url = session.rcUrl, let link = URL(string: url) {
-                        Link(destination: link) {
-                            Label("Continue in Remote Control", systemImage: "arrow.up.forward.app")
-                                .frame(minHeight: 44)
-                        }
-                    }
-                } header: {
-                    sectionHead("It is asking")
-                }
-                .listRowBackground(Design.Palette.card)
-            } else if session.isRunning, let url = session.rcUrl, let link = URL(string: url) {
-                // FRONT AND CENTRE WHEN THERE IS NO PROMPT. Demoting this to a
-                // footer would be wrong: it is the only way to say anything to
-                // a session the option list cannot express, which is every
-                // session that is not currently asking a yes-or-no question.
-                Section {
-                    Link(destination: link) {
-                        Label("Continue in Remote Control", systemImage: "arrow.up.forward.app")
-                            .frame(minHeight: 44)
-                    }
-                } footer: {
-                    Text("Opens this session in Claude, where you can type to it.")
-                }
-                .listRowBackground(Design.Palette.card)
             }
+            .padding(.horizontal, Design.Space.page)
+            .padding(.vertical, Design.Space.groupTight)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Design.Palette.bg)
+        // THE REPLY, UNDER THE THUMB. An inset rather than an overlay, so the
+        // page above scrolls to its last line and not under the dock. Where
+        // there is nothing to reply to there is no dock at all, not an empty
+        // bar holding the place of one.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if hasDock { dock }
+        }
+        .tint(Design.Palette.accent)
+        .confirmationDialog("Forget \(session.label)?", isPresented: $confirmingForget, titleVisibility: .visible) {
+            Button("Move to bin", role: .destructive) {
+                act { try await fleet.forget(session.name, host: session.hostId) }
+            }
+        } message: {
+            // IT CAN BE UNDONE, for seven days, and this said it could not.
+            // The bin keeps a forgotten session and says so; a dialog
+            // claiming the opposite is the screen reporting a state it
+            // does not have.
+            Text("It stays in the bin for seven days, where Restore brings it back. After that its conversation and workspace are deleted.")
+        }
+        .navigationTitle(session.label)
+        .sensoryFeedback(.success, trigger: accepted)
+        .sensoryFeedback(.error, trigger: refused)
+        .animation(Design.Motion.change, value: session.status)
+        .navigationBarTitleDisplayMode(.inline)
+        // THE BOTTOM EDGE IS THE DOCK'S. The tabs come back with the list; on
+        // this page they sat under the answers, one thumb's width from them.
+        .toolbar(.hidden, for: .tabBar)
+        .refreshable { await reload() }
+        .task(id: watchGeneration) { await watch() }
+        // BACK IN FRONT: the picture on this page is from before the pocket.
+        // One fresh look and the short watch again, as if the page had just
+        // been opened; a page left open all afternoon still stops. The
+        // session's own sentence is reloaded too, so a Stop or an answer from
+        // the other phone moves the title.
+        .onReceive(NotificationCenter.default.publisher(for: .becameActive)) { _ in
+            Task { await reload() }
+            watchGeneration += 1
+        }
+    }
 
-            Section {
+    // MARK: The page
+
+    /// On the ground, no card: the sentence, and the facts under it.
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Design.Space.hair) {
+            Text(session.stateSentence)
+                .fleetType(.title)
+                .foregroundStyle(session.isWaitingOnYou ? Design.Palette.attention : Design.Palette.ink)
+            if session.label != session.name {
+                Text(session.name).fleetType(.microMono).foregroundStyle(Design.Palette.inkDim)
+            }
+            HStack(spacing: Design.Space.hair) {
+                if let host = session.hostId { Text("on \(host)") }
+                if let workspace = session.workspace { Text("· \(workspace)") }
+                if let age = session.age { Text("· \(age)") }
+                if let asMember = session.asMember {
+                    Text("· \(asMember)")
+                } else if let account = session.account, account != "shared" {
+                    Text("· \(account)")
+                }
+                if let context = session.contextLine { Text("· \(context)") }
+            }
+            .fleetType(.micro)
+            .foregroundStyle(Design.Palette.inkDim)
+            // WORKING VERSUS WAITING, AND WHAT IT COST, under the facts above
+            // and in the same quiet type: they answer "how is it going" for
+            // somebody who opened this page, and the list's rows stay one
+            // shape. Each line is absent when the host could not say, never
+            // drawn as zero.
+            if let time = session.timeLine() {
+                Text(time).fleetType(.micro).foregroundStyle(Design.Palette.inkDim)
+            }
+            if let spent = session.spentLine() {
+                Text(spent).fleetType(.micro).foregroundStyle(Design.Palette.inkDim)
+            }
+            // WHERE ITS WORK GOES BEFORE IT STOPS, and whether the last push
+            // landed. A failed one is said in words and in the error colour,
+            // never in colour alone.
+            if let line = session.archiveLine {
+                Text(line)
+                    .fleetType(.micro)
+                    .foregroundStyle(session.archiveOk == false ? Design.Palette.bad : Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            // THE TASK THIS SESSION IS WORK ON, and the way to it: the brief
+            // it was given, whose it is, and what came back (docs/tasks.md).
+            // Drawn only for a session its box says was started on one.
+            if let taskId = session.taskId, !taskId.isEmpty {
+                NavigationLink("Task \(taskId)") {
+                    TaskView(settings: fleet.settings, id: taskId)
+                }
+                .fleetType(.bodySmall)
+                .frame(minHeight: 44)
+            }
+        }
+    }
+
+    /// THE PANE IS THE BODY OF THE PAGE. A small heading with whether it is
+    /// live on the same line, and the screen on the inner surface under it.
+    private var screen: some View {
+        VStack(alignment: .leading, spacing: Design.Space.insideTight) {
+            // LIVE WHILE IT IS WATCHED, and when it was last read once it is
+            // not, with the button that reads it again. The schedule is this
+            // page's business (see the header), not the heading's.
+            HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
+                smallHead("On its screen")
+                Spacer(minLength: 0)
+                if let paneAt {
+                    Text(watchEnded
+                         ? "Updated \(paneAt.formatted(date: .omitted, time: .shortened))"
+                         : "Live")
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.inkDim)
+                    if watchEnded {
+                        Button("Look again") { watchGeneration += 1 }
+                            .fleetType(.label)
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                    }
+                }
+            }
+            Group {
                 if let pane {
                     if pane.isBlank {
                         Text("Nothing is on \(session.label)'s screen right now.")
@@ -247,121 +274,231 @@ struct SessionView: View {
                         .fleetType(.bodySmall)
                         .foregroundStyle(Design.Palette.inkDim)
                 } else {
-                    // No screen to read: the buttons below say what there is
-                    // to do about it, and promise nothing this one does not.
+                    // No screen to read: the dock and the line under this say
+                    // what there is to do about it, and promise nothing this
+                    // one does not.
                     Text("Not running.")
                         .fleetType(.bodySmall)
                         .foregroundStyle(Design.Palette.inkDim)
                 }
-            } header: {
-                sectionHead("On its screen")
-            } footer: {
-                // LIVE WHILE IT IS WATCHED, and when it was last read once it
-                // is not, with the button that reads it again. The schedule
-                // is this page's business (see the header), not the footer's.
-                if let paneAt {
-                    HStack {
-                        Text(watchEnded
-                             ? "Updated \(paneAt.formatted(date: .omitted, time: .shortened))"
-                             : "Live")
-                        Spacer()
-                        if watchEnded {
-                            Button("Look again") { watchGeneration += 1 }
-                        }
-                    }
-                }
             }
-            .listRowBackground(Design.Palette.card)
-
-            Section {
-                if session.isRunning {
-                    Button("Stop") { act { try await fleet.stop(session.name, host: session.hostId) } }.disabled(busy)
-                } else if session.isResumable, let why = resumeKept {
-                    // The reason, where the fleet would refuse the button (C-2).
-                    Text(why)
-                        .fleetType(.bodySmall)
-                        .foregroundStyle(Design.Palette.inkDim)
-                } else if session.isResumable {
-                    Button("Resume") { act { try await fleet.resume(session.name, choice: "summary", host: session.hostId) } }.disabled(busy)
-                }
-                NavigationLink("Files") {
-                    FilesView(session: session.name, host: session.hostId, fleet: fleet)
-                }
-                .disabled(busy)
-                // A PORT IN THE SESSION, on this phone: what the session is
-                // serving, a dev server usually, through its own machine
-                // (docs/browse.md). Only while it runs, because nothing
-                // listens in a stopped one, and only where the machine says
-                // it opens its sessions' ports.
-                if session.isRunning, opensPorts, let host = session.hostId {
-                    NavigationLink(BrowseWords.openPort) {
-                        BrowsePortView(settings: fleet.settings, host: host, session: session.name)
-                    }
-                    .disabled(busy)
-                }
-                // What it SAID, as against what it looks like: the container's
-                // output outlives the pane, and "why did it stop" is a question
-                // asked after it has.
-                Button("Output") {
-                    act(nothingSaid: "No output yet.") {
-                        try await fleet.logs(host: session.hostId, session: session.name)
-                    }
-                }
-                .disabled(busy)
-                if !session.isRunning {
-                    Button("Forget", role: .destructive) { confirmingForget = true }.disabled(busy)
-                }
-            } header: {
-                sectionHead("Actions")
-            }
-            .listRowBackground(Design.Palette.card)
-            .confirmationDialog("Forget \(session.label)?", isPresented: $confirmingForget, titleVisibility: .visible) {
-                Button("Move to bin", role: .destructive) {
-                    act { try await fleet.forget(session.name, host: session.hostId) }
-                }
-            } message: {
-                // IT CAN BE UNDONE, for seven days, and this said it could not.
-                // The bin keeps a forgotten session and says so; a dialog
-                // claiming the opposite is the screen reporting a state it
-                // does not have.
-                Text("It stays in the bin for seven days, where Restore brings it back. After that its conversation and workspace are deleted.")
-            }
-
-            if !result.isBlank {
-                Section {
-                    Text(result)
-                        .fleetType(.labelMono)
-                        .foregroundStyle(Design.Palette.ink)
-                        .textSelection(.enabled)
-                } header: {
-                    sectionHead("Result")
-                }
-                .listRowBackground(Design.Palette.inner)
-            }
-        }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .navigationTitle(session.label)
-        .sensoryFeedback(.success, trigger: accepted)
-        .sensoryFeedback(.error, trigger: refused)
-        .animation(Design.Motion.change, value: session.status)
-        .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await reload() }
-        .task(id: watchGeneration) { await watch() }
-        // BACK IN FRONT: the picture on this page is from before the pocket.
-        // One fresh look and the short watch again, as if the page had just
-        // been opened; a page left open all afternoon still stops. The
-        // session's own sentence is reloaded too, so a Stop or an answer from
-        // the other phone moves the title.
-        .onReceive(NotificationCenter.default.publisher(for: .becameActive)) { _ in
-            Task { await reload() }
-            watchGeneration += 1
+            .padding(Design.Space.inside)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Design.Palette.inner,
+                        in: RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous))
         }
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
+    /// THE PAGE'S OWN ACTIONS, ON ONE LINE AND WITH NO HEADING. They were a
+    /// section headed Actions, one row each, and Stop sat in it beside Files
+    /// as if the two weighed the same. Stop (or Forget) now stands apart at
+    /// the trailing end. Where the line does not fit, at a large type size,
+    /// it stacks rather than clipping a word.
+    private var actions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Design.Space.groupTight) {
+                pageActions
+                Spacer(minLength: Design.Space.groupTight)
+                endAction
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                pageActions
+                endAction
+            }
+        }
+        .fleetType(.body)
+        .buttonStyle(.borderless)
+    }
+
+    @ViewBuilder private var pageActions: some View {
+        NavigationLink("Files") {
+            FilesView(session: session.name, host: session.hostId, fleet: fleet)
+        }
+        .frame(minHeight: 44)
+        .disabled(busy)
+        // A PORT IN THE SESSION, on this phone: what the session is serving,
+        // a dev server usually, through its own machine (docs/browse.md).
+        // Only while it runs, because nothing listens in a stopped one, and
+        // only where the machine says it opens its sessions' ports.
+        if session.isRunning, opensPorts, let host = session.hostId {
+            NavigationLink(BrowseWords.openPort) {
+                BrowsePortView(settings: fleet.settings, host: host, session: session.name)
+            }
+            .frame(minHeight: 44)
+            .disabled(busy)
+        }
+        // What it SAID, as against what it looks like: the container's
+        // output outlives the pane, and "why did it stop" is a question
+        // asked after it has.
+        Button("Output") {
+            act(nothingSaid: "No output yet.") {
+                try await fleet.logs(host: session.hostId, session: session.name)
+            }
+        }
+        .frame(minHeight: 44)
+        .disabled(busy)
+    }
+
+    /// Stop while it runs, Forget once it does not: the one action on the
+    /// line that changes the session, so it is not in the run of the others.
+    @ViewBuilder private var endAction: some View {
+        if session.isRunning {
+            Button("Stop") { act { try await fleet.stop(session.name, host: session.hostId) } }
+                .frame(minHeight: 44)
+                .disabled(busy)
+        } else {
+            Button(role: .destructive) { confirmingForget = true } label: {
+                Text("Forget").foregroundStyle(Design.Palette.bad)
+            }
+            .frame(minHeight: 44)
+            .disabled(busy)
+        }
+    }
+
+    // MARK: The dock
+
+    /// Whether there is anything to reply with. The same four cases as
+    /// `dockContent` below, so the dock is drawn exactly when it has
+    /// something in it.
+    private var hasDock: Bool {
+        if session.prompt != nil { return true }
+        if session.isRunning { return session.rcUrl.flatMap { URL(string: $0) } != nil }
+        return session.isResumable
+    }
+
+    /// Pinned to the bottom edge, on the page's own ground, with one hairline
+    /// above it. Never more than about 360pt tall: a question with many
+    /// answers scrolls inside the dock rather than covering the pane.
+    private var dock: some View {
+        DockHeight(cap: 360) {
+            ViewThatFits(in: .vertical) {
+                dockContent
+                ScrollView { dockContent }
+            }
+        }
+        .background(Design.Palette.bg)
+        .overlay(alignment: .top) {
+            // The edge between the page and its dock, in the palette's ring
+            // colour: a separator, not a card border.
+            Rectangle()
+                .fill(Design.Palette.ring)
+                .frame(height: 1)
+        }
+    }
+
+    /// THE WAY TO REPLY, AND NOTHING ELSE. The question and its answers when
+    /// it is asking; Remote Control when it runs and is not, because until
+    /// there is a published prompt it is the only way to say anything to it;
+    /// Resume when it is stopped, or the reason in its place.
+    private var dockContent: some View {
+        VStack(alignment: .leading, spacing: Design.Space.insideTight) {
+            if let prompt = session.prompt {
+                askCard(prompt)
+            } else if session.isRunning, let url = session.rcUrl, let link = URL(string: url) {
+                Link("Continue in Remote Control", destination: link)
+                    .buttonStyle(DockButton())
+                Text("Opens this session in Claude, where you can type to it.")
+                    .fleetType(.micro)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .frame(maxWidth: .infinity)
+                    .multilineTextAlignment(.center)
+            } else if session.isRunning {
+                // Running with no link to it: nothing on this phone can reply,
+                // and `hasDock` draws no dock. Resume is for a stopped one.
+                EmptyView()
+            } else if session.isResumable, let why = resumeKept {
+                // The reason, where the fleet would refuse the button (C-2).
+                Text(why)
+                    .fleetType(.bodySmall)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if session.isResumable {
+                Button("Resume") { act { try await fleet.resume(session.name, choice: "summary", host: session.hostId) } }
+                    .buttonStyle(DockButton())
+                    .disabled(busy)
+            }
+        }
+        .padding(.horizontal, Design.Space.groupTight)
+        .padding(.vertical, Design.Space.inside)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The ask card, the one thing on the page that wears a tone: the
+    /// question as loud as on the list's card, its answers in the same rows
+    /// as there, and Remote Control for anything they cannot say.
+    private func askCard(_ prompt: Fleet.Session.Prompt) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.insideTight) {
+            if let options = prompt.options, !options.isEmpty {
+                if let question = prompt.question, !question.isEmpty {
+                    Text(question)
+                        .fleetType(.title)
+                        .foregroundStyle(Design.Palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // THE SAME ROWS AS ON THE LIST'S CARD. They were plainer here
+                // than there, a bare ordinal and a label, on the page somebody
+                // came to in order to decide.
+                ForEach(options) { option in
+                    Button {
+                        act { try await fleet.answer(session.name, option: option.index, promptId: prompt.id, host: session.hostId) }
+                    } label: {
+                        HStack(spacing: Design.Space.insideTight) {
+                            // The ordinal, because an ordinal is what is
+                            // sent — the label never leaves the box.
+                            Text("\(option.index)")
+                                .fleetType(.labelMono)
+                                .foregroundStyle(Design.Palette.inkDim)
+                                .padding(.horizontal, Design.Space.insideTight)
+                                .padding(.vertical, Design.Space.hair)
+                                .background(
+                                    Design.Palette.track,
+                                    in: RoundedRectangle(cornerRadius: Design.Radius.chip, style: .continuous)
+                                )
+                            Text(option.label)
+                                .fleetType(.bodySmall)
+                                .foregroundStyle(Design.Palette.ink)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, Design.Space.inside)
+                        .background(
+                            Design.Palette.inner,
+                            in: RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous)
+                                .strokeBorder(Design.Palette.ring, lineWidth: 1)
+                        )
+                    }
+                    .disabled(busy)
+                    .buttonStyle(.plain)
+                }
+            } else {
+                // A QUESTION THIS APP CANNOT SHOW: a permission dialog names a
+                // command, and without the fleet switch its words do not leave
+                // the machine. The one action is the link under it, where the
+                // question can be read and answered.
+                Text("It's asking something this app can't show.")
+                    .fleetType(.bodySmall)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let url = session.rcUrl, let link = URL(string: url) {
+                Link(destination: link) {
+                    Text("Continue in Remote Control")
+                        .fleetType(.body)
+                        .frame(minHeight: 44)
+                }
+            }
+        }
+        .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
+    }
+
+    /// A heading over a part of the page, small and quiet: the page has one
+    /// subject, and these only say where in it you are.
+    private func smallHead(_ text: String) -> some View {
+        Text(text).fleetType(.label).foregroundStyle(Design.Palette.inkDim)
     }
 
     /// The schedule, run to its end or until the page goes away. `.task`
@@ -419,5 +556,67 @@ struct SessionView: View {
             await reload()
             await onChange()
         }
+    }
+}
+
+/// The dock's one full-width control, Remote Control or Resume: the brand
+/// blue at the row radius, 44pt whatever the type size, and the whole width
+/// is the target, not only the words.
+private struct DockButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Face(label: configuration.label, pressed: configuration.isPressed)
+    }
+
+    /// THE BRAND BLUE, FILLED, WITH WHITE WORDS. It was the body ink on the
+    /// `inner` surface, and on the page's ground that surface is 1.13:1: the
+    /// first picture of this page on a phone showed "Resume" as a line of
+    /// plain text in the middle of an empty strip, and it read as a button
+    /// that was switched off. The dock holds the one thing to do next, so it
+    /// is the one place in the app that spends `accentDeep` as a fill, which
+    /// is what docs/design-system.md keeps that colour for. White on it is
+    /// 5.20:1 in both themes; the fill against the ground is 3.74:1 in dark
+    /// and 4.89:1 in light.
+    ///
+    /// A view of its own because a style cannot read the environment, and a
+    /// custom style does not dim itself when the button is disabled: this one
+    /// does, while an action is in flight.
+    private struct Face: View {
+        let label: ButtonStyleConfiguration.Label
+        let pressed: Bool
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            label
+                .fleetType(.bodyStrong)
+                .foregroundStyle(Design.Palette.onAccent)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Design.Palette.accentDeep,
+                            in: RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: Design.Radius.row, style: .continuous))
+                .opacity(!enabled ? 0.5 : pressed ? 0.8 : 1)
+        }
+    }
+}
+
+/// As tall as the dock's content, and never taller than `cap`.
+///
+/// NOT `.frame(maxHeight: 360)`, which is what this was first written as. A
+/// flexible frame takes all the height it is offered up to its maximum, and
+/// `safeAreaInset` offers the whole screen, so a dock holding one button
+/// would have been 360pt of empty ground. This asks the content how tall it
+/// wants to be, gives it that up to the cap, and at the cap the
+/// `ViewThatFits` inside chooses its scrolling copy.
+private struct DockHeight: Layout {
+    let cap: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let wanted = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? wanted.width, height: min(wanted.height, cap))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
