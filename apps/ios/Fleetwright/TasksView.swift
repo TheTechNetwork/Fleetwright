@@ -38,6 +38,8 @@ struct TasksView: View {
     @State private var finishedOpen = false
     private enum FinishedLoad { case notAsked, asking, answered([Fleet.OrgTask]), failed(String) }
     @State private var finished = FinishedLoad.notAsked
+    /// The task whose page is open.
+    @State private var opened: Fleet.OrgTask?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -61,21 +63,21 @@ struct TasksView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await reload() } }
+                        .buttonStyle(.fleetQuiet)
                 }
             case .answered:
                 listSection
                 finishedSection
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Tasks")
         .task { await reload() }
         .refreshable { await reload() }
         .onChange(of: finishedOpen) { _, now in
             if now { Task { await loadFinished() } }
         }
+        .navigationDestination(item: $opened) { task in page(task) }
     }
 
     @ViewBuilder private var listSection: some View {
@@ -85,13 +87,23 @@ struct TasksView: View {
                     .fleetType(.label)
                     .foregroundStyle(Design.Palette.inkDim)
             }
-            ForEach(tasks) { task in
-                NavigationLink {
-                    page(task)
-                } label: {
+            // A TASK THAT IS ASKING IS A CARD; THE REST ARE ROWS. What came
+            // back and what waits for a member to be chosen ask a person
+            // something, so each is a card with the attention ring, first,
+            // and opens its page, where the answers are, as a machine that
+            // needs a look does. Everything else is a row under them.
+            ForEach(tasks.filter { taskAsks($0) }) { task in
+                Button { opened = task } label: {
                     TaskRow(task: task, roster: members, me: taskMe(settings))
+                        .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
                 }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens its page")
+                .padding(.vertical, Design.Space.hair)
+                .fleetRow()
             }
+            let calm = tasks.filter { !taskAsks($0) }
+            if !calm.isEmpty { taskRows(calm) }
             NavigationLink("New task") {
                 NewTaskView(settings: settings, members: members, you: you) {
                     Task { await reload() }
@@ -118,20 +130,30 @@ struct TasksView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await loadFinished() } }
+                        .buttonStyle(.fleetQuiet)
                 case .answered(let list):
                     if list.isEmpty {
                         Text("No finished tasks.")
                             .fleetType(.label)
                             .foregroundStyle(Design.Palette.inkDim)
-                    }
-                    ForEach(list) { task in
-                        NavigationLink {
-                            page(task)
-                        } label: {
-                            TaskRow(task: task, roster: members, me: taskMe(settings))
-                        }
+                    } else {
+                        taskRows(list)
                     }
                 }
+            }
+        }
+    }
+
+    /// Calm tasks as rows (ListRow) with a hairline between: the title, then
+    /// its state in words, then its id and whose it is. The mark is the
+    /// shape of the state; the tone stays quiet, as the row's words did.
+    private func taskRows(_ list: [Fleet.OrgTask]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(list) { task in
+                if task.id != list.first?.id { RowHairline() }
+                ListRow(mark: taskMark(task.state), tone: Design.Palette.inkDim, name: task.title ?? task.id,
+                        state: taskStateWords(task, me: taskMe(settings)), rest: taskRowFacts(task, members),
+                        action: { opened = task })
             }
         }
     }
@@ -204,12 +226,22 @@ struct TasksView: View {
     }
 }
 
-/// One task in a list: the title, its id and whose it is, and its state in
-/// words. Every row is this shape whatever the state, so a row that looks
-/// different means something: the attention colour is on a task that is
-/// asking (it came back, or it waits for a member to be chosen) and on
-/// nothing else, and the words under it say the same thing to somebody who
-/// cannot see the colour.
+/// The mark on a calm task's row: the shape of where it stands, beside the
+/// words that say it.
+private func taskMark(_ state: String) -> String {
+    switch state {
+    case "working": return "play.circle"
+    case "done": return "checkmark.circle"
+    case "cancelled": return "xmark.circle"
+    default: return "circle"
+    }
+}
+
+/// A task that is asking, on its card: the title, its id and whose it is,
+/// and its state in words. The attention colour is on a task that is asking
+/// (it came back, or it waits for a member to be chosen) and on nothing
+/// else, and the words under it say the same thing to somebody who cannot
+/// see the colour.
 private struct TaskRow: View {
     let task: Fleet.OrgTask
     let roster: [Fleet.Member]
@@ -231,7 +263,7 @@ private struct TaskRow: View {
                 .foregroundStyle(taskAsks(task) ? Design.Palette.attention : Design.Palette.inkDim)
                 .animation(Design.Motion.change, value: taskStateWords(task, me: me))
         }
-        .frame(minHeight: 44)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
     }
 }
 
@@ -356,6 +388,7 @@ struct TaskView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await reload() } }
+                        .buttonStyle(.fleetQuiet)
                 }
             } else {
                 Section {
@@ -365,9 +398,7 @@ struct TaskView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Task \(id)")
         .navigationBarTitleDisplayMode(.inline)
         .task { await reload() }
@@ -437,6 +468,7 @@ struct TaskView: View {
                     .foregroundStyle(Design.Palette.inkDim)
                     .textSelection(.enabled)
                 Button("Try again") { Task { await reload() } }
+                    .buttonStyle(.fleetQuiet)
             }
         }
     }
@@ -477,7 +509,7 @@ struct TaskView: View {
             }
             .disabled(busy)
         } header: {
-            taskSectionHead("Choose a member")
+            SectionHead("Choose a member")
         }
     }
 
@@ -494,7 +526,7 @@ struct TaskView: View {
             }
             .frame(maxHeight: 240)
         } header: {
-            taskSectionHead("Brief")
+            SectionHead("Brief")
         }
     }
 
@@ -506,7 +538,7 @@ struct TaskView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
         } header: {
-            taskSectionHead("Why it was reopened")
+            SectionHead("Why it was reopened")
         } footer: {
             Text("The next session is told this.")
         }
@@ -578,7 +610,7 @@ struct TaskView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            taskSectionHead("Session")
+            SectionHead("Session")
         }
     }
 
@@ -609,7 +641,7 @@ struct TaskView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            taskSectionHead("Result")
+            SectionHead("Result")
         } footer: {
             Text("This is the session's own account. Nothing checked it.")
         }
@@ -659,15 +691,16 @@ struct TaskView: View {
             // back on. Whether the fleet's own routing is on is its to say.
             if task.lock == nil, task.state == "open", (task.assignee ?? "").isEmpty, task.route?.how != "waiting", task.routing != "off" {
                 Button("Route it") { sendRoute(member: nil) }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy)
-                    .frame(minHeight: 44)
             }
             // ACCEPT is a person's judgement of a result, so it is offered
-            // only where there is one waiting.
+            // only where there is one waiting, and then it is the page's one
+            // obvious next step.
             if task.state == "returned" {
                 Button("Accept the result") { act("accept") }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy)
-                    .frame(minHeight: 44)
             }
             if task.state == "returned" || task.state == "done" {
                 NavigationLink("Reopen") {
@@ -681,8 +714,8 @@ struct TaskView: View {
             // ends, the session carries on until somebody stops it.
             if task.lock != nil {
                 Button("Release") { confirmingRelease = true }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy)
-                    .frame(minHeight: 44)
                     .confirmationDialog("Release \(task.id)?", isPresented: $confirmingRelease, titleVisibility: .visible) {
                         Button("Release") { act("release") }
                     } message: {
@@ -699,8 +732,8 @@ struct TaskView: View {
                 // CANCEL ASKS FIRST. Its own dismissal is "Keep it", since a
                 // sheet offering Cancel task beside Cancel says nothing.
                 Button("Cancel task", role: .destructive) { confirmingCancel = true }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy)
-                    .frame(minHeight: 44)
                     .confirmationDialog("Cancel \(task.id)?", isPresented: $confirmingCancel, titleVisibility: .visible) {
                         Button("Cancel task", role: .destructive) { act("cancel") }
                         Button("Keep it", role: .cancel) {}
@@ -735,7 +768,7 @@ struct TaskView: View {
                 .accessibilityElement(children: .combine)
             }
         } header: {
-            taskSectionHead("History")
+            SectionHead("History")
         }
     }
 
@@ -905,7 +938,7 @@ struct TaskStartView: View {
                 }
                 .frame(maxHeight: 320)
             } header: {
-                taskSectionHead("What the session is told")
+                SectionHead("What the session is told")
             } footer: {
                 Text("Your phone signs these words. The session gets them after \(assigneeName)'s instructions.")
             }
@@ -936,17 +969,16 @@ struct TaskStartView: View {
             }
 
             Section {
+                // The page's one step forward.
                 Button("Sign and start") {
                     onStart(host.isEmpty ? nil : host)
                     dismiss()
                 }
+                .buttonStyle(.fleetPrimary)
                 .disabled(!settings.configured)
-                .frame(minHeight: 44)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Start \(taskId)")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -998,24 +1030,26 @@ struct TaskReassignView: View {
                     choice(id: member.id, name: member.name, role: member.role)
                 }
             } header: {
-                taskSectionHead("Assign to")
+                SectionHead("Assign to")
             }
 
             Section {
                 TextField("Why, for the task's history", text: $note, axis: .vertical)
                     .lineLimit(2...5)
+                    .fleetField()
                     .accessibilityLabel("Note")
                 if let line = taskCountLine(noteBytes, limit: taskNoteLimit, unit: "bytes") {
                     countLine(line, over: noteBytes > taskNoteLimit)
                 }
             } header: {
-                taskSectionHead("Note")
+                SectionHead("Note")
             }
 
             Section {
+                // The page's one step forward.
                 Button(busy ? "Reassigning…" : "Reassign") { Task { await send() } }
                     .disabled(busy || assignee == (task.assignee ?? "") || noteBytes > taskNoteLimit)
-                    .frame(minHeight: 44)
+                    .buttonStyle(.fleetPrimary)
                 if !result.isBlank {
                     Text(result)
                         .fleetType(.label)
@@ -1025,9 +1059,7 @@ struct TaskReassignView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Reassign \(task.id)")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1106,12 +1138,13 @@ struct TaskReopenView: View {
             Section {
                 TextField("What is wrong, or what is left", text: $note, axis: .vertical)
                     .lineLimit(3...8)
+                    .fleetField()
                     .accessibilityLabel("Note")
                 if let line = taskCountLine(noteBytes, limit: taskNoteLimit, unit: "bytes") {
                     countLine(line, over: noteBytes > taskNoteLimit)
                 }
             } header: {
-                taskSectionHead("Note")
+                SectionHead("Note")
             } footer: {
                 Text("Say why. The note is what the next session is told.")
             }
@@ -1119,7 +1152,7 @@ struct TaskReopenView: View {
             Section {
                 Button(busy ? "Reopening…" : "Reopen") { Task { await send() } }
                     .disabled(busy || note.isBlank || noteBytes > taskNoteLimit)
-                    .frame(minHeight: 44)
+                    .buttonStyle(.fleetPrimary)
                 if !result.isBlank {
                     Text(result)
                         .fleetType(.label)
@@ -1129,9 +1162,7 @@ struct TaskReopenView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Reopen \(taskId)")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1220,23 +1251,25 @@ struct TaskForm: View {
             Section {
                 TextField("One line that says what it is", text: $title, axis: .vertical)
                     .lineLimit(1...3)
+                    .fleetField()
                     .accessibilityLabel("Title")
                 if let line = taskCountLine(titleCount, limit: taskTitleLimit, unit: "characters") {
                     countLine(line, over: titleCount > taskTitleLimit)
                 }
             } header: {
-                taskSectionHead("Title")
+                SectionHead("Title")
             }
 
             Section {
                 TextField("What to do, where, and what to bring back", text: $brief, axis: .vertical)
                     .lineLimit(5...14)
+                    .fleetField()
                     .accessibilityLabel("Brief")
                 if let line = taskCountLine(briefBytes, limit: taskBriefLimit, unit: "bytes") {
                     countLine(line, over: briefBytes > taskBriefLimit)
                 }
             } header: {
-                taskSectionHead("Brief")
+                SectionHead("Brief")
             } footer: {
                 Text("It is all the session gets.")
             }
@@ -1293,21 +1326,24 @@ struct TaskForm: View {
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .fleetField()
                 }
                 LabeledContent("Kind of work") {
                     TextField("Optional", text: $workType)
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .fleetField()
                 }
             } footer: {
                 Text("Both optional. A kind of work is a short word, like backend or review.")
             }
 
             Section {
+                // The page's one step forward.
                 Button(busy ? "Saving…" : (creating ? "Make the task" : "Save")) { Task { await save() } }
                     .disabled(busy || title.isBlank || brief.isBlank || titleCount > taskTitleLimit || briefBytes > taskBriefLimit)
-                    .frame(minHeight: 44)
+                    .buttonStyle(.fleetPrimary)
                 if !result.isBlank {
                     Text(result)
                         .fleetType(.label)
@@ -1317,9 +1353,7 @@ struct TaskForm: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle(existing.map { "Edit \($0.id)" } ?? "New task")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -1373,10 +1407,6 @@ struct TaskForm: View {
             result = error.localizedDescription
         }
     }
-}
-
-private func taskSectionHead(_ text: String) -> some View {
-    Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
 }
 
 /// A field's count, once it is worth saying. Over the limit it takes the
