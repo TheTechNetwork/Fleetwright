@@ -262,6 +262,20 @@ plain actions under the pane, and they are on this page only: the list's cards
 used to carry Stop and Resume, which is one tap fewer and a list where every
 row is a control panel.
 
+**The dock's button is the one filled button.** Remote Control or Resume, full
+width, `accentDeep` with white words (`onAccent` on the phones, 5.20:1 in both
+themes). It was the body ink on the `inner` surface, which is 1.13:1 from the
+page, and the first picture of it on a phone read as a control switched off.
+Nothing else in the apps is filled with the accent, so the one thing to do next
+is the one thing that looks like it. `onAccent` is not in the table above: the
+console fills nothing with the accent, so there is no third surface for it to
+agree with.
+
+**A row is a button, and its list pushes the page.** On iOS a `NavigationLink`
+inside a `List` row is given a disclosure chevron by the list, beside the one
+the row draws, so a row never wraps itself in a link: it says which page to
+open and the list's one destination opens it.
+
 **Where shadows are not painted, the borders come back.** Forced-colours mode on
 the web drops every `box-shadow`, and a borderless card there is three panes of
 text running together. `@media (forced-colors: active)` puts a border back, and
