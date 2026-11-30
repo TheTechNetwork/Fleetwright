@@ -104,7 +104,7 @@ test('Android: the key is verified against the documented signing input before a
   assert.match(sheet, /approval == PhoneVault\.Approval\.APPROVED -> run\(pending\)/);
   assert.match(sheet, /else -> unvouched = pending/);
   assert.ok(sheet.includes('Hint("First time using ${waitingOn.hostId}. On it, run fleetwright-sidecar identity and check it shows this:")'));
-  assert.ok(sheet.includes('Text("They match")'));
+  assert.match(sheet, /PrimaryButton\(\s*"They match",/);
   assert.ok(sheet.includes('If they differ, cancel: the sign-in has not left this phone, and will not.'));
 });
 
@@ -241,7 +241,7 @@ test('Android: progress is polled only while the screen is open, and the words a
   assert.ok(xo.includes('return "Step $n of ${maxOf(of, 1)}"'), 'an unknown key is said as its number');
   // Cancel is offered while it runs and the fleet has not yet taken one;
   // once it has, the host's sentence stands where the button was (C-2).
-  assert.match(sheet, /\(setup\.state == "running" \|\| setup\.state == "waiting"\) && !cancelAccepted -> \{[\s\S]*?Text\(if \(cancelling\) "Cancelling…" else "Cancel"\)/);
+  assert.match(sheet, /\(setup\.state == "running" \|\| setup\.state == "waiting"\) && !cancelAccepted -> \{\s*QuietButton\(\s*if \(cancelling\) "Cancelling…" else "Cancel",/);
   assert.match(sheet, /if \(r\.ok\) \{[\s\S]*?cancelAccepted = true\s*cancelText = r\.text/);
   assert.match(sheet, /\(setup\.state == "running" \|\| setup\.state == "waiting"\) -> \{\s*Hint\(cancelText\.ifBlank \{ "Cancelling after this step\." \}/);
 });
@@ -258,7 +258,8 @@ test('Android: a poll that is refused stops, says so, and paints no state the fl
   assert.ok(sheet.includes('"No setup with this id is listed for you, so there is nothing more to ask."'));
   assert.ok(sheet.includes('"Asked five times with no answer, so this has stopped asking."'));
   // Both offer a way on: Ask again (when asking could help) and Start again.
-  assert.match(sheet, /if \(!pollGone\) \{\s*OutlinedButton\(onClick = \{ asks\+\+ \}[\s\S]*?Text\("Ask again"\)/);
+  assert.match(sheet, /if \(!pollGone\) \{\s*QuietButton\("Ask again", onClick = \{ asks\+\+ \}\)/);
+  assert.match(sheet, /PrimaryButton\("Start again", onClick = \{ startAgain\(\) \}/);
   // The coordinator's code is read as data beside ok and text, not parsed from the sentence.
   assert.match(file('Fleet.kt'), /code = json\.optJSONObject\("error"\)\?\.optString\("code"\)/);
 });
@@ -388,10 +389,14 @@ test('Android: the design’s tokens only, and a change of state moves', () => {
   assert.ok(sheet.includes('Design.Palette.active.now'), 'working is active, not the accent');
   assert.ok(sheet.includes('animationSpec = Design.Motion.change()'));
   assert.match(sheet, /fadeIn\(Design\.Motion\.change\(\)\) togetherWith fadeOut\(Design\.Motion\.change\(\)\)/);
-  // Every button is at least 48dp, as the design system requires.
-  const buttons = sheet.match(/OutlinedButton\(|TextButton\(/g)?.length ?? 0;
-  const tall = sheet.match(/modifier = Modifier\.heightIn\(min = 48\.dp\)/g)?.length ?? 0;
-  assert.equal(tall, buttons, `${buttons} buttons, ${tall} of them 48dp`);
+  // Every button is one of the design's two, which are at least 48dp
+  // whatever the type size (Screens.kt): a Material button here would be a
+  // third kind with its own height.
+  assert.doesNotMatch(sheet, /\b(?:OutlinedButton|TextButton|Button)\(/, 'a button that is not the design’s');
+  const screens = file('Screens.kt');
+  for (const name of ['PrimaryButton', 'QuietButton']) {
+    assert.match(screens, new RegExp(`fun ${name}\\([\\s\\S]{0,700}?heightIn\\(min = 48\\.dp\\)`), `${name} is 48dp`);
+  }
 });
 
 test('Android: kind=xosetup becomes one ongoing notification per job, then one that says how it ended', () => {

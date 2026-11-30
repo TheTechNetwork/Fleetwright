@@ -115,7 +115,7 @@ test('Android: through this phone is offered only when the fleet named a machine
   assert.match(SHEET, /throughOffer = if \(policy \|\| reconnect\) null else r\.relayHost/);
   assert.match(KFLEET, /relayHost = json\.optJSONObject\("relay"\)\?\.optString\("hostId"\)/);
   // Under "no machine reached it", and only there.
-  assert.match(SHEET, /reachable\.isEmpty\(\) -> \{[\s\S]{0,900}?throughOffer\?\.let \{ via ->[\s\S]{0,500}?Text\(if \(probing\) "Asking through this phone…" else "Try through this phone"\)/);
+  assert.match(SHEET, /reachable\.isEmpty\(\) -> \{[\s\S]{0,900}?throughOffer\?\.let \{ via ->[\s\S]{0,500}?QuietButton\(\s*if \(probing\) "Asking through this phone…" else "Try through this phone",/);
   // A new address takes the offer and any relay away.
   assert.match(SHEET, /A NEW ADDRESS IS A NEW QUESTION[\s\S]{0,500}?throughOffer = null\s*endRelay\(\)/);
   const android = plain(SHEET + KSETUP);

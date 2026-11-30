@@ -111,7 +111,7 @@ test('Android: what each server came to is shown however the reconnect ended, a 
   assert.match(sheet, /val ended = r\.xosetup\.state == "done" \|\| r\.xosetup\.state == "failed" \|\| r\.xosetup\.state == "cancelled"\s*if \(reconnect && ended && sealedOutcome != null/);
   assert.match(sheet, /reconnect && setup != null && \(setup\.state == "done" \|\| reconnected != null \|\| outcomeUnopened\) -> \{/);
   // And a failed one still offers to start again.
-  assert.match(sheet, /if \(setup\.state == "done"\) \{[\s\S]{0,200}?Text\("Done"\)[\s\S]{0,80}?\} else \{[\s\S]{0,160}?startAgain\(\)[\s\S]{0,120}?Text\("Start again"\)/);
+  assert.match(sheet, /if \(setup\.state == "done"\) \{[\s\S]{0,200}?Button\("Done"[\s\S]{0,80}?\} else \{[\s\S]{0,160}?Button\("Start again", onClick = \{ startAgain\(\) \}/);
 });
 
 test('Android: Reconnect on a lost pool’s notification opens the app, for an admin’s push only', () => {

@@ -528,12 +528,12 @@ test('the sandbox form sends `put sandbox:<provider>` with a record the vault re
   has(IOS, new RegExp(`\\.onDisappear \\{ ${iosKey} = "" \\}`), 'iOS leaves a sandbox provider’s key in the field when the screen is left');
   has(IOS, new RegExp(`ForEach\\(${iosList}\\) \\{`), 'iOS draws one list of templates and sends another');
   const [androidKey, androidList] = caught(ANDROID, new RegExp(`\\.${androidKeep[0]}\\(Fleet\\(settings\\), \\w+\\.\\w+, (\\w+), (\\w+)\\)`), 'Android does not keep the key and the templates on the screen');
-  has(ANDROID, new RegExp(`enabled = !busy && ${androidKey}\\.isNotBlank\\(\\) && ${androidList}\\.isNotEmpty\\(\\),[\\s\\S]{0,1200}?\\) \\{ Text\\(if \\(busy\\) "Keeping…" else "Keep in your vault"\\) \\}`), 'Android offers Keep for a sandbox provider with no key or no template');
+  has(ANDROID, new RegExp(`Button\\(\\s*if \\(busy\\) "Keeping…" else "Keep in your vault",\\s*enabled = !busy && ${androidKey}\\.isNotBlank\\(\\) && ${androidList}\\.isNotEmpty\\(\\),`), 'Android offers Keep for a sandbox provider with no key or no template');
   has(ANDROID, new RegExp(`value = ${androidKey},\\s*onValueChange = \\{ ${androidKey} = it\\.trim\\(\\) \\},[\\s\\S]{0,160}?visualTransformation = PasswordVisualTransformation\\(\\),`), 'Android shows a sandbox provider’s key as it is typed');
   has(ANDROID, new RegExp(`var ${androidKey} by remember \\{ mutableStateOf\\(""\\) \\}`), 'Android may write a sandbox provider’s key into the screen’s saved state');
   has(ANDROID, new RegExp(`if \\(\\w+\\.isSuccess\\) \\{\\s*${androidKey} = ""\\n`), 'Android leaves a sandbox provider’s key in the field after it was kept');
   has(ANDROID, new RegExp(`DisposableEffect\\(Unit\\) \\{ onDispose \\{ ${androidKey} = "" \\} \\}`), 'Android leaves a sandbox provider’s key in the field when the screen is left');
-  has(ANDROID, new RegExp(`\\b${androidList}\\.forEach \\{ \\w+ ->`), 'Android draws one list of templates and sends another');
+  has(ANDROID, new RegExp(`\\b${androidList}\\.forEach(?:Indexed)? \\{ (?:\\w+, )?\\w+ ->`), 'Android draws one list of templates and sends another');
 
   // WHAT THE VAULT SAID IS THE LINE, a refusal's sentence included.
   has(IOS, new RegExp(`(\\w+) = try await \\w+\\.${iosKeep[0]}\\([\\s\\S]{0,200}?\\} catch \\{\\s*\\1 = error\\.localizedDescription`), 'iOS does not show what the vault said of a sandbox provider it refused');
@@ -602,7 +602,7 @@ test('what a sandbox provider costs is said before Keep, in the same five lines 
   assert.equal(page.length, 5);
   // BEFORE THE BUTTON, not in a footer under it.
   has(IOS, new RegExp(`ForEach\\(\\w+\\.${ios[0]}\\(\\w+\\.\\w+\\), id: \\\\\\.self\\) \\{ (\\w+) in\\s*Text\\(\\1\\)[\\s\\S]{0,300}?\\}\\s*Button\\(\\w+ \\? "Keeping…" : "Keep in your vault"\\)`), 'iOS says what a sandbox provider costs somewhere other than before Keep');
-  has(ANDROID, new RegExp(`\\w+\\.${android[0]}\\(\\w+\\.\\w+\\)\\.forEach \\{ (\\w+) ->\\s*Text\\(\\1,[^\\n]*\\n\\s*\\}\\s*OutlinedButton\\(\\s*enabled = !busy && \\w+\\.isNotBlank\\(\\) && \\w+\\.isNotEmpty\\(\\),`), 'Android says what a sandbox provider costs somewhere other than before Keep');
+  has(ANDROID, new RegExp(`\\w+\\.${android[0]}\\(\\w+\\.\\w+\\)\\.forEach \\{ (\\w+) ->\\s*Text\\(\\1,[^\\n]*\\n\\s*\\}\\s*PrimaryButton\\(\\s*if \\(busy\\) "Keeping…" else "Keep in your vault",\\s*enabled = !busy && \\w+\\.isNotBlank\\(\\) && \\w+\\.isNotEmpty\\(\\),`), 'Android says what a sandbox provider costs somewhere other than before Keep');
   const form = found(PAGE, /function sandboxForm\(r, \w+, \w+\) \{([\s\S]*?)\n {2}\}\n/, 'the signing page has no form for a sandbox provider');
   assert.ok(form.indexOf('S.sandboxBefore(') > 0 && form.indexOf('S.sandboxBefore(') < form.indexOf("go.type = 'submit'"), 'the signing page says what a sandbox provider costs somewhere other than before Keep');
 });

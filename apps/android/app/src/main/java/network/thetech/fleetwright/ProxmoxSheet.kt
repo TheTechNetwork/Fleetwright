@@ -13,8 +13,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Switch
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -332,6 +330,7 @@ internal fun ProxmoxSheet(
             placeholder = { Text("10.0.0.5") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+            colors = fleetFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -342,6 +341,7 @@ internal fun ProxmoxSheet(
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+            colors = fleetFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         OutlinedTextField(
@@ -353,6 +353,7 @@ internal fun ProxmoxSheet(
             singleLine = true,
             isError = !vmidsOk,
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
+            colors = fleetFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         if (!vmidsOk) Hint("Two numbers from 100 up with a dash between, the first no larger, such as 9000-9099.", color = Design.Palette.bad.now)
@@ -371,18 +372,18 @@ internal fun ProxmoxSheet(
                 // THE ONE THING TO CHECK, said once and plainly.
                 Hint("The node answered with this key. On its console: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub", color = Design.Palette.ink.now)
                 SelectionContainer { Text(waiting, style = Design.Style.label, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now) }
-                OutlinedButton(modifier = Modifier.heightIn(min = 48.dp), onClick = {
+                PrimaryButton("It matches", onClick = {
                     known.edit().putString(node.trim(), waiting).apply()
                     trusted = waiting
                     offered = null
                     scope.launch { start() }
-                }) { Text("It matches") }
+                })
             }
-            since == null && !kept && node.isNotBlank() && password.isNotEmpty() && vmidsOk && options.problem == null -> OutlinedButton(
+            since == null && !kept && node.isNotBlank() && password.isNotEmpty() && vmidsOk && options.problem == null -> PrimaryButton(
+                if (sshBusy) "Reaching the node…" else "Set it up",
                 enabled = !sshBusy,
-                modifier = Modifier.heightIn(min = 48.dp),
                 onClick = { scope.launch { start() } },
-            ) { Text(if (sshBusy) "Reaching the node…" else "Set it up") }
+            )
         }
         progress?.let { p ->
             p.steps.forEach { Hint(ProxmoxSsh.stepWords(it), color = Design.Palette.ink.now) }
@@ -422,6 +423,7 @@ internal fun ProxmoxSheet(
             placeholder = { Text("fleetwright-pve:1:…") },
             textStyle = Design.Style.label.copy(fontFamily = FontFamily.Monospace),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+            colors = fleetFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
         if (parsed != null) {
@@ -436,9 +438,9 @@ internal fun ProxmoxSheet(
         }
         // DRAWN ONLY WHEN THERE IS A LINE TO KEEP (C-2).
         if (parsed != null && !kept) {
-            OutlinedButton(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = { scope.launch { keep(parsed) } }) {
-                Text(if (busy) "Adding…" else "Add the cluster")
-            }
+            // Quiet: Set it up above is the page's one filled step, and this
+            // is the other road to the same place.
+            QuietButton(if (busy) "Adding…" else "Add the cluster", onClick = { scope.launch { keep(parsed) } }, enabled = !busy)
         }
         if (result.isNotBlank()) {
             Hint(result, color = if (failed) Design.Palette.bad.now else Design.Palette.ink.now)
@@ -798,6 +800,7 @@ internal fun ProxmoxOptionsBlock(
             value = options.storage, onValueChange = { onChange(options.copy(storage = it)) }, enabled = enabled,
             label = { Text("Storage (found by itself when empty)") }, singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
+            colors = fleetFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -810,6 +813,7 @@ internal fun ProxmoxOptionsBlock(
             value = options.bridge, onValueChange = { onChange(options.copy(bridge = it)) }, enabled = enabled,
             label = { Text("Bridge (vmbr0 when empty)") }, singleLine = true,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
+            colors = fleetFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
     }
@@ -889,7 +893,7 @@ internal fun ProxmoxOptionsBlock(
 private fun CountRow(label: String, value: Int, enabled: Boolean, onChange: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("$label: $value", style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
-        TextButton(onClick = { onChange(value - 1) }, enabled = enabled && value > 0, modifier = Modifier.heightIn(min = 48.dp)) { Text("−") }
-        TextButton(onClick = { onChange(value + 1) }, enabled = enabled && value < 4, modifier = Modifier.heightIn(min = 48.dp)) { Text("+") }
+        QuietButton("−", onClick = { onChange(value - 1) }, enabled = enabled && value > 0)
+        QuietButton("+", onClick = { onChange(value + 1) }, enabled = enabled && value < 4)
     }
 }

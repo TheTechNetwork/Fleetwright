@@ -10,11 +10,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -377,25 +375,25 @@ internal fun ProxmoxThroughSheet(
                 }
                 when {
                     setup != null && (setup.state == "running" || setup.state == "waiting") && !cancelAccepted ->
-                        TextButton(enabled = !cancelling, onClick = {
+                        QuietButton(if (cancelling) "Cancelling…" else "Cancel", enabled = !cancelling, onClick = {
                             scope.launch {
                                 cancelling = true
                                 val r = fleet.xosetup("cancel", job = setup.job)
                                 if (r.ok) { cancelAccepted = true; r.xosetup?.let { progress = it } } else refusal = r.text.ifBlank { "Could not cancel." }
                                 cancelling = false
                             }
-                        }, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (cancelling) "Cancelling…" else "Cancel") }
+                        })
                     setup != null && setup.state == "done" && lineKept ->
-                        TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Done") }
+                        PrimaryButton("Done", onClick = onDismiss)
                     setup != null && setup.state == "done" && keepAgain ->
-                        TextButton(
+                        PrimaryButton(
+                            if (keeping) "Adding…" else "Add the cluster",
                             enabled = !keeping,
                             onClick = { scope.launch { keepLine(setup.job, setup) } },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        ) { Text(if (keeping) "Adding…" else "Add the cluster") }
+                        )
                     setup != null && setup.state != "running" && setup.state != "waiting" ->
                         // A new begin, because the key was for the job that ended.
-                        TextButton(onClick = { startAgain() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Try again") }
+                        PrimaryButton("Try again", onClick = { startAgain() })
                 }
             }
             waitingOn != null -> {
@@ -404,17 +402,17 @@ internal fun ProxmoxThroughSheet(
                 SelectionContainer {
                     Text(PhoneVault.fingerprint(waitingOn.setup.hostKey!!), style = Design.Style.title, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                    OutlinedButton(onClick = { unvouched = null; scope.launch { run(waitingOn) } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("They match") }
-                    TextButton(
+                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight), verticalAlignment = Alignment.CenterVertically) {
+                    PrimaryButton("They match", onClick = { unvouched = null; scope.launch { run(waitingOn) } }, modifier = Modifier.weight(1f))
+                    QuietButton(
+                        "Cancel",
                         onClick = {
                             unvouched = null
                             rootPassword = ""
                             refusal = "Nothing was sent."
                             scope.launch { runCatching { fleet.xosetup("cancel", job = waitingOn.setup.job) } }
                         },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text("Cancel") }
+                    )
                 }
             }
             else -> {
@@ -440,11 +438,14 @@ internal fun ProxmoxThroughSheet(
                     enabled = !beginning,
                     isError = address.isNotBlank() && !addressOk,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                    colors = fleetFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedButton(enabled = !probing && !beginning && addressOk, onClick = { probe() }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(if (probing) "Asking your machines…" else "Find a machine that can reach it over SSH")
-                }
+                QuietButton(
+                    if (probing) "Asking your machines…" else "Find a machine that can reach it over SSH",
+                    onClick = { probe() },
+                    enabled = !probing && !beginning && addressOk,
+                )
                 if (probeText.isNotBlank()) Hint(probeText, color = Design.Palette.bad.now)
 
                 val found = probes
@@ -498,17 +499,18 @@ internal fun ProxmoxThroughSheet(
                         enabled = !beginning,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
+                        colors = fleetFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Hint(ProxmoxThrough.PASSWORD_FOOTER)
                     // THE CUSTODY, ONCE, BEHIND A DISCLOSURE, as on an install.
                     OpenRow(if (custodyOpen) "${XoDeploy.CUSTODY_TITLE} ▾" else XoDeploy.CUSTODY_TITLE) { custodyOpen = !custodyOpen }
                     if (custodyOpen) Hint(ProxmoxThrough.custody(pick.hostId))
-                    OutlinedButton(
+                    PrimaryButton(
+                        if (beginning) "Checking ${pick.hostId}'s key…" else "Set it up from ${pick.hostId}",
                         enabled = !beginning && matched && rootPassword.isNotEmpty(),
                         onClick = { begin() },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(if (beginning) "Checking ${pick.hostId}'s key…" else "Set it up from ${pick.hostId}") }
+                    )
                 }
             }
         }

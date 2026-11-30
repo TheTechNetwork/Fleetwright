@@ -187,7 +187,7 @@ test('Android: the words are the machine’s and iOS’s', () => {
     assert.ok(form.includes(`SectionHead("${head}")`), `the form has ${head}`);
   }
   assert.ok(form.includes('title = "None yet"'));
-  assert.ok(sheet.includes('Text(if (applying) "Applying…" else "Apply")'));
+  assert.match(sheet, /PrimaryButton\(\s*if \(applying\) "Applying…" else "Apply",/);
   // Internet access says what it is in one sentence; the router is offered
   // by a machine that can build it, with a network for it, and its spec on
   // the row: iOS's words.
