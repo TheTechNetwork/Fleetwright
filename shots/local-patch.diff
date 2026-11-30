@@ -1,0 +1,98 @@
+diff --git a/apps/ios/Fleetwright/Fleet.swift b/apps/ios/Fleetwright/Fleet.swift
+index 6831261..7f2f804 100755
+--- a/apps/ios/Fleetwright/Fleet.swift
++++ b/apps/ios/Fleetwright/Fleet.swift
+@@ -50,7 +50,7 @@ struct Fleet {
+         let atRest: Bool?
+         /// What it is asking, when it is asking. Present only while a prompt
+         /// is on screen — and the id is what makes answering it later safe.
+-        let prompt: Prompt?
++        var prompt: Prompt?
+         /// How full its window is: the tokens in context at the last
+         /// assistant turn, and the model that answered, as the host read them
+         /// off the transcript. No size and no percentage — the transcript
+@@ -423,7 +423,7 @@ struct Fleet {
+         /// Every screen that quotes this asks whether there is anything here,
+         /// and `isEmpty` is not that question.
+         let text: String?
+-        let sessions: [Session]?
++        var sessions: [Session]?
+         var check: Check?
+         /// The machines a box made, from `logs` with `service: "boot"` and no
+         /// machine named (src/fleet/host/pve-console.js). Nil from anything else.
+@@ -775,7 +775,7 @@ struct Fleet {
+         func linked(_ provider: String) -> Linked? { connected.first { $0.provider == provider } }
+     }
+ 
+-    func list() async throws -> Reply { try await intent("list") }
++    func list() async throws -> Reply { Screenshots.asking(try await intent("list")) }
+     /// Start a session.
+     ///
+     /// Everything past `name` is optional and stays optional. A spoken start
+@@ -1661,7 +1661,7 @@ struct Fleet {
+ 
+     /// One host in detail, or the fleet when no name is given.
+     func status(_ name: String? = nil) async throws -> Reply {
+-        try await intent("status", params: name.map { ["name": $0] } ?? [:])
++        Screenshots.asking(try await intent("status", params: name.map { ["name": $0] } ?? [:]))
+     }
+ 
+     /// Answer a waiting prompt by selecting an option the HOST published.
+@@ -4238,7 +4238,7 @@ final class Settings {
+         // `didSet` does not run during init, so this is explicit.
+         coordinatorURL = CoordinatorURL.normalise(UserDefaults.standard.string(forKey: "coordinatorURL") ?? "")
+         urlBeforeDemo = UserDefaults.standard.string(forKey: "urlBeforeDemo") ?? ""
+-        credential = Keychain.get(Self.credentialKey) ?? ""
++        credential = Keychain.get(Self.credentialKey) ?? (Screenshots.wantsDemo ? Demo.credential : "")
+         signedInAs = UserDefaults.standard.string(forKey: "signedInAs") ?? ""
+         customPhrase = UserDefaults.standard.string(forKey: "customPhrase") ?? ""
+         githubSignIn = Keychain.get("githubSignIn") ?? ""
+diff --git a/apps/ios/Fleetwright/FleetView.swift b/apps/ios/Fleetwright/FleetView.swift
+index 11a4b18..e749ff7 100755
+--- a/apps/ios/Fleetwright/FleetView.swift
++++ b/apps/ios/Fleetwright/FleetView.swift
+@@ -536,7 +536,12 @@ struct FleetView: View {
+                 StartSheet(settings: settings, onStart: startInBackground)
+             }
+             // Again when the view changes: the same list, answered as somebody else.
+-            .task(id: settings.viewAsMember) { await refresh() }
++            .task(id: settings.viewAsMember) {
++                await refresh()
++                if opened == nil, let name = Screenshots.open, let session = sessions.first(where: { $0.name == name }) {
++                    opened = session
++                }
++            }
+             // AND WHEN THE APP COMES BACK. The fleet may have moved while the
+             // phone was in a pocket; refresh re-lists and sends what was held,
+             // and keeps whatever reply is on screen.
+diff --git a/apps/ios/Fleetwright/Screenshots.swift b/apps/ios/Fleetwright/Screenshots.swift
+index 630d5ca..ef10d83 100644
+--- a/apps/ios/Fleetwright/Screenshots.swift
++++ b/apps/ios/Fleetwright/Screenshots.swift
+@@ -52,4 +52,26 @@ enum Screenshots {
+     /// UI may legitimately change for: transient chrome that happens to be on
+     /// screen when the shutter falls is noise on a store page.
+     static var active: Bool { wantsDemo || tab != nil }
++
++    /// The session whose page to open once the list has loaded.
++    static var open: String? {
++        let args = ProcessInfo.processInfo.arguments
++        guard let i = args.firstIndex(of: "-fleetwright-open"), i + 1 < args.count else { return nil }
++        return args[i + 1]
++    }
++
++    /// Give the demo's waiting session a question, so the card that shows one
++    /// can be photographed.
++    static func asking(_ reply: Fleet.Reply) -> Fleet.Reply {
++        guard ProcessInfo.processInfo.arguments.contains("-fleetwright-ask") else { return reply }
++        var reply = reply
++        reply.sessions = reply.sessions?.map { session in
++            guard session.name == "cc-merry-grouse" else { return session }
++            var session = session
++            session.prompt = .init(id: "screenshot", question: "Resume this session from a summary, or in full?",
++                                   options: [.init(index: 1, label: "Resume from summary"), .init(index: 2, label: "Resume full session")])
++            return session
++        }
++        return reply
++    }
+ }
