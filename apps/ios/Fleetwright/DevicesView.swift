@@ -94,7 +94,7 @@ struct DevicesView: View {
         ListRow(mark: c.lastSeenAt != nil ? "checkmark.circle" : "circle.dashed",
                 tone: c.lastSeenAt != nil ? Design.Palette.ok : Design.Palette.inkDim,
                 name: c.name ?? "unnamed device", state: clientState(c),
-                rest: (c.email.map { $0.isEmpty || $0 == settings.signedInAs ? "" : $0 }) ?? "",
+                rest: otherAddress(c),
                 action: { opened = c })
         .swipeActions {
             if canRevoke {
@@ -128,6 +128,13 @@ struct DevicesView: View {
             parts.append(canRevoke ? "never used — safe to revoke" : "never used")
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// The address a device was minted for, only when it is somebody
+    /// else's: on the row, after its state, as describeClient puts it.
+    private func otherAddress(_ c: Fleet.Client) -> String {
+        guard let email = c.email, !email.isEmpty, email != settings.signedInAs else { return "" }
+        return email
     }
 
     /// The row's state words, which lead its second line: the same words

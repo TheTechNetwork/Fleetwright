@@ -70,11 +70,11 @@ struct LinkedReposView: View {
                     VStack(spacing: 0) {
                         ForEach(linkedRoles, id: \.self) { role in
                             if role != linkedRoles.first { RowHairline() }
-                            ListRow(mark: links[role] != nil || (role == "runners" && fleetRunners != nil) ? "link" : "minus.circle",
-                                    tone: links[role] != nil || (role == "runners" && fleetRunners != nil) ? Design.Palette.ok : Design.Palette.inkDim,
+                            ListRow(mark: applies(role) ? "link" : "minus.circle",
+                                    tone: applies(role) ? Design.Palette.ok : Design.Palette.inkDim,
                                     name: linkedRoleTitle(role),
                                     state: linkedRoleRowState(role, linked: links[role], fleetRunners: fleetRunners),
-                                    rest: links[role] ?? (role == "runners" ? fleetRunners ?? "" : ""),
+                                    rest: appliedRepo(role),
                                     action: { opened = role })
                         }
                     }
@@ -92,6 +92,19 @@ struct LinkedReposView: View {
                            busy: $busy, messages: $messages, checks: $checks,
                            link: { await link($0) }, unlink: { await unlink($0) })
         }
+    }
+
+    /// Whether a repository applies for a role: one of this person's own,
+    /// or, for runners, the fleet's.
+    private func applies(_ role: String) -> Bool {
+        !appliedRepo(role).isEmpty
+    }
+
+    /// The repository that applies for a role, or empty for none.
+    private func appliedRepo(_ role: String) -> String {
+        if let linked = links[role] { return linked }
+        if role == "runners", let fleet = fleetRunners { return fleet }
+        return ""
     }
 
     @MainActor
