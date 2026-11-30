@@ -359,7 +359,9 @@ private struct BrowseWeb: UIViewRepresentable {
         context.coordinator.web?.removeFromSuperview()
         context.coordinator.made = credential.password
         let store = WKWebsiteDataStore.nonPersistent()
-        var through = ProxyConfiguration(httpCONNECTProxy: proxy)
+        // `let`: a ProxyConfiguration is a class, and applyCredential sets the
+        // credential on the one object rather than on a copy.
+        let through = ProxyConfiguration(httpCONNECTProxy: proxy)
         through.applyCredential(username: credential.user, password: credential.password)
         store.proxyConfigurations = [through]
         let config = WKWebViewConfiguration()

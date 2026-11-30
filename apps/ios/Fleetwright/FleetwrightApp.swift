@@ -321,15 +321,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// the notification, whose button opens Machines. iOS gives this a few
     /// seconds and no promise of running at all, so the card on Machines
     /// does the same when it is next on screen.
-    func application(
+    ///
+    /// NONISOLATED, AND ONLY STRINGS CROSS. The requirement is nonisolated and
+    /// this delegate is the main actor's, so the payload, a dictionary of
+    /// Any, was sent across to it, which Swift 6 refuses. The two strings
+    /// this needs are read here, and only they go to the main actor.
+    nonisolated func application(
         _ application: UIApplication,
         didReceiveRemoteNotification userInfo: [AnyHashable: Any]
     ) async -> UIBackgroundFetchResult {
         guard userInfo["kind"] as? String == "holder-join", let hostId = userInfo["hostId"] as? String, !hostId.isEmpty else { return .noData }
+        let name = userInfo["name"] as? String ?? "holder-join-\(hostId)"
+        return await admitHolder(hostId: hostId, name: name)
+    }
+
+    /// The holder named in a join push, let in by this phone if it made it.
+    @MainActor
+    private func admitHolder(hostId: String, name: String) async -> UIBackgroundFetchResult {
         let settings = self.settings ?? Settings()
         guard settings.configured, let outcome = await HolderJoin.admit(named: hostId, settings: settings), outcome.isIn else { return .noData }
         let center = UNUserNotificationCenter.current()
-        let name = userInfo["name"] as? String ?? "holder-join-\(hostId)"
         let asked = await center.deliveredNotifications().filter { $0.request.content.userInfo["name"] as? String == name }.map(\.request.identifier)
         center.removeDeliveredNotifications(withIdentifiers: asked)
         LocalNotice.post(title: HolderJoin.joinedTitle(hostId), body: outcome.said ?? "", id: name)

@@ -177,7 +177,12 @@ final class TerminalModel {
     private func open() {
         guard pageReady, ssh == nil else { return }
         if away {
-            Task { @MainActor in
+            // WEAK, LIKE THE ONE INSIDE IT. The tunnel is kept on this model
+            // and its onEnd is kept on the tunnel, so a task that held the
+            // model strongly while the onEnd below held it weakly was two
+            // answers to whether the model may go, and the compiler said so.
+            Task { @MainActor [weak self] in
+                guard let self else { return }
                 show(TerminalWords.away)
                 let tunnel = ConsoleTunnel(address: address, machine: machine)
                 self.tunnel = tunnel
