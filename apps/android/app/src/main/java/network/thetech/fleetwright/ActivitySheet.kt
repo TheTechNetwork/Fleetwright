@@ -1,11 +1,6 @@
 package network.thetech.fleetwright
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -13,9 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
 
 /**
  * What happened while the app was closed. A notification wakes this phone;
@@ -33,29 +26,50 @@ fun ActivitySheet(settings: Settings, onDismiss: () -> Unit) {
         events = Fleet(settings).events()
         loaded = true
     }
+    val runs = runsOf(events)
+    // THE EVENT WHOSE PAGE IS OPEN, by its place in the list as it was drawn.
+    var open by remember { mutableStateOf<Int?>(null) }
+
+    // AN EVENT'S PAGE: the label, what it was about and who, and the fleet's
+    // own sentence, quoted. The sentence is the record ("eli@example.com
+    // asked for start reviewer-3 on deb132"), so it is said once, here, and
+    // not on the row (docs/design-system.md, Words).
+    open?.let { index ->
+        runs.getOrNull(index)?.let { (e, count) ->
+            FullScreen(title = ReasonWords.activity(e.event, e.verb), onDismiss = { open = null }) {
+                describeEventSubject(e)?.let {
+                    Text(it, style = Design.Style.label, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)
+                }
+                Hint(describeEventWho(e, settings.signedInAs))
+                if (count > 1) Hint("×$count")
+                e.text?.takeIf { it.isNotBlank() }?.let { Quoted(it) }
+            }
+        }
+    }
+
     FullScreen(title = "Recent activity", onDismiss = onDismiss) {
         if (events.isEmpty()) Hint(if (loaded) "Nothing recorded yet." else "Loading…")
         // NEWEST FIRST HERE, and consecutive repeats collapsed to one row and a
         // count: nine lines reading "asked for connect" is one fact.
-        // THE LABEL AND ITS SUBJECT ON THE ROW, THE SENTENCE ON A TAP. The
-        // fleet's `text` is its log line: "eli@example.com asked for start
-        // reviewer-3 on deb132" is the record, and a screen that printed it
-        // per row was the log again (docs/design-system.md, Words). The row
-        // says what kind of thing happened and to what; the sentence opens
-        // under it for whoever wants the detail. A row with no sentence has
-        // nothing to open. Same as iOS (ActivityView).
-        for (run in runsOf(events)) {
-            val e = run.first
-            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = Design.Space.hair)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                    Text(ReasonWords.activity(e.event, e.verb), style = Design.Style.body, color = Design.Palette.ink.now)
-                    describeEventSubject(e)?.let {
-                        Text(it, style = Design.Style.label, fontFamily = FontFamily.Monospace, color = Design.Palette.inkDim.now)
-                    }
-                    if (run.second > 1) Text("×${run.second}", style = Design.Style.label, color = Design.Palette.inkDim.now)
-                }
-                Hint(describeEventWho(e, settings.signedInAs))
-                e.text?.takeIf { it.isNotBlank() }?.let { Details(it) }
+        // A LIST OF THINGS: each event is a row (ListRow), the label and its
+        // subject on it, who and when after, and the fleet's sentence on its
+        // page. The fleet's `text` is its log line, and a screen that printed
+        // it per row was the log again (docs/design-system.md, Words). Nothing
+        // here asks anything, so nothing is a card.
+        Column {
+            runs.forEachIndexed { i, (e, count) ->
+                // The list's separator, between two rows only.
+                if (i > 0) RowHairline()
+                val label = ReasonWords.activity(e.event, e.verb)
+                val words = listOfNotNull(describeEventSubject(e), describeEventWho(e, settings.signedInAs))
+                ListRow(
+                    mark = ".",
+                    tone = Design.Palette.inkDim.now,
+                    name = if (count > 1) "$label ×$count" else label,
+                    state = words.first(),
+                    rest = words.drop(1).joinToString(" · "),
+                    onOpen = { open = i },
+                )
             }
         }
     }

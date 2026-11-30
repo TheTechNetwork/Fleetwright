@@ -5,10 +5,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,7 +86,7 @@ internal fun LinkedReposSheet(settings: Settings, onDismiss: () -> Unit) {
                 // as the headline. The same words as iOS.
                 Hint("Could not load your repositories.", color = Design.Palette.bad.now)
                 Hint(why)
-                OutlinedButton(onClick = { asked++ }) { Text("Try again") }
+                QuietButton(text = "Try again", onClick = { asked++ })
             }
             !answered -> Hint("Loading…")
             else -> linkedRoles.forEach { role ->
@@ -96,7 +94,7 @@ internal fun LinkedReposSheet(settings: Settings, onDismiss: () -> Unit) {
                 Hint(linkedRoleSentence(role))
                 if (links[role] == null) {
                     linkedRoleStarter(role)?.let { starter ->
-                        TextButton(onClick = { uriHandler.openUri(starter) }) { Text("Create one from the starter") }
+                        QuietButton(text = "Create one from the starter", onClick = { uriHandler.openUri(starter) })
                     }
                 }
                 OutlinedTextField(
@@ -109,10 +107,14 @@ internal fun LinkedReposSheet(settings: Settings, onDismiss: () -> Unit) {
                         autoCorrectEnabled = false,
                         keyboardType = KeyboardType.Uri,
                     ),
+                    colors = fleetFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // THREE ROLES, THREE EQUAL STEPS: none of them is the page's
+                // one next step, so each is quiet.
                 Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                    OutlinedButton(
+                    QuietButton(
+                        text = if (busy == role) "Checking…" else "Check and link",
                         enabled = busy == null && !drafts[role].isNullOrBlank(),
                         onClick = {
                             scope.launch {
@@ -132,10 +134,12 @@ internal fun LinkedReposSheet(settings: Settings, onDismiss: () -> Unit) {
                                 busy = null
                             }
                         },
-                    ) { Text(if (busy == role) "Checking…" else "Check and link") }
+                    )
                     if (links[role] != null) {
-                        TextButton(
+                        QuietButton(
+                            text = "Unlink",
                             enabled = busy == null,
+                            destructive = true,
                             onClick = {
                                 scope.launch {
                                     busy = role
@@ -150,7 +154,7 @@ internal fun LinkedReposSheet(settings: Settings, onDismiss: () -> Unit) {
                                     busy = null
                                 }
                             },
-                        ) { Text("Unlink", color = Design.Palette.bad.now) }
+                        )
                     }
                 }
                 Text(describeLinkedRole(role, links[role], fleetRunners), style = Design.Style.bodySmall, color = Design.Palette.ink.now)

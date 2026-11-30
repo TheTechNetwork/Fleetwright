@@ -75,7 +75,7 @@ test('the same three roles, in the same order, on both phones', () => {
 
 test('unlink is offered only for a role that has a link, and the row only once the fleet answered (C-2)', () => {
   assert.match(IOS, /if links\[role\] != nil \{\s*Button\("Unlink"/);
-  assert.match(ANDROID, /if \(links\[role\] != null\) \{\s*TextButton\(/);
+  assert.match(ANDROID, /if \(links\[role\] != null\) \{\s*QuietButton\(\s*text = "Unlink",/);
   assert.match(IOS, /if let linkedCount \{\s*NavigationLink \{\s*LinkedReposView/);
   assert.match(ANDROID, /linkedCount\?\.let \{ count ->\s*OpenRow\("Linked repositories"/);
 });

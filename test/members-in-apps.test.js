@@ -359,7 +359,7 @@ test('an organization that could not be loaded says so under You, with the reaso
   assert.match(ANDROID, new RegExp(`\\} else \\{\\s*${whyAndroid} = \\w+\\.text\\s*\\}`), 'Android takes an answer with no sentence for a failure');
   // And the row that says so has the reason under it and a way to ask again.
   assert.match(IOS, /Text\(what\)[\s\S]{0,200}?Text\(why\)[\s\S]{0,260}?Button\("Try again"\) \{ Task \{ await \w+\(\) \} \}/);
-  assert.match(ANDROID, /Hint\(what, color = Design\.Palette\.bad\.now\)\s*SelectionContainer \{ Hint\(why\) \}\s*OutlinedButton\(onClick = again[^\n]*\{ Text\("Try again"\) \}/);
+  assert.match(ANDROID, /Hint\(what, color = Design\.Palette\.bad\.now\)\s*SelectionContainer \{ Hint\(why\) \}\s*QuietButton\(text = "Try again", onClick = again\)/);
 });
 
 test('a start from a member’s page is answered on that page on both phones, and a timeout there says where to look', () => {
