@@ -51,8 +51,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * The Machines tab: every machine in the fleet, one card each, and a way to
- * add one.
+ * The Machines tab: every machine in the fleet, and a way to add one.
  *
  * WHAT THIS SCREEN IS FOR. Somebody opens it because a machine might be
  * unwell, often at night, often from a notification. On this phone that meant
@@ -60,8 +59,13 @@ import kotlinx.coroutines.launch
  * number, the coordinator URL, Siri, People and You to a card carrying six
  * buttons, channel chips and an inline reboot form, with the same machines
  * listed again under Hosts and again under the vault's Boxes. Now the list is
- * the whole screen, every card is facts only and the same shape (RHYTHM 1),
- * and everything you can do about a machine is on its page.
+ * the whole screen and everything you can do about a machine is on its page.
+ *
+ * A MACHINE THAT NEEDS A LOOK IS A CARD; A HEALTHY ONE IS A ROW. Every machine
+ * was the same card, so three healthy machines sat above the one that wanted
+ * something. Now a card means a machine wants a look (needsALook), and every
+ * calm machine, silent ones and pool machines too, is a row (ListRow, Rows.kt),
+ * the same shape as a calm session. Cards and rows are facts only (RHYTHM 1).
  *
  * @param opening a machine somebody asked to see from elsewhere: a
  *   notification about it, or the reassurance line naming it.
@@ -303,37 +307,55 @@ fun MachinesScreen(
         },
         modifier = modifier,
     ) {
+        // A MACHINE THAT NEEDS A LOOK IS A CARD; A HEALTHY ONE IS A ROW. The
+        // ones needsALook picks first, then the rest, each in the order the
+        // fleet sent them. No other sort.
+        val forward = fleetHosts.filter { needsALook(it) }
+        val calm = fleetHosts.filter { !needsALook(it) }
+        // NO SPACING FROM THE LIST ITSELF. It put 16dp between every item,
+        // which is right between cards and wrong between rows, which sit
+        // together with a hairline; each item says its own.
+        val gap = Modifier.padding(bottom = Design.Space.groupTight)
         LazyColumn(
             Modifier.padding(horizontal = Design.Space.page),
-            verticalArrangement = Arrangement.spacedBy(Design.Space.groupTight),
         ) {
-            item { Spacer(Modifier.heightIn(min = Design.Space.hair)) }
+            item { Spacer(gap.heightIn(min = Design.Space.hair)) }
             when {
                 !settings.configured -> item {
-                    Hint("Sign in under You to see your machines.")
+                    Box(gap) { Hint("Sign in under You to see your machines.") }
                 }
-                !loaded -> item { Hint("Loading…") }
+                !loaded -> item { Box(gap) { Hint("Loading…") } }
                 // THE TITLE ALONE. The Add a machine row is right below it,
                 // and a body saying how a machine joins was that row's job
                 // said twice.
                 fleetHosts.isEmpty() && hosts.isEmpty() -> item {
-                    Text("No machines yet", style = Design.Style.section, color = Design.Palette.ink.now)
+                    Text("No machines yet", gap, style = Design.Style.section, color = Design.Palette.ink.now)
                 }
             }
             // FIRST, THE ONES ASKING. A pool's own machine that has asked to
             // join is a machine wanting something, and only you can answer.
             if (settings.configured && loaded) {
                 items(waitingHolders, key = { "holder/" + it.hostId }) { waiting ->
-                    Box(Modifier.animateItem(fadeInSpec = Design.Motion.change(), placementSpec = Design.Motion.settle(reduced), fadeOutSpec = Design.Motion.change())) {
+                    Box(Modifier.animateItem(fadeInSpec = Design.Motion.change(), placementSpec = Design.Motion.settle(reduced), fadeOutSpec = Design.Motion.change()).then(gap)) {
                         HolderAskingCard(settings, waiting, onChanged = { loadHosts() })
                     }
                 }
             }
-            // A machine that stops reporting moves to the silent cards below,
-            // and one that joins arrives, rather than the list becoming another.
-            items(fleetHosts, key = { it.hostId }) { host ->
+            // A machine that stops reporting moves to the silent rows below, one
+            // that needs a look leaves the rows and arrives as a card, because
+            // the key says which it is, and one that joins arrives, rather than
+            // the list becoming another.
+            items(forward + calm, key = { (if (needsALook(it)) "card/" else "row/") + it.hostId }) { host ->
                 Box(Modifier.animateItem(fadeInSpec = Design.Motion.change(), placementSpec = Design.Motion.settle(reduced), fadeOutSpec = Design.Motion.change())) {
-                    MachineCard(host = host, onClick = { showing = host.hostId })
+                    if (needsALook(host)) {
+                        Box(gap) { MachineCard(host = host, onClick = { showing = host.hostId }) }
+                    } else {
+                        Column(if (silent.isEmpty() && host == calm.last()) gap else Modifier) {
+                            // The list's separator, between two rows only.
+                            if (host != calm.first()) RowHairline()
+                            MachineRow(host = host, onClick = { showing = host.hostId })
+                        }
+                    }
                 }
             }
             // THE MACHINES THAT ARE NOT SAYING ANYTHING, in the same list. A box
@@ -341,7 +363,10 @@ fun MachinesScreen(
             // is what a reinstalled box is refused for — so it needs its page.
             items(silent, key = { "silent/" + it.hostId }) { host ->
                 Box(Modifier.animateItem(fadeInSpec = Design.Motion.change(), placementSpec = Design.Motion.settle(reduced), fadeOutSpec = Design.Motion.change())) {
-                    SilentCard(host = host, onClick = { showing = host.hostId })
+                    Column(if (host == silent.last()) gap else Modifier) {
+                        if (calm.isNotEmpty() || host != silent.first()) RowHairline()
+                        SilentRow(host = host, onClick = { showing = host.hostId })
+                    }
                 }
             }
             // THE MACHINES ON YOUR HYPERVISOR, each a way to its page: its
@@ -360,18 +385,18 @@ fun MachinesScreen(
                 val onBoxes = poolMachines.filter { it.onOwnBox }
                 val onHypervisor = poolMachines.filter { !it.onSandbox }
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
+                    Column(gap, verticalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
                         if (onHypervisor.isNotEmpty()) {
                             SectionHead("On your hypervisor")
-                            onHypervisor.forEach { m -> PoolMachineCard(m, onClick = { showingPoolMachine = m.name }) }
+                            PoolMachineRows(onHypervisor, onClick = { showingPoolMachine = it })
                         }
                         if (rented.isNotEmpty()) {
                             SectionHead(SandboxWords.RENTED_HEADER)
-                            rented.forEach { m -> PoolMachineCard(m, onClick = { showingPoolMachine = m.name }) }
+                            PoolMachineRows(rented, onClick = { showingPoolMachine = it })
                         }
                         if (onBoxes.isNotEmpty()) {
                             SectionHead(SandboxWords.OWN_HEADER)
-                            onBoxes.forEach { m -> PoolMachineCard(m, onClick = { showingPoolMachine = m.name }) }
+                            PoolMachineRows(onBoxes, onClick = { showingPoolMachine = it })
                         }
                     }
                 }
@@ -381,7 +406,7 @@ fun MachinesScreen(
             // image is, and only then.
             if (poolImages.isNotEmpty()) {
                 item {
-                    Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+                    Column(gap.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
                         OpenRow("Keep machines ready") { keepingReady = true }
                     }
                 }
@@ -390,7 +415,7 @@ fun MachinesScreen(
                 // ONE ROW, AFTER THE LIST. Adding a machine is something done
                 // once per machine; the list is read every time.
                 item {
-                    Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+                    Column(gap.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
                         OpenRow("Add a machine") { adding = true }
                         // ADMINS ONLY, drawn only for true: the verbs behind it
                         // refuse a member, and a member should not meet a row
@@ -413,34 +438,87 @@ fun MachinesScreen(
     }
 }
 
-/** A machine on your hypervisor: its name, its state, and what it is. The same shape as every card here. */
+/**
+ * Whether a reporting machine comes forward as a card rather than a row.
+ *
+ * ONE PREDICATE, THE SAME NAME AND THE SAME CASES ON BOTH PHONES
+ * (MachinesView.swift), so the two lists cannot drift on which machine is news.
+ * It is true exactly when the machine's card, as drawn today, would say
+ * something wants a look: the ring (MachineCard) or any line in the attention
+ * or bad tone (HealthLines). The cases:
+ *
+ *   1. not healthy                  ring
+ *   2. an update waiting            ring, and the running line in attention
+ *   3. nobody can start a session   ring, and the who-can-start line in attention
+ *   4. a dead credential            the signed-out line in bad
+ *   5. OS updates waiting           the "OS: …" line in attention
+ *   6. a reboot required            the "reboot required" line in attention
+ *   7. a packaged box's release sentence in attention: Android only, because
+ *      only this card draws that line (HealthLines)
+ *
+ * It chooses card or row and nothing else: cards come first, then rows, each in
+ * the order the fleet sent them.
+ */
+private fun needsALook(host: Fleet.FleetHost): Boolean =
+    host.state != "healthy" ||
+        host.appPending ||
+        whoCanStartIsFault(host.claudeAccounts, host) ||
+        host.credential?.isDead == true ||
+        host.systemUpdates != null ||
+        host.rebootRequired ||
+        host.release?.let { it.message != null && (it.available != null || !it.configured) } == true
+
+/**
+ * A reporting machine that needs nothing (needsALook is false), as a row
+ * (ListRow, Rows.kt): its id in monospace, "healthy" in the ok tone, then what
+ * it runs (describeRunning, the line its card drew). The mark is `+`, the
+ * console's glyph for healthy.
+ *
+ * WHO CAN START A SESSION HERE is not on the row. On a calm machine that line
+ * is news but not a fault ("2 people · eli@example.com · max"), and a row has
+ * one line; it is on the machine's page (HealthLines there), where it always
+ * was. When it IS a fault, needsALook makes the machine a card, and the card
+ * draws it in the attention tone as before. The same as iOS.
+ */
 @Composable
-private fun PoolMachineCard(m: Fleet.VmMachine, onClick: () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .fleetCard(radius = Design.Radius.cardSmall)
-            .clickable(onClickLabel = "Opens its page", role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(Design.Space.groupTight),
-        verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(m.name, style = Design.Style.bodyStrong, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
-            Text(
-                vmStateWords(m.state),
-                style = Design.Style.label,
-                color = if (m.state == "Running") Design.Palette.ok.now else Design.Palette.attention.now,
+private fun MachineRow(host: Fleet.FleetHost, onClick: () -> Unit) {
+    ListRow(
+        mark = "+",
+        tone = Design.Palette.ok.now,
+        name = host.hostId,
+        monospacedName = true,
+        state = "healthy",
+        rest = describeRunning(host),
+        onOpen = onClick,
+    )
+}
+
+/**
+ * The machines on your hypervisor, at a sandbox provider or on your own
+ * machines, as rows with a hairline between each: the name, then the state in
+ * words and the line the card drew. Each was a card of the same shape as every
+ * machine's, and nothing on it was asking anything.
+ *
+ * The mark agrees with the tone the card's state word wore: running is `+` in
+ * ok, the console's healthy; anything else is `!` in attention, as its word was.
+ */
+@Composable
+private fun PoolMachineRows(machines: List<Fleet.VmMachine>, onClick: (String) -> Unit) {
+    Column {
+        machines.forEach { m ->
+            if (m != machines.first()) RowHairline()
+            ListRow(
+                mark = if (m.state == "Running") "+" else "!",
+                tone = if (m.state == "Running") Design.Palette.ok.now else Design.Palette.attention.now,
+                name = m.name,
+                state = vmStateWords(m.state),
+                // A rented machine says whose cloud it is on, and a container
+                // which of your machines it is on, where one on your hypervisor
+                // says its address.
+                rest = listOfNotNull(if (m.standby) "kept ready" else m.image, if (m.onSandbox) "on ${m.providerName}" else m.ip, m.until?.let { "ends ${relative(it)}" }).joinToString(" · "),
+                onOpen = { onClick(m.name) },
             )
         }
-        Text(
-            // A rented machine says whose cloud it is on, and a container
-            // which of your machines it is on, where one on your hypervisor
-            // says its address.
-            listOfNotNull(if (m.standby) "kept ready" else m.image, if (m.onSandbox) "on ${m.providerName}" else m.ip, m.until?.let { "ends ${relative(it)}" }).joinToString(" · "),
-            style = Design.Style.micro,
-            color = Design.Palette.inkDim.now,
-        )
     }
 }
 
@@ -487,32 +565,26 @@ private fun MachineCard(host: Fleet.FleetHost, onClick: () -> Unit) {
     }
 }
 
-/** An enrolled machine that is not reporting, in the same shape. */
+/**
+ * An enrolled machine that is not reporting, as a row in the dim ink. It was a
+ * card wearing the attention ring; "not reporting" and "last seen 4 days ago"
+ * already say it is different, and the ring is kept for a machine somebody can
+ * do something about from here. The mark is `?`, for revoked and not reporting
+ * alike: either way this list cannot say what the machine is doing.
+ */
 @Composable
-private fun SilentCard(host: Fleet.Host, onClick: () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now)
-            .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(Design.Space.groupTight),
-        verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(host.hostId, style = Design.Style.bodyStrong, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)
-            Text("  ›", style = Design.Style.bodyStrong, color = Design.Palette.inkDim.now)
-            Spacer(Modifier.weight(1f))
-            Text(if (host.revoked) "revoked" else "not reporting", style = Design.Style.label, color = Design.Palette.attention.now)
-        }
+private fun SilentRow(host: Fleet.Host, onClick: () -> Unit) {
+    ListRow(
+        mark = "?",
+        tone = Design.Palette.inkDim.now,
+        name = host.hostId,
+        monospacedName = true,
+        state = if (host.revoked) "revoked" else "not reporting",
         // "never connected" is a box that enrolled and never came up; "last
         // seen" is one that went away, a reinstall usually.
-        Text(
-            host.lastSeenAt?.let { "last seen " + relative(it) } ?: "never connected",
-            style = Design.Style.label,
-            color = Design.Palette.inkDim.now,
-        )
-    }
+        rest = host.lastSeenAt?.let { "last seen " + relative(it) } ?: "never connected",
+        onOpen = onClick,
+    )
 }
 
 /** What this box says about itself, as lines. Shared by the card and the page. */

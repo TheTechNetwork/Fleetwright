@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The Machines tab: every machine in the fleet, one card each, and a way to
-/// add one.
+/// The Machines tab: every machine in the fleet, and a way to add one.
 ///
 /// WHAT THIS SCREEN IS FOR. Somebody opens it because a machine might be
 /// unwell, often at night, often from a notification. It used to open on the
@@ -10,9 +9,13 @@ import SwiftUI
 /// tokens, all permanently drawn, all above the list it was opened to read.
 /// Setup lives under You now; this screen carries the list and one row.
 ///
-/// The cards are facts only and every one is the same shape (RHYTHM 1). A
-/// card that wears the attention ring is a machine that wants something. Tap
-/// one for its page, where everything you can do about it lives.
+/// A MACHINE THAT NEEDS A LOOK IS A CARD; A HEALTHY ONE IS A ROW. Every
+/// machine was the same card, so on a phone three healthy machines sat above
+/// the one that wanted something. Now a card means a machine wants a look
+/// (needsALook), and every calm machine, silent ones and pool machines too,
+/// is a row (ListRow, Rows.swift), the same shape as a calm session. Cards and
+/// rows are facts only (RHYTHM 1). Tap either for its page, where everything
+/// you can do about it lives.
 struct MachinesView: View {
     let settings: Settings
     /// A machine somebody asked to see from elsewhere: a notification about
@@ -78,24 +81,44 @@ struct MachinesView: View {
                 HoldersAskingView(settings: settings, waiting: waitingHolders, reload: { await loadHosts() })
             }
 
-            ForEach(fleetHosts) { host in
+            // A MACHINE THAT NEEDS A LOOK IS A CARD; A HEALTHY ONE IS A ROW.
+            // Every machine was the same card, so three healthy machines sat
+            // above the one that wanted something, each as heavy as it. Now
+            // the ones needsALook picks are cards, first, in the order the
+            // fleet sent them, and the rest are rows under them in the same
+            // order. No other sort.
+            ForEach(fleetHosts.filter { needsALook($0) }) { host in
                 Button { showing = host.hostId } label: { reportingCard(host) }
                     .buttonStyle(.plain)
                     .accessibilityHint("Opens its page")
                     .fleetRow()
             }
 
+            // THE ROWS ARE ONE LIST ROW, so they sit together with a hairline
+            // between each and none of the card spacing the List puts between
+            // its own rows. The healthy machines, then the silent ones.
+            //
             // THE MACHINES THAT ARE NOT SAYING ANYTHING. A box that has gone
             // quiet is still enrolled, the coordinator still holds its key, and
             // that key is exactly what a reinstalled box is refused for — so it
-            // needs a page, to be re-keyed or removed. A card of the same shape,
-            // on purpose: the ring and the words "not reporting" already say it
-            // is different.
-            ForEach(silent) { host in
-                Button { showing = host.hostId } label: { silentCard(host) }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens its page")
-                    .fleetRow()
+            // needs a page, to be re-keyed or removed. It was a card wearing the
+            // attention ring; it is a row in the dim ink now, because "not
+            // reporting" and "last seen 4 days ago" already say it is different
+            // and the ring is kept for a machine somebody can do something
+            // about from here.
+            let calm = fleetHosts.filter { !needsALook($0) }
+            if !calm.isEmpty || !silent.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(calm) { host in
+                        if host.id != calm.first?.id { RowHairline() }
+                        reportingRow(host)
+                    }
+                    ForEach(silent) { host in
+                        if !calm.isEmpty || host.id != silent.first?.id { RowHairline() }
+                        silentCard(host)
+                    }
+                }
+                .fleetRow()
             }
 
             // THE MACHINES ON YOUR HYPERVISOR, each a way to its page: its
@@ -206,41 +229,37 @@ struct MachinesView: View {
             .fleetRow()
     }
 
+    /// A pool machine is a row (ListRow): its name, then its state in words
+    /// and the line its card drew. The rows under one heading are one List
+    /// row, with a hairline between each. It was a card of the same shape as
+    /// every machine's, and nothing on it was asking anything.
+    ///
+    /// The mark agrees with the tone the card's state word wore: running is
+    /// `checkmark.circle` in ok; anything else is `exclamationmark.triangle`
+    /// in attention, as its word was.
     private func poolMachineLinks(_ machines: [Fleet.VMMachine]) -> some View {
-        ForEach(machines) { machine in
-            NavigationLink {
-                VMMachineView(settings: settings, name: machine.name)
-                    .id(machine.name)
-            } label: {
-                poolMachineCard(machine)
+        VStack(spacing: 0) {
+            ForEach(machines) { m in
+                if m.id != machines.first?.id { RowHairline() }
+                ListRow(mark: m.state == "Running" ? "checkmark.circle" : "exclamationmark.triangle",
+                        tone: m.state == "Running" ? Design.Palette.ok : Design.Palette.attention,
+                        name: m.name, state: vmStateWords(m.state), rest: poolMachineLine(m),
+                        destination: {
+                            VMMachineView(settings: settings, name: m.name)
+                                .id(m.name)
+                        })
             }
-            .fleetCard(radius: Design.Radius.cardSmall)
-            .fleetRow()
         }
+        .fleetRow()
     }
 
-    private func poolMachineCard(_ m: Fleet.VMMachine) -> some View {
-        VStack(alignment: .leading, spacing: Design.Space.hair) {
-            HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
-                Text(m.name)
-                    .fleetType(.bodyStrong)
-                    .foregroundStyle(Design.Palette.ink)
-                Spacer(minLength: 0)
-                Text(vmStateWords(m.state))
-                    .fleetType(.label)
-                    .foregroundStyle(m.state == "Running" ? Design.Palette.ok : Design.Palette.attention)
-            }
-            // A rented machine says whose cloud it is on, and a container
-            // which of your machines it is on, where one on your hypervisor
-            // says its address. Named first, so the line under it stays one
-            // the compiler reads at a glance.
-            let place: String? = m.onSandbox ? "on \(m.providerName)" : m.ip
-            Text([m.standby == true ? "kept ready" : m.image, place, m.until.map { "ends \(relativeTime($0))" }].compactMap { $0 }.joined(separator: " · "))
-                .fleetType(.micro)
-                .foregroundStyle(Design.Palette.inkDim)
-        }
-        .frame(minHeight: 44, alignment: .leading)
-        .accessibilityElement(children: .combine)
+    /// A rented machine says whose cloud it is on, and a container which of
+    /// your machines it is on, where one on your hypervisor says its address.
+    /// Named first, so the line under it stays one the compiler reads at a
+    /// glance.
+    private func poolMachineLine(_ m: Fleet.VMMachine) -> String {
+        let place: String? = m.onSandbox ? "on \(m.providerName)" : m.ip
+        return [m.standby == true ? "kept ready" : m.image, place, m.until.map { "ends \(relativeTime($0))" }].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// Push the page somebody asked for from elsewhere, once this list knows
@@ -345,28 +364,38 @@ struct MachinesView: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// An enrolled machine that is not reporting, as a row in the dim ink
+    /// (ListRow). The name is older than the shape: it was a card wearing the
+    /// attention ring. It opens the machine's page the way a card does, by
+    /// setting `showing`.
+    ///
+    /// The mark is `questionmark.circle` for revoked and not reporting alike:
+    /// either way this list cannot say what the machine is doing.
     private func silentCard(_ host: Fleet.Host) -> some View {
-        VStack(alignment: .leading, spacing: Design.Space.hair) {
-            HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
-                Text(host.hostId)
-                    .fleetType(.bodyStrong)
-                    .foregroundStyle(Design.Palette.ink)
-                Image(systemName: "chevron.right")
-                    .fleetType(.micro)
-                    .foregroundStyle(Design.Palette.inkDim)
-                    .accessibilityHidden(true)
-                Spacer(minLength: 0)
-                Text(host.isRevoked ? "revoked" : "not reporting")
-                    .fleetType(.label)
-                    .foregroundStyle(Design.Palette.attention)
-            }
-            Text(absence(host))
-                .fleetType(.label)
-                .foregroundStyle(Design.Palette.inkDim)
-        }
-        .contentShape(Rectangle())
-        .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
-        .accessibilityElement(children: .combine)
+        ListRow(mark: "questionmark.circle", tone: Design.Palette.inkDim, name: host.hostId, monospacedName: true,
+                state: host.isRevoked ? "revoked" : "not reporting", rest: absence(host),
+                action: { showing = host.hostId })
+            .accessibilityHint("Opens its page")
+    }
+
+    /// A reporting machine that needs nothing (needsALook is false), as a row:
+    /// its id in monospace, "healthy" in the ok tone, then what it runs
+    /// (describeRunning, the line its card drew). It opens the machine's page
+    /// the way a card does, by setting `showing`.
+    ///
+    /// WHO CAN START A SESSION HERE is not on the row. On a calm machine that
+    /// line is news but not a fault ("2 people · eli@example.com · max"), and
+    /// a row has one line; it is on the machine's page (HostView), where it
+    /// always was. When it IS a fault, needsALook makes the machine a card,
+    /// and the card draws it in the attention tone as before.
+    ///
+    /// The mark is `checkmark.circle`: a shape that says healthy without the
+    /// green.
+    private func reportingRow(_ host: Fleet.FleetHost) -> some View {
+        ListRow(mark: "checkmark.circle", tone: Design.Palette.ok, name: host.hostId, monospacedName: true,
+                state: "healthy", rest: describeRunning(host),
+                action: { showing = host.hostId })
+            .accessibilityHint("Opens its page")
     }
 
     /// What this box says about itself, as lines. A method rather than more of
@@ -416,6 +445,37 @@ struct MachinesView: View {
         return unwell || waiting || unusable ? Design.Palette.attention.opacity(0.55) : Design.Palette.ring
     }
 
+    /// Whether a reporting machine comes forward as a card rather than a row.
+    ///
+    /// ONE PREDICATE, THE SAME NAME AND THE SAME CASES ON BOTH PHONES
+    /// (MachinesScreen.kt), so the two lists cannot drift on which machine is
+    /// news. It is true exactly when the machine's card, as drawn today, would
+    /// say something wants a look: the ring (hostRing) or any line in the
+    /// attention or bad tone (healthLines). The cases:
+    ///
+    ///   1. not healthy                  ring
+    ///   2. an update waiting            ring, and the running line in attention
+    ///   3. nobody can start a session   ring, and the who-can-start line in attention
+    ///   4. a dead credential            the signed-out line in bad
+    ///   5. OS updates waiting           the "OS: …" line in attention
+    ///   6. a reboot required            the "reboot required" line in attention
+    ///
+    /// Android has a seventh, a packaged box's release sentence when it is in
+    /// attention, because only Android's card draws that line.
+    ///
+    /// It chooses card or row and nothing else: cards come first, then rows,
+    /// each in the order the fleet sent them.
+    private func needsALook(_ host: Fleet.FleetHost) -> Bool {
+        if (host.state ?? "unknown") != "healthy" { return true }
+        if host.updatePending { return true }
+        if whoCanStartIsFault(host.health?.claudeAccounts ?? 1, runnerAuth: host.health?.runnerAuth,
+                              runner: host.ephemeral == true, holder: host.holder == true) { return true }
+        if host.health?.credential?.isDead == true { return true }
+        if let system = host.health?.updates?.system, !system.isEmpty { return true }
+        if host.health?.updates?.rebootRequired == true { return true }
+        return false
+    }
+
     /// "never connected" is a different fact from "last seen a while ago": one
     /// is a box that enrolled and never came up, the other one that went away.
     private func absence(_ host: Fleet.Host) -> String {
@@ -439,8 +499,9 @@ struct MachinesView: View {
         // A FAILED REQUEST IS NOT AN EMPTY FLEET. A list that was right ten
         // seconds ago is a better answer than nothing, and the next refresh
         // corrects it.
-        // A machine that stops reporting moves to the silent cards below, and
-        // one that joins arrives, rather than the list becoming another list.
+        // A machine that stops reporting moves to the silent rows below, one
+        // that needs a look leaves the rows and arrives as a card, and one that
+        // joins arrives, rather than the list becoming another list.
         let gotReporting = try? await reporting
         let gotEnrolled = try? await enrolled
         let gotPools = try? await onPools

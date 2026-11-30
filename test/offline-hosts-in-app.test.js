@@ -29,7 +29,10 @@ test('iOS lists every enrolled machine that is not reporting, and each one leads
   const swift = iosSources();
   // The membership minus the reporting: not the reporting minus nothing.
   assert.match(swift, /hosts\.filter \{ h in !fleetHosts\.contains \{ \$0\.hostId == h\.hostId \} \}/, 'quiet machines are not listed');
-  assert.match(swift, /ForEach\(silent\) \{ host in\s*\n\s*Button \{ showing = host\.hostId \}/, 'a quiet machine does not lead to its page');
+  // A row now (ListRow's action form), and it opens the page the way a card
+  // does: by setting `showing`.
+  assert.match(swift, /ForEach\(silent\) \{ host in[\s\S]{0,160}?silentCard\(host\)/, 'a quiet machine is not listed');
+  assert.match(swift, /private func silentCard\(_ host: Fleet\.Host\) -> some View \{[\s\S]{0,400}?action: \{ showing = host\.hostId \}/, 'a quiet machine does not lead to its page');
   // Named as what it is. The word carries the state; the colour only reinforces it.
   assert.match(swift, /host\.isRevoked \? "revoked" : "not reporting"/);
   // And it leads to the page where Replace key and Revoke live, with the
