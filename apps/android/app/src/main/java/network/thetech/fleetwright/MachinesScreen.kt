@@ -63,9 +63,10 @@ import kotlinx.coroutines.launch
  *
  * A MACHINE THAT NEEDS A LOOK IS A CARD; A HEALTHY ONE IS A ROW. Every machine
  * was the same card, so three healthy machines sat above the one that wanted
- * something. Now a card means a machine wants a look (needsALook), and every
- * calm machine, silent ones and pool machines too, is a row (ListRow, Rows.kt),
- * the same shape as a calm session. Cards and rows are facts only (RHYTHM 1).
+ * something. Now a card means a machine wants a look (needsALook) or cannot be
+ * heard from (revoked, not reporting), and every healthy reporting machine and
+ * every pool machine is a row (ListRow, Rows.kt), the same shape as a calm
+ * session. Cards and rows are facts only (RHYTHM 1).
  *
  * @param opening a machine somebody asked to see from elsewhere: a
  *   notification about it, or the reassurance line naming it.
@@ -341,31 +342,37 @@ fun MachinesScreen(
                     }
                 }
             }
-            // A machine that stops reporting moves to the silent rows below, one
+            // THE CARDS: the reporting machines that need a look, then THE
+            // MACHINES THAT ARE NOT SAYING ANYTHING. A box that has gone quiet
+            // is still enrolled and still holds a key, which is what a
+            // reinstalled box is refused for — so it needs its page, and it is
+            // a card with the ring, because nobody can hear it and that is not
+            // calm. One list of both, so each still arrives, leaves and moves.
+            //
+            // A machine that stops reporting moves to the silent cards, one
             // that needs a look leaves the rows and arrives as a card, because
             // the key says which it is, and one that joins arrives, rather than
             // the list becoming another.
-            items(forward + calm, key = { (if (needsALook(it)) "card/" else "row/") + it.hostId }) { host ->
-                Box(Modifier.animateItem(fadeInSpec = Design.Motion.change(), placementSpec = Design.Motion.settle(reduced), fadeOutSpec = Design.Motion.change())) {
-                    if (needsALook(host)) {
-                        Box(gap) { MachineCard(host = host, onClick = { showing = host.hostId }) }
-                    } else {
-                        Column(if (silent.isEmpty() && host == calm.last()) gap else Modifier) {
-                            // The list's separator, between two rows only.
-                            if (host != calm.first()) RowHairline()
-                            MachineRow(host = host, onClick = { showing = host.hostId })
-                        }
+            val cards: List<Any> = forward + silent
+            items(cards, key = { if (it is Fleet.FleetHost) "card/" + it.hostId else "silent/" + (it as Fleet.Host).hostId }) { entry ->
+                Box(Modifier.animateItem(fadeInSpec = Design.Motion.change(), placementSpec = Design.Motion.settle(reduced), fadeOutSpec = Design.Motion.change()).then(gap)) {
+                    when (entry) {
+                        is Fleet.FleetHost -> MachineCard(host = entry, onClick = { showing = entry.hostId })
+                        is Fleet.Host -> SilentCard(host = entry, onClick = { showing = entry.hostId })
                     }
                 }
             }
-            // THE MACHINES THAT ARE NOT SAYING ANYTHING, in the same list. A box
-            // that has gone quiet is still enrolled and still holds a key, which
-            // is what a reinstalled box is refused for — so it needs its page.
-            items(silent, key = { "silent/" + it.hostId }) { host ->
+            // WHAT IS A ROW is a reporting machine with nothing to say for
+            // itself. A machine nobody can hear is not calm, so it is a card
+            // above (docs/psychology.md §7: "nothing is happening" and "I have
+            // lost the ability to tell you" are different, and the list says
+            // which).
+            items(calm, key = { "row/" + it.hostId }) { host ->
                 Box(Modifier.animateItem(fadeInSpec = Design.Motion.change(), placementSpec = Design.Motion.settle(reduced), fadeOutSpec = Design.Motion.change())) {
-                    Column(if (host == silent.last()) gap else Modifier) {
-                        if (calm.isNotEmpty() || host != silent.first()) RowHairline()
-                        SilentRow(host = host, onClick = { showing = host.hostId })
+                    Column(if (host == calm.last()) gap else Modifier) {
+                        // The list's separator, between two rows only.
+                        if (host != calm.first()) RowHairline()
+                        MachineRow(host = host, onClick = { showing = host.hostId })
                     }
                 }
             }
@@ -457,7 +464,8 @@ fun MachinesScreen(
  *      only this card draws that line (HealthLines)
  *
  * It chooses card or row and nothing else: cards come first, then rows, each in
- * the order the fleet sent them.
+ * the order the fleet sent them. A machine that is not reporting is never
+ * asked: it is always a card (SilentCard), because nobody can hear it.
  */
 private fun needsALook(host: Fleet.FleetHost): Boolean =
     host.state != "healthy" ||
@@ -566,25 +574,34 @@ private fun MachineCard(host: Fleet.FleetHost, onClick: () -> Unit) {
 }
 
 /**
- * An enrolled machine that is not reporting, as a row in the dim ink. It was a
- * card wearing the attention ring; "not reporting" and "last seen 4 days ago"
- * already say it is different, and the ring is kept for a machine somebody can
- * do something about from here. The mark is `?`, for revoked and not reporting
- * alike: either way this list cannot say what the machine is doing.
+ * An enrolled machine that is not reporting, revoked or gone quiet: a card with
+ * the attention ring, because nobody can hear it, and that is not calm.
  */
 @Composable
-private fun SilentRow(host: Fleet.Host, onClick: () -> Unit) {
-    ListRow(
-        mark = "?",
-        tone = Design.Palette.inkDim.now,
-        name = host.hostId,
-        monospacedName = true,
-        state = if (host.revoked) "revoked" else "not reporting",
+private fun SilentCard(host: Fleet.Host, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .fleetCard(radius = Design.Radius.cardSmall, ring = Design.Palette.attention.now)
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(Design.Space.groupTight),
+        verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(host.hostId, style = Design.Style.bodyStrong, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)
+            Text("  ›", style = Design.Style.bodyStrong, color = Design.Palette.inkDim.now)
+            Spacer(Modifier.weight(1f))
+            Text(if (host.revoked) "revoked" else "not reporting", style = Design.Style.label, color = Design.Palette.attention.now)
+        }
         // "never connected" is a box that enrolled and never came up; "last
         // seen" is one that went away, a reinstall usually.
-        rest = host.lastSeenAt?.let { "last seen " + relative(it) } ?: "never connected",
-        onOpen = onClick,
-    )
+        Text(
+            host.lastSeenAt?.let { "last seen " + relative(it) } ?: "never connected",
+            style = Design.Style.label,
+            color = Design.Palette.inkDim.now,
+        )
+    }
 }
 
 /** What this box says about itself, as lines. Shared by the card and the page. */

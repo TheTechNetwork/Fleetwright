@@ -12,8 +12,9 @@ import SwiftUI
 /// A MACHINE THAT NEEDS A LOOK IS A CARD; A HEALTHY ONE IS A ROW. Every
 /// machine was the same card, so on a phone three healthy machines sat above
 /// the one that wanted something. Now a card means a machine wants a look
-/// (needsALook), and every calm machine, silent ones and pool machines too,
-/// is a row (ListRow, Rows.swift), the same shape as a calm session. Cards and
+/// (needsALook) or cannot be heard from (revoked, not reporting), and every
+/// healthy reporting machine and every pool machine is a row (ListRow,
+/// Rows.swift), the same shape as a calm session. Cards and
 /// rows are facts only (RHYTHM 1). Tap either for its page, where everything
 /// you can do about it lives.
 struct MachinesView: View {
@@ -94,28 +95,32 @@ struct MachinesView: View {
                     .fleetRow()
             }
 
-            // THE ROWS ARE ONE LIST ROW, so they sit together with a hairline
-            // between each and none of the card spacing the List puts between
-            // its own rows. The healthy machines, then the silent ones.
-            //
-            // THE MACHINES THAT ARE NOT SAYING ANYTHING. A box that has gone
-            // quiet is still enrolled, the coordinator still holds its key, and
-            // that key is exactly what a reinstalled box is refused for — so it
-            // needs a page, to be re-keyed or removed. It was a card wearing the
-            // attention ring; it is a row in the dim ink now, because "not
-            // reporting" and "last seen 4 days ago" already say it is different
-            // and the ring is kept for a machine somebody can do something
-            // about from here.
+            // THE MACHINES THAT ARE NOT SAYING ANYTHING, as cards. A box that
+            // has gone quiet is still enrolled, the coordinator still holds its
+            // key, and that key is exactly what a reinstalled box is refused
+            // for — so it needs a page, to be re-keyed or removed. A card of
+            // the same shape, on purpose: the ring and the words "not
+            // reporting" already say it is different.
+            ForEach(silent) { host in
+                Button { showing = host.hostId } label: { silentCard(host) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens its page")
+                    .fleetRow()
+            }
+
+            // WHAT IS A ROW is a reporting machine with nothing to say for
+            // itself. A machine nobody can hear is not calm, so it is a card
+            // above (docs/psychology.md §7: "nothing is happening" and "I have
+            // lost the ability to tell you" are different, and the list says
+            // which). The rows are one List row, so they sit together with a
+            // hairline between each and none of the card spacing the List puts
+            // between its own rows.
             let calm = fleetHosts.filter { !needsALook($0) }
-            if !calm.isEmpty || !silent.isEmpty {
+            if !calm.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(calm) { host in
                         if host.id != calm.first?.id { RowHairline() }
                         reportingRow(host)
-                    }
-                    ForEach(silent) { host in
-                        if !calm.isEmpty || host.id != silent.first?.id { RowHairline() }
-                        silentCard(host)
                     }
                 }
                 .fleetRow()
@@ -364,18 +369,31 @@ struct MachinesView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// An enrolled machine that is not reporting, as a row in the dim ink
-    /// (ListRow). The name is older than the shape: it was a card wearing the
-    /// attention ring. It opens the machine's page the way a card does, by
-    /// setting `showing`.
-    ///
-    /// The mark is `questionmark.circle` for revoked and not reporting alike:
-    /// either way this list cannot say what the machine is doing.
+    /// An enrolled machine that is not reporting, revoked or gone quiet: a
+    /// card with the attention ring, because nobody can hear it, and that is
+    /// not calm.
     private func silentCard(_ host: Fleet.Host) -> some View {
-        ListRow(mark: "questionmark.circle", tone: Design.Palette.inkDim, name: host.hostId, monospacedName: true,
-                state: host.isRevoked ? "revoked" : "not reporting", rest: absence(host),
-                action: { showing = host.hostId })
-            .accessibilityHint("Opens its page")
+        VStack(alignment: .leading, spacing: Design.Space.hair) {
+            HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
+                Text(host.hostId)
+                    .fleetType(.bodyStrong)
+                    .foregroundStyle(Design.Palette.ink)
+                Image(systemName: "chevron.right")
+                    .fleetType(.micro)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                Text(host.isRevoked ? "revoked" : "not reporting")
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.attention)
+            }
+            Text(absence(host))
+                .fleetType(.label)
+                .foregroundStyle(Design.Palette.inkDim)
+        }
+        .contentShape(Rectangle())
+        .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
+        .accessibilityElement(children: .combine)
     }
 
     /// A reporting machine that needs nothing (needsALook is false), as a row:
@@ -464,7 +482,9 @@ struct MachinesView: View {
     /// attention, because only Android's card draws that line.
     ///
     /// It chooses card or row and nothing else: cards come first, then rows,
-    /// each in the order the fleet sent them.
+    /// each in the order the fleet sent them. A machine that is not reporting
+    /// is never asked: it is always a card (silentCard), because nobody can
+    /// hear it.
     private func needsALook(_ host: Fleet.FleetHost) -> Bool {
         if (host.state ?? "unknown") != "healthy" { return true }
         if host.updatePending { return true }
@@ -499,7 +519,7 @@ struct MachinesView: View {
         // A FAILED REQUEST IS NOT AN EMPTY FLEET. A list that was right ten
         // seconds ago is a better answer than nothing, and the next refresh
         // corrects it.
-        // A machine that stops reporting moves to the silent rows below, one
+        // A machine that stops reporting moves to the silent cards, one
         // that needs a look leaves the rows and arrives as a card, and one that
         // joins arrives, rather than the list becoming another list.
         let gotReporting = try? await reporting
