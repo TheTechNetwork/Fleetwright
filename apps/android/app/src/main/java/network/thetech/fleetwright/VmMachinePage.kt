@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -165,18 +163,17 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = { asking = null; act(ask) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(
-                        when (ask) {
-                            "reboot" -> "Restart"
-                            "resize" -> "Restart with $cpus vCPUs and $memoryGib GiB"
-                            else -> "End it now"
-                        },
-                        color = if (ask == "stop") Design.Palette.bad.now else Design.Palette.accent.now,
-                    )
-                }
+                QuietButton(
+                    when (ask) {
+                        "reboot" -> "Restart"
+                        "resize" -> "Restart with $cpus vCPUs and $memoryGib GiB"
+                        else -> "End it now"
+                    },
+                    onClick = { asking = null; act(ask) },
+                    destructive = ask == "stop",
+                )
             },
-            dismissButton = { TextButton(onClick = { asking = null }) { Text("Cancel") } },
+            dismissButton = { QuietButton("Cancel", onClick = { asking = null }) },
         )
     }
 
@@ -193,10 +190,13 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
             // is drawn.
             m.onSandbox -> {
                 SectionHead("This machine")
-                Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+                Column(Modifier.fillMaxWidth()) {
                     Fact("On", m.providerName)
+                    RowHairline()
                     Fact("State", vmStateWords(m.state), if (m.state == "Running") Design.Palette.ok.now else Design.Palette.attention.now)
+                    RowHairline()
                     Fact("Made from", m.image ?: "Not reported")
+                    RowHairline()
                     Fact("Ends", m.until?.let { "${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(it))}, ${relative(it)}" } ?: "Unknown")
                 }
                 // ONE OF YOUR OWN MACHINES IS NOBODY'S CLOUD: what it is,
@@ -216,38 +216,46 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
                 val choices = if (m.onOwnBox) listOf(30 to "30 more minutes", 60 to "1 more hour", 120 to "2 more hours")
                 else listOf(30 to "30 minutes from now", 60 to "1 hour from now", 120 to "2 hours from now")
                 choices.forEach { (minutes, label) ->
-                    OutlinedButton(onClick = { act("extend", minutes) }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(label)
-                    }
+                    QuietButton(label, onClick = { act("extend", minutes) }, enabled = !busy)
                 }
                 Hint(if (m.onOwnBox) SandboxWords.OWN_TIME_FOOTER else SandboxWords.timeFooter(m.providerName))
-                OutlinedButton(onClick = { asking = "stop" }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("End it now", color = Design.Palette.bad.now)
-                }
+                QuietButton("End it now", onClick = { asking = "stop" }, enabled = !busy, destructive = true)
                 if (message.isNotBlank()) Hint(message, if (failed) Design.Palette.bad.now else Design.Palette.ink.now)
             }
             else -> {
                 SectionHead("This machine")
-                Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+                // ITS FACTS AS ROWS ON THE PAGE'S GROUND, a hairline between.
+                Column(Modifier.fillMaxWidth()) {
                     Fact("State", vmStateWords(m.state), if (m.state == "Running") Design.Palette.ok.now else Design.Palette.attention.now)
+                    RowHairline()
                     Fact("Made from", m.image ?: "Not reported")
+                    RowHairline()
                     Fact("On", m.address)
+                    RowHairline()
                     Fact("Network", m.network ?: "Not reported")
                     // IN A GROUP: where the others reach it, by address and by
                     // name. An address the pool has not reported is unknown,
                     // not blank (C-5).
-                    m.group?.let { g -> Fact("Group", "$g · ${m.groupIp ?: "address unknown"} · ${m.name}.local") }
+                    m.group?.let { g ->
+                        RowHairline()
+                        Fact("Group", "$g · ${m.groupIp ?: "address unknown"} · ${m.name}.local")
+                    }
                     // IN A LAB: which, and its kind. What each kind reaches is
                     // New session's sentence, where the choice is made.
-                    m.lab?.let { l -> Fact("Lab", "${l.name} · " + if (l.open) "open" else "closed") }
+                    m.lab?.let { l ->
+                        RowHairline()
+                        Fact("Lab", "${l.name} · " + if (l.open) "open" else "closed")
+                    }
+                    RowHairline()
                     Fact("Size", sizeWords(m))
+                    RowHairline()
                     Fact("Ends", m.until?.let { "${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(it))}, ${relative(it)}" } ?: "Unknown")
                 }
 
                 SectionHead("On the network")
                 val net = m.net
                 if (net != null && net.rx.isNotEmpty()) {
-                    Column(Modifier.fillMaxWidth().fleetCard(radius = Design.Radius.cardSmall).padding(horizontal = Design.Space.groupTight)) {
+                    Column(Modifier.fillMaxWidth()) {
                         TrafficChart(net, Modifier.padding(top = Design.Space.inside).fillMaxWidth().height(56.dp))
                         Text(
                             "Received is the solid line, sent the dashed one.",
@@ -256,6 +264,7 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
                             modifier = Modifier.padding(top = Design.Space.insideTight),
                         )
                         Fact("Now", nowWords(net))
+                        RowHairline()
                         Fact("Last ${net.minutes} minutes", totalWords(net))
                     }
                 } else {
@@ -271,13 +280,14 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
                 if (ssh != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) { Quoted(ssh) }
-                        TextButton(
+                        QuietButton(
+                            "Copy",
                             onClick = {
                                 context.getSystemService(android.content.ClipboardManager::class.java)
                                     ?.setPrimaryClip(android.content.ClipData.newPlainText("SSH command", ssh))
                             },
-                            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Copy the SSH command" },
-                        ) { Text("Copy") }
+                            modifier = Modifier.semantics { contentDescription = "Copy the SSH command" },
+                        )
                     }
                 } else {
                     // Its guest agent reports the address once it is up; the
@@ -313,18 +323,14 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
                 )
 
                 SectionHead("Work it")
-                OutlinedButton(onClick = { asking = "reboot" }, enabled = !busy && m.state == "Running", modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("Restart")
-                }
+                QuietButton("Restart", onClick = { asking = "reboot" }, enabled = !busy && m.state == "Running")
                 // LONGER, up to its longest life from when it was made. Not drawn
                 // past that: a button that can only be refused is not an action.
                 if (canExtend(m)) {
                     Text("Give it longer", style = Design.Style.bodyStrong, color = Design.Palette.ink.now)
                     Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
                         listOf(30 to "30 minutes", 60 to "1 hour", 120 to "2 hours").forEach { (minutes, label) ->
-                            OutlinedButton(onClick = { act("extend", minutes) }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                                Text(label)
-                            }
+                            QuietButton(label, onClick = { act("extend", minutes) }, enabled = !busy)
                         }
                     }
                 }
@@ -332,14 +338,12 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
                     onLess = { cpus-- }, onMore = { cpus++ })
                 Counter("$memoryGib GiB of memory", enabled = !busy, canLess = memoryGib > 1, canMore = memoryGib < 512,
                     onLess = { memoryGib-- }, onMore = { memoryGib++ })
-                OutlinedButton(
+                QuietButton(
+                    "Restart with this size",
                     onClick = { asking = "resize" },
                     enabled = !busy && !(cpus == m.cpus && memoryGib.toLong() * GIB == m.memory),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) { Text("Restart with this size") }
-                OutlinedButton(onClick = { asking = "stop" }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("End it now", color = Design.Palette.bad.now)
-                }
+                )
+                QuietButton("End it now", onClick = { asking = "stop" }, enabled = !busy, destructive = true)
                 if (message.isNotBlank()) Hint(message, if (failed) Design.Palette.bad.now else Design.Palette.ink.now)
                 // The one limit every button here runs into. A size the pool
                 // refuses is said in the reply when it happens, not in advance.
@@ -364,12 +368,8 @@ private fun Fact(label: String, value: String, tone: androidx.compose.ui.graphic
 private fun Counter(label: String, enabled: Boolean, canLess: Boolean, canMore: Boolean, onLess: () -> Unit, onMore: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
-        TextButton(onClick = onLess, enabled = enabled && canLess, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Less" }) {
-            Text("−")
-        }
-        TextButton(onClick = onMore, enabled = enabled && canMore, modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "More" }) {
-            Text("+")
-        }
+        QuietButton("−", onClick = onLess, enabled = enabled && canLess, modifier = Modifier.semantics { contentDescription = "Less" })
+        QuietButton("+", onClick = onMore, enabled = enabled && canMore, modifier = Modifier.semantics { contentDescription = "More" })
     }
 }
 

@@ -773,7 +773,7 @@ test('a rented machine’s page says whose cloud it is on, its state and when it
     assert.ok(work.includes('"More time"'), `${name}’s rented machine has no More time`);
     has(work, /act\("extend", (?:minutes: )?\w+\)/, `${name}’s More time does not ask for more time`);
     assert.ok(work.includes('"End it now"'), `${name}’s rented machine cannot be ended`);
-    has(work, name === 'iOS' ? /Button\("End it now", role: \.destructive\) \{ asking = \.end \}/ : /onClick = \{ asking = "stop" \},[^\n]*\n\s*Text\("End it now"/, `${name} ends a rented machine without asking`);
+    has(work, name === 'iOS' ? /Button\("End it now", role: \.destructive\) \{ asking = \.end \}/ : /QuietButton\("End it now", onClick = \{ asking = "stop" \}, enabled = !busy, destructive = true\)/, `${name} ends a rented machine without asking`);
     // AND NOTHING THE MACHINE THAT MADE IT REFUSES (C-2): no restart, no
     // new size, no console, no terminal, no sign-in handed to it.
     for (const [what, re] of /** @type {const} */ ([
@@ -1011,8 +1011,8 @@ test('a machine on a box of your own has the short page: More time and End and n
       assert.equal(count(work, 'Button('), 4, 'iOS offers something other than three lengths of more time and End');
       assert.ok(!/Button\(|Menu\(|Toggle\(|Stepper\(|Picker\(|onTapGesture/.test(facts), 'iOS offers something to press in what a machine is');
     } else {
-      assert.equal(count(work, 'OutlinedButton('), 2, 'Android offers something other than more time, drawn once for its three lengths, and End');
-      assert.ok(!/TextButton\(|\bButton\(|clickable|toggleable|Switch\(|Slider\(/.test(work), 'Android offers something other than more time and End');
+      assert.equal(count(work, 'QuietButton('), 2, 'Android offers something other than more time, drawn once for its three lengths, and End');
+      assert.ok(!/TextButton\(|PrimaryButton\(|\bButton\(|clickable|toggleable|Switch\(|Slider\(/.test(work), 'Android offers something other than more time and End');
       assert.ok(!/Button\(|clickable|toggleable|Switch\(/.test(facts), 'Android offers something to press in what a machine is');
     }
     // WHAT IT HAS NOT GOT IS SAID, once, as a line of text under what it
