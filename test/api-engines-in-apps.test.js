@@ -964,7 +964,8 @@ test('machines are listed under three headings, each drawn only over machines of
       // Drawn once, only when there are any, and over that list.
       has(src, ios
         ? new RegExp(`if !${l}\\.isEmpty \\{\\s*\\w+\\(\\w+\\.${h}\\)\\s*\\w+\\(${l}\\)\\s*\\}`)
-        : new RegExp(`if \\(${l}\\.isNotEmpty\\(\\)\\) \\{\\s*SectionHead\\(\\w+\\.${h}\\)\\s*${l}\\.forEach \\{`), `${name} draws “${heading}” over other machines, or over none`);
+        // Android draws the list under its heading as rows (PoolMachineRows).
+        : new RegExp(`if \\(${l}\\.isNotEmpty\\(\\)\\) \\{\\s*SectionHead\\(\\w+\\.${h}\\)\\s*PoolMachineRows\\(${l},`), `${name} draws “${heading}” over other machines, or over none`);
       assert.equal(uses(name, src, h), 1, `${name} draws “${heading}” somewhere this did not read`);
     }
   }
