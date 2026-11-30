@@ -178,7 +178,7 @@ test('iOS: every reconnect step has words, and its ends are the coordinator’s 
 });
 
 test('iOS: what each server went through is shown, and done says only what came back', () => {
-  for (const words of ['Xen Orchestra’s servers', 'Pools it shows now']) assert.ok(SCREEN.includes(`sectionHead("${words}")`), words);
+  for (const words of ['Xen Orchestra’s servers', 'Pools it shows now']) assert.ok(SCREEN.includes(`SectionHead("${words}")`), words);
   assert.match(SCREEN, /ForEach\(Array\(outcome\.servers\.enumerated\(\)\), id: \\\.offset\) \{ _, server in\s*serverRow\(server\)/);
   // A failure is the row in a tone, beside the words that say so.
   assert.match(fn(SCREEN, 'serverRow'), /\.foregroundStyle\(XOReconnect\.failed\(server\) \? Design\.Palette\.bad : Design\.Palette\.inkDim\)/);

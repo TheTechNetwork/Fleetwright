@@ -92,9 +92,9 @@ struct HoldersAskingView: View {
             if !w.requests.isEmpty && !isIn(w) {
                 HStack(spacing: Design.Space.insideTight) {
                     Button("Let it in") { Task { await letIn(w) } }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.fleetPrimary)
                     Button("Decline", role: .destructive) { Task { await decline(w) } }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.fleetQuiet)
                 }
                 .disabled(busy != nil)
                 .frame(minHeight: 44)

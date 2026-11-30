@@ -62,6 +62,7 @@ struct SetupResultView: View {
                             dismiss()
                             openHost(result.host)
                         }
+                        .buttonStyle(.fleetQuiet)
                         .frame(minHeight: 44)
                     }
                 }

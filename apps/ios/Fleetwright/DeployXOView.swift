@@ -114,9 +114,7 @@ struct DeployXOView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Install Xen Orchestra")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: job) { await follow() }
@@ -127,6 +125,7 @@ struct DeployXOView: View {
     private var whereSection: some View {
         Section {
             TextField("Address of the pool master", text: $address)
+                .fleetField()
                 .textContentType(.URL)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
@@ -141,6 +140,7 @@ struct DeployXOView: View {
                     toCompare = nil
                 }
             Button(probing ? "Asking your machines…" : "Find a machine that can reach it over SSH") { Task { await probe() } }
+                .stepStyle(primary: chosen == nil && job == nil)
                 .disabled(probing || busy || job != nil || !XOSetupKey.isAddress(trimmedAddress))
                 .frame(minHeight: 44)
             if !probeText.isBlank {
@@ -149,7 +149,7 @@ struct DeployXOView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         } header: {
-            sectionHead("The pool master")
+            SectionHead("The pool master")
         } footer: {
             Text("Its host name or address, as you would SSH to it as root. Xen Orchestra goes on the pool master’s own network, "
                  + "with an address from DHCP there.")
@@ -179,7 +179,7 @@ struct DeployXOView: View {
                 }
             }
         } header: {
-            sectionHead("Which machine installs it")
+            SectionHead("Which machine installs it")
         }
     }
 
@@ -240,7 +240,7 @@ struct DeployXOView: View {
             .frame(minHeight: 44)
             .disabled(busy || toCompare != nil)
         } header: {
-            sectionHead("Its SSH host key")
+            SectionHead("Its SSH host key")
         } footer: {
             Text("The root password goes only to a server that answers with this key.")
         }
@@ -251,9 +251,11 @@ struct DeployXOView: View {
     private func passwordsSection(_ probe: Fleet.Probe) -> some View {
         Section {
             SecureField("Root password of the pool master", text: $rootPassword)
+                .fleetField()
                 .textContentType(.password)
                 .disabled(busy || toCompare != nil)
             SecureField("New password for Xen Orchestra’s admin", text: $adminPassword)
+                .fleetField()
                 .textContentType(.newPassword)
                 .disabled(busy || toCompare != nil)
             if !adminPassword.isEmpty, !DeployWords.adminPasswordOK(adminPassword) {
@@ -265,6 +267,7 @@ struct DeployXOView: View {
                 compareRows(toCompare)
             } else {
                 Button(busy ? "Beginning…" : "Install on \(probe.hostId)") { Task { await begin(probe) } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy || !matched || rootPassword.isEmpty || !DeployWords.adminPasswordOK(adminPassword))
                     .frame(minHeight: 44)
             }
@@ -280,7 +283,7 @@ struct DeployXOView: View {
             }
             .disabled(busy)
         } header: {
-            sectionHead("Passwords")
+            SectionHead("Passwords")
         } footer: {
             Text(DeployWords.passwordsFooter)
         }
@@ -296,9 +299,11 @@ struct DeployXOView: View {
             .foregroundStyle(Design.Palette.ink)
             .textSelection(.enabled)
         Button(busy ? "Sending…" : "They match") { Task { await send() } }
+            .buttonStyle(.fleetPrimary)
             .disabled(busy)
             .frame(minHeight: 44)
         Button("Cancel", role: .cancel) { Task { await abandon() } }
+            .buttonStyle(.fleetQuiet)
             .disabled(busy)
             .frame(minHeight: 44)
     }
@@ -356,20 +361,23 @@ struct DeployXOView: View {
             .padding(.vertical, Design.Space.hair)
             if running, !cancelRequested {
                 Button("Cancel", role: .destructive) { Task { await cancel(job) } }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy)
                     .frame(minHeight: 44)
             } else if running {
                 EmptyView()
             } else if progress?.state == "done" {
                 Button("Done") { dismiss() }
+                    .buttonStyle(.fleetPrimary)
                     .frame(minHeight: 44)
             } else {
                 // A new begin, because the key was for the job that ended.
                 Button("Try again") { reset() }
+                    .buttonStyle(.fleetPrimary)
                     .frame(minHeight: 44)
             }
         } header: {
-            sectionHead("On \(hostId)")
+            SectionHead("On \(hostId)")
         }
     }
 
@@ -600,9 +608,6 @@ struct DeployXOView: View {
         failed = true
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 }
 
 /// An install's words, the same on Android (XoDeploy.kt), and what decides

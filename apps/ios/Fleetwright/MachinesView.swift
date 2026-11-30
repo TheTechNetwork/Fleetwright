@@ -218,26 +218,26 @@ struct MachinesView: View {
         let onBoxes = poolMachines.filter(\.onOwnBox)
         let onHypervisor = poolMachines.filter { !$0.onSandbox }
         if !onHypervisor.isEmpty {
-            poolMachineHeading("On your hypervisor")
+            SectionHead("On your hypervisor")
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Design.Space.insideTight)
+                .fleetRow()
             poolMachineLinks(onHypervisor)
         }
         if !rented.isEmpty {
-            poolMachineHeading(SandboxWords.rentedHeader)
+            SectionHead(SandboxWords.rentedHeader)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Design.Space.insideTight)
+                .fleetRow()
             poolMachineLinks(rented)
         }
         if !onBoxes.isEmpty {
-            poolMachineHeading(SandboxWords.ownHeader)
+            SectionHead(SandboxWords.ownHeader)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, Design.Space.insideTight)
+                .fleetRow()
             poolMachineLinks(onBoxes)
         }
-    }
-
-    private func poolMachineHeading(_ text: String) -> some View {
-        Text(text)
-            .fleetType(.section)
-            .foregroundStyle(Design.Palette.ink)
-            .accessibilityAddTraits(.isHeader)
-            .padding(.top, Design.Space.insideTight)
-            .fleetRow()
     }
 
     /// A pool machine is a row (ListRow): its name, then its state in words

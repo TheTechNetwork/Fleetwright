@@ -247,6 +247,7 @@ struct SandboxProviderView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .textSelection(.enabled)
                     Button("Try again") { Task { await load() } }
+                        .buttonStyle(.fleetQuiet)
                         .frame(minHeight: 44)
                 }
             } else if !answered {
@@ -273,9 +274,7 @@ struct SandboxProviderView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle(SandboxWords.kind)
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
@@ -311,7 +310,7 @@ struct SandboxProviderView: View {
                     .disabled(busy)
             }
             .frame(minHeight: 44)
-            .buttonStyle(.borderless)
+            .buttonStyle(.fleetQuiet)
             if let since = taskTime(keptAt) {
                 Text("Since \(since)")
                     .fleetType(.label)
@@ -332,6 +331,7 @@ struct SandboxProviderView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .frame(minHeight: 44)
+                .fleetField()
             if isKept {
                 Text(SandboxWords.replaceLine)
                     .fleetType(.label)
@@ -339,7 +339,7 @@ struct SandboxProviderView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            sectionHead(isKept ? "Replace it" : "Add a sandbox provider")
+            SectionHead(isKept ? "Replace it" : "Add a sandbox provider")
         }
     }
 
@@ -370,7 +370,7 @@ struct SandboxProviderView: View {
                         .disabled(busy)
                         .frame(minHeight: 44)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.fleetQuiet)
                 .frame(minHeight: 44)
             }
             if templates.count < sandboxTemplateLimit {
@@ -379,11 +379,13 @@ struct SandboxProviderView: View {
                         .multilineTextAlignment(.trailing)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .fleetField()
                 }
                 LabeledContent("Name") {
                     TextField("Optional", text: $newName)
                         .multilineTextAlignment(.trailing)
                         .autocorrectionDisabled()
+                        .fleetField()
                         .accessibilityLabel("Name for the template")
                 }
                 if !templateProblem.isEmpty {
@@ -393,6 +395,7 @@ struct SandboxProviderView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Button("Add the template") { add() }
+                    .buttonStyle(.fleetQuiet)
                     .disabled(busy || newId.isBlank)
                     .frame(minHeight: 44)
             } else {
@@ -402,7 +405,7 @@ struct SandboxProviderView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            sectionHead("Templates")
+            SectionHead("Templates")
         } footer: {
             Text(SandboxWords.templatesFooter(provider.says))
         }
@@ -419,6 +422,7 @@ struct SandboxProviderView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button(busy ? "Keeping…" : "Keep in your vault") { Task { await keep() } }
+                .buttonStyle(.fleetPrimary)
                 .disabled(busy || key.isBlank || templates.isEmpty)
                 .frame(minHeight: 44)
             if templates.isEmpty {
@@ -428,12 +432,8 @@ struct SandboxProviderView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         } header: {
-            sectionHead("Before you keep it")
+            SectionHead("Before you keep it")
         }
-    }
-
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
     }
 
     /// Put the template on the list, once. An id the vault would drop is

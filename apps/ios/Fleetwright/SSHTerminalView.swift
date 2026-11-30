@@ -37,13 +37,13 @@ struct SSHTerminalView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if model.needsKey {
                         Button(model.adding ? TerminalWords.adding : TerminalWords.addKey) { model.addKey() }
+                            .buttonStyle(.fleetQuiet)
                             .disabled(model.adding)
                             .frame(minHeight: 44)
-                            .tint(Design.Palette.accent)
                     } else if model.retry {
                         Button(Manage.Words.openAgain) { model.restart() }
+                            .buttonStyle(.fleetQuiet)
                             .frame(minHeight: 44)
-                            .tint(Design.Palette.accent)
                     }
                 }
                 .padding(Design.Space.inside)
