@@ -98,7 +98,7 @@ test('both phones word a hypervisor\'s status, reach and facts the same', () => 
 test('Add shows both kinds always, marks the one found, and says Couldn\'t tell above them otherwise', () => {
   // BOTH ROWS are under the field whether or not anything answered: no
   // `if let unknown` wraps them on iOS, no `unknown?.let` on Android.
-  const iosRows = swift.slice(swift.indexOf('Text(HypervisorWords.findFooter)'), swift.indexOf('Text("Which hypervisor is it")'));
+  const iosRows = swift.slice(swift.indexOf('Text(HypervisorWords.findFooter)'), swift.indexOf('SectionHead("Which hypervisor is it")'));
   assert.match(iosRows, /if let unknown \{\s*Text\(unknown\)[^\n]*attention[^\n]*\n\s*\}\s*if let note \{\s*Text\(note\)[^\n]*inkDim[^\n]*\n\s*\}\s*NavigationLink/);
   assert.match(iosRows, /if marked == \.xo\(trimmed\) \{\s*Text\(HypervisorWords\.foundHere\)[^\n]*Design\.Palette\.ok/);
   assert.match(iosRows, /if marked == \.pve\(HypervisorAddress\.node\(trimmed\)\) \{\s*Text\(HypervisorWords\.foundHere\)[^\n]*Design\.Palette\.ok/);

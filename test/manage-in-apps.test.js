@@ -167,7 +167,7 @@ test('iOS: the page is under Machines, on the row that names the pool, and says 
   assert.match(IOS_HYPERVISORS, /if row\.onPhone, let pool = held\.first\(where: \{ \$0\.address == row\.address \}\) \{\s*PoolManageView\(settings: settings, pool: pool\)/);
   assert.match(IOS_SCREEN, /if settings\.showsAdmin \{\s*NavigationLink \{\s*AddHypervisorView\(settings: settings, policyFor: pool\.address\)/);
   // The row says how current the page will be: when, or never.
-  assert.match(IOS_HYPERVISORS, /Manage\.lastLooked\(row\.address\)\.map \{ HypervisorWords\.updated\([^\n]*\n\s*\?\? HypervisorWords\.neverOpened\)/);
+  assert.match(IOS_HYPERVISORS, /Manage\.lastLooked\(row\.address\)\.map \{ HypervisorWords\.updated\([^\n]*\n\s*\?\? HypervisorWords\.neverOpened\b/);
   // And the page: Live, or read through a machine at a time, or when it was
   // last updated, in a row's words (docs/reviews/copy-2026-11-06.md, 104 and
   // 105). That nothing watches while the app is closed is docs/manage.md's
@@ -508,7 +508,7 @@ test('both phones say a router short of memory in the same words, and what the r
   const cost = 'Builds a fresh one. Machines have no internet access while it starts.';
   assert.equal(IOS.split(`"${cost}"`).length - 1, 1, 'iOS writes the cost once');
   assert.equal(ANDROID.split(`"${cost}"`).length - 1, 1, 'Android writes the cost once');
-  assert.match(bare(IOS_SCREEN), /Text\(Manage\.Words\.edgeFix\(needs: needs\)\)[\s\S]{0,160}?Text\(HypervisorWords\.makeEdgeAgainFooter\)/, 'iOS: the cost under the button');
+  assert.match(bare(IOS_SCREEN), /Text\(Manage\.Words\.edgeFix\(needs: needs\)\)[\s\S]{0,220}?Text\(HypervisorWords\.makeEdgeAgainFooter\)/, 'iOS: the cost under the button');
   assert.match(bare(KT_SCREEN), /Text\(Manage\.Words\.edgeFix\(needs\)\)\s*\}\s*Text\(HypervisorWords\.MAKE_EDGE_AGAIN_FOOTER,/, 'Android: the cost under the button');
 });
 

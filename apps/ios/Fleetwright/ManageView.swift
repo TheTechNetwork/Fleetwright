@@ -13,11 +13,21 @@ import SwiftUI
 /// Xen Orchestra shows none of the pool or not all of it (XOReconnect), and
 /// adding the reconnect watchdog that does that by itself (AddWatchdogView).
 ///
-/// THE ROWS ARE THE MACHINES TAB'S ROWS: a card of the one shape (RHYTHM 1),
-/// the name at a hostname's weight, the state word on the right in a tone that
-/// only agrees with it, then what it is and the numbers behind how it is. No
-/// row wears a ring: nothing here is asking anything, and the ring is spent on
-/// the card that is (docs/design-system.md, "One card at a time wears a tone").
+/// THE ROWS ARE THE MACHINES TAB'S ROWS (ListRow): a mark, the name, and one
+/// line that leads with the state word in a tone that only agrees with it,
+/// then the numbers behind how it is. They were a card of one shape each,
+/// and a pool of forty VMs was forty control panels with nothing asking.
+/// Where it is lives on its page (ComponentView, "Where"), and under a
+/// heading that already says the kind. Rows sit on the page's ground with a
+/// hairline between them (docs/design-system.md, "A card means something is
+/// asking").
+///
+/// WHAT IS STILL A CARD is what wants something of the person: the first
+/// line when the pool has stopped answering or this phone's access needs
+/// setting up again (`statusAsks`), the edge routers when one reports
+/// trouble (EdgeRoutersCard), and a router short of memory
+/// (EdgeShortPrompt). Each wears the attention ring. Everything else,
+/// including how current the page is on a good day, is on the ground.
 ///
 /// THE FIRST LINE SAYS HOW CURRENT IT IS, in a row's words: Live while the
 /// socket is open, Via a machine and when otherwise, and when it was last
@@ -41,6 +51,10 @@ struct PoolManageView: View {
     @State private var edgesFailed = false
     /// False for a coordinator from before it, which can tell nothing: no card.
     @State private var edgesKnown = true
+    /// The component a row opened, by its id; the List pushes its page.
+    @State private var opened: String?
+    /// The routers' own page, opened from the routers' rows or their card.
+    @State private var routersPage: Fleet.VMEdges?
     /// The pool master's addresses from the record this phone keeps, read
     /// once: empty when the record does not say, and then not a line.
     private let masters: [String]
@@ -72,6 +86,10 @@ struct PoolManageView: View {
             ForEach(Manage.Kind.allCases, id: \.self) { kind in
                 section(kind)
             }
+            // WHAT CAN BE DONE TO THE POOL, at the foot: each a row that
+            // opens its setup, its words in the accent and no card around
+            // it, because none of them is asking anything.
+            //
             // WHEN XEN ORCHESTRA SHOWS NONE OF THE POOL, or not all of what
             // setup named, reconnecting its servers usually brings it back.
             // An admin's, like the row under it: it takes the admin sign-in.
@@ -83,9 +101,9 @@ struct PoolManageView: View {
                 } label: {
                     Label(Manage.Words.reconnectServers, systemImage: "arrow.triangle.2.circlepath")
                         .fleetType(.body)
+                        .foregroundStyle(Design.Palette.accent)
                         .frame(minHeight: 44)
                 }
-                .fleetCard(radius: Design.Radius.cardSmall)
                 .fleetRow()
             }
             // ADDING THE RECONNECT WATCHDOG, so the pool comes back by itself
@@ -100,9 +118,9 @@ struct PoolManageView: View {
                 } label: {
                     Label(WatchdogWords.title, systemImage: "arrow.clockwise.circle")
                         .fleetType(.body)
+                        .foregroundStyle(Design.Palette.accent)
                         .frame(minHeight: 44)
                 }
-                .fleetCard(radius: Design.Radius.cardSmall)
                 .fleetRow()
             }
             // AN ADMIN'S, as it was on Machines: changing the policy takes an
@@ -113,17 +131,20 @@ struct PoolManageView: View {
                 } label: {
                     Label(Manage.Words.changePolicy, systemImage: "slider.horizontal.3")
                         .fleetType(.body)
+                        .foregroundStyle(Design.Palette.accent)
                         .frame(minHeight: 44)
                 }
-                .fleetCard(radius: Design.Radius.cardSmall)
                 .fleetRow()
             }
         }
         .listStyle(.plain)
         .listRowSpacing(Design.Space.groupTight)
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
+        .fleetPage()
         .navigationTitle(pool.address)
+        .navigationDestination(item: $opened) { id in
+            ComponentView(watch: watch, id: id, settings: settings)
+        }
+        .edgeRoutersPage($routersPage)
         .animation(Design.Motion.settle(reduceMotion), value: watch.revision)
         .refreshable { await watch.again() }
         .task { await watch.start() }
@@ -164,7 +185,8 @@ struct PoolManageView: View {
     /// (EdgeRoutersCard), in the same place: second, under how current the
     /// page is. Before any machine has read them, what is known is said.
     private var edgeCard: some View {
-        EdgeRoutersCard(edges: edges, empty: edgesFailed ? Manage.Words.edgeUnasked : Manage.Words.edgeNobody)
+        EdgeRoutersCard(edges: edges, empty: edgesFailed ? Manage.Words.edgeUnasked : Manage.Words.edgeNobody,
+                        open: { routersPage = $0 })
     }
 
     /// A ROUTER SHORT OF MEMORY, said directly under the card, with the one
@@ -185,7 +207,27 @@ struct PoolManageView: View {
 
     // MARK: How current it is
 
+    /// HOW CURRENT IT IS, the page's first line. A card with the attention
+    /// ring only when it asks something of the person: the pool stopped
+    /// answering, or this phone's access needs setting up again. A page that
+    /// is live, or being read, says so on the ground like any other line.
+    @ViewBuilder
     private var statusCard: some View {
+        if statusAsks {
+            status.fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
+        } else {
+            status.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// The two states here that want something of the person: a stop, and
+    /// access only setting the pool up again can give.
+    private var statusAsks: Bool {
+        if case .stopped = watch.phase { return true }
+        return watch.needsSetup
+    }
+
+    private var status: some View {
         VStack(alignment: .leading, spacing: Design.Space.insideTight) {
             Text(statusLine)
                 .fleetType(.body)
@@ -220,7 +262,7 @@ struct PoolManageView: View {
             }
             if canLookAgain {
                 Button(Manage.Words.lookAgain) { Task { await watch.start() } }
-                    .fleetType(.body)
+                    .buttonStyle(.fleetQuiet)
                     .frame(minHeight: 44)
             }
             // THE REMEDY AS A BUTTON (§6): access this phone can only get by
@@ -232,11 +274,11 @@ struct PoolManageView: View {
                 } label: {
                     Text(Manage.Words.setUpAgain)
                         .fleetType(.body)
+                        .foregroundStyle(Design.Palette.accent)
                         .frame(minHeight: 44, alignment: .leading)
                 }
             }
         }
-        .fleetCard(radius: Design.Radius.cardSmall)
     }
 
     private var statusLine: String {
@@ -267,55 +309,57 @@ struct PoolManageView: View {
     // MARK: The rows
 
     /// A kind, under its heading, drawn only when there is one: a heading
-    /// over nothing promises what the pool does not have.
+    /// over nothing promises what the pool does not have. Its rows are one
+    /// List row, with a hairline between each, as the Machines tab's are.
     @ViewBuilder
     private func section(_ kind: Manage.Kind) -> some View {
         let rows = watch.snapshot.list(kind)
         if !rows.isEmpty {
-            Text(Manage.Words.heading(kind))
-                .fleetType(.section)
-                .foregroundStyle(Design.Palette.ink)
+            SectionHead(Manage.Words.heading(kind))
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, Design.Space.insideTight)
                 .fleetRow()
-            ForEach(rows) { c in
-                NavigationLink {
-                    ComponentView(watch: watch, id: c.id, settings: settings)
-                } label: {
+            VStack(spacing: 0) {
+                ForEach(rows) { c in
+                    if c.id != rows.first?.id { RowHairline() }
                     row(c)
                 }
-                .fleetCard(radius: Design.Radius.cardSmall)
-                .fleetRow()
             }
+            .fleetRow()
         }
     }
 
+    /// One component as a row: its state word first where it has one (a VM,
+    /// a host), then its numbers; a pool or a storage repository, which has
+    /// no state, leads with its numbers. What it is and where is the heading's
+    /// and its page's. VoiceOver reads all three, as the card did.
     private func row(_ c: Manage.Component) -> some View {
         let s = watch.snapshot
-        return VStack(alignment: .leading, spacing: Design.Space.hair) {
-            HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
-                Text(c.name)
-                    .fleetType(.bodyStrong)
-                    .foregroundStyle(Design.Palette.ink)
-                Spacer(minLength: 0)
-                if let word = Manage.stateWords(c) {
-                    Text(word)
-                        .fleetType(.label)
-                        .foregroundStyle(manageTone(c.state))
-                        .contentTransition(.opacity)
-                        .animation(Design.Motion.change, value: word)
-                }
-            }
-            Text(Manage.what(c, in: s))
-                .fleetType(.label)
-                .foregroundStyle(Design.Palette.inkDim)
-            Text(Manage.numbers(c, in: s))
-                .fleetType(.micro)
-                .foregroundStyle(Design.Palette.inkDim)
+        let word = Manage.stateWords(c)
+        return ListRow(mark: manageMark(c), tone: word == nil ? Design.Palette.inkDim : manageTone(c.state),
+                       name: c.name, state: word ?? Manage.numbers(c, in: s),
+                       rest: word == nil ? "" : Manage.numbers(c, in: s),
+                       spoken: [c.name, word, Manage.what(c, in: s), Manage.numbers(c, in: s)].compactMap { $0 }.joined(separator: ", "),
+                       action: { opened = c.id })
+            .accessibilityHint("Opens its page")
+    }
+}
+
+/// A row's mark, a shape that agrees with its state word so the state is
+/// never the colour alone: a pool and a storage repository by what they are,
+/// a VM or a host by how it is, and a question mark where that is not known.
+func manageMark(_ c: Manage.Component) -> String {
+    switch c.kind {
+    case .pool: return "square.stack.3d.up"
+    case .sr: return "externaldrive"
+    case .vm, .host:
+        switch c.state {
+        case .running?: return "checkmark.circle"
+        case .maintenance?: return "wrench.and.screwdriver"
+        case .stopped?: return "stop.circle"
+        case .suspended?, .paused?: return "pause.circle"
+        case nil: return "questionmark.circle"
         }
-        .frame(minHeight: 44, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens its page")
     }
 }
 
@@ -385,8 +429,7 @@ struct ComponentView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
+        .fleetPage()
         .navigationTitle(watch.snapshot.components[id]?.name ?? "")
         .task(id: id) { takeSize() }
         .confirmationDialog(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
@@ -412,7 +455,7 @@ struct ComponentView: View {
                 fact("Address", c.address ?? "Unknown")
             }
         } header: {
-            sectionHead(Manage.Words.whatItIs)
+            SectionHead(Manage.Words.whatItIs)
         }
     }
 
@@ -434,7 +477,7 @@ struct ComponentView: View {
                 }
             }
         } header: {
-            sectionHead(Manage.Words.howItIs)
+            SectionHead(Manage.Words.howItIs)
         }
     }
 
@@ -476,6 +519,7 @@ struct ComponentView: View {
             } else {
                 ForEach(offered) { a in
                     Button(a.label, role: a.cost == .destructive ? ButtonRole.destructive : nil) { tap(a, c) }
+                        .buttonStyle(.fleetQuiet)
                         .disabled(busy)
                         .frame(minHeight: 44)
                 }
@@ -495,7 +539,7 @@ struct ComponentView: View {
                     .textSelection(.enabled)
             }
         } header: {
-            sectionHead(Manage.Words.whatItCanDo)
+            SectionHead(Manage.Words.whatItCanDo)
         }
     }
 
@@ -517,6 +561,7 @@ struct ComponentView: View {
         Button(Manage.Words.resizeButton(cpus: cpus, memoryGiB: memoryGiB)) {
             Task { await perform(.resize(cpus, memoryGiB)) }
         }
+        .buttonStyle(.fleetQuiet)
         .disabled(busy || unchanged(c))
         .frame(minHeight: 44)
     }
@@ -536,6 +581,7 @@ struct ComponentView: View {
                 asking = Asking(title: title, name: d.name, button: button, run: .grow(d, to.wrappedValue))
             }
         }
+        .buttonStyle(.fleetQuiet)
         .disabled(busy)
         .frame(minHeight: 44)
     }
@@ -603,9 +649,6 @@ struct ComponentView: View {
         .frame(minHeight: 44)
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 }
 
 /// A destructive action, asked as its name typed back: forcing a VM off or to
@@ -632,6 +675,7 @@ struct TypedConfirm: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .frame(minHeight: 44)
+                        .fleetField()
                 } footer: {
                     Text(Manage.Words.typePrompt(name))
                 }
@@ -641,11 +685,11 @@ struct TypedConfirm: View {
                         dismiss()
                     }
                     .disabled(typed.trimmingCharacters(in: .whitespaces) != name)
+                    .buttonStyle(.fleetQuiet)
                     .frame(minHeight: 44)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(Design.Palette.bg)
+            .fleetPage()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button { dismiss() } label: { Label("Cancel", systemImage: "xmark") }
@@ -656,48 +700,72 @@ struct TypedConfirm: View {
     }
 }
 
-/// THE EDGE ROUTERS CARD, ONE FOR BOTH KINDS OF HYPERVISOR: a Xen Orchestra
-/// pool's page and a Proxmox VE cluster's page show this same card in the
-/// same place, second, under the card that says how current the page is.
+/// THE EDGE ROUTERS, ONE VIEW FOR BOTH KINDS OF HYPERVISOR: a Xen Orchestra
+/// pool's page and a Proxmox VE cluster's page show this same section in the
+/// same place, second, under the line that says how current the page is.
 /// Asked for, on seeing the two side by side: "Two completely dif UIs".
 ///
-/// THE CARD IS THE VERDICT, AND THE PAGE IS THE REST (docs/reviews/copy-2026-11-06.md,
-/// "The rule to adopt"): one word per router, its DNS beneath, and a tap
+/// THE SECTION IS THE VERDICT, AND THE PAGE IS THE REST (docs/reviews/copy-2026-11-06.md,
+/// "The rule to adopt"): one word per router, its DNS beside it, and a tap
 /// through to EdgeRoutersView for the numbers, the log and what was
 /// refused. Before any machine has read them, `empty` says what is known,
 /// never that they are fine (C-5). `note` is what the hypervisor itself says
 /// of them, which only Proxmox VE does: running or off, and whether they drop
 /// what their rules match; trouble is set in the attention tone.
+///
+/// A CARD ONLY WHEN A ROUTER REPORTS TROUBLE (`asks`): one unreached, no way
+/// out, names not answering, or the hypervisor saying they are off. It wears
+/// the attention ring and opens the routers' page whole. Calm routers are
+/// rows (ListRow) under the heading, each opening that same page; it was one
+/// card on every page whether anything was wrong or not. A router short of
+/// memory is not counted here: EdgeShortPrompt is its card, directly under,
+/// and two rings for one router would be one too many.
 struct EdgeRoutersCard: View {
     let edges: Fleet.VMEdges?
     var note: (text: String, trouble: Bool)? = nil
     let empty: String
+    /// Opens the routers' own page. The page drawing this pushes it
+    /// (`edgeRoutersPage`), because a row cannot push from inside a List.
+    let open: (Fleet.VMEdges) -> Void
+
+    /// Whether anything here is asking for a look.
+    private var asks: Bool {
+        if note?.trouble == true { return true }
+        return edges?.routers.contains(where: edgeSaysTrouble) ?? false
+    }
 
     var body: some View {
         if let e = edges, !e.routers.isEmpty {
-            NavigationLink {
-                EdgeRoutersView(edges: e)
-            } label: {
-                summary(e)
+            if asks {
+                Button { open(e) } label: { summary(e) }
+                    .buttonStyle(.plain)
+                    .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
+            } else {
+                rows(e)
             }
-            .fleetCard(radius: Design.Radius.cardSmall)
+        } else if note?.trouble == true {
+            nothingRead
+                .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
         } else {
-            VStack(alignment: .leading, spacing: Design.Space.insideTight) {
-                heading
-                noteLine
-                Text(empty)
-                    .fleetType(.label)
-                    .foregroundStyle(Design.Palette.inkDim)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fleetCard(radius: Design.Radius.cardSmall)
+            nothingRead
         }
     }
 
+    /// Before any machine has read them: the heading, what the hypervisor
+    /// says, and what is known.
+    private var nothingRead: some View {
+        VStack(alignment: .leading, spacing: Design.Space.insideTight) {
+            heading
+            noteLine
+            Text(empty)
+                .fleetType(.label)
+                .foregroundStyle(Design.Palette.inkDim)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var heading: some View {
-        Text(Manage.Words.edgeHeading)
-            .fleetType(.section)
-            .foregroundStyle(Design.Palette.ink)
+        SectionHead(Manage.Words.edgeHeading)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -710,12 +778,47 @@ struct EdgeRoutersCard: View {
         }
     }
 
-    /// One row per router: its name, the one word for it on the right, and
-    /// its DNS under that. What is wrong is the one thing set in the
-    /// attention tone, and the word carries it without the colour.
-    private func summary(_ e: Fleet.VMEdges) -> some View {
+    /// Calm routers: who read them and when, then one row per router, its
+    /// word first in the ok tone (or Unknown, in the not-sure tone, where it
+    /// was never asked), its DNS after it. Each opens the routers' page.
+    private func rows(_ e: Fleet.VMEdges) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.insideTight) {
             heading
+            Text(Manage.Words.edgeRead(e.hostId, relativeTime(e.at)))
+                .fleetType(.label)
+                .foregroundStyle(Design.Palette.inkDim)
+            noteLine
+            VStack(spacing: 0) {
+                ForEach(e.routers, id: \.name) { r in
+                    if r.name != e.routers.first?.name { RowHairline() }
+                    let status = Manage.Words.edgeStatus(reached: r.reached, problem: r.problem, gateway: r.gateway, role: r.role)
+                    let unsure = r.reached == nil && r.problem != nil
+                    ListRow(mark: unsure ? "questionmark.circle" : "checkmark.circle",
+                            tone: unsure ? Design.Palette.unsure : Design.Palette.ok,
+                            name: r.name, state: status.word,
+                            rest: Manage.Words.edgeDnsLine(reached: r.reached, dns: r.dns, answered: r.answered, blocked: r.blocked)?.word ?? "",
+                            action: { open(e) })
+                        .accessibilityHint("Opens the routers’ page")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// A router in trouble: the whole section is one card, one line per
+    /// router, its name, the one word for it on the right, and its DNS under
+    /// that. What is wrong is the one thing set in the attention tone, and
+    /// the word carries it without the colour.
+    private func summary(_ e: Fleet.VMEdges) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.insideTight) {
+            HStack(alignment: .firstTextBaseline, spacing: Design.Space.insideTight) {
+                heading
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .fleetType(.micro)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .accessibilityHidden(true)
+            }
             Text(Manage.Words.edgeRead(e.hostId, relativeTime(e.at)))
                 .fleetType(.label)
                 .foregroundStyle(Design.Palette.inkDim)
@@ -745,7 +848,23 @@ struct EdgeRoutersCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
         .accessibilityHint("Opens the routers’ page")
+    }
+}
+
+/// What a router's own words say is wrong with it, as the section above sets
+/// them in the attention tone: unreached, no way out, or names not answering.
+private func edgeSaysTrouble(_ r: Fleet.VMEdges.Router) -> Bool {
+    if Manage.Words.edgeStatus(reached: r.reached, problem: r.problem, gateway: r.gateway, role: r.role).trouble { return true }
+    return Manage.Words.edgeDnsLine(reached: r.reached, dns: r.dns, answered: r.answered, blocked: r.blocked)?.trouble == true
+}
+
+extension View {
+    /// The routers' own page, pushed by the List that draws EdgeRoutersCard
+    /// when one of its rows, or its card, is tapped.
+    func edgeRoutersPage(_ page: Binding<Fleet.VMEdges?>) -> some View {
+        navigationDestination(item: page) { e in EdgeRoutersView(edges: e) }
     }
 }
 
@@ -794,6 +913,7 @@ struct EdgeShortPrompt<Fix: View>: View {
                     Text(Manage.Words.edgeFix(needs: needs))
                         .fleetType(.body)
                         .frame(minHeight: 44, alignment: .leading)
+                        .foregroundStyle(Design.Palette.accent)
                 }
                 Text(HypervisorWords.makeEdgeAgainFooter)
                     .fleetType(.label)
@@ -805,10 +925,14 @@ struct EdgeShortPrompt<Fix: View>: View {
     }
 }
 
-/// THE ROUTERS' OWN PAGE: everything the machine read of them, which the card
-/// on the pool's page says in one word per router. Which machine read them
-/// and when, the log port, then each router in full, then what they logged
-/// lately. The only place the numbers are, so the card stays a verdict.
+/// THE ROUTERS' OWN PAGE: everything the machine read of them, which the pool's
+/// page says in one word per router. Which machine read them and when, the
+/// log port, then each router in full, then what they logged lately. The
+/// only place the numbers are, so the section stays a verdict.
+///
+/// A ROUTER IN TROUBLE IS A CARD with the attention ring, first; the rest are
+/// on the page's ground with a hairline between them. Every router was a
+/// card of one shape, the healthy one as heavy as the one that was down.
 struct EdgeRoutersView: View {
     let edges: Fleet.VMEdges
 
@@ -824,17 +948,26 @@ struct EdgeRoutersView: View {
                     .foregroundStyle(Design.Palette.attention)
                     .fleetRow()
             }
-            ForEach(edges.routers, id: \.name) { r in
+            ForEach(troubled, id: \.name) { r in
                 routerRows(r)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .fleetCard(radius: Design.Radius.cardSmall)
+                    .fleetCard(radius: Design.Radius.cardSmall, ring: Design.Palette.attention.opacity(0.55))
                     .fleetRow()
+            }
+            if !calm.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(calm, id: \.name) { r in
+                        if r.name != calm.first?.name { RowHairline() }
+                        routerRows(r)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, Design.Space.insideTight)
+                    }
+                }
+                .fleetRow()
             }
             if !edges.events.isEmpty {
                 VStack(alignment: .leading, spacing: Design.Space.hair) {
-                    Text(Manage.Words.edgeEvents)
-                        .fleetType(.section)
-                        .foregroundStyle(Design.Palette.ink)
+                    SectionHead(Manage.Words.edgeEvents)
                         .accessibilityAddTraits(.isHeader)
                     // NEWEST FIRST, eight of them: what changed last is what
                     // a person troubleshooting reads first.
@@ -846,16 +979,19 @@ struct EdgeRoutersView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .fleetCard(radius: Design.Radius.cardSmall)
+                .padding(.top, Design.Space.insideTight)
                 .fleetRow()
             }
         }
         .listStyle(.plain)
         .listRowSpacing(Design.Space.groupTight)
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
+        .fleetPage()
         .navigationTitle(Manage.Words.edgeHeading)
     }
+
+    /// Short of memory or saying something is wrong: asking for a look.
+    private var troubled: [Fleet.VMEdges.Router] { edges.routers.filter { $0.short || edgeSaysTrouble($0) } }
+    private var calm: [Fleet.VMEdges.Router] { edges.routers.filter { !($0.short || edgeSaysTrouble($0)) } }
 
     /// One router: its name, then each thing known of it, a line each. What
     /// is wrong is the one thing set in the attention tone.
