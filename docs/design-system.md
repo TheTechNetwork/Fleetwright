@@ -266,8 +266,8 @@ row is a control panel.
 width, `accentDeep` with white words (`onAccent` on the phones, 5.20:1 in both
 themes). It was the body ink on the `inner` surface, which is 1.13:1 from the
 page, and the first picture of it on a phone read as a control switched off.
-Nothing else in the apps is filled with the accent, so the one thing to do next
-is the one thing that looks like it. `onAccent` is not in the table above: the
+It is now every page's filled button (§4): one to a page, for its next step,
+so the one thing to do next is the one thing that looks like it. `onAccent` is not in the table above: the
 console fills nothing with the accent, so there is no third surface for it to
 agree with.
 
@@ -352,33 +352,43 @@ the record here.
 
 ## 4. How far it reaches
 
-Every screen in both apps is now on the palette, the scale and the spacing
-steps. What differs is how far the *layout* was taken:
+**Every screen in both apps is on one design.** Asked for in so many words,
+after the session list, the machine list and a session's page were rebuilt and
+the rest were only recoloured: *"all pages need to be on same design cant have
+multiple design."* There had been three: cards of one shape for every item (a
+pool and its hypervisors), the platform's grouped form with every row a cell
+filled in the card colour, and on Android a dialog posing as a screen. A page
+is now one of three kinds, built from the same few pieces (`Page.swift` and
+`Rows.swift` on iOS, `Screens.kt` and `Rows.kt` on Android):
 
-**Rebuilt around the system** — the session list, the machine list and a
-session's page on both phones, and the console's session and machine lists.
-The 26pt/sp assurance card on the design's own ground, then a card for each
-thing that is asking (a 22pt/sp question, 48dp/44pt option rows, the attention
-ring), then rows for everything that is not. A session's page is its pane with
-the reply docked at the bottom edge; on Android it was a dialog and is a page.
-On the console the same order holds in the markup, so a phone, a keyboard and
-a screen reader all meet what needs a person before the machines.
+- **A list of things** — sessions, machines, pools, hosts, VMs, storage,
+  devices, people, tasks, credentials, approvals, the bin, recent activity. A
+  calm item is a row (above); an item asking the person something is a card
+  with the attention ring, above the rows, with its own actions.
+- **A page of one thing** — a session, a machine, a VM, a pool, a member, a
+  task. Its name, its state in words in its tone, its facts as rows, its
+  actions as quiet buttons; the one obvious next step, where there is one, is
+  the filled button (on a session's page, in the dock).
+- **A setup or settings page** — adding a machine or a hypervisor, installing
+  Xen Orchestra, the reconnect watchdog, You, credentials, budgets, routing,
+  the start sheet. The page's own ground with its rows on it and a hairline
+  between them (`fleetPage()` on iOS), a heading per section, fields on the
+  `inner` surface, the platform's own toggles and pickers, one filled button
+  for the step that moves forward and quiet buttons for the rest.
 
-A pool's page (Machines → Hypervisors → the pool, `manage.md`) has not had
-this pass: its pools, hosts, VMs and storage are still one shape of card, none
-of them wearing a ring. By the rule above they should be rows, and that is the
-next screen to bring in line.
+**Two buttons, everywhere.** The filled one (`accentDeep`, white words,
+`PrimaryButton` on both phones), one to a page, for its next step; and the
+quiet one (words in the accent, or in `bad` for a destructive action, no fill
+and no border, 44pt/48dp tall) for everything else. The platform's bordered,
+prominent, glass and outlined buttons were three more kinds beside these.
 
-**Restyled in place** — You, credentials, the machine page, a component's page
-on a pool, the start sheet, files, the recycle bin, session kinds. These are `Form`/`List` screens
-on iOS and Material lists on Android, and they stay that way: the ground, the
-row colour, the section headings and every size and tint are the design's, but
-the row structure is still the platform's. On Android these are full-screen
-pages now rather than AlertDialogs, which gave them room for the keyboard. That
-is a deliberate stopping point
-rather than an unfinished one — a settings screen is a list of controls, the
-platform's list is a good list of controls, and rebuilding it as cards would
-cost the affordances (swipe, edit mode, keyboard handling) to gain a look.
+**A dialog is for a sentence.** On Android a confirmation of one action
+("Forget this session?") is still a dialog; anything with a list, a field or
+more than a sentence is a full-screen page, as on iOS.
+
+**Full-bleed pages** — a browser, a terminal, a VM's console — keep their
+content edge to edge and take only the page's ground, its title and quiet
+buttons.
 
 **Not touched**: `src/web/index.html`, which carries its own palette and
 bootstraps a box that is in no fleet yet.
