@@ -55,13 +55,16 @@ struct TemporaryMachinesView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .textContentType(.URL)
+                        .fleetField()
                     Button(busy ? "Checking…" : "Check and save") { Task { await save() } }
+                        .buttonStyle(.fleetPrimary)
                         .disabled(busy || draft.trimmingCharacters(in: .whitespaces).isEmpty)
                     if saved != nil {
                         // Says what clearing leads to: the fleet's repository
                         // when there is one, and nothing at all when not.
                         Button(fleetRepo == nil ? "Remove your runner repository" : "Use the fleet's repository instead",
                                role: .destructive) { Task { await clear() } }
+                            .buttonStyle(.fleetQuiet)
                             .disabled(busy)
                     }
                     Text(describeRunnerRepoSetting(saved: saved, fleet: fleetRepo))
@@ -84,7 +87,7 @@ struct TemporaryMachinesView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                 }
             } header: {
-                sectionHead("Where they come from")
+                SectionHead("Where they come from")
             }
 
             if runnerRepoAnswered, let saved, let large {
@@ -97,7 +100,7 @@ struct TemporaryMachinesView: View {
                             .foregroundStyle(Design.Palette.inkDim)
                     }
                 } header: {
-                    sectionHead("Larger machines")
+                    SectionHead("Larger machines")
                 } footer: {
                     Text("GitHub's larger macOS machines, 5 cores and 14 GB instead of 3 and 7, are billed by the minute to \(saved)'s owner on every plan. Off, New session does not offer them and a request for one is refused.")
                 }
@@ -109,7 +112,7 @@ struct TemporaryMachinesView: View {
                         .fleetType(.label)
                         .foregroundStyle(Design.Palette.inkDim)
                 } header: {
-                    sectionHead("Larger machines")
+                    SectionHead("Larger machines")
                 }
             }
 
@@ -118,14 +121,12 @@ struct TemporaryMachinesView: View {
                     .fleetType(.label)
                     .foregroundStyle(Design.Palette.inkDim)
             } header: {
-                sectionHead("Who starts them")
+                SectionHead("Who starts them")
             } footer: {
                 Text("Ask for one under New session, in Where. Sessions on it are lost when it goes, and it spends Actions minutes. Windows runners are written and not yet proven.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Temporary machines")
         .task { await load() }
     }
@@ -195,9 +196,6 @@ struct TemporaryMachinesView: View {
         }
     }
 
-    private func sectionHead(_ text: String) -> some View {
-        Text(text).fleetType(.section).foregroundStyle(Design.Palette.ink).textCase(nil)
-    }
 }
 
 /// "From owner/repo", or how it is not set up, for the row under You.

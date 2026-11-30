@@ -89,8 +89,8 @@ struct BrowseView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if model.retry {
                         Button(BrowseWords.openAgain) { model.restart() }
+                            .buttonStyle(.fleetQuiet)
                             .frame(minHeight: 44)
-                            .tint(Design.Palette.accent)
                     }
                 }
                 .padding(Design.Space.inside)
@@ -146,9 +146,9 @@ struct BrowseView: View {
                     .background(Design.Palette.inner, in: RoundedRectangle(cornerRadius: Design.Radius.chip, style: .continuous))
                     .accessibilityLabel(BrowseWords.addressField)
                 Button(BrowseWords.go) { model.go() }
+                    .buttonStyle(.fleetQuiet)
                     .frame(minWidth: 44, minHeight: 44)
                     .disabled(!model.connected || model.typed.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .tint(Design.Palette.accent)
             }
             if model.insecure {
                 Text(BrowseWords.notSecure)
@@ -182,11 +182,10 @@ struct BrowseView: View {
                 } header: {
                     Text(BrowseWords.listedHead).fleetType(.label).foregroundStyle(Design.Palette.inkDim)
                 }
-                .listRowBackground(Design.Palette.card)
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
+        .fleetPage()
     }
 }
 
@@ -423,21 +422,21 @@ struct BrowsePortView: View {
                     .fleetType(.body)
                     .keyboardType(.numberPad)
                     .frame(minHeight: 44)
+                    .fleetField()
                     .accessibilityLabel(BrowseWords.portField)
                 Text(BrowseWords.portHint)
                     .fleetType(.label)
                     .foregroundStyle(Design.Palette.inkDim)
                     .fixedSize(horizontal: false, vertical: true)
+                // THE ONE STEP FORWARD, so the one filled button.
                 Button(BrowseWords.portOpen) { opened = valid }
+                    .buttonStyle(.fleetPrimary)
                     .frame(minHeight: 44)
                     .disabled(valid == nil)
-                    .tint(Design.Palette.accent)
             }
-            .listRowBackground(Design.Palette.card)
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
+        .fleetPage()
         .navigationTitle(BrowseWords.session(session, host))
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $opened) { url in

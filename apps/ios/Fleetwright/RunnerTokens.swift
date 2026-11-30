@@ -37,7 +37,9 @@ struct RunnerTokensView: View {
                 TextField("owner/repo", text: $name)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .fleetField()
                 Button("Mint a token") { Task { await mint() } }
+                    .buttonStyle(.fleetPrimary)
                     .disabled(busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
                 if let minted {
                     // MONOSPACE AND SELECTABLE, because the next thing that
@@ -52,7 +54,7 @@ struct RunnerTokensView: View {
                         .foregroundStyle(Design.Palette.attention)
                 }
             } header: {
-                Text("Mint a token for a repository")
+                SectionHead("Mint a token for a repository")
             } footer: {
                 Text("A workflow started by hand presents this to join a runner to the fleet as you. It cannot call "
                      + "the API and cannot admit a machine on its own — GitHub proves the job is real first.")
@@ -69,14 +71,13 @@ struct RunnerTokensView: View {
                         Text(token.name ?? "unnamed")
                         Text(describeToken(token)).fleetType(.micro).foregroundStyle(Design.Palette.inkDim)
                         Button("Revoke", role: .destructive) { confirming = token }
-                            .fleetType(.micro)
-                            .buttonStyle(.borderless)
+                            .buttonStyle(.fleetQuiet)
                             .disabled(busy)
                     }
                     .padding(.vertical, Design.Space.hair / 2)
                 }
             } header: {
-                Text("Tokens")
+                SectionHead("Tokens")
             } footer: {
                 // SAID BEFORE IT MATTERS: revoking is refused at the next
                 // enrolment, and a runner already in the fleet stays until its
@@ -89,9 +90,7 @@ struct RunnerTokensView: View {
                 Section { Text(result).fleetType(.bodySmall) }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        .fleetPage()
         .navigationTitle("Runner tokens")
         .task { await load() }
         .onDisappear { minted = nil }

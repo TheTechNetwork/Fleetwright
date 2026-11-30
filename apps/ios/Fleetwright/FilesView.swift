@@ -65,11 +65,12 @@ struct FilesView: View {
                 Text("This directory is empty.").foregroundStyle(Design.Palette.inkDim)
             }
         }
-        // The design's ground, and the rows on the card colour, so this screen
-        // belongs to the same app as the one that pushed it.
-        .scrollContentBackground(.hidden)
-        .background(Design.Palette.bg)
-        .listRowBackground(Design.Palette.card)
+        // THE DESIGN'S PAGE: its ground, rows with no fill and the ring's
+        // hairline between them, so this screen belongs to the same app as
+        // the one that pushed it. The rows stay the platform's own (not
+        // ListRow): each swipes to delete or copy, and a folder has no state
+        // to lead a row's second line with.
+        .fleetPage()
         .navigationTitle(path.isEmpty ? "Workspace" : path)
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await load() }
