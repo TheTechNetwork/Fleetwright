@@ -127,7 +127,7 @@ test('the unit runs the script with its instance as the suite, and the grant nam
   // Two exact lines, never the template with a wildcard: sudo matches the
   // whole argv, and a wildcard would let the hub name any instance.
   assert.doesNotMatch(fn, /systemctl start fleetwright-apt-channel@(?!stable\.service|rolling\.service)/, 'a granted instance that is not one of the two');
-  assert.match(installer, /install_unit fleetwright-apt-channel@/, 'the grant names a unit the installer does not install');
+  assert.match(installer, /install_root_unit fleetwright-apt-channel@/, 'the grant names a unit the installer does not install');
   assert.match(installer, /install -m 0755 -o root -g root .*fleetwright-apt-channel" \/usr\/local\/sbin\/fleetwright-apt-channel/, 'the unit runs a script the installer does not put there');
   // And the uninstaller takes both away again.
   const un = readFileSync(here('install/uninstall.sh'), 'utf8');

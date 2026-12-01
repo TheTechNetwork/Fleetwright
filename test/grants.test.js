@@ -184,6 +184,45 @@ test('the installer has one place a grant is turned on or off, and three callers
   assert.match(SH, /FLEETWRIGHT_GRANT_UPGRADES/);
 });
 
+// THE GRANT MODE STOPS ABOVE MOST OF THE FILE, and bash knows a function only
+// once it has read its definition. `sudo fleetwright grant upgrades on` called
+// install_unit, defined some thousand lines below the block, printed "command
+// not found", and wrote the rule anyway: a Proxmox cluster's own machine,
+// which turns the grant on this way as it joins, then answered "Apply system
+// upgrade" with "Unit fleetwright-upgrade.service not found". So everything
+// the block calls, and everything those call, is defined above it.
+test('the grant mode calls only functions bash has read by the time it runs', () => {
+  const lines = SH.split('\n');
+  /** @type {Map<string, number>} */
+  const defined = new Map();
+  lines.forEach((line, i) => {
+    const m = /^([a-z_][a-z0-9_]*)\(\) \{/.exec(line);
+    if (m) defined.set(m[1], i);
+  });
+  /** @param {number} from */
+  const bodyFrom = (from, end = '}') => {
+    let to = from + 1;
+    while (to < lines.length && lines[to] !== end) to++;
+    return lines.slice(from, to).join('\n');
+  };
+  const start = lines.findIndex((l) => l.startsWith('if [ "$GRANT_ONLY" = 1 ]; then'));
+  assert.ok(start > 0, 'the grant-only block is gone');
+  /** @type {Set<string>} */
+  const reached = new Set();
+  const todo = [bodyFrom(start, 'fi')];
+  while (todo.length) {
+    const text = /** @type {string} */ (todo.pop());
+    for (const [name, at] of defined) {
+      if (reached.has(name) || !new RegExp(`(^|[\\s;|&(\`$])${name}([\\s;)]|$)`, 'm').test(text)) continue;
+      reached.add(name);
+      todo.push(bodyFrom(at));
+    }
+  }
+  assert.ok(reached.has('apply_grant') && reached.has('install_upgrade_units'), 'the walk did not reach what a grant runs');
+  const late = [...reached].filter((name) => /** @type {number} */ (defined.get(name)) > start);
+  assert.deepEqual(late, [], `defined below the grant mode, so not yet known to it: ${late.join(', ')}`);
+});
+
 /** The installer, run with arguments, unprivileged: what it prints and how it exits. */
 function grantRun(args) {
   try {

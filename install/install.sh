@@ -1556,17 +1556,43 @@ if [ -f /var/lib/fleetwright-sidecar/host-key.json ] && [ -f /var/lib/fleetwrigh
   fi
 fi
 
-# The two oneshot units the upgrade grant names. Linux only — launchd has no
+# ONE OF THE UPGRADE UNITS, copied as it is. They name apt-get and a script
+# in /usr/local/sbin and nothing of this install's, so none of install_unit's
+# placeholders is in them, and this needs none of what install_unit needs.
+#
+# WHY NOT install_unit: `sudo fleetwright grant upgrades on` runs the grant
+# mode, which stops well above where install_unit is defined, and bash only
+# knows a function once it has read it. The call printed "install_unit:
+# command not found", the rule was written anyway, and the box was allowed to
+# start fleetwright-upgrade.service while no such unit existed: "Unit
+# fleetwright-upgrade.service not found", on a Proxmox cluster's own machine,
+# which turns the grant on exactly this way as it joins (fleetwright-vm-join).
+# A template that grows a placeholder is refused here rather than copied with
+# it unfilled.
+install_root_unit() { # install_root_unit NAME → 0, or 1 when it could not be laid
+  local src="$SELF_DIR/install/$1.service" dest="/etc/systemd/system/$1.service"
+  [ -f "$src" ] || { warn "this installer has no $1.service"; return 1; }
+  if grep -q '__[A-Z_]*__' "$src"; then
+    warn "$1.service has a placeholder only the full install fills, so it was not laid"
+    return 1
+  fi
+  install -m 0644 -o root -g root "$src" "$dest" || return 1
+  ok "$dest"
+}
+
+# The oneshot units the upgrade grant names. Linux only — launchd has no
 # equivalent and a Mac host applies nothing from chat — and only when the
 # operator has said yes to upgrades, because a unit that runs apt as root is
-# part of that decision rather than furniture every box gets.
+# part of that decision rather than furniture every box gets. Each one is
+# checked: the rule that lets the hub start them is written only once they
+# are all there (apply_grant).
 install_upgrade_units() {
   [ "$PLATFORM" = macos ] && return 0
-  install_unit fleetwright-upgrade
-  install_unit fleetwright-apt-update
+  install_root_unit fleetwright-upgrade || return 1
+  install_root_unit fleetwright-apt-update || return 1
   # The package's own door, for a box apt owns: it names fleetwright and
   # nothing else, and the system unit holds fleetwright for its run.
-  install_unit fleetwright-package-upgrade
+  install_root_unit fleetwright-package-upgrade || return 1
   # THE SUITE, for a box apt owns: /channel on such a box moves one word on a
   # root-owned sources line, so it is a unit too, a template whose instance is
   # the suite, running a script outside the app's tree for the same reason
@@ -1574,8 +1600,8 @@ install_upgrade_units() {
   # From this installer's tree only, never the payload, like the units.
   local channel_src="$SELF_DIR"
   if [ -f "$channel_src/install/fleetwright-apt-channel" ]; then
-    install -m 0755 -o root -g root "$channel_src/install/fleetwright-apt-channel" /usr/local/sbin/fleetwright-apt-channel
-    install_unit fleetwright-apt-channel@
+    install -m 0755 -o root -g root "$channel_src/install/fleetwright-apt-channel" /usr/local/sbin/fleetwright-apt-channel || return 1
+    install_root_unit fleetwright-apt-channel@ || return 1
   fi
   systemctl daemon-reload >/dev/null 2>&1 || true
 }
@@ -1724,7 +1750,12 @@ apply_grant() { # apply_grant upgrades|reboot yes|no → 0, or 1 when a rule did
   fi
   case "$1:$2" in
     upgrades:yes)
-      install_upgrade_units
+      # THE UNITS FIRST, AND CHECKED: a rule permitting the start of a unit
+      # that is not there is a button that cannot work.
+      if ! install_upgrade_units; then
+        warn "the upgrade units could not be laid, so the rule that starts them was NOT installed"
+        return 1
+      fi
       if write_upgrade_sudoers; then
         note_grant upgrades 1
         set_env "$ENV_FILE" FLEETWRIGHT_USER "$RUN_USER"

@@ -629,7 +629,10 @@ test('unit templates come from the installer, not from the payload', () => {
 
   // The template comes from SELF_DIR; the entry path still comes from $DIR, so
   // a converted box gets a current template naming the release it runs.
-  const installUnit = sh.slice(sh.indexOf('install_unit() {'), sh.indexOf('\n  ok "$dest"'));
+  // Its end searched for from its start: install_root_unit, above it, ends
+  // the same way.
+  const unitAt = sh.indexOf('install_unit() {');
+  const installUnit = sh.slice(unitAt, sh.indexOf('\n  ok "$dest"', unitAt));
   assert.match(installUnit, /local from="\$SELF_DIR"/);
   assert.match(installUnit, /src="\$from\/install\/\$1\.service"/);
   assert.doesNotMatch(installUnit, /src="\$DIR\/install\//, 'the template is read from the payload again');

@@ -67,7 +67,7 @@ test('the grant the installer writes is one visudo accepts, and names only the u
   // starts it, and sudo matches the whole argv, so the waiting form is not
   // permitted at all.
   assert.match(fn, /systemctl start --no-block fleetwright-package-upgrade\.service/);
-  assert.match(installer, /install_unit fleetwright-package-upgrade/, 'the grant names a unit the installer does not install');
+  assert.match(installer, /install_root_unit fleetwright-package-upgrade/, 'the grant names a unit the installer does not install');
   // THE SUITE UNIT, as two exact instances: test/apt-channel.test.js keeps
   // the rule that no wildcard form is granted.
   assert.match(fn, /systemctl start fleetwright-apt-channel@stable\.service, /);

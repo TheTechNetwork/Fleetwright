@@ -598,8 +598,8 @@ test('the installer brings a converted box forward before it writes units', (t) 
   // the repair. Ordering is the whole point, so it is asserted.
   const src = readFileSync(path.join(ROOT, 'install', 'install.sh'), 'utf8');
   const call = src.indexOf('\nrefresh_release_if_converted\n');
-  // THE SERVICE UNIT, exactly: `install_unit fleetwright-upgrade` is the oneshot
-  // helper's, defined further up, and is not the write this ordering is about.
+  // THE SERVICE UNIT, exactly: the oneshot upgrade units are laid by their own
+  // helper (install_root_unit), and are not the write this ordering is about.
   const units = src.search(/^\s*install_unit fleetwright$/m);
   assert.ok(call > 0, 'the installer never refreshes a converted box');
   assert.ok(call < units, 'the release is refreshed after the units are written');
