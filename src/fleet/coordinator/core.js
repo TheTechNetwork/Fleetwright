@@ -419,6 +419,15 @@ function holds(host, email) {
  * page then offers nothing. Deciding only what a page offers: the job it
  * opens takes the person's own admin sign-in, as a policy change always has.
  *
+ * AND WHAT KIND OF PLACE IT IS (`holdsKind`, placeKind: `xo` or `proxmox`),
+ * so the row can say which hypervisor the machine holds and not only that it
+ * holds one. Two of them on one owner's Machines list, one for Xen
+ * Orchestra and one for a Proxmox VE cluster, both said "Manages this pool",
+ * and the owner asked "Which holder is for which hypervisor?". The kind is
+ * the holder's own entry's, the same entry the address comes from, so the
+ * two cannot disagree; an entry that names no kind is Xen Orchestra's, as
+ * every entry was before Proxmox.
+ *
  * @param {any} entry  the host's registry entry
  * @param {{ email?: string|null, admin?: boolean }|null} requester
  */
@@ -426,7 +435,7 @@ function holdsFor(entry, requester) {
   const email = typeof requester?.email === 'string' && requester.email ? requester.email.toLowerCase() : null;
   if (!email) return {};
   const mine = xoFor(entry, email).find((/** @type {any} */ e) => e?.holder === true && typeof e.address === 'string' && e.address);
-  return mine ? { holds: mine.address } : {};
+  return mine ? { holds: mine.address, holdsKind: placeKind(mine) } : {};
 }
 
 /**
@@ -9266,8 +9275,9 @@ export class CoordinatorCore {
       // start would reach (C-2): not one that is not reporting or degraded,
       // not somebody else's temporary machine, and never a pool's own
       // machine, which runs no sessions and says so (`holder`), and which
-      // pool it holds (`holds`), for the person whose pool it is, so its
-      // page can offer Make it again for that pool (holdsFor).
+      // pool it holds (`holds`, and `holdsKind`), for the person whose pool
+      // it is, so its row can name the hypervisor and its page can offer
+      // Make it again for that pool (holdsFor).
       //
       // AND WHETHER THIS PERSON ADMINISTERS IT, by the rule placement refuses
       // with (hosts.js administers), so a machine's releases, image, labels,
