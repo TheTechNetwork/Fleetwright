@@ -134,6 +134,17 @@ struct HostView: View {
     /// Whether the one explanation on this page, under Allowed from the app,
     /// is open. Closed by default: it is the mechanism, read once.
     @State private var howGrantsWork = false
+    /// WHAT THE LAST CHECK SAID A PLAIN UPGRADE KEEPS BACK, and the plan
+    /// for upgrading it. State of their own and not part of `health`: they
+    /// come only from a Check's reply, and the fleet's snapshot that
+    /// `reload()` puts into `health` after every action does not carry them,
+    /// so held there they would vanish half a second after they arrived.
+    /// Nil until a Check says, and after a held upgrade that went through,
+    /// whose plan is spent.
+    @State private var held: [Fleet.HostHealth.HeldPackage]?
+    @State private var heldPlan: Fleet.HostHealth.HeldPlan?
+    /// The confirmation, while it is open (HeldUpgradeConfirm).
+    @State private var heldAsk: HeldAsk?
 
     /// UPDATE, UPGRADE, REBOOT, THE CHANNEL AND THE IMAGE ONLY WHERE THE
     /// MACHINE WILL TAKE THEM FROM THIS PERSON (C-2): the coordinator's rule
@@ -219,6 +230,22 @@ struct HostView: View {
                 if mayActOnBox && health?.updates?.systemPending == true && health?.updates?.grants?.upgrades != false {
                     Button("Apply system upgrade") { run { try await fleet.upgrade(host: hostId, apply: true) } }
                         .buttonStyle(.fleetQuiet)
+                }
+                // WHAT THAT UPGRADE LEAVES, from the last Check
+                // (HeldPackages.swift). Said to anybody who can see the
+                // page, since it explains a count they can see; offered only
+                // with a plan to show and a machine that takes upgrades from
+                // the app (C-2). Nil held says nothing: cannot tell is not
+                // none.
+                if let names = HeldWords.held(held) {
+                    Text(HeldWords.line(names))
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.inkDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if mayActOnBox, let plan = heldPlan, health?.updates?.grants?.upgrades == true {
+                        Button(HeldWords.button) { heldAsk = HeldAsk(id: UUID(), plan: plan, note: nil) }
+                            .buttonStyle(.fleetQuiet)
+                    }
                 }
                 // WHAT THE LAST UPDATE DID NOT FINISH, in the host's words:
                 // the session image it could not pull, the root repair sudo
@@ -319,6 +346,12 @@ struct HostView: View {
         .navigationTitle(hostId)
         .navigationBarTitleDisplayMode(.inline)
         .disabled(busy)
+        // AFTER `.disabled(busy)`, so the confirmation, open while the
+        // machine answers, keeps its Cancel; Upgrade is held off by
+        // `sending` instead.
+        .sheet(item: $heldAsk) { ask in
+            HeldUpgradeConfirm(plan: ask.plan, note: ask.note, sending: busy) { upgradeHeld(ask.plan) }
+        }
         .task {
             health = initialHealth
             state = initialState
@@ -1121,6 +1154,58 @@ struct HostView: View {
     }
 
 
+    /// What a reply's `waiting` says is held back, taken whole: a reply that
+    /// speaks about the system replaces both, nil included, since nil from
+    /// it is cannot tell and an older answer would be a claim. A plan this
+    /// phone cannot show exactly is no plan (HeldPlan.isWhole). A crossfade,
+    /// because the line arriving or going is the page saying something new.
+    private func takeHeld(_ w: Fleet.HostHealth.Waiting) {
+        guard let system = w.system else { return }
+        withAnimation(Design.Motion.change) {
+            held = system.held
+            heldPlan = system.heldPlan?.isWhole == true ? system.heldPlan : nil
+        }
+    }
+
+    /// Yes, to the plan the person was shown: its id, and nothing else.
+    ///
+    /// THE REPLY IS SHOWN WHATEVER IT SAYS, as every action's is (`run`).
+    /// When the machine refused because apt's answer changed, it sends the
+    /// plan as it is now (beside its text, or in `waiting`), and the
+    /// confirmation, still open, shows that plan with the machine's sentence
+    /// first, for the person to decide again. Any other answer, and a
+    /// request that never got one, closes it. When it went through, the
+    /// plan is spent and the line goes with it until the next Check.
+    private func upgradeHeld(_ plan: Fleet.HostHealth.HeldPlan) {
+        guard let id = plan.id else { return }
+        run {
+            let reply: Fleet.Reply
+            do {
+                reply = try await fleet.upgradeHeld(host: hostId, plan: id)
+            } catch {
+                heldAsk = nil
+                throw error
+            }
+            if reply.ok != true,
+               let now = reply.heldPlan ?? reply.waiting?.system?.heldPlan,
+               now.isWhole, now.id != id {
+                heldPlan = now
+                // On the page still open, in place; if the person closed
+                // it meanwhile, Upgrade held packages… offers this plan.
+                if let open = heldAsk { heldAsk = HeldAsk(id: open.id, plan: now, note: reply.text) }
+            } else {
+                heldAsk = nil
+                if reply.ok == true {
+                    withAnimation(Design.Motion.change) {
+                        held = nil
+                        heldPlan = nil
+                    }
+                }
+            }
+            return reply
+        }
+    }
+
     /// One action, one place the busy flag and the answer are set.
     private func run(_ work: @escaping () async throws -> Fleet.Reply) {
         Task {
@@ -1139,6 +1224,8 @@ struct HostView: View {
                 // with itself — and the button that would act on it is gated on
                 // the half that did not move.
                 if let w = reply.waiting { health = health?.withUpdates(w) }
+                // What it holds back, which `health` does not carry.
+                if let w = reply.waiting { takeHeld(w) }
                 if let now = reply.sandbox { sandbox = now; health = health?.withSandbox(now) }
                 // BOTH LISTS MOVE TOGETHER. The reply says which labels are SET
                 // here; the full list is that plus everything the machine
