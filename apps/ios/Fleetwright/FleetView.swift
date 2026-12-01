@@ -1250,10 +1250,12 @@ private func describeBinned(_ item: Fleet.Binned) -> String {
 // NOT file-private: HostView renders the same sentence, and a second copy of
 // it is how two screens start describing one fact differently.
 func describeWhoCanStart(_ accounts: Int, account: Fleet.HostHealth.Account?,
-                         runnerAuth: String? = nil, runner: Bool = false, holder: Bool = false) -> String {
+                         runnerAuth: String? = nil, runner: Bool = false, holder: Bool = false,
+                         holds: String? = nil, holdsKind: String? = nil) -> String {
     // A POOL'S OWN MACHINE RUNS NO SESSIONS, so nobody's account on it is not
     // a fault, and saying "sessions will not start" there was a false alarm.
-    if holder { return holderLine }
+    // It says which hypervisor it holds instead, where the fleet said.
+    if holder { return describeHolder(holds: holds, kind: holdsKind) }
     // A RUNNER IS ASKED A DIFFERENT QUESTION. Nobody links an account on a
     // GitHub job; its sessions run on the login its owner keeps for runners or
     // on the runner repository's key, and the host says which. This line said
@@ -1283,9 +1285,46 @@ func describeWhoCanStart(_ accounts: Int, account: Fleet.HostHealth.Account?,
     return parts.joined(separator: " · ")
 }
 
-/// What a pool's own machine is, in place of who can start sessions on it.
-/// The same words on both phones (test/holder-sessions-in-apps.test.js).
+/// What a pool's own machine is, in place of who can start sessions on it,
+/// when the fleet has not said which pool it holds: to anybody but the
+/// pool's owner, from a holder that has not reported yet, and from a
+/// coordinator too old to say. Cannot tell, so it names nothing (C-5). The
+/// same words on both phones (test/holder-sessions-in-apps.test.js).
 let holderLine = "Manages this pool. Runs no sessions."
+
+/// WHICH HYPERVISOR a pool's own machine holds, as the fleet said it
+/// (`holds` and `holdsKind`, core.js holdsFor): "Proxmox VE at
+/// 10.69.10.10:8006". One owner's two, one for Xen Orchestra and one for a
+/// Proxmox VE cluster, both said "Manages this pool", and the owner asked
+/// "Which holder is for which hypervisor?". The address alone where the kind
+/// was not said, by a coordinator from before it; nil where the address was
+/// not, which is cannot tell. The same words on both phones
+/// (test/holder-sessions-in-apps.test.js).
+func holderHolds(_ address: String?, kind: String?) -> String? {
+    guard let address, !address.isEmpty else { return nil }
+    switch kind {
+    case "xo": return "Xen Orchestra at \(address)"
+    case "proxmox": return "Proxmox VE at \(address)"
+    default: return address
+    }
+}
+
+/// A pool's own machine on its card and its page, where another machine says
+/// who can start a session on it: "Holds Proxmox VE at 10.69.10.10:8006. Runs
+/// no sessions.", or holderLine where the fleet did not say which.
+func describeHolder(holds: String?, kind: String?) -> String {
+    guard let what = holderHolds(holds, kind: kind) else { return holderLine }
+    return "Holds \(what). Runs no sessions."
+}
+
+/// The same fact on a calm machine's row, which has one line under its name
+/// and draws no who-can-start line: it leads that line, before what the
+/// machine runs. Without it a calm holder's row read like any other
+/// machine's, and only one that wanted a look, and so was a card, said it
+/// was a holder at all.
+func holderRowWords(holds: String?, kind: String?) -> String {
+    holderHolds(holds, kind: kind).map { "holds \($0)" } ?? "runs no sessions"
+}
 
 /// Make it again, offered on a pool's own machine's page: what it does, said
 /// before the policy screen it opens. The sign-in it may ask for is that

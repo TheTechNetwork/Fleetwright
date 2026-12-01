@@ -331,6 +331,7 @@ struct MachinesView: View {
             enrolled: member,
             initialHolder: reporting?.holder == true,
             initialHolds: reporting?.holds,
+            initialHoldsKind: reporting?.holdsKind,
             holdsHere: reporting?.holds.map { a in hypervisors.contains { $0.address == a } } ?? false,
             mayAdminister: reporting?.mayAdminister ?? true,
             onChange: { await loadHosts() },
@@ -417,11 +418,28 @@ struct MachinesView: View {
     ///
     /// The mark is `checkmark.circle`: a shape that says healthy without the
     /// green.
+    ///
+    /// A POOL'S OWN MACHINE SAYS SO, AND WHICH HYPERVISOR, first on the line
+    /// (holderRowWords): "healthy · holds Proxmox VE at 10.69.10.10:8006 ·
+    /// main-956". Its who-can-start line is where a holder said what it was,
+    /// and the row has none, so a calm holder read like any other machine
+    /// while one that wanted a look, being a card, said "Manages this pool".
+    /// The same shape as every row, whichever hypervisor; what it runs
+    /// follows, and is what gives way when the line is too long.
     private func reportingRow(_ host: Fleet.FleetHost) -> some View {
         ListRow(mark: "checkmark.circle", tone: Design.Palette.ok, name: host.hostId, monospacedName: true,
-                state: "healthy", rest: describeRunning(host),
+                state: "healthy", rest: rowRest(host),
                 action: { showing = host.hostId })
             .accessibilityHint("Opens its page")
+    }
+
+    /// The row's line after "healthy": what a holder holds, then what it runs.
+    private func rowRest(_ host: Fleet.FleetHost) -> String {
+        let running = describeRunning(host)
+        guard host.holder == true else { return running }
+        return [holderRowWords(holds: host.holds, kind: host.holdsKind), running]
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
     }
 
     /// What this box says about itself, as lines. A method rather than more of
@@ -435,7 +453,8 @@ struct MachinesView: View {
             let auth = host.health?.runnerAuth
             let runner = host.ephemeral == true
             let holder = host.holder == true
-            Text(describeWhoCanStart(accounts, account: host.health?.account, runnerAuth: auth, runner: runner, holder: holder))
+            Text(describeWhoCanStart(accounts, account: host.health?.account, runnerAuth: auth, runner: runner, holder: holder,
+                                     holds: host.holds, holdsKind: host.holdsKind))
                 .fleetType(.micro)
                 .foregroundStyle(whoCanStartIsFault(accounts, runnerAuth: auth, runner: runner, holder: holder)
                                  ? Design.Palette.attention : Design.Palette.inkDim)
