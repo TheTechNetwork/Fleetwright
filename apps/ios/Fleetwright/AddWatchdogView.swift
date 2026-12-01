@@ -92,6 +92,9 @@ struct AddWatchdogView: View {
         let address: String
         let key: String
         let fingerprint: String
+        /// `begin`'s `can`: what this machine does beyond adding it. Empty
+        /// from a machine older than the question.
+        let can: [String]
     }
 
     private var fleet: Fleet { Fleet(settings: settings) }
@@ -294,6 +297,15 @@ struct AddWatchdogView: View {
 
     /// The same comparison an install asks for, in the same words.
     @ViewBuilder private func compareRows(_ fingerprint: String) -> some View {
+        // A VM PROTECTED FROM SHUTDOWN is lifted and put back by a machine
+        // that says it does (`watchdog-unprotect`), and said here, before the
+        // password goes, only for one that does: an older machine stops at
+        // the shutdown instead, and saying otherwise would be a claim (C-5).
+        if begun?.can.contains("watchdog-unprotect") == true {
+            Text(WatchdogWords.unprotect)
+                .fleetType(.label)
+                .foregroundStyle(Design.Palette.ink)
+        }
         Text("First time using \(begun?.hostId ?? "that machine"). On it, run `fleetwright-sidecar identity` and check it shows this:")
             .fleetType(.label)
             .foregroundStyle(Design.Palette.ink)
@@ -446,7 +458,7 @@ struct AddWatchdogView: View {
                 return
             }
             let fingerprint = PhoneVault.fingerprint(hostKey)
-            begun = Begun(job: begunJob, hostId: machine, address: target, key: jobKey, fingerprint: fingerprint)
+            begun = Begun(job: begunJob, hostId: machine, address: target, key: jobKey, fingerprint: fingerprint, can: setup.can ?? [])
             switch await vaultApproval(of: machine, key: hostKey) {
             case .approved:
                 await send()
@@ -627,6 +639,12 @@ enum WatchdogWords {
     /// What will happen, and what it costs: Xen Orchestra is away for those
     /// minutes, and this pool's page with it.
     static func whatHappens(_ xo: String) -> String { "Xen Orchestra at \(xo) goes offline for 1 to 2 minutes." }
+
+    /// What a machine that says `watchdog-unprotect` does with a VM whose
+    /// "Protect from accidental shutdown" is on: lifted for the add, and put
+    /// back as it was. The same sentence on Android (XoWatchdog.UNPROTECT).
+    static let unprotect = "If its VM is protected from shutdown, that is turned off for this and turned back on after."
+
 
     static func addFrom(_ host: String) -> String { "Add it from \(host)" }
 
