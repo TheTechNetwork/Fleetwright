@@ -407,10 +407,15 @@ struct AddProxmoxView: View {
                 trusted = answered
             }
             guard let key = trusted else { return }
-            let (status, out) = try await ProxmoxSSH.run(nodeKey, fingerprint: key, password: password, command: ProxmoxSSH.choicesFind)
+            let (status, out, err) = try await ProxmoxSSH.runSaying(nodeKey, fingerprint: key, password: password, command: ProxmoxSSH.choicesFind)
             let read = ProxmoxSSH.choices(in: out)
             if status == 0 && !(read.storages.isEmpty && read.bridges.isEmpty) {
                 choices = read
+            } else if let said = ProxmoxSSH.lastSaid(err) {
+                // THE NODE'S OWN WORDS when it listed nothing: "The node
+                // listed no storage or bridges" was said of a node whose
+                // pvesh had refused, with the refusal thrown away.
+                choicesText = ProxmoxWords.choicesSaid(said)
             } else {
                 choicesText = ProxmoxWords.choicesNone
             }
@@ -586,6 +591,7 @@ enum ProxmoxWords {
     static let choicesKey = "Check the node’s key below, then list them again."
     static let choicesNone = "The node listed no storage or bridges. Type them in, or leave them empty."
     static func choicesFailed(_ why: String) -> String { "Couldn’t read the node: \(why)" }
+    static func choicesSaid(_ said: String) -> String { "The node didn’t list them: \(said). Type them in, or leave them empty." }
     static let storageAuto = "Found by itself"
     static let bridgeAuto = "vmbr0"
     static func storage(_ s: ProxmoxSSH.Storage) -> String {

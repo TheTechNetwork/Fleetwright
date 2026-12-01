@@ -51,3 +51,18 @@ test('both phones pick from the list once read, keep the field to type in before
   assert.ok(IOS_ADD.includes('trusted = nil; choices = nil'));
   assert.ok(ANDROID_SHEET.includes('trusted = null; choices = null'));
 });
+
+// THE NODE'S OWN WORDS WHEN IT LISTED NOTHING. Asked for, about "show
+// storage and networks" on the Proxmox page, from a phone whose Set it up
+// worked over the same SSH: the command ends in `echo`, so it exits 0
+// whatever pvesh said, and the screen read the empty answer as "The node
+// listed no storage or bridges" with pvesh's refusal, on its error output,
+// thrown away. The error output is now kept apart from what is parsed, and
+// its last line is the sentence when nothing was listed.
+test('iOS: a node that listed nothing is said in its own words, from its error output', () => {
+  // Kept apart, so a warning never lands inside a line the screen parses.
+  assert.match(IOS_SSH, /case \.channel: out \+= String\(buffer: buffer\)\s*case \.stdErr: err \+= String\(buffer: buffer\)/);
+  // Read for the list, and said when the list came back empty.
+  assert.match(IOS_ADD, /private func readChoices\(\) async \{[\s\S]*?ProxmoxSSH\.runSaying\([\s\S]*?\} else if let said = ProxmoxSSH\.lastSaid\(err\) \{\s*(?:\/\/[^\n]*\n\s*)*choicesText = ProxmoxWords\.choicesSaid\(said\)/);
+  assert.match(IOS_ADD, /static func choicesSaid\(_ said: String\) -> String \{ "The node didn’t list them: \\\(said\)\. Type them in, or leave them empty\." \}/);
+});
