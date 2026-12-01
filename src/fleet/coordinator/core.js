@@ -11385,7 +11385,20 @@ export function narrowSsh(s) {
     keys,
     deploy: s?.deploy === true ? true : s?.deploy === false ? false : null,
     missing: Array.isArray(s?.missing) ? DEPLOY_TOOLS.filter((t) => s.missing.includes(t)) : [],
+    // WHY IT WAS NOT REACHED, in the box's words, for the row beside that
+    // machine on the phone: ssh-keyscan's own ("Connection refused") or how
+    // long it listened. Only beside a no, one line of printable text, cut to
+    // a line's length: the box's words, carried and not believed. Asked for,
+    // after "Couldn't reach 192.168.1.128 over SSH" from machines that
+    // reached the same address over HTTPS, with nothing to say which half
+    // failed or why.
+    ...(s?.reachable === false && typeof s?.said === 'string' && sshSaid(s.said) ? { said: sshSaid(s.said) } : {}),
   };
+}
+
+/** A box's reason, as one short printable line, or empty. @param {string} said */
+function sshSaid(said) {
+  return said.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
 
 /** What can be wrong with a certificate, as a probe names it. */
