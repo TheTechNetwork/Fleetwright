@@ -25,9 +25,13 @@ const PHONES = [
 ];
 
 // The verdict (docs/reviews/copy-2026-11-06.md, 11): what it does, in two short sentences.
+// Now the cannot-tell sentence: where the fleet said which hypervisor the
+// machine holds, both phones name it instead ("Holds Proxmox VE at
+// 10.69.10.10:8006. Runs no sessions."), held equal by
+// test/holder-names-ios-in-apps.test.js and holder-names-android-in-apps.test.js.
 const SAID = 'Manages this pool. Runs no sessions.';
 
-test('both phones name the pool’s own machine in the same words', () => {
+test('both phones say the pool’s own machine in the same words when they cannot tell which pool', () => {
   for (const p of PHONES) assert.ok(p.lines.includes(`"${SAID}"`), p.name);
 });
 

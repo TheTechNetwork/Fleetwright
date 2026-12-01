@@ -54,6 +54,9 @@ struct HostView: View {
     /// only with both, since the policy screen it opens starts from that
     /// record (C-2).
     var initialHolds: String? = nil
+    /// What kind of place that is, `xo` or `proxmox` (Fleet.FleetHost.holdsKind),
+    /// for the sentence that says which hypervisor it holds (describeHolder).
+    var initialHoldsKind: String? = nil
     var holdsHere: Bool = false
     /// ONLY WHERE THEY WOULD DO SOMETHING (C-2). The coordinator refuses a
     /// member's channel, image, labels, update, upgrade and reboot on a
@@ -81,6 +84,7 @@ struct HostView: View {
     @State private var reasonCode: String?
     @State private var holder = false
     @State private var holds: String?
+    @State private var holdsKind: String?
     /// WHETHER WHAT IT HOLDS IS A PROXMOX VE CLUSTER, as the fleet's list of
     /// hypervisors says (`kind`). Its own machine is made again by the
     /// cluster's setup run again over SSH, which needs no token on this phone,
@@ -326,6 +330,7 @@ struct HostView: View {
             reasonCode = initialReasonCode
             holder = initialHolder
             holds = initialHolds
+            holdsKind = initialHoldsKind
             if initialHolder, let a = initialHolds, !holdsHere, settings.showsAdmin {
                 holdsProxmox = (try? await fleet.hypervisors())?.contains { $0.address == a && $0.kind == "proxmox" } ?? false
             }
@@ -374,7 +379,8 @@ struct HostView: View {
             }
             if let accounts = health?.claudeAccounts, whoCanStartIsNews(accounts, state: state) {
                 let runner = enrolled?.ephemeral == true
-                Text(describeWhoCanStart(accounts, account: health?.account, runnerAuth: health?.runnerAuth, runner: runner, holder: holder))
+                Text(describeWhoCanStart(accounts, account: health?.account, runnerAuth: health?.runnerAuth, runner: runner, holder: holder,
+                                         holds: holds, holdsKind: holdsKind))
                     .fleetType(.label)
                     .foregroundStyle(whoCanStartIsFault(accounts, runnerAuth: health?.runnerAuth, runner: runner, holder: holder)
                                      ? Design.Palette.attention : Design.Palette.inkDim)

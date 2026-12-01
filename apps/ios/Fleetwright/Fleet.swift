@@ -3759,6 +3759,11 @@ struct Fleet {
         /// anybody else, for one that has not said, and from a coordinator
         /// too old to say, each of which offers nothing (C-2, C-5).
         var holds: String?
+        /// What kind of place `holds` is, `xo` or `proxmox` (core.js
+        /// holdsFor), so the row can name the hypervisor (holderHolds). Nil
+        /// beside a nil `holds`, and from a coordinator too old to say, and
+        /// then the row names the address alone.
+        var holdsKind: String?
         /// Whether this person may change its releases, image or labels,
         /// update or upgrade it, or reboot it, by the rule placement refuses
         /// those verbs with (hosts.js administers): every machine for the
