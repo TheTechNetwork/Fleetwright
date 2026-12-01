@@ -87,6 +87,13 @@ internal object ProxmoxSsh {
     const val HOLDER_AGAIN_FLAG = "--holder-again"
     /** The cluster's guests, to see whether it has one already. */
     const val HOLDER_FIND = "pvesh get /cluster/resources --type vm --output-format json"
+    /**
+     * THE MARK THE SETUP PUTS BEFORE ITS OWN MACHINE'S FLEET NAME on the
+     * cluster: `holder-e3352d` is the VM fw-pve-holder-e3352d, and one made
+     * before that is renamed so by the next run (holder-join.js,
+     * HOLDER_VM_PREFIX). Its fleet name is the VM's without it.
+     */
+    const val HOLDER_VM_PREFIX = "fw-pve-"
     /** The node's first address, which the line will carry with port 8006. */
     const val ADDRESS_FIND = "hostname -I | awk '{print \$1}'"
 
