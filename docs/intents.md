@@ -508,7 +508,7 @@ is issued by the **host**, which is the party that would be rebooted.
 A box can pin its own admins (`src/fleet/host/pinned-admins.js`,
 `signed-intents.md` "Pinned admins"); while it pins nobody it takes the
 coordinator's word, exactly as before. Once it pins somebody, `reboot`,
-`upgrade apply=yes`, `update`, `channel` and `sandbox` with a `to`, and a
+`upgrade apply=yes` or `held`, `update`, `channel` and `sandbox` with a `to`, and a
 `restore` of somebody else's work need one of them, signed or delegated. `pinadmin` itself takes `email` and `op` (`add`
 or `remove`) and needs the signature of an admin the box already pins, made for
 this request: a delegation is refused, because it is the coordinator holding a
@@ -573,6 +573,33 @@ draws Reboot only where it would work, and where it would not, the one line
 that changes that: `sudo fleetwright grant reboot on`. There is no verb to
 change a grant, on purpose — it is a root-owned sudoers rule, and a service
 that could write it for itself would already hold the privilege.
+
+**And what Apply system upgrade leaves, with what upgrading it would do.**
+apt keeps back a package whose new version needs another package installed or
+removed, and the system upgrade is exactly `apt-get upgrade`, which keeps it
+back. So rpi-7550 said *"1 package can be upgraded"* (`rpd-applications`, a
+Raspberry Pi OS metapackage) over a button that could never upgrade it.
+`waiting.system.held` names those packages (`[{ name, from, to }]`; `[]` none;
+`null` cannot tell, never drawn as none), leaving out what the operator holds
+with `apt-mark hold` and the fleetwright package, which has its own door.
+`waiting.system.heldPlan` is what upgrading them would do, read off
+`apt-get -s install --only-upgrade`: `{ id, install, upgrade, remove }`, or
+`null` when nothing is held or the plan cannot be read. The reply's text says
+the same in words, and the row's count adds *N held back*.
+
+**`upgrade` with `held` upgrades them, by that plan and no other** (protocol
+24). The phone shows the plan and asks; a yes sends its `id`. The host works
+the plan out again and refuses unless it is the same, with the plan as it is
+now at the top level of the reply (`heldPlan`) for the phone to ask again. On
+a match it writes the names and the id to a request only the service user
+writes and starts `fleetwright-upgrade-held.service`, whose root script
+(`install/fleetwright-upgrade-held`) believes none of it: every name must be
+one apt says is held back right then, and the id must be the plan root works
+out itself, before it runs `apt-get install --only-upgrade` with the system
+upgrade's conffile answers. `apply` and `held` together are refused. An older
+host is refused by name by the coordinator, as a machine to update, because
+dropping `held` would turn a yes into a report. A box whose sudoers rule
+predates the unit says so, with the repair that lays it.
 
 **`channel` is what makes `update` mean anything.** It decides which releases a
 box is eligible for: `stable` takes published releases, `rolling` takes the
