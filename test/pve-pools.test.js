@@ -818,6 +818,27 @@ test('the look says the cluster’s own machine, and the box that is it says so'
   }
 });
 
+// AND BEFORE IT HAS LOOKED, AND WHILE THE CLUSTER DOES NOT ANSWER, as Xen
+// Orchestra's own machine says it (test/xo-holder.test.js). Only a look that
+// answered said it, so a holder cut off from its cluster stopped naming the
+// cluster it holds, and the owner's Machines list could not say which
+// hypervisor that machine was for.
+test('the cluster’s own machine says so before its first look and while its cluster does not answer', async () => {
+  const record = { ...recordFor('10.69.10.10:8006', null), trust: 'public' };
+  const down = () => ({ get: async () => { throw new Error('connect ECONNREFUSED 10.69.10.10:8006'); } });
+  const it = new PvePools({ now: () => NOW, holderFor: record.address, api: /** @type {any} */ (down), ...fast });
+  it.adopt(vaultWith(record));
+  assert.equal(it.report()[0].holder, true, 'before its first look');
+  await it.refresh();
+  const [seen] = it.report();
+  assert.equal(seen.reachable, false);
+  assert.equal(seen.holder, true, 'while the cluster does not answer');
+  const laptop = new PvePools({ now: () => NOW, api: /** @type {any} */ (down), ...fast });
+  laptop.adopt(vaultWith(record));
+  await laptop.refresh();
+  assert.equal(laptop.report()[0].holder, undefined, 'a box that is not it never says so');
+});
+
 // BEHIND THE EDGE ROUTER, while one is up (docs/proxmox.md, "The edge
 // router"): a machine made on the default network goes on the router's LAN,
 // whose rules hold it to the internet, so it is made there even with the
