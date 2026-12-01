@@ -197,7 +197,7 @@ Every setting is in `src/fleet/host/config.js`. Six are worth calling out:
   sidecar starting rather than being read as `off`.
 - **`FLEETWRIGHT_ADMINS` names the first admins this box pins**
   ([`signed-intents.md`](signed-intents.md#pinned-admins)), by fleet address,
-  comma-separated: the people it takes reboot, `upgrade apply`, update, a new
+  comma-separated: the people it takes reboot, `upgrade apply` or `held`, update, a new
   release channel or sandbox image, and restoring somebody else's work from,
   whatever the coordinator says about who is an admin. Read when the sidecar
   starts and nobody is pinned yet; after that the record beside the host key

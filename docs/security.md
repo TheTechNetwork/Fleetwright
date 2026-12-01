@@ -968,7 +968,7 @@ which is worse than it sounds: the minter lists keys for whoever the
 coordinator says is in the fleet, so a throwaway account it lists signs as
 itself. A box can therefore **pin its own admins** (`pinned-admins.js`,
 `signed-intents.md` "Pinned admins"): once it pins anybody, `reboot`,
-`upgrade apply`, `update`, a new `channel` or `sandbox` image and a `restore`
+`upgrade apply` or `held`, `update`, a new `channel` or `sandbox` image and a `restore`
 of somebody else's work need one of their signatures or delegations, whatever
 the coordinator says. The first pin is set on the box by its operator
 (`FLEETWRIGHT_ADMINS`, `fleetwright-sidecar pin-admin` as the sidecar's own
@@ -984,6 +984,18 @@ git checkout, a session runs as the account that owns `pinned-admins.json`
 and can reset or rewrite it. And a box that is itself a virtual machine can
 still be rebooted or deleted through the hypervisor's token (`vmctl`,
 `xoact`), which never reaches its sidecar.
+
+**What the upgrades grant reaches now includes held-back packages.** The same
+sudoers rule that starts the system upgrade also starts
+`fleetwright-upgrade-held.service` (protocol 24), which upgrades what
+`apt-get upgrade` keeps back and so may install new dependencies and remove
+packages. The service user chooses only which held-back packages to name and
+which plan id to send: root takes every name from apt's own answer of what is
+held back, refuses anything else, and works the plan out again, so the
+request cannot add a package apt was not already offering, an option, or a
+plan other than the one a person was shown and confirmed on a phone
+(`install/fleetwright-upgrade-held`, `test/upgrade-held.test.js`). A box whose
+operator wants none of this answers no to the upgrades grant, as before.
 *Falsify:* on a box with the switch set, send it an unsigned `start`, one signed
 by a key the minter does not list, one carrying a delegation that covers another
 session, or one carrying a delegation its maker revoked; `sidecar.js` must refuse
