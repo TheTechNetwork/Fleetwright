@@ -288,9 +288,13 @@ test('a full store of spent push allowances still fits in one Durable Object val
   core.restorePushLimits({
     pushes: Array.from({ length: FILL_CAP }, (_, i) => [String(i).padStart(260, 'e'), hour]),
     poolsLost: Array.from({ length: FILL_CAP }, (_, i) => [`${String(i).padStart(254, 'e')}\n${'a'.repeat(265)}`, now]),
+    storageLost: Array.from({ length: FILL_CAP }, (_, i) => [
+      `${String(i).padStart(254, 'e')}\n${'a'.repeat(279)}\n${'s'.repeat(65)}`,
+      { at: now, name: 'n'.repeat(80), open: true, hosts: Array.from({ length: 4 }, (_, h) => String(h).padStart(64, 'h')) },
+    ]),
   });
   const kept = core.serialisePushLimits();
-  assert.ok(kept.pushes.length < FILL_CAP && kept.poolsLost.length < FILL_CAP, 'the store took every row it was given, so it has no ceiling');
+  assert.ok(kept.pushes.length < FILL_CAP && kept.poolsLost.length < FILL_CAP && kept.storageLost.length < FILL_CAP, 'the store took every row it was given, so it has no ceiling');
   const bytes = new TextEncoder().encode(JSON.stringify(kept)).length;
   assert.ok(bytes < DO_VALUE_LIMIT, `a full store of push allowances is ${bytes} bytes, which does not fit in a DO value`);
 });

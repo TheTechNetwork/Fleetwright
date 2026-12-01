@@ -321,3 +321,143 @@ test('what setup learned about a watchdog outlives the setup and a deploy, and g
   core.revokeClient(eli.id);
   assert.deepEqual(core.serialiseXoWatchdogs(), []);
 });
+
+// STORAGE, beside the pools. Asked for: "Just like we have the reconnect
+// watchdog for pools have watchdog for hosts followed by sr[s]", and for
+// storage "Both, and a button too". The box lists a storage repository it
+// can see some connections of unplugged (`xo[].storage`, `storageFor`); the
+// coordinator says it once it has been out for fifteen minutes, longer than
+// the watchdog's three and its first tries, with the same Reconnect, and
+// says it is back when a box that saw it out sees it connected.
+
+/** How long storage must be out before it is news: fifteen minutes, as asked. */
+const STORAGE_LOST_AFTER_MS = 15 * 60_000;
+
+/** A look that found `tn-nfs` unplugged on 1 of its 3 hosts, `storageFor` ago, every pool showing. */
+const unplugged = (/** @type {string} */ owner, /** @type {number} */ storageFor, /** @type {any} */ extra = {}) => ({
+  ...there(owner),
+  storage: [{ id: 'sr-1', name: 'tn-nfs', out: 1, of: 3 }],
+  storageFor,
+  ...extra,
+});
+const storageSaid = (/** @type {any} */ core, /** @type {string} */ event) => core.events.filter((/** @type {any} */ e) => e.event === event);
+
+test('storage out for fifteen minutes is said once an hour, with Reconnect where it can be pressed', async () => {
+  const { core, sent, clock, frame, reached } = await fleet({ deb14: null, 'rpi-7550': null, 'aaa-sam': SAM });
+  // The watchdog plugs it after three minutes and tries again after that.
+  await frame('deb14', [unplugged(ELI, STORAGE_LOST_AFTER_MS - 1)]);
+  assert.equal(sent.length, 0, 'said before fifteen minutes were up');
+  // A box Sam enrolled cannot put Eli's storage on Eli's phone, and a look
+  // that did not reach Xen Orchestra says nothing about its storage.
+  await frame('aaa-sam', [unplugged(ELI, 60 * 60_000)]);
+  await frame('rpi-7550', [unplugged(ELI, 60 * 60_000, { reachable: false })]);
+  assert.equal(sent.length, 0, `said from a look that does not count: ${sent[0]?.message.body}`);
+
+  await frame('deb14', [unplugged(ELI, STORAGE_LOST_AFTER_MS)]);
+  await frame('rpi-7550', [unplugged(ELI, STORAGE_LOST_AFTER_MS + 5_000)]);
+  assert.equal(sent.length, 1, `one repository seen by two boxes was said ${sent.length} times`);
+  assert.equal(sent[0].message.title, 'tn-nfs is disconnected');
+  assert.equal(
+    sent[0].message.body,
+    'Xen Orchestra at xo.lan has not had tn-nfs connected on 1 of its 3 hosts for 15 minutes, as deb14 sees it. Reconnect plugs it in again.',
+  );
+  assert.deepEqual(sent[0].message.data, { kind: 'storage-lost', name: 'storage-lost-xo.lan', hostId: 'deb14', address: 'xo.lan' });
+  assert.equal(sent[0].message.category, 'fleet.pool.reconnect', 'the admin was given nothing to press');
+  assert.equal(sent[0].message.drawnByApp, true);
+  assert.deepEqual(reached(sent[0]), [ELI]);
+  assert.deepEqual(storageSaid(core, 'xo.storage-lost').map((e) => [e.actor, e.name, e.text]), [[ELI, 'xo.lan', sent[0].message.body]]);
+
+  clock.now += 59 * 60_000;
+  await frame('deb14', [unplugged(ELI, 75 * 60_000)]);
+  assert.equal(sent.length, 1, 'said again inside the hour');
+  clock.now += 60_000;
+  await frame('rpi-7550', [unplugged(ELI, 76 * 60_000, { storage: [{ id: 'sr-1', name: 'tn-nfs', out: 3, of: 3 }] })]);
+  assert.equal(sent.length, 2, 'storage still out an hour later is said again');
+  assert.equal(sent[1].message.body, 'Xen Orchestra at xo.lan has not had tn-nfs connected on any of its 3 hosts for 15 minutes, as rpi-7550 sees it. Reconnect plugs it in again.');
+});
+
+test('storage back is said once, by a box that saw it out, from a look where every pool shows', async () => {
+  const { core, sent, frame } = await fleet({ deb14: null, 'rpi-7550': null, 'aaa-old': null });
+  await frame('deb14', [unplugged(ELI, STORAGE_LOST_AFTER_MS)]);
+  assert.equal(sent.length, 1);
+  // Listing nothing is not evidence: a box from before storage was read
+  // lists nothing ever, and one whose pool is missing cannot see its storage.
+  await frame('aaa-old', [there(ELI)]);
+  await frame('deb14', [gone(ELI, 60_000)]);
+  assert.equal(sent.length, 1, `said back on no evidence: ${sent[1]?.message.body}`);
+  // A second box that saw it out, once it had been said, may say it is back.
+  await frame('rpi-7550', [unplugged(ELI, STORAGE_LOST_AFTER_MS + 60_000)]);
+  await frame('rpi-7550', [there(ELI)]);
+  await frame('deb14', [there(ELI)]);
+  assert.equal(sent.length, 2, 'the return was not said, or said twice');
+  assert.equal(sent[1].message.title, 'Storage back');
+  assert.equal(sent[1].message.body, 'tn-nfs is connected on all its hosts again.');
+  assert.deepEqual(sent[1].message.data, { kind: 'storage-back', name: 'storage-lost-xo.lan', hostId: 'rpi-7550', address: 'xo.lan' });
+  assert.equal(sent[1].message.category, undefined, 'a button on good news');
+  assert.deepEqual(core.events.filter((e) => e.event.startsWith('xo.')).map((e) => e.event), ['xo.storage-lost', 'xo.storage-back']);
+});
+
+test('several repositories out are one push, each on its own count, never on another’s', async () => {
+  const { sent, clock, frame } = await fleet({ deb14: null });
+  await frame('deb14', [unplugged(ELI, 0)]);
+  clock.now += 10 * 60_000;
+  // `storageFor` is the longest one's, and with several listed the fleet
+  // cannot tell which: iso-sr and vm-store went out just now.
+  const three = [{ id: 'sr-1', name: 'tn-nfs', out: 1, of: 3 }, { id: 'sr-2', name: 'iso-sr', out: 2, of: 3 }, { id: 'sr-3', name: 'vm-store', out: 1, of: 1 }];
+  await frame('deb14', [unplugged(ELI, 60 * 60_000, { storage: three })]);
+  assert.equal(sent.length, 0, 'said from a count that was not this repository’s');
+  clock.now += 5 * 60_000;
+  await frame('deb14', [unplugged(ELI, 60 * 60_000, { storage: three })]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].message.title, 'tn-nfs is disconnected', 'the others were said on tn-nfs’s fifteen minutes');
+  clock.now += 10 * 60_000;
+  await frame('deb14', [unplugged(ELI, 60 * 60_000, { storage: three })]);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].message.title, '2 storage repositories are disconnected');
+  assert.equal(sent[1].message.body, 'Xen Orchestra at xo.lan has not had iso-sr and vm-store connected on all of their hosts for 15 minutes, as deb14 sees it. Reconnect plugs them in again.');
+
+  await frame('deb14', [there(ELI)]);
+  assert.equal(sent[2].message.body, 'tn-nfs, iso-sr and vm-store are connected on all their hosts again.');
+});
+
+test('a member’s storage reaches them and the admins, a few repositories an hour, and nothing of a PBD’s', async () => {
+  const { core, sent, frame, reached } = await fleet({ 'aaa-sam': SAM });
+  // A box that sent more than it should: only the counts and the name are read.
+  const leaky = { id: 'sr-1', name: 'tn-iscsi', out: 1, of: 2, device_config: { chapsecret: 'not-a-real-chap-secret' }, otherConfig: { note: 'not-a-real-chap-secret' } };
+  await frame('aaa-sam', [unplugged(SAM, 60 * 60_000, { storage: [leaky] })]);
+  assert.deepEqual(sent.flatMap(reached).sort(), [ELI, SAM]);
+  const to = (/** @type {string} */ who) => sent.find((p) => reached(p).includes(who))?.message;
+  assert.equal(to(ELI)?.category, 'fleet.pool.reconnect');
+  assert.equal(to(SAM)?.category, undefined, 'a member was given a button they cannot use');
+  assert.doesNotMatch(JSON.stringify({ sent, events: core.events, saved: core.serialisePushLimits() }), /not-a-real-chap-secret/);
+  assert.equal(core.recentEvents({ email: KIM, admin: false }).filter((e) => e.event === 'xo.storage-lost').length, 0, 'another member’s feed has it');
+
+  // The repositories are the box's word, and every push reaches the admin.
+  const said = () => sent.filter((p) => p.message.data.kind === 'storage-lost' && reached(p).includes(SAM)).length;
+  await frame('aaa-sam', Array.from({ length: 20 }, (_, i) => unplugged(SAM, 60 * 60_000, { address: `xo${i}.lan` })));
+  assert.equal(said(), 8, 'the hour’s eight were not the bound');
+});
+
+test('storage said to be out keeps its quiet and its recovery across a rebuild', async () => {
+  const { core, frame } = await fleet({ deb14: null });
+  await frame('deb14', [unplugged(ELI, STORAGE_LOST_AFTER_MS)]);
+  const saved = JSON.parse(JSON.stringify(core.serialisePushLimits()));
+  assert.equal(saved.storageLost.length, 1);
+
+  const after = await fleet({ deb14: null });
+  after.core.restorePushLimits(saved);
+  await after.frame('deb14', [unplugged(ELI, STORAGE_LOST_AFTER_MS + 60_000)]);
+  assert.equal(after.sent.length, 0, 'a rebuild said it again inside the hour');
+  await after.frame('deb14', [there(ELI)]);
+  assert.equal(after.sent[0]?.message.title, 'Storage back', 'a rebuild forgot the recovery was still to be said');
+
+  // Rows a stranger might have written: no SR in the key, a name with a
+  // line break, a time that has not happened.
+  const bad = await fleet({ deb14: null });
+  bad.core.restorePushLimits({ storageLost: [
+    [`${ELI}\nxo.lan`, { at: bad.clock.now, name: 'tn-nfs', open: true, hosts: ['deb14'] }],
+    [`${ELI}\nxo.lan\nsr-1`, { at: bad.clock.now, name: 'tn\nnfs', open: true, hosts: ['deb14'] }],
+    [`${ELI}\nxo.lan\nsr-1`, { at: bad.clock.now + 60_000, name: 'tn-nfs', open: true, hosts: ['deb14'] }],
+  ] });
+  assert.deepEqual(bad.core.serialisePushLimits().storageLost, []);
+});
