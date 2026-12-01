@@ -2886,7 +2886,8 @@ as an install's, which would also make a VM. Then:
    type (an `LVM2_member` is a disk of LVM, whose volumes this does not open),
    one that would not open with mount's words, or one with no `/opt/xo`.
    Xen Orchestra is known by the link `/opt/xo/xo-server`, by
-   `/opt/xo/xo-builds`, or by Fleetwright's `/opt/xo-installer`. The link is
+   `/opt/xo/xo-builds`, or by `/opt/xo-installer`, where Fleetwright's install
+   and the fork's `xo-remote-deploy.sh` both put the installer. The link is
    absolute, so it is tested as a link and never followed: followed on the
    pool master it points at nothing, and the prebuilt image `xo-vm-import.sh`
    brings, whose installer is in `/opt/XenOrchestraInstallerUpdater`, was

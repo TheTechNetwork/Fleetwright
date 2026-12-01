@@ -54,9 +54,10 @@ done
 [[ $EUID -eq 0 ]] || fail "it changes xo-server's files and restarts it, so it runs as root."
 [[ -f "$PLUGIN/package.json" && -f "$PLUGIN/index.js" ]] || fail "the plugin is not beside this script, in $PLUGIN. Copy the whole xo-plugin directory."
 
-# THE INSTALLER, where Fleetwright puts it or where the prebuilt image that
-# xo-vm-import.sh brings keeps it. The second has no bundled plugins, so it is
-# found to say so: an update replaces the build and the watchdog with it.
+# THE INSTALLER, where Fleetwright and the fork's xo-remote-deploy.sh put it,
+# or where the prebuilt image that xo-vm-import.sh brings keeps it. That one
+# has no bundled plugins, so it is found to say so: an update replaces the
+# build and the watchdog with it.
 if [[ -z "$INSTALLER" ]]; then
     for dir in /opt/xo-installer /opt/XenOrchestraInstallerUpdater; do
         if [[ -f "$dir/xo-install.cfg" ]]; then INSTALLER=$dir; break; fi

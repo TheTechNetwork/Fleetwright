@@ -297,8 +297,9 @@ for p in $(lsblk -lnpo NAME "$dev" 2>/dev/null); do
   # /opt/xo/xo-server IS A LINK, and an absolute one: the installer makes it
   # with \`ln -sfn /opt/xo/xo-builds/<build>/packages/xo-server\`. Tested with
   # -e, it was followed on the pool master, where /opt/xo is not, and never
-  # matched; only a Fleetwright install's /opt/xo-installer did. The prebuilt
-  # image xo-vm-import.sh brings keeps its installer in
+  # matched; only an /opt/xo-installer did, which Fleetwright's install and
+  # the fork's xo-remote-deploy.sh both make. The prebuilt image
+  # xo-vm-import.sh brings keeps its installer in
   # /opt/XenOrchestraInstallerUpdater, so a Xen Orchestra installed that way
   # was "not found" on a disk that held it. The link itself, or the builds it
   # points into, are what say it is here.
