@@ -12,6 +12,18 @@
 #
 #   podman build -t fleetwright-session:latest -f sandbox/Containerfile sandbox/
 
+# ORDERED BY HOW OFTEN EACH LAYER CHANGES, slowest first, because a change
+# rebuilds its own layer and every one after it. And an ARG is in the
+# environment of every RUN after it, so a new value of one rebuilds every RUN
+# below it whether that RUN reads it or not. So: the base and its packages, the
+# settings that never change, the browser and bubblewrap (hundreds of megabytes,
+# and they change only with Debian), then the pinned CLIs that Renovate bumps
+# (the engines, then Claude Code), then this directory's own scripts, which
+# change most. Before, CLAUDE_VERSION was declared above the browser, so every
+# Claude Code bump downloaded Chromium again, and an edit to hook.mjs installed
+# Chromium and both engines again. test/session-image-layers.test.js holds the
+# order.
+#
 FROM debian:13-slim
 
 # ca-certificates for the API, git for the work, ripgrep because Claude Code
@@ -49,20 +61,6 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
     && apt-get update \
     && apt-get install -y --no-install-recommends gh \
     && rm -rf /var/lib/apt/lists/*
-
-# The CLI. Pinned to a VERSION, not to `latest`, which was the default here and
-# is not a pin at all: two hosts building a week apart got different images, and
-# "reproducible" quietly meant "whatever npm had that morning".
-#
-# 2.1.234 is the version whose credentials handling is known to work in this
-# image — confirmed on a box with `claude auth status --json` returning
-# loggedIn: true from a seeded volume. Bumping it is a one-line change and a
-# rebuild, which is the point.
-#
-# renovate: datasource=npm depName=@anthropic-ai/claude-code
-ARG CLAUDE_VERSION=2.1.332
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" \
-    && npm cache clean --force
 
 # --- the two dialogs that MUST be pre-empted --------------------------------
 #
@@ -102,52 +100,6 @@ RUN printf '%s\n' '{' \
     '  "remoteControlAtStartup": true' \
     '}' > /etc/fleetwright-session/settings.json
 
-# The SessionStart hook, talking to the per-session unix socket rather than a
-# shared HTTP port: the socket the container can reach determines which session
-# it is, so it cannot report against anyone else's. See docs/hook-socket.md.
-COPY hook.mjs /usr/local/lib/fleetwright-session-hook.mjs
-# agent-session-hook is the name from before the rename. The entrypoint
-# rewrites a persisted settings.json to the new name when it starts, and this
-# covers a session whose hooks fire before it has.
-RUN printf '#!/bin/sh\nexec node /usr/local/lib/fleetwright-session-hook.mjs "$@"\n' > /usr/local/bin/fleetwright-session-hook \
-    && chmod +x /usr/local/bin/fleetwright-session-hook \
-    && ln -s fleetwright-session-hook /usr/local/bin/agent-session-hook
-
-# The engine runner: what a session's pane runs when its member's engine is
-# not Claude Code (docs/engines.md). On the same socket as the hook above,
-# which is where it reports how a turn ended and asks for the engine's
-# sign-in. One file with no imports of the release's, for the reason the
-# hook is one: this image is built from this directory alone.
-#
-# It is here on every image and runs nothing by being here. The engines
-# themselves are not: see WITH_ENGINES below.
-COPY engine.mjs /usr/local/lib/fleetwright-engine.mjs
-RUN printf '#!/bin/sh\nexec node /usr/local/lib/fleetwright-engine.mjs "$@"\n' > /usr/local/bin/fleetwright-engine \
-    && chmod +x /usr/local/bin/fleetwright-engine
-
-# The credential broker's client, on the same socket and for the same reason.
-# Tokens are no longer written into this image's environment — a session ASKS,
-# and gets whatever is current rather than whatever was current when it started.
-# See docs/credential-broker.md.
-COPY credential.mjs /usr/local/lib/agent-credential.mjs
-RUN printf '#!/bin/sh\nexec node /usr/local/lib/agent-credential.mjs "$@"\n' > /usr/local/bin/fleet-cred \
-    && printf '#!/bin/sh\nexec node /usr/local/lib/agent-credential.mjs "$@"\n' > /usr/local/bin/git-credential-fleet \
-    && printf '#!/bin/sh\nexec node /usr/local/lib/agent-credential.mjs secret-value "$@"\n' > /usr/local/bin/fleet-secret \
-    && chmod +x /usr/local/bin/fleet-cred /usr/local/bin/git-credential-fleet /usr/local/bin/fleet-secret
-
-# `gh` and `wrangler` read their token from the environment and speak no
-# credential-helper protocol, so they get a PATH shim instead: fetch, export for
-# ONE process, exec the real thing. The token never enters the session's own
-# environment, and each invocation gets whatever is current.
-COPY tool-shim.sh /usr/local/lib/agent-tool-shim.sh
-RUN set -e; \
-    for pair in gh:github wrangler:cloudflare; do \
-      tool="${pair%%:*}"; provider="${pair##*:}"; \
-      sed -e "s/@TOOL@/$tool/g" -e "s/@PROVIDER@/$provider/g" \
-        /usr/local/lib/agent-tool-shim.sh > "/usr/local/bin/$tool"; \
-      chmod +x "/usr/local/bin/$tool"; \
-    done
-
 # A BROWSER, WHEN THE IMAGE IS BUILT WITH ONE.
 #
 # THE RULE ABOVE STILL STANDS, and this is the argued exception rather than the
@@ -181,6 +133,23 @@ RUN if [ "$WITH_CHROMIUM" = "1" ]; then \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
+# BUBBLEWRAP, FOR CODEX. In a session that asks first Codex runs every
+# command inside it, and looks for it on PATH at every start. With none
+# there it falls back to a copy it carries and says so as an error, on its
+# error output, which a session passes on: "Codex could not find bubblewrap
+# on PATH" was the first line in every Codex pane. The distribution's own
+# is what Codex asks for, is not setuid, and adds nothing a session could
+# not already do. Whether it can make its namespaces inside the session's
+# container is asked in CI on the image this builds (sandbox.yml).
+#
+# Declared here, the first layer that reads it, rather than beside the engines
+# below: that is where the variant starts.
+ARG WITH_ENGINES=0
+RUN if [ "$WITH_ENGINES" = "1" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends bubblewrap \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
 # THE OTHER ENGINES ARE A VARIANT TOO, and for the same reason the browser
 # is: nobody pays for a capability they do not use. A box that runs Codex or
 # OpenCode builds this image with them and says so
@@ -194,28 +163,102 @@ RUN if [ "$WITH_CHROMIUM" = "1" ]; then \
 # the adapters were written against: the app-server bindings Codex generates
 # for itself, and the OpenCode that the step 1 probe ran.
 #
+# WHAT IS LEFT BEHIND IS REMOVED IN THE SAME STEP, so the space is freed
+# rather than hidden under a later layer. Measured by image-size.yml, where
+# this image was 880 MB larger than the minimal one:
+#
+#   OPENCODE'S OTHER BUILD, 216 MB. Its install script links the build it
+#     picks for the CPU it runs on into opencode-ai/bin/opencode.exe, and that
+#     file is what runs from then on. npm installs every package whose os and
+#     cpu match, and on x64 that is two (the normal build and the "baseline"
+#     one for CPUs without AVX2), neither of which is read again. Removed;
+#     the linked file keeps the chosen one. A box without AVX2 loses nothing
+#     by it: the choice was already made here, on the builder's CPU.
+#
+#   CODEX'S VOICE, 53 MB: a voice host and the GStreamer libraries it loads.
+#     A session container has no microphone and no speaker.
+#
+# A global install keeps each package's optional dependencies under its own
+# node_modules, which is the only place these are removed from: a pattern at
+# the top would also match opencode-ai itself.
+#
+# Both engines are asked for their version before the step ends, so a
+# removal that broke either fails the build here, and sandbox.yml then runs
+# each one for real.
+#
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.172.0
 # renovate: datasource=npm depName=opencode-ai
 ARG OPENCODE_VERSION=1.19.6
-ARG WITH_ENGINES=0
 RUN if [ "$WITH_ENGINES" = "1" ]; then \
       npm install -g "@openai/codex@${CODEX_VERSION}" "opencode-ai@${OPENCODE_VERSION}" \
-      && npm cache clean --force; \
+      && npm cache clean --force \
+      && root="$(npm root -g)" \
+      && rm -rf "$root"/opencode-ai/node_modules/opencode-* \
+      && rm -rf "$root"/@openai/codex/node_modules/@openai/codex-*/vendor/*/codex-resources/voice \
+      && opencode --version \
+      && codex --version; \
     fi
 
-# BUBBLEWRAP, FOR CODEX. In a session that asks first Codex runs every
-# command inside it, and looks for it on PATH at every start. With none
-# there it falls back to a copy it carries and says so as an error, on its
-# error output, which a session passes on: "Codex could not find bubblewrap
-# on PATH" was the first line in every Codex pane. The distribution's own
-# is what Codex asks for, is not setuid, and adds nothing a session could
-# not already do. Whether it can make its namespaces inside the session's
-# container is asked in CI on the image this builds (sandbox.yml).
-RUN if [ "$WITH_ENGINES" = "1" ]; then \
-      apt-get update && apt-get install -y --no-install-recommends bubblewrap \
-      && rm -rf /var/lib/apt/lists/*; \
-    fi
+# The CLI. Pinned to a VERSION, not to `latest`, which was the default here and
+# is not a pin at all: two hosts building a week apart got different images, and
+# "reproducible" quietly meant "whatever npm had that morning".
+#
+# 2.1.234 is the version whose credentials handling is known to work in this
+# image — confirmed on a box with `claude auth status --json` returning
+# loggedIn: true from a seeded volume. Bumping it is a one-line change and a
+# rebuild, which is the point.
+#
+# renovate: datasource=npm depName=@anthropic-ai/claude-code
+ARG CLAUDE_VERSION=2.1.332
+RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_VERSION}" \
+    && npm cache clean --force
+
+# The SessionStart hook, talking to the per-session unix socket rather than a
+# shared HTTP port: the socket the container can reach determines which session
+# it is, so it cannot report against anyone else's. See docs/hook-socket.md.
+COPY hook.mjs /usr/local/lib/fleetwright-session-hook.mjs
+# agent-session-hook is the name from before the rename. The entrypoint
+# rewrites a persisted settings.json to the new name when it starts, and this
+# covers a session whose hooks fire before it has.
+RUN printf '#!/bin/sh\nexec node /usr/local/lib/fleetwright-session-hook.mjs "$@"\n' > /usr/local/bin/fleetwright-session-hook \
+    && chmod +x /usr/local/bin/fleetwright-session-hook \
+    && ln -s fleetwright-session-hook /usr/local/bin/agent-session-hook
+
+# The engine runner: what a session's pane runs when its member's engine is
+# not Claude Code (docs/engines.md). On the same socket as the hook above,
+# which is where it reports how a turn ended and asks for the engine's
+# sign-in. One file with no imports of the release's, for the reason the
+# hook is one: this image is built from this directory alone.
+#
+# It is here on every image and runs nothing by being here. The engines
+# themselves are not: see WITH_ENGINES above.
+COPY engine.mjs /usr/local/lib/fleetwright-engine.mjs
+RUN printf '#!/bin/sh\nexec node /usr/local/lib/fleetwright-engine.mjs "$@"\n' > /usr/local/bin/fleetwright-engine \
+    && chmod +x /usr/local/bin/fleetwright-engine
+
+# The credential broker's client, on the same socket and for the same reason.
+# Tokens are no longer written into this image's environment — a session ASKS,
+# and gets whatever is current rather than whatever was current when it started.
+# See docs/credential-broker.md.
+COPY credential.mjs /usr/local/lib/agent-credential.mjs
+RUN printf '#!/bin/sh\nexec node /usr/local/lib/agent-credential.mjs "$@"\n' > /usr/local/bin/fleet-cred \
+    && printf '#!/bin/sh\nexec node /usr/local/lib/agent-credential.mjs "$@"\n' > /usr/local/bin/git-credential-fleet \
+    && printf '#!/bin/sh\nexec node /usr/local/lib/agent-credential.mjs secret-value "$@"\n' > /usr/local/bin/fleet-secret \
+    && chmod +x /usr/local/bin/fleet-cred /usr/local/bin/git-credential-fleet /usr/local/bin/fleet-secret
+
+# `gh` and `wrangler` read their token from the environment and speak no
+# credential-helper protocol, so they get a PATH shim instead: fetch, export for
+# ONE process, exec the real thing. The token never enters the session's own
+# environment, and each invocation gets whatever is current.
+COPY tool-shim.sh /usr/local/lib/agent-tool-shim.sh
+RUN set -e; \
+    for pair in gh:github wrangler:cloudflare; do \
+      tool="${pair%%:*}"; provider="${pair##*:}"; \
+      sed -e "s/@TOOL@/$tool/g" -e "s/@PROVIDER@/$provider/g" \
+        /usr/local/lib/agent-tool-shim.sh > "/usr/local/bin/$tool"; \
+      chmod +x "/usr/local/bin/$tool"; \
+    done
 
 # WHERE PLAYWRIGHT AND PUPPETEER LOOK. Both will otherwise download their own
 # copy on first use — inside a container that is discarded, so it downloads

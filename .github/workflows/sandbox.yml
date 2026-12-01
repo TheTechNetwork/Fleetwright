@@ -85,8 +85,13 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # ONE CACHE PER IMAGE. The three builds below shared the default
+          # scope, and each export replaces that scope's index, so the last
+          # build of a run (engines) was the only one whose layers the next run
+          # could find: the browser image installed Chromium again on every
+          # push. Each now keeps its own; the smoke job reads this one.
+          cache-from: type=gha,scope=session-minimal
+          cache-to: type=gha,mode=max,scope=session-minimal
 
       # THE SAME IMAGE WITH A BROWSER IN IT, as a separate tag rather than a
       # bigger default. Nobody pays for a capability they are not using: a box
@@ -113,8 +118,8 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta-web.outputs.tags }}
           labels: ${{ steps.meta-web.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=session-web
+          cache-to: type=gha,mode=max,scope=session-web
 
       # AND THE SAME IMAGE WITH THE OTHER ENGINES IN IT (docs/engines.md):
       # Codex and OpenCode, at the versions the Containerfile pins. A third
@@ -143,8 +148,8 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta-engines.outputs.tags }}
           labels: ${{ steps.meta-engines.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=session-engines
+          cache-to: type=gha,mode=max,scope=session-engines
 
   # THE IMAGE, RUNNING. Everything above this line proves the Containerfile
   # builds; nothing proved the thing it built works, and the difference is not
@@ -178,7 +183,7 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: fleetwright-session:smoke
-          cache-from: type=gha
+          cache-from: type=gha,scope=session-minimal
 
       # --entrypoint is overridden deliberately: tini + entrypoint.sh ends by
       # exec'ing claude, which would sit waiting for a terminal nobody is
