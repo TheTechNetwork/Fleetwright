@@ -163,13 +163,41 @@ RUN if [ "$WITH_ENGINES" = "1" ]; then \
 # the adapters were written against: the app-server bindings Codex generates
 # for itself, and the OpenCode that the step 1 probe ran.
 #
+# WHAT IS LEFT BEHIND IS REMOVED IN THE SAME STEP, so the space is freed
+# rather than hidden under a later layer. Measured by image-size.yml, where
+# this image was 880 MB larger than the minimal one:
+#
+#   OPENCODE'S OTHER BUILD, 216 MB. Its install script links the build it
+#     picks for the CPU it runs on into opencode-ai/bin/opencode.exe, and that
+#     file is what runs from then on. npm installs every package whose os and
+#     cpu match, and on x64 that is two (the normal build and the "baseline"
+#     one for CPUs without AVX2), neither of which is read again. Removed;
+#     the linked file keeps the chosen one. A box without AVX2 loses nothing
+#     by it: the choice was already made here, on the builder's CPU.
+#
+#   CODEX'S VOICE, 53 MB: a voice host and the GStreamer libraries it loads.
+#     A session container has no microphone and no speaker.
+#
+# A global install keeps each package's optional dependencies under its own
+# node_modules, which is the only place these are removed from: a pattern at
+# the top would also match opencode-ai itself.
+#
+# Both engines are asked for their version before the step ends, so a
+# removal that broke either fails the build here, and sandbox.yml then runs
+# each one for real.
+#
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.172.0
 # renovate: datasource=npm depName=opencode-ai
 ARG OPENCODE_VERSION=1.19.6
 RUN if [ "$WITH_ENGINES" = "1" ]; then \
       npm install -g "@openai/codex@${CODEX_VERSION}" "opencode-ai@${OPENCODE_VERSION}" \
-      && npm cache clean --force; \
+      && npm cache clean --force \
+      && root="$(npm root -g)" \
+      && rm -rf "$root"/opencode-ai/node_modules/opencode-* \
+      && rm -rf "$root"/@openai/codex/node_modules/@openai/codex-*/vendor/*/codex-resources/voice \
+      && opencode --version \
+      && codex --version; \
     fi
 
 # The CLI. Pinned to a VERSION, not to `latest`, which was the default here and
