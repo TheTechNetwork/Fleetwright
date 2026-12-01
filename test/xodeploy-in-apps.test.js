@@ -82,6 +82,23 @@ test('iOS: the probe’s SSH answer is what is offered, and only a machine that 
   assert.match(SCREEN, /case nil:\s*return "Can’t check"/);
 });
 
+test('iOS: a machine that could not reach it over SSH has a row that says why, in its own words', () => {
+  // The machine's reason, sent beside `reachable: false` (`said`, narrowSsh),
+  // after the verdict; without one the word is Unreachable alone, and no
+  // reason is made up (C-5). Asked for: "Couldn't reach 192.168.1.128 over
+  // SSH", from machines that reach that address over HTTPS.
+  assert.match(IOS, /let said: String\?/);
+  assert.match(SCREEN, /case false\?:\s*if let said = ssh\.said, !said\.isBlank \{ return "Unreachable: \\\(said\)" \}\s*return "Unreachable"/);
+  // Drawn, and not offered, on every screen that lists machines by their
+  // SSH answer: a no is a row as a yes is, so its reason is beside its name.
+  assert.match(SCREEN, /static func hasRow\(_ probe: Fleet\.Probe\) -> Bool \{ probe\.ssh\?\.reachable != nil \}/);
+  for (const file of ['DeployXOView', 'AddWatchdogView', 'ProxmoxThroughMachine']) {
+    const src = read(`apps/ios/Fleetwright/${file}.swift`);
+    assert.match(src, /Button \{ choose\(probe\) \} label: \{ probeRow\(probe\) \}[\s\S]{0,80}\} else if DeployWords\.hasRow\(probe\) \{/, file);
+    assert.doesNotMatch(src, /else if probe\.ssh\?\.reachable == true/, file);
+  }
+});
+
 test('iOS: the host key is asked about every time, and Install waits for the answer and both passwords', () => {
   assert.match(SCREEN, /Toggle\(isOn: \$matched\)/);
   assert.match(SCREEN, /\.disabled\(busy \|\| !matched \|\| rootPassword\.isEmpty \|\| !DeployWords\.adminPasswordOK\(adminPassword\)\)/);

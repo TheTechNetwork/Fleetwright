@@ -1979,6 +1979,15 @@ struct Fleet {
             let deploy: Bool?
             /// What it lacks to install with, by name.
             let missing: [String]?
+            /// WHY IT COULD NOT REACH IT, one printable line of at most 160
+            /// characters: ssh-keyscan's own words ("connect to host … port
+            /// 22: Connection refused") or that nothing answered in 5
+            /// seconds. Sent only beside `reachable: false` (`narrowSsh`).
+            /// It exists because "Couldn't reach … over SSH" named no
+            /// machine and no reason, in a fleet where some of them reached
+            /// the same address over HTTPS. Nil is a box or coordinator from
+            /// before it, and the row then says Unreachable alone.
+            let said: String?
 
             /// One host key, as OpenSSH names its type and prints its
             /// fingerprint (`SHA256:` and unpadded base64), and the same

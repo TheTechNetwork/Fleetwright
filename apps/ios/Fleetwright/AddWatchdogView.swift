@@ -180,9 +180,10 @@ struct AddWatchdogView: View {
                 if DeployWords.canInstall(probe) {
                     Button { choose(probe) } label: { probeRow(probe) }
                         .disabled(job != nil)
-                } else if probe.ssh?.reachable == true {
+                } else if DeployWords.hasRow(probe) {
                     // Said, and not offered (C-2): it reached the pool
-                    // master, and cannot do this from there.
+                    // master and cannot do this from there, or it could not
+                    // reach it, and the row says why.
                     probeRow(probe)
                 }
             }
