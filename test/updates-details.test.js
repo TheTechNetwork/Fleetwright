@@ -36,7 +36,11 @@ The product is Fleetwright now.
 
 /**
  * A box laid out the way the deb leaves one — current → releases/<v> — with an
- * apt-cache on PATH that answers `policy` as told.
+ * apt-cache on PATH that answers `policy` as told, and an apt and an apt-get
+ * that have nothing waiting. THE OPERATING SYSTEM'S PACKAGES ARE THIS BOX'S
+ * TOO: without the two, `apt list --upgradable` and `apt-get -s` were the
+ * machine running the suite, and a CI runner with kernel packages held back
+ * put a paragraph about them between the lines this test reads.
  */
 function aptBox(installed, candidate) {
   const base = mkdtempSync(path.join(tmpdir(), 'updates-details-'));
@@ -49,6 +53,10 @@ function aptBox(installed, candidate) {
   mkdirSync(bin);
   writeFileSync(path.join(bin, 'apt-cache'), `#!/bin/sh\ncat <<'EOF'\n${POLICY(installed, candidate)}EOF\n`);
   chmodSync(path.join(bin, 'apt-cache'), 0o755);
+  writeFileSync(path.join(bin, 'apt'), "#!/bin/sh\necho 'Listing...'\n");
+  writeFileSync(path.join(bin, 'apt-get'), "#!/bin/sh\necho '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.'\n");
+  chmodSync(path.join(bin, 'apt'), 0o755);
+  chmodSync(path.join(bin, 'apt-get'), 0o755);
   const oldPath = process.env.PATH;
   process.env.PATH = `${bin}:${oldPath}`;
   return {
