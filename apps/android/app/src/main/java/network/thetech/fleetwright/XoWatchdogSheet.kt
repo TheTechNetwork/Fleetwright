@@ -262,6 +262,8 @@ internal fun XoWatchdogSheet(settings: Settings, xoAddress: String, startPoolMas
             }
             waitingOn != null -> {
                 SectionHead("Is that ${waitingOn.hostId}'s key?")
+                // SAID BEFORE THE PASSWORD GOES, by a machine that does it.
+                if (XoWatchdog.unprotects(waitingOn.setup)) Hint(XoWatchdog.UNPROTECT, color = Design.Palette.ink.now)
                 Hint("First time using ${waitingOn.hostId}. On it, run `fleetwright-sidecar identity` and check it shows this:")
                 SelectionContainer {
                     Text(PhoneVault.fingerprint(waitingOn.setup.hostKey!!), style = Design.Style.title, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)

@@ -110,6 +110,18 @@ internal object XoWatchdog {
      */
     fun whatHappens(xo: String): String = "Xen Orchestra at $xo goes offline for 1 to 2 minutes."
 
+    /**
+     * What a machine that says `watchdog-unprotect` in `begin`'s `can` does
+     * with a VM whose "Protect from accidental shutdown" is on: lifted for
+     * the add, and put back as it was. Said only for that machine, since an
+     * older one stops at the shutdown instead (C-5). The same sentence on
+     * iOS (WatchdogWords.unprotect).
+     */
+    const val UNPROTECT = "If its VM is protected from shutdown, that is turned off for this and turned back on after."
+
+    /** Whether the machine that began this job lifts a protected VM's block and puts it back. */
+    fun unprotects(setup: Fleet.Setup): Boolean = "watchdog-unprotect" in setup.can
+
     /** The footer says the result; the custody is behind the disclosure. */
     const val PASSWORD_FOOTER = "Used once and not stored."
     fun custody(host: String): String =
