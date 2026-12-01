@@ -66,3 +66,14 @@ test('iOS: a node that listed nothing is said in its own words, from its error o
   assert.match(IOS_ADD, /private func readChoices\(\) async \{[\s\S]*?ProxmoxSSH\.runSaying\([\s\S]*?\} else if let said = ProxmoxSSH\.lastSaid\(err\) \{\s*(?:\/\/[^\n]*\n\s*)*choicesText = ProxmoxWords\.choicesSaid\(said\)/);
   assert.match(IOS_ADD, /static func choicesSaid\(_ said: String\) -> String \{ "The node didn’t list them: \\\(said\)\. Type them in, or leave them empty\." \}/);
 });
+
+test('Android: a node that listed nothing is said in its own words, the same as iOS', () => {
+  // Kept apart from what is parsed.
+  assert.match(ANDROID_SSH, /val err = IOUtils\.readFully\(cmd\.errorStream\)/);
+  assert.match(ANDROID_SHEET, /suspend fun readChoices\(\) \{[\s\S]*?ProxmoxSsh\.runSaying\([\s\S]*?val said = ProxmoxSsh\.lastSaid\(err\)[\s\S]*?else if \(said != null\) choicesText = ProxmoxWords\.choicesSaid\(said\)/);
+  // One sentence on both phones.
+  const ios = /static func choicesSaid\(_ said: String\) -> String \{ "(.*)" \}/.exec(IOS_ADD)?.[1].replace('\\(said)', '<said>');
+  const android = /fun choicesSaid\(said: String\) = "(.*)"/.exec(ANDROID_SHEET)?.[1].replace('$said', '<said>');
+  assert.ok(ios);
+  assert.equal(android, ios);
+});
