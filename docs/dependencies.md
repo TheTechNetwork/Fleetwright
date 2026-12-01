@@ -268,6 +268,7 @@ pins itself*).
 | Images CI runs | `docker run … debian:<n>` in workflows, `FROM` in each Containerfile | docker | none; tags by number, never codename |
 | Claude Code, nvm, Renovate itself | annotated where they are written | npm, GitHub releases | none |
 | The sandbox's Node line | `ARG NODE_MAJOR` in `sandbox/Containerfile` | node-version, even majors only | none |
+| reverse-api-engineer, on the browser image | `ARG REVERSE_API_VERSION` in `sandbox/Containerfile` | pypi | none: the Playwright MCP it starts is the version it pins, read from it when the image is built. Its Python dependencies are what pip resolves for that version that day, as the engines' npm dependencies are |
 | Sentry for iOS | `packages:` in `apps/ios/project.yml` | GitHub releases | none |
 | Gradle | the wrapper's properties | gradle-wrapper | `distributionSha256Sum`, which Renovate moves with it |
 
