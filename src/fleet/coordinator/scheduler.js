@@ -863,9 +863,18 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
   });
 
   // --- new work: filter, rank, tie-break ------------------------------------
+  // A QUESTION ABOUT ONE NAMED BOX is not work for it. `health` and `updates`
+  // ask a box about itself and leave nothing on it, so the box named is asked
+  // whatever it runs: the pool's own machine, which runs no sessions, one
+  // that is full, and one that is degraded, which is when its health is most
+  // worth asking. They came through the new-work path below and were held to
+  // it: Check for updates on a pool's own machine answered that it "runs no
+  // sessions", which was true and no answer, and its updates could never be
+  // looked at from the app.
+  const question = (verb === 'health' || verb === 'updates') && Boolean(preferHost);
   // THE POOL'S OWN MACHINE, named: refused as what it is, before anything
   // about the rest of the fleet (registry.js, runsNoSessions).
-  if (preferHost && runsNoSessions(preferHost)) {
+  if (preferHost && runsNoSessions(preferHost) && !question) {
     return {
       kind: 'refused',
       code: 'host_unavailable',
@@ -873,7 +882,7 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
       reason: `${preferHost} is a pool's own machine. It holds the pool for the fleet and runs no sessions.`,
     };
   }
-  const candidates = registry.schedulable();
+  const candidates = question ? registry.reachable() : registry.schedulable();
   if (!candidates.length) {
     return { kind: 'refused', code: 'no_hosts', reason: describeWhyNoHosts(registry) };
   }
@@ -961,6 +970,7 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
     }
     if (verb === 'start' && !runsSessionsFor(chosen, requester)) return unsandboxed([chosen], verb);
     if (takenOn(chosen)) return nameUnavailable;
+    if (question) return { kind: 'host', host: chosen };
     if ((chosen.health?.free ?? 0) <= 0) {
       return {
         kind: 'refused',

@@ -508,6 +508,10 @@ machine ever run sessions? No".
 
 - **It is never placed.** Wherever fits passes it over, and a start named at
   it is refused with that reason (`src/fleet/coordinator/scheduler.js`).
+- **It is still asked about itself.** Check for updates and its health go to
+  it like any box's, and so do a full box's and a degraded one's: a question
+  leaves nothing on the box it asks. They were held to the rules for new work,
+  and Check for updates on it answered only that it runs no sessions.
 - **It is never degraded for having no Claude account.** Nobody links one
   there, so the zero is its ordinary state (`registry.js`, `runsNoSessions`).
   The phones say "This pool’s own machine. It holds the pool for the fleet and
