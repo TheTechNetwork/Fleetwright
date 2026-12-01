@@ -548,6 +548,24 @@ with the new answers, which asks to join and is let in again.
 A machine image built before this keeps a join script that does not read
 them; rebuild it to have them applied.
 
+**A machine that joined with updates on before the fix wrote the rule and not
+its units.** `fleetwright grant` runs the installer's grant mode, which stops
+above most of the file, and the upgrade units were laid by a function defined
+below it: the call failed, the rule went in anyway, and Apply system upgrade
+answered *Unit fleetwright-upgrade.service not found*. The units are laid
+from the grant mode itself now, and the rule only once they are there.
+
+Such a machine cannot put itself right from the app: updating Fleetwright
+from the app starts another of the units it was never given, and nothing the
+app runs has root to lay them. The pool's own machine has no login either.
+So it is made again, from the cluster's page, once a build with the fix is
+in its suite: a machine made again takes the newest build of its suite
+before it joins (UPGRADE_RUNCMD, `src/fleet/host/vm-image.js`), and it is
+that build's join script that turns the grant on. On a box somebody can log
+in to, `sudo bash /opt/fleetwright/current/install/install.sh --repair` lays
+the units for the grant it has, and so does the repair the next package
+update runs.
+
 ### Built from main
 
 > Or should we build a path for the images to use main/rolling?
