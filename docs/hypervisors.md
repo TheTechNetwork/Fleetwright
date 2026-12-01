@@ -2894,6 +2894,23 @@ before it seals anything, and Xen Orchestra's address in the seal is the one
 the phone has saved for the pool. The steps then show on the screen and the
 Lock Screen as a watchdog's, and the machine's last sentence is the result.
 
+**Why a machine could not reach it, beside its name.** Asked for, after
+"Couldn't reach 192.168.1.128 over SSH" from machines that reached the same
+address over HTTPS: *"Not all machines reach it but one has to."* The box
+knew whether the pool master's SSH server turned it away or never answered,
+and sent only no. It now sends ssh-keyscan's own words beside a no
+("connect to host 192.168.1.128 port 22: Connection refused"), or how long it
+listened ("nothing answered in 5 seconds"), the coordinator passes them on
+as one line of at most 160 characters (`narrowSsh`), and both phones list
+every machine that could not reach it, not tappable, with "Unreachable:" and
+those words. Refused is a server that is up and will not talk to that
+machine; silence is one that is off, or a network in between that drops
+port 22. A machine that could not check, or is too old to say, is named in
+the sentence above the list, as before. The same rows are on Install Xen
+Orchestra and on Proxmox VE through a machine, which ask the same question.
+The probe's own sentence, which the fleet's tools print, now says the SSH
+half after the HTTPS one.
+
 **Why the pool master's address and not Xen Orchestra's.** Asked for it, the
 obvious address to type is Xen Orchestra's, and a machine that finds Xen
 Orchestra at an address does not look for SSH there. Every machine then came

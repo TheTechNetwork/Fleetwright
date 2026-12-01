@@ -314,6 +314,19 @@ for card, because the two side by side were *"Two completely dif UIs"*:
 `test/pve-holder-in-apps.test.js` holds both pages to the one card, in the
 same place.
 
+**Each of those opens Add Proxmox VE with what it asks laid over what was
+remembered.** Asked for: *"the proxmox page doesn't store its settings
+everytime I rerun I need to reconfigure things"*. Each button opened the
+page with one or two options set (the firewall on, the edge router or the
+cluster's own machine made, or made again) and the page took that in place
+of the options it remembers: the storage, the bridge, the labs, the systems,
+the channel, the lifetime, the groups and what machines may do from chat
+went back to their defaults, were saved that way, and the run itself used
+the defaults. Now only the fields the button asks for change, and the rest
+are the person's last run. **The node's address is remembered too**, beside
+the options and on the same phone, and filled in when the page opens without
+one; an address the page is opened with wins. The root password never is.
+
 ### What its machines may do from chat
 
 Asked for: *"no way to allow updates and reboots for proxmox vms those exist
