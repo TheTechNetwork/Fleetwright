@@ -263,7 +263,10 @@ export async function probe(address, { timeoutMs = 4_000, through = null } = {})
     return { ...found, pve: await pve };
   }
   const ssh = await overSsh;
-  return { ...found, pve: await pve, ...(ssh ? { ssh: ssh.ssh } : {}) };
+  // ITS SENTENCE TOO, after the HTTPS one: "Something answered … does not
+  // look like Xen Orchestra" said nothing about the SSH server a pool
+  // master is reached through, which is the half that failed.
+  return { ...found, ...(ssh ? { text: `${found.text} ${ssh.text}`, ssh: ssh.ssh } : {}), pve: await pve };
 }
 
 /**

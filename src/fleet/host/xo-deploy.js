@@ -242,6 +242,9 @@ export async function missingTools() {
   return DEPLOY_TOOLS.filter((t) => r.stdout.split('\n').includes(t));
 }
 
+/** How long one `ssh-keyscan` listens for an answer. */
+const SCAN_MS = 5_000;
+
 /**
  * The host keys at an address, from `ssh-keyscan`.
  *
@@ -259,7 +262,7 @@ export async function missingTools() {
  * @param {string} address @param {{ timeoutMs?: number, signal?: AbortSignal }} [opts]
  * @returns {Promise<{ ok: true, keys: ReturnType<typeof parseKeyscan> } | { ok: false, missing: boolean, said: string, error: string }>}
  */
-export async function scanHostKeys(address, { timeoutMs = 5_000, signal } = {}) {
+export async function scanHostKeys(address, { timeoutMs = SCAN_MS, signal } = {}) {
   const { host, port } = sshTarget(address);
   const seconds = Math.ceil(timeoutMs / 1000);
   const r = await run('ssh-keyscan', ['-T', String(seconds), '-p', String(port), '-t', 'ed25519,ecdsa,rsa', host], { timeoutMs: timeoutMs + 3_000, signal });
@@ -317,6 +320,13 @@ export async function sshProbe(address, { signal } = {}) {
   const [scan, missing] = await Promise.all([scanHostKeys(address, { signal }), missingTools()]);
   const keys = scan.ok ? scan.keys.map((k) => ({ type: k.type, fingerprint: k.fingerprint, sha256: k.sha256 })) : [];
   const reachable = scan.ok ? true : scan.missing ? null : false;
+  // WHY IT WAS NOT REACHED, for the phone's row beside this machine: ssh-
+  // keyscan's own words when the server turned it away ("Connection
+  // refused"), and how long it listened when nothing answered. Asked for,
+  // after "Couldn't reach 192.168.1.128 over SSH" on the watchdog screen,
+  // from machines that reached the same address over HTTPS: the box knew
+  // which of the two it was, and the phone only ever heard false.
+  const said = scan.ok || scan.missing ? null : scan.said || `nothing answered in ${Math.ceil(SCAN_MS / 1000)} seconds`;
   const deploy = missing.length === 0;
   const text = !scan.ok
     ? scan.missing
@@ -327,7 +337,7 @@ export async function sshProbe(address, { signal } = {}) {
     : deploy
       ? `The SSH server at ${address} answered with ${keys.length === 1 ? 'one host key' : `${keys.length} host keys`}.`
       : `The SSH server at ${address} answered, and this machine cannot install Xen Orchestra: it has no ${missing.join(', ')}.`;
-  return { reachable: scan.ok, xo: null, tls: false, cert: null, certificate: null, version: null, ssh: { reachable, keys, deploy, missing }, text };
+  return { reachable: scan.ok, xo: null, tls: false, cert: null, certificate: null, version: null, ssh: { reachable, keys, deploy, missing, ...(said ? { said } : {}) }, text };
 }
 
 // ---------------------------------------------------------------------------
