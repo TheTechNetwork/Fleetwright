@@ -16,6 +16,34 @@ mkdir -p /work/.tools/bin
 if [ ! -f /root/.claude/settings.json ] && [ -f /etc/fleetwright-session/settings.json ]; then
   cp /etc/fleetwright-session/settings.json /root/.claude/settings.json
 fi
+# THE SKILLS THIS IMAGE CARRIES, into the session's own ~/.claude/skills, on
+# every start: the image's copy replaces the one a resumed session holds, so
+# a session on a newer image reads the newer skill. Only the image's own, by
+# name; a skill a session added itself is left alone.
+if [ -d /etc/fleetwright-session/skills ]; then
+  mkdir -p /root/.claude/skills
+  for skill in /etc/fleetwright-session/skills/*/; do
+    [ -d "$skill" ] || continue
+    name=$(basename "$skill")
+    rm -rf "/root/.claude/skills/$name"
+    cp -r "$skill" "/root/.claude/skills/$name"
+  done
+fi
+# REVERSE API ENGINEER'S HOME, on the browser image: its runs, recordings and
+# settings, kept in the session's volume beside the session's own credentials,
+# so a capture outlives one container and a stop does not throw it away. Not
+# /work: a recording holds the cookies and tokens of the site it was made on,
+# and /work is the repository a session commits from. Its settings, written
+# once and the session's to change after: the Playwright browser, because the
+# CLI's own default drives a desktop Chrome this container does not have.
+if command -v reverse-api-engineer >/dev/null 2>&1; then
+  mkdir -p /root/.claude/reverse-api
+  chmod 700 /root/.claude/reverse-api
+  [ -e /root/.reverse-api ] || ln -s /root/.claude/reverse-api /root/.reverse-api
+  if [ ! -f /root/.claude/reverse-api/config.json ]; then
+    printf '%s\n' '{' '  "agent_provider": "auto"' '}' > /root/.claude/reverse-api/config.json
+  fi
+fi
 
 # The seeded account identity, merged into the container's state file on EVERY
 # start — /root/.claude.json is part of the ephemeral container filesystem and

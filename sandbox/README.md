@@ -131,6 +131,38 @@ are set on **both** images. On the minimal one they name a binary that is not
 there — deliberately, because a tool that says "chromium is missing" is better
 than one that quietly downloads 150MB into a container about to be thrown away.
 
+### Reverse API tools, with the browser
+
+Every session on `:web` is also given an MCP server, `reverse-api`, and a
+skill that says how to use it (`skills/reverse-api-engineer/SKILL.md`). They
+drive [reverse-api-engineer](https://github.com/kalil0321/reverse-api-engineer)
+(MIT): a headless browser works through a task on a website while its traffic
+is recorded, and a model writes a client for the private API the site really
+uses. `reverse-api-mcp.mjs` is the server and says why each part is the way it
+is. In short:
+
+- **A capture runs in the background.** It takes minutes, so
+  `reverse_api_capture` and `reverse_api_engineer` start a job and return;
+  `reverse_api_status` follows it and gives the result, `reverse_api_stop`
+  ends it. One job at a time.
+- **The model is the session's own.** The CLI writes the client with Claude,
+  signed in as the session is, so a capture spends from the same account. The
+  result says what it cost.
+- **No sign-ins, no person.** The browser is the image's Chromium, headless,
+  with no profile. A site behind a captcha or a 2FA prompt cannot be captured
+  from a session, and the skill says so rather than trying.
+- **Recordings stay out of the workspace.** `~/.reverse-api` is linked into
+  the session's own volume (`/root/.claude/reverse-api`), beside the
+  credentials already there, because a recording holds the cookies and tokens
+  of the site it was made on. The generated client is copied into
+  `./scripts/<name>/` in the working directory.
+- **Nothing downloads in the session.** The Playwright MCP server the CLI
+  starts through `npx` was fetched when the image was built, into a cache no
+  volume shadows; CI starts it with no network to prove it.
+
+The minimal image carries the files and offers none of it: no registration, no
+skill, no CLI.
+
 ### What it does not confine
 
 Chromium's own sandbox needs user namespaces, which a rootless container may or

@@ -19,7 +19,7 @@ on:
   # only: a change to what is asked of the engine must be seen to pass, and
   # is no reason to publish an image nothing in which changed.
   pull_request:
-    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', '.github/workflows/sandbox.yml']
+    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', '.github/workflows/sandbox.yml']
   workflow_dispatch:
 
 concurrency:
@@ -253,6 +253,32 @@ jobs:
             chromium --headless --disable-gpu --dump-dom "data:text/html,<h1>fleetwright</h1>" 2>/dev/null | grep -q fleetwright \
               || { echo "chromium started by name, through the entrypoint, did not render a page"; exit 1; }
             echo "--- chromium started by name renders, with what the entrypoint decided ---"
+          '
+
+      # THE REVERSE API TOOLS ON THE BROWSER VARIANT, and not on the minimal
+      # image. scripts/reverse-api-smoke.mjs says what it proves: the CLI, the
+      # MCP server a session is given, the skill, and the browser half of a
+      # capture recording a page's API call. With NO NETWORK, because a
+      # session may have none and because the browser tooling was fetched
+      # when the image was built so that a session never fetches it; a run
+      # that needed the network would fail here rather than pass by
+      # downloading. Through the image's own entrypoint, which lays the skill
+      # and the CLI's home out and decides Chromium's sandbox flag. No model
+      # is asked anything.
+      - name: The reverse API tools start on the browser variant, with no network, and are absent from the minimal image
+        timeout-minutes: 10
+        run: |
+          set -eu
+          timeout 420 docker run --rm --network none \
+            -v "$PWD/scripts/reverse-api-smoke.mjs:/reverse-api-smoke.mjs:ro" \
+            fleetwright-session:web node /reverse-api-smoke.mjs
+          docker run --rm --entrypoint sh fleetwright-session:smoke -euc '
+            for tool in reverse-api-engineer fleetwright-reverse-api-mcp; do
+              if command -v "$tool" >/dev/null; then echo "the minimal image has $tool"; exit 1; fi
+            done
+            node -e "const s = require(\"/root/.claude.json\"); if (s.mcpServers) { console.error(\"the minimal image registers an MCP server\"); process.exit(1); }"
+            test ! -e /etc/fleetwright-session/skills || { echo "the minimal image carries skills for a session"; exit 1; }
+            echo "--- the minimal image has none of it ---"
           '
 
       # THE ENGINES VARIANT, RUN, for the reason the browser one is: an image
