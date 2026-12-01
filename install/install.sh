@@ -1509,7 +1509,7 @@ previous_install() {
   for d in /var/lib/fleetwright /var/lib/fleetwright-coordinator; do
     [ -d "$d" ] && FOUND+=("state     $d")
   done
-  for u in fleetwright fleetwright-sidecar fleetwright-coordinator fleetwright-upgrade fleetwright-apt-update fleetwright-package-upgrade fleetwright-apt-channel@; do
+  for u in fleetwright fleetwright-sidecar fleetwright-coordinator fleetwright-upgrade fleetwright-apt-update fleetwright-package-upgrade fleetwright-upgrade-held fleetwright-apt-channel@; do
     if [ "$PLATFORM" = macos ]; then
       [ -f "/Library/LaunchDaemons/network.thetech.$u.plist" ] && FOUND+=("service   $u")
     else
@@ -1603,6 +1603,15 @@ install_upgrade_units() {
     install -m 0755 -o root -g root "$channel_src/install/fleetwright-apt-channel" /usr/local/sbin/fleetwright-apt-channel || return 1
     install_root_unit fleetwright-apt-channel@ || return 1
   fi
+  # THE HELD-BACK DOOR: the packages `apt-get upgrade` keeps back, by a plan
+  # a person confirmed. Its script is root's and outside the app's tree for
+  # the reason the suite script's is, and it checks the hub's request against
+  # apt before anything moves (install/fleetwright-upgrade-held). Laid on
+  # every box the grant is, apt-owned or not: held-back packages are any
+  # Debian's.
+  [ -f "$SELF_DIR/install/fleetwright-upgrade-held" ] || { warn "this installer has no fleetwright-upgrade-held"; return 1; }
+  install -m 0755 -o root -g root "$SELF_DIR/install/fleetwright-upgrade-held" /usr/local/sbin/fleetwright-upgrade-held || return 1
+  install_root_unit fleetwright-upgrade-held || return 1
   systemctl daemon-reload >/dev/null 2>&1 || true
 }
 
@@ -1639,6 +1648,11 @@ write_upgrade_sudoers() {
   # it, so the hub must not wait on it. The option is part of the granted
   # line — sudo matches the whole argv — and it is the only form permitted.
   #
+  # THE SIXTH, the held-back packages, blocking like the first: nothing in it
+  # restarts the hub, and the hub reads what apt said from the journal when
+  # it fails. Like the others it takes no argument; what it upgrades is a
+  # request root checks against apt itself.
+  #
   # THE FOURTH AND FIFTH ARE ONE TEMPLATE, TWICE: fleetwright-apt-channel@ with
   # the suite as its instance. Granting the template with a wildcard would let
   # the hub name any instance, so the two the script accepts are granted as
@@ -1647,6 +1661,7 @@ write_upgrade_sudoers() {
     printf '%s ALL=(root) NOPASSWD: /usr/bin/systemctl start fleetwright-upgrade.service, ' "$RUN_USER"
     printf '/usr/bin/systemctl start fleetwright-apt-update.service, '
     printf '/usr/bin/systemctl start --no-block fleetwright-package-upgrade.service, '
+    printf '/usr/bin/systemctl start fleetwright-upgrade-held.service, '
     printf '/usr/bin/systemctl start fleetwright-apt-channel@stable.service, '
     printf '/usr/bin/systemctl start fleetwright-apt-channel@rolling.service\n'
   } > "$tmp"
@@ -1759,7 +1774,7 @@ apply_grant() { # apply_grant upgrades|reboot yes|no → 0, or 1 when a rule did
       if write_upgrade_sudoers; then
         note_grant upgrades 1
         set_env "$ENV_FILE" FLEETWRIGHT_USER "$RUN_USER"
-        ok "/etc/sudoers.d/fleetwright-upgrade — $RUN_USER may start fleetwright-upgrade, fleetwright-apt-update, fleetwright-package-upgrade and fleetwright-apt-channel@{stable,rolling}"
+        ok "/etc/sudoers.d/fleetwright-upgrade — $RUN_USER may start fleetwright-upgrade, fleetwright-apt-update, fleetwright-package-upgrade, fleetwright-upgrade-held and fleetwright-apt-channel@{stable,rolling}"
       else
         warn "the upgrade sudoers rule did not validate, so it was NOT installed"
         return 1

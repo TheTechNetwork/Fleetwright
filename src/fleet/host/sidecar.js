@@ -1952,6 +1952,11 @@ export class Sidecar {
         // it went on rendering from a fifteen-minute-old cache that said
         // otherwise, with no Apply button because the button reads the row.
         ...(r.waiting ? { waiting: r.waiting } : {}),
+        // THE HELD-BACK PLAN AS IT IS NOW, beside a refusal of `upgrade` with
+        // `held` because the plan changed: the phone shows it in the same
+        // confirmation, for the person to decide on again. Null is "nothing
+        // to show", and is carried as such.
+        ...(r.heldPlan !== undefined ? { heldPlan: r.heldPlan } : {}),
         // WHAT A REBOOT WILL COST, as data. The app asks for a fingerprint when
         // nothing is running and for the box's pin when something is, and it
         // cannot know which without being told — reading it out of the prose
@@ -3879,7 +3884,13 @@ export function toCommandLine({ verb, params, actor }) {
       // `update` sent `--restart` and worked, which is why one of the pair
       // looked fine and the other looked broken. Two mappings, one convention,
       // and nothing checked that they agreed.
-      return p.apply === 'yes' ? '/upgrade --apply' : '/upgrade';
+      //
+      // `held` is the plan id of the held-back packages a person confirmed,
+      // sixteen hex digits by the protocol's pattern, so it is safe on a
+      // command line. Both together are sent as both, for the hub to refuse:
+      // one request is one plan somebody agreed to, and choosing one of the
+      // two here would be deciding for them which.
+      return ['/upgrade', p.apply === 'yes' ? '--apply' : '', p.held ? `--held ${p.held}` : ''].filter(Boolean).join(' ');
     case 'reboot':
       // Bare `/reboot` is step one and returns the pin; pin + hostname is
       // step two. Both are `name`-typed, so neither can carry anything but

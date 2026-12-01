@@ -1,0 +1,154 @@
+#!/bin/bash
+# fleetwright-upgrade-held — upgrade the packages `apt-get upgrade` keeps back,
+# by the plan a person was shown, and only while it is still that plan.
+#
+# ROOT'S HALF OF `upgrade` WITH `held`. apt keeps back a package whose new
+# version needs another package installed or removed, and Apply system upgrade
+# runs exactly the upgrade that keeps it back, so on rpi-7550 a phone said "1
+# package can be upgraded" over a button that could never upgrade it. The hub
+# now says which packages are held back and what upgrading them would install,
+# upgrade and remove (src/core/upgrades.js, heldUpdates), a phone shows that,
+# and the person's yes comes back as the plan's id. The hub then writes a
+# request in its state directory and starts fleetwright-upgrade-held.service,
+# which runs this. The unit takes no argument and neither does this script:
+# everything it acts on is read from that request, and nothing in the request
+# is taken on its word.
+#
+# THE REQUEST, ${FLEETWRIGHT_STATE_DIR:-/var/lib/fleetwright}/upgrade-held:
+#
+#   line 1      the plan id, sixteen lowercase hex digits
+#   the rest    one package name per line, fifty at most
+#
+# WHAT THE SERVICE USER CAN INFLUENCE, stated because a grant nobody has
+# bounded is a grant nobody can review. It writes the request, and so chooses
+# which packages to name and which id to send. Each name must be one apt
+# itself says is held back right now, by the same rule the hub uses (listed by
+# `apt list --upgradable`, not moved by `apt-get -s upgrade`, not held by the
+# operator with apt-mark, and not fleetwright, which has its own door); and
+# the plan for those names is computed again here from apt, and its id must
+# be the one the request carries. So the request can only choose among
+# held-back packages, and only under the plan the person agreed to. It cannot
+# name a file, an option or anything apt was not already offering. A symlink,
+# or a file that is not the service user's, is refused before it is read, and
+# what is in it is never printed, so a request cannot make root say what is in
+# a file the service user could not read.
+#
+# THE ID, which src/core/upgrades.js (heldPlanId) computes the same way and
+# must agree with byte for byte: the plan from
+# `apt-get -s install --only-upgrade <names>`, one line per package,
+#
+#   install <name> <to>          an Inst line with no [from]: a fresh package
+#   remove <name> <from|->       a Remv line
+#   upgrade <name> <from> <to>   an Inst line with [from]: held, or a dependency moving
+#
+# sorted in byte order (LC_ALL=C), each line ending in a newline, sha256, the
+# first sixteen hex digits. test/upgrade-held.test.js runs this script and the
+# JS on one fixture and holds them to the same id.
+#
+# REFUSALS are one sentence each on stderr, which the hub reads back from the
+# journal and shows the person. The request is deleted at the end whatever
+# happened, so a request is used once.
+#
+# apt and apt-get are found on PATH, which systemd sets for the unit and the
+# tests set to stand-ins; the state directory is FLEETWRIGHT_STATE_DIR, which
+# the unit reads from /etc/fleetwright.env as the hub does.
+
+set -euo pipefail
+export LC_ALL=C
+
+if [ -n "${FLEETWRIGHT_STATE_DIR:-}" ]; then
+  STATE_DIR="$FLEETWRIGHT_STATE_DIR"
+elif [ ! -d /var/lib/fleetwright ] && [ -d /var/lib/agent-hub ]; then
+  # A box from before the rename, as config.js reads it.
+  STATE_DIR=/var/lib/agent-hub
+else
+  STATE_DIR=/var/lib/fleetwright
+fi
+REQUEST="$STATE_DIR/upgrade-held"
+PACKAGE=fleetwright
+
+refuse() { echo "fleetwright-upgrade-held: $*" >&2; exit 1; }
+
+# USED ONCE, whatever happens below: a request that outlived this run could be
+# replayed by anything that starts the unit again.
+trap 'rm -f -- "$REQUEST"' EXIT
+
+# WHOSE REQUEST. The hub's own account, from the env file the unit reads; on a
+# box whose env file does not name it, whoever owns the state directory, which
+# the installer gives to the service user.
+OWNER="${FLEETWRIGHT_USER:-$(stat -c %U -- "$STATE_DIR" 2>/dev/null || true)}"
+[ -n "$OWNER" ] || refuse "cannot tell which account the request should belong to, so it was not read."
+
+[ -e "$REQUEST" ] || [ -L "$REQUEST" ] || refuse "there is no request to upgrade held-back packages, so nothing was upgraded."
+[ ! -L "$REQUEST" ] || refuse "the request is a symlink, so it was not read and nothing was upgraded."
+[ -f "$REQUEST" ] || refuse "the request is not a regular file, so it was not read and nothing was upgraded."
+
+# OPENED, THEN CHECKED, THEN READ. The checks above are on the name and the
+# service user can swap what the name points at; what is read is the file
+# opened here, and only once it is the regular file, owned by the service
+# user, that the name was when it was checked.
+exec 3<"$REQUEST"
+opened="$(stat -L -c '%d:%i:%U:%F' /proc/self/fd/3 2>/dev/null || true)"
+named="$(stat -c '%d:%i:%U:%F' -- "$REQUEST" 2>/dev/null || true)"
+[ -n "$opened" ] && [ "$opened" = "$named" ] || refuse "the request changed while it was being opened, so it was not read and nothing was upgraded."
+case "$opened" in
+  *":$OWNER:regular file"|*":$OWNER:regular empty file") ;;
+  *) refuse "the request does not belong to $OWNER, so it was not read and nothing was upgraded." ;;
+esac
+
+# At most what fifty names and an id can be, and never echoed.
+mapfile -t LINES < <(head -c 8192 <&3)
+exec 3<&-
+[ "${#LINES[@]}" -ge 2 ] || refuse "the request names no packages, so nothing was upgraded."
+ID="${LINES[0]}"
+[[ "$ID" =~ ^[0-9a-f]{16}$ ]] || refuse "the request does not start with a plan id, so nothing was upgraded."
+NAMES=("${LINES[@]:1}")
+[ "${#NAMES[@]}" -le 50 ] || refuse "the request names more than 50 packages, so nothing was upgraded."
+for n in "${NAMES[@]}"; do
+  [[ "$n" =~ ^[a-z0-9][a-z0-9+.-]{0,99}(:[a-z0-9]+)?$ ]] || refuse "the request names something that is not a package name, so nothing was upgraded."
+done
+
+# WHAT IS HELD BACK, asked of apt here and not taken from the request.
+listed="$(apt list --upgradable 2>/dev/null | awk -F/ '/\// && !/^Listing/ { print $1 }')" \
+  || refuse "apt could not list what is upgradable, so nothing was upgraded."
+moved="$(apt-get -s upgrade 2>/dev/null | awk '$1 == "Inst" { sub(/:.*/, "", $2); print $2 }')" \
+  || refuse "apt-get could not simulate the upgrade, so nothing was upgraded."
+pinned="$(apt-mark showhold 2>/dev/null | sed 's/:.*//')" \
+  || refuse "apt-mark could not say what the operator holds, so nothing was upgraded."
+held=" "
+while IFS= read -r name; do
+  [ -n "$name" ] && [ "$name" != "$PACKAGE" ] || continue
+  # Here-strings, not pipes: under pipefail a grep -q that stops reading
+  # early fails the printf feeding it, and the name would count as held.
+  grep -qxF -- "$name" <<<"$moved" && continue
+  grep -qxF -- "$name" <<<"$pinned" && continue
+  held+="$name "
+done <<<"$listed"
+for n in "${NAMES[@]}"; do
+  case "$held" in
+    *" ${n%%:*} "*) ;;
+    *) refuse "$n is not a package apt is holding back here, so nothing was upgraded." ;;
+  esac
+done
+
+# THE PLAN, computed again and held to the id the person agreed to.
+plan="$(apt-get -s install --only-upgrade "${NAMES[@]}" 2>/dev/null)" \
+  || refuse "apt-get could not work out how to upgrade them, so nothing was upgraded."
+now="$(printf '%s\n' "$plan" | awk '
+  $1 == "Inst" && NF >= 3 {
+    if ($3 ~ /^\[/) { from = $3; sub(/^\[/, "", from); sub(/\]$/, "", from); to = $4; sub(/^\(/, "", to); sub(/\)$/, "", to); print "upgrade", $2, from, to }
+    else { to = $3; sub(/^\(/, "", to); sub(/\)$/, "", to); print "install", $2, to }
+    next
+  }
+  $1 == "Remv" && NF >= 2 {
+    from = "-"; if ($3 ~ /^\[/) { from = $3; sub(/^\[/, "", from); sub(/\]$/, "", from) }
+    print "remove", $2, from
+  }' | sort | sha256sum | cut -c1-16)"
+[ "$now" = "$ID" ] || refuse "what upgrading them would do has changed since it was shown, so nothing was upgraded. Check again to see it as it is now."
+
+# THE SAME FLAGS AS THE SYSTEM UPGRADE: noninteractive (the unit sets
+# DEBIAN_FRONTEND) and conffile prompts answered conservatively, so a package
+# that ships a changed config cannot stall an upgrade nobody is watching.
+# `install --only-upgrade`, which may install and remove what the plan said,
+# and which installs nothing that is not already on the box by name.
+apt-get -y -o Dpkg::Options::=--force-confold -o Dpkg::Options::=--force-confdef install --only-upgrade "${NAMES[@]}"

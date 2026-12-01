@@ -1,0 +1,41 @@
+[Unit]
+Description=fleetwright — upgrade the packages apt holds back, by the plan a person confirmed
+Documentation=https://github.com/TheTechNetwork/Fleetwright
+
+[Service]
+# THE DOOR FOR WHAT "APPLY SYSTEM UPGRADE" LEAVES. apt keeps back a package
+# whose new version needs another package installed or removed, and
+# fleetwright-upgrade.service runs exactly the upgrade that keeps it back, so
+# a phone said "1 package can be upgraded" over a button that could never do
+# it. This unit upgrades those packages, and only by the plan a person was
+# shown: /usr/local/sbin/fleetwright-upgrade-held reads the hub's request,
+# checks every name against what apt itself says is held back, computes the
+# plan again and refuses unless its id is the one the person agreed to.
+#
+# A oneshot as root with nothing sandboxed, for the reason the system unit
+# gives: rewriting /usr, /etc and /boot is what an upgrade is. No argument the
+# hub could widen: `systemctl start` takes none, and the script takes none.
+#
+# /etc/fleetwright.env for FLEETWRIGHT_STATE_DIR and FLEETWRIGHT_USER, the
+# hub's own: where the request is and whose it must be. Optional, because a
+# box whose env file names neither uses the defaults the hub does.
+Type=oneshot
+User=root
+Environment=DEBIAN_FRONTEND=noninteractive
+EnvironmentFile=-/etc/fleetwright.env
+# FLEETWRIGHT IS HELD FOR THE RUN, as the system unit holds it, and let go
+# afterwards; a hold the operator set is kept. The package has its own door
+# (fleetwright-package-upgrade.service), and a plan that would move it fails
+# here on the hold rather than restart the hub halfway through.
+# Its own marker in /run, so this and the system unit running at once never
+# read each other's note of whether the operator had held it first.
+ExecStartPre=-/bin/sh -c 'rm -f /run/fleetwright-upgrade-held.held; dpkg-query -W fleetwright >/dev/null 2>&1 || exit 0; if apt-mark showhold 2>/dev/null | grep -qx fleetwright; then touch /run/fleetwright-upgrade-held.held; else apt-mark hold fleetwright >/dev/null; fi'
+ExecStart=/usr/local/sbin/fleetwright-upgrade-held
+ExecStopPost=-/bin/sh -c 'if [ -e /run/fleetwright-upgrade-held.held ]; then rm -f /run/fleetwright-upgrade-held.held; elif dpkg-query -W fleetwright >/dev/null 2>&1; then apt-mark unhold fleetwright >/dev/null; fi'
+# The fifteen minutes upgrades.js waits on `systemctl start`, as the system
+# unit's.
+TimeoutStartSec=900
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fleetwright-upgrade-held
