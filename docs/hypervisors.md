@@ -2853,7 +2853,8 @@ as an install's, which would also make a VM. Then:
    and exactly one VM has it; its system disk; and that the pool master can
    open that disk at all (not on storage local to another host). Two VMs
    that could be it are refused;
-3. **stop** it with a clean shutdown, never a forced one;
+3. **stop** it with a clean shutdown, never a forced one. A VM protected
+   from shutdown has that lifted first (below);
 4. **add**: the disk plugged into the pool master's own domain, the
    filesystem holding `/opt/xo` found by mounting each read-only first, then
    mounted for writing, and `add-reconnect-watchdog.sh --no-restart` run
@@ -2883,6 +2884,26 @@ takes. The pool master's kernel is old (4.19 on XCP-ng 8.3); the filesystem
 of Debian 13's cloud image, which an install uses, has no feature it refuses
 to write (its superblock was read for this), and one that has is refused
 before anything is written, with the VM started again.
+
+*A VM protected from shutdown.* Xen Orchestra's "Protect from accidental
+shutdown", on the VM's Advanced tab, sets its `blocked_operations`, and XAPI
+then refuses a clean shutdown (OPERATION_BLOCKED). Seen from a phone, with
+the job going on to start a VM that had never stopped and calling it "shut
+down and did not start again". Asked, when it was: lift it for the add and
+put it back. **find** reads the blocks on the three operations the job runs
+(`clean_shutdown`, `shutdown` and `start`, `LIFTED_OPS`) and changes nothing;
+**stop** keeps them, then removes those keys and no others; and **start**,
+and every other way out of the job, sets each back with the value it had.
+The last sentence says it is on again, or, if putting it back failed, says
+so and where to turn it on. A machine that does this answers `begin` with
+`watchdog-unprotect` in `can`, and both phones say it while the key is
+compared, before the root password is sent: *"If its VM is protected from
+shutdown, that is turned off for this and turned back on after."* An older
+machine stops at the shutdown.
+
+A shutdown that is refused, for that or any reason, leaves the VM running,
+and the job no longer starts it: the start asks its power state first, and
+the words say it is running, as it was.
 
 On the iPhone it is **Add the reconnect watchdog**, an admin's row on the
 pool's page (`AddWatchdogView.swift`): the pool master's address, filled in
