@@ -79,6 +79,21 @@ test('both phones ask the fleet for the pin, keep the secret where approval find
   for (const src of [IOS_THROUGH, ANDROID_THROUGH]) assert.match(src, /holderSecret/);
 });
 
+// THE ONE MADE AGAIN IS RETIRED BY ITS FLEET NAME whichever name its VM has:
+// the setup names it `fw-pve-` and the fleet name, and renames one from
+// before (install/fleetwright-pve-setup, holder-join.js). Read by the name
+// alone, a VM so named was never retired and sat under Machines as not
+// reporting beside its replacement. iOS: the mark is the box's, and taken
+// off before the name is checked and revoked.
+test('iOS retires the one made again by its fleet name, from fw-pve-holder-… or the bare name', async () => {
+  const { HOLDER_VM_PREFIX } = await import('../src/fleet/protocol/holder-join.js');
+  assert.equal(/static let holderVMPrefix = "([^"]+)"/.exec(IOS_SSH)?.[1], HOLDER_VM_PREFIX.proxmox);
+  const revoke = IOS_ADD.slice(IOS_ADD.indexOf('THE ONE MADE AGAIN goes from the fleet too'), IOS_ADD.indexOf('.revokeHost(', IOS_ADD.indexOf('THE ONE MADE AGAIN goes from the fleet too')));
+  for (const part of ['hasPrefix(ProxmoxSSH.holderVMPrefix)', 'dropFirst(ProxmoxSSH.holderVMPrefix.count)', '"^holder-[0-9a-f]{6}$"']) {
+    assert.ok(revoke.includes(part), `the name revoked is not the VM's without the mark: no ${part}`);
+  }
+});
+
 test('the options carry the keys the box takes, and a run made again is never kept for the next', () => {
   const read2 = pveSetup.pveOptionsOf({ holder: true, holderAgain: true, holderSecret: 'a'.repeat(64) });
   assert.equal(read2.problem, null);

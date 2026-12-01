@@ -113,6 +113,12 @@ enum ProxmoxSSH {
         }.compactMap { $0["name"] as? String }
     }
 
+    /// THE MARK THE SETUP PUTS BEFORE ITS OWN MACHINE'S FLEET NAME on the
+    /// cluster: `holder-e3352d` is the VM fw-pve-holder-e3352d, and one made
+    /// before that is renamed so by the next run (holder-join.js,
+    /// HOLDER_VM_PREFIX). Its fleet name is the VM's without it.
+    static let holderVMPrefix = "fw-pve-"
+
     /// The address the line will carry, from addressFind's answer, or nil.
     static func lineAddress(of out: String) -> String? {
         let ip = out.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").first.map(String.init) ?? ""
