@@ -79,16 +79,23 @@ internal fun ProxmoxSheet(
 
     // FROM THIS PHONE. The password is never saveable: it goes when the
     // screen does.
-    // The node's address when Add a hypervisor found Proxmox VE there.
-    var node by rememberSaveable { mutableStateOf(startNode) }
+    // The node's address when Add a hypervisor or a cluster's page passed
+    // one, else the last one typed here, remembered beside the options.
+    // Asked for: "the proxmox page doesn't store its settings everytime I
+    // rerun I need to reconfigure things". The password never is.
+    var node by rememberSaveable { mutableStateOf(startNode.ifBlank { known.getString("node", null) ?: "" }) }
     // THE VM IDS the fleet's image and machines take, FROM-TO, or empty for
     // the cluster's next free ones, remembered for next time. Asked for:
     // "vmid range user deserves a choice".
     var vmids by remember { mutableStateOf(known.getString("vmids", "") ?: "") }
     val trimmedVmids = vmids.trim().replace('–', '-')
     val vmidsOk = trimmedVmids.isEmpty() || ProxmoxLine.isVmids(trimmedVmids)
-    // EVERY OTHER OPTION, remembered for next time as the numbers are.
-    var options by remember { mutableStateOf(startOptions ?: ProxmoxOptions.load(known.getString("options", null))) }
+    // EVERY OTHER OPTION, remembered for next time as the numbers are, and
+    // what a cluster's page asks for laid over them rather than in their place.
+    var options by remember {
+        val remembered = ProxmoxOptions.load(known.getString("options", null))
+        mutableStateOf(startOptions?.over(remembered) ?: remembered)
+    }
     var optionsOpen by remember { mutableStateOf(startOptions != null) }
     var password by remember { mutableStateOf("") }
     /** The key the node answered with, waiting on the person's word, or null. */
@@ -324,7 +331,10 @@ internal fun ProxmoxSheet(
         SectionHead("Set it up")
         OutlinedTextField(
             value = node,
-            onValueChange = { node = it; offered = null; trusted = null; choices = null; choicesText = "" },
+            onValueChange = {
+                node = it; offered = null; trusted = null; choices = null; choicesText = ""
+                if (it.isNotBlank()) known.edit().putString("node", it.trim()).apply()
+            },
             enabled = since == null && !kept,
             label = { Text("The node's address") },
             placeholder = { Text("10.0.0.5") },
@@ -594,6 +604,36 @@ internal data class ProxmoxOptions(
     val machineUpdates: Boolean? = null,
     val machineReboot: Boolean? = null,
 ) {
+    /**
+     * WHAT A CLUSTER'S PAGE ASKS FOR, laid over the [remembered] options.
+     * Every button there opened the page with options that set one or two
+     * things, used in place of the remembered ones and saved in their place:
+     * storage, bridge, labs, systems, channel, lifetime, groups and grants
+     * went back to the defaults, and the run used the defaults too. Only
+     * what was asked for is laid: the firewall when asked on, and its own
+     * machine or the edge router when asked for.
+     *
+     * [holder], [edge], [edgeBlock] and [edgePair] are plain Booleans whose
+     * defaults cannot be told from not asked (iOS has nil for that), so the
+     * ask is read from what MachinesScreen sets beside them: [holderAgain] or
+     * [edgeAgain] not null, false to make one and true to make it again. Made
+     * again, the router's [edgeBlock] and [edgePair] are the start's whole,
+     * false included: they say how the one there is, so a remembered
+     * blocking router does not remake a logging one as blocking. Those
+     * are the only fields its buttons set. A false is null once laid, which
+     * is how the switches and the run read "not again", and neither is saved.
+     */
+    fun over(remembered: ProxmoxOptions): ProxmoxOptions {
+        var o = remembered
+        if (firewall) o = o.copy(firewall = true)
+        holderAgain?.let { again -> o = o.copy(holder = holder, holderAgain = again.takeIf { it }) }
+        edgeAgain?.let { again ->
+            o = o.copy(edge = edge, edgeAgain = again.takeIf { it })
+            if (again) o = o.copy(edgeBlock = edgeBlock, edgePair = edgePair)
+        }
+        return o
+    }
+
     /** One answer changed, and the other said too, so both go to the script. Same as iOS. */
     fun withGrants(updates: Boolean? = null, reboot: Boolean? = null) =
         copy(machineUpdates = updates ?: machineUpdates ?: false, machineReboot = reboot ?: machineReboot ?: false)
