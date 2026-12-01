@@ -1,10 +1,10 @@
 {
   "name": "xo-server-fleetwright-reconnect",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "license": "MIT",
   "type": "commonjs",
-  "description": "Reconnects this Xen Orchestra's servers when one is left disconnected or stuck connecting, the way Reconnect in the Fleetwright app does, without anyone asking",
+  "description": "Reconnects this Xen Orchestra's servers when one is left disconnected or stuck connecting, the way Reconnect in the Fleetwright app does, then enables a host that came back disabled and plugs in storage left unplugged on a running host, without anyone asking",
   "keywords": [
     "xen-orchestra",
     "xo-server",
