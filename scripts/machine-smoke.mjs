@@ -358,7 +358,20 @@ try {
     // AND THE HUB INSIDE COUNTS AGAINST THE MEMORY ONE. What it would take is
     // what its limit leaves after what the machine holds, less the floor it
     // keeps, a session at a time (capacity.js); never what the box has free.
-    const hub = await inside(container, 'capacity');
+    // ONCE THE BUILD'S LOAD HAS PASSED. The load average trails the work by a
+    // minute or more, and the image was built on this runner seconds ago: a
+    // 2-core runner read 3.2 here on two pushes to main, over the 3.0 the hub
+    // takes new sessions under, and the hub inside rightly said it would take
+    // none. That says the runner is busy, not that the limit is wrong, so it
+    // waits while the hub says load is what bounds it, for three minutes at
+    // most, and is judged on what it says after. A runner still that loaded
+    // fails below, as before.
+    let hub = await inside(container, 'capacity');
+    for (let waited = 0; hub.capacity?.bound === 'load' && hub.maxSessions < 1 && waited < 180; waited += 10) {
+      if (waited === 0) console.log(`  …    the runner is busy (${hub.capacity.why}); waiting for the load to ease`);
+      await new Promise((r2) => setTimeout(r2, 10_000));
+      hub = await inside(container, 'capacity');
+    }
     const most = Math.floor((bytesOf(cfg.sandboxMemory) / 2 ** 20 - cfg.memoryFloorMb) / cfg.sessionMemoryMb);
     if (hub.failed || !Number.isInteger(hub.maxSessions)) die('the hub inside did not say how many sessions it would take', JSON.stringify(hub));
     // AT LEAST ONE, or the bound below is passed by a hub that would take
