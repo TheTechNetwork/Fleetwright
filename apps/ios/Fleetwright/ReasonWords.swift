@@ -154,6 +154,8 @@ enum ReasonWords {
         "xo.act": "Hypervisor action",
         "xo.pool-back": "Pool back",
         "xo.pool-lost": "Pool lost",
+        "xo.storage-back": "Storage back",
+        "xo.storage-lost": "Storage lost",
     ]
 
     /// The row's word for a machine's `reasonCode`, or nil for `ok`, for a

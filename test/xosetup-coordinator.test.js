@@ -617,19 +617,9 @@ test('a reconnect runs on the pool’s own machine and reaches the Lock Screen a
   assert.equal(sent[0].message.title, 'Reconnecting Xen Orchestra’s servers');
   assert.equal(sent[0].message.data.purpose, 'reconnect', 'Android draws its own words, so it is told which');
 
-  // STORAGE LAST, after the servers: asked for, "reconnect a host in a pool
-  // plus reconnect a storage repo". The box says how far, in words.
-  const storage = XORECONNECT_STEPS.indexOf('storage');
-  assert.equal(storage, of - 1, 'storage is not the reconnect’s last step');
-  await core.onHostMessage('holder-a1b2c3', { kind: 'event', event: 'xosetup.progress', job: JOB, step: storage, of, phase: 'storage', state: 'running', purpose: 'reconnect', text: 'Reconnecting storage: 2 of 3.' });
-  assert.equal(activities.length, 2, 'the storage step was refused');
-  assert.deepEqual(activities[1].update.state, { step: storage, of, phase: 'storage', state: 'running' });
-  assert.equal(sent[1].message.body, 'Reconnecting storage: 2 of 3.');
-  assert.equal(sent[1].message.data.phase, 'storage');
-
   await core.onHostMessage('holder-a1b2c3', { kind: 'event', event: 'xosetup.progress', job: JOB, step: of, of, phase: 'done', state: 'failed', purpose: 'reconnect', text: '1 of 3 servers are connected again; Xen Orchestra shows 1 pool.' });
-  assert.equal(activities[2].update.event, 'end');
-  assert.equal(sent[2].message.title, 'The pools did not come back');
+  assert.equal(activities[1].update.event, 'end');
+  assert.equal(sent[1].message.title, 'The pools did not come back');
 
   // A reconnect's step from a host that did not say it is one is refused, and
   // so is a step a reconnect does not have.

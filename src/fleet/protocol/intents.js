@@ -289,7 +289,6 @@ export const XORECONNECT_STEPS = Object.freeze([
   'servers', // what Xen Orchestra knows of each server, with the admin session
   'reconnect', // each server not connected, enabled or cycled, one at a time
   'wait', // until the servers touched are connected and their pools show again
-  'storage', // each storage connection unplugged on a running host, plugged in again
 ]);
 
 /**
