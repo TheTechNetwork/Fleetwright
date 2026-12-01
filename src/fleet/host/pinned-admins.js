@@ -418,7 +418,9 @@ export function ownerOf(createdBy) {
 /**
  * Does this intent reach everybody's work on the box? `upgrade` only when it
  * applies: without `apply` it reports what is waiting, and the person who may
- * not install it may still be told. `channel` and `sandbox` the same, only
+ * not install it may still be told. `held` is an apply too, and the one that
+ * may remove packages: guarded the same, or a person this box does not pin
+ * could do through the held-back plan what Apply system upgrade refuses them. `channel` and `sandbox` the same, only
  * with a `to`: the channel decides what code `update` installs, and the
  * sandbox the image every next session here runs in, so changing either is
  * as box-wide as an update, and asking which one it is reaches nobody.
@@ -429,7 +431,7 @@ export function ownerOf(createdBy) {
  * @param {{ verb: string, params?: Record<string, unknown> }} intent
  */
 export function isBoxWide(intent) {
-  if (intent.verb === 'upgrade') return intent.params?.apply === 'yes';
+  if (intent.verb === 'upgrade') return intent.params?.apply === 'yes' || (typeof intent.params?.held === 'string' && intent.params.held !== '');
   if (intent.verb === 'channel' || intent.verb === 'sandbox') return typeof intent.params?.to === 'string' && intent.params.to !== '';
   return intent.verb === 'reboot' || intent.verb === 'update' || intent.verb === 'restore';
 }

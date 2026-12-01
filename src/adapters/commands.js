@@ -114,6 +114,8 @@
  * @property {boolean} [ok]
  * @property {{ catalogue: any[], connected: any[] }} [connections] what a picker needs, and never a token
  * @property {any} [check]                what a stored token can do, when asked
+ * @property {any} [heldPlan]   the held-back plan as it is now, beside an
+ *   `/upgrade --held` refused because it changed, so a phone can ask again
  */
 
 import { DEFAULT_ENGINE, decodeEngines } from '../fleet/protocol/engines.js';
@@ -126,7 +128,7 @@ import { pickCredentialSource, sandboxImageStatus } from '../core/podman.js';
 import { runUpdate, updateStatus, updateAvailable, canSelfRestart, restartSelf, refreshSandboxImageStep } from '../core/update.js';
 import { applyRelease, currentVersion, versionDrift } from '../core/release-apply.js';
 import { armConfirmation } from '../core/update-confirm.js';
-import { PROTOCOL_VERSION, LINK_ROLES, REPO_RE, RUNNER_HOST_RE, runnerImageProblem } from '../fleet/protocol/intents.js';
+import { PROTOCOL_VERSION, LINK_ROLES, REPO_RE, RUNNER_HOST_RE, HELD_PLAN_RE, runnerImageProblem } from '../fleet/protocol/intents.js';
 import { listSecretNames } from '../core/secret-store.js';
 import { readChannel, writeChannel, pinnedByEnv, aptSuite, switchAptSuite } from '../core/channel.js';
 import { readVariant, writeVariant, sessionImage, pinnedByEnv as sandboxPinned } from '../core/sandbox-variant.js';
@@ -142,7 +144,7 @@ import { heldFor, vaultToken, vaultBox, vaultClaudePeople } from '../core/vault-
 import { runnerAuthKind, runnerAuthFor } from '../core/runner-login.js';
 import { checkClaudeAuth, describeTokenCheck } from '../core/claude-token-check.js';
 import { describeRunnerAuth } from '../core/runner-auth-words.js';
-import { systemUpdates, describeSystemUpdates, describePackages, refreshPackageLists, runUpgrade, runPackageUpgrade } from '../core/upgrades.js';
+import { systemUpdates, describeSystemUpdates, describePackages, refreshPackageLists, runUpgrade, runPackageUpgrade, heldUpdates, describeHeld, runHeldUpgrade } from '../core/upgrades.js';
 import { fetchNotes, describeNotes, changelogRepo } from '../core/changelog.js';
 import { grantsOf, grantCommand } from '../core/grants.js';
 import { reboot } from '../core/reboot.js';
@@ -2665,6 +2667,17 @@ export const COMMANDS = {
       // stays the count, because forty names in a fleet list is not a fleet
       // list.
       const packages = describePackages(s);
+      // WHICH OF THEM APPLY LEAVES. rpi-7550's phone said "1 package can be
+      // upgraded" over an Apply system upgrade that could never install it:
+      // apt keeps back a package whose new version needs another installed
+      // or removed, and the button runs the upgrade that keeps it back. The
+      // count stays (the package IS upgradable); beside it, which ones Apply
+      // leaves and what upgrading them would take, with the plan's id a phone
+      // sends back once the person has seen it. Only asked when something is
+      // waiting: nothing listed is nothing held. `held: null` is cannot tell
+      // and is never rendered as none.
+      const heldNow = !s.supported ? { held: null, plan: null } : s.count ? heldUpdates() : { held: [], plan: null };
+      const heldLine = describeHeld(heldNow.held, heldNow.plan, { canApply: Boolean(ctx.cfg.systemUpgrade) });
       const system = {
         supported: s.supported,
         pending: Boolean(summary),
@@ -2675,9 +2688,14 @@ export const COMMANDS = {
         // that was only ever computed there. A box needing a reboot would
         // otherwise stop saying so the moment the two paths became one.
         rebootRequired: s.rebootRequired,
+        held: heldNow.held,
+        heldPlan: heldNow.plan,
+        // The row's sentence, honest too: the sidecar carries this text into
+        // the health frame, so a fleet list says which of the count its Apply
+        // will not move.
         text: !s.supported
           ? `No package information here (${s.reason ?? 'unsupported'}).`
-          : (summary ?? 'No system packages are waiting.'),
+          : (summary ? `${summary}${heldNow.held?.length ? ` · ${heldNow.held.length} held back` : ''}` : 'No system packages are waiting.'),
       };
 
       // WHAT THE UPDATE CONTAINS, for the one kind of box that has a version to
@@ -2743,6 +2761,7 @@ export const COMMANDS = {
           (incomplete ? `${incomplete}\n\n` : '') +
           `Fleetwright: ${app.text}\nOperating system: ${system.text}\nSession image: ${sandbox.text}` +
           (packages ? `\n\nWaiting for the operating system: ${packages}` : '') +
+          (heldLine ? `\n\n${heldLine}` : '') +
           (notesLine ? `\n\n${notesLine}` : ''),
         // And as DATA, so a row can render a state rather than parse a
         // sentence — the same rule as `profiles`, `entries` and `channel`.
@@ -2764,12 +2783,28 @@ export const COMMANDS = {
 
   upgrade: {
     aliases: ['sysupdate'],
-    usage: '/upgrade [--apply]',
+    usage: '/upgrade [--apply|--held <plan id>]',
     short: 'System packages on this box',
     help:
       'What the operating system has waiting, and — if it has been turned on — ' +
-      'apply it. Separate from /update, which is this app rather than the box.',
-    run: (ctx, _args, flags) => {
+      'apply it. Separate from /update, which is this app rather than the box. ' +
+      '--held <plan id> upgrades the packages --apply leaves, by the plan /updates showed, and only while it is still that plan.',
+    run: (ctx, args, flags, values) => {
+      // THE PACKAGES APPLY LEAVES, by the plan a person was shown. Typed as
+      // `--held <id>` (what the sidecar builds) or `--held=<id>`.
+      const heldId = values?.get('held') ?? (flags.has('held') ? args[0] : undefined);
+      if (flags.has('held') || values?.has('held')) {
+        // ONE REQUEST IS ONE PLAN SOMEBODY AGREED TO. With --apply as well it
+        // would be two upgrades, one of which nobody was shown.
+        if (flags.has('apply') || flags.has('yes')) {
+          return { ok: false, text: '--apply and --held are two different upgrades. Send one: --apply for everything waiting, --held <plan id> for the held-back packages.' };
+        }
+        if (!heldId || !HELD_PLAN_RE.test(heldId)) {
+          return { ok: false, text: '--held needs the plan id /updates showed: sixteen hex digits.' };
+        }
+        const r = runHeldUpgrade(ctx.cfg, heldId, { actor: ctx.actor });
+        return { ok: r.ok, text: r.text, ...(r.heldPlan !== undefined ? { heldPlan: r.heldPlan } : {}) };
+      }
       if (flags.has('apply') || flags.has('yes')) {
         const r = runUpgrade(ctx.cfg, { actor: ctx.actor });
         return { ok: r.ok, text: r.text };

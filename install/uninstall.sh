@@ -159,7 +159,8 @@ if [ "$PLATFORM" = linux ]; then
   rm -f /etc/systemd/system/fleetwright-upgrade.service /etc/systemd/system/fleetwright-apt-update.service \
         /etc/systemd/system/agent-hub-upgrade.service /etc/systemd/system/agent-hub-apt-update.service \
         /etc/systemd/system/fleetwright-package-upgrade.service /etc/systemd/system/fleetwright-apt-channel@.service \
-        /usr/local/sbin/fleetwright-apt-channel
+        /etc/systemd/system/fleetwright-upgrade-held.service \
+        /usr/local/sbin/fleetwright-apt-channel /usr/local/sbin/fleetwright-upgrade-held
 fi
 [ "$PLATFORM" = linux ] && { systemctl daemon-reload >/dev/null 2>&1 || true; }
 ok "service definitions removed"

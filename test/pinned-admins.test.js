@@ -183,7 +183,10 @@ test('a pinned admin adds and removes others with their own signature, and the l
 
 test('once somebody is pinned, the box-wide verbs need one of them, signed or delegated', async (t) => {
   const { sidecar, stub, say } = await box(t, { record: { admins: [ADA] }, verdict: 'unsigned' });
-  for (const [verb, params] of /** @type {const} */ ([['reboot', {}], ['upgrade', { apply: 'yes' }], ['update', {}]])) {
+  // `held` is an apply, and the one that may remove packages: a person this
+  // box does not pin must not do through the held-back plan what Apply
+  // system upgrade refuses them.
+  for (const [verb, params] of /** @type {const} */ ([['reboot', {}], ['upgrade', { apply: 'yes' }], ['upgrade', { held: '3f9c2a7d10b4e865' }], ['update', {}]])) {
     const r = await sidecar.handle(intent(verb, params));
     assert.equal(r.ok, false, verb);
     assert.match(r.text, /not signed by one of them/, verb);
@@ -197,7 +200,8 @@ test('once somebody is pinned, the box-wide verbs need one of them, signed or de
   assert.equal((await sidecar.handle(intent('update', { restart: 'yes' }, ADA))).ok, true);
   say.verdict = 'delegated';
   assert.equal((await sidecar.handle(intent('reboot', {}, ADA))).ok, true);
-  assert.deepEqual(stub.commands, ['/upgrade', '/update --restart', '/reboot']);
+  assert.equal((await sidecar.handle(intent('upgrade', { held: '3f9c2a7d10b4e865' }, ADA))).ok, true);
+  assert.deepEqual(stub.commands, ['/upgrade', '/update --restart', '/reboot', '/upgrade --held 3f9c2a7d10b4e865']);
 });
 
 test('a signed person may restore their own binned session, and somebody else’s only if pinned', async (t) => {

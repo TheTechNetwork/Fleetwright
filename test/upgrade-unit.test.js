@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { runUpgrade, runPackageUpgrade, refreshPackageLists, plannedUpgrades, parseUpgradable, UPGRADE_UNIT, APT_UPDATE_UNIT, PACKAGE_UPGRADE_UNIT } from '../src/core/upgrades.js';
+import { runUpgrade, runPackageUpgrade, refreshPackageLists, plannedUpgrades, parseUpgradable, UPGRADE_UNIT, APT_UPDATE_UNIT, PACKAGE_UPGRADE_UNIT, HELD_UPGRADE_UNIT } from '../src/core/upgrades.js';
 
 const here = (/** @type {string} */ p) => new URL(`../${p}`, import.meta.url).pathname;
 const has = (/** @type {string} */ bin) => spawnSync('sh', ['-c', `command -v ${bin}`], { encoding: 'utf8' }).status === 0;
@@ -68,6 +68,15 @@ test('the grant the installer writes is one visudo accepts, and names only the u
   // permitted at all.
   assert.match(fn, /systemctl start --no-block fleetwright-package-upgrade\.service/);
   assert.match(installer, /install_root_unit fleetwright-package-upgrade/, 'the grant names a unit the installer does not install');
+  // THE HELD-BACK DOOR, blocking like the system one, and laid with the
+  // root-owned script it runs: a grant to start a unit that is not there, or
+  // one whose program is not, is a button that cannot work.
+  assert.match(fn, /systemctl start fleetwright-upgrade-held\.service/);
+  assert.match(installer, /install_root_unit fleetwright-upgrade-held /, 'the grant names a unit the installer does not install');
+  assert.match(installer, /install -m 0755 -o root -g root "\$SELF_DIR\/install\/fleetwright-upgrade-held" \/usr\/local\/sbin\/fleetwright-upgrade-held/, 'the unit runs a script the installer does not put there');
+  const un = readFileSync(here('install/uninstall.sh'), 'utf8');
+  assert.match(un, /\/etc\/systemd\/system\/fleetwright-upgrade-held\.service/);
+  assert.match(un, /\/usr\/local\/sbin\/fleetwright-upgrade-held/);
   // THE SUITE UNIT, as two exact instances: test/apt-channel.test.js keeps
   // the rule that no wildcard form is granted.
   assert.match(fn, /systemctl start fleetwright-apt-channel@stable\.service, /);
@@ -82,7 +91,7 @@ test('the grant the installer writes is one visudo accepts, and names only the u
   const file = path.join(dir, 'fleetwright-upgrade');
   writeFileSync(
     file,
-    `agent ALL=(root) NOPASSWD: /usr/bin/systemctl start ${UPGRADE_UNIT}, /usr/bin/systemctl start ${APT_UPDATE_UNIT}, /usr/bin/systemctl start --no-block ${PACKAGE_UPGRADE_UNIT}, /usr/bin/systemctl start fleetwright-apt-channel@stable.service, /usr/bin/systemctl start fleetwright-apt-channel@rolling.service\n`,
+    `agent ALL=(root) NOPASSWD: /usr/bin/systemctl start ${UPGRADE_UNIT}, /usr/bin/systemctl start ${APT_UPDATE_UNIT}, /usr/bin/systemctl start --no-block ${PACKAGE_UPGRADE_UNIT}, /usr/bin/systemctl start ${HELD_UPGRADE_UNIT}, /usr/bin/systemctl start fleetwright-apt-channel@stable.service, /usr/bin/systemctl start fleetwright-apt-channel@rolling.service\n`,
   );
   const r = spawnSync('visudo', ['-cf', file], { encoding: 'utf8' });
   assert.equal(r.status, 0, `visudo: ${r.stderr}${r.stdout}`);

@@ -31,9 +31,10 @@ Default: true
 Description: Allow system updates from chat?
  The app and the chat commands can then show what the operating system has
  waiting and install it (and install this package alone when a new version
- is in apt). It is one sudoers rule letting the service user start three
+ is in apt). It is one sudoers rule letting the service user start
  root-owned units: apt-get update, apt-get upgrade with fleetwright held,
- and apt-get install --only-upgrade fleetwright. Nothing else.
+ apt-get install --only-upgrade fleetwright, and an upgrade of the packages
+ apt-get upgrade holds back, by a plan a person confirmed. Nothing else.
  .
  Later: sudo fleetwright grant upgrades on|off
 

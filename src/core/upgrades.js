@@ -16,8 +16,10 @@
 // needs root, which this service deliberately does not have — see runUpgrade.
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { existsSync, statSync } from 'node:fs';
+import path from 'node:path';
 
 import { log } from '../log.js';
 import { unitName } from '../fleet/legacy-paths.js';
@@ -37,10 +39,16 @@ function run(argv, timeout = CHECK_TIMEOUT_MS) {
   //
   // Harmless on every other command run here: apt-get and dpkg-query read it,
   // nothing else looks.
+  //
+  // LC_ALL=C because every answer here is parsed: "[upgradable from: …]" and
+  // the simulate's Inst and Remv lines are apt's English, and the held plan's
+  // id is computed from them twice, here and by root in
+  // install/fleetwright-upgrade-held, which sets the same. A box set to
+  // another language must not read as one with nothing waiting.
   const r = spawnSync(argv[0], argv.slice(1), {
     encoding: 'utf8',
     timeout,
-    env: { ...process.env, DEBIAN_FRONTEND: 'noninteractive' },
+    env: { ...process.env, DEBIAN_FRONTEND: 'noninteractive', LC_ALL: 'C' },
   });
   return { status: r.status ?? 1, stdout: (r.stdout || '').trim(), stderr: (r.stderr || '').trim() };
 }
@@ -81,6 +89,25 @@ export const APT_UPDATE_UNIT = 'fleetwright-apt-update.service';
  * because the package's postinst restarts the hub that started it.
  */
 export const PACKAGE_UPGRADE_UNIT = 'fleetwright-package-upgrade.service';
+/**
+ * The fourth: the packages `apt-get upgrade` keeps back, by a plan a person
+ * was shown. It takes no argument either. What it upgrades is read from a
+ * request the hub writes in its own state directory (HELD_REQUEST), and root
+ * checks every line of it against what apt says itself before anything moves
+ * (install/fleetwright-upgrade-held), so the request can only ever choose
+ * among packages that are held back, under the plan the person agreed to.
+ */
+export const HELD_UPGRADE_UNIT = 'fleetwright-upgrade-held.service';
+/** The request's name in the state directory: the plan id, then one package per line. */
+export const HELD_REQUEST = 'upgrade-held';
+/**
+ * The most packages one request names, here and in the root script. A box
+ * with more held back than this is told so rather than offered a plan root
+ * would refuse.
+ */
+export const HELD_MAX = 50;
+/** What a package name may be on the request, here and in the root script. */
+export const HELD_NAME_RE = /^[a-z0-9][a-z0-9+.-]{0,99}(:[a-z0-9]+)?$/;
 const SYSTEMCTL = '/usr/bin/systemctl';
 const REFUSED_RE = /not allowed to execute|sorry, user|a password is required/i;
 
@@ -188,6 +215,214 @@ export function parseUpgradable(stdout) {
     // room for.
     packages: lines.map((l) => l.split('/')[0]).slice(0, 20),
   };
+}
+
+/**
+ * `apt list --upgradable`, each line as a package and its two versions.
+ * PURE. The fleetwright package is left out for the reason parseUpgradable
+ * gives.
+ *
+ *   rpd-applications/stable 1.31 arm64 [upgradable from: 1.18]
+ *
+ * @param {string} stdout
+ * @returns {Array<{ name: string, from: string, to: string }>}
+ */
+export function upgradableEntries(stdout) {
+  /** @type {Array<{ name: string, from: string, to: string }>} */
+  const out = [];
+  for (const raw of String(stdout || '').split('\n')) {
+    const m = /^([^\s/]+)\/\S+\s+(\S+)\s+\S+\s+\[upgradable from: ([^\]\s]+)\]/.exec(raw.trim());
+    if (m && m[1] !== APT_PACKAGE) out.push({ name: m[1], from: m[3], to: m[2] });
+  }
+  return out;
+}
+
+/** A package name without its architecture, which `apt-get -s` adds and `apt list` does not. */
+const bare = (/** @type {string} */ name) => name.replace(/:.*$/, '');
+
+/**
+ * WHAT `apt-get upgrade` KEEPS BACK, and the reason this exists.
+ *
+ * rpi-7550's phone said "1 package can be upgraded" (rpd-applications) and
+ * Apply system upgrade never installed it. The count is `apt list
+ * --upgradable`, which lists every package with a newer version; the apply is
+ * `apt-get -y upgrade`, which never installs a package whose new version needs
+ * another package installed or removed, and keeps it back instead. So the
+ * screen claimed an update its own button could never apply (C-5).
+ *
+ * Held back is therefore: what the listing names, less what the upgrade's own
+ * simulate would move, less what the operator holds with `apt-mark hold`. The
+ * last is a choice somebody made about their machine, which nothing here
+ * should offer to undo; apt-get would refuse it under -y in any case. PURE,
+ * and the same rule install/fleetwright-upgrade-held applies as root.
+ *
+ * @param {Array<{ name: string, from: string, to: string }>} listed  upgradableEntries
+ * @param {string} simulated  what `apt-get -s upgrade` printed
+ * @param {string} holds  what `apt-mark showhold` printed
+ */
+export function heldBack(listed, simulated, holds) {
+  const moves = new Set(parseUpgradePlan(simulated).map((p) => bare(p.name)));
+  const pinned = new Set(String(holds || '').split('\n').map((l) => bare(l.trim())).filter(Boolean));
+  return listed.filter((p) => !moves.has(bare(p.name)) && !pinned.has(bare(p.name)));
+}
+
+/**
+ * What upgrading the held-back packages would do, read off
+ * `apt-get -s install --only-upgrade <held…>`. PURE.
+ *
+ *   Remv rpd-wayland-extras [0.9]                  → remove
+ *   Inst libwf-config2 (2.0-1 Raspbian:12 [arm64])  → install: no [from], a fresh package
+ *   Inst rpd-applications [1.18] (1.31 RPi [arm64]) → upgrade, held or a dependency moving
+ *
+ * Split on whitespace, field by field, because that is how the root script's
+ * awk reads the same lines, and the plan's id is computed from both and must
+ * agree byte for byte. `Conf` lines are the same packages being configured
+ * and say nothing new.
+ *
+ * @param {string} stdout
+ * @returns {{ install: Array<{ name: string, to: string }>, upgrade: Array<{ name: string, from: string, to: string }>, remove: Array<{ name: string, from: string|null }> }}
+ */
+export function parseHeldPlan(stdout) {
+  /** @type {Array<{ name: string, to: string }>} */
+  const install = [];
+  /** @type {Array<{ name: string, from: string, to: string }>} */
+  const upgrade = [];
+  /** @type {Array<{ name: string, from: string|null }>} */
+  const remove = [];
+  const version = (/** @type {string|undefined} */ f) => String(f ?? '').replace(/^\(/, '').replace(/\)$/, '');
+  const old = (/** @type {string} */ f) => f.replace(/^\[/, '').replace(/\]$/, '');
+  for (const raw of String(stdout || '').split('\n')) {
+    const f = raw.trim().split(/\s+/);
+    if (f[0] === 'Inst' && f.length >= 3) {
+      if (f[2].startsWith('[')) upgrade.push({ name: f[1], from: old(f[2]), to: version(f[3]) });
+      else install.push({ name: f[1], to: version(f[2]) });
+    } else if (f[0] === 'Remv' && f.length >= 2) {
+      remove.push({ name: f[1], from: f[2]?.startsWith('[') ? old(f[2]) : null });
+    }
+  }
+  return { install, upgrade, remove };
+}
+
+/**
+ * The plan's id: what a phone sends back to say "this plan, as I was shown
+ * it", and what root recomputes before it runs anything.
+ *
+ * The plan written one line per package (`install <name> <to>`, `remove
+ * <name> <from|->`, `upgrade <name> <from> <to>`), sorted in plain byte order
+ * as `LC_ALL=C sort` sorts, each line ended with a newline; the first sixteen
+ * hex digits of its sha256. install/fleetwright-upgrade-held writes the same
+ * text with awk and sort and hashes it with sha256sum, and
+ * test/upgrade-held.test.js runs both on one fixture, because an id that
+ * differed by a byte would refuse every upgrade a person confirmed.
+ *
+ * @param {ReturnType<typeof parseHeldPlan>} plan
+ */
+export function heldPlanId(plan) {
+  const lines = [
+    ...plan.install.map((p) => `install ${p.name} ${p.to}`),
+    ...plan.remove.map((p) => `remove ${p.name} ${p.from ?? '-'}`),
+    ...plan.upgrade.map((p) => `upgrade ${p.name} ${p.from} ${p.to}`),
+  ].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  return createHash('sha256').update(lines.map((l) => `${l}\n`).join('')).digest('hex').slice(0, 16);
+}
+
+/**
+ * The packages `apt-get upgrade` keeps back on this box, and the plan for
+ * upgrading them.
+ *
+ * `held` is `[]` for none and NULL FOR CANNOT TELL, never the one for the
+ * other: a listing or a simulate that failed is not a box with nothing held
+ * back. `plan` is null when nothing is held or when what upgrading them would
+ * take could not be read, and a phone offers the upgrade only with a plan to
+ * show (C-2). All of it unprivileged: listing and simulating need no root.
+ *
+ * @param {{ hasApt?: () => boolean, exec?: (argv: string[]) => { status: number, stdout: string } }} [io]
+ *   stand in for the box's apt, as plannedUpgrades' do
+ * @returns {{ held: Array<{ name: string, from: string, to: string }>|null, plan: ({ id: string } & ReturnType<typeof parseHeldPlan>)|null }}
+ */
+export function heldUpdates({ hasApt = () => existsSync('/usr/bin/apt'), exec = run } = {}) {
+  const unknown = { held: null, plan: null };
+  if (!hasApt()) return unknown;
+  const listed = exec(['apt', 'list', '--upgradable']);
+  if (listed.status !== 0) return unknown;
+  const entries = upgradableEntries(listed.stdout);
+  if (!entries.length) return { held: [], plan: null };
+  const simulated = exec(['apt-get', '-s', 'upgrade']);
+  const holds = exec(['apt-mark', 'showhold']);
+  if (simulated.status !== 0 || holds.status !== 0) return unknown;
+  const held = heldBack(entries, simulated.stdout, holds.stdout);
+  // NO PLAN ROOT WOULD REFUSE. The request carries the names, and the root
+  // script takes fifty at most, each of apt's own shape; a plan for more, or
+  // for a name of another shape, could only be shown and never run.
+  if (!held.length || held.length > HELD_MAX || !held.every((h) => HELD_NAME_RE.test(h.name))) return { held, plan: null };
+  const planned = exec(['apt-get', '-s', 'install', '--only-upgrade', ...held.map((h) => h.name)]);
+  if (planned.status !== 0) return { held, plan: null };
+  const plan = parseHeldPlan(planned.stdout);
+  return { held, plan: { id: heldPlanId(plan), ...plan } };
+}
+
+/**
+ * A list for a sentence: "a", "a and b", "a, b and c", "…and 4 more".
+ *
+ * @param {string[]} names @param {number} [cap]
+ */
+function inWords(names, cap = 12) {
+  const shown = names.slice(0, cap);
+  if (names.length > cap) return `${shown.join(', ')} and ${names.length - cap} more`;
+  return shown.length < 2 ? shown.join('') : `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+}
+
+/**
+ * The sentence the `updates` reply says after the package names, or '' when
+ * nothing is held back or that cannot be told (null says nothing at all,
+ * never "none").
+ *
+ * "rpd-applications is held back: upgrading it also installs a, b and
+ * removes c, so Apply system upgrade leaves it. Upgrade held packages does it
+ * once you confirm." Removals are always said, as "removes nothing" when
+ * there are none, because that is the half a person is deciding on.
+ *
+ * @param {ReturnType<typeof heldUpdates>['held']} held
+ * @param {ReturnType<typeof heldUpdates>['plan']} plan
+ * @param {{ canApply?: boolean }} [opts]  whether this box takes the upgrade from chat; without it the sentence offers nothing
+ */
+export function describeHeld(held, plan, { canApply = false } = {}) {
+  if (!held?.length) return '';
+  const one = held.length === 1;
+  const it = one ? 'it' : 'them';
+  const subject = `${inWords(held.map((h) => h.name))} ${one ? 'is' : 'are'} held back`;
+  if (!plan) {
+    return held.length > HELD_MAX
+      ? `${subject}, more than the ${HELD_MAX} one upgrade from here takes, so Apply system upgrade leaves ${it} and this box cannot upgrade them from chat.`
+      : `${subject}, and what upgrading ${it} would take could not be read, so Apply system upgrade leaves ${it}.`;
+  }
+  const names = new Set(held.map((h) => h.name));
+  const lists = (/** @type {string[]} */ n) => (n.length > 12 ? `${n.slice(0, 12).join(', ')} and ${n.length - 12} more` : n.join(', '));
+  const also = [];
+  if (plan.install.length) also.push(`installs ${lists(plan.install.map((p) => p.name))}`);
+  const moving = plan.upgrade.filter((p) => !names.has(p.name)).map((p) => p.name);
+  if (moving.length) also.push(`upgrades ${lists(moving)}`);
+  const removes = plan.remove.length ? `removes ${lists(plan.remove.map((p) => p.name))}` : 'removes nothing';
+  const takes = also.length
+    ? `upgrading ${it} also ${also.join(', ')} and ${removes}`
+    : plan.remove.length
+      ? `upgrading ${it} ${removes}`
+      : `upgrading ${it} installs nothing else and removes nothing`;
+  return `${subject}: ${takes}, so Apply system upgrade leaves ${it}.${canApply ? ' Upgrade held packages does it once you confirm.' : ''}`;
+}
+
+/**
+ * The plan, in full, for a reply that refuses because it changed: what a
+ * person would be agreeing to now.
+ *
+ * @param {NonNullable<ReturnType<typeof heldUpdates>['plan']>} plan
+ */
+export function describeHeldPlan(plan) {
+  const parts = [];
+  if (plan.upgrade.length) parts.push(`Upgrades ${plan.upgrade.map((p) => `${p.name} ${p.from} → ${p.to}`).join(', ')}.`);
+  if (plan.install.length) parts.push(`Installs ${plan.install.map((p) => `${p.name} ${p.to}`).join(', ')}.`);
+  parts.push(plan.remove.length ? `Removes ${plan.remove.map((p) => p.name).join(', ')}.` : 'Removes nothing.');
+  return parts.join(' ');
 }
 
 /**
@@ -412,16 +647,17 @@ function upgradesOff(cfg) {
         // visudo rejects the line without them.
         // THE UNITS FIRST: a grant to start a unit that is not installed
         // permits nothing. Both live in install/ and take no arguments.
-        '  sudo install -m 0644 install/fleetwright-upgrade.service install/fleetwright-apt-update.service install/fleetwright-package-upgrade.service install/fleetwright-apt-channel@.service /etc/systemd/system/\n' +
-        '  sudo install -m 0755 install/fleetwright-apt-channel /usr/local/sbin/\n' +
+        '  sudo install -m 0644 install/fleetwright-upgrade.service install/fleetwright-apt-update.service install/fleetwright-package-upgrade.service install/fleetwright-upgrade-held.service install/fleetwright-apt-channel@.service /etc/systemd/system/\n' +
+        '  sudo install -m 0755 install/fleetwright-apt-channel install/fleetwright-upgrade-held /usr/local/sbin/\n' +
         '  sudo systemctl daemon-reload\n' +
         '  sudo tee /etc/sudoers.d/fleetwright-upgrade >/dev/null <<\'EOF\'\n' +
-        `  ${cfg.runUser} ALL=(root) NOPASSWD: /usr/bin/systemctl start ${UPGRADE_UNIT}, /usr/bin/systemctl start ${APT_UPDATE_UNIT}, /usr/bin/systemctl start --no-block ${PACKAGE_UPGRADE_UNIT}, /usr/bin/systemctl start ${APT_CHANNEL_UNIT}stable.service, /usr/bin/systemctl start ${APT_CHANNEL_UNIT}rolling.service\n` +
+        `  ${cfg.runUser} ALL=(root) NOPASSWD: /usr/bin/systemctl start ${UPGRADE_UNIT}, /usr/bin/systemctl start ${APT_UPDATE_UNIT}, /usr/bin/systemctl start --no-block ${PACKAGE_UPGRADE_UNIT}, /usr/bin/systemctl start ${HELD_UPGRADE_UNIT}, /usr/bin/systemctl start ${APT_CHANNEL_UNIT}stable.service, /usr/bin/systemctl start ${APT_CHANNEL_UNIT}rolling.service\n` +
         '  EOF\n' +
         '  sudo chmod 0440 /etc/sudoers.d/fleetwright-upgrade\n\n' +
         'then set FLEETWRIGHT_SYSTEM_UPGRADE=1 in /etc/fleetwright.env and restart.\n' +
         `Scoped to starting those units — one runs \`apt-get -y upgrade\` with the fleetwright package held and conffile prompts answered, ` +
-        'one `apt-get update`, one `apt-get install --only-upgrade fleetwright`, and two move an apt box between the stable and rolling ' +
+        'one `apt-get update`, one `apt-get install --only-upgrade fleetwright`, one upgrades the packages `apt-get upgrade` keeps back, ' +
+        'by a plan a person confirmed and root checks again, and two move an apt box between the stable and rolling ' +
         'suites — it cannot install, remove or run anything else.'
   );
 }
@@ -581,6 +817,106 @@ export function runUpgrade(cfg, { actor = null, exec = run, updates = systemUpda
     text:
       describeApplied(applied, plan.packages) +
       (after.rebootRequired ? '\n\nA REBOOT IS PENDING. Nothing here will do that for you — sessions are running.' : ''),
+  };
+}
+
+/**
+ * Upgrade the packages `apt-get upgrade` keeps back, by the plan a person was
+ * shown, and only while it is still that plan.
+ *
+ * WHY A PLAN AND NOT A BUTTON. Upgrading a held-back package is exactly the
+ * case apt declines to decide alone: its new version installs something, or
+ * removes something, and removing is the half that can take a machine's
+ * desktop or its network with it. So the box says what it would do
+ * (`updates`, waiting.system.heldPlan), the phone shows that, and the person's
+ * yes comes back as the plan's id. Recomputed here and refused if it differs,
+ * with the plan as it is now beside the refusal so a phone can ask again with
+ * what is true; recomputed AGAIN by root, from apt, before anything moves
+ * (install/fleetwright-upgrade-held), because nothing the hub writes is taken
+ * on its word.
+ *
+ * The request is a file in the state directory, the id and then one name per
+ * line, mode 0600 and the service user's own: the unit takes no argument, so
+ * there is nothing on the sudo line to widen, and the root script refuses a
+ * file that is a symlink, is not the service user's, or names anything apt
+ * does not itself say is held back.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {string} id  the plan id the person confirmed
+ * @param {{ actor?: string|null, exec?: typeof run, held?: typeof heldUpdates, rebootRequired?: () => boolean }} [opts]
+ *   `exec` stands in for spawning, apt's reads included, and `held` for the
+ *   whole read, so a test can script both without either on the box
+ * @returns {{ ok: boolean, text: string, heldPlan?: ReturnType<typeof heldUpdates>['plan'] }}
+ */
+export function runHeldUpgrade(cfg, id, { actor = null, exec = run, held = () => heldUpdates({ exec }), rebootRequired = () => existsSync('/var/run/reboot-required') } = {}) {
+  if (!cfg.systemUpgrade) return { ok: false, text: upgradesOff(cfg) };
+  const now = held();
+  if (now.held === null) {
+    return { ok: false, text: 'This box could not tell which packages are held back just now, so nothing was upgraded. Check again in a moment.', heldPlan: null };
+  }
+  if (!now.held.length) return { ok: true, text: 'Nothing is held back.', heldPlan: null };
+  if (!now.plan) {
+    return {
+      ok: false,
+      text: `${describeHeld(now.held, null)} Nothing was upgraded.`,
+      heldPlan: null,
+    };
+  }
+  // THE PLAN MOVED between the phone being shown it and the person saying
+  // yes: a package list refreshed, a dependency moved. What they agreed to is
+  // not what would happen, so nothing happens, and the plan as it is now goes
+  // back with the refusal for them to decide on again.
+  if (now.plan.id !== id) {
+    return {
+      ok: false,
+      text: `What upgrading the held-back packages would do has changed since it was shown, so nothing was upgraded. Now: ${describeHeldPlan(now.plan)}`,
+      heldPlan: now.plan,
+    };
+  }
+
+  const request = path.join(cfg.stateDir, HELD_REQUEST);
+  try {
+    // A NEW FILE, NOT A REWRITE. writeFileSync keeps the mode of a file that
+    // is already there, and follows a symlink that is; removing first means
+    // this is always a fresh 0600 file that is ours.
+    rmSync(request, { force: true });
+    writeFileSync(request, `${id}\n${now.held.map((h) => `${h.name}\n`).join('')}`, { mode: 0o600, flag: 'wx' });
+  } catch (e) {
+    return { ok: false, text: `Could not write the request for root in ${cfg.stateDir}: ${/** @type {Error} */ (e).message}` };
+  }
+
+  log.warn(`upgrade: upgrading held-back packages (${now.held.map((h) => h.name).join(', ')}) by plan ${id}${actor ? ` for ${actor}` : ''}`);
+  const startedAt = Date.now();
+  let r = exec(['sudo', '-n', SYSTEMCTL, 'start', unitName(HELD_UPGRADE_UNIT)], 15 * 60_000);
+  // Root removes the request whatever happened; a start sudo refused never
+  // reached root, so it is ours to remove.
+  rmSync(request, { force: true });
+  if (r.status !== 0 && REFUSED_RE.test(`${r.stderr}${r.stdout}`)) {
+    // NO OLD LINE TO FALL BACK TO, unlike the system upgrade: there never
+    // was a grant for this, so a refusal is a rule from before the unit.
+    return {
+      ok: false,
+      text:
+        'This box\'s sudoers rule predates the unit that upgrades held-back packages, so it cannot upgrade them from here yet.\n' +
+        `On the box: ${repairCommand(cfg)}`,
+    };
+  }
+  if (r.status !== 0) {
+    // What apt, or root's own refusal, said: the journal, as runUpgrade reads it.
+    const since = `-${Math.ceil((Date.now() - startedAt) / 1000) + 5}s`;
+    const said = exec(['journalctl', '-u', unitName(HELD_UPGRADE_UNIT), '--since', since, '--no-pager', '-o', 'cat'], 10_000);
+    if (said.status === 0 && said.stdout.trim()) r = { ...r, stderr: `${said.stdout.trim()}\n${r.stderr}`.trim() };
+    const detail = upgradeFailureDetail(r);
+    return { ok: false, text: `Upgrading the held-back packages failed:\n${detail}\n\n${adviseOnFailure(detail, '/proc/self/mountinfo', cfg)}` };
+  }
+  const plan = now.plan;
+  return {
+    ok: true,
+    text:
+      describeApplied(plan.upgrade.length, plan.upgrade) +
+      (plan.install.length ? ` Installed ${plan.install.map((p) => `${p.name} ${p.to}`).join(', ')}.` : '') +
+      (plan.remove.length ? ` Removed ${plan.remove.map((p) => p.name).join(', ')}.` : '') +
+      (rebootRequired() ? '\n\nA REBOOT IS PENDING. Nothing here will do that for you — sessions are running.' : ''),
   };
 }
 

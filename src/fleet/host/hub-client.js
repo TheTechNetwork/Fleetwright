@@ -84,9 +84,12 @@ export class HubError extends Error {
  *   directory listing, carried as data so an app never parses the rendered text
  * @property {{
  *   app: { kind?: string, pending?: boolean, available?: string|null, configured?: boolean, behind?: number|null, text?: string },
- *   system: { supported?: boolean, pending?: boolean, count?: number, text?: string },
+ *   system: { supported?: boolean, pending?: boolean, count?: number, text?: string, held?: Array<{ name: string, from: string, to: string }>|null, heldPlan?: any },
  * }} [waiting] what a check found, as data — kind, pending, version — so a row
  *   renders a state instead of parsing a sentence
+ * @property {{ id: string, install: Array<{ name: string, to: string }>, upgrade: Array<{ name: string, from: string, to: string }>, remove: Array<{ name: string, from: string|null }> }|null} [heldPlan]
+ *   the held-back plan as it is now, beside `/upgrade --held` refused because
+ *   it changed, so a phone can ask again with what is true
  * @property {string} [needsConnection] the provider this person has not
  *   connected on this box, when that is the whole reason for a refusal — so a
  *   coordinator can ask another box instead of reading it out of the sentence
