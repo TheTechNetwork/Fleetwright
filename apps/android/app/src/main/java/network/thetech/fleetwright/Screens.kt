@@ -206,10 +206,48 @@ fun Quoted(text: String) {
  * is guaranteed noise.
  */
 /**
- * What a pool's own machine is, in place of who can start sessions on it.
- * The same words on both phones (test/holder-sessions-in-apps.test.js).
+ * What a pool's own machine is, in place of who can start sessions on it,
+ * when the fleet has not said which pool it holds: to anybody but the pool's
+ * owner, from a holder that has not reported yet, and from a coordinator too
+ * old to say. Cannot tell, so it names nothing (C-5). The same words on both
+ * phones (test/holder-sessions-in-apps.test.js).
  */
 const val HOLDER_LINE = "Manages this pool. Runs no sessions."
+
+/**
+ * WHICH HYPERVISOR a pool's own machine holds, as the fleet said it (`holds`
+ * and `holdsKind`, core.js holdsFor): "Proxmox VE at 10.69.10.10:8006". One
+ * owner's two, one for Xen Orchestra and one for a Proxmox VE cluster, both
+ * said "Manages this pool", and the owner asked "Which holder is for which
+ * hypervisor?". The address alone where the kind was not said, by a
+ * coordinator from before it; null where the address was not, which is cannot
+ * tell. The same words as iOS (FleetView.swift, holderHolds).
+ */
+fun holderHolds(address: String?, kind: String?): String? {
+    if (address.isNullOrBlank()) return null
+    return when (kind) {
+        "xo" -> "Xen Orchestra at $address"
+        "proxmox" -> "Proxmox VE at $address"
+        else -> address
+    }
+}
+
+/**
+ * A pool's own machine on its card and its page, where another machine says
+ * who can start a session on it: "Holds Proxmox VE at 10.69.10.10:8006. Runs
+ * no sessions.", or HOLDER_LINE where the fleet did not say which.
+ */
+fun describeHolder(host: Fleet.FleetHost): String =
+    holderHolds(host.holds, host.holdsKind)?.let { "Holds $it. Runs no sessions." } ?: HOLDER_LINE
+
+/**
+ * The same fact on a calm machine's row, which has one line under its name and
+ * draws no who-can-start line: it leads that line, before what the machine
+ * runs. Without it a calm holder's row read like any other machine's, and only
+ * one that wanted a look, and so was a card, said it was a holder at all.
+ */
+fun holderRowWords(host: Fleet.FleetHost): String =
+    holderHolds(host.holds, host.holdsKind)?.let { "holds $it" } ?: "runs no sessions"
 
 /**
  * Make it again, offered on a pool's own machine's page: what it does, said
@@ -244,7 +282,8 @@ fun whoCanStartIsFault(accounts: Int?, host: Fleet.FleetHost): Boolean {
 fun describeWhoCanStart(accounts: Int, host: Fleet.FleetHost): String {
     // A POOL'S OWN MACHINE RUNS NO SESSIONS, so nobody's account on it is not
     // a fault, and saying "sessions will not start" there was a false alarm.
-    if (host.holder) return HOLDER_LINE
+    // It says which hypervisor it holds instead, where the fleet said.
+    if (host.holder) return describeHolder(host)
     // A RUNNER IS ASKED A DIFFERENT QUESTION. Nobody links an account on a
     // GitHub job; its sessions run on the login its owner keeps for runners or
     // on the runner repository's key, and the host says which. This line said

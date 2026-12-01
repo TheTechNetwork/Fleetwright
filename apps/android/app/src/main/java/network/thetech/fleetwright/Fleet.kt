@@ -822,6 +822,13 @@ class Fleet(
          */
         val holds: String? = null,
         /**
+         * What kind of place `holds` is, `xo` or `proxmox` (core.js
+         * holdsFor), so the row can name the hypervisor (holderHolds). Null
+         * beside a null `holds`, and from a coordinator too old to say, and
+         * then the row names the address alone.
+         */
+        val holdsKind: String? = null,
+        /**
          * WHO THIS MACHINE TAKES UPDATE, UPGRADE, REBOOT AND RESTORING
          * SOMEBODY ELSE'S WORK FROM, when it pins its own admins
          * (src/fleet/host/pinned-admins.js, shaped per person by core.js
@@ -4672,6 +4679,7 @@ class Fleet(
                     administers = o.takeIf { it.has("administers") && !it.isNull("administers") }?.optBoolean("administers"),
                     holder = o.optBoolean("holder", false),
                     holds = o.optString("holds").takeIf { it.isNotBlank() && it != "null" },
+                    holdsKind = o.optString("holdsKind").takeIf { it.isNotBlank() && it != "null" },
                     // ABSENT STAYS NULL: a box that cannot pin. `has` first
                     // inside it, for the reason everywhere else here: optInt
                     // reads a JSON null as 0, which would turn a record the box
