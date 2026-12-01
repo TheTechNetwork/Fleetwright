@@ -375,7 +375,22 @@ Finding each first, so it is safe to run again:
    pinned and checked, booted once to install Fleetwright from apt, left
    unjoined and turned into a template, one for each (below);
 6. when asked for, a machine of its own (below): a fleet host cloned from
-   the Debian image outside the pool, which joins by itself;
+   the Debian image outside the pool, which joins by itself. **Its VM is
+   named for what it is**, `fw-pve-` and its fleet name, so `holder-e3352d`
+   is `fw-pve-holder-e3352d` on the cluster, as Xen Orchestra's is
+   `fw-xo-holder-…` (docs/hypervisors.md, "A machine of its own"). Asked for
+   by the owner, who could not tell which VM was which holder in the fleet.
+   Its hostname and every name the fleet calls it by stay `holder-e3352d`.
+   One made before this is renamed the next time the script finds it, by
+   `pvesh set /nodes/<node>/qemu/<id>/config --name` on the node it is on,
+   its name and nothing else, and the run says `named it
+   fw-pve-holder-e3352d`. Only the machine the step already takes for its
+   own (the `fleetwright-holder` tag, outside the pool), and only while it
+   has the bare fleet name; one somebody named is left as it is. Either
+   name reads back as the fleet name: the cluster's page shows
+   `holder-e3352d`, and one made again is retired from the fleet by it,
+   whether a box followed the run (`fleetwright-holder-removed:`) or the
+   phone ran it over SSH and read the name off the node;
 7. one line, `fleetwright-pve:1:…`: the address, the token, the pool and the
    cluster's CA. A web interface given a certificate of somebody's own is
    trusted as a browser would trust it when a public CA signed it (ACME), or

@@ -393,6 +393,31 @@ machine stays up.
    enrolled host, and still holds the pool if you approved it; delete it in
    Xen Orchestra once the new one has joined.
 
+**Named for what it is.** In Xen Orchestra the VM is `fw-xo-` and its fleet
+name, so `holder-d27a71` is the VM `fw-xo-holder-d27a71`; on Proxmox VE it is
+`fw-pve-holder-…` (docs/proxmox.md). Asked for by the owner, who could not
+tell which VM on a hypervisor was which holder in the fleet: a bare
+`holder-…` among the hypervisor's VMs said neither that Fleetwright made it
+nor which kind of hypervisor it held. Only the hypervisor's display name
+carries the mark. Its fleet name, its hostname and the name it joins under
+stay `holder-d27a71`, the name the coordinator gave and the pin was bound to
+(`src/fleet/protocol/holder-join.js`, `holderVmName`).
+
+One made before this is renamed the next time the policy job finds it there,
+running or started: `vm.set` with its `name_label` and nothing else, never
+made again. The job's sentence says so: "The pool’s own machine,
+holder-d27a71, is already there. Named it fw-xo-holder-d27a71 in Xen
+Orchestra; the fleet still knows it as holder-d27a71." Only the VM the job
+already takes for the pool's own machine, by the tags and the list above,
+and only while it still has the bare fleet name; a name somebody gave it is
+theirs, and is left. A rename Xen Orchestra refuses is said in the same
+sentence, and the job carries on, because the machine is there either way.
+
+Whatever reads the name back reads either form as the fleet name
+(`holderOfVm`): the report of one removed to be made again, which the
+coordinator retires the host by, and the policy screen's "Replacing
+holder-d27a71", which is the row under Machines the person came from.
+
 Asking for one where the pool has no image also asks for Debian's image, and
 for the router the image is built behind.
 
@@ -476,8 +501,9 @@ holder holds (`holds` on its row, from its own health, to the person whose
 pool it is and nobody else), which is how the phone knows to offer it there.
 It is for a holder that never joined. One
 that has joined does not need it. One that had joined and is made again anyway
-is also retired from the fleet: the job reports the name of the VM it removed
-(`xosetup.holder-removed`, a name of the coordinator's own shape only), and
+is also retired from the fleet: the job reports the fleet name of the VM it
+removed, from either name the VM had (`xosetup.holder-removed`, a name of the
+coordinator's own shape only), and
 the coordinator revokes that host if it is a pool's own machine of the job's
 owner, so it does not sit under Machines as "not reporting" beside the new
 one. Asked for: "Recreating holder didn't delete old one", about a row the
