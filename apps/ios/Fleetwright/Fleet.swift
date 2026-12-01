@@ -469,6 +469,11 @@ struct Fleet {
         /// — and this reply carried it while both apps rendered the sentence
         /// into a text box and left the row showing a fifteen-minute-old cache.
         var waiting: HostHealth.Waiting?
+        /// THE PLAN AS IT IS NOW, beside a refusal to upgrade held-back
+        /// packages because what apt would do is no longer what the person
+        /// was shown. The page asks again with this one. Nil on every other
+        /// reply.
+        var heldPlan: HostHealth.HeldPlan?
         /// What a reboot would cost, so the screen asks for as much as the loss
         /// is worth: a fingerprint when nothing is running, the box's pin when
         /// something is.
@@ -1774,6 +1779,18 @@ struct Fleet {
     /// What the operating system has waiting, and optionally install it.
     func upgrade(host: String, apply: Bool = false) async throws -> Reply {
         try await intent("upgrade", params: apply ? ["apply": "yes"] : [:], host: host)
+    }
+
+    /// Upgrade the packages a plain upgrade keeps back, as the plan `plan`
+    /// names (`upgrade` with `held`, protocol 24).
+    ///
+    /// ONLY THE ID TRAVELS. The host recomputes the plan and runs it only if
+    /// it is still the one with this id, so what the person confirmed is
+    /// what happens or nothing does. Never with `apply`, which the host
+    /// refuses beside it: a call of its own, so the two cannot be sent
+    /// together.
+    func upgradeHeld(host: String, plan: String) async throws -> Reply {
+        try await intent("upgrade", params: ["held": plan], host: host)
     }
 
     /// Reboot a box. TWO STEPS, and deliberately so.
@@ -3641,6 +3658,36 @@ struct Fleet {
                 let pending: Bool?
                 let count: Int?
                 let text: String?
+                /// WHAT APT KEEPS BACK, by name, with the version it has and
+                /// the one waiting: a package `apt list --upgradable` counts
+                /// and a plain upgrade never installs, because the new
+                /// version needs another package added or removed. The count
+                /// above includes them, so without this the page offered an
+                /// upgrade that could never install them (C-5).
+                ///
+                /// NIL IS CANNOT TELL (a host too old to say, or one whose
+                /// apt simulation failed) and is never drawn as none. Empty
+                /// is an answer: nothing is held back.
+                let held: [HeldPackage]?
+                /// What upgrading them would install, upgrade and remove,
+                /// exactly, and the id the host checks it against before it
+                /// does any of it. Nil when nothing is held or the plan could
+                /// not be read; then there is nothing to offer.
+                let heldPlan: HeldPlan?
+
+                /// THE FOUR FIELDS THIS ALWAYS HAD ARE READ AS BEFORE, and
+                /// the two held ones are read or left nil: a host that sends
+                /// them in a shape this phone does not know must not cost the
+                /// reply its text, which is what a check is for.
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    supported = try c.decodeIfPresent(Bool.self, forKey: .supported)
+                    pending = try c.decodeIfPresent(Bool.self, forKey: .pending)
+                    count = try c.decodeIfPresent(Int.self, forKey: .count)
+                    text = try c.decodeIfPresent(String.self, forKey: .text)
+                    held = (try? c.decodeIfPresent([HeldPackage].self, forKey: .held)) ?? nil
+                    heldPlan = (try? c.decodeIfPresent(HeldPlan.self, forKey: .heldPlan)) ?? nil
+                }
             }
             let app: App?
             let system: System?
@@ -3648,6 +3695,58 @@ struct Fleet {
             let grants: Grants?
             /// What the last update left undone, as `Updates.incomplete`.
             let incomplete: String?
+        }
+
+        /// One package in what the host says about held-back packages: in
+        /// `held`, its name, the version installed and the one waiting; in a
+        /// plan, as much of that as the entry has (an install has no `from`,
+        /// a removal no `to`). Every field optional, so an entry missing one
+        /// is drawn with what it has and never makes the reply fail to
+        /// decode.
+        struct HeldPackage: Codable, Hashable {
+            let name: String?
+            let from: String?
+            let to: String?
+        }
+
+        /// What upgrading the held-back packages would do, as the host
+        /// simulated it (`apt-get -s install --only-upgrade`), and the id the
+        /// host recomputes and compares before it runs anything. The phone
+        /// shows exactly this and sends back only the id: if what apt would
+        /// do has changed since, the host refuses and sends the plan as it is
+        /// now, and the person is asked again.
+        struct HeldPlan: Codable, Hashable {
+            let id: String?
+            let install: [HeldPackage]?
+            let upgrade: [HeldPackage]?
+            let remove: [HeldPackage]?
+
+            /// READ OR LEFT NIL, field by field, for the reason `System`
+            /// gives. A list that does not decode is nil, and shows nothing.
+            init(from decoder: Decoder) throws {
+                let c = try? decoder.container(keyedBy: CodingKeys.self)
+                id = (try? c?.decodeIfPresent(String.self, forKey: .id)) ?? nil
+                install = (try? c?.decodeIfPresent([HeldPackage].self, forKey: .install)) ?? nil
+                upgrade = (try? c?.decodeIfPresent([HeldPackage].self, forKey: .upgrade)) ?? nil
+                remove = (try? c?.decodeIfPresent([HeldPackage].self, forKey: .remove)) ?? nil
+            }
+
+            /// WHETHER THIS IS A PLAN THE PERSON CAN BE SHOWN. The id is the
+            /// host's sixteen lowercase hex characters, which is all the
+            /// host will take; at least one list has something in it, since
+            /// a confirmation of nothing asks nothing; and every entry has a
+            /// name, since a row with no name is not a package anybody can
+            /// weigh. Anything else is not offered at all (C-5). The same
+            /// rule as Android's.
+            var isWhole: Bool {
+                guard let id, id.count == 16, id.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return false }
+                let all = (install ?? []) + (upgrade ?? []) + (remove ?? [])
+                return !all.isEmpty && all.allSatisfy { !($0.name ?? "").isEmpty }
+            }
+
+            /// Whether saying yes removes anything, which is what makes the
+            /// confirming button destructive.
+            var removes: Bool { !(remove ?? []).isEmpty }
         }
 
         /// The same health with a channel the host has just confirmed.
