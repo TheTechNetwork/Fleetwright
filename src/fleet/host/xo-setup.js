@@ -2071,8 +2071,15 @@ export class XoSetups {
       async (/** @type {any} */ ctx) => {
         const rec = ctx.rec;
         const name = ctx.vm.name || 'Xen Orchestra’s VM';
+        // WHETHER IT LASTS AN UPDATE, which only the add script knows: an
+        // installer without bundled plugins, as in the prebuilt image
+        // xo-vm-import.sh brings, builds the next update without it. The
+        // script said so in its output and the phone was never told.
+        const lasts = /next update leaves the watchdog out|update that replaces this build leaves the watchdog out|next update leaves it out/.test(ctx.added?.output ?? '')
+          ? ' Xen Orchestra’s next update replaces the build without it, because its installer does not build plugins in: add it again after updating.'
+          : '';
         if (!ctx.vm.running) {
-          ctx.summary = `The reconnect watchdog is on ${name}’s disk. The VM was not running and was left off; Xen Orchestra loads it when it next starts.`;
+          ctx.summary = `The reconnect watchdog is on ${name}’s disk. The VM was not running and was left off; Xen Orchestra loads it when it next starts.${lasts}`;
           return;
         }
         await startXoVm(ctx.pool, ctx.vm.vm);
@@ -2087,7 +2094,7 @@ export class XoSetups {
         const back = await this.waitXo(rec.xoAddress, { signal: rec.abort?.signal });
         ctx.summary = (back
           ? `The reconnect watchdog is on ${name}’s disk, and Xen Orchestra at ${rec.xoAddress} answers on its port again. Whether it loaded the plugin as it started was not checked from here: Settings, Plugins in Xen Orchestra lists it, and once loaded it reconnects a pool it loses by itself.`
-          : `The reconnect watchdog is on ${name}’s disk, and ${name} was started again, but nothing answered on Xen Orchestra’s port at ${rec.xoAddress} after five minutes. Look at it in the pool; it may still be starting.`) + (protection ? ` ${protection}` : '');
+          : `The reconnect watchdog is on ${name}’s disk, and ${name} was started again, but nothing answered on Xen Orchestra’s port at ${rec.xoAddress} after five minutes. Look at it in the pool; it may still be starting.`) + lasts + (protection ? ` ${protection}` : '');
       },
     ];
   }

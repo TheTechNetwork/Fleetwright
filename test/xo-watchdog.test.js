@@ -136,6 +136,38 @@ test('partitions that appear a moment after the disk are waited for, and Xen Orc
   assert.equal(d.read().vbd, null, 'the disk is given back');
 });
 
+// THE PREBUILT IMAGE xo-vm-import.sh BRINGS, which is how this Xen Orchestra
+// was installed: /opt/xo/xo-server an absolute link into /opt/xo/xo-builds,
+// and no /opt/xo-installer. Tested with -e, the link was followed on the pool
+// master and pointed at nothing, and a disk that held Xen Orchestra was said
+// to hold none.
+test('Xen Orchestra from the prebuilt image is found by the link the installer makes', async () => {
+  const d = dom0({ layout: 'image', vms: { 'vm-xo': { name: 'fleetwright-xo', running: false, vdi: 'vdi-xo', networks: '' } } });
+  assert.ok(!existsSync('/opt/xo/xo-builds'), 'this machine has an /opt/xo of its own, so the link would resolve here');
+  const added = await addToDisk(d.pool, 'vdi-xo', watchdogFiles());
+  assert.match(added.output, /Added to/);
+  assert.equal(d.read().ran?.[1], '/root/fleetwright-watchdog/add-reconnect-watchdog.sh');
+  assert.equal(d.read().vbd, null, 'the disk is given back');
+});
+
+// AN INSTALLER WITHOUT BUNDLED PLUGINS, as the prebuilt image's is, builds
+// the next update without the watchdog. The add script says so; the job's
+// last sentence now does too, and does not when the installer keeps it.
+test('a watchdog the next update will drop is said to be dropped by it, from the phone', async () => {
+  const warned = 'Added to /opt/xo/xo-builds/xen-orchestra-202612010000/packages/xo-server.\nWarning: the installer in /opt/XenOrchestraInstallerUpdater does not build bundled plugins in, so the next update leaves the watchdog out. Run this again after updating.\nxo-server was left running. The watchdog starts with it next time.\n';
+  const d = dom0({ layout: 'image', chrootSays: warned });
+  const pool = poolMaster(d);
+  const m = await machine();
+  const { end } = await addWatchdog(m, pool.pin);
+  assert.equal(end.state, 'done', end.text);
+  assert.match(end.text, /answers on its port again\..* Xen Orchestra’s next update replaces the build without it, because its installer does not build plugins in: add it again after updating\.$/);
+  const kept = dom0();
+  const keptPool = poolMaster(kept);
+  const m2 = await machine();
+  const { end: end2 } = await addWatchdog(m2, keptPool.pin);
+  assert.doesNotMatch(end2.text, /next update replaces/);
+});
+
 test('a disk with no Xen Orchestra on it says what each of its partitions was', async () => {
   const lvm = dom0({ vms: { 'vm-xo': { name: 'fleetwright-xo', running: false, vdi: 'vdi-xo', networks: '' } }, parts: ['/dev/xvdb1', '/dev/xvdb2', '/dev/xvdb5'], types: { '/dev/xvdb1': 'ext2', '/dev/xvdb2': '', '/dev/xvdb5': 'LVM2_member' }, rootPart: '/dev/xvdb9' });
   await assert.rejects(addToDisk(lvm.pool, 'vdi-xo', watchdogFiles()), (e) => {

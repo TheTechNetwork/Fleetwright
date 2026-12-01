@@ -2884,10 +2884,19 @@ as an install's, which would also make a VM. Then:
    else. Unmounted, unplugged and the VBD destroyed by a trap, however it
    went. When none holds it, what each one was is said: no filesystem, its
    type (an `LVM2_member` is a disk of LVM, whose volumes this does not open),
-   one that would not open with mount's words, or one with no `/opt/xo`;
+   one that would not open with mount's words, or one with no `/opt/xo`.
+   Xen Orchestra is known by the link `/opt/xo/xo-server`, by
+   `/opt/xo/xo-builds`, or by Fleetwright's `/opt/xo-installer`. The link is
+   absolute, so it is tested as a link and never followed: followed on the
+   pool master it points at nothing, and the prebuilt image `xo-vm-import.sh`
+   brings, whose installer is in `/opt/XenOrchestraInstallerUpdater`, was
+   said to hold no Xen Orchestra;
 5. **start** it again if it was running, and wait up to five minutes for Xen
    Orchestra to answer. One that was off is left off, with the watchdog on
-   its disk.
+   its disk. When the add script found an installer that does not build
+   plugins in, as that image's does not, the last sentence says Xen
+   Orchestra's next update drops the watchdog and that it is added again
+   after updating.
 
 On Android it is **Add the reconnect watchdog**, an admin's row on the pool's
 page (`XoWatchdogSheet.kt`): the pool master's address, filled in from the
