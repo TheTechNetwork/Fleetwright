@@ -50,7 +50,17 @@ RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
 # CLAUDE CODE, AS A BOX'S OWN INSTALLER GETS IT (install/install.sh): its
 # installer, not a version written here. The session image pins the one a
 # sandboxed session runs, and that pin stays the only one in the repository.
-RUN curl -fsSL https://claude.ai/install.sh | bash
+#
+# TRIED THREE TIMES, because one dropped stream failed the whole image: "curl:
+# (92) HTTP/2 stream 1 was not closed cleanly ... Download failed", on a push
+# to main, and the same on a box makes no machine at all. Fetched to a file and
+# run from it, so a fetch that fails is a failure and not an empty script that
+# bash runs successfully.
+RUN for try in 1 2 3; do \
+        curl -fsSL -o /tmp/claude-install.sh https://claude.ai/install.sh \
+            && bash /tmp/claude-install.sh && rm -f /tmp/claude-install.sh && exit 0; \
+        echo "Claude Code's installer failed, try $try of 3" >&2; sleep 10; \
+    done; exit 1
 ENV PATH="/root/.local/bin:${PATH}"
 
 # TOLD IT IS A SANDBOX, because it is one. A session here is a plain pane
