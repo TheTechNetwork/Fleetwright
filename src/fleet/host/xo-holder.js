@@ -25,7 +25,7 @@
 
 import { JOIN_RUNCMD, VM_IMAGE, firstBootRuncmd, imageKeyOf, isFleetImage } from './vm-image.js';
 import { outsideSets, recordMade, setsOf } from './xo-made.js';
-import { HOLDER_SECRET_RE } from '../protocol/holder-join.js';
+import { HOLDER_SECRET_RE, holderOfVm, holderVmName } from '../protocol/holder-join.js';
 import { machineGrantsOf } from '../../core/grants.js';
 
 export const HOLDER = Object.freeze({
@@ -33,7 +33,10 @@ export const HOLDER = Object.freeze({
   tag: 'fleetwright-holder',
   /** The Xen Orchestra it holds, as a tag beside it. */
   forPrefix: 'fleetwright-holder-for:',
-  /** The name the coordinator gives it: `holder-` and six hex. */
+  /**
+   * The name the coordinator gives it: `holder-` and six hex. Its VM in Xen
+   * Orchestra is that with `fw-xo-` before it (holder-join.js, holderVmName).
+   */
   id: /^holder-[0-9a-f]{6}$/,
   /** The image it is preferred to be made from, of the catalogue's. */
   image: 'debian-13',
@@ -149,11 +152,12 @@ export async function ensureHolder({ admin, pool, egress, address, coordinatorUr
   const theirs = vms.filter((v) => v?.$pool === pool && isHolder(v, address, sets));
   const there = theirs[0];
   if (there && !again) {
+    const named = await renamed(admin, there);
     if (there.power_state === 'Halted') {
       await admin.call('vm.start', { id: there.id });
-      return `The pool’s own machine, ${String(there.name_label).slice(0, 40)}, was off and has been started.`;
+      return `The pool’s own machine, ${String(there.name_label).slice(0, 40)}, was off and has been started.${named}`;
     }
-    return `The pool’s own machine, ${String(there.name_label).slice(0, 40)}, is already there.`;
+    return `The pool’s own machine, ${String(there.name_label).slice(0, 40)}, is already there.${named}`;
   }
   // MADE AGAIN: the one that never joined goes, disk and all, before its
   // replacement is cloned, so the pool never has two answering for it.
@@ -165,11 +169,15 @@ export async function ensureHolder({ admin, pool, egress, address, coordinatorUr
   // reported to the job (`removed`), which tells the coordinator, which
   // retires the host (core.js, #onHolderRemoved). Only a name of the
   // coordinator's own shape is reported: anything else on a VM is a label.
+  // The VM's name is the fleet name, or since the convention that with
+  // `fw-xo-` before it; either is reported as the fleet name, which is the
+  // host the coordinator knows.
   for (const v of again ? theirs : []) {
     say(`Removing ${String(v.name_label).slice(0, 40)} to make the pool’s own machine again.`);
     if (v.power_state !== 'Halted') await admin.call('vm.stop', { id: v.id, force: true });
     await admin.call('vm.delete', { id: v.id, deleteDisks: true });
-    if (HOLDER.id.test(String(v.name_label))) removed(String(v.name_label));
+    const fleetName = holderOfVm(v.name_label, 'xo');
+    if (fleetName) removed(fleetName);
   }
   // FROM THE POOL'S MACHINE IMAGE: Debian where there is one, else any of
   // the fleet's, and only the fleet's (vm-image.js, isFleetImage): it boots
@@ -183,10 +191,14 @@ export async function ensureHolder({ admin, pool, egress, address, coordinatorUr
   if (!given?.ok || typeof given.pin !== 'string' || typeof given.hostId !== 'string' || !HOLDER.id.test(given.hostId)) {
     throw new Error(`the fleet gave no pin for the pool’s own machine: ${given?.text || 'it did not answer, which a coordinator from before this does not'}`);
   }
-  say(`Making ${given.hostId} from ${String(template.name_label || 'the machine image').slice(0, 60)}.`);
+  // NAMED FOR WHAT IT IS in Xen Orchestra, `fw-xo-` and the fleet name, so
+  // the VM says which holder it is and that Fleetwright made it; it boots,
+  // joins and is known to the fleet as the fleet name (holderCloudConfig).
+  const vmName = holderVmName(given.hostId, 'xo');
+  say(`Making ${given.hostId} from ${String(template.name_label || 'the machine image').slice(0, 60)}, named ${vmName} in Xen Orchestra.`);
   const made = await admin.call('vm.create', {
     template: template.id,
-    name_label: given.hostId,
+    name_label: vmName,
     name_description: `This pool’s own Fleetwright machine. It holds the pool for the fleet once its owner approves it, and stays up. Made by Fleetwright.`,
     VIFs: [{ network: egress.id }],
     tags: [HOLDER.tag, `${HOLDER.forPrefix}${address}`],
@@ -210,4 +222,31 @@ export async function ensureHolder({ admin, pool, egress, address, coordinatorUr
   return secret
     ? `${given.hostId} is starting on ${egress.name}.${fresh} Once it is up it joins, and your phone asks you to approve it to manage this pool.`
     : `${given.hostId} is starting on ${egress.name}.${fresh} Approve it under Machines once it joins, and it manages this pool from then on.`;
+}
+
+/**
+ * ONE MADE BEFORE THE CONVENTION, NAMED BY IT: a VM the job already took for
+ * the pool's own machine (isHolder, by its tags and the list) whose name is
+ * still the bare fleet name is given its Xen Orchestra name, `fw-xo-` and the
+ * same six hex, the next time the job finds it there. Its display name and
+ * nothing else: it is not made again, its hostname and its fleet name do not
+ * change, and a VM with any other name is left as it is, which is somebody's
+ * label. What was done, as a sentence to add to the job's, or nothing.
+ *
+ * NOT A STOP WHEN XEN ORCHESTRA REFUSES: the machine is there and holds the
+ * pool either way, so the job says it could not and carries on.
+ *
+ * @param {{ call: (method: string, params?: any) => Promise<any> }} admin @param {any} vm
+ * @returns {Promise<string>}
+ */
+async function renamed(admin, vm) {
+  const label = String(vm?.name_label ?? '');
+  if (!HOLDER.id.test(label)) return '';
+  const vmName = holderVmName(label, 'xo');
+  try {
+    await admin.call('vm.set', { id: vm.id, name_label: vmName });
+    return ` Named it ${vmName} in Xen Orchestra; the fleet still knows it as ${label}.`;
+  } catch (e) {
+    return ` It could not be named ${vmName} (${String(/** @type {Error} */ (e)?.message || e).slice(0, 120)}), and is still ${label} in Xen Orchestra.`;
+  }
 }

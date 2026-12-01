@@ -327,3 +327,101 @@ test('the script puts what --grants said in the line, and nothing when it was no
   assert.equal(run(''), null, 'a run that did not say put an answer in the line');
   assert.match(String(run('everything')), /^DIED: --grants is upgrades/);
 });
+
+// THE CLUSTER'S OWN MACHINE IS NAMED FOR WHAT IT IS: `fw-pve-` and its fleet
+// name, so `holder-e3352d` is the VM fw-pve-holder-e3352d. Asked for by the
+// owner, who could not tell which VM on a hypervisor was which holder. Its
+// hostname and the name it joins under stay the fleet name; one made before
+// this is renamed the next time a run finds it, by the node it is on, and
+// nothing that is not the step's own is ever touched. Made again, the one
+// removed is said by its fleet name whichever name its VM had, which is what
+// the box reading the journal retires (pve-setup.js, progressOf). The holder
+// step, run as the script runs it, against stand-ins that keep what they are
+// told.
+test('the holder step makes fw-pve-holder-…, renames one it finds by the old name, and says the fleet name of one it removes', { skip }, async () => {
+  const { progressOf } = await import('../src/fleet/host/pve-setup.js');
+  const text = readFileSync(SCRIPT, 'utf8');
+  const start = text.indexOf('\nstep holder\n');
+  const end = text.indexOf('\n# --- 6. an edge router');
+  assert.ok(start > 0 && end > start, 'the script has no holder step');
+  const names = ['say', 'step', 'die', 'part', 'json', 'pvesh', 'free_vmid', 'tagged', 'templates_of', 'role'];
+  const fns = names.map((n) => new RegExp(`^${n}\\(\\) \\{[^\\n]*\\}\\n|^${n}\\(\\) \\{(?: #[^\\n]*)?\\n[\\s\\S]*?^\\}\\n`, 'm').exec(text)?.[0]);
+  assert.ok(fns.every(Boolean), `the script is missing one of ${names.join(', ')}`);
+  const image = { type: 'qemu', vmid: 9000, node: 'pve1', pool: 'fleetwright', template: 1, tags: 'fleetwright-image' };
+  /**
+   * @param {any[]} vms  the cluster's guests besides its image
+   * @param {{ join?: string, again?: boolean }} [opts]
+   */
+  const run = (vms, { join, again = false } = {}) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'fw-pve-holder-'));
+    const bin = path.join(dir, 'bin');
+    const snippets = path.join(dir, 'snippets');
+    spawnSync('mkdir', ['-p', bin, snippets]);
+    const log = path.join(dir, 'log');
+    writeFileSync(path.join(dir, 'resources.json'), JSON.stringify([image, ...vms]));
+    const tools = {
+      pvesh: `echo "pvesh $*" >> '${log}'\ncase "$1 $2" in "get /cluster/resources") cat '${dir}/resources.json' ;; "get /cluster/nextid") echo 9200 ;; set\\ *|create\\ *|delete\\ *) ;; *) echo "no pvesh $*" >&2; exit 255 ;; esac`,
+      qm: `echo "qm $*" >> '${log}'\n[ "$1" = config ] && echo 'ide2: local-lvm:vm-9200-cloudinit,media=cdrom'\nexit 0`,
+      pveum: `echo "pveum $*" >> '${log}'\n[ "$1 $2" = "role list" ] && echo '[]'\nexit 0`,
+      'systemd-run': 'exit 0',
+    };
+    for (const [name, body] of Object.entries(tools)) {
+      writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`);
+      chmodSync(path.join(bin, name), 0o755);
+    }
+    let joinFile = '';
+    if (join) {
+      joinFile = path.join(dir, 'join.json');
+      writeFileSync(joinFile, JSON.stringify({ hostId: join, pin: '482913', address: '10.69.10.10:8006' }));
+    }
+    const harness = [
+      'set -Eeuo pipefail',
+      `POOL=fleetwright STORAGE=local-lvm BRIDGE=vmbr0 SNIPPETS=local SNIPPET_DIR='${snippets}' VMIDS="" USER_ID=fleetwright@pve`,
+      `ADDRESS=10.69.10.10:8006 COORDINATOR=https://fleet.example.com COORD_HOST=fleet.example.com GRANT_UPGRADES="" GRANT_REBOOT=""`,
+      `HOLDER_JOIN='${joinFile}' HOLDER_AGAIN=${again ? 1 : 0} LAST_ERR='${path.join(dir, 'last-err')}'`,
+      ...fns,
+      text.slice(start + 1, end),
+    ].join('\n');
+    const r = spawnSync('bash', ['-c', harness], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, timeout: 60_000 });
+    const out = `${r.stdout}${r.stderr}`;
+    assert.equal(r.status, 0, out);
+    const asked = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    return { out, asked, snippet: (/** @type {number} */ id) => readFileSync(path.join(snippets, `fleetwright-holder-${id}.yaml`), 'utf8') };
+  };
+  const holder = (/** @type {number} */ vmid, /** @type {string} */ name, status = 'running', more = {}) => ({ type: 'qemu', vmid, node: 'pve2', name, status, tags: 'fleetwright-holder', ...more });
+
+  // MADE: the VM is fw-pve-holder-…, and it boots and joins as holder-….
+  const made = run([], { join: 'holder-e3352d' });
+  assert.match(made.asked, /^qm clone 9000 9200 --name fw-pve-holder-e3352d --full 1 --storage local-lvm$/m, made.asked);
+  const snippet = made.snippet(9200);
+  assert.match(snippet, /^hostname: holder-e3352d$/m, 'its hostname is the fleet name');
+  assert.ok(snippet.includes('"hostId":"holder-e3352d"'), 'and it joins under the fleet name');
+
+  // THERE, by the old name: named by the convention through its own node,
+  // running or started, and said so in the run's own words.
+  for (const status of ['running', 'stopped']) {
+    const old = run([holder(130, 'holder-e3352d', status)]);
+    assert.match(old.asked, /^pvesh set \/nodes\/pve2\/qemu\/130\/config --name fw-pve-holder-e3352d$/m, old.asked);
+    assert.match(old.out, /^fleetwright: named it fw-pve-holder-e3352d; the fleet still knows it as holder-e3352d$/m);
+    assert.doesNotMatch(old.asked, /^qm clone /m, 'made again for a name');
+  }
+
+  // NOTHING ELSE IS RENAMED: one already named by the convention, one named
+  // by somebody, and guests that are not the step's own (no tag, in the
+  // pool, a template), even with the old name.
+  for (const vms of [
+    [holder(130, 'fw-pve-holder-e3352d')],
+    [holder(130, 'my holder')],
+    [{ ...holder(131, 'holder-111111'), tags: '' }, holder(132, 'holder-222222', 'running', { pool: 'fleetwright' }), holder(133, 'holder-333333', 'stopped', { template: 1 })],
+  ]) {
+    const left = run(vms);
+    assert.doesNotMatch(left.asked, /^pvesh set /m, JSON.stringify(vms));
+  }
+
+  // MADE AGAIN: each one removed is said by its fleet name, whichever name
+  // its VM had, and a label is said by nobody's.
+  const again = run([holder(130, 'holder-aaaaaa'), holder(131, 'fw-pve-holder-bbbbbb'), holder(132, 'my holder')], { join: 'holder-e3352d', again: true });
+  assert.deepEqual(again.out.split('\n').filter((l) => l.startsWith('fleetwright-holder-removed: ')), ['fleetwright-holder-removed: holder-aaaaaa', 'fleetwright-holder-removed: holder-bbbbbb']);
+  assert.deepEqual(progressOf(again.out).removed, ['holder-aaaaaa', 'holder-bbbbbb'], 'what the box reading the journal retires');
+  assert.match(again.asked, /^qm clone 9000 9200 --name fw-pve-holder-e3352d /m);
+});

@@ -63,6 +63,7 @@ import { lookup } from 'node:dns/promises';
 import { HYPERVISOR_ITEM, MAX_MINUTES, isSshKeysItem, sshKeys, sshTarget, groupPlace } from './xo-pools.js';
 import { fleetHosts } from './edge-router.js';
 import { IMAGES, JOIN_RUNCMD } from './vm-image.js';
+import { holderOfVm } from '../protocol/holder-join.js';
 
 /** What a Proxmox record says it is, beside Xen Orchestra's, which says nothing. */
 export const PVE_KIND = 'proxmox';
@@ -445,6 +446,11 @@ async function edgeVms(api, pool) {
  * machine alone; a VM in the pool with the tag is anybody's who may tag the
  * pool's, so it is never taken for one.
  *
+ * BY ITS FLEET NAME, the one Machines lists it under, from either name its VM
+ * has: `holder-…` as it was made before the convention, or `fw-pve-holder-…`
+ * since (holder-join.js, holderOfVm). A VM somebody renamed keeps the label
+ * it has, which is still the machine there.
+ *
  * @param {any} api @param {string} pool
  * @returns {Promise<Array<{ name: string, running: boolean, vmid: number, node: string }>>}
  */
@@ -452,7 +458,7 @@ async function holderVms(api, pool) {
   const all = await api.get('/cluster/resources', { type: 'vm' }).catch(() => []);
   return (Array.isArray(all) ? all : [])
     .filter((m) => m?.type === 'qemu' && (m.pool ?? '') !== pool && Number(m.template) !== 1 && tagsOf(m).includes(PVE_HOLDER_TAG))
-    .map((m) => ({ name: String(m.name || '').slice(0, 80), running: m.status === 'running', vmid: Number(m.vmid), node: String(m.node || '') }))
+    .map((m) => ({ name: holderOfVm(m.name, 'proxmox') ?? String(m.name || '').slice(0, 80), running: m.status === 'running', vmid: Number(m.vmid), node: String(m.node || '') }))
     .sort((a, b) => a.vmid - b.vmid);
 }
 
