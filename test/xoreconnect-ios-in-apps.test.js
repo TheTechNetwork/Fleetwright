@@ -200,14 +200,18 @@ test('iOS: a lost pool’s push has one button, Reconnect, that opens the app be
 
 test('iOS: Reconnect opens the reconnect from the machine that noticed, and a tap on the body opens the pool’s page', () => {
   const routed = bare(APP);
-  assert.match(routed, /if kind == "pool-lost" \|\| kind == "pool-back", !address\.isEmpty \{\s*if kind == "pool-lost", action == NotificationAnswers\.reconnectAction \{\s*return open\(reconnect: address, via: host\)\s*\}\s*return open\(pool: address\)/);
+  assert.match(routed, /if NotificationAnswers\.opensPool\(kind\), !address\.isEmpty \{\s*if NotificationAnswers\.offersReconnect\(kind\), action == NotificationAnswers\.reconnectAction \{\s*return open\(reconnect: address, via: host, storage: NotificationAnswers\.forStorage\(kind\)\)\s*\}\s*return open\(pool: address\)/);
+  // Which kinds those are, a lost storage's beside a lost pool's
+  // (test/storage-reconnect-ios-in-apps.test.js); run by NotificationAnswersTests.
+  const answers = bare(read('apps/ios/Fleetwright/NotificationAnswers.swift'));
+  assert.match(answers, /static func offersReconnect\(_ kind: String\) -> Bool \{\s*kind == "pool-lost" \|\| kind == "storage-lost"\s*\}/);
   assert.match(routed, /let host = info\["hostId"\] as\? String \?\? ""/);
   assert.match(routed, /let address = info\["address"\] as\? String \?\? ""/);
   // Machines pushes it: the reconnect for any pool, a page only for one this
   // phone holds a token for, because that is what the page reads it with.
   const machines = bare(read('apps/ios/Fleetwright/MachinesView.swift'));
   assert.match(machines, /guard wanted\.reconnect \|\| hypervisors\.contains\(where: \{ \$0\.address == wanted\.address \}\) else \{ return \}/);
-  assert.match(machines, /if ask\.reconnect \{\s*AddHypervisorView\(settings: settings, reconnectFor: ask\.address, via: ask\.via\)\s*\} else if let pool = hypervisors\.first\(where: \{ \$0\.address == ask\.address \}\) \{\s*PoolManageView\(settings: settings, pool: pool\)/);
+  assert.match(machines, /if ask\.reconnect \{\s*AddHypervisorView\(settings: settings, reconnectFor: ask\.address, via: ask\.via, storage: ask\.storage\)\s*\} else if let pool = hypervisors\.first\(where: \{ \$0\.address == ask\.address \}\) \{\s*PoolManageView\(settings: settings, pool: pool\)/);
   assert.match(bare(read('apps/ios/Fleetwright/FleetView.swift')), /\} else if let pool = note\.userInfo\?\["pool"\] as\? PoolAsk \{\s*openPool = pool\s*tab = \.machines/);
 });
 

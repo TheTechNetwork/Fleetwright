@@ -7,7 +7,8 @@
     "actions lists, per component and method list, the ids offered, in the order they are drawn. An empty list and a null list of methods both offer nothing: a server that lists no method, and one whose list could not be read, are each a reason to draw no button.",
     "details pins each offered action's words, the method it calls, the params it sends, what it costs and how it asks. now is the clock the snapshot name is made from, in milliseconds, so the name is the same on both phones.",
     "xolookAad is the additional data a pool's page is sealed under when one of your machines reads it for a phone away from the pool (xolookAad in src/fleet/seal.js), so both phones open what the machine seals.",
-    "pin is a certificate's DER bytes and the SHA-256 the host writes as the pin (certSha256 in src/fleet/host/xo-ws.js), so the phone that compares it in the TLS challenge computes the same text the machine recorded."
+    "pin is a certificate's DER bytes and the SHA-256 the host writes as the pin (certSha256 in src/fleet/host/xo-ws.js), so the phone that compares it in the TLS challenge computes the same text the machine recorded.",
+    "storage is what a storage's row says of its connections (its PBDs, in objects): sr-2 has one of two unplugged, sr-1 has all of its one plugged in, and sr-3 names a PBD the token cannot see, which is cannot tell and says nothing. pbd-3 carries a device_config, as Xen Orchestra sends it, with a dummy value: no phone may keep it. Both phones run rows and words; a key is new to both at once."
   ],
   "now": 1790000000000,
   "xolookAad": ["xo.lan", "fleetwright-xolook/v1:xo.lan"],
@@ -61,13 +62,19 @@
     { "type": "VM", "id": "vm-8", "name_label": "holder-c09fcd", "power_state": "Running", "$container": "host-9", "$pool": "pool-9", "CPUs": { "number": 2, "max": 2 }, "memory": { "size": 2147483648 }, "mainIpAddress": "10.10.10.230", "managementAgentDetected": true, "tags": ["fleetwright-holder", "fleetwright-holder-for:xo.lan"] },
     {
       "type": "SR", "id": "sr-1", "name_label": "Local storage", "SR_type": "lvm", "$container": "host-1", "$pool": "pool-1",
-      "shared": false, "size": 536870912000, "physical_usage": 214748364800
+      "shared": false, "size": 536870912000, "physical_usage": 214748364800, "$PBDs": ["pbd-1"]
     },
     {
       "type": "SR", "id": "sr-2", "name_label": "NAS", "SR_type": "nfs", "$container": "pool-1", "$pool": "pool-1",
-      "shared": true, "size": 2199023255552, "physical_usage": 1099511627776
+      "shared": true, "size": 2199023255552, "physical_usage": 1099511627776, "$PBDs": ["pbd-2", "pbd-3"]
     },
-    { "type": "SR", "id": "sr-3", "$container": "pool-1", "$pool": "pool-1" },
+    { "type": "SR", "id": "sr-3", "$container": "pool-1", "$pool": "pool-1", "$PBDs": ["pbd-9"] },
+    { "type": "PBD", "id": "pbd-1", "attached": true, "host": "host-1", "SR": "sr-1", "$pool": "pool-1" },
+    { "type": "PBD", "id": "pbd-2", "attached": true, "host": "host-1", "SR": "sr-2", "$pool": "pool-1" },
+    {
+      "type": "PBD", "id": "pbd-3", "attached": false, "host": "host-2", "SR": "sr-2", "$pool": "pool-1",
+      "device_config": { "server": "nas.lan", "chapsecret": "dummy-not-a-secret" }, "otherConfig": { "note": "dummy" }
+    },
     { "type": "VBD", "id": "vbd-1", "VM": "vm-1", "VDI": "vdi-1", "is_cd_drive": false, "position": "0" },
     { "type": "VBD", "id": "vbd-2", "VM": "vm-1", "VDI": null, "is_cd_drive": true, "position": "3" },
     { "type": "VBD", "id": "vbd-3", "VM": "vm-2", "VDI": "vdi-2", "is_cd_drive": false, "position": "0" },
@@ -357,5 +364,17 @@
     "growButton": ["build-01 root", 30, "Grow build-01 root to 30 GiB"],
     "heading": { "pool": "Pools", "host": "Hosts", "vm": "VMs", "sr": "Storage" },
     "kindTitle": { "pool": "Pool", "host": "Host", "vm": "VM", "sr": "Storage" }
+  },
+  "storage": {
+    "rows": [
+      { "id": "sr-1", "says": null },
+      { "id": "sr-2", "says": "not connected on 1 of 2 hosts" },
+      { "id": "sr-3", "says": null }
+    ],
+    "kept": { "id": "pbd-3", "attached": false, "host": "host-2", "sr": "sr-2" },
+    "words": {
+      "reconnectStorage": "Reconnect its storage",
+      "storageOut": [[1, 2, "not connected on 1 of 2 hosts"], [1, 1, "not connected on 1 of 1 host"], [3, 4, "not connected on 3 of 4 hosts"]]
+    }
   }
 }

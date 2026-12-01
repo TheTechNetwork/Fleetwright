@@ -21,14 +21,25 @@ import Foundation
 /// binding of its own (Seal.xosetupReconnectAAD), and the coordinator's own
 /// progress says only counts. The key lives in the screen's memory: nothing
 /// comes back to a reconnect once its screen is gone.
+///
+/// AND THEN ITS STORAGE. Asked for: "watchdog for hosts followed by srs",
+/// with a Reconnect button on the storage's page. A machine whose `begin`
+/// lists `reconnect-storage` goes on, once the servers are back, to plug in
+/// each storage connection that is unplugged on a running host, one at a
+/// time, and seals back what it did to each by name: the storage, the host,
+/// and plugged, failed, or left and why. Never an id, and never anything of
+/// the connection's own configuration, which can hold a secret.
 enum XOReconnect {
-    /// What the machine sealed back, as `{ v, servers, pools }`.
+    /// What the machine sealed back, as `{ v, servers, pools, storage }`.
     struct Outcome: Decodable, Equatable {
         let v: Int
         let servers: [Server]
         /// What the admin session sees at the end. Nil is a machine that did
         /// not say, which is said as that and never as "no pools" (C-5).
         let pools: [Pool]?
+        /// What was done to each storage connection that was unplugged. Nil
+        /// is a machine that did not say; empty is one that found none.
+        let storage: [Storage]?
 
         struct Server: Decodable, Equatable {
             let label: String?
@@ -45,6 +56,17 @@ enum XOReconnect {
         struct Pool: Decodable, Equatable {
             let id: String
             let name: String?
+        }
+
+        /// One storage connection: the storage's name and the host's, by
+        /// name only. Nil and empty are said as having no name (`storageTitle`,
+        /// `storageLine`).
+        struct Storage: Decodable, Equatable {
+            let sr: String?
+            let host: String?
+            /// `plugged`, `failed`, `left-host-down` or `left-maintenance`.
+            let action: String?
+            let error: String?
         }
     }
 
@@ -85,6 +107,16 @@ enum XOReconnect {
             return "\(machine) needs an update to take the sign-in. Nothing was sent."
         }
         return nil
+    }
+
+    /// Why that machine is not sent a reconnect's sign-in when the reconnect
+    /// was asked for from a storage's page, or nil. A machine that cannot
+    /// plug storage in would reconnect the servers and stop there, and the
+    /// person who tapped Reconnect its storage would be told the pools are
+    /// back with the storage still out; so it is asked before anything is
+    /// sealed, and the person can update it or pick another.
+    static func storageRefusal(can: [String], machine: String) -> String? {
+        can.contains("reconnect-storage") ? nil : "\(machine) can reconnect servers but not storage yet. Update it, or choose another."
     }
 
     /// A server's name as Xen Orchestra lists it: its label, else its
@@ -142,6 +174,44 @@ enum XOReconnect {
     static func poolName(_ p: Outcome.Pool) -> String {
         let name = p.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return name.isEmpty ? "Unnamed pool \(String(p.id.prefix(8)))" : name
+    }
+
+    /// A storage connection's row: the storage's name, else that it has none.
+    static func storageTitle(_ s: Outcome.Storage) -> String {
+        named(s.sr) ?? "Storage with no name"
+    }
+
+    /// What was done to it, in the words both phones say (plugWords in
+    /// XoReconnect.kt).
+    static func storageWords(_ s: Outcome.Storage) -> String {
+        switch s.action {
+        case "plugged"?:
+            return "plugged in again"
+        case "failed"?:
+            return named(s.error).map { "could not be plugged in: \($0)" } ?? "could not be plugged in, and Xen Orchestra gave no reason"
+        case "left-host-down"?:
+            return "left: its host is down"
+        case "left-maintenance"?:
+            return "left: storage in maintenance mode"
+        default:
+            // A word a newer machine knows and this build does not. What was
+            // done is not guessed at (C-5).
+            return "the machine said something about it this app does not know"
+        }
+    }
+
+    /// The line under the storage's name: the host, then what was done there
+    /// (plugLine in XoReconnect.kt).
+    static func storageLine(_ s: Outcome.Storage) -> String {
+        "\(named(s.host) ?? "A host with no name"): \(storageWords(s))"
+    }
+
+    /// The one row that went wrong, which is the one that spends a tone.
+    static func storageFailed(_ s: Outcome.Storage) -> Bool { s.action == "failed" }
+
+    private static func named(_ s: String?) -> String? {
+        guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
     }
 
     /// The pools the admin session sees at the end, as one sentence for an

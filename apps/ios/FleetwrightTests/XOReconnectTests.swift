@@ -144,6 +144,99 @@ final class XOReconnectTests: XCTestCase {
         XCTAssertEqual(XOReconnect.title(server("left", label: nil, host: nil)), "A server with no name")
     }
 
+    // MARK: - and then its storage
+
+    func testFromAStoragesPageOnlyAMachineThatPlugsStorageInIsSentTheSignIn() {
+        XCTAssertNil(XOReconnect.storageRefusal(can: ["reconnect", "reconnect-signin", "reconnect-storage"], machine: "deb132"))
+        XCTAssertEqual(XOReconnect.storageRefusal(can: ["reconnect", "reconnect-signin"], machine: "deb132"),
+                       "deb132 can reconnect servers but not storage yet. Update it, or choose another.")
+    }
+
+    func testWhatWasDoneToEachStorageConnectionComesBackByName() throws {
+        // The same words as Android (XoReconnectTest), row for row.
+        var withStorage = payload
+        withStorage["storage"] = [
+            ["sr": "NAS", "host": "xcp2", "action": "plugged"],
+            ["sr": "NAS", "host": "xcp3", "action": "failed", "error": "SR_BACKEND_FAILURE_108"],
+            ["sr": "NAS", "host": "xcp4", "action": "failed"],
+            ["sr": "iSCSI", "host": "xcp5", "action": "left-host-down"],
+            ["sr": "iSCSI", "host": "xcp1", "action": "left-maintenance"],
+            ["sr": "iSCSI", "host": "xcp6", "action": "unplugged"],
+            ["action": "plugged"],
+        ]
+        let outcome = try XCTUnwrap(XOReconnect.decode(try JSONSerialization.data(withJSONObject: withStorage)))
+        let storage = try XCTUnwrap(outcome.storage)
+        XCTAssertEqual(storage.map(XOReconnect.storageLine), [
+            "xcp2: plugged in again",
+            "xcp3: could not be plugged in: SR_BACKEND_FAILURE_108",
+            "xcp4: could not be plugged in, and Xen Orchestra gave no reason",
+            "xcp5: left: its host is down",
+            "xcp1: left: storage in maintenance mode",
+            "xcp6: the machine said something about it this app does not know",
+            "A host with no name: plugged in again",
+        ])
+        XCTAssertEqual(storage.map(XOReconnect.storageTitle), ["NAS", "NAS", "NAS", "iSCSI", "iSCSI", "iSCSI", "Storage with no name"])
+        // The ones that went wrong are the ones that spend a tone; a word
+        // this build does not know is not read as a failure.
+        XCTAssertEqual(storage.filter(XOReconnect.storageFailed).map(XOReconnect.storageLine).map { String($0.prefix(4)) }, ["xcp3", "xcp4"])
+        // And the servers still read as they did beside it.
+        XCTAssertEqual(outcome.servers.map(\.action), ["left", "enabled", "skipped-disabled"])
+        // A machine from before storage seals no `storage` at all.
+        XCTAssertNil(try XCTUnwrap(XOReconnect.decode(try JSONSerialization.data(withJSONObject: payload))).storage)
+    }
+
+    private func storage(attached: [Bool?], listed: Int? = nil) -> (Manage.Snapshot, Manage.Component) {
+        var s = Manage.Snapshot()
+        let ids = attached.indices.map { "pbd-\($0)" }
+        s.enter(["type": "SR", "id": "sr-1", "name_label": "NAS", "$pool": "pool-1", "$container": "pool-1", "$PBDs": ids])
+        for (i, plugged) in attached.enumerated().prefix(listed ?? attached.count) {
+            var o: [String: Any] = ["type": "PBD", "id": ids[i], "host": "host-\(i)", "SR": "sr-1"]
+            if let plugged { o["attached"] = plugged }
+            s.enter(o)
+        }
+        return (s, s.components["sr-1"]!)
+    }
+
+    func testReconnectItsStorageIsOfferedOnlyOnceLoadedAndWhileSomethingIsUnplugged() {
+        let (out, sr) = storage(attached: [true, false])
+        XCTAssertEqual(Manage.storageState(sr, in: out), "not connected on 1 of 2 hosts")
+        XCTAssertTrue(Manage.offersStorageReconnect(sr, loaded: true, in: out))
+        // A page from before is not something to act on.
+        XCTAssertFalse(Manage.offersStorageReconnect(sr, loaded: false, in: out))
+        // All plugged in: as it always was, no claim and no button.
+        let (fine, srFine) = storage(attached: [true, true])
+        XCTAssertNil(Manage.storageState(srFine, in: fine))
+        XCTAssertFalse(Manage.offersStorageReconnect(srFine, loaded: true, in: fine))
+    }
+
+    func testStorageWhoseConnectionsCannotAllBeSeenClaimsNothing() {
+        // One of the two not listed is what a token that cannot see them
+        // gets: cannot tell, not "1 of 1" (C-5).
+        let (partial, sr) = storage(attached: [false, false], listed: 1)
+        XCTAssertNil(Manage.storageState(sr, in: partial))
+        XCTAssertFalse(Manage.offersStorageReconnect(sr, loaded: true, in: partial))
+        // None listed at all is the page as it always was.
+        let (none, srNone) = storage(attached: [false], listed: 0)
+        XCTAssertNil(Manage.storageState(srNone, in: none))
+        // Not said whether it is plugged in is not unplugged.
+        let (unsaid, srUnsaid) = storage(attached: [nil, true])
+        XCTAssertNil(Manage.storageState(srUnsaid, in: unsaid))
+    }
+
+    func testAConnectionThatLeavesIsNoLongerCounted() {
+        var (s, sr) = storage(attached: [true, false])
+        let plugged: [String: Any] = ["type": "PBD", "id": "pbd-1", "attached": true, "host": "host-1", "SR": "sr-1"]
+        let back: [String: Any] = ["type": "enter", "items": ["pbd-1": plugged] as [String: Any]]
+        XCTAssertTrue(s.apply(method: "all", params: back))
+        XCTAssertNil(Manage.storageState(sr, in: s), "plugged back in")
+        let gone: [String: Any] = ["type": "exit", "items": ["pbd-1": [String: Any]()] as [String: Any]]
+        XCTAssertTrue(s.apply(method: "all", params: gone))
+        XCTAssertNil(s.connections["pbd-1"])
+        XCTAssertNil(Manage.storageState(sr, in: s), "one gone is cannot tell, not plugged in")
+        sr = s.components["sr-1"]!
+        XCTAssertEqual(sr.connectionIds, ["pbd-0", "pbd-1"])
+    }
+
     // MARK: - when the pool's page offers it
 
     private func snapshot(pools: [String]) -> Manage.Snapshot {

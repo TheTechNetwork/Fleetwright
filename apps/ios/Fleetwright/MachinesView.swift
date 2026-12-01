@@ -303,7 +303,7 @@ struct MachinesView: View {
 
     @ViewBuilder private func poolPage(_ ask: PoolAsk) -> some View {
         if ask.reconnect {
-            AddHypervisorView(settings: settings, reconnectFor: ask.address, via: ask.via)
+            AddHypervisorView(settings: settings, reconnectFor: ask.address, via: ask.via, storage: ask.storage)
         } else if let pool = hypervisors.first(where: { $0.address == ask.address }) {
             PoolManageView(settings: settings, pool: pool)
                 .id(ask.address)
@@ -556,9 +556,12 @@ func relativeTime(_ at: Double) -> String {
 }
 
 /// A pool a notification is about, and what to open for it: its page, or the
-/// reconnect for its servers, starting from the machine that noticed.
+/// reconnect for its servers, starting from the machine that noticed; for
+/// its storage when the push was about storage, so a machine that cannot
+/// plug it in is refused rather than reconnecting the servers alone.
 struct PoolAsk: Hashable {
     let address: String
     var reconnect = false
     var via: String? = nil
+    var storage = false
 }

@@ -120,6 +120,55 @@ final class ManageParityTests: XCTestCase {
         XCTAssertEqual(s.components.count, list(t, "components").count)
     }
 
+    /// STORAGE, from the table's `storage` key, which Android's
+    /// ManageParityTest runs too: what each storage row says of its
+    /// connections, the one connection kept as three facts, and the words.
+    ///
+    /// A STORAGE CONNECTION IS KEPT AS THREE FACTS, and nothing else of it
+    /// reaches the page, the saved page or a screen: Xen Orchestra sends a
+    /// PBD whole, and its `device_config` can hold an unmasked secret. Read
+    /// from the socket's answer and from its notifications alike.
+    func testStorageSaysWhatTheTableSaysAndKeepsOnlyThreeFactsOfAConnection() throws {
+        let t = try table()
+        let storage = try XCTUnwrap(t["storage"] as? [String: Any])
+        let s = snapshot(t)
+        let rows = storage["rows"] as? [[String: Any]] ?? []
+        XCTAssertFalse(rows.isEmpty)
+        for want in rows {
+            let c = try component(s, want["id"])
+            XCTAssertEqual(Manage.storageState(c, in: s), want["says"] as? String, "\(c.id) says")
+        }
+
+        let kept = try XCTUnwrap(storage["kept"] as? [String: Any])
+        let pbd = try XCTUnwrap(list(t, "objects").first { $0["id"] as? String == kept["id"] as? String })
+        XCTAssertNotNil(pbd["device_config"], "the table's PBD carries what must be dropped")
+        let three = Manage.Connection(attached: kept["attached"] as? Bool, host: kept["host"] as? String, sr: kept["sr"] as? String)
+        XCTAssertEqual(Manage.connection(pbd), three)
+        var noticed = Manage.Snapshot()
+        let notice: [String: Any] = ["type": "enter", "items": [kept["id"] as? String ?? "": pbd] as [String: Any]]
+        XCTAssertTrue(noticed.apply(method: "all", params: notice))
+        for page in [s, noticed] {
+            XCTAssertEqual(page.connections[kept["id"] as? String ?? ""], three)
+            let saved = String(decoding: try JSONEncoder().encode(page), as: UTF8.self)
+            let config = (pbd["device_config"] as? [String: Any] ?? [:]).values.compactMap { $0 as? String }
+            for secret in config + ["device_config", "otherConfig", "chapsecret"] {
+                XCTAssertFalse(saved.contains(secret), "the page keeps \(secret)")
+            }
+            // And the saved page reads back as the same page.
+            XCTAssertEqual(try JSONDecoder().decode(Manage.Snapshot.self, from: Data(saved.utf8)), page)
+        }
+
+        let words = try XCTUnwrap(storage["words"] as? [String: Any])
+        XCTAssertEqual(Manage.Words.reconnectStorage, words["reconnectStorage"] as? String)
+        let out = words["storageOut"] as? [[Any]] ?? []
+        XCTAssertFalse(out.isEmpty)
+        for c in out {
+            XCTAssertEqual(Manage.Words.storageOut((c[0] as? NSNumber)?.intValue ?? 0, of: (c[1] as? NSNumber)?.intValue ?? 0), c[2] as? String)
+        }
+        // EVERY KEY IS CHECKED, as for the table's other words.
+        XCTAssertEqual(Set(words.keys), ["reconnectStorage", "storageOut"])
+    }
+
     func testEachKindIsListedByName() throws {
         let t = try table()
         let s = snapshot(t)

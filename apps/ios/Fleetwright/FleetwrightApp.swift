@@ -445,13 +445,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 if kind == "budget", let member = info["member"] as? String, memberPageId(memberPagePrefix + member) != nil {
                     return open(member: member)
                 }
-                // A POOL XEN ORCHESTRA NO LONGER SHOWS, or one it shows again.
-                // Reconnect on a lost one opens the reconnect for it, starting
-                // from the machine that noticed (`hostId`), and Face ID is the
-                // next thing on screen; a tap on either opens the pool's page.
-                if kind == "pool-lost" || kind == "pool-back", !address.isEmpty {
-                    if kind == "pool-lost", action == NotificationAnswers.reconnectAction {
-                        return open(reconnect: address, via: host)
+                // A POOL XEN ORCHESTRA NO LONGER SHOWS, or one it shows again,
+                // and the same for its storage. Reconnect on a lost one opens
+                // the reconnect for it, starting from the machine that noticed
+                // (`hostId`), and Face ID is the next thing on screen; a tap
+                // on any of them opens the pool's page.
+                if NotificationAnswers.opensPool(kind), !address.isEmpty {
+                    if NotificationAnswers.offersReconnect(kind), action == NotificationAnswers.reconnectAction {
+                        return open(reconnect: address, via: host, storage: NotificationAnswers.forStorage(kind))
                     }
                     return open(pool: address)
                 }
@@ -568,8 +569,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// And for Reconnect on a pool Xen Orchestra lost: FleetApp opens Machines
     /// on the reconnect for it, from the machine named first when there is one.
     @MainActor
-    private func open(reconnect address: String, via host: String) {
-        let ask = PoolAsk(address: address, reconnect: true, via: host.isEmpty ? nil : host)
+    private func open(reconnect address: String, via host: String, storage: Bool) {
+        let ask = PoolAsk(address: address, reconnect: true, via: host.isEmpty ? nil : host, storage: storage)
         NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: ["pool": ask])
     }
 
