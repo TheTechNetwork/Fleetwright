@@ -172,9 +172,10 @@ struct DeployXOView: View {
                 if DeployWords.canInstall(probe) {
                     Button { choose(probe) } label: { probeRow(probe) }
                         .disabled(job != nil)
-                } else if probe.ssh?.reachable == true {
+                } else if DeployWords.hasRow(probe) {
                     // Said, and not offered (C-2): it reached the pool
-                    // master, and cannot install from there.
+                    // master and cannot install from there, or it could not
+                    // reach it, and the row says why.
                     probeRow(probe)
                 }
             }
@@ -647,6 +648,11 @@ enum DeployWords {
     /// said as Can’t check and never as unreachable (C-5); an answer with no
     /// `ssh` is a machine too old to have looked, which an update mends. The
     /// same words for the watchdog and for Proxmox VE through a machine.
+    ///
+    /// UNREACHABLE SAYS WHY when the machine sent its reason (`said`), in its
+    /// own words: refused, timed out and no route are three different things
+    /// to go and fix. Without one it is Unreachable alone, and no reason is
+    /// made up for it (C-5).
     static func describe(_ probe: Fleet.Probe) -> String {
         guard let ssh = probe.ssh else { return "Needs update" }
         switch ssh.reachable {
@@ -656,11 +662,19 @@ enum DeployWords {
             if ssh.deploy == false, !missing.isEmpty { return "Missing \(missing.joined(separator: ", "))" }
             return "Can’t check"
         case false?:
+            if let said = ssh.said, !said.isBlank { return "Unreachable: \(said)" }
             return "Unreachable"
         case nil:
             return "Can’t check"
         }
     }
+
+    /// A machine that answered yes or no about SSH gets a row, offered or
+    /// not; one that could not check or needs an update is named in `nobody`
+    /// instead. NOT ONLY THE ONES THAT REACHED IT, as it was: every machine
+    /// that failed was folded into one "Couldn't reach … over SSH" with no
+    /// name and no reason, so its row now carries both (`describe`).
+    static func hasRow(_ probe: Fleet.Probe) -> Bool { probe.ssh?.reachable != nil }
 
     /// Why no machine is offered when none reached the SSH server; nil when
     /// one did, and its row says the rest. The verdict first, then one quiet

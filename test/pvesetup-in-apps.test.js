@@ -226,3 +226,45 @@ test('both phones set every setup option as the script and the machines take it'
   assert.match(rd('apps/ios/Fleetwright/HypervisorsView.swift'), /if row\.fleet\?\.fenced == false \{\s*action\(HypervisorWords\.turnOnFirewall, nil, "lock\.shield"\) \{\s*AddProxmoxView\(settings: settings, startNode: node, startOptions: ProxmoxOptions\(firewall: true\)\)/);
   assert.match(rd('apps/android/app/src/main/java/network/thetech/fleetwright/HypervisorsScreen.kt'), /if \(row\.fleet\?\.fenced == false\) \{\s*ActionRow\(HypervisorWords\.TURN_ON_FIREWALL, null, onTurnOnFirewall\)/);
 });
+
+// THE PAGE REMEMBERS ITS SETTINGS. Asked for: "the proxmox page doesn't store
+// its settings everytime I rerun I need to reconfigure things". Two bugs: a
+// cluster's page opened the setup with its own options IN PLACE of the
+// remembered ones, and the node's address was kept in the screen alone.
+
+test('iOS: a cluster’s page lays what it asks for over the remembered options, never in their place', () => {
+  const swift = read('apps/ios/Fleetwright/AddProxmoxView.swift');
+  // The first options are the remembered ones with the page's laid over them.
+  assert.match(swift, /options = ProxmoxOptions\.load\(optionsText\)\.with\(asked: startOptions\)/);
+  assert.doesNotMatch(swift, /startOptions \?\? ProxmoxOptions\.load/);
+  const body = /func with\(asked start: ProxmoxOptions\?\) -> ProxmoxOptions \{([\s\S]*?)\n {4}\}/.exec(swift)?.[1] ?? '';
+  // What a page can ask for: the firewall turned on, the machine of its own
+  // and the edge router, each only when the page set it.
+  assert.match(body, /if start\.firewall \{ laid\.firewall = true \}/);
+  for (const f of ['holder', 'holderAgain', 'edge', 'edgeAgain']) {
+    assert.match(body, new RegExp(`if let v = start\\.${f} \\{ laid\\.${f} = v \\}`), f);
+  }
+  // Made again as it is: a router the page says does not drop or pair is
+  // not made again as one that does because a past run remembered yes.
+  assert.match(body, /if start\.edgeAgain == true \{\s*laid\.edgeBlock = start\.edgeBlock\s*laid\.edgePair = start\.edgePair/);
+  // Everything else is what was remembered: no page reaches storage,
+  // bridge, labs, systems, channel, lifetime, groups or grants.
+  assert.doesNotMatch(body, /laid\.(storage|bridge|labsOpen|labsClosed|systems|channel|expireDays|groups|image|machineUpdates|machineReboot)\b/);
+  // Made again is still never kept for the next run.
+  assert.match(swift, /kept\.holderAgain = nil\s*kept\.edgeAgain = nil/);
+});
+
+test('iOS: the node’s address is remembered beside the options, and a page that names one wins', () => {
+  const swift = read('apps/ios/Fleetwright/AddProxmoxView.swift');
+  assert.match(swift, /@AppStorage\("proxmox-node"\) private var rememberedNode = ""/);
+  // Written as it is typed, never blank.
+  assert.match(swift, /\.onChange\(of: node\) \{ _, now in[\s\S]*?if !now\.isBlank \{ rememberedNode = now\.trimmingCharacters\(in: \.whitespacesAndNewlines\) \}/);
+  // Read when the page opens, after the address a page passed in and after
+  // a run being followed, so neither is hidden by it.
+  const start = swift.indexOf('node = startNode');
+  const pending = swift.indexOf('ProxmoxDirectHandoff.pending().first');
+  const remembered = swift.indexOf('if node.isEmpty, since == nil { node = rememberedNode }');
+  assert.ok(start > 0 && pending > start && remembered > pending, 'the remembered address is filled in last');
+  // The password is never stored.
+  assert.doesNotMatch(swift, /@AppStorage\([^)]*\) private var password/);
+});

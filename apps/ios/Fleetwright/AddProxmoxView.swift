@@ -42,6 +42,10 @@ struct AddProxmoxView: View {
     // FROM THIS PHONE. The password is in this view's state alone.
     @State private var node = ""
     @State private var password = ""
+    /// THE LAST ADDRESS TYPED, beside the options, filled in when nothing
+    /// else names one. It was kept in the screen alone, so every run began
+    /// with the field empty. The password is never stored.
+    @AppStorage("proxmox-node") private var rememberedNode = ""
     /// The VM IDs the fleet's image and machines take, FROM-TO, or empty
     /// for the cluster's next free ones. Asked for: "vmid range user
     /// deserves a choice".
@@ -89,7 +93,10 @@ struct AddProxmoxView: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .disabled(since != nil || kept)
-                    .onChange(of: node) { _, _ in offered = nil; trusted = nil; choices = nil; choicesText = "" }
+                    .onChange(of: node) { _, now in
+                        offered = nil; trusted = nil; choices = nil; choicesText = ""
+                        if !now.isBlank { rememberedNode = now.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    }
                 SecureField("Its root password", text: $password)
                     .fleetField()
                     .disabled(since != nil || kept)
@@ -351,17 +358,22 @@ struct AddProxmoxView: View {
         .onChange(of: options) { _, now in optionsText = now.saved }
         .task {
             // THE OPTIONS: remembered ones, and over them any this was opened
-            // with (the cluster's page asks for the firewall on).
+            // with (the cluster's page asks for the firewall on), laid over
+            // them and never in their place (ProxmoxOptions.with).
             if options == ProxmoxOptions() {
-                options = startOptions ?? ProxmoxOptions.load(optionsText)
+                options = ProxmoxOptions.load(optionsText).with(asked: startOptions)
                 if startOptions != nil { optionsOpen = true }
             }
             // THE ADDRESS ADD A HYPERVISOR FOUND PROXMOX VE AT, filled in.
             if node.isEmpty, !startNode.isEmpty, since == nil { node = startNode }
-            guard nodeKey.isEmpty, since == nil, let run = ProxmoxDirectHandoff.pending().first else { return }
-            node = run.address
-            trusted = run.fingerprint
-            since = run.since
+            if nodeKey.isEmpty, since == nil, let run = ProxmoxDirectHandoff.pending().first {
+                node = run.address
+                trusted = run.fingerprint
+                since = run.since
+            }
+            // THE LAST ADDRESS TYPED, when nothing above named one. After the
+            // run being followed, so a remembered address never hides it.
+            if node.isEmpty, since == nil { node = rememberedNode }
         }
         // WHEN THIS PHONE CANNOT REACH THE NODE, one of the person's machines
         // that can does it, with what was typed here already filled in.
@@ -749,6 +761,40 @@ struct ProxmoxOptions: Codable, Equatable {
         }
         if let u = machineUpdates, let r = machineReboot { p["grants"] = ["upgrades": u, "reboot": r] }
         return p
+    }
+
+    /// THESE, THE REMEMBERED ONES, with what a cluster's page asked for laid
+    /// over them (AddProxmoxView `startOptions`): the firewall when it is
+    /// turned on, and each of the machine of its own and the edge router's
+    /// fields that the page set, nil being not set. Everything else stays as
+    /// remembered.
+    ///
+    /// IT REPLACED THEM, and that is the bug this is for: every button on a
+    /// cluster's page opened the setup with storage, bridge, labs, systems,
+    /// channel, lifetime, groups and grants back at their defaults, ran it
+    /// with them, and saved them over what had been remembered.
+    ///
+    /// MADE AGAIN AS IT IS: when the page asks for the edge router made
+    /// again, its dropping and its pair come from the page whole, nil
+    /// included, because the page says nil for a router that does not drop
+    /// (HypervisorsView `edgeAgain`) and a remembered yes would otherwise
+    /// make it again as one that does.
+    func with(asked start: ProxmoxOptions?) -> ProxmoxOptions {
+        guard let start else { return self }
+        var laid = self
+        if start.firewall { laid.firewall = true }
+        if let v = start.holder { laid.holder = v }
+        if let v = start.holderAgain { laid.holderAgain = v }
+        if let v = start.edge { laid.edge = v }
+        if let v = start.edgeAgain { laid.edgeAgain = v }
+        if start.edgeAgain == true {
+            laid.edgeBlock = start.edgeBlock
+            laid.edgePair = start.edgePair
+        } else {
+            if let v = start.edgeBlock { laid.edgeBlock = v }
+            if let v = start.edgePair { laid.edgePair = v }
+        }
+        return laid
     }
 
     /// Remembered for the next run, as the machine numbers are.
