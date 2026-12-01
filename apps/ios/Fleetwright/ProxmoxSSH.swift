@@ -93,6 +93,15 @@ enum ProxmoxSSH {
         return Choices(storages: storages, bridges: bridges)
     }
 
+    /// The last line a command wrote to its error output that says
+    /// something, as one printable line of at most 200 characters, or nil.
+    static func lastSaid(_ err: String) -> String? {
+        let line = err.split(whereSeparator: \.isNewline)
+            .map { $0.filter { !$0.isASCII || $0.asciiValue! >= 32 }.trimmingCharacters(in: .whitespaces) }
+            .last { !$0.isEmpty }
+        return line.map { String($0.prefix(200)) }
+    }
+
     /// Its own machines in holderFind's answer: outside the pool, not
     /// templates, tagged `fleetwright-holder`.
     static func holders(in out: String) -> [String] {
@@ -223,6 +232,16 @@ enum ProxmoxSSH {
 
     /// Run one command as root on the node, with the key it must hold.
     static func run(_ address: String, fingerprint: String, password: String, command: String) async throws -> (Int, String) {
+        let (status, out, _) = try await runSaying(address, fingerprint: fingerprint, password: password, command: command)
+        return (status, out)
+    }
+
+    /// The same, with what the command wrote to its error output beside what
+    /// it printed. FOR A COMMAND WHOSE OWN WORDS ARE THE ONLY SIGN IT FAILED:
+    /// choicesFind ends in `echo`, so it exits 0 whatever `pvesh` said, and
+    /// the screen read an empty answer as a node with nothing to list, while
+    /// the node had said why on its error output and nobody heard it.
+    static func runSaying(_ address: String, fingerprint: String, password: String, command: String) async throws -> (Int, String, String) {
         let check = HostKeyCheck(expected: fingerprint)
         do {
             return try await exec(address, check: check, password: password, command: command)
@@ -233,7 +252,7 @@ enum ProxmoxSSH {
         }
     }
 
-    private static func exec(_ address: String, check: HostKeyCheck, password: String, command: String) async throws -> (Int, String) {
+    private static func exec(_ address: String, check: HostKeyCheck, password: String, command: String) async throws -> (Int, String, String) {
         let (host, port) = hostAndPort(address)
         let auth = PasswordAuth(password: password)
         let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
@@ -252,7 +271,7 @@ enum ProxmoxSSH {
             }
         let channel = try await bootstrap.connect(host: host, port: port).get()
         defer { channel.close(promise: nil) }
-        let done = channel.eventLoop.makePromise(of: (Int, String).self)
+        let done = channel.eventLoop.makePromise(of: (Int, String, String).self)
         let exec = ExecHandler(command: command, done: done)
         // ON THE CHANNEL'S OWN EVENT LOOP: the SSH handler is not to be
         // handed out of it, so the session is opened there.
@@ -334,14 +353,17 @@ private final class ExecHandler: ChannelDuplexHandler, @unchecked Sendable {
     typealias OutboundOut = SSHChannelData
 
     let command: String
-    let done: EventLoopPromise<(Int, String)>
+    let done: EventLoopPromise<(Int, String, String)>
     private var out = ""
+    /// The error output, kept apart from `out` so a warning never lands in
+    /// the middle of a line the screen parses.
+    private var err = ""
     private var status = -1
     /// The answer is given once: by the exit, an error, or the timeout.
     private var finished = false
 
     /// Complete the answer, once, on the channel's event loop.
-    func finish(_ result: Result<(Int, String), Error>) {
+    func finish(_ result: Result<(Int, String, String), Error>) {
         done.futureResult.eventLoop.execute {
             guard !self.finished else { return }
             self.finished = true
@@ -349,7 +371,7 @@ private final class ExecHandler: ChannelDuplexHandler, @unchecked Sendable {
         }
     }
 
-    init(command: String, done: EventLoopPromise<(Int, String)>) {
+    init(command: String, done: EventLoopPromise<(Int, String, String)>) {
         self.command = command
         self.done = done
     }
@@ -375,12 +397,16 @@ private final class ExecHandler: ChannelDuplexHandler, @unchecked Sendable {
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let message = unwrapInboundIn(data)
-        guard case .byteBuffer(let buffer) = message.data, case .channel = message.type else { return }
-        out += String(buffer: buffer)
+        guard case .byteBuffer(let buffer) = message.data else { return }
+        switch message.type {
+        case .channel: out += String(buffer: buffer)
+        case .stdErr: err += String(buffer: buffer)
+        default: break
+        }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        finish(.success((status, out)))
+        finish(.success((status, out, err)))
         context.fireChannelInactive()
     }
 
