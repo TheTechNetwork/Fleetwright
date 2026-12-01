@@ -177,6 +177,13 @@ const ENGINE_SIGNIN_PROTOCOL = 22;
  */
 const END_RUNNER_PROTOCOL = 23;
 /**
+ * The protocol a box must speak to upgrade the packages apt holds back, by
+ * the plan a person was shown (`upgrade` with `held`, intents.js, v24). An
+ * older one is never handed the parameter: buildIntent drops it, and the box
+ * answers with what is waiting and upgrades nothing.
+ */
+const HELD_UPGRADE_PROTOCOL = 24;
+/**
  * What somebody is told who names a runner they cannot end: somebody else's,
  * a name that is not a runner, and one that has gone, in the same words, so
  * asking is not a way to learn which runners exist or whose they are.
@@ -7775,6 +7782,22 @@ export class CoordinatorCore {
           `${host?.hostId} is too old to end a runner. It speaks protocol ` +
           `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${END_RUNNER_PROTOCOL}. ` +
           `Update fleetwright on ${host?.hostId}, or name another machine with your GitHub connection.`,
+      };
+    }
+    // HELD-BACK PACKAGES, which dropped is the failure this refusal exists to
+    // stop: buildIntent leaves `held` out for a box older than 24, the box
+    // reads a bare `upgrade` as "what is waiting", and the person who
+    // confirmed an upgrade is answered with a list and nothing upgraded.
+    if (spec.verb === 'upgrade' && spec.params?.held) {
+      const speaks = Number(host?.health?.protocol);
+      if (Number.isInteger(speaks) && speaks >= HELD_UPGRADE_PROTOCOL) return null;
+      return {
+        ok: false,
+        error: { code: 'host_outdated' },
+        text:
+          `${host?.hostId} is too old to upgrade held-back packages. It speaks protocol ` +
+          `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${HELD_UPGRADE_PROTOCOL}. ` +
+          `Update fleetwright on ${host?.hostId} first.`,
       };
     }
     // A RELAY, which dropped would answer for the machine's own network, or

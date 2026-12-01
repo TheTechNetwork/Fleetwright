@@ -46,7 +46,7 @@ const BASELINE = Object.freeze({
   copyfile: { name: 1, path: 1, to: 1 },
   deletefile: { name: 1, path: 1 },
   update: { restart: 1 },
-  upgrade: { apply: 1 },
+  upgrade: { apply: 1, held: 24 },
   reboot: { pin: 1, confirm: 1 },
   pinadmin: { email: 16, op: 16 },
   answer: { name: 1, option: 1, promptId: 1 },

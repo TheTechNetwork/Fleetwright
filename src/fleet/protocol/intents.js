@@ -74,6 +74,15 @@ export const XO_ADDRESS_RE =
 export const XOSETUP_JOB_RE = /^[0-9a-f]{12}$/;
 
 /**
+ * A held-package plan's id: the first sixteen hex digits of the sha256 of the
+ * plan written out one line per package (src/core/upgrades.js, heldPlanId,
+ * and install/fleetwright-upgrade-held, which computes it again as root and
+ * must agree byte for byte). Made by the host, shown with the plan, and sent
+ * back to say "this one, as I was shown it".
+ */
+export const HELD_PLAN_RE = /^[0-9a-f]{16}$/;
+
+/**
  * What a machine image's build VM may say it is doing, in the order it does
  * it (vm-image.js's install script). A word from this list and nothing else:
  * the VM is told a token, not trusted with a sentence, so the words a phone
@@ -554,8 +563,22 @@ export const PVESETUP_STEPS = Object.freeze([
 // which an older host answers `unknown_verb` to; it carries a version all the
 // same, as `enginesignin` does, so the coordinator refuses an older box by
 // name, as a machine to update, before anything is sent.
+//
+// v24, 1 Dec 2026: HELD-BACK PACKAGES, UPGRADED ONCE A PERSON HAS SEEN WHAT
+// THAT TAKES. `upgrade` takes `held`, the id of a plan the box itself
+// computed and showed in `updates`: which packages `apt-get upgrade` keeps
+// back, and exactly what upgrading them would install, upgrade and remove.
+// rpi-7550's phone said "1 package can be upgraded" over a button that could
+// never upgrade it, because apt keeps back a package whose new version needs
+// another installed or removed, and the button runs the upgrade that keeps
+// it back. The box upgrades them only while the plan is still the one the
+// person was shown; an id that no longer matches is refused with the plan as
+// it is now (docs/intents.md, "upgrade"). An older host is never handed one:
+// `held` dropped, it would answer with what is waiting and do nothing, which
+// reads as the upgrade having been asked for and quietly not happening, so
+// the coordinator refuses rather than send it.
 /** @type {number} */
-export const PROTOCOL_VERSION = 23;
+export const PROTOCOL_VERSION = 24;
 
 /**
  * The GitHub images each runner platform may run on, newest first, and the
@@ -1429,9 +1452,29 @@ export const VERBS = Object.freeze({
       // "what is waiting" is the question people ask, and installing packages
       // on somebody else's box is not something to do by omission.
       apply: { type: 'enum', required: false, values: ['yes', 'no'] },
+      // THE PACKAGES `apply` LEAVES, by the plan the person was shown. apt
+      // keeps back a package whose new version needs another package
+      // installed or removed, and `apply` runs exactly that upgrade, so it
+      // can never move one: `updates` names them and what upgrading them
+      // would take, with this id, and sending it back upgrades them only
+      // while that is still what it would take. Not with `apply`: one
+      // request is one plan the person agreed to.
+      held: {
+        type: 'text',
+        required: false,
+        max: 16,
+        pattern: HELD_PLAN_RE,
+        shapeName: 'a held-package plan id (16 hex digits)',
+        since: 24,
+        describe:
+          'The id of the held-back plan `updates` showed (waiting.system.heldPlan.id). Upgrades those packages, ' +
+          'installing and removing what that plan says, only while it is still the plan; otherwise refused with the plan as it is now.',
+      },
     },
     mutating: true,
-    summary: 'What operating-system updates a host has waiting, and optionally install them.',
+    summary:
+      'What operating-system updates a host has waiting, and optionally install them. With `held`, the held-back ' +
+      'packages instead, by the plan `updates` showed.',
   },
   reboot: {
     params: {
