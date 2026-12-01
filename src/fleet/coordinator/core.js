@@ -1467,7 +1467,13 @@ export class CoordinatorCore {
    * rebuild matters, and the second is read from the event ring as well
    * (#onHostState).
    *
-   * @returns {{ pushes: Array<[string, number[]]>, poolsLost: Array<[string, number]> }}
+   * THE STORAGE SAID TO BE DISCONNECTED goes with them (#storageLostSay):
+   * its hour's quiet and allowance, as the pools', and whether its recovery
+   * is still to be said, which a rebuild would otherwise forget, leaving a
+   * person told their storage was out and never told it came back. At most
+   * MAX_STORAGE_LOST_ROWS, the most recently said first.
+   *
+   * @returns {{ pushes: Array<[string, number[]]>, poolsLost: Array<[string, number]>, storageLost: Array<[string, { at: number, name: string, open: boolean, hosts: string[] }]> }}
    */
   serialisePushLimits() {
     const now = this.now();
@@ -1480,7 +1486,12 @@ export class CoordinatorCore {
       .filter(([, at]) => now - at < POOL_LOST_QUIET_MS)
       .sort((a, b) => b[1] - a[1])
       .slice(0, MAX_PUSH_LIMIT_ROWS);
-    return { pushes, poolsLost };
+    const storageLost = [...this.#storageLost]
+      .filter(([, v]) => storageRowLive(v, now))
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, MAX_STORAGE_LOST_ROWS)
+      .map(([k, v]) => /** @type {[string, { at: number, name: string, open: boolean, hosts: string[] }]} */ ([k, { at: v.at, name: v.name, open: v.open, hosts: [...v.hosts] }]));
+    return { pushes, poolsLost, storageLost };
   }
 
   /**
@@ -1502,6 +1513,16 @@ export class CoordinatorCore {
     for (const row of rows(s?.poolsLost)) {
       if (!Array.isArray(row) || typeof row[0] !== 'string' || row[0].length > 520 || !row[0].includes('\n') || !at(row[1], POOL_LOST_QUIET_MS)) continue;
       this.#poolLostSaidAt.set(row[0], row[1]);
+    }
+    // A person, an address and an SR for a key, and the rest of the row only
+    // in the shapes #storageLostSay writes.
+    for (const row of Array.isArray(s?.storageLost) ? s.storageLost.slice(0, MAX_STORAGE_LOST_ROWS) : []) {
+      if (!Array.isArray(row) || typeof row[0] !== 'string' || row[0].length > 600 || row[0].split('\n').length !== 3) continue;
+      const v = row[1];
+      if (!v || typeof v !== 'object' || typeof v.open !== 'boolean' || !at(v.at, STORAGE_OPEN_MS) || !storageRowLive(v, now)) continue;
+      if (typeof v.name !== 'string' || !v.name || v.name.length > 80 || /[\u0000-\u001f\u007f]/.test(v.name)) continue;
+      const hosts = Array.isArray(v.hosts) ? v.hosts.filter((/** @type {unknown} */ h) => typeof h === 'string' && h.length > 0 && h.length <= 64).slice(0, 4) : [];
+      this.#storageLost.set(row[0], { at: v.at, name: v.name, open: v.open, hosts });
     }
   }
 
@@ -1722,6 +1743,8 @@ export class CoordinatorCore {
     const now = this.now();
     /** @type {Set<string>} */
     const empty = new Set();
+    /** @type {Set<string>} */
+    const out = new Set();
     const owners = new Set((host.health.xo ?? []).map((/** @type {any} */ e) => String(e?.owner || '').toLowerCase()));
     for (const owner of owners) {
       if (owner.length > 254 || !emailOf(owner)) continue;
@@ -1730,6 +1753,9 @@ export class CoordinatorCore {
         const pools = /** @type {any} */ (e).pools;
         if (e?.reachable !== true || !Array.isArray(pools) || address.length > 260 || !XO_ADDRESS_RE.test(address)) continue;
         const missing = Array.isArray(/** @type {any} */ (e).missing) ? /** @type {any[]} */ (/** @type {any} */ (e).missing) : [];
+        // The same look says what storage it sees disconnected: the same
+        // trust, the same answer from Xen Orchestra (#onStorageSeen).
+        await this.#onStorageSeen(hostId, owner, address, e, pools.length > 0 && !missing.length, out);
         if (pools.length && !missing.length) {
           await this.#poolBack(hostId, owner, address, pools.length);
           continue;
@@ -1751,6 +1777,144 @@ export class CoordinatorCore {
     for (const [k, v] of this.#poolsEmptySince) {
       if ((k.startsWith(`${hostId}\n`) && !empty.has(k)) || now - v.seen >= POOL_LOST_QUIET_MS) this.#poolsEmptySince.delete(k);
     }
+    // And each storage repository's own count, the same way: a frame from
+    // this box that no longer lists it out, or a look that did not reach Xen
+    // Orchestra, starts it again.
+    for (const [k, v] of this.#storageOutSince) {
+      if ((k.startsWith(`${hostId}\n`) && !out.has(k)) || now - v.seen >= POOL_LOST_QUIET_MS) this.#storageOutSince.delete(k);
+    }
+  }
+
+  /**
+   * Storage Xen Orchestra has not had connected on all its hosts, from one
+   * look by a box: said once it has been out for STORAGE_LOST_AFTER_MS, and
+   * said to be back when a box that saw it out sees it connected again.
+   *
+   * ASKED FOR, beside the pools' push: "Just like we have the reconnect
+   * watchdog for pools have watchdog for hosts followed by sr[s]", and for
+   * storage "Both, and a button too": the watchdog plugs a connection by
+   * itself, this push is for when that has not worked, and its Reconnect
+   * opens the same reconnect the pools' does, whose last step plugs storage.
+   *
+   * READ AS `missing` IS READ (#onPoolsSeen calls this only for a look a
+   * box may make for the owner, xoFor, that reached Xen Orchestra). The box
+   * lists an SR as `storage: [{ id, name, out, of }]` only when some of its
+   * connections (PBDs) are unplugged and it can see them all; an SR whose
+   * connections its token cannot see is cannot tell, and not listed (C-5).
+   *
+   * BY EACH SR'S OWN COUNT. The box sends `storageFor`, how long the longest
+   * has been out, which is that SR's when it is the only one listed. With
+   * several, the coordinator does not know which one that is, so each is
+   * counted from the first frame of this box's that listed it, and a push
+   * never says a repository was out for fifteen minutes on the strength of
+   * another's.
+   *
+   * BACK ONLY FROM A BOX THAT SAW IT OUT, and only from a look in which
+   * every pool shows. The box lists nothing when all is connected, and a box
+   * from before storage was read lists nothing ever, as does any box whose
+   * pool has gone missing along with its storage: none of those is evidence
+   * the storage came back. A box that listed this SR out and now does not,
+   * with all its pools in sight, is.
+   *
+   * @param {string} hostId @param {string} owner @param {string} address
+   * @param {any} e the box's `xo[]` entry
+   * @param {boolean} whole whether every pool this look knows of shows
+   * @param {Set<string>} counted the counts this frame kept (#onPoolsSeen sweeps the rest)
+   */
+  async #onStorageSeen(hostId, owner, address, e, whole, counted) {
+    const now = this.now();
+    const listed = narrowStorage(e?.storage);
+    const said = Number(e?.storageFor);
+    const longest = listed.length === 1 && Number.isFinite(said) && said >= 0 ? said : 0;
+    /** @type {typeof listed} */
+    const due = [];
+    for (const s of listed) {
+      const k = `${hostId}\n${owner}\n${address}\n${s.id}`;
+      const since = this.#storageOutSince.get(k)?.since ?? now;
+      this.#storageOutSince.set(k, { since, seen: now });
+      counted.add(k);
+      if (Math.max(now - since, longest) >= STORAGE_LOST_AFTER_MS) due.push(s);
+    }
+    if (due.length) await this.#storageLostSay(hostId, owner, address, due);
+    if (!whole) return;
+    const prefix = `${owner}\n${address}\n`;
+    const still = new Set(listed.map((s) => s.id));
+    const back = [...this.#storageLost]
+      .filter(([k, v]) => k.startsWith(prefix) && v.open && v.hosts.includes(hostId) && !still.has(k.slice(prefix.length)));
+    if (back.length) await this.#storageBack(hostId, owner, address, back);
+  }
+
+  /**
+   * Say storage is disconnected: once per person, address and SR per
+   * POOL_LOST_QUIET_MS, and no more than POOLS_LOST_EACH of them per person
+   * in that hour, as #poolLost says pools for the same reasons. Several SRs
+   * due in one look are one push.
+   *
+   * @param {string} hostId @param {string} owner @param {string} address
+   * @param {Array<{ id: string, name: string, out: number, of: number }>} due
+   */
+  async #storageLostSay(hostId, owner, address, due) {
+    const now = this.now();
+    const keyOf = (/** @type {{ id: string }} */ s) => `${owner}\n${address}\n${s.id}`;
+    for (const [k, v] of this.#storageLost) if (!storageRowLive(v, now)) this.#storageLost.delete(k);
+    // A second box seeing one already said may say it is back as well.
+    for (const s of due) {
+      const row = this.#storageLost.get(keyOf(s));
+      if (row?.open && !row.hosts.includes(hostId) && row.hosts.length < 4) row.hosts.push(hostId);
+    }
+    let fresh = due.filter((s) => now - (this.#storageLost.get(keyOf(s))?.at ?? -Infinity) >= POOL_LOST_QUIET_MS);
+    if (!fresh.length) return;
+    const theirs = [...this.#storageLost].filter(([k, v]) => k.startsWith(`${owner}\n`) && now - v.at < POOL_LOST_QUIET_MS);
+    const left = POOLS_LOST_EACH - theirs.length;
+    if (fresh.length > left) {
+      this.log.warn(`coordinator: ${hostId} says ${address} lost storage, ${fresh.length - Math.max(left, 0)} kept quiet: ${owner} has had ${theirs.length} in the last hour`);
+      fresh = fresh.slice(0, Math.max(left, 0));
+      if (!fresh.length) return;
+    }
+    for (const s of fresh) {
+      // OPEN UNTIL IT IS SEEN CONNECTED, so the recovery is said once, and
+      // bounded per person: their oldest open loss goes first.
+      const open = [...this.#storageLost].filter(([k, v]) => k.startsWith(`${owner}\n`) && v.open).sort((a, b) => a[1].at - b[1].at);
+      if (open.length >= POOLS_LOST_EACH) open[0][1].open = false;
+      this.#storageLost.set(keyOf(s), { at: now, name: s.name, open: true, hosts: [hostId] });
+    }
+    this.onStateChanged?.();
+
+    // WHAT IS OUT, as a person would say it, and how much of it. Never that
+    // the watchdog will fix it: it already had fifteen minutes to.
+    const minutes = Math.round(STORAGE_LOST_AFTER_MS / 60_000);
+    const one = fresh.length === 1 ? fresh[0] : null;
+    const where = one
+      ? one.of === 1 ? 'on its host' : one.out === one.of ? `on any of its ${one.of} hosts` : `on ${one.out} of its ${one.of} hosts`
+      : 'on all of their hosts';
+    const text = `Xen Orchestra at ${address} has not had ${spokenList(fresh.map((s) => s.name))} connected ${where} for ${minutes} minutes, as ${hostId} sees it. Reconnect plugs ${one ? 'it' : 'them'} in again.`;
+    // THE OWNER'S, and the box's share of the ring, as a pool's loss is.
+    this.record({ event: 'xo.storage-lost', hostId, name: address, actor: owner, text });
+    await this.#pushPool(owner, {
+      title: one ? `${one.name} is disconnected` : `${fresh.length} storage repositories are disconnected`,
+      body: text,
+      data: { kind: 'storage-lost', name: `storage-lost-${address}`, hostId, address },
+    }, { reconnect: true });
+  }
+
+  /**
+   * Say storage said to be disconnected is connected again, once, under the
+   * same `name` as the loss so Android replaces the one with the other.
+   *
+   * @param {string} hostId @param {string} owner @param {string} address
+   * @param {Array<[string, { name: string, open: boolean }]>} back
+   */
+  async #storageBack(hostId, owner, address, back) {
+    for (const [, v] of back) v.open = false;
+    this.onStateChanged?.();
+    const names = back.map(([, v]) => v.name);
+    const text = `${spokenList(names)} ${names.length === 1 ? 'is' : 'are'} connected on all ${names.length === 1 ? 'its' : 'their'} hosts again.`;
+    this.record({ event: 'xo.storage-back', hostId, name: address, actor: owner, text });
+    await this.#pushPool(owner, {
+      title: 'Storage back',
+      body: text,
+      data: { kind: 'storage-back', name: `storage-lost-${address}`, hostId, address },
+    });
   }
 
   /**
@@ -1896,6 +2060,15 @@ export class CoordinatorCore {
   #poolsLost = new Map();
   /** Whether each person's Xen Orchestra has the reconnect watchdog, by person and address, as the last job to learn it said (#learnWatchdog). @type {Map<string, { watchdog: XoWatchdogState, at: number, hostId: string }>} */
   #xoWatchdogs = new Map();
+  /** Since when each box has listed each storage repository out, by box, person, address and SR (#onStorageSeen). @type {Map<string, { since: number, seen: number }>} */
+  #storageOutSince = new Map();
+  /**
+   * The storage said to be disconnected, by person, address and SR: when it
+   * was last said, its name for the recovery, whether that recovery is still
+   * to be said, and which boxes saw it out (#storageLostSay, #storageBack).
+   * @type {Map<string, { at: number, name: string, open: boolean, hosts: string[] }>}
+   */
+  #storageLost = new Map();
 
   /**
    * Record something the coordinator itself did, as opposed to something a
@@ -10916,14 +11089,16 @@ export function rcLink(v) {
  * (third Workers audit). A host cannot send either itself (HOST_EVENT_RE), so
  * the name still cannot be forged. `xo.pool-lost` and `xo.pool-back` are the
  * same kind of thing: the coordinator's words about what a box's frames say
- * of a pool, at a moment the box chose.
+ * of a pool, at a moment the box chose. So are `xo.storage-lost` and
+ * `xo.storage-back`, about its storage.
  *
  * @param {any} e
  */
 export function hostReported(e) {
   return typeof e?.event === 'string'
     && (e.event.startsWith('session.') || e.event === 'host.degraded' || e.event === 'host.recovered'
-      || e.event === 'xo.pool-lost' || e.event === 'xo.pool-back');
+      || e.event === 'xo.pool-lost' || e.event === 'xo.pool-back'
+      || e.event === 'xo.storage-lost' || e.event === 'xo.storage-back');
 }
 
 /**
@@ -10981,8 +11156,77 @@ const HOST_STATE_QUIET_MS = 60 * 60_000;
 const POOL_LOST_AFTER_MS = 5 * 60_000;
 /** And how long before the same pool is said to be gone again: an hour, as a host's fault (#poolLost). */
 const POOL_LOST_QUIET_MS = 60 * 60_000;
-/** How many addresses one person may be told about in that hour (#poolLost). */
+/** How many addresses one person may be told about in that hour (#poolLost), and how many storage repositories (#storageLostSay). */
 const POOLS_LOST_EACH = 8;
+/**
+ * How long a storage repository must stay disconnected on some of its hosts,
+ * by its own count, before its owner is told (#onStorageSeen). Fifteen
+ * minutes: the reconnect watchdog plugs a connection that has been down for
+ * three and tries again on a doubling wait, and a host still booting plugs
+ * its own, so storage still out after this is past what fixes itself.
+ */
+const STORAGE_LOST_AFTER_MS = 15 * 60_000;
+/**
+ * How long storage said to be out, and never seen back, is remembered as
+ * still to be said back: a day, as the box remembers an SR it has stopped
+ * seeing. Storage still out is said again every hour, which keeps it.
+ */
+const STORAGE_OPEN_MS = 24 * 60 * 60_000;
+/**
+ * How many of those are kept across a rebuild (serialisePushLimits): sixteen
+ * of the widest rows restore admits are about 16 KB, beside the pools' 105,
+ * inside the 128 KiB a Durable Object value holds
+ * (test/do-key-bounds.test.js measures it).
+ */
+const MAX_STORAGE_LOST_ROWS = 16;
+
+/**
+ * Whether a row of storage said to be out is still worth keeping: inside
+ * its hour's quiet, or with its recovery still to be said and less than a
+ * day old.
+ *
+ * @param {{ at: number, open: boolean }} v @param {number} now
+ */
+function storageRowLive(v, now) {
+  return now - v.at < (v.open ? STORAGE_OPEN_MS : POOL_LOST_QUIET_MS);
+}
+
+/**
+ * The storage a box lists as disconnected in one `xo[]` entry, narrowed to
+ * the shape it is read in: an id fit for a key, a name a person can read, how
+ * many connections are out and of how many. At most eight, as the box sends.
+ * Anything else is not read, so nothing of a PBD's beyond the counts could
+ * reach a push if a box sent it.
+ *
+ * @param {unknown} list
+ * @returns {Array<{ id: string, name: string, out: number, of: number }>}
+ */
+function narrowStorage(list) {
+  if (!Array.isArray(list)) return [];
+  /** @type {Array<{ id: string, name: string, out: number, of: number }>} */
+  const kept = [];
+  for (const s of list.slice(0, 8)) {
+    const id = String(s?.id ?? '');
+    const out = Number(s?.out);
+    const of = Number(s?.of);
+    if (!/^[\w.:-]{1,64}$/.test(id) || !Number.isInteger(out) || !Number.isInteger(of) || out < 1 || of < out || of > 64) continue;
+    if (kept.some((k) => k.id === id)) continue;
+    const name = String(s?.name || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80) || id;
+    kept.push({ id, name, out, of });
+  }
+  return kept;
+}
+
+/**
+ * Names as a person lists them: "a", "a and b", "a, b and c", and past
+ * three "a, b and 3 more".
+ *
+ * @param {string[]} names
+ */
+function spokenList(names) {
+  if (names.length <= 2) return names.join(' and ');
+  return `${names[0]}, ${names[1]} and ${names.length === 3 ? names[2] : `${names.length - 2} more`}`;
+}
 /**
  * The category a pool's loss is pushed under when its owner can reconnect
  * it: one action, Reconnect, which opens the app into the reconnect with the

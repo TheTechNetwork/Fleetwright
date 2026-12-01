@@ -162,6 +162,8 @@ object ReasonWords {
         "xo.act" to "Hypervisor action",
         "xo.pool-back" to "Pool back",
         "xo.pool-lost" to "Pool lost",
+        "xo.storage-back" to "Storage back",
+        "xo.storage-lost" to "Storage lost",
     )
 
     /**
