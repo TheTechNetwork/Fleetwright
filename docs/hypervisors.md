@@ -2962,6 +2962,105 @@ built 21 Oct), which added it to the build and to `xo-install.cfg`, and
 xo-server registering it the first time it started. **Not run:** a real pool
 master opening a VM's disk, or a real pool being lost and found.
 
+### When a host or its storage drops
+
+Asked for: *"Just like we have the reconnect watchdog for pools have
+watchdog for hosts followed by sr[s]"*, and, given the choice, a stuck host
+enabled again (one a person put in maintenance mode left alone), *"reconnect
+a host in a pool plus reconnect a storage repo"*, and for storage *"Both,
+and a button too"*: it reconnects by itself, a push says so when that does
+not work, and the storage's page has a button. Three parts, the same three
+as for a pool.
+
+**The watchdog, inside Xen Orchestra.** Version 1.2.0 of the same plugin
+(`xo-plugin/xo-server-fleetwright-reconnect`), after the servers on the same
+one-minute look, with the same backoff (each try doubles the wait, to half
+an hour, and a recovery starts it again):
+
+- *A host that came back disabled* is enabled (`host.enable`) once it has
+  been running and disabled for ten minutes, and only when the plugin saw it
+  enabled before it went away (not running) or restarted (its toolstack's
+  start time grew). Xen Orchestra's maintenance mode writes no flag of its
+  own (it is a disable and an evacuation), so history is the only way to
+  tell a stuck host from one in maintenance: a host that was disabled before
+  it went away is a person's choice and is left alone, through a reboot too.
+  An xo-server that has just started has no history, and touches no host.
+  XAPI enables a host disabled for maintenance by itself when it restarts;
+  this is for one that comes back and stays disabled.
+- *A storage connection that is down on a live host* (a PBD not attached,
+  its host running) is plugged in (`PBD.plug`) once it has stayed so for
+  three minutes, a host still booting being given the time to plug its own.
+  Left alone, each said once in xo-server's log: storage in Xen Orchestra's
+  maintenance mode; a storage or host tagged `fleetwright-no-reconnect`,
+  which is the way to say "I meant it"; and a connection the plugin saw go
+  from plugged to unplugged while its host stayed up and did not restart,
+  which a person or XAPI did on purpose. It never unplugs anything.
+
+Of a PBD it reads `id`, `attached`, `host` and `SR` and nothing else: Xen
+Orchestra hands a PBD's `device_config` to anybody who can see it, and an
+iSCSI CHAP secret there is not masked. Nothing in this feature, on any
+layer, reads, keeps, logs, sends, seals or shows it, and the tests read
+every path with a secret planted there.
+
+**Getting it onto a Xen Orchestra that has the watchdog already.** A Xen
+Orchestra Fleetwright installs builds the plugin from the installer's copy,
+which is the version it was installed with. Run **Add the reconnect
+watchdog** again: the job replaces the plugin in the running build and the
+installer's copy alike, so every later update keeps 1.2.0. Until then that
+Xen Orchestra reconnects its servers and not its hosts or storage.
+
+**The push.** A box holding a pool's token now reads storage too: each
+storage it can see and that storage's connections, which the fleet's limited
+user can see for storage in its resource set (and not the hosts). Storage
+with a connection not attached is reported in the health frame
+(`storage: [{ id, name, out, of }]`, `storageFor`), counted from the first
+look that found it so; storage whose connections the token cannot all see,
+or in maintenance mode, is cannot tell and not reported. The coordinator
+reads it as it reads a missing pool (only from a box that may act for the
+owner, only from a look that got an answer), and after **fifteen minutes**,
+longer than the watchdog's three and its first tries, records
+`xo.storage-lost` and pushes it to the owner and the admins: "nfs-iso is
+disconnected", "Xen Orchestra at xo.lan has not had nfs-iso connected on 1
+of its 3 hosts for 15 minutes, as `<machine>` sees it. Reconnect plugs it in
+again." Once per person, address and storage an hour, at most eight an hour
+for a person, with Reconnect (`fleet.pool.reconnect`) on an admin's phone.
+"Storage back" follows once, from a box that saw it out and in a look where
+every pool shows, under the same name, so Android replaces the loss. The
+push never says the watchdog will fix it, because a Xen Orchestra with an
+older watchdog will not.
+
+**Reconnect, now servers and then storage.** The Reconnect job
+(`XORECONNECT_STEPS`) gains a last step, `storage`: with the admin session,
+once the pools are back, each connection not attached on a running host of
+storage not in maintenance mode is plugged in, one at a time, with
+`pbd.connect`. It never enables or disables a host (a person may be in the
+middle of maintenance) and never unplugs. What it did with each is sealed to
+the phone beside the servers (`storage: [{ sr, host, action, error }]`,
+`plugged`, `failed`, `left-host-down`, `left-maintenance`), and the
+coordinator relays counts: "1 storage connection was plugged in again." A
+machine that can lists `reconnect-storage` in what `begin` says it can.
+
+**On the phones.** A storage's row and page say "not connected on 1 of 3
+hosts" in the attention colour when its connections are listed and some are
+not attached, and nothing new when they are all attached or not all listed.
+For an admin, that storage's page offers **Reconnect its storage**, which
+opens the Reconnect flow for the pool; so does the push's Reconnect. Opened
+for storage, a machine that does not list `reconnect-storage` is told so
+before anything is sealed ("`<machine>` can reconnect servers but not
+storage yet. Update it, or choose another."). The result lists each
+connection under Storage: plugged in again, could not be plugged in and
+why, or left because its host is down or the storage is in maintenance mode.
+
+**What has run, and what has not.** `test/xo-reconnect-plugin.test.js` runs
+the plugin against a stand-in with xo-server's rules for hosts, storage and
+connections: the ten minutes, maintenance kept through a reboot, the three
+minutes, the tag, a deliberate unplug, the backoff, and no `device_config`
+read. `test/xo-pools.test.js` holds the box's report, `test/xo-setup.test.js`
+the job's step, `test/pool-lost-coordinator.test.js` the push, its fifteen
+minutes, its hour and its recovery, and the apps' tests the rows, the
+button, the refusal and the words. **Not run:** a real Xen Orchestra, host
+or storage, and either phone on a device.
+
 ### Next: a pool's first machine image
 
 What is left here, with everything above it built:
