@@ -124,7 +124,7 @@ and "dead host" is the one it retries.
 | `answer` | `name`, `option` (1–9), `promptId?` | ✅ | `/answer <name> <1-9> [promptId]` |
 | `logs` | `name?`, `service?` (`hub`\|`coordinator`\|`sidecar`\|`boot`), `machine?` (18), `lines?` (1–200) | | `/logs [name\|service] [lines]`; `boot` is answered by the sidecar itself (`docs/proxmox.md`, "A machine that does not join") |
 | `update` | `restart?` (`yes`\|`no`) | ✅ | `/update [--restart]` |
-| `upgrade` | `apply?` (`yes`\|`no`) | ✅ | `/upgrade [apply]` |
+| `upgrade` | `apply?` (`yes`\|`no`), `held?` (v24: the id of the held-back plan `updates` showed, 16 hex digits; the box upgrades those packages only while that is still the plan, and a host before 24 is refused by name) | ✅ | `/upgrade [--apply\|--held <id>]` |
 | `reboot` | `pin?`, `confirm?` | ✅ | `/reboot [pin] [hostname]` |
 | `pinadmin` | `email`, `op` (`add`\|`remove`) | ✅ | sidecar-local — changes `pinned-admins.json` beside the host key, and only from an admin the box already pins, signed for this request (never a delegation). Never the first pin, which is set on the box (`FLEETWRIGHT_ADMINS`, `fleetwright-sidecar pin-admin`), and never a removal that leaves nobody who can sign. Not a shell command |
 | `updates` | — | | `/updates` |
