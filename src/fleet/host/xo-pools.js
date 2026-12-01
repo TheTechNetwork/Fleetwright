@@ -142,8 +142,10 @@ const SSH_KEY_RE = /^(?:ssh-(?:ed25519|rsa)|ecdsa-sha2-nistp(?:256|384|521)|sk-s
  * @typedef {{ id: string, name: string, pool: string|null, group: boolean, lab?: 'open'|'closed', taken?: boolean|null, perPerson?: number }} Network
  * @typedef {{ interval: number, end: number, rx: Array<number|null>, tx: Array<number|null> }} Traffic
  * @typedef {{ name: string, vm: string, state: string|null, ip: string|null, until: number|null, madeAt: number|null, cpus: number|null, memory: number|null, image: string|null, network: string|null, group: string|null, groupIp: string|null, lab: { name: string, open: boolean }|null, net: Traffic|null }} Machine
- * @typedef {{ address: string, owner: string, reachable: boolean|null, pools: Array<{ id: string, name: string }>, images: Image[], networks: Network[], machines: Machine[], problem?: string, holder?: boolean, missing?: Array<{ id: string, name: string }>, missingFor?: number }} Seen
+ * @typedef {{ id: string, name: string, out: number, of: number }} StorageOut
+ * @typedef {{ address: string, owner: string, reachable: boolean|null, pools: Array<{ id: string, name: string }>, images: Image[], networks: Network[], machines: Machine[], problem?: string, holder?: boolean, missing?: Array<{ id: string, name: string }>, missingFor?: number, storage?: StorageOut[], storageFor?: number }} Seen
  * @typedef {{ name: string, seenAt: number, missingSince: number|null }} Had
+ * @typedef {{ name: string, seenAt: number, outSince: number|null, out: number, of: number }} SrHad
  */
 
 /**
@@ -153,6 +155,9 @@ const SSH_KEY_RE = /^(?:ssh-(?:ed25519|rsa)|ecdsa-sha2-nistp(?:256|384|521)|sk-s
  * before it was set up again does not report a pool for ever.
  */
 export const MISSING_FORGET_MS = 24 * 60 * 60_000;
+
+/** The most storage repositories one pool's entry names as disconnected, the longest out first. */
+export const STORAGE_OUT_MAX = 8;
 
 /**
  * Whether a vault item holds SSH public keys: the person's pasted list, or a
@@ -270,8 +275,12 @@ async function machinesOnNetworks(rpc, vms) {
   }
 }
 
-/** The object types a pool's page reads, in the phones' order (Manage.objectTypes). */
-export const PAGE_TYPES = Object.freeze(['pool', 'host', 'VM', 'SR', 'VBD', 'VDI']);
+/**
+ * The object types a pool's page reads, in the phones' order (Manage.objectTypes).
+ * `PBD`, an SR's connection to one host, is how a storage's page says it is
+ * not connected on some of its hosts (pageObject keeps four of its fields).
+ */
+export const PAGE_TYPES = Object.freeze(['pool', 'host', 'VM', 'SR', 'VBD', 'VDI', 'PBD']);
 
 /** The most a pool's page may be before sealing: under the fleet's one-megabyte message once sealed and framed. */
 export const MAX_PAGE_BYTES = 512 * 1024;
@@ -302,6 +311,7 @@ const PAGE_FIELDS = Object.freeze({
  */
 export function pageObject(o) {
   if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !PAGE_TYPES.includes(o.type)) return null;
+  if (o.type === 'PBD') return pbdPageObject(o);
   /** @type {Record<string, any>} */
   const out = {};
   const scalar = (/** @type {unknown} */ v) => (typeof v === 'string' ? v.slice(0, 200) : typeof v === 'number' || typeof v === 'boolean' ? v : undefined);
@@ -336,6 +346,58 @@ export function pageObject(o) {
     if (memory) out.memory = memory;
   }
   return out;
+}
+
+/**
+ * A PBD as the page needs it: which SR, on which host, in which pool, and
+ * whether it is plugged in, and NOTHING ELSE. Its `device_config` can hold a
+ * storage password (an iSCSI CHAP secret, which xo-server does not mask),
+ * and its `otherConfig` is the host's to keep; neither is read, so neither
+ * can travel. Not even a name: a PBD has none.
+ *
+ * @param {any} o
+ * @returns {Record<string, any>}
+ */
+function pbdPageObject(o) {
+  /** @type {Record<string, any>} */
+  const out = { id: o.id.slice(0, 200), type: 'PBD' };
+  if (typeof o.attached === 'boolean') out.attached = o.attached;
+  for (const k of ['host', 'SR', '$pool']) if (typeof o[k] === 'string') out[k] = o[k].slice(0, 200);
+  return out;
+}
+
+/**
+ * The storage a look can see is down, from the SRs and PBDs the token is
+ * shown: each SR with at least one of its connections unplugged, as how many
+ * of how many. Of a PBD only `id`, `attached` and `SR` are read, never its
+ * `device_config` (a storage password can be in it) or anything else.
+ *
+ * CANNOT TELL IS NOT CONNECTED (C-5): an SR whose `$PBDs` name a PBD the
+ * token is not shown, or a PBD whose record does not say whether it is
+ * plugged, is left out, and so is an SR with no PBDs at all. An SR in Xen
+ * Orchestra's maintenance mode, which unplugs it on purpose, is left out
+ * too: its being unplugged is what a person asked for, and Reconnect leaves
+ * it so.
+ *
+ * @param {any[]} srs @param {any[]} pbds
+ * @returns {Array<{ id: string, name: string, out: number, of: number }>} every SR the look can tell about, connected or not
+ */
+function storageOf(srs, pbds) {
+  /** @type {Map<string, boolean|null>} */
+  const attached = new Map();
+  for (const p of pbds) {
+    const id = p?.id;
+    if (typeof id === 'string') attached.set(id, typeof p.attached === 'boolean' ? p.attached : null);
+  }
+  /** @type {Array<{ id: string, name: string, out: number, of: number }>} */
+  const told = [];
+  for (const sr of srs) {
+    if (typeof sr?.id !== 'string' || !Array.isArray(sr.$PBDs) || !sr.$PBDs.length || sr.inMaintenanceMode === true) continue;
+    const states = sr.$PBDs.map((/** @type {unknown} */ id) => (typeof id === 'string' && attached.has(id) ? attached.get(id) : null));
+    if (states.some((/** @type {boolean|null|undefined} */ a) => typeof a !== 'boolean')) continue;
+    told.push({ id: sr.id, name: String(sr.name_label || sr.id).slice(0, 80), out: states.filter((/** @type {boolean} */ a) => a === false).length, of: states.length });
+  }
+  return told;
 }
 
 /**
@@ -411,6 +473,10 @@ function joinSeen(a, b) {
     networks: byId(a.networks || [], b.networks || [], 'id'),
     machines: byId(a.machines || [], b.machines || [], 'name'),
     ...(reachable !== false ? (() => { const { problem, ...rest } = a; void problem; return { ...rest, ...(b.problem && reachable === false ? { problem: b.problem } : {}) }; })() : {}),
+    // STORAGE EITHER TOKEN SAW OUT, once each, and the longer of the two clocks.
+    ...(a.storage || b.storage
+      ? { storage: byId(a.storage || [], b.storage || [], 'id').slice(0, STORAGE_OUT_MAX), storageFor: Math.max(a.storageFor ?? 0, b.storageFor ?? 0) }
+      : {}),
   };
 }
 
@@ -555,6 +621,15 @@ export class XoPools {
      * @type {Map<string, Map<string, Had>>}
      */
     this.had = new Map();
+    /**
+     * THE STORAGE EACH TOKEN HAS SEEN, keyed as `held`, then by SR id: its
+     * name, when it was last seen, how many of its connections were out of
+     * how many, and since when a look that reached Xen Orchestra has seen at
+     * least one of them unplugged. In memory, like `had`, and for the same
+     * reason: what the coordinator counts its fifteen minutes from.
+     * @type {Map<string, Map<string, SrHad>>}
+     */
+    this.srHad = new Map();
   }
 
   /**
@@ -588,6 +663,7 @@ export class XoPools {
     // and what was seen of it goes with it.
     for (const k of [...this.seen.keys()]) if (!held.has(k)) this.seen.delete(k);
     for (const k of [...this.had.keys()]) if (!held.has(k)) this.had.delete(k);
+    for (const k of [...this.srHad.keys()]) if (!held.has(k)) this.srHad.delete(k);
     const added = [...held.keys()].filter((k) => !this.held.has(k));
     this.held = held;
     this.claude = claude;
@@ -737,13 +813,23 @@ export class XoPools {
         }
         const listed = pools.map((p) => ({ id: String(p.id), name: names.get(p.id) || '' }));
         const gone = this.#missing(k, listed);
-        this.seen.set(k, { address: record.address, owner, reachable: true, pools: listed, images, networks, machines, ...gone });
+        // AND THE STORAGE IT CAN SEE IS DOWN. A read of it that fails is
+        // cannot tell, which stops its clocks and says nothing, and the rest
+        // of the look stands.
+        const told = await Promise.all([
+          rpc.call('xo.getAllObjects', { filter: { type: 'SR' } }),
+          rpc.call('xo.getAllObjects', { filter: { type: 'PBD' } }),
+        ]).then(([srs, pbds]) => storageOf(Object.values(srs || {}), Object.values(pbds || {})), () => null);
+        const out = this.#storageOut(k, told);
+        this.seen.set(k, { address: record.address, owner, reachable: true, pools: listed, images, networks, machines, ...gone, ...out });
       } catch (e) {
         // NOT SEEN IS NOT MISSING. A look that did not reach Xen Orchestra
         // says nothing about its pools, so the clocks on the ones already
         // missing stop: the next look that reaches it starts them again,
         // rather than count an outage of this box's as time a pool was gone.
+        // The same for its storage.
         for (const h of this.had.get(k)?.values() ?? []) h.missingSince = null;
+        for (const h of this.srHad.get(k)?.values() ?? []) h.outSince = null;
         this.seen.set(k, { address: record.address, owner, reachable: false, pools: [], images: [], networks: [], machines: [], problem: String(/** @type {Error} */ (e).message).slice(0, 200) });
       } finally {
         try {
@@ -785,6 +871,42 @@ export class XoPools {
     return {
       missing: gone.map(([id, h]) => ({ id, name: h.name })),
       missingFor: Math.max(...gone.map(([, h]) => now - /** @type {number} */ (h.missingSince))),
+    };
+  }
+
+  /**
+   * What a look that reached Xen Orchestra says of the storage the token
+   * sees (storageOf): each SR with a connection out is remembered from the
+   * first look that found it so, and one all connected again, or not told
+   * about by this look, has its clock stopped; one not seen for a day is
+   * forgotten (MISSING_FORGET_MS). For the health frame, `storage` names
+   * the ones out, the longest first, at most STORAGE_OUT_MAX, and
+   * `storageFor` is how long the longest has been out, as a duration as
+   * `missingFor` is. Both are left out when nothing is.
+   *
+   * @param {string} k  as `held` is keyed
+   * @param {Array<{ id: string, name: string, out: number, of: number }>|null} told  what this look could tell, or null when it could tell nothing
+   * @returns {{ storage?: StorageOut[], storageFor?: number }}
+   */
+  #storageOut(k, told) {
+    const now = this.now();
+    const had = this.srHad.get(k) ?? new Map();
+    this.srHad.set(k, had);
+    const here = new Set((told ?? []).map((t) => t.id));
+    for (const t of told ?? []) {
+      const prev = had.get(t.id);
+      had.set(t.id, { name: t.name, seenAt: now, out: t.out, of: t.of, outSince: t.out > 0 ? prev?.outSince ?? now : null });
+    }
+    for (const [id, h] of had) {
+      if (here.has(id)) continue;
+      if (now - h.seenAt >= MISSING_FORGET_MS) had.delete(id);
+      else h.outSince = null;
+    }
+    const out = [...had].filter(([, h]) => h.outSince !== null).sort(([, x], [, y]) => /** @type {number} */ (x.outSince) - /** @type {number} */ (y.outSince));
+    if (!out.length) return {};
+    return {
+      storage: out.slice(0, STORAGE_OUT_MAX).map(([id, h]) => ({ id, name: h.name, out: h.out, of: h.of })),
+      storageFor: now - /** @type {number} */ (out[0][1].outSince),
     };
   }
 
