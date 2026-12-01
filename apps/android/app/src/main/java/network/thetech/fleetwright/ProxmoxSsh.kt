@@ -223,10 +223,27 @@ internal object ProxmoxSsh {
     }
 
     /**
+     * The last line a command wrote to its error output that says something,
+     * as one printable line of at most 200 characters, or null. Same as iOS.
+     */
+    fun lastSaid(err: String): String? =
+        err.lines().map { line -> line.filter { it.code >= 32 && it.code != 127 }.trim() }.lastOrNull { it.isNotEmpty() }?.take(200)
+
+    /**
      * Run one command as root on the node, with the key it must hold. Answers
      * the output and the exit status.
      */
-    suspend fun run(address: String, fingerprint: String, password: String, command: String): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+    suspend fun run(address: String, fingerprint: String, password: String, command: String): Result<Pair<Int, String>> =
+        runSaying(address, fingerprint, password, command).map { (status, out, _) -> status to out }
+
+    /**
+     * The same, with what the command wrote to its error output beside what
+     * it printed. FOR A COMMAND WHOSE OWN WORDS ARE THE ONLY SIGN IT FAILED:
+     * [CHOICES_FIND] ends in `echo`, so it exits 0 whatever `pvesh` said, and
+     * the sheet read an empty answer as a node with nothing to list, while
+     * the node had said why on its error output and nobody heard it. Same as iOS.
+     */
+    suspend fun runSaying(address: String, fingerprint: String, password: String, command: String): Result<Triple<Int, String, String>> = withContext(Dispatchers.IO) {
         runCatching {
             val (host, port) = hostAndPort(address)
             val ssh = SSHClient(DefaultConfig())
@@ -252,8 +269,11 @@ internal object ProxmoxSsh {
                 ssh.startSession().use { session ->
                     val cmd = session.exec(command)
                     val out = IOUtils.readFully(cmd.inputStream).toString(Charsets.UTF_8.name())
+                    // Kept apart from `out`, so a warning never lands inside a
+                    // line the sheet parses.
+                    val err = IOUtils.readFully(cmd.errorStream).toString(Charsets.UTF_8.name())
                     cmd.join(60, TimeUnit.SECONDS)
-                    (cmd.exitStatus ?: -1) to out
+                    Triple(cmd.exitStatus ?: -1, out, err)
                 }
             } finally {
                 runCatching { ssh.disconnect() }

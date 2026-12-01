@@ -218,10 +218,17 @@ internal fun ProxmoxSheet(
             trusted = answered
         }
         val key = trusted ?: run { choicesBusy = false; return }
-        ProxmoxSsh.run(at, key, password, ProxmoxSsh.CHOICES_FIND).fold(
-            onSuccess = { (status, out) ->
+        ProxmoxSsh.runSaying(at, key, password, ProxmoxSsh.CHOICES_FIND).fold(
+            onSuccess = { (status, out, err) ->
                 val read = ProxmoxSsh.choicesIn(out)
-                if (status == 0 && (read.storages.isNotEmpty() || read.bridges.isNotEmpty())) choices = read else choicesText = ProxmoxWords.CHOICES_NONE
+                // THE NODE'S OWN WORDS when it listed nothing: "The node listed
+                // no storage or bridges" was said of a node whose pvesh had
+                // refused, with the refusal thrown away. Same as iOS.
+                val said = ProxmoxSsh.lastSaid(err)
+                choicesText = ""
+                if (status == 0 && (read.storages.isNotEmpty() || read.bridges.isNotEmpty())) choices = read
+                else if (said != null) choicesText = ProxmoxWords.choicesSaid(said)
+                else choicesText = ProxmoxWords.CHOICES_NONE
             },
             onFailure = { e -> choicesText = ProxmoxWords.choicesFailed(e.message ?: "") },
         )
@@ -535,6 +542,7 @@ internal object ProxmoxWords {
     const val CHOICES_KEY = "Check the node’s key below, then list them again."
     const val CHOICES_NONE = "The node listed no storage or bridges. Type them in, or leave them empty."
     fun choicesFailed(why: String) = "Couldn’t read the node: $why"
+    fun choicesSaid(said: String) = "The node didn’t list them: $said. Type them in, or leave them empty."
     const val STORAGE_AUTO = "Found by itself"
     const val BRIDGE_AUTO = "vmbr0"
     fun storage(s: ProxmoxSsh.Storage): String =
