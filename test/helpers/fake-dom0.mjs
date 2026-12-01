@@ -13,7 +13,11 @@
 //     refuses a disk attached read-write twice;
 //   - a filesystem is mounted at the place it was mounted, and mountpoint
 //     says so; mounting for writing is recorded apart from read-only;
-//   - chroot sees only what was written under the root it is given.
+//   - chroot sees only what was written under the root it is given;
+//   - a VM's blocked_operations refuse the operations they name with
+//     OPERATION_BLOCKED, as Xen Orchestra's "Protect from accidental
+//     shutdown" makes them, until a key is removed; and a VM that is running
+//     is refused a start (VM_BAD_POWER_STATE).
 //
 // Every call is appended to the log, so a test can say what was asked, and
 // in which order.
@@ -62,13 +66,35 @@ function xe(cmd) {
       if (p === 'networks') return out(vm.running ? vm.networks : '');
       if (p === 'power-state') return out(vm.running ? 'running' : 'halted');
       if (p === 'name-label') return out(vm.name);
+      if (p === 'blocked-operations') {
+        const blocked = vm.blocked ?? {};
+        if (!kv['param-key']) return out(Object.entries(blocked).map(([k, v]) => `${k}: ${v}`).join('; '));
+        if (!(kv['param-key'] in blocked)) refuse(`Key ${kv['param-key']} not found in map`);
+        return out(blocked[kv['param-key']]);
+      }
       return refuse(`no param ${p}`);
     }
+    case 'vm-param-remove':
+      if (kv['param-name'] !== 'blocked-operations') refuse(`no map ${kv['param-name']}`);
+      if (state.liftRefuses) refuse('You do not have the required permissions to perform this operation.');
+      delete vm.blocked?.[kv['param-key']];
+      return save();
+    case 'vm-param-set': {
+      const set = argv.find((a) => a.startsWith('blocked-operations:'));
+      if (!set) refuse('fake xe: only blocked-operations is set here');
+      if (state.protectRefuses) refuse('The server failed to handle your request, due to an internal error.');
+      const [op, ...value] = set.slice('blocked-operations:'.length).split('=');
+      vm.blocked = { ...vm.blocked, [op]: value.join('=') };
+      return save();
+    }
     case 'vm-shutdown':
+      if (vm.blocked?.clean_shutdown !== undefined) refuse(`You attempted an operation that was explicitly blocked (see the blocked_operations field of the given object).\nref: ${kv.uuid} (${vm.name})\ncode: ${vm.blocked.clean_shutdown}`);
       if (state.shutdownRefuses) refuse('VM_FAILED_SHUTDOWN_ACKNOWLEDGMENT');
       vm.running = false;
       return save();
     case 'vm-start':
+      if (vm.running) refuse('You attempted an operation on a VM that was not in an appropriate power state at the time; for example, you attempted to start a VM that was already running.');
+      if (vm.blocked?.start !== undefined) refuse(`You attempted an operation that was explicitly blocked (see the blocked_operations field of the given object).\nref: ${kv.uuid} (${vm.name})\ncode: ${vm.blocked.start}`);
       if (state.vbd) refuse('VDI_IN_USE: the disk is attached elsewhere');
       if (state.startRefuses) refuse('HOST_NOT_ENOUGH_FREE_MEMORY');
       vm.running = true;

@@ -135,7 +135,7 @@ import { FLEET_SET, setsOf } from './xo-made.js';
 import { HOLDER_SECRET_RE } from '../protocol/holder-join.js';
 import { clearExposed, exposedOn, keptFor, newWatch, watchOf } from './edge-credentials.js';
 import { DEFAULT_ADMIN, INSTALLER, MIN_ADMIN_PASSWORD, STAGES, jobDir, openPool, prepareInstaller, readPool, runInstaller, sshProbe } from './xo-deploy.js';
-import { addToDisk, findXoVm, startXoVm, stopXoVm, waitForXo } from './xo-watchdog.js';
+import { addToDisk, findXoVm, protectXoVm, startXoVm, stopXoVm, waitForXo } from './xo-watchdog.js';
 import { settleBoxUsers } from './xo-box-users.js';
 import { HYPERVISOR_BOX_RE } from '../protocol/hypervisor-name.js';
 import { pveSteps, stopOnNode, VMIDS_RE, pveOptionsOf } from './pve-setup.js';
@@ -829,7 +829,10 @@ export class XoSetups {
     return {
       ok: true,
       text: 'Ready for the root password. Check the key is this machine’s, then send it sealed.',
-      xosetup: { job, state: 'waiting', key: key.publicKey, keySig, hostKey, fingerprint: await this.fingerprint(hostKey), can: ['watchdog'] },
+      // `watchdog-unprotect`: a VM protected from shutdown has that lifted for
+      // the add and put back (xo-watchdog.js), which the phones say before
+      // the person sends the password, and only to a machine that does it.
+      xosetup: { job, state: 'waiting', key: key.publicKey, keySig, hostKey, fingerprint: await this.fingerprint(hostKey), can: ['watchdog', 'watchdog-unprotect'] },
     };
   }
 
@@ -2047,10 +2050,12 @@ export class XoSetups {
       async (/** @type {any} */ ctx) => {
         if (!ctx.vm.running) return;
         // MARKED STOPPED BEFORE ASKING, so a shutdown that half-happens is
-        // still started again on the way out.
+        // still started again on the way out; and the protection kept before
+        // it is lifted, so a lift that half-happens is still put back.
         ctx.stopped = true;
+        if (Object.keys(ctx.vm.blocked ?? {}).length) ctx.lifted = ctx.vm.blocked;
         ctx.vmState = 'Xen Orchestra’s VM was shut down to add it and has not been started again.';
-        await stopXoVm(ctx.pool, ctx.vm.vm);
+        await stopXoVm(ctx.pool, ctx.vm.vm, ctx.vm.blocked);
       },
       // add
       async (/** @type {any} */ ctx) => {
@@ -2073,15 +2078,16 @@ export class XoSetups {
         await startXoVm(ctx.pool, ctx.vm.vm);
         ctx.stopped = false;
         ctx.vmState = 'Xen Orchestra’s VM was started again.';
+        const protection = await this.#protectXoVm(ctx);
         // WHAT THE WAIT KNOWS is that the port took a connection
         // (xo-watchdog.js, waitForXo): not that Xen Orchestra is up behind
         // it, and not that it loaded the plugin, which this job, holding the
         // pool master's root password and no Xen Orchestra sign-in, cannot
         // ask. It used to say the plugin had loaded (C-5).
         const back = await this.waitXo(rec.xoAddress, { signal: rec.abort?.signal });
-        ctx.summary = back
+        ctx.summary = (back
           ? `The reconnect watchdog is on ${name}’s disk, and Xen Orchestra at ${rec.xoAddress} answers on its port again. Whether it loaded the plugin as it started was not checked from here: Settings, Plugins in Xen Orchestra lists it, and once loaded it reconnects a pool it loses by itself.`
-          : `The reconnect watchdog is on ${name}’s disk, and ${name} was started again, but nothing answered on Xen Orchestra’s port at ${rec.xoAddress} after five minutes. Look at it in the pool; it may still be starting.`;
+          : `The reconnect watchdog is on ${name}’s disk, and ${name} was started again, but nothing answered on Xen Orchestra’s port at ${rec.xoAddress} after five minutes. Look at it in the pool; it may still be starting.`) + (protection ? ` ${protection}` : '');
       },
     ];
   }
@@ -2142,14 +2148,42 @@ export class XoSetups {
    * @param {any} ctx
    */
   async #restoreXoVm(ctx) {
-    if (!ctx.stopped || !ctx.pool) return;
-    ctx.stopped = false;
+    if (!ctx.pool) return;
+    if (ctx.stopped) {
+      ctx.stopped = false;
+      try {
+        // A SHUTDOWN THAT WAS REFUSED leaves the VM running. It used to be
+        // started anyway, refused for being on, and called "shut down and
+        // did not start again" when it had never stopped (C-5).
+        const was = await startXoVm(ctx.pool, ctx.vm.vm);
+        ctx.vmState = was === 'running' ? 'Xen Orchestra’s VM is running, as it was.' : 'Xen Orchestra’s VM was started again, as it was.';
+      } catch (e) {
+        ctx.vmState = `Xen Orchestra’s VM was shut down and did not start again (${scrub(/** @type {Error} */ (e).message, ctx.secrets ?? {})}): start it from the pool.`;
+        this.log.warn(`xosetup: ${ctx.rec.job} could not start Xen Orchestra's VM again`);
+      }
+    }
+    const protection = await this.#protectXoVm(ctx);
+    if (protection) ctx.vmState = `${ctx.vmState ?? 'Xen Orchestra’s VM was not touched.'} ${protection}`;
+  }
+
+  /**
+   * Put back the protection from shutdown this job lifted, if it lifted one
+   * and has not put it back. Never throws; the sentence that says so, or
+   * null when there was none to put back.
+   *
+   * @param {any} ctx
+   * @returns {Promise<string|null>}
+   */
+  async #protectXoVm(ctx) {
+    if (!ctx.lifted || !ctx.pool) return null;
+    const lifted = ctx.lifted;
+    ctx.lifted = null;
     try {
-      await startXoVm(ctx.pool, ctx.vm.vm);
-      ctx.vmState = 'Xen Orchestra’s VM was started again, as it was.';
+      await protectXoVm(ctx.pool, ctx.vm.vm, lifted);
+      return 'Its protection from shutdown was turned off for this and is on again.';
     } catch (e) {
-      ctx.vmState = `Xen Orchestra’s VM was shut down and did not start again (${scrub(/** @type {Error} */ (e).message, ctx.secrets ?? {})}): start it from the pool.`;
-      this.log.warn(`xosetup: ${ctx.rec.job} could not start Xen Orchestra's VM again`);
+      this.log.warn(`xosetup: ${ctx.rec.job} could not put back the protection on Xen Orchestra's VM`);
+      return `Its protection from shutdown, turned off for this, could not be turned back on (${scrub(/** @type {Error} */ (e).message, ctx.secrets ?? {})}): turn it on again in Xen Orchestra, on the VM’s Advanced tab.`;
     }
   }
 

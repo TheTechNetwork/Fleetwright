@@ -12,15 +12,24 @@
 //          agent reports), or by the name an install gives it; its system
 //          disk; and that the pool master can open that disk at all;
 //   stop   a clean shutdown, never a forced one: a filesystem stopped
-//          mid-write is the one thing worse than no watchdog;
+//          mid-write is the one thing worse than no watchdog. A VM
+//          protected from shutdown has that protection turned off first,
+//          for the operations this job runs and no others (LIFTED_OPS);
 //   add    the disk plugged into the pool master's own domain, its root
 //          filesystem mounted, and xo-plugin/add-reconnect-watchdog.sh run
 //          inside it with chroot and --no-restart: the same script, so what
 //          it does is what the tests run, and nothing is written that the
 //          script would not write from a shell. Unmounted and unplugged
 //          whatever happens, by a trap;
-//   start  started again if it was running before, and Xen Orchestra waited
-//          for until it answers.
+//   start  started again if it was running before, its protection put back
+//          exactly as it was, and Xen Orchestra waited for until it answers.
+//
+// A VM PROTECTED FROM SHUTDOWN. Xen Orchestra's "Protect from accidental
+// shutdown" sets the VM's blocked_operations, and XAPI then refuses a clean
+// shutdown with OPERATION_BLOCKED. Asked, when one refused: lift it for the
+// add and put it back. The values are read before anything is changed and
+// written back as they were, whichever way the job ends (xo-setup.js,
+// #restoreXoVm), and the job's words say so if even that fails.
 //
 // A VM LEFT STOPPED IS THE FAILURE THAT MATTERS, so every way out of a job
 // that stopped it starts it again (`restore`, which xo-setup.js runs from its
@@ -42,6 +51,14 @@ export const WATCHDOG_FILES = Object.freeze([
   `${RECONNECT_PLUGIN}/index.js`,
   `${RECONNECT_PLUGIN}/README.md`,
 ]);
+
+/**
+ * The operations this job runs on Xen Orchestra's VM, and so the only ones
+ * whose block it lifts: `xe vm-shutdown` (clean_shutdown, and shutdown, which
+ * Xen Orchestra's protection blocks with it) and `xe vm-start`. Anything else
+ * a person blocked stays blocked.
+ */
+export const LIFTED_OPS = Object.freeze(['clean_shutdown', 'shutdown', 'start']);
 
 /** How long a clean shutdown may take before the job gives up on it and leaves the VM running. */
 const SHUTDOWN_MS = 5 * 60_000;
@@ -144,26 +161,70 @@ say name "$(xe vm-param-get uuid="$vm" param-name=name-label 2>/dev/null)"
 say state "$state"
 say vdi "$vdi"
 say how "$how"
+# ITS PROTECTION, read and not changed: each of the operations this job runs
+# that the VM blocks, with the value it is blocked with, to be put back as it
+# was. A key the map does not hold is an operation that is not blocked.
+for op in ${LIFTED_OPS.join(' ')}; do
+  if v=$(xe vm-param-get uuid="$vm" param-name=blocked-operations param-key="$op" 2>/dev/null); then say "block$(printf %s "$op" | tr -d _)" "$v"; fi
+done
 `;
 }
 
-/** @param {string} vm */
-export function stopScript(vm) {
+/**
+ * Lift the VM's block on the operations this job runs, then shut it down.
+ * `blocked` is what findScript read; the job keeps it, before this runs, to
+ * put back (protectScript).
+ *
+ * @param {string} vm @param {Record<string, string>} [blocked]
+ */
+export function stopScript(vm, blocked = {}) {
+  const lifts = Object.keys(blocked)
+    .filter((op) => LIFTED_OPS.includes(op))
+    .map((op) => `out=$(xe vm-param-remove uuid="$vm" param-name=blocked-operations param-key=${op} 2>&1) || fail "Xen Orchestra's VM is protected from shutdown, and that protection could not be turned off ($out), so it was not shut down."`)
+    .join('\n');
   return `${HEAD}
 vm=${q(vm)}
-out=$(xe vm-shutdown uuid="$vm" 2>&1) || fail "Xen Orchestra's VM did not shut down cleanly ($out), so its disk was not touched. It is as it was."
+${lifts}
+out=$(xe vm-shutdown uuid="$vm" 2>&1) || fail "Xen Orchestra's VM did not shut down cleanly ($out), so its disk was not touched."
 state=$(xe vm-param-get uuid="$vm" param-name=power-state 2>&1)
 [ "$state" = halted ] || fail "Xen Orchestra's VM says $state after shutting down, so its disk was not touched."
 say state halted
 `;
 }
 
-/** @param {string} vm */
+/**
+ * Start the VM, unless it is running: a shutdown that was refused leaves it
+ * so, and starting it then is refused by XAPI with words that read as if it
+ * had stopped (VM_BAD_POWER_STATE). `was` says which.
+ *
+ * @param {string} vm
+ */
 export function startScript(vm) {
   return `${HEAD}
 vm=${q(vm)}
+if [ "$(xe vm-param-get uuid="$vm" param-name=power-state 2>/dev/null)" = running ]; then say was running; say state running; exit 0; fi
 out=$(xe vm-start uuid="$vm" 2>&1) || fail "Xen Orchestra's VM did not start again: $out. Start it from the pool."
+say was halted
 say state "$(xe vm-param-get uuid="$vm" param-name=power-state 2>/dev/null)"
+`;
+}
+
+/**
+ * Put the VM's block back on each operation in `blocked`, with the value it
+ * had. Setting a key that is there already is harmless, so this can run
+ * whether or not the lift got that far.
+ *
+ * @param {string} vm @param {Record<string, string>} blocked
+ */
+export function protectScript(vm, blocked) {
+  const puts = Object.entries(blocked)
+    .filter(([op]) => LIFTED_OPS.includes(op))
+    .map(([op, value]) => `out=$(xe vm-param-set uuid="$vm" ${q(`blocked-operations:${op}=${value}`)} 2>&1) || fail "$out"`)
+    .join('\n');
+  return `${HEAD}
+vm=${q(vm)}
+${puts}
+say protected yes
 `;
 }
 
@@ -249,17 +310,32 @@ export function watchdogFiles() {
 export async function findXoVm(pool, ips) {
   const v = answer(await pool.remote(findScript(ips)), 'the pool master did not say which VM is Xen Orchestra');
   if (!v.vm || !v.vdi) throw new Error('the pool master did not say which VM is Xen Orchestra.');
-  return { vm: v.vm, name: printable(v.name || '').slice(0, 80), running: v.state === 'running', vdi: v.vdi, how: v.how === 'name' ? 'name' : 'address' };
+  /** @type {Record<string, string>} */
+  const blocked = {};
+  for (const op of LIFTED_OPS) {
+    const value = v[`block${op.replace(/_/g, '')}`];
+    if (value !== undefined) blocked[op] = value;
+  }
+  return { vm: v.vm, name: printable(v.name || '').slice(0, 80), running: v.state === 'running', vdi: v.vdi, how: v.how === 'name' ? 'name' : 'address', blocked };
 }
 
-/** @param {Remote} pool @param {string} vm */
-export async function stopXoVm(pool, vm) {
-  answer(await pool.remote(stopScript(vm), { timeoutMs: SHUTDOWN_MS }), 'Xen Orchestra’s VM did not shut down');
+/** @param {Remote} pool @param {string} vm @param {Record<string, string>} [blocked] */
+export async function stopXoVm(pool, vm, blocked = {}) {
+  answer(await pool.remote(stopScript(vm, blocked), { timeoutMs: SHUTDOWN_MS }), 'Xen Orchestra’s VM did not shut down');
 }
 
-/** @param {Remote} pool @param {string} vm */
+/**
+ * @param {Remote} pool @param {string} vm
+ * @returns {Promise<'started'|'running'>}  `running` when it had not stopped
+ */
 export async function startXoVm(pool, vm) {
-  answer(await pool.remote(startScript(vm), { timeoutMs: 3 * 60_000 }), 'Xen Orchestra’s VM did not start');
+  const v = answer(await pool.remote(startScript(vm), { timeoutMs: 3 * 60_000 }), 'Xen Orchestra’s VM did not start');
+  return v.was === 'running' ? 'running' : 'started';
+}
+
+/** @param {Remote} pool @param {string} vm @param {Record<string, string>} blocked */
+export async function protectXoVm(pool, vm, blocked) {
+  answer(await pool.remote(protectScript(vm, blocked)), 'its protection from shutdown was not turned back on');
 }
 
 /**
