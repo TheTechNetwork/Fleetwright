@@ -136,6 +136,46 @@ class XoReconnectTest {
         assertEquals("Xen Orchestra lists no servers, so there was nothing to reconnect.", XoReconnect.summary(none))
     }
 
+    private fun plug(sr: String?, host: String?, action: String?, error: String? = null): JSONObject =
+        JSONObject().put("sr", sr).put("host", host).put("action", action).put("error", error)
+
+    @Test
+    fun eachStorageConnectionIsSaidAsWhatWasDoneOnItsHost() {
+        val cases = listOf(
+            plug("NAS", "xcp2", "plugged") to "xcp2: plugged in again",
+            plug("NAS", "xcp3", "failed", error = "SR_BACKEND_FAILURE_108") to "xcp3: could not be plugged in: SR_BACKEND_FAILURE_108",
+            plug("NAS", "xcp4", "failed") to "xcp4: could not be plugged in, and Xen Orchestra gave no reason",
+            plug("iSCSI", "xcp5", "left-host-down") to "xcp5: left: its host is down",
+            plug("iSCSI", "xcp1", "left-maintenance") to "xcp1: left: storage in maintenance mode",
+            plug("iSCSI", "xcp6", "unplugged") to "xcp6: the machine said something about it this app does not know",
+            plug(null, null, "plugged") to "A host with no name: plugged in again",
+        )
+        val r = XoReconnect.parse(outcome(server("a", "left", before = "connected")).put("storage", JSONArray(cases.map { it.first })))!!
+        val storage = r.storage!!
+        storage.zip(cases).forEach { (p, case) -> assertEquals(case.second, XoReconnect.plugLine(p)) }
+        assertEquals("Storage with no name", storage.last().sr)
+        // Only a connection that could not be plugged in is set in the bad tone.
+        assertEquals(listOf("xcp3", "xcp4"), storage.filter { XoReconnect.plugFailed(it) }.map { it.host })
+        // NOTHING CHANGED is said only when no storage was plugged in either.
+        assertEquals("Every server was already connected.", XoReconnect.summary(r))
+        val leftAlone = XoReconnect.parse(outcome(server("a", "left", before = "connected")).put("storage", JSONArray().put(plug("NAS", "xcp5", "left-host-down"))))!!
+        assertEquals("Every server was already connected, so nothing was changed.", XoReconnect.summary(leftAlone))
+        // A machine that does not plug storage in says nothing of it: null, not none.
+        assertNull(XoReconnect.parse(outcome(server("a", "enabled")))!!.storage)
+    }
+
+    @Test
+    fun aStoragesPageOffersItOnlyToAnAdminOnceThePoolHasAnsweredAndSomethingIsUnplugged() {
+        assertTrue(XoReconnect.storageOffered(true, loaded = true, unplugged = true))
+        assertFalse(XoReconnect.storageOffered(true, loaded = true, unplugged = false))
+        assertFalse("a page from last time claims nothing", XoReconnect.storageOffered(true, loaded = false, unplugged = true))
+        assertFalse(XoReconnect.storageOffered(false, loaded = true, unplugged = true))
+        assertFalse(XoReconnect.storageOffered(null, loaded = true, unplugged = true))
+        // A machine that cannot is told so, by name, before anything is sealed.
+        assertEquals("deb14 can reconnect servers but not storage yet. Update it, or choose another.", XoReconnect.storageTooOld("deb14"))
+        assertEquals("reconnect-storage", XoReconnect.STORAGE)
+    }
+
     @Test
     fun thePoolsAreWhatTheAdminSignInSeesAndAKeptNameStillMissingIsNamed() {
         val back = XoReconnect.parse(outcome(server("a", "enabled")))!!
@@ -177,6 +217,11 @@ class XoReconnectTest {
         assertNull(PoolNotice.tap("holder-join", "xo.lan", "deb132", null))
         assertNull(PoolNotice.tap("pool-lost", "https://xo.lan/", "deb132", "reconnect"))
         assertNull(PoolNotice.tap("pool-lost", null, "deb132", "reconnect"))
+        // Storage the same way, and its Reconnect is a reconnect for storage.
+        assertEquals(PoolTap("xo.lan", "deb132", reconnect = true, storage = true), PoolNotice.tap("storage-lost", "xo.lan", "deb132", "reconnect"))
+        assertEquals(PoolTap("xo.lan", "deb132", reconnect = false), PoolNotice.tap("storage-lost", "xo.lan", "deb132", null))
+        assertEquals(PoolTap("xo.lan", null, reconnect = false), PoolNotice.tap("storage-back", "xo.lan", null, "reconnect"))
+        assertTrue(PoolNotice.handles("storage-lost") && PoolNotice.handles("storage-back"))
     }
 
     @Test
@@ -188,5 +233,6 @@ class XoReconnectTest {
         assertEquals("Reconnecting cancelled", XoReconnect.title("cancelled"))
         assertEquals("Reading Xen Orchestra’s servers", XoReconnect.stepWords("servers", 2, 5))
         assertEquals("Step 5 of 5", XoReconnect.stepWords("later", 7, 5))
+        assertEquals("Storage", XoReconnect.stepWords("storage", 5, 6))
     }
 }

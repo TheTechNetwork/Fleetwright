@@ -140,6 +140,14 @@ import kotlinx.coroutines.withContext
  * (XoReconnect). No form and no choice: the machine reconnects only what is
  * not connected and leaves a server somebody turned off off.
  *
+ * THEN STORAGE, on a machine whose `can` holds "reconnect-storage": each
+ * storage connection unplugged on a running host is plugged in, and the
+ * outcome lists what was done to each. Opened FOR STORAGE ([storage]), a
+ * machine without that word is told so before anything is sealed
+ * (XoReconnect.storageTooOld), with the machines still there to choose
+ * another: it would reconnect the servers and leave the storage the person
+ * came about as it was.
+ *
  * @param resumeJob a job a notification was tapped for: straight to its
  *   progress, from `status`, with nothing to type.
  * @param policyFor a pool's address, to change what the fleet may use on it
@@ -149,6 +157,9 @@ import kotlinx.coroutines.withContext
  *   for it. Fixed, as [policyFor] is.
  * @param via the machine to try first for a reconnect: the one the push
  *   named, which saw the pools go. Null tries the one that got through last.
+ * @param storage a reconnect opened for storage: from a storage's page
+ *   (Reconnect its storage) or a `storage-lost` push's Reconnect. Read only
+ *   with [reconnectFor].
  * @param makeHolderAgain opened from the pool's own machine's page to make it
  *   again (MachinesScreen). THE TAP ON THAT PAGE AND THE SIGN-IN ARE THE
  *   WHOLE OF IT: once the machine has read the pool, and the pool has one on
@@ -179,6 +190,7 @@ internal fun HypervisorSheet(
     policyFor: String? = null,
     reconnectFor: String? = null,
     via: String? = null,
+    storage: Boolean = false,
     makeHolderAgain: Boolean = false,
     fixEdge: Boolean = false,
     /** The address Add a hypervisor found Xen Orchestra at: filled in, and the machines asked at once. */
@@ -616,6 +628,11 @@ internal fun HypervisorSheet(
             refusal = olderThanReconnectSignin(p.hostId)
             return
         }
+        if (storage && XoReconnect.STORAGE !in p.setup.can) {
+            password = ""
+            refusal = XoReconnect.storageTooOld(p.hostId)
+            return
+        }
         val reply = Seal.newKey()
         pendingSave = pick?.let { sealToKeep(it, p.email) }
         val sealed = XoReconnect.sealSignIn(key, p.setup.job, p.where, p.email, password, reply.publicKey)
@@ -795,6 +812,16 @@ internal fun HypervisorSheet(
                 reconnect && XoReconnect.SIGNIN !in setup.can -> {
                     password = ""
                     refusal = olderThanReconnectSignin(hostId)
+                    runCatching { fleet.xosetup("cancel", job = setup.job) }
+                }
+                // OPENED FOR STORAGE, ONLY TO A MACHINE THAT PLUGS IT IN. One
+                // without the word reconnects the servers alone and leaves the
+                // storage the person came about unplugged, so it is said here,
+                // before anything is sealed, and its job is let go; the
+                // machines are still listed to choose another.
+                reconnect && storage && XoReconnect.STORAGE !in setup.can -> {
+                    password = ""
+                    refusal = XoReconnect.storageTooOld(hostId)
                     runCatching { fleet.xosetup("cancel", job = setup.job) }
                 }
                 // AND A SETUP ONLY TO A MACHINE NEW ENOUGH TO HAND THE TOKEN
@@ -1157,7 +1184,7 @@ internal fun HypervisorSheet(
         return
     }
 
-    val title = if (reconnect) "Reconnect its servers" else if (policy) "What the fleet may use" else "Add a hypervisor"
+    val title = if (reconnect && storage) Manage.Words.reconnectStorage else if (reconnect) "Reconnect its servers" else if (policy) "What the fleet may use" else "Add a hypervisor"
     FullScreen(title = title, onDismiss = { password = ""; onDismiss() }) {
         val setup = progress
         val waitingOn = unvouched
@@ -1365,7 +1392,7 @@ internal fun HypervisorSheet(
                     Text(address, style = Design.Style.body, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)
                     // A policy's address needs no sentence under it; a reconnect
                     // says what it does in one.
-                    if (reconnect) Hint("Reconnects disconnected servers. Nothing else changes.")
+                    if (reconnect) Hint("Reconnects disconnected servers, then storage unplugged on a running host if the machine can. Nothing else changes.")
                 } else OutlinedTextField(
                     value = address,
                     onValueChange = { typed ->
@@ -1628,10 +1655,10 @@ internal fun HypervisorSheet(
 /**
  * What a reconnect came to, from the outcome the machine sealed to this
  * screen: the count first, then each server as the same row (RHYTHM 1), the
- * one line that failed in the bad tone with its reason in words, then the
- * pools the admin sign-in sees now and any pool this phone kept from setup
- * that is still not among them. Nothing here asks anything, so nothing wears
- * a ring.
+ * one line that failed in the bad tone with its reason in words, then each
+ * storage connection it found unplugged, the same row again, then the pools
+ * the admin sign-in sees now and any pool this phone kept from setup that is
+ * still not among them. Nothing here asks anything, so nothing wears a ring.
  */
 @Composable
 private fun ReconnectOutcome(r: XoReconnect.Result, held: List<String>?) {
@@ -1658,6 +1685,29 @@ private fun ReconnectOutcome(r: XoReconnect.Result, held: List<String>?) {
                     XoReconnect.serverLine(s),
                     style = Design.Style.bodySmall,
                     color = if (XoReconnect.failed(s)) Design.Palette.bad.now else Design.Palette.ink.now,
+                )
+            }
+        }
+    }
+    // STORAGE, per connection the machine found unplugged: the storage, the
+    // host and what was done, in words. Nothing when it found none, or did
+    // not say (a machine that does not plug storage in): nothing new to say.
+    r.storage?.takeIf { it.isNotEmpty() }?.let { plugs ->
+        SectionHead(Manage.Words.heading(Manage.Kind.SR))
+        plugs.forEachIndexed { i, p ->
+            if (i > 0) RowHairline()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = Design.Space.insideTight)
+                    .semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
+            ) {
+                Text(p.sr, style = Design.Style.bodyStrong, color = Design.Palette.ink.now)
+                Text(
+                    XoReconnect.plugLine(p),
+                    style = Design.Style.bodySmall,
+                    color = if (XoReconnect.plugFailed(p)) Design.Palette.bad.now else Design.Palette.ink.now,
                 )
             }
         }

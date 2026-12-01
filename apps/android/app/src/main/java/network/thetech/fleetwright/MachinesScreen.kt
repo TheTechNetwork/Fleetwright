@@ -138,6 +138,9 @@ fun MachinesScreen(
     // reason; the job itself starts over after a rotation (HypervisorSheet).
     var reconnectFor by rememberSaveable { mutableStateOf<String?>(null) }
     var reconnectVia by rememberSaveable { mutableStateOf<String?>(null) }
+    // Whether that reconnect is for storage: from a storage's page, or a
+    // storage-lost push's Reconnect (HypervisorSheet, `storage`).
+    var reconnectStorage by rememberSaveable { mutableStateOf(false) }
     // A pool whose Xen Orchestra is having the reconnect watchdog added, by
     // the address it answers on. Saveable for the same reason.
     var watchdogFor by rememberSaveable { mutableStateOf<String?>(null) }
@@ -163,6 +166,7 @@ fun MachinesScreen(
         if (tap.reconnect) {
             reconnectVia = tap.hostId
             reconnectFor = tap.address
+            reconnectStorage = tap.storage
         } else if (held.any { it.address == tap.address }) {
             managing = tap.address
         }
@@ -269,7 +273,7 @@ fun MachinesScreen(
     managing?.let { address ->
         held.firstOrNull { it.address == address }?.let { pool ->
             key(address) {
-                PoolPage(settings, pool, admin, onChangePolicy = { policyFor = address }, onDismiss = { managing = null }, onReconnect = { reconnectVia = null; reconnectFor = address }, onAddWatchdog = { watchdogFor = address }, onFixEdge = { fixEdgeFor = address })
+                PoolPage(settings, pool, admin, onChangePolicy = { policyFor = address }, onDismiss = { managing = null }, onReconnect = { reconnectVia = null; reconnectStorage = false; reconnectFor = address }, onReconnectStorage = { reconnectVia = null; reconnectStorage = true; reconnectFor = address }, onAddWatchdog = { watchdogFor = address }, onFixEdge = { fixEdgeFor = address })
             }
         }
     }
@@ -284,8 +288,8 @@ fun MachinesScreen(
         }
     }
     reconnectFor?.let { pool ->
-        key(pool, reconnectVia) {
-            HypervisorSheet(settings, reconnectFor = pool, via = reconnectVia, onDismiss = { reconnectFor = null; reconnectVia = null })
+        key(pool, reconnectVia, reconnectStorage) {
+            HypervisorSheet(settings, reconnectFor = pool, via = reconnectVia, storage = reconnectStorage, onDismiss = { reconnectFor = null; reconnectVia = null; reconnectStorage = false })
         }
     }
     watchdogFor?.let { pool ->

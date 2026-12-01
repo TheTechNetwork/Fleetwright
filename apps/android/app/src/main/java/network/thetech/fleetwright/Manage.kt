@@ -91,6 +91,12 @@ internal object Manage {
          * page signs in with can change nothing about it.
          */
         val holder: Boolean = false,
+        /**
+         * A storage repository's `$PBDs`: the ids of its connections, one to
+         * each host it is on. Null when Xen Orchestra did not send them,
+         * which is cannot tell, and then the page says nothing about them.
+         */
+        val connections: List<String>? = null,
     )
 
     /** The tag a pool's own machine carries (HOLDER.tag in src/fleet/host/xo-holder.js). */
@@ -102,8 +108,22 @@ internal object Manage {
     /** A VBD: which disk is attached to which VM, and where. */
     data class Attachment(val vm: String, val vdi: String?, val cd: Boolean, val position: String)
 
+    /**
+     * A PBD: one storage repository's connection to one host, as much of it
+     * as the page says. Asked for with the reconnect watchdog for hosts and
+     * storage: a storage's row says when it is not connected on some of its
+     * hosts, and an admin can reconnect it from its page.
+     *
+     * THESE THREE AND NOTHING ELSE. Xen Orchestra sends a PBD's
+     * `device_config` with it, and that can hold a secret (an iSCSI CHAP
+     * password is not masked), and its `otherConfig`. Neither is read, so
+     * neither is kept, saved, sent or shown. [attached] null is a PBD whose
+     * state was not sent: cannot tell, never unplugged.
+     */
+    data class Connection(val attached: Boolean?, val host: String?, val sr: String?)
+
     /** The types read, each with its own `xo.getAllObjects` filter. */
-    val objectTypes = listOf("pool", "host", "VM", "SR", "VBD", "VDI")
+    val objectTypes = listOf("pool", "host", "VM", "SR", "VBD", "VDI", "PBD")
 
     // --- Decoding what Xen Orchestra sent ---------------------------------
 
@@ -175,6 +195,7 @@ internal object Manage {
             shared = if (storage) flag(o.opt("shared")) else null,
             software = if (kind == Kind.HOST && software.isNotEmpty()) software else null,
             holder = kind == Kind.VM && o.optJSONArray("tags")?.let { t -> (0 until t.length()).any { t.optString(it) == HOLDER_TAG } } == true,
+            connections = if (storage) o.optJSONArray("\$PBDs")?.let { a -> (0 until a.length()).mapNotNull { text(a.opt(it)) } } else null,
         )
     }
 
@@ -213,6 +234,12 @@ internal object Manage {
         return Attachment(vm, text(o.opt("VDI")), flag(o.opt("is_cd_drive")) == true, text(o.opt("position")) ?: "")
     }
 
+    /** A PBD's three fields, read by name, and no other ([Connection] says why). */
+    fun connection(o: JSONObject): Connection? {
+        text(o.opt("id")) ?: return null
+        return Connection(flag(o.opt("attached")), text(o.opt("host")), text(o.opt("SR")))
+    }
+
     fun disk(o: JSONObject): Disk? {
         val id = text(o.opt("id")) ?: return null
         return Disk(id, text(o.opt("name_label")) ?: "Unnamed disk ${id.take(8)}", number(o.opt("size")), text(o.opt("\$SR")))
@@ -229,6 +256,7 @@ internal object Manage {
         val components: Map<String, Component> = emptyMap(),
         val disks: Map<String, Disk> = emptyMap(),
         val attachments: Map<String, Attachment> = emptyMap(),
+        val connections: Map<String, Connection> = emptyMap(),
     ) {
         /** What `xo.getAllObjects` answered: objects keyed by id, or a list of them from an older server. */
         fun taking(answer: Any?): Snapshot = edit { b ->
@@ -271,6 +299,22 @@ internal object Manage {
         fun runningOn(hostId: String): Int =
             components.values.count { it.kind == Kind.VM && it.state == State.RUNNING && hostId(it) == hostId }
 
+        /**
+         * HOW MANY OF A STORAGE'S CONNECTIONS ARE UNPLUGGED, and of how many,
+         * only when some are and this can be told: every one its `$PBDs`
+         * names is listed, and says whether it is attached. Null otherwise,
+         * which the row says as it always did, with no claim either way: a
+         * token that cannot see a PBD is cannot tell, not connected (C-5).
+         */
+        fun storageOut(c: Component): Pair<Int, Int>? {
+            if (c.kind != Kind.SR) return null
+            val ids = c.connections?.takeIf { it.isNotEmpty() } ?: return null
+            val all = ids.map { connections[it] ?: return null }
+            if (all.any { it.attached == null }) return null
+            val out = all.count { it.attached == false }
+            return if (out == 0) null else out to all.size
+        }
+
         /** A VM's disks, CD drives left out, in the order they are attached. */
         fun attachedDisks(vmId: String): List<Disk> =
             attachments.values
@@ -289,12 +333,14 @@ internal object Manage {
         val components = s.components.toMutableMap()
         val disks = s.disks.toMutableMap()
         val attachments = s.attachments.toMutableMap()
+        val connections = s.connections.toMutableMap()
 
         fun enter(o: JSONObject) {
             val id = text(o.opt("id")) ?: return
             when (o.opt("type") as? String) {
                 "VBD" -> attachment(o)?.let { attachments[id] = it }
                 "VDI" -> disk(o)?.let { disks[id] = it }
+                "PBD" -> connection(o)?.let { connections[id] = it }
                 else -> component(o)?.let { components[id] = it }
             }
         }
@@ -303,9 +349,10 @@ internal object Manage {
             components.remove(id)
             disks.remove(id)
             attachments.remove(id)
+            connections.remove(id)
         }
 
-        fun build() = Snapshot(components.toMap(), disks.toMap(), attachments.toMap())
+        fun build() = Snapshot(components.toMap(), disks.toMap(), attachments.toMap(), connections.toMap())
     }
 
     // --- Words ------------------------------------------------------------
@@ -338,6 +385,14 @@ internal object Manage {
     /** The state word a row carries, or null for a kind that has no state. */
     fun stateWords(c: Component): String? =
         if (c.kind == Kind.VM || c.kind == Kind.HOST) stateWords(c.state) else null
+
+    /**
+     * A storage not connected on some of its hosts, in words: its row's state
+     * and its page's, set in the attention tone. Null when every connection is
+     * plugged in, or that cannot be told, and the row is as it was.
+     */
+    fun storageWords(c: Component, s: Snapshot): String? =
+        s.storageOut(c)?.let { (out, of) -> Words.storageOut(out, of) }
 
     fun poolWords(id: String?, s: Snapshot): String {
         val p = id?.let { s.components[it] }
@@ -662,7 +717,9 @@ internal object Manage {
      * socket, the sign-in and seven reads. The same as Manage.swift.
      *
      * What is kept is what the page draws (names, states, sizes, addresses),
-     * never the token or anything that signs in: a file in the app's own
+     * never the token or anything that signs in, and never a storage's
+     * connections, so a page from last time says nothing about storage being
+     * unplugged until the pool answers (C-5): a file in the app's own
      * storage that Android leaves out of backups, under a name made from the
      * address. The screen says when it is from (C-5), and nothing can be done
      * to a row until the pool itself has answered.
@@ -917,6 +974,10 @@ internal object Manage {
         const val changePolicy = "Change what the fleet may use"
         /** An admin's row, when the page shows none of the pool's pools or not every one this phone kept (XoReconnect.offered). */
         const val reconnectServers = "Reconnect its servers"
+        /** On a storage's page, for an admin, when some of its connections are unplugged (XoReconnect.storageOffered): the same Reconnect, which plugs storage in after the servers. */
+        const val reconnectStorage = "Reconnect its storage"
+        /** A storage with [out] of its [of] connections unplugged, as its state. */
+        fun storageOut(out: Int, of: Int) = "not connected on $out of $of host${if (of == 1) "" else "s"}"
         /** An admin's row, always: through the pool master, for a Xen Orchestra installed without the watchdog (XoWatchdog). */
         const val addWatchdog = "Add the reconnect watchdog"
         const val whatItIs = "What it is"

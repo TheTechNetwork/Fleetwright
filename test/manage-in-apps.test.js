@@ -287,7 +287,7 @@ test('Android: notifications are applied in the order they arrived', () => {
 });
 
 test('Android: the page is under Machines, on the row that names the pool, and says when it was last looked at', () => {
-  assert.match(KT_MACHINES, /PoolPage\(settings, pool, admin, onChangePolicy = \{ policyFor = address \}, onDismiss = \{ managing = null \}, onReconnect = \{ reconnectVia = null; reconnectFor = address \}, onAddWatchdog = \{ watchdogFor = address \}, onFixEdge = \{ fixEdgeFor = address \}\)/);
+  assert.match(KT_MACHINES, /PoolPage\(settings, pool, admin, onChangePolicy = \{ policyFor = address \}, onDismiss = \{ managing = null \}, onReconnect = \{ reconnectVia = null; reconnectStorage = false; reconnectFor = address \}, onReconnectStorage = \{ reconnectVia = null; reconnectStorage = true; reconnectFor = address \}, onAddWatchdog = \{ watchdogFor = address \}, onFixEdge = \{ fixEdgeFor = address \}\)/);
   // Machines → Hypervisors → the pool: the list closes and the page opens.
   assert.match(KT_MACHINES, /onOpenPool = \{ listingHypervisors = false; managing = it \}/);
   assert.match(KT_HYPERVISORS, /Manage\.lastLooked\(settings, row\.address\)\?\.let \{ HypervisorWords\.updated\(relative\(it\)\.toString\(\)\) \} \?: HypervisorWords\.NEVER_OPENED/);

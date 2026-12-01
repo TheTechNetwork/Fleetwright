@@ -63,6 +63,12 @@ import kotlinx.coroutines.launch
  * phone kept from setup. A page that has not loaded, or a pool that shows
  * every pool it had, offers nothing to reconnect (C-2, C-5).
  *
+ * RECONNECT ITS STORAGE is on a storage's own page, for an admin, when the
+ * page read some of its connections as unplugged (XoReconnect.storageOffered):
+ * the same reconnect, opened for storage, which plugs storage in after the
+ * servers. Its row says so first, in words ("not connected on 1 of 2
+ * hosts"), to everyone.
+ *
  * ADD THE RECONNECT WATCHDOG is the last row, for an admin, whatever the page
  * has read: it goes in through the pool master, not through Xen Orchestra,
  * so nothing here can tell whether it is needed. The script leaves one that
@@ -92,6 +98,8 @@ internal fun PoolPage(
     onChangePolicy: () -> Unit,
     onDismiss: () -> Unit,
     onReconnect: () -> Unit = {},
+    /** The reconnect opened for storage, from a storage's page. Null offers no button (C-2). */
+    onReconnectStorage: (() -> Unit)? = null,
     onAddWatchdog: () -> Unit = {},
     /** The policy sheet for this pool, sent as the pool stands, to rebuild a router short of memory (HypervisorSheet, `fixEdge`). No default: a button that went nowhere would be worse than none (C-2). */
     onFixEdge: () -> Unit,
@@ -185,7 +193,7 @@ internal fun PoolPage(
             }
         }
     }
-    showing?.let { id -> ComponentPage(watch, id, onDismiss = { showing = null }) }
+    showing?.let { id -> ComponentPage(watch, id, admin, onReconnectStorage, onDismiss = { showing = null }) }
     edges?.takeIf { showingEdges }?.let { e -> EdgePage(e, onDismiss = { showingEdges = false }) }
     if (settingUp) HypervisorSheet(settings, startAt = pool.address, onDismiss = { settingUp = false })
 }
@@ -510,11 +518,19 @@ private fun RouterRows(r: Fleet.VmEdges.Router) {
  * paused, `!` in maintenance mode (somebody chose it and should not forget),
  * `?` not known. A pool or a storage, which has no state to mark, gets `.`
  * in the dim tone.
+ *
+ * A STORAGE NOT CONNECTED ON SOME OF ITS HOSTS has a state after all: the
+ * words say how many ("not connected on 1 of 2 hosts"), lead the row as a
+ * host's state does, and are set in the attention tone with `!`, so the row
+ * reads the same with the colour gone. One whose connections are all plugged
+ * in, or could not be read, is the row it always was (C-5).
  */
 @Composable
 private fun ComponentRow(c: Manage.Component, s: Manage.Snapshot, onClick: () -> Unit) {
     val word = Manage.stateWords(c)
+    val unplugged = Manage.storageWords(c, s)
     val (mark, tone) = when {
+        unplugged != null -> "!" to Design.Palette.attention.now
         word == null -> "." to Design.Palette.inkDim.now
         c.state == Manage.State.RUNNING -> "+" to manageTone(c.state)
         c.state == Manage.State.MAINTENANCE -> "!" to manageTone(c.state)
@@ -525,8 +541,8 @@ private fun ComponentRow(c: Manage.Component, s: Manage.Snapshot, onClick: () ->
         mark = mark,
         tone = tone,
         name = c.name,
-        state = word ?: Manage.what(c, s),
-        rest = if (word != null) Manage.what(c, s) else Manage.numbers(c, s),
+        state = word ?: unplugged ?: Manage.what(c, s),
+        rest = if (word != null || unplugged != null) Manage.what(c, s) else Manage.numbers(c, s),
         onOpen = onClick,
     )
 }
@@ -560,9 +576,15 @@ private sealed interface Run {
  * server lists (C-2), in the order Manage.offered gives, and each is
  * confirmed by what it costs to undo: one tap, a question naming what it
  * interrupts, or the name typed back.
+ *
+ * A storage with a connection unplugged says so as its state, and offers an
+ * admin Reconnect its storage, a quiet button like every action here: it is
+ * the reconnect a pool's servers get, opened for storage, through one of the
+ * person's machines with the admin sign-in rather than through this page's
+ * token, which cannot plug anything in.
  */
 @Composable
-private fun ComponentPage(watch: PoolWatch, id: String, onDismiss: () -> Unit) {
+private fun ComponentPage(watch: PoolWatch, id: String, admin: Boolean?, onReconnectStorage: (() -> Unit)?, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -576,6 +598,7 @@ private fun ComponentPage(watch: PoolWatch, id: String, onDismiss: () -> Unit) {
     val growTo = remember(id) { mutableStateMapOf<String, Int>() }
     var console by remember(id) { mutableStateOf(false) }
     val c = watch.snapshot.components[id]
+    val reduced = Design.Motion.reduced()
 
     if (console && c != null) {
         ConsolePage(watch.settings, watch.address, c.id, c.name, away = watch.via != null) { console = false }
@@ -641,9 +664,15 @@ private fun ComponentPage(watch: PoolWatch, id: String, onDismiss: () -> Unit) {
         }
 
         SectionHead(Manage.Words.howItIs)
-        Column(Modifier.fillMaxWidth()) {
+        // A state that comes or goes while the page is open (a storage
+        // plugged in again) settles to the new height (MOTION 2).
+        Column(Modifier.fillMaxWidth().animateContentSize(animationSpec = Design.Motion.settle<IntSize>(reduced) ?: snap())) {
             Manage.stateWords(c)?.let {
                 Fact("State", it, manageTone(c.state))
+                RowHairline()
+            }
+            Manage.storageWords(c, s)?.let {
+                Fact("State", it, Design.Palette.attention.now)
                 RowHairline()
             }
             Text(
@@ -671,9 +700,14 @@ private fun ComponentPage(watch: PoolWatch, id: String, onDismiss: () -> Unit) {
         val needsStopped = Manage.resizeNeedsStopped(c, methods)
         val grow = Manage.growMethod(c, methods)
         val disks = if (grow == null) emptyList() else s.attachedDisks(c.id).filter { it.size != null }
+        val storageAsk = XoReconnect.storageOffered(admin, watch.phase == PoolWatch.Phase.Live, Manage.storageWords(c, s) != null)
         when {
             watch.phase != PoolWatch.Phase.Live -> Hint(Manage.Words.notConnected)
             c.holder -> Hint(Manage.Words.holder(c.name))
+            // A storage has no actions of its own here: this is its one,
+            // whatever this Xen Orchestra lists, because it is not sent on
+            // this page's token.
+            storageAsk && onReconnectStorage != null -> QuietButton(Manage.Words.reconnectStorage, onClick = onReconnectStorage)
             methods == null -> Hint(Manage.Words.methodsUnknown)
             offered.isEmpty() && !resize && !needsStopped && disks.isEmpty() -> Hint(Manage.Words.nothingOffered)
             else -> {
