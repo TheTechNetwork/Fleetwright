@@ -96,6 +96,19 @@ test('Android: every step has the host’s words, in the protocol’s order, and
   assert.match(notice, /watchdog -> XoWatchdog\.stepWords\(data\["phase"\], step, of\)/);
 });
 
+// A VM PROTECTED FROM SHUTDOWN: lifted for the add and put back by a machine
+// that says so in `begin`'s `can`, and said before the password is sent,
+// only for that machine. The same sentence as iOS.
+test('Android: a machine that lifts a VM’s shutdown protection says so before the password goes, and only that machine', () => {
+  assert.ok(WATCHDOG.includes('const val UNPROTECT = "If its VM is protected from shutdown, that is turned off for this and turned back on after."'));
+  assert.ok(WATCHDOG.includes('fun unprotects(setup: Fleet.Setup): Boolean = "watchdog-unprotect" in setup.can'));
+  const compare = SHEET.slice(SHEET.indexOf('waitingOn != null ->'), SHEET.indexOf('PrimaryButton("They match"'));
+  assert.match(compare, /if \(XoWatchdog\.unprotects\(waitingOn\.setup\)\) Hint\(XoWatchdog\.UNPROTECT/);
+  const ios = readFileSync(new URL('../apps/ios/Fleetwright/AddWatchdogView.swift', import.meta.url), 'utf8');
+  const said = (/** @type {string} */ src, /** @type {RegExp} */ re) => re.exec(src)?.[1];
+  assert.equal(said(WATCHDOG, /const val UNPROTECT = "([^"]+)"/), said(ios, /static let unprotect = "([^"]+)"/), 'the two phones say it differently');
+});
+
 test('Android: what happens is said before the root password is asked for, and the end is the machine’s sentence', () => {
   assert.ok(WATCHDOG.includes('"Xen Orchestra at $xo goes offline for 1 to 2 minutes."'));
   const said = SHEET.indexOf('Text(XoWatchdog.whatHappens(xoAddress)');
