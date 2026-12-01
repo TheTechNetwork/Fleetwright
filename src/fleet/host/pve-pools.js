@@ -650,9 +650,23 @@ export class PvePools {
     return accounts;
   }
 
-  /** For the health frame, in the shape xo-pools.js reports, with `kind`. */
+  /**
+   * For the health frame, in the shape xo-pools.js reports, with `kind`.
+   *
+   * THE CLUSTER'S OWN MACHINE SAYS SO ON EVERY ENTRY FOR ITS CLUSTER, as Xen
+   * Orchestra's does (xo-pools.js, report): before its first look, and while
+   * the cluster does not answer. Only a look that answered said `holder`,
+   * so a holder that could not reach its cluster stopped saying which
+   * cluster it holds, the coordinator then had no `holds` for it, and the
+   * owner's Machines list could not name the hypervisor on its row. Which
+   * cluster this box holds is its own setting (FLEETWRIGHT_HOLDER_FOR), not
+   * something the cluster tells it.
+   */
   report() {
-    return [...this.held.entries()].map(([k, h]) => this.seen.get(k) ?? { address: h.record.address, owner: h.owner, kind: PVE_KIND, reachable: null, pools: [], images: [], networks: [], machines: [] });
+    return [...this.held.entries()].map(([k, h]) => {
+      const seen = this.seen.get(k) ?? { address: h.record.address, owner: h.owner, kind: PVE_KIND, reachable: null, pools: [], images: [], networks: [], machines: [] };
+      return this.holderFor && this.holderFor === seen.address ? { ...seen, holder: true } : seen;
+    });
   }
 
   /** Whether this box saw the image on a cluster of this person's. @param {string} owner @param {string} template */
@@ -895,12 +909,12 @@ export class PvePools {
       networks: nets.map((n) => ({ ...n, pool: poolEntry.id, ...(n.lab ? { taken: machines.some((x) => x.lab?.name === n.name) } : {}) })),
       machines,
       // THE CLUSTER'S OWN MACHINE, by name and whether it is up, for the
-      // phone to say it is there; and whether this box is it.
+      // phone to say it is there. Whether this box is it is report()'s to
+      // say, on every entry and not only one that answered.
       holders: (await holderVms(api, record.pool)).map(({ name, running }) => ({ pool: poolEntry.id, name, running })),
       // THE EDGE ROUTER (docs/proxmox.md, "The edge router"): whether it is
       // up, and whether it drops what the threat rules match.
       edges: (await edgeVms(api, record.pool)).map((e) => ({ pool: poolEntry.id, ...e })),
-      ...(this.holderFor && this.holderFor === record.address ? { holder: true } : {}),
       fenced,
       supported,
       wide: wideOf(perms, record.pool),
