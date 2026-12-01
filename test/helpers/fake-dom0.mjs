@@ -14,6 +14,9 @@
 //   - a filesystem is mounted at the place it was mounted, and mountpoint
 //     says so; mounting for writing is recorded apart from read-only;
 //   - chroot sees only what was written under the root it is given;
+//   - a disk's partitions are listed only after `partsAfter` listings of it,
+//     as the kernel and udev make them a moment after the disk, and a
+//     partition's type is what `types` says, so a disk of LVM can be one;
 //   - a VM's blocked_operations refuse the operations they name with
 //     OPERATION_BLOCKED, as Xen Orchestra's "Protect from accidental
 //     shutdown" makes them, until a key is removed; and a VM that is running
@@ -42,7 +45,8 @@ const out = (/** @type {string} */ s) => process.stdout.write(`${s}\n`);
 
 if (role === 'xe') xe(argv[0]);
 else if (role === 'lsblk') lsblk();
-else if (role === 'blkid') out(argv.at(-1) === state.rootPart ? state.fs : '');
+else if (role === 'blkid') out(state.types?.[argv.at(-1)] ?? (argv.at(-1) === state.rootPart ? state.fs : ''));
+else if (role === 'udevadm') process.exit(0);
 else if (role === 'mount') mount();
 else if (role === 'umount') umount();
 else if (role === 'mountpoint') process.exit(state.mounts[argv.at(-1)] ? 0 : 1);
@@ -125,7 +129,12 @@ function xe(cmd) {
 
 function lsblk() {
   if (!state.vbd || !state.plugged) process.exit(32);
-  if (argv.includes('-lnpo')) return out(`/dev/xvdb\n${state.rootPart}`);
+  if (argv.includes('-lnpo')) {
+    state.listed = (state.listed ?? 0) + 1;
+    save();
+    const parts = state.parts ?? [state.rootPart];
+    return out(state.listed > (state.partsAfter ?? 0) ? ['/dev/xvdb', ...parts].join('\n') : '/dev/xvdb');
+  }
 }
 
 function mount() {

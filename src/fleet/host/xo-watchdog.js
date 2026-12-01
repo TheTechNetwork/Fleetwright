@@ -264,17 +264,41 @@ out=$(xe vbd-plug uuid="$vbd" 2>&1) || fail "Xen Orchestra's disk could not be o
 dev="/dev/$(xe vbd-param-get uuid="$vbd" param-name=device 2>/dev/null)"
 for i in $(seq 1 40); do lsblk "$dev" >/dev/null 2>&1 && break; sleep 0.25; done
 lsblk "$dev" >/dev/null 2>&1 || fail "Xen Orchestra's disk was attached and never appeared on the pool master."
+# ITS PARTITIONS, WHICH COME A MOMENT AFTER IT. The kernel reads the partition
+# table once the disk is there and udev makes the nodes after that, so a
+# search started as soon as the disk appeared could find the disk alone and
+# no partition at all: "no filesystem holds a Xen Orchestra", on a disk that
+# held one. Waited for, up to ten seconds, unless the disk itself is a
+# filesystem with no table.
+command -v udevadm >/dev/null 2>&1 && udevadm settle --timeout=10 >/dev/null 2>&1
+for i in $(seq 1 40); do
+  [ "$(lsblk -lnpo NAME "$dev" 2>/dev/null | wc -l)" -gt 1 ] && break
+  [ -n "$(blkid -p -o value -s TYPE "$dev" 2>/dev/null)" ] && break
+  sleep 0.25
+done
 # THE FILESYSTEM HOLDING XEN ORCHESTRA, looked for read-only first, so a
-# partition that is not it is never mounted for writing.
+# partition that is not it is never mounted for writing. blkid -p probes the
+# device itself rather than a cache that has never seen it. WHAT EACH ONE
+# WAS is kept, and said if none holds it: every partition used to be skipped
+# without a word, and the only answer was that none held Xen Orchestra.
 root=""
+seen=""
 for p in $(lsblk -lnpo NAME "$dev" 2>/dev/null); do
-  case "$(blkid -o value -s TYPE "$p" 2>/dev/null)" in ext2|ext3|ext4|xfs|btrfs) ;; *) continue ;; esac
-  mount -o ro "$p" "$mnt" >/dev/null 2>&1 || continue
-  if [ -e "$mnt/opt/xo/xo-server" ] || [ -d "$mnt/opt/xo-installer" ]; then root=$p; fi
+  t=$(blkid -p -o value -s TYPE "$p" 2>/dev/null)
+  case "$t" in
+    ext2|ext3|ext4|xfs|btrfs) ;;
+    "") seen="$seen \${p##*/}: no filesystem;"; continue ;;
+    *) seen="$seen \${p##*/}: $t;"; continue ;;
+  esac
+  if ! m=$(mount -o ro "$p" "$mnt" 2>&1); then
+    seen="$seen \${p##*/}: $t that would not open ($(printf %s "$m" | tr '\\n' ' ' | cut -c1-120));"
+    continue
+  fi
+  if [ -e "$mnt/opt/xo/xo-server" ] || [ -d "$mnt/opt/xo-installer" ]; then root=$p; else seen="$seen \${p##*/}: $t with no /opt/xo or /opt/xo-installer;"; fi
   umount "$mnt" >/dev/null 2>&1
   [ -n "$root" ] && break
 done
-[ -n "$root" ] || fail "no filesystem on Xen Orchestra's disk holds a Xen Orchestra built from source (/opt/xo or /opt/xo-installer). The watchdog goes into one installed with XenOrchestraInstallerUpdater, as Fleetwright installs it. Its disk was not changed."
+[ -n "$root" ] || fail "no filesystem on Xen Orchestra's disk holds a Xen Orchestra built from source (/opt/xo or /opt/xo-installer). On its disk:\${seen:- nothing the pool master could list.} The watchdog goes into one installed with XenOrchestraInstallerUpdater, as Fleetwright installs it. Its disk was not changed."
 out=$(mount "$root" "$mnt" 2>&1) || fail "Xen Orchestra's filesystem could not be opened for writing on the pool master ($out). Its disk was not changed."
 # ITS OWN /dev AND /proc, so the script's redirections reach a device rather
 # than leave a file named /dev/null in the VM's filesystem.
