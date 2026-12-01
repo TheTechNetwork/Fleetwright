@@ -59,7 +59,8 @@ enum XOReconnect {
         }
 
         /// One storage connection: the storage's name and the host's, by
-        /// name only.
+        /// name only. Nil and empty are said as having no name (`storageTitle`,
+        /// `storageLine`).
         struct Storage: Decodable, Equatable {
             let sr: String?
             let host: String?
@@ -177,47 +178,40 @@ enum XOReconnect {
 
     /// A storage connection's row: the storage's name, else that it has none.
     static func storageTitle(_ s: Outcome.Storage) -> String {
-        let name = s.sr?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "Storage with no name" : name
+        named(s.sr) ?? "Storage with no name"
     }
 
-    /// The host it joins, under the name, when the machine named one.
-    static func storageHost(_ s: Outcome.Storage) -> String? {
-        guard let host = s.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else { return nil }
-        return "On \(host)"
-    }
-
-    /// What was done to it, in one sentence.
-    static func storageLine(_ s: Outcome.Storage) -> String {
+    /// What was done to it, in the words both phones say (plugWords in
+    /// XoReconnect.kt).
+    static func storageWords(_ s: Outcome.Storage) -> String {
         switch s.action {
         case "plugged"?:
-            return "Plugged in again."
+            return "plugged in again"
         case "failed"?:
-            let why = s.error?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return "Could not be plugged in: \(why.flatMap { $0.isEmpty ? nil : $0 } ?? "Xen Orchestra did not say why")."
+            return named(s.error).map { "could not be plugged in: \($0)" } ?? "could not be plugged in, and Xen Orchestra gave no reason"
         case "left-host-down"?:
-            return "Left: its host is down."
+            return "left: its host is down"
         case "left-maintenance"?:
-            return "Left: storage in maintenance mode."
+            return "left: storage in maintenance mode"
         default:
             // A word a newer machine knows and this build does not. What was
             // done is not guessed at (C-5).
-            return "The machine said what it did in a word this app does not know yet."
+            return "the machine said something about it this app does not know"
         }
+    }
+
+    /// The line under the storage's name: the host, then what was done there
+    /// (plugLine in XoReconnect.kt).
+    static func storageLine(_ s: Outcome.Storage) -> String {
+        "\(named(s.host) ?? "A host with no name"): \(storageWords(s))"
     }
 
     /// The one row that went wrong, which is the one that spends a tone.
     static func storageFailed(_ s: Outcome.Storage) -> Bool { s.action == "failed" }
 
-    /// What is said about storage when there are no rows for it, or nil when
-    /// there is nothing to say. A machine that cannot plug storage in is
-    /// said as that, by name, because the screen promised storage too; one
-    /// that did not say is said as that (C-5); and one that found nothing
-    /// unplugged is said only to a person who came for the storage.
-    static func storageNote(_ storage: [Outcome.Storage]?, machineCan: Bool, machine: String, asked: Bool) -> String? {
-        guard machineCan else { return "\(machine) reconnected servers only: it needs an update to reconnect storage." }
-        guard let storage else { return "The machine did not say what it did with storage." }
-        return storage.isEmpty && asked ? "No storage was unplugged, so there was nothing to plug in." : nil
+    private static func named(_ s: String?) -> String? {
+        guard let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
     }
 
     /// The pools the admin session sees at the end, as one sentence for an

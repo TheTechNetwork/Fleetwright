@@ -119,6 +119,12 @@ enum NotificationAnswers {
         kind == "pool-lost" || kind == "storage-lost"
     }
 
+    /// Whether that reconnect is for storage, as Reconnect its storage on a
+    /// storage's page is: a machine that cannot plug storage in is refused
+    /// before anything is sealed, rather than reconnecting the servers and
+    /// leaving the storage the push was about unplugged.
+    static func forStorage(_ kind: String) -> Bool { kind == "storage-lost" }
+
     /// ONE BUTTON, AND IT OPENS THE APP. Reconnecting takes the admin sign-in
     /// this phone keeps behind Face ID, and Face ID needs a screen, so the
     /// button is `.foreground`: it opens the reconnect for that pool, which

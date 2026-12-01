@@ -153,55 +153,36 @@ final class XOReconnectTests: XCTestCase {
     }
 
     func testWhatWasDoneToEachStorageConnectionComesBackByName() throws {
+        // The same words as Android (XoReconnectTest), row for row.
         var withStorage = payload
         withStorage["storage"] = [
-            ["sr": "NAS", "host": "xcp1", "action": "plugged"],
-            ["sr": "NAS", "host": "xcp2", "action": "failed", "error": "SR_BACKEND_FAILURE_108"],
-            ["sr": "Local storage", "host": "xcp3", "action": "left-host-down"],
-            ["sr": "Backups", "host": "xcp1", "action": "left-maintenance"],
+            ["sr": "NAS", "host": "xcp2", "action": "plugged"],
+            ["sr": "NAS", "host": "xcp3", "action": "failed", "error": "SR_BACKEND_FAILURE_108"],
+            ["sr": "NAS", "host": "xcp4", "action": "failed"],
+            ["sr": "iSCSI", "host": "xcp5", "action": "left-host-down"],
+            ["sr": "iSCSI", "host": "xcp1", "action": "left-maintenance"],
+            ["sr": "iSCSI", "host": "xcp6", "action": "unplugged"],
+            ["action": "plugged"],
         ]
         let outcome = try XCTUnwrap(XOReconnect.decode(try JSONSerialization.data(withJSONObject: withStorage)))
         let storage = try XCTUnwrap(outcome.storage)
-        XCTAssertEqual(storage.map(XOReconnect.storageTitle), ["NAS", "NAS", "Local storage", "Backups"])
-        XCTAssertEqual(storage.map(XOReconnect.storageHost), ["On xcp1", "On xcp2", "On xcp3", "On xcp1"])
         XCTAssertEqual(storage.map(XOReconnect.storageLine), [
-            "Plugged in again.",
-            "Could not be plugged in: SR_BACKEND_FAILURE_108.",
-            "Left: its host is down.",
-            "Left: storage in maintenance mode.",
+            "xcp2: plugged in again",
+            "xcp3: could not be plugged in: SR_BACKEND_FAILURE_108",
+            "xcp4: could not be plugged in, and Xen Orchestra gave no reason",
+            "xcp5: left: its host is down",
+            "xcp1: left: storage in maintenance mode",
+            "xcp6: the machine said something about it this app does not know",
+            "A host with no name: plugged in again",
         ])
-        // The one that went wrong is the one that spends a tone.
-        XCTAssertEqual(storage.map(XOReconnect.storageFailed), [false, true, false, false])
+        XCTAssertEqual(storage.map(XOReconnect.storageTitle), ["NAS", "NAS", "NAS", "iSCSI", "iSCSI", "iSCSI", "Storage with no name"])
+        // The ones that went wrong are the ones that spend a tone; a word
+        // this build does not know is not read as a failure.
+        XCTAssertEqual(storage.filter(XOReconnect.storageFailed).map(XOReconnect.storageLine).map { String($0.prefix(4)) }, ["xcp3", "xcp4"])
         // And the servers still read as they did beside it.
         XCTAssertEqual(outcome.servers.map(\.action), ["left", "enabled", "skipped-disabled"])
-    }
-
-    func testAStorageConnectionsWordsAreNeverGuessed() {
-        let unsaid = XOReconnect.Outcome.Storage(sr: " ", host: nil, action: "failed", error: nil)
-        XCTAssertEqual(XOReconnect.storageTitle(unsaid), "Storage with no name")
-        XCTAssertNil(XOReconnect.storageHost(unsaid))
-        XCTAssertEqual(XOReconnect.storageLine(unsaid), "Could not be plugged in: Xen Orchestra did not say why.")
-        // A word a newer machine knows is not read as one this build knows.
-        let newer = XOReconnect.Outcome.Storage(sr: "NAS", host: "xcp1", action: "replugged", error: nil)
-        XCTAssertEqual(XOReconnect.storageLine(newer), "The machine said what it did in a word this app does not know yet.")
-        XCTAssertFalse(XOReconnect.storageFailed(newer))
-    }
-
-    func testNoStorageRowsIsSaidOnlyWhereThereIsSomethingToSay() throws {
-        // A machine from before storage: said by name, whichever button
-        // opened the reconnect, since the screen says it does storage too.
-        XCTAssertEqual(XOReconnect.storageNote(nil, machineCan: false, machine: "deb132", asked: false),
-                       "deb132 reconnected servers only: it needs an update to reconnect storage.")
-        // One that can and did not say is cannot tell (C-5).
-        XCTAssertEqual(XOReconnect.storageNote(nil, machineCan: true, machine: "deb132", asked: false),
-                       "The machine did not say what it did with storage.")
-        // Nothing unplugged is news only to a person who came for storage.
-        XCTAssertEqual(XOReconnect.storageNote([], machineCan: true, machine: "deb132", asked: true),
-                       "No storage was unplugged, so there was nothing to plug in.")
-        XCTAssertNil(XOReconnect.storageNote([], machineCan: true, machine: "deb132", asked: false))
         // A machine from before storage seals no `storage` at all.
-        let older = try XCTUnwrap(XOReconnect.decode(try JSONSerialization.data(withJSONObject: payload)))
-        XCTAssertNil(older.storage)
+        XCTAssertNil(try XCTUnwrap(XOReconnect.decode(try JSONSerialization.data(withJSONObject: payload))).storage)
     }
 
     private func storage(attached: [Bool?], listed: Int? = nil) -> (Manage.Snapshot, Manage.Component) {

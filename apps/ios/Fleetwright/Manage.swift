@@ -1017,10 +1017,10 @@ enum Manage {
         /// plugs storage in after them.
         static let reconnectStorage = "Reconnect its storage"
         /// A storage repository with connections unplugged, as its row and
-        /// page say it: the state in words, in the attention tone. One host
-        /// is "its host", since "1 of 1 hosts" is not a sentence.
+        /// page say it: the state in words, in the attention tone, the same
+        /// words as Android ("not connected on 1 of 1 host" for one).
         static func storageOut(_ out: Int, of: Int) -> String {
-            of == 1 ? "not connected on its host" : "not connected on \(out) of \(of) hosts"
+            "not connected on \(out) of \(of) host\(of == 1 ? "" : "s")"
         }
         static let whatItIs = "What it is"
         static let howItIs = "How it is"

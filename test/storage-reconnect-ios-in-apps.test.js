@@ -68,7 +68,9 @@ test('iOS: no code in the app reads a PBD’s device_config or otherConfig, whic
 });
 
 test('iOS: storage with a connection unplugged says so on its row and its page, in the attention tone', () => {
-  assert.match(MANAGE, /of == 1 \? "not connected on its host" : "not connected on \\\(out\) of \\\(of\) hosts"/);
+  // The same words as Android, run against the table by ManageParityTests:
+  // "not connected on 1 of 2 hosts", "not connected on 1 of 1 host".
+  assert.ok(MANAGE.includes('"not connected on \\(out) of \\(of) host\\(of == 1 ? "" : "s")"'));
   // Said only when something is known to be unplugged (C-5).
   assert.match(bare(MANAGE), /guard let u = s\.unplugged\(c\), u\.out > 0 else \{ return nil \}/);
   const row = between(bare(PAGE), 'private func row(_ c: Manage.Component) -> some View {', '.accessibilityHint(');
@@ -81,9 +83,8 @@ test('iOS: storage with a connection unplugged says so on its row and its page, 
 
 test('iOS: Reconnect its storage is a quiet button on its page, for an admin, once loaded and while something is unplugged', () => {
   assert.match(MANAGE, /static let reconnectStorage = "Reconnect its storage"/);
-  // The shared table gains the key with the Android change, as
-  // reconnectServers did; once it is there it must agree.
-  if ('reconnectStorage' in TABLE.words) assert.equal(TABLE.words.reconnectStorage, 'Reconnect its storage');
+  // The words both phones run from the shared table.
+  assert.equal(TABLE.storage.words.reconnectStorage, 'Reconnect its storage');
   const section = bare(PAGE);
   assert.match(section, /let storageFix = settings\.showsAdmin && Manage\.offersStorageReconnect\(c, loaded: watch\.phase == \.live, in: watch\.snapshot\)/);
   assert.match(section, /if storageFix \{\s*Button\(Manage\.Words\.reconnectStorage\) \{ reconnectingStorage = true \}\s*\.buttonStyle\(\.fleetQuiet\)/);
@@ -111,32 +112,39 @@ test('iOS: asked for storage, a machine that cannot plug it in is not sent the s
 });
 
 test('iOS: what the reconnect did to each storage connection is listed under the servers, the failed one in a tone', () => {
-  assert.ok(SCREEN.includes('Text("Reconnects disconnected servers and unplugged storage. Nothing else changes.")'));
+  assert.ok(SCREEN.includes('Text("Reconnects disconnected servers, then storage unplugged on a running host if the machine can. Nothing else changes.")'));
   const sections = between(SCREEN, '@ViewBuilder private var reconnectSections: some View {', 'private func serverRow(');
-  assert.ok(sections.indexOf('SectionHead("Storage connections")') > sections.indexOf('SectionHead("Pools it shows now")'));
-  assert.match(sections, /ForEach\(Array\(storage\.enumerated\(\)\), id: \\\.offset\) \{ _, connection in\s*storageRow\(connection\)/);
-  assert.match(sections, /\.foregroundStyle\(XOReconnect\.storageFailed\(connection\) \? Design\.Palette\.bad : Design\.Palette\.inkDim\)/);
-  for (const words of ['"Plugged in again."', '"Could not be plugged in: \\(', '"Left: its host is down."', '"Left: storage in maintenance mode."']) {
+  // Only when it found some: none, or a machine that does not plug storage
+  // in, is nothing new to say, as on Android.
+  assert.match(sections, /if let storage = outcome\.storage, !storage\.isEmpty \{\s*Section \{\s*ForEach\(Array\(storage\.enumerated\(\)\), id: \\\.offset\) \{ _, connection in\s*storageRow\(connection\)/);
+  assert.ok(sections.indexOf('SectionHead(Manage.Words.heading(.sr))') > sections.indexOf('SectionHead("Pools it shows now")'));
+  assert.match(SCREEN, /\.foregroundStyle\(XOReconnect\.storageFailed\(connection\) \? Design\.Palette\.bad : Design\.Palette\.ink\)/);
+  // The same words as Android's plugWords; which action gets which is run
+  // by XOReconnectTests.
+  for (const words of ['"plugged in again"', '"could not be plugged in: \\($0)"', '"could not be plugged in, and Xen Orchestra gave no reason"',
+    '"left: its host is down"', '"left: storage in maintenance mode"', '"the machine said something about it this app does not know"',
+    '"Storage with no name"', '"A host with no name"']) {
     assert.ok(RECONNECT.includes(words), words);
   }
-  // Done with storage that could not be plugged in is not "Pools back" (C-5).
-  assert.match(SCREEN, /if state\.state == "done", storageFailed \{ return "Done, and some storage could not be plugged in" \}/);
-  // The machine it went to is remembered past the job, to say so when it
-  // could not do storage at all.
-  assert.match(SCREEN, /reconnectCanStorage = begun\.can\.contains\("reconnect-storage"\)/);
 });
 
 test('iOS: the reconnect’s last step, Storage, has words on the screen and the Lock Screen', () => {
   // Pinned here whether or not the protocol lists the step yet: the steps
   // test in xoreconnect-ios-in-apps.test.js takes it from intents.js.
   const phrase = between(WORDS, 'static func phrase(', 'static func bytes(');
-  assert.match(phrase, /case "wait": return "Waiting for the pools to come back"\s*case "storage": return "Reconnecting storage"/);
+  assert.match(phrase, /case "wait": return "Waiting for the pools to come back"\s*case "storage": return "Storage"/);
 });
 
 test('iOS: a storage-lost push is answered as a pool-lost one, and storage-back opens the pool', () => {
   const answers = bare(ANSWERS);
   assert.match(answers, /static func opensPool\(_ kind: String\) -> Bool \{\s*kind == "pool-lost" \|\| kind == "pool-back" \|\| kind == "storage-lost" \|\| kind == "storage-back"\s*\}/);
   assert.match(answers, /static func offersReconnect\(_ kind: String\) -> Bool \{\s*kind == "pool-lost" \|\| kind == "storage-lost"\s*\}/);
+  // And a storage-lost push's Reconnect is the reconnect FOR STORAGE, as the
+  // storage page's button is, so an older machine is refused rather than
+  // reconnecting the servers alone.
+  assert.match(answers, /static func forStorage\(_ kind: String\) -> Bool \{ kind == "storage-lost" \}/);
+  assert.match(bare(read('apps/ios/Fleetwright/FleetwrightApp.swift')), /PoolAsk\(address: address, reconnect: true, via: host\.isEmpty \? nil : host, storage: storage\)/);
+  assert.match(bare(read('apps/ios/Fleetwright/MachinesView.swift')), /AddHypervisorView\(settings: settings, reconnectFor: ask\.address, via: ask\.via, storage: ask\.storage\)/);
   // The coordinator sends the same category for it, once it sends it.
   const core = read('src/fleet/coordinator/core.js');
   if (core.includes('storage-lost')) assert.ok(core.includes("'fleet.pool.reconnect'"), 'the coordinator sends another category');
