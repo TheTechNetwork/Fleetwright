@@ -294,11 +294,20 @@ for p in $(lsblk -lnpo NAME "$dev" 2>/dev/null); do
     seen="$seen \${p##*/}: $t that would not open ($(printf %s "$m" | tr '\\n' ' ' | cut -c1-120));"
     continue
   fi
-  if [ -e "$mnt/opt/xo/xo-server" ] || [ -d "$mnt/opt/xo-installer" ]; then root=$p; else seen="$seen \${p##*/}: $t with no /opt/xo or /opt/xo-installer;"; fi
+  # /opt/xo/xo-server IS A LINK, and an absolute one: the installer makes it
+  # with \`ln -sfn /opt/xo/xo-builds/<build>/packages/xo-server\`. Tested with
+  # -e, it was followed on the pool master, where /opt/xo is not, and never
+  # matched; only an /opt/xo-installer did, which Fleetwright's install and
+  # the fork's xo-remote-deploy.sh both make. The prebuilt image
+  # xo-vm-import.sh brings keeps its installer in
+  # /opt/XenOrchestraInstallerUpdater, so a Xen Orchestra installed that way
+  # was "not found" on a disk that held it. The link itself, or the builds it
+  # points into, are what say it is here.
+  if [ -L "$mnt/opt/xo/xo-server" ] || [ -d "$mnt/opt/xo/xo-builds" ] || [ -d "$mnt/opt/xo-installer" ]; then root=$p; else seen="$seen \${p##*/}: $t with no /opt/xo or /opt/xo-installer;"; fi
   umount "$mnt" >/dev/null 2>&1
   [ -n "$root" ] && break
 done
-[ -n "$root" ] || fail "no filesystem on Xen Orchestra's disk holds a Xen Orchestra built from source (/opt/xo or /opt/xo-installer). On its disk:\${seen:- nothing the pool master could list.} The watchdog goes into one installed with XenOrchestraInstallerUpdater, as Fleetwright installs it. Its disk was not changed."
+[ -n "$root" ] || fail "no filesystem on Xen Orchestra's disk holds a Xen Orchestra built from source (/opt/xo or /opt/xo-installer). On its disk:\${seen:- nothing the pool master could list.} The watchdog goes into one installed with XenOrchestraInstallerUpdater. Its disk was not changed."
 out=$(mount "$root" "$mnt" 2>&1) || fail "Xen Orchestra's filesystem could not be opened for writing on the pool master ($out). Its disk was not changed."
 # ITS OWN /dev AND /proc, so the script's redirections reach a device rather
 # than leave a file named /dev/null in the VM's filesystem.

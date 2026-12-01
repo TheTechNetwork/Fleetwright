@@ -23,7 +23,8 @@
 # It has no settings, so xo-server loads it the first time it sees it.
 #
 #   --xo-server DIR   xo-server's directory (default: what /opt/xo/xo-server points to)
-#   --installer DIR   the installer's directory (default: /opt/xo-installer, if it is there)
+#   --installer DIR   the installer's directory (default: /opt/xo-installer, or
+#                     /opt/XenOrchestraInstallerUpdater, where the prebuilt image keeps it)
 #   --no-restart      leave xo-server running; the watchdog starts at its next start
 
 set -euo pipefail
@@ -45,7 +46,7 @@ while [[ $# -gt 0 ]]; do
         --xo-server) XO_SERVER="${2:-}"; shift 2 ;;
         --installer) INSTALLER="${2:-}"; shift 2 ;;
         --no-restart) RESTART=false; shift ;;
-        -h | --help) sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h | --help) sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) fail "$1 is not an option this script takes. --help lists them." ;;
     esac
 done
@@ -53,7 +54,15 @@ done
 [[ $EUID -eq 0 ]] || fail "it changes xo-server's files and restarts it, so it runs as root."
 [[ -f "$PLUGIN/package.json" && -f "$PLUGIN/index.js" ]] || fail "the plugin is not beside this script, in $PLUGIN. Copy the whole xo-plugin directory."
 
-if [[ -z "$INSTALLER" && -f /opt/xo-installer/xo-install.cfg ]]; then INSTALLER=/opt/xo-installer; fi
+# THE INSTALLER, where Fleetwright and the fork's xo-remote-deploy.sh put it,
+# or where the prebuilt image that xo-vm-import.sh brings keeps it. That one
+# has no bundled plugins, so it is found to say so: an update replaces the
+# build and the watchdog with it.
+if [[ -z "$INSTALLER" ]]; then
+    for dir in /opt/xo-installer /opt/XenOrchestraInstallerUpdater; do
+        if [[ -f "$dir/xo-install.cfg" ]]; then INSTALLER=$dir; break; fi
+    done
+fi
 if [[ -z "$XO_SERVER" ]]; then
     # The installer's own INSTALLDIR, where it says one; /opt/xo is its default.
     installdir=/opt/xo

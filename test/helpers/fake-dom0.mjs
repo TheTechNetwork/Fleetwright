@@ -25,7 +25,7 @@
 // Every call is appended to the log, so a test can say what was asked, and
 // in which order.
 
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const [role, ...argv] = process.argv.slice(2);
@@ -147,7 +147,18 @@ function mount() {
   if (dev !== state.rootPart) refuse(`mount: ${dev}: wrong fs type`, 32);
   if (!ro && state.mountRefuses) refuse('mount: cannot mount read-write: unsupported feature(s)', 32);
   // THE VM'S FILESYSTEM, as it is to be found: Xen Orchestra built from source.
-  for (const d of ['opt/xo-installer', 'root', 'dev', 'proc']) mkdirSync(path.join(at, d), { recursive: true });
+  // `layout: 'image'` is the prebuilt image xo-vm-import.sh brings: the
+  // installer in /opt/XenOrchestraInstallerUpdater, no /opt/xo-installer, and
+  // /opt/xo/xo-server the absolute link the installer makes, which points
+  // nowhere when followed from outside the VM.
+  if (state.layout === 'image') {
+    const build = 'opt/xo/xo-builds/xen-orchestra-202612010000/packages/xo-server';
+    for (const d of [build, 'opt/XenOrchestraInstallerUpdater', 'root', 'dev', 'proc']) mkdirSync(path.join(at, d), { recursive: true });
+    rmSync(path.join(at, 'opt/xo/xo-server'), { force: true });
+    symlinkSync(`/${build}`, path.join(at, 'opt/xo/xo-server'));
+  } else {
+    for (const d of ['opt/xo-installer', 'root', 'dev', 'proc']) mkdirSync(path.join(at, d), { recursive: true });
+  }
   state.mounts[at] = ro ? 'ro' : 'rw';
   state.everRw = state.everRw || !ro;
   save();
