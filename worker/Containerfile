@@ -77,11 +77,15 @@ FROM docker.io/library/debian:13-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=build /src/worker/node_modules/workerd/bin/workerd /usr/local/bin/workerd
-COPY --from=build /src/worker/dist/worker.mjs /opt/coordinator/worker.mjs
-COPY --from=build /src/worker/workerd.capnp /opt/coordinator/config.capnp
 RUN useradd --system --home /opt/coordinator --shell /usr/sbin/nologin coordinator \
  && mkdir -p /data && chown coordinator:coordinator /data
+# THE RUNTIME, THEN THE CONFIG, THEN THE BUNDLE, in the order they change: the
+# workerd binary moves only with its version, the bundle with every change to
+# the coordinator. Each copy is its own layer, so a code change re-copies the
+# bundle alone, and the account above is not made again for it.
+COPY --from=build /src/worker/node_modules/workerd/bin/workerd /usr/local/bin/workerd
+COPY --from=build /src/worker/workerd.capnp /opt/coordinator/config.capnp
+COPY --from=build /src/worker/dist/worker.mjs /opt/coordinator/worker.mjs
 USER coordinator
 WORKDIR /opt/coordinator
 VOLUME /data

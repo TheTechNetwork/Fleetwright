@@ -31,9 +31,6 @@
 
 FROM debian:13-slim
 
-ARG NODE_MAJOR
-RUN test -n "${NODE_MAJOR}" || { echo "fleetwright-machine: build with --build-arg NODE_MAJOR=<the major of the Node the box runs>" >&2; exit 1; }
-
 # What a host needs and a session's sandbox does not: tmux, because here a
 # session is a plain pane (the container is the sandbox, and there is not a
 # second one inside it). git for the work, procps and less for the root shell
@@ -43,6 +40,12 @@ RUN apt-get update \
         ca-certificates curl git tmux ripgrep procps less tini \
     && rm -rf /var/lib/apt/lists/*
 
+# DECLARED AFTER THE PACKAGES, not at the top: an ARG is in the environment of
+# every RUN below it, so a box whose Node moved a major rebuilt the packages
+# above as well as Node. Every layer is ordered that way, slowest-changing
+# first, so a new release rebuilds only the copy of it at the end.
+ARG NODE_MAJOR
+RUN test -n "${NODE_MAJOR}" || { echo "fleetwright-machine: build with --build-arg NODE_MAJOR=<the major of the Node the box runs>" >&2; exit 1; }
 RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
@@ -69,13 +72,15 @@ ENV PATH="/root/.local/bin:${PATH}"
 # session image is told the same way, for the same reason (src/core/claude.js).
 ENV IS_SANDBOX=1
 
-# THE HOST, from the release as its builder laid it out.
-COPY release /opt/fleetwright/current
-COPY --chmod=0755 entrypoint /usr/local/bin/fleetwright-machine
-
 # Where the sidecar keeps its key and the join file. A volume is put here by
-# whatever starts this, so a restart is the same machine.
+# whatever starts this, so a restart is the same machine. Before the release,
+# which changes on every build, so it is not made again with each one.
 RUN install -d -m 0700 /var/lib/fleetwright-sidecar /var/lib/fleetwright
 WORKDIR /root
+
+# THE HOST, from the release as its builder laid it out. Last, because it is
+# the one thing that is new on every build.
+COPY --chmod=0755 entrypoint /usr/local/bin/fleetwright-machine
+COPY release /opt/fleetwright/current
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/fleetwright-machine"]
