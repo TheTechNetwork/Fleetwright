@@ -75,6 +75,11 @@ step('1. the CLI the image installed starts');
 const version = spawnSync('reverse-api-engineer', ['--version'], { encoding: 'utf8' });
 if (version.status !== 0) die(`reverse-api-engineer --version exited ${version.status}: ${version.stderr}`);
 console.log(version.stdout.trim());
+// ONE CLAUDE CODE: the Agent SDK's own copy was removed when the image was
+// built, so the one it starts is the image's pinned CLI on PATH.
+const bundled = spawnSync('/opt/fleetwright-reverse-api/venv/bin/python', ['-c', 'import claude_agent_sdk, pathlib; print(pathlib.Path(claude_agent_sdk.__file__).parent / "_bundled")'], { encoding: 'utf8' }).stdout.trim();
+if (!bundled || existsSync(bundled)) die(`the Agent SDK still carries a Claude Code of its own at ${bundled}`);
+if (spawnSync('claude', ['--version'], { encoding: 'utf8' }).status !== 0) die('no claude on PATH for the Agent SDK to start');
 
 step('2. the MCP server is registered for every session, and answers');
 const registered = JSON.parse(readFileSync('/root/.claude.json', 'utf8')).mcpServers?.['reverse-api'];

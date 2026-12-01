@@ -149,7 +149,8 @@ is. In short:
   signed in as the session is, so a capture spends from the same account. The
   result says what it cost.
 - **No sign-ins, no person.** The browser is the image's Chromium, headless,
-  with no profile. A site behind a captcha or a 2FA prompt cannot be captured
+  with a profile in memory and without Chromium's own sandbox, because a
+  session is root and Chromium will not start as root with it. A site behind a captcha or a 2FA prompt cannot be captured
   from a session, and the skill says so rather than trying.
 - **Recordings stay out of the workspace.** `~/.reverse-api` is linked into
   the session's own volume (`/root/.claude/reverse-api`), beside the

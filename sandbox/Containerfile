@@ -218,12 +218,23 @@ RUN if [ "$WITH_ENGINES" = "1" ]; then \
 # shadows (~/.cache is the person's volume at run time), and the MCP server
 # below points npx at it. Which version is read from the installed CLI
 # itself, so the two cannot disagree. The Playwright settings name the
-# image's Chromium, so nothing downloads a second browser; Debian's wrapper
-# at /usr/bin/chromium adds --no-sandbox only where the entrypoint found the
-# sandbox cannot be entered, which is why Playwright is told to keep it.
-# Isolated: a profile in memory for each capture. Playwright MCP's default is
-# one kept under ~/.cache, which here is the person's cache volume, shared by
-# every session of theirs, so one capture's cookies would be the next one's.
+# image's Chromium, so nothing downloads a second browser.
+#
+# WITHOUT CHROMIUM'S OWN SANDBOX, said here rather than discovered: a
+# session runs as root, and Chromium will not start as root with its sandbox
+# on ("Running as root without --no-sandbox is not supported", seen in CI on
+# this image). So a page a capture renders is as confined as the session is,
+# and no more, which is the trade sandbox/README.md already names for the
+# browser. Isolated: a profile in memory for each capture. Playwright MCP's
+# default is one kept under ~/.cache, which here is the person's cache
+# volume, shared by every session of theirs, so one capture's cookies would
+# be the next one's.
+#
+# ONE CLAUDE CODE, the image's. The Agent SDK the CLI writes with carries a
+# copy of Claude Code of its own, which it prefers to the one on PATH: a
+# second, unpinned version of the CLI, and the largest thing this layer
+# would add. It is removed, so the SDK finds the image's pinned Claude Code
+# on PATH, the one a session's own turns run on.
 #
 # AFTER THE ENGINES AND BEFORE CLAUDE CODE: a new value for a build argument
 # rebuilds every layer after it, so a bump here rebuilds Claude Code and the
@@ -238,10 +249,13 @@ RUN if [ "$WITH_CHROMIUM" = "1" ]; then \
       mkdir -p /opt/fleetwright-reverse-api; \
       python3 -m venv /opt/fleetwright-reverse-api/venv; \
       /opt/fleetwright-reverse-api/venv/bin/pip install --no-cache-dir "reverse-api-engineer==${REVERSE_API_VERSION}"; \
+      bundled="$(/opt/fleetwright-reverse-api/venv/bin/python -c 'import claude_agent_sdk, pathlib; print(pathlib.Path(claude_agent_sdk.__file__).parent / "_bundled")')"; \
+      du -sh "$bundled" 2>/dev/null || echo "the Agent SDK carries no Claude Code of its own at $bundled"; \
+      rm -rf "$bundled"; \
       ln -s /opt/fleetwright-reverse-api/venv/bin/reverse-api-engineer /usr/local/bin/reverse-api-engineer; \
       pkg="$(/opt/fleetwright-reverse-api/venv/bin/python -c 'from reverse_api.config import PLAYWRIGHT_MCP_PACKAGE as p; print(p)')"; \
       NPM_CONFIG_CACHE=/opt/fleetwright-reverse-api/npm-cache npx -y "$pkg" --version; \
-      printf '%s\n' '{"browser": {"browserName": "chromium", "isolated": true, "launchOptions": {"executablePath": "/usr/bin/chromium", "chromiumSandbox": true}}}' \
+      printf '%s\n' '{"browser": {"browserName": "chromium", "isolated": true, "launchOptions": {"executablePath": "/usr/bin/chromium", "chromiumSandbox": false}}}' \
         > /opt/fleetwright-reverse-api/playwright.json; \
     fi
 

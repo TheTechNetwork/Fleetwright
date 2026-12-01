@@ -27,12 +27,12 @@
 // /work, which is the repository a session commits from. The jobs this server
 // starts are written beside them, in ~/.reverse-api/fleetwright-jobs.
 //
-// The browser: the image's own Chromium, headless, launched by the Playwright
-// MCP server the CLI starts through npx. The image fetched that package when
-// it was built, into a cache of its own, so a session starts it with no
-// download; and the Playwright settings name /usr/bin/chromium, whose wrapper
-// adds --no-sandbox only where the entrypoint found Chromium's sandbox cannot
-// be entered.
+// The browser: the image's own Chromium, headless, with a profile in memory,
+// launched by the Playwright MCP server the CLI starts through npx. The image
+// fetched that package when it was built, into a cache of its own, so a
+// session starts it with no download. Without Chromium's own sandbox, because
+// a session is root and Chromium will not start as root with it; the
+// Containerfile says so where the settings are written.
 //
 // One file with Node's own modules only, for the reason the hook and the
 // engine runner are: the image is built from this directory alone.
