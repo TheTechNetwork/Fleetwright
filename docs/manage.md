@@ -215,7 +215,7 @@ change the answer.
 | **Pool** | how many hosts | how many of its VMs are running |
 | **Host** | its pool, and "XCP-ng 8.3.0" | running, in maintenance mode, stopped or cannot tell; cores, memory in use of its total, VMs running on it |
 | **VM** | the host it runs on in which pool, or "not on a host" | running, stopped, suspended, paused or cannot tell; vCPUs, memory, its address; on its page, each disk with its size and storage |
-| **Storage** | its type, and the host it is on or "shared by pool" | free of its size |
+| **Storage** | its type, and the host it is on or "shared by pool" | free of its size; "not connected on 1 of 3 hosts", in `attention`, when its connections (PBDs) are listed and some are not attached, and nothing more when they are all attached or not all listed |
 
 **Missing is cannot tell, never zero.** A field Xen Orchestra did not send is
 said in its place ("cores: cannot tell", "space: cannot tell"), a VM or a host
@@ -251,6 +251,7 @@ so. What it costs to undo decides how it asks.
 | Force off | `vm.stop`, forced | running, paused or suspended | the name typed back |
 | Delete, with its disks | `vm.delete` | stopped | the name typed back |
 | vCPUs and memory | `vm.set` | **stopped only**; a running VM says "vCPUs and memory change only while it is stopped" | one tap |
+| Reconnect its storage | the Reconnect flow, as an admin (`xosetup`, `purpose: reconnect`, its `storage` step) | a storage with a connection not attached, on an admin's phone, once the page has loaded | the admin sign-in, as Reconnect its servers ([hypervisors.md](./hypervisors.md#when-a-host-or-its-storage-drops)) |
 | Grow a disk | `disk.resize`, else `vdi.set`, the host's order (`RESIZE_METHODS`) | **running or not**, never smaller | asks: nothing is lost, and it cannot be undone |
 | Enter, leave maintenance mode | `host.setMaintenanceMode`, else `host.disable` and `host.enable` | running; in maintenance mode | one tap |
 | Reboot a host | `host.restart` | running or in maintenance mode | names how many VMs this phone can see running on it |
