@@ -690,6 +690,12 @@ export class HttpAdapter {
         // because a value validated only by its usual caller is validated only
         // until there are two.
         ['hostLabels', /^[A-Za-z0-9][A-Za-z0-9_.,-]{0,1023}$/],
+        // THE NAME THIS BOX HAS IN THE FLEET, which the sidecar says with a
+        // reboot (commands.js, /reboot): the name the phone confirms with,
+        // held where only the sidecar can read it. It only adds a second name
+        // the box answers to, beside the kernel's, for a caller holding a
+        // token that can already run /reboot.
+        ['fleetName', /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/],
         // AS A MEMBER (docs/members.md): which member a session runs as, and
         // who asked for it, for the record. Who it runs as is `actor`, which
         // the sidecar set after checking the asker against the minter's list.

@@ -493,6 +493,13 @@ name — and issues a six-digit pin. Sending it again with the pin *and* the
 hostname is step two. Two round trips, deliberately: a remote reboot should be
 **harder** than a local one, not easier.
 
+The hostname is either of the box's two names: the kernel's, or the one it has
+in the fleet, which is the only one a phone shows. The second is kept where only
+the sidecar can read it, so the sidecar says it beside the reboot, as
+`fleetName` on `/api/command`. A box that read it for itself found nothing,
+and refused every reboot from a phone with *"This box is RPI-7550-ARM, not
+rpi-7550"*.
+
 A boolean `confirm: true` would be one tap from a phone in a pocket, and a token
 the coordinator minted would let a compromised coordinator mint its own. The pin
 is issued by the **host**, which is the party that would be rebooted.

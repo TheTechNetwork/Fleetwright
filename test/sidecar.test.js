@@ -733,6 +733,19 @@ test('what the box is already labelled travels beside the command', async (t) =>
   assert.equal(stub.bodies.at(-1).hostLabels, 'gpu,debian13');
 });
 
+test('a reboot carries the name this box has in the fleet, which only the sidecar can read', async (t) => {
+  // The last step of a reboot is that name typed back, and the hub held only
+  // the kernel's: the name the coordinator assigned is in the sidecar's own
+  // 0700 state directory. A box called RPI-7550-ARM refused every reboot its
+  // phone confirmed as rpi-7550. commands.js /reboot reads it from here.
+  const { sidecar, stub } = await setup(t);
+  await sidecar.handle(intent({ verb: 'reboot', id: 'idem-boot-0001' }));
+  assert.equal(stub.commands.at(-1), '/reboot');
+  assert.equal(stub.bodies.at(-1).fleetName, 'unabandoned');
+  await sidecar.handle(intent({ verb: 'list', id: 'idem-boot-0002' }));
+  assert.equal(stub.bodies.at(-1).fleetName, undefined, 'and nothing else does');
+});
+
 test('only the labels verb carries them, so nothing else grows a field', async (t) => {
   const { sidecar, stub } = await setup(t);
   await sidecar.handle(intent({ verb: 'list', id: 'idem-lab-0005' }));
