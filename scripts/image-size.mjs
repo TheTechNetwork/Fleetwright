@@ -54,28 +54,27 @@ const NODE_MAJOR = process.versions.node.split('.')[0];
  * @type {Record<string, Image>}
  */
 export const IMAGES = {
-  // sandbox/Containerfile copies five files from sandbox/ and nothing from a
-  // directory under it; sandbox/machine and sandbox/egress are images of
-  // their own.
+  // sandbox/Containerfile copies the files beside it and sandbox/skills;
+  // sandbox/machine and sandbox/egress are images of their own.
   session: {
     label: 'Session (`fleetwright-session:latest`)',
     file: 'sandbox/Containerfile',
     context: 'sandbox',
-    touches: /^sandbox\/[^/]+$/,
+    touches: /^sandbox\/(?!machine\/|egress\/)/,
   },
   'session-web': {
     label: 'Session with a browser (`:web`)',
     file: 'sandbox/Containerfile',
     context: 'sandbox',
     args: ['WITH_CHROMIUM=1'],
-    touches: /^sandbox\/[^/]+$/,
+    touches: /^sandbox\/(?!machine\/|egress\/)/,
   },
   'session-engines': {
     label: 'Session with Codex and OpenCode (`:engines`)',
     file: 'sandbox/Containerfile',
     context: 'sandbox',
     args: ['WITH_ENGINES=1'],
-    touches: /^sandbox\/[^/]+$/,
+    touches: /^sandbox\/(?!machine\/|egress\/)/,
   },
   egress: {
     label: 'Egress proxy',
@@ -116,7 +115,8 @@ const MEASURES_ALL = /^(scripts\/image-size\.mjs|\.github\/workflows\/image-size
  * @returns {string[]}
  */
 export function imagesTouched(files) {
-  const changed = files.filter((f) => f && !f.endsWith('.md'));
+  // Markdown is documentation, except a skill, which the image carries.
+  const changed = files.filter((f) => f && (!f.endsWith('.md') || f.startsWith('sandbox/skills/')));
   if (changed.some((f) => MEASURES_ALL.test(f))) return Object.keys(IMAGES);
   return Object.keys(IMAGES).filter((name) => changed.some((f) => IMAGES[name].touches.test(f)));
 }

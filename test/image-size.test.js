@@ -11,6 +11,7 @@ test('a change is measured on the images it goes into, and only those', () => {
   const all = Object.keys(IMAGES);
   for (const [files, want] of /** @type {Array<[string[], string[]]>} */ ([
     [['sandbox/hook.mjs'], ['session', 'session-web', 'session-engines']],
+    [['sandbox/skills/reverse-api-engineer/SKILL.md'], ['session', 'session-web', 'session-engines']],
     [['sandbox/machine/Containerfile'], ['machine']],
     [['sandbox/egress/Containerfile'], ['egress']],
     [['src/fleet/coordinator/core.js'], ['coordinator']],
