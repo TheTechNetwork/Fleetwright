@@ -21,14 +21,25 @@ import Foundation
 /// binding of its own (Seal.xosetupReconnectAAD), and the coordinator's own
 /// progress says only counts. The key lives in the screen's memory: nothing
 /// comes back to a reconnect once its screen is gone.
+///
+/// AND THEN ITS STORAGE. Asked for: "watchdog for hosts followed by srs",
+/// with a Reconnect button on the storage's page. A machine whose `begin`
+/// lists `reconnect-storage` goes on, once the servers are back, to plug in
+/// each storage connection that is unplugged on a running host, one at a
+/// time, and seals back what it did to each by name: the storage, the host,
+/// and plugged, failed, or left and why. Never an id, and never anything of
+/// the connection's own configuration, which can hold a secret.
 enum XOReconnect {
-    /// What the machine sealed back, as `{ v, servers, pools }`.
+    /// What the machine sealed back, as `{ v, servers, pools, storage }`.
     struct Outcome: Decodable, Equatable {
         let v: Int
         let servers: [Server]
         /// What the admin session sees at the end. Nil is a machine that did
         /// not say, which is said as that and never as "no pools" (C-5).
         let pools: [Pool]?
+        /// What was done to each storage connection that was unplugged. Nil
+        /// is a machine that did not say; empty is one that found none.
+        let storage: [Storage]?
 
         struct Server: Decodable, Equatable {
             let label: String?
@@ -45,6 +56,16 @@ enum XOReconnect {
         struct Pool: Decodable, Equatable {
             let id: String
             let name: String?
+        }
+
+        /// One storage connection: the storage's name and the host's, by
+        /// name only.
+        struct Storage: Decodable, Equatable {
+            let sr: String?
+            let host: String?
+            /// `plugged`, `failed`, `left-host-down` or `left-maintenance`.
+            let action: String?
+            let error: String?
         }
     }
 
@@ -85,6 +106,16 @@ enum XOReconnect {
             return "\(machine) needs an update to take the sign-in. Nothing was sent."
         }
         return nil
+    }
+
+    /// Why that machine is not sent a reconnect's sign-in when the reconnect
+    /// was asked for from a storage's page, or nil. A machine that cannot
+    /// plug storage in would reconnect the servers and stop there, and the
+    /// person who tapped Reconnect its storage would be told the pools are
+    /// back with the storage still out; so it is asked before anything is
+    /// sealed, and the person can update it or pick another.
+    static func storageRefusal(can: [String], machine: String) -> String? {
+        can.contains("reconnect-storage") ? nil : "\(machine) can reconnect servers but not storage yet. Update it, or choose another."
     }
 
     /// A server's name as Xen Orchestra lists it: its label, else its
@@ -142,6 +173,51 @@ enum XOReconnect {
     static func poolName(_ p: Outcome.Pool) -> String {
         let name = p.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return name.isEmpty ? "Unnamed pool \(String(p.id.prefix(8)))" : name
+    }
+
+    /// A storage connection's row: the storage's name, else that it has none.
+    static func storageTitle(_ s: Outcome.Storage) -> String {
+        let name = s.sr?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "Storage with no name" : name
+    }
+
+    /// The host it joins, under the name, when the machine named one.
+    static func storageHost(_ s: Outcome.Storage) -> String? {
+        guard let host = s.host?.trimmingCharacters(in: .whitespacesAndNewlines), !host.isEmpty else { return nil }
+        return "On \(host)"
+    }
+
+    /// What was done to it, in one sentence.
+    static func storageLine(_ s: Outcome.Storage) -> String {
+        switch s.action {
+        case "plugged"?:
+            return "Plugged in again."
+        case "failed"?:
+            let why = s.error?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "Could not be plugged in: \(why.flatMap { $0.isEmpty ? nil : $0 } ?? "Xen Orchestra did not say why")."
+        case "left-host-down"?:
+            return "Left: its host is down."
+        case "left-maintenance"?:
+            return "Left: storage in maintenance mode."
+        default:
+            // A word a newer machine knows and this build does not. What was
+            // done is not guessed at (C-5).
+            return "The machine said what it did in a word this app does not know yet."
+        }
+    }
+
+    /// The one row that went wrong, which is the one that spends a tone.
+    static func storageFailed(_ s: Outcome.Storage) -> Bool { s.action == "failed" }
+
+    /// What is said about storage when there are no rows for it, or nil when
+    /// there is nothing to say. A machine that cannot plug storage in is
+    /// said as that, by name, because the screen promised storage too; one
+    /// that did not say is said as that (C-5); and one that found nothing
+    /// unplugged is said only to a person who came for the storage.
+    static func storageNote(_ storage: [Outcome.Storage]?, machineCan: Bool, machine: String, asked: Bool) -> String? {
+        guard machineCan else { return "\(machine) reconnected servers only: it needs an update to reconnect storage." }
+        guard let storage else { return "The machine did not say what it did with storage." }
+        return storage.isEmpty && asked ? "No storage was unplugged, so there was nothing to plug in." : nil
     }
 
     /// The pools the admin session sees at the end, as one sentence for an

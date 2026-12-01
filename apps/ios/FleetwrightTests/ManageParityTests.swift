@@ -114,10 +114,37 @@ final class ManageParityTests: XCTestCase {
             XCTAssertEqual(Manage.stateWords(c), want["state"] as? String, "\(c.id) state")
             XCTAssertEqual(Manage.what(c, in: s), want["what"] as? String, "\(c.id) what it is")
             XCTAssertEqual(Manage.numbers(c, in: s), want["numbers"] as? String, "\(c.id) numbers")
+            XCTAssertEqual(Manage.storageState(c, in: s), want["unplugged"] as? String, "\(c.id) unplugged")
         }
         // Nothing that is not a component became one: a VBD, a VDI and a
         // message are read, and none of them is a row.
         XCTAssertEqual(s.components.count, list(t, "components").count)
+    }
+
+    /// A STORAGE CONNECTION IS KEPT AS THREE FACTS, and nothing else of it
+    /// reaches the page, the saved page or a screen: Xen Orchestra sends a
+    /// PBD whole, and its `device_config` can hold an unmasked secret. Read
+    /// from the socket's answer and from its notifications alike.
+    func testAStorageConnectionKeepsOnlyWhetherItIsPluggedInAndWhere() throws {
+        let t = try table()
+        let pbds = list(t, "objects").filter { $0["type"] as? String == "PBD" }
+        XCTAssertFalse(pbds.isEmpty)
+        var noticed = Manage.Snapshot()
+        let items = Dictionary(uniqueKeysWithValues: pbds.map { ($0["id"] as? String ?? "", $0 as Any) })
+        let notice: [String: Any] = ["type": "enter", "items": items]
+        XCTAssertTrue(noticed.apply(method: "all", params: notice))
+        for s in [snapshot(t), noticed] {
+            for o in pbds {
+                let id = o["id"] as? String ?? ""
+                XCTAssertEqual(s.connections[id], Manage.Connection(attached: o["attached"] as? Bool, host: o["host"] as? String, sr: o["SR"] as? String), id)
+            }
+            let saved = String(decoding: try JSONEncoder().encode(s), as: UTF8.self)
+            for secret in ["dummy-chap-secret-not-real", "dummy-other-config-not-real", "chapsecret", "device_config", "otherConfig", "nas.lan"] {
+                XCTAssertFalse(saved.contains(secret), "the page keeps \(secret)")
+            }
+            // And the saved page reads back as the same page.
+            XCTAssertEqual(try JSONDecoder().decode(Manage.Snapshot.self, from: Data(saved.utf8)), s)
+        }
     }
 
     func testEachKindIsListedByName() throws {

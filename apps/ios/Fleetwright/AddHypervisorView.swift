@@ -84,6 +84,12 @@ import SwiftUI
 /// take one is sent it. What comes back is what was done to each server and
 /// the pools Xen Orchestra shows at the end, sealed to a key in this screen's
 /// memory (XOReconnect), and it runs on the Lock Screen while it does.
+///
+/// FROM A STORAGE'S PAGE (`storage`), the same reconnect, which plugs storage
+/// in once the servers are back, and only to a machine that says it can:
+/// one that would stop at the servers is not sent the sign-in from there
+/// (XOReconnect.storageRefusal). What it did to each storage connection is
+/// listed under the servers.
 struct AddHypervisorView: View {
     let settings: Settings
     /// The pool whose policy this changes, or nil to add one. Its address is
@@ -96,6 +102,9 @@ struct AddHypervisorView: View {
     /// pool had gone, or read its page. Nil starts from the one that got
     /// through last time, as a policy change does.
     let preferred: String?
+    /// A reconnect asked for from a storage's page (ComponentView, Reconnect
+    /// its storage): the machine must be able to plug storage in.
+    let forStorage: Bool
     /// Opened from the pool's own machine's page to make it again (HostView).
     /// THE TAP ON THAT PAGE AND THE SIGN-IN ARE THE WHOLE OF IT: once the
     /// machine has read the pool, and the pool has one on the way out and
@@ -120,11 +129,12 @@ struct AddHypervisorView: View {
     let fixEdge: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(settings: Settings, policyFor address: String? = nil, reconnectFor pool: String? = nil, via machine: String? = nil, makeHolderAgain: Bool = false, fixEdge: Bool = false, startAt found: String? = nil) {
+    init(settings: Settings, policyFor address: String? = nil, reconnectFor pool: String? = nil, via machine: String? = nil, makeHolderAgain: Bool = false, fixEdge: Bool = false, storage: Bool = false, startAt found: String? = nil) {
         self.settings = settings
         self.policyFor = address
         self.reconnectFor = address == nil ? pool : nil
         self.preferred = machine.flatMap { $0.isEmpty ? nil : $0 }
+        self.forStorage = address == nil && pool != nil && storage
         self.makeHolderAgain = address != nil && makeHolderAgain
         // One thing at a time: a screen opened to make the pool's own
         // machine again is not also rebuilding the router by itself.
@@ -239,6 +249,10 @@ struct AddHypervisorView: View {
     @State private var outcome: XOReconnect.Outcome?
     /// What came back did not open with this screen's key.
     @State private var outcomeUnopened = false
+    /// Whether the machine a reconnect went to said it can plug storage in
+    /// (`reconnect-storage` in its `begin`), kept past the job's end so the
+    /// results can say so when it could not.
+    @State private var reconnectCanStorage = true
     private let biometry = XOSaved.biometryName()
 
     private struct Begun {
@@ -368,7 +382,9 @@ struct AddHypervisorView: View {
             }
         }
         .fleetPage()
-        .navigationTitle(isPolicy ? "What the fleet may use" : isReconnect ? Manage.Words.reconnectServers : "Add a hypervisor")
+        .navigationTitle(isPolicy ? "What the fleet may use"
+                         : forStorage ? Manage.Words.reconnectStorage
+                         : isReconnect ? Manage.Words.reconnectServers : "Add a hypervisor")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: job) { await follow() }
         // A relay is carried by this screen: gone, it carries nothing.
@@ -476,9 +492,11 @@ struct AddHypervisorView: View {
             SectionHead("Where")
         } footer: {
             // A policy's address is filled in and disabled, so nothing is
-            // said under it. A reconnect says what it does in one sentence.
+            // said under it. A reconnect says what it does in one sentence,
+            // storage included, since a machine new enough plugs it in after
+            // the servers whichever button opened this.
             if isReconnect {
-                Text("Reconnects disconnected servers. Nothing else changes.")
+                Text("Reconnects disconnected servers and unplugged storage. Nothing else changes.")
             } else if !isPolicy {
                 Text("For example xo.lan or 10.0.0.5:8443.")
             }
@@ -1026,13 +1044,17 @@ struct AddHypervisorView: View {
     /// what it was told (C-5).
     private func reconnectHeadline(_ state: XOSetupAttributes.ContentState) -> String {
         if state.state == "done", outcome?.pools?.isEmpty == true { return "Done, and Xen Orchestra still shows no pools" }
+        if state.state == "done", storageFailed { return "Done, and some storage could not be plugged in" }
         return XOSetupWords.headline(state, purpose: "reconnect")
     }
+
+    /// A storage connection the machine tried to plug in and could not.
+    private var storageFailed: Bool { outcome?.storage?.contains(where: XOReconnect.storageFailed) == true }
 
     /// The tone agrees with the headline it is on: finished, stopped,
     /// stopped by you, or still going.
     private func tone(_ state: String?) -> Color {
-        if isReconnect, state == "done", outcome?.pools?.isEmpty == true { return Design.Palette.attention }
+        if isReconnect, state == "done", outcome?.pools?.isEmpty == true || storageFailed { return Design.Palette.attention }
         switch state ?? "" {
         case "done": return Design.Palette.ok
         case "failed": return Design.Palette.bad
@@ -1078,6 +1100,26 @@ struct AddHypervisorView: View {
             } header: {
                 SectionHead("Pools it shows now")
             }
+            // WHAT WAS DONE TO EACH STORAGE CONNECTION, after the pools,
+            // because it was done after them: a row each, the same shape as
+            // the servers' (RHYTHM 1), the failed one in the tone. No rows
+            // is a sentence where there is one to say (storageNote).
+            let storage = outcome.storage ?? []
+            let note = storage.isEmpty ? XOReconnect.storageNote(outcome.storage, machineCan: reconnectCanStorage, machine: hostId, asked: forStorage) : nil
+            if !storage.isEmpty || note != nil {
+                Section {
+                    if let note {
+                        Text(note)
+                            .fleetType(.label)
+                            .foregroundStyle(Design.Palette.ink)
+                    }
+                    ForEach(Array(storage.enumerated()), id: \.offset) { _, connection in
+                        storageRow(connection)
+                    }
+                } header: {
+                    SectionHead("Storage connections")
+                }
+            }
         } else if outcomeUnopened {
             Section {
                 Text("Could not read the results. The pool’s page shows what Xen Orchestra lists now.")
@@ -1085,6 +1127,25 @@ struct AddHypervisorView: View {
                     .foregroundStyle(Design.Palette.inkDim)
             }
         }
+    }
+
+    private func storageRow(_ connection: XOReconnect.Outcome.Storage) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.hair) {
+            Text(XOReconnect.storageTitle(connection))
+                .fleetType(.bodyStrong)
+                .foregroundStyle(Design.Palette.ink)
+            if let host = XOReconnect.storageHost(connection) {
+                Text(host)
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.inkDim)
+            }
+            Text(XOReconnect.storageLine(connection))
+                .fleetType(.label)
+                .foregroundStyle(XOReconnect.storageFailed(connection) ? Design.Palette.bad : Design.Palette.inkDim)
+        }
+        .frame(minHeight: 44, alignment: .leading)
+        .padding(.vertical, Design.Space.hair)
+        .accessibilityElement(children: .combine)
     }
 
     private func serverRow(_ server: XOReconnect.Outcome.Server) -> some View {
@@ -2043,6 +2104,19 @@ struct AddHypervisorView: View {
                 refuse(why)
                 return
             }
+            // AND ASKED FOR STORAGE, only to a machine that can plug it in:
+            // one that cannot would reconnect the servers and stop, with the
+            // storage still out (XOReconnect.storageRefusal).
+            if forStorage, let why = XOReconnect.storageRefusal(can: can, machine: machine) {
+                _ = try? await fleet.cancelSetup(job: begunJob)
+                if viaMemory {
+                    await self.probe()
+                    refuse("\(why) Your other machines were asked instead.")
+                    return
+                }
+                refuse(why)
+                return
+            }
             // AND A SETUP GOES ONLY TO A MACHINE NEW ENOUGH TO HAND THE TOKEN
             // BACK. An older one keeps the pool's token in a file of its own,
             // which is exactly what this app tells the person does not happen,
@@ -2277,6 +2351,12 @@ struct AddHypervisorView: View {
             refuse(why)
             return
         }
+        if forStorage, let why = XOReconnect.storageRefusal(can: begun.can, machine: begun.hostId) {
+            _ = try? await fleet.cancelSetup(job: begun.job)
+            self.begun = nil
+            refuse(why)
+            return
+        }
         busy = true
         defer { busy = false }
         let reply = Seal.newKey()
@@ -2307,6 +2387,7 @@ struct AddHypervisorView: View {
                 return
             }
             reconnectJob = ReconnectJob(address: begun.address, reply: reply)
+            reconnectCanStorage = begun.can.contains("reconnect-storage")
             hostId = begun.hostId
             progress = answer.xosetup
             job = begun.job

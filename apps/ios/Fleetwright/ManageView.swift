@@ -12,6 +12,8 @@ import SwiftUI
 /// admin, beside what it governs; and so is reconnecting its servers, when
 /// Xen Orchestra shows none of the pool or not all of it (XOReconnect), and
 /// adding the reconnect watchdog that does that by itself (AddWatchdogView).
+/// Storage with a connection unplugged says so on its row, and its page
+/// offers the same reconnect, which plugs storage in after the servers.
 ///
 /// THE ROWS ARE THE MACHINES TAB'S ROWS (ListRow): a mark, the name, and one
 /// line that leads with the state word in a tone that only agrees with it,
@@ -333,10 +335,17 @@ struct PoolManageView: View {
     /// a host), then its numbers; a pool or a storage repository, which has
     /// no state, leads with its numbers. What it is and where is the heading's
     /// and its page's. VoiceOver reads all three, as the card did.
+    ///
+    /// A STORAGE REPOSITORY WITH A CONNECTION UNPLUGGED leads with that, in
+    /// the attention tone and under a warning mark, so the row that differs
+    /// is the one that is different (RHYTHM 1). Plugged in everywhere, or
+    /// not known, it reads as it always did: no claim either way (C-5).
     private func row(_ c: Manage.Component) -> some View {
         let s = watch.snapshot
-        let word = Manage.stateWords(c)
-        return ListRow(mark: manageMark(c), tone: word == nil ? Design.Palette.inkDim : manageTone(c.state),
+        let unplugged = Manage.storageState(c, in: s)
+        let word = Manage.stateWords(c) ?? unplugged
+        let tone = unplugged != nil ? Design.Palette.attention : word == nil ? Design.Palette.inkDim : manageTone(c.state)
+        return ListRow(mark: manageMark(c, unplugged: unplugged != nil), tone: tone,
                        name: c.name, state: word ?? Manage.numbers(c, in: s),
                        rest: word == nil ? "" : Manage.numbers(c, in: s),
                        spoken: [c.name, word, Manage.what(c, in: s), Manage.numbers(c, in: s)].compactMap { $0 }.joined(separator: ", "),
@@ -348,10 +357,12 @@ struct PoolManageView: View {
 /// A row's mark, a shape that agrees with its state word so the state is
 /// never the colour alone: a pool and a storage repository by what they are,
 /// a VM or a host by how it is, and a question mark where that is not known.
-func manageMark(_ c: Manage.Component) -> String {
+/// A storage repository with a connection unplugged wears the warning mark
+/// its words are said beside.
+func manageMark(_ c: Manage.Component, unplugged: Bool = false) -> String {
     switch c.kind {
     case .pool: return "square.stack.3d.up"
-    case .sr: return "externaldrive"
+    case .sr: return unplugged ? "exclamationmark.triangle" : "externaldrive"
     case .vm, .host:
         switch c.state {
         case .running?: return "checkmark.circle"
@@ -400,6 +411,8 @@ struct ComponentView: View {
     /// What each disk is to grow to, by its id, once a person has moved it.
     @State private var growTo: [String: Int] = [:]
     @State private var sized = false
+    /// Reconnect its storage was tapped: the reconnect is pushed.
+    @State private var reconnectingStorage = false
 
     /// What is waiting on a yes.
     private struct Asking: Identifiable {
@@ -432,6 +445,13 @@ struct ComponentView: View {
         .fleetPage()
         .navigationTitle(watch.snapshot.components[id]?.name ?? "")
         .task(id: id) { takeSize() }
+        // THE SAME RECONNECT AS THE POOL'S PAGE OPENS for its servers, from
+        // the machine that read this page when one did, told it was asked
+        // for storage, so a machine that can reconnect only servers is not
+        // sent the sign-in from here (XOReconnect.storageRefusal).
+        .navigationDestination(isPresented: $reconnectingStorage) {
+            AddHypervisorView(settings: settings, reconnectFor: watch.address, via: watch.via, storage: true)
+        }
         .confirmationDialog(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                             titleVisibility: .visible, presenting: asking) { ask in
             Button(ask.button) { Task { await perform(ask.run) } }
@@ -466,6 +486,8 @@ struct ComponentView: View {
         Section {
             if let word = Manage.stateWords(c) {
                 fact("State", word, tone: manageTone(c.state))
+            } else if let unplugged = Manage.storageState(c, in: watch.snapshot) {
+                fact("State", unplugged, tone: Design.Palette.attention)
             }
             Text(Manage.numbers(c, in: watch.snapshot))
                 .fleetType(.label)
@@ -507,8 +529,18 @@ struct ComponentView: View {
         let needsStopped = Manage.resizeNeedsStopped(c, methods: methods)
         let grow = Manage.growMethod(c, methods: methods)
         let disks = grow == nil ? [] : watch.snapshot.attachedDisks(c.id).filter { $0.size != nil }
+        // RECONNECT ITS STORAGE, for an admin, while the page as loaded shows
+        // a connection of it unplugged (C-2): the reconnect takes the admin
+        // sign-in, and this page's token could not plug anything in. A quiet
+        // button, as every action on a page of one thing is; the reconnect
+        // it opens has the one filled button.
+        let storageFix = settings.showsAdmin && Manage.offersStorageReconnect(c, loaded: watch.phase == .live, in: watch.snapshot)
         Section {
-            if watch.phase != .live {
+            if storageFix {
+                Button(Manage.Words.reconnectStorage) { reconnectingStorage = true }
+                    .buttonStyle(.fleetQuiet)
+                    .frame(minHeight: 44)
+            } else if watch.phase != .live {
                 note(Manage.Words.notConnected)
             } else if c.holder {
                 note(Manage.Words.holder(c.name))

@@ -7,7 +7,8 @@
     "actions lists, per component and method list, the ids offered, in the order they are drawn. An empty list and a null list of methods both offer nothing: a server that lists no method, and one whose list could not be read, are each a reason to draw no button.",
     "details pins each offered action's words, the method it calls, the params it sends, what it costs and how it asks. now is the clock the snapshot name is made from, in milliseconds, so the name is the same on both phones.",
     "xolookAad is the additional data a pool's page is sealed under when one of your machines reads it for a phone away from the pool (xolookAad in src/fleet/seal.js), so both phones open what the machine seals.",
-    "pin is a certificate's DER bytes and the SHA-256 the host writes as the pin (certSha256 in src/fleet/host/xo-ws.js), so the phone that compares it in the TLS challenge computes the same text the machine recorded."
+    "pin is a certificate's DER bytes and the SHA-256 the host writes as the pin (certSha256 in src/fleet/host/xo-ws.js), so the phone that compares it in the TLS challenge computes the same text the machine recorded.",
+    "PBD objects are storage connections, one per storage repository and host. Xen Orchestra sends each whole, device_config included, which can hold an unmasked secret, so one here carries a dummy CHAP secret that no phone may keep. unplugged is what a storage row leads with, from attached against the repository's own $PBDs: null is all plugged in, or cannot tell (sr-3, one of whose connections the token does not see)."
   ],
   "now": 1790000000000,
   "xolookAad": ["xo.lan", "fleetwright-xolook/v1:xo.lan"],
@@ -61,13 +62,20 @@
     { "type": "VM", "id": "vm-8", "name_label": "holder-c09fcd", "power_state": "Running", "$container": "host-9", "$pool": "pool-9", "CPUs": { "number": 2, "max": 2 }, "memory": { "size": 2147483648 }, "mainIpAddress": "10.10.10.230", "managementAgentDetected": true, "tags": ["fleetwright-holder", "fleetwright-holder-for:xo.lan"] },
     {
       "type": "SR", "id": "sr-1", "name_label": "Local storage", "SR_type": "lvm", "$container": "host-1", "$pool": "pool-1",
-      "shared": false, "size": 536870912000, "physical_usage": 214748364800
+      "shared": false, "size": 536870912000, "physical_usage": 214748364800, "$PBDs": ["pbd-1"]
     },
     {
       "type": "SR", "id": "sr-2", "name_label": "NAS", "SR_type": "nfs", "$container": "pool-1", "$pool": "pool-1",
-      "shared": true, "size": 2199023255552, "physical_usage": 1099511627776
+      "shared": true, "size": 2199023255552, "physical_usage": 1099511627776, "$PBDs": ["pbd-2", "pbd-3"]
     },
-    { "type": "SR", "id": "sr-3", "$container": "pool-1", "$pool": "pool-1" },
+    { "type": "SR", "id": "sr-3", "$container": "pool-1", "$pool": "pool-1", "$PBDs": ["pbd-8", "pbd-9"] },
+    { "type": "PBD", "id": "pbd-1", "attached": false, "host": "host-1", "SR": "sr-1", "device_config": { "device": "/dev/sdb" }, "otherConfig": {}, "$pool": "pool-1" },
+    { "type": "PBD", "id": "pbd-2", "attached": true, "host": "host-1", "SR": "sr-2", "device_config": { "server": "nas.lan", "serverpath": "/export" }, "otherConfig": {}, "$pool": "pool-1" },
+    {
+      "type": "PBD", "id": "pbd-3", "attached": false, "host": "host-2", "SR": "sr-2", "$pool": "pool-1",
+      "device_config": { "target": "nas.lan", "chapuser": "fleetwright-test", "chapsecret": "dummy-chap-secret-not-real" }, "otherConfig": { "note": "dummy-other-config-not-real" }
+    },
+    { "type": "PBD", "id": "pbd-8", "attached": false, "host": "host-1", "SR": "sr-3", "device_config": {}, "otherConfig": {}, "$pool": "pool-1" },
     { "type": "VBD", "id": "vbd-1", "VM": "vm-1", "VDI": "vdi-1", "is_cd_drive": false, "position": "0" },
     { "type": "VBD", "id": "vbd-2", "VM": "vm-1", "VDI": null, "is_cd_drive": true, "position": "3" },
     { "type": "VBD", "id": "vbd-3", "VM": "vm-2", "VDI": "vdi-2", "is_cd_drive": false, "position": "0" },
@@ -88,9 +96,9 @@
     { "id": "vm-6", "kind": "vm", "name": "elsewhere", "state": "running", "what": "VM on an unknown host", "numbers": "vCPUs: Unknown · memory: Unknown" },
     { "id": "vm-7", "kind": "vm", "name": "Unnamed VM vm-7", "state": "Unknown", "what": "VM in pool Home, not on a host", "numbers": "vCPUs: Unknown · memory: Unknown" },
     { "id": "vm-8", "kind": "vm", "name": "holder-c09fcd", "state": "running", "what": "VM on an unknown host", "numbers": "2 vCPUs · 2 GiB · 10.10.10.230" },
-    { "id": "sr-1", "kind": "sr", "name": "Local storage", "state": null, "what": "Storage, lvm, on xcp1", "numbers": "300 GiB free of 500 GiB" },
-    { "id": "sr-2", "kind": "sr", "name": "NAS", "state": null, "what": "Storage, nfs, shared by pool Home", "numbers": "1 TiB free of 2 TiB" },
-    { "id": "sr-3", "kind": "sr", "name": "Unnamed storage sr-3", "state": null, "what": "Storage, shared by pool Home", "numbers": "space: Unknown" }
+    { "id": "sr-1", "kind": "sr", "name": "Local storage", "state": null, "what": "Storage, lvm, on xcp1", "numbers": "300 GiB free of 500 GiB", "unplugged": "not connected on its host" },
+    { "id": "sr-2", "kind": "sr", "name": "NAS", "state": null, "what": "Storage, nfs, shared by pool Home", "numbers": "1 TiB free of 2 TiB", "unplugged": "not connected on 1 of 2 hosts" },
+    { "id": "sr-3", "kind": "sr", "name": "Unnamed storage sr-3", "state": null, "what": "Storage, shared by pool Home", "numbers": "space: Unknown", "unplugged": null }
   ],
   "lists": {
     "pool": ["pool-1"],

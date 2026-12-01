@@ -81,6 +81,10 @@ enum Manage {
         /// sign-in, outside the resource set, so the limited user's token
         /// this page signs in with can change nothing about it.
         var holder = false
+        /// A storage repository's connections to its hosts (`$PBDs`), by
+        /// id: what the page counts against to say whether it is connected
+        /// on all of them. Nil is a server that did not say.
+        var connectionIds: [String]? = nil
     }
 
     /// A VM's disk, for growing it.
@@ -99,8 +103,23 @@ enum Manage {
         let position: String
     }
 
+    /// A PBD: one storage repository's connection to one host. Asked for:
+    /// "watchdog for hosts followed by srs", with a Reconnect button on the
+    /// storage's page; this is how the page knows one is unplugged.
+    ///
+    /// ONLY THESE THREE ARE KEPT. Xen Orchestra sends a PBD whole, and its
+    /// `device_config` can hold a secret (an iSCSI CHAP password is not
+    /// masked). Nothing else of it is read, kept, saved with the page or
+    /// shown, here or anywhere a PBD passes (`connection`).
+    struct Connection: Equatable, Codable {
+        /// Plugged in now. Nil is a server that did not say.
+        let attached: Bool?
+        let host: String?
+        let sr: String?
+    }
+
     /// The types read, each with its own `xo.getAllObjects` filter.
-    static let objectTypes = ["pool", "host", "VM", "SR", "VBD", "VDI"]
+    static let objectTypes = ["pool", "host", "VM", "SR", "VBD", "VDI", "PBD"]
 
     // MARK: Decoding what Xen Orchestra sent
 
@@ -172,6 +191,7 @@ enum Manage {
         let storage = kind == .sr
         let tagged = (o["tags"] as? [Any])?.contains { ($0 as? String) == holderTag } ?? false
         let holder = kind == .vm && tagged
+        let connectionIds: [String]? = storage ? (o["$PBDs"] as? [Any])?.compactMap { text($0) } : nil
         return Component(
             id: id,
             kind: kind,
@@ -189,7 +209,8 @@ enum Manage {
             storageType: storage ? text(o["SR_type"]) : nil,
             shared: storage ? flag(o["shared"]) : nil,
             software: kind == .host && !software.isEmpty ? software : nil,
-            holder: holder
+            holder: holder,
+            connectionIds: connectionIds
         )
     }
 
@@ -233,6 +254,14 @@ enum Manage {
         return Attachment(vm: vm, vdi: text(o["VDI"]), cd: flag(o["is_cd_drive"]) == true, position: text(o["position"]) ?? "")
     }
 
+    /// A PBD as the page keeps it: whether it is plugged in, and which host
+    /// and storage repository it joins. `device_config` and `otherConfig`
+    /// are not read (Connection says why), so they go when the object does.
+    static func connection(_ o: [String: Any]) -> Connection? {
+        guard text(o["id"]) != nil else { return nil }
+        return Connection(attached: flag(o["attached"]), host: text(o["host"]), sr: text(o["SR"]))
+    }
+
     static func disk(_ o: [String: Any]) -> Disk? {
         guard let id = text(o["id"]) else { return nil }
         return Disk(id: id, name: text(o["name_label"]) ?? "Unnamed disk \(String(id.prefix(8)))",
@@ -247,12 +276,16 @@ enum Manage {
         var components: [String: Component] = [:]
         var disks: [String: Disk] = [:]
         var attachments: [String: Attachment] = [:]
+        /// Each storage repository's connections to its hosts, by PBD id.
+        var connections: [String: Connection] = [:]
 
         mutating func enter(_ o: [String: Any]) {
             guard let id = Manage.text(o["id"]), let type = o["type"] as? String else { return }
             switch type {
             case "VBD":
                 if let a = Manage.attachment(o) { attachments[id] = a }
+            case "PBD":
+                if let c = Manage.connection(o) { connections[id] = c }
             case "VDI":
                 if let d = Manage.disk(o) { disks[id] = d }
             default:
@@ -264,6 +297,7 @@ enum Manage {
             components[id] = nil
             disks[id] = nil
             attachments[id] = nil
+            connections[id] = nil
         }
 
         /// What `xo.getAllObjects` answered: objects keyed by id, or a list
@@ -316,6 +350,24 @@ enum Manage {
             components.values.filter { $0.kind == .vm && $0.state == .running && self.hostId(of: $0) == hostId }.count
         }
 
+        /// How many of a storage repository's connections are unplugged, of
+        /// how many it has, or nil when that cannot be told (C-5): a server
+        /// that sent none of them, or one that sent some and not the rest,
+        /// which is what a token that cannot see them all gets. Its own
+        /// `$PBDs` is the list when it sent one; otherwise the connections
+        /// that name it.
+        func unplugged(_ c: Component) -> (out: Int, of: Int)? {
+            guard c.kind == .sr else { return nil }
+            let ids = c.connectionIds ?? connections.filter { $0.value.sr == c.id }.map(\.key)
+            guard !ids.isEmpty else { return nil }
+            var out = 0
+            for id in ids {
+                guard let one = connections[id] else { return nil }
+                if one.attached == false { out += 1 }
+            }
+            return (out, ids.count)
+        }
+
         /// A VM's disks, CD drives left out, in the order they are attached.
         func attachedDisks(_ vmId: String) -> [Disk] {
             let mine = attachments.values.filter { $0.vm == vmId && !$0.cd && $0.vdi != nil }
@@ -324,6 +376,24 @@ enum Manage {
             }
             return ordered.compactMap { a in a.vdi.flatMap { id in self.disks[id] } }
         }
+    }
+
+    // MARK: When its storage is unplugged
+
+    /// The words a storage repository's row and page lead with when some of
+    /// its connections are unplugged, or nil: all plugged in, or not known,
+    /// and then nothing is claimed either way (C-5).
+    static func storageState(_ c: Component, in s: Snapshot) -> String? {
+        guard let u = s.unplugged(c), u.out > 0 else { return nil }
+        return Words.storageOut(u.out, of: u.of)
+    }
+
+    /// Whether a storage repository's page offers to reconnect its storage:
+    /// only once the page has loaded (directly or through one of your
+    /// machines), and only when what it loaded shows a connection unplugged.
+    /// A page from before is history, not something to act on (C-2, C-5).
+    static func offersStorageReconnect(_ c: Component, loaded: Bool, in s: Snapshot) -> Bool {
+        loaded && storageState(c, in: s) != nil
     }
 
     // MARK: When its servers need reconnecting
@@ -942,6 +1012,16 @@ enum Manage {
         static let setUpAgain = "Set up again"
         static let changePolicy = "Change what the fleet may use"
         static let reconnectServers = "Reconnect its servers"
+        /// On a storage repository's page, for an admin, while a connection
+        /// of it is unplugged: the same reconnect as the servers', which
+        /// plugs storage in after them.
+        static let reconnectStorage = "Reconnect its storage"
+        /// A storage repository with connections unplugged, as its row and
+        /// page say it: the state in words, in the attention tone. One host
+        /// is "its host", since "1 of 1 hosts" is not a sentence.
+        static func storageOut(_ out: Int, of: Int) -> String {
+            of == 1 ? "not connected on its host" : "not connected on \(out) of \(of) hosts"
+        }
         static let whatItIs = "What it is"
         static let howItIs = "How it is"
         static let whatItCanDo = "What it can do"
@@ -976,5 +1056,19 @@ enum Manage {
         let size = d.size.map { bytes($0) } ?? "size: Unknown"
         if let id = d.storageId, let sr = s.components[id], sr.kind == .sr { return "\(size) on \(sr.name)" }
         return "\(size) on unknown storage"
+    }
+}
+
+extension Manage.Snapshot {
+    /// A page saved before it kept storage connections has none, and is read
+    /// as none listed, which claims nothing about its storage (C-5), rather
+    /// than as a page that cannot be read and a blank screen until the pool
+    /// answers. Every part is read that way, for the same reason.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        components = try c.decodeIfPresent([String: Manage.Component].self, forKey: .components) ?? [:]
+        disks = try c.decodeIfPresent([String: Manage.Disk].self, forKey: .disks) ?? [:]
+        attachments = try c.decodeIfPresent([String: Manage.Attachment].self, forKey: .attachments) ?? [:]
+        connections = try c.decodeIfPresent([String: Manage.Connection].self, forKey: .connections) ?? [:]
     }
 }

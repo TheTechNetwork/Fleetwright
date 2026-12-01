@@ -95,13 +95,29 @@ enum NotificationAnswers {
     }
 
     /// A pool whose servers Xen Orchestra has lost: the category the
-    /// coordinator sends with a `pool-lost` push, and only when the pool's
-    /// owner is an admin, because only an admin may run the job it starts.
+    /// coordinator sends with a `pool-lost` push, and with a `storage-lost`
+    /// one, and only when the pool's owner is an admin, because only an
+    /// admin may run the job it starts.
     static let poolCategory = "fleet.pool.reconnect"
     /// Its one button. The identifier is what comes back in
     /// `UNNotificationResponse.actionIdentifier`.
     static let reconnectAction = "reconnect"
     static let reconnectWord = "Reconnect"
+
+    /// The pushes about a pool that a tap opens the pool's page for: Xen
+    /// Orchestra no longer showing it, or showing it again, and the same for
+    /// its storage (`storage-lost`, `storage-back`), which the coordinator
+    /// sends under the same name per address so one replaces the other.
+    static func opensPool(_ kind: String) -> Bool {
+        kind == "pool-lost" || kind == "pool-back" || kind == "storage-lost" || kind == "storage-back"
+    }
+
+    /// The ones whose Reconnect opens the reconnect: something lost, never
+    /// something back. A lost storage's is the same reconnect, which plugs
+    /// storage in after the servers.
+    static func offersReconnect(_ kind: String) -> Bool {
+        kind == "pool-lost" || kind == "storage-lost"
+    }
 
     /// ONE BUTTON, AND IT OPENS THE APP. Reconnecting takes the admin sign-in
     /// this phone keeps behind Face ID, and Face ID needs a screen, so the

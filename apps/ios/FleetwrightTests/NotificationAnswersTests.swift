@@ -179,6 +179,23 @@ final class NotificationAnswersTests: XCTestCase {
         XCTAssertFalse(options.contains(.destructive), "Reconnect turns nothing off, and red would say it does")
     }
 
+    func testLostStorageIsAnsweredAsALostPoolIs() {
+        // `storage-lost` comes with the same category and the same Reconnect,
+        // which opens the same reconnect; `storage-back`, like `pool-back`,
+        // only opens the pool's page.
+        for kind in ["pool-lost", "pool-back", "storage-lost", "storage-back"] {
+            XCTAssertTrue(NotificationAnswers.opensPool(kind), kind)
+        }
+        XCTAssertTrue(NotificationAnswers.offersReconnect("pool-lost"))
+        XCTAssertTrue(NotificationAnswers.offersReconnect("storage-lost"))
+        XCTAssertFalse(NotificationAnswers.offersReconnect("pool-back"))
+        XCTAssertFalse(NotificationAnswers.offersReconnect("storage-back"))
+        for kind in ["xosetup", "holder-join", "storage", ""] {
+            XCTAssertFalse(NotificationAnswers.opensPool(kind), kind)
+            XCTAssertFalse(NotificationAnswers.offersReconnect(kind), kind)
+        }
+    }
+
     // MARK: - a pool's own machine asking to join
 
     func testAHolderAskingHasOneButtonThatOpensTheAppBehindAnUnlock() throws {
