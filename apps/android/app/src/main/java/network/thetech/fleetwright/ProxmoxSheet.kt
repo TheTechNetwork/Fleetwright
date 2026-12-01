@@ -296,8 +296,12 @@ internal fun ProxmoxSheet(
                     onSuccess = { (status, out) ->
                         if (status == 0) {
                             // THE ONE MADE AGAIN goes from the fleet too, by the
-                            // name the fleet gave it, so it does not stay listed.
-                            replaced.filter { Regex("^holder-[0-9a-f]{6}$").matches(it) }.forEach { Fleet(settings).revokeHost(it) }
+                            // name the fleet gave it, so it does not stay listed:
+                            // its VM's name without the setup's mark, whichever
+                            // name the VM had (`fw-pve-holder-…`, or the bare one
+                            // from before), and nothing for a name somebody gave it.
+                            replaced.map { it.removePrefix(ProxmoxSsh.HOLDER_VM_PREFIX) }
+                                .filter { Regex("^holder-[0-9a-f]{6}$").matches(it) }.forEach { Fleet(settings).revokeHost(it) }
                             ProxmoxDirectHandoff.started(settings, at, key, now, password)
                             since = now
                         } else {

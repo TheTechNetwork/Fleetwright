@@ -231,3 +231,20 @@ test('a cluster’s own machine is made again from its own page, as a pool’s i
   assert.match(machines, /onMakeProxmoxAgain = \{ node -> showing = null; proxmoxAt = node;[^}]*proxmoxOwn = "again"; addingProxmox = true \}/);
   assert.match(machines, /it\.address == a && it\.kind == "proxmox"/);
 });
+
+// THE ONE MADE AGAIN IS RETIRED BY ITS FLEET NAME whichever name its VM has:
+// the setup names it `fw-pve-` and the fleet name, and renames one from
+// before (install/fleetwright-pve-setup, holder-join.js). Read by the name
+// alone, a VM so named was never retired and sat under Machines as not
+// reporting beside its replacement. Android: the mark is the box's, and taken
+// off before the name is checked and revoked.
+test('Android retires the one made again by its fleet name, from fw-pve-holder-… or the bare name', async () => {
+  const { HOLDER_VM_PREFIX } = await import('../src/fleet/protocol/holder-join.js');
+  assert.equal(/const val HOLDER_VM_PREFIX = "([^"]+)"/.exec(ANDROID_SSH)?.[1], HOLDER_VM_PREFIX.proxmox);
+  const from = ANDROID_SHEET.indexOf('THE ONE MADE AGAIN goes from the fleet too');
+  const revoke = ANDROID_SHEET.slice(from, ANDROID_SHEET.indexOf('.revokeHost(', from));
+  for (const part of ['removePrefix(ProxmoxSsh.HOLDER_VM_PREFIX)', 'Regex("^holder-[0-9a-f]{6}$")']) {
+    assert.ok(revoke.includes(part), `the name revoked is not the VM's without the mark: no ${part}`);
+  }
+  assert.ok(revoke.indexOf('removePrefix(') < revoke.indexOf('Regex('), 'the mark is taken off after the name is checked');
+});
