@@ -66,6 +66,7 @@ internal object XoReconnect {
         "servers" to "Reading Xen Orchestra’s servers",
         "reconnect" to "Reconnecting the servers",
         "wait" to "Waiting for the pools to show again",
+        "storage" to "Storage",
     )
 
     fun stepWords(phase: String?, step: Int, of: Int): String {

@@ -281,7 +281,11 @@ export const XODEPLOY_STEPS = Object.freeze([
  * is worth a Lock Screen. docs/hypervisors.md.
  *
  * Only servers that are not connected are touched, and a server a person
- * turned off is left off and named: the job changes nothing else.
+ * turned off is left off and named. Then, last, each storage connection
+ * unplugged on a running host of a storage not in maintenance mode is
+ * plugged in again, one at a time: asked for, "reconnect a host in a pool
+ * plus reconnect a storage repo". Nothing is unplugged and no host is
+ * enabled or disabled: the job changes nothing else.
  */
 export const XORECONNECT_STEPS = Object.freeze([
   'connect',
