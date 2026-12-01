@@ -134,6 +134,17 @@ test('iOS: what will happen to Xen Orchestra is said before the button', () => {
   assert.ok(SCREEN.includes('"Xen Orchestra at \\(xo) goes offline for 1 to 2 minutes."'));
 });
 
+// A VM PROTECTED FROM SHUTDOWN: lifted for the add and put back by a machine
+// that says so in `begin`'s `can` (xo-setup.js, xo-watchdog.js), and said on
+// the phone, before the password is sent, only for that machine.
+test('iOS: a machine that lifts a VM’s shutdown protection says so before the password goes, and only that machine', () => {
+  const compare = fn(SCREEN, 'compareRows');
+  assert.match(compare, /if begun\?\.can\.contains\("watchdog-unprotect"\) == true \{\s*Text\(WatchdogWords\.unprotect\)/);
+  assert.ok(SCREEN.includes('static let unprotect = "If its VM is protected from shutdown, that is turned off for this and turned back on after."'));
+  // From the machine's own answer, so an older machine is never credited with it.
+  assert.match(fn(SCREEN, 'begin'), /begun = Begun\([^)]*can: setup\.can \?\? \[\]\)/);
+});
+
 test('iOS: every step of adding the watchdog has the host’s words, and its ends are the coordinator’s titles', () => {
   const phrases = WORDS.slice(WORDS.indexOf('static func phrase('), WORDS.indexOf('static func building('));
   for (const key of XOWATCHDOG_STEPS) {
