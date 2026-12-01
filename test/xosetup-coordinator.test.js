@@ -427,8 +427,14 @@ const KEY = 'SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU';
 const KEY_HEX = Buffer.from('+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU', 'base64').toString('hex');
 
 test('the probe says over SSH a key and a yes or no, and cannot tell stays cannot tell', async () => {
-  const { core } = fleet(['deb14', 'rpi-7550', 'old'], (hostId) => {
+  const { core } = fleet(['deb14', 'rpi-7550', 'old', 'holder', 'shouty'], (hostId) => {
     if (hostId === 'old') return { ok: true, text: 'Nothing answered.', xoprobe: { reachable: false, xo: null, tls: false, cert: null } };
+    // WHY, beside a no: the server's own words, one line, and nothing beside
+    // a yes or a cannot tell, where there is no failure to explain.
+    if (hostId === 'holder' || hostId === 'shouty') {
+      const said = hostId === 'holder' ? 'connect to host 192.168.1.128 port 22: Connection refused' : `refused\u0007\nby\u2028${'x'.repeat(400)}`;
+      return { ok: true, text: 'Something answered.', xoprobe: { reachable: true, xo: false, tls: true, cert: null, ssh: { reachable: false, keys: [], deploy: true, missing: [], said } } };
+    }
     return {
       ok: true,
       text: 'The pool master answered.',
@@ -459,6 +465,9 @@ test('the probe says over SSH a key and a yes or no, and cannot tell stays canno
   const by = Object.fromEntries(r.probes.map((/** @type {any} */ p) => [p.hostId, p]));
   assert.deepEqual(by.deb14.ssh, { reachable: true, keys: [{ type: 'ssh-ed25519', fingerprint: KEY, sha256: KEY_HEX }], deploy: true, missing: [] });
   assert.deepEqual(by['rpi-7550'].ssh, { reachable: null, keys: [], deploy: null, missing: ['getopt'] });
+  assert.equal(by.holder.ssh.said, 'connect to host 192.168.1.128 port 22: Connection refused');
+  assert.equal(by.shouty.ssh.said, `refused by ${'x'.repeat(149)}`, 'one printable line, cut to 160');
+  assert.equal('said' in by.deb14.ssh, false, 'a machine that reached it has no reason');
   // A host too old to look over SSH has said nothing about it, and is not
   // listed as finding no key.
   assert.equal('ssh' in by.old, false);
