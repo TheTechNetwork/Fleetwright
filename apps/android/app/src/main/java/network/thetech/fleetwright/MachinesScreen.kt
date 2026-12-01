@@ -244,11 +244,13 @@ fun MachinesScreen(
         ProxmoxSheet(
             settings,
             startNode = proxmoxAt,
+            // LAID OVER THE REMEMBERED OPTIONS (ProxmoxOptions.over): the
+            // false beside a make is what says the machine was asked for.
             startOptions = when {
                 proxmoxFirewall -> ProxmoxOptions(firewall = true)
                 proxmoxOwn == "again" -> ProxmoxOptions(holder = true, holderAgain = true)
-                proxmoxOwn == "make" -> ProxmoxOptions(holder = true)
-                proxmoxEdge == "make" -> ProxmoxOptions(edge = true)
+                proxmoxOwn == "make" -> ProxmoxOptions(holder = true, holderAgain = false)
+                proxmoxEdge == "make" -> ProxmoxOptions(edge = true, edgeAgain = false)
                 // MADE AGAIN AS IT IS: dropping or not, one or two of them.
                 proxmoxEdge.startsWith("again") -> proxmoxEdge.split("-").let { p -> ProxmoxOptions(edge = true, edgeBlock = "block" in p, edgePair = "pair" in p, edgeAgain = true) }
                 else -> null

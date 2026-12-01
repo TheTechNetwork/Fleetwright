@@ -40,6 +40,12 @@ class XoDeployTest {
         // machine that did not look as needing the update that would let it.
         assertEquals("Can’t check", XoDeploy.describe(probe(good.copy(reachable = null))))
         assertEquals("Needs update", XoDeploy.describe(probe(null)))
+        // Unreachable says the machine's own reason beside it, and is the bare
+        // word when the machine sent none: no reason is made up for it.
+        val missed = good.copy(reachable = false, keys = emptyList())
+        assertEquals("Unreachable: nothing answered in 5 seconds", XoDeploy.describe(probe(missed.copy(said = "nothing answered in 5 seconds"))))
+        assertEquals("Unreachable", XoDeploy.describe(probe(missed)))
+        assertEquals("Unreachable", XoDeploy.describe(probe(missed.copy(said = " "))))
     }
 
     @Test

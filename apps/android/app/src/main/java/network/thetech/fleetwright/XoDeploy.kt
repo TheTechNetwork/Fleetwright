@@ -79,6 +79,8 @@ internal object XoDeploy {
      * said as Can’t check and never as unreachable (C-5); an answer with no
      * `ssh` is a machine too old to have looked, which an update mends. The
      * same words for the watchdog and for Proxmox VE through a machine.
+     * Unreachable carries the machine's own reason when it sent one (`said`),
+     * and is the bare word when it did not: none is made up for it (C-5).
      */
     fun describe(probe: Fleet.Probe): String {
         val ssh = probe.ssh ?: return "Needs update"
@@ -88,7 +90,7 @@ internal object XoDeploy {
                 ssh.deploy == false && ssh.missing.isNotEmpty() -> "Missing ${ssh.missing.joinToString(", ")}"
                 else -> "Can’t check"
             }
-            false -> "Unreachable"
+            false -> ssh.said?.takeIf { it.isNotBlank() }?.let { "Unreachable: $it" } ?: "Unreachable"
             null -> "Can’t check"
         }
     }

@@ -314,7 +314,10 @@ internal fun XoWatchdogSheet(settings: Settings, xoAddress: String, startPoolMas
                 if (found != null) {
                     SectionHead("Which machine does it")
                     XoWatchdog.nobody(found, address.trim())?.let { Hint(it, color = Design.Palette.attention.now) }
-                    found.filter { it.ssh?.reachable == true }.forEach { p ->
+                    // A row for each machine that reached SSH and each that did
+                    // not, which says why; one that could not check or needs
+                    // an update is named in the sentence above instead.
+                    found.filter { it.ssh?.reachable != null }.forEach { p ->
                         if (XoDeploy.canInstall(p)) {
                             Row(
                                 Modifier
@@ -345,7 +348,10 @@ internal fun XoWatchdogSheet(settings: Settings, xoAddress: String, startPoolMas
                             }
                         } else {
                             // Said, and not offered (C-2): it reached the pool
-                            // master, and cannot sign in to it from there.
+                            // master and cannot sign in to it from there, or
+                            // it did not reach it and says why: a machine that
+                            // reaches the address over HTTPS and not over SSH
+                            // was otherwise only "Couldn’t reach it over SSH".
                             Text("${p.hostId} · ${XoWatchdog.describe(p)}", style = Design.Style.label, color = Design.Palette.attention.now)
                         }
                     }

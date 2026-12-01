@@ -1286,8 +1286,12 @@ class Fleet(
      * `narrowSsh` is the shape. [reachable] and [deploy] keep null as cannot
      * tell: a machine without ssh-keyscan has not found the address
      * unreachable. [missing] is what it lacks to install with, by name.
+     * [said] is the machine's own line for why it could not reach SSH there,
+     * sent only beside a false: "Couldn't reach it over SSH" from machines
+     * that reach the address over HTTPS said nothing about which part failed.
+     * Null from a box or coordinator from before it, and then nothing is said.
      */
-    data class SshProbe(val reachable: Boolean?, val keys: List<SshKey>, val deploy: Boolean?, val missing: List<String>)
+    data class SshProbe(val reachable: Boolean?, val keys: List<SshKey>, val deploy: Boolean?, val missing: List<String>, val said: String? = null)
 
     /**
      * One host key, as OpenSSH names its type and prints its fingerprint, and
@@ -4456,6 +4460,8 @@ class Fleet(
                                             missing = s.optJSONArray("missing")?.let { a ->
                                                 (0 until a.length()).mapNotNull { i -> a.optString(i, "").takeIf { it.isNotBlank() && !a.isNull(i) } }
                                             } ?: emptyList(),
+                                            // One line of at most 160, the box's own bound, kept to it here too.
+                                            said = s.takeIf { it.has("said") && !it.isNull("said") }?.optString("said")?.trim()?.take(160)?.takeIf { it.isNotEmpty() },
                                         )
                                     },
                                     through = p.optString("through").takeIf { it == "phone" },

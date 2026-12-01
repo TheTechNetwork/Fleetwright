@@ -176,6 +176,25 @@ test('Android: the probe asks over SSH, and only a machine that reached it and c
   assert.match(ANDROID, /fun maybe\(key: String\): Boolean\? = s\.takeIf \{ it\.has\(key\) && !it\.isNull\(key\) \}\?\.optBoolean\(key\)/);
 });
 
+test('Android: a machine that could not reach SSH gets a row saying its own reason, and none is made up', () => {
+  // Asked for: "Couldn't reach 192.168.1.128 over SSH", from machines that
+  // reach that address over HTTPS, with nothing to say which part failed.
+  // The box's line (`said`, beside a false only) is read off the wire and
+  // said after the word; without one the word is the bare "Unreachable".
+  assert.match(ANDROID, /said = s\.takeIf \{ it\.has\("said"\) && !it\.isNull\("said"\) \}\?\.optString\("said"\)/);
+  assert.match(ANDROID, /false -> ssh\.said\?\.takeIf \{ it\.isNotBlank\(\) \}\?\.let \{ "Unreachable: \$it" \} \?: "Unreachable"/);
+  // Every screen that lists machines by their SSH answer draws one that did
+  // not reach it as well as one that did, in the probes' order, and only one
+  // that reached it with a key and the tools is offered (C-2). One that could
+  // not tell or needs an update stays in the sentence above the rows.
+  const A = 'apps/android/app/src/main/java/network/thetech/fleetwright';
+  for (const [name, describe] of [['XoDeploySheet.kt', 'XoDeploy'], ['XoWatchdogSheet.kt', 'XoWatchdog'], ['ProxmoxThrough.kt', 'XoWatchdog']]) {
+    const src = read(`${A}/${name}`);
+    assert.doesNotMatch(src, /found\.filter \{ it\.ssh\?\.reachable == true \}/, `${name} hides a machine that did not reach SSH`);
+    assert.match(src, new RegExp(`found\\.filter \\{ it\\.ssh\\?\\.reachable != null \\}\\.forEach \\{ p ->\\s*if \\(XoDeploy\\.canInstall\\(p\\)\\) \\{[\\s\\S]*?\\} else \\{[\\s\\S]*?Text\\("\\$\\{p\\.hostId\\} · \\$\\{${describe}\\.describe\\(p\\)\\}", style = Design\\.Style\\.label, color = Design\\.Palette\\.attention\\.now\\)`), name);
+  }
+});
+
 test('Android: Install waits for the host key and both passwords, and the key is checked before the seal', () => {
   assert.match(SHEET, /enabled = !beginning && matched && rootPassword\.isNotEmpty\(\) && XoDeploy\.adminPasswordOk\(adminPassword\)/);
   assert.match(ANDROID, new RegExp(`const val MIN_ADMIN_PASSWORD = ${MIN_ADMIN_PASSWORD}\\b`));
