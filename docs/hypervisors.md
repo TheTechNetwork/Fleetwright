@@ -2855,13 +2855,18 @@ as an install's, which would also make a VM. Then:
    that could be it are refused;
 3. **stop** it with a clean shutdown, never a forced one. A VM protected
    from shutdown has that lifted first (below);
-4. **add**: the disk plugged into the pool master's own domain, the
+4. **add**: the disk plugged into the pool master's own domain, its
+   partitions waited for (the kernel and udev make them a moment after the
+   disk, and a search that began at once found the disk alone and said no
+   filesystem held Xen Orchestra), the
    filesystem holding `/opt/xo` found by mounting each read-only first, then
    mounted for writing, and `add-reconnect-watchdog.sh --no-restart` run
    inside it with `chroot`, with `/dev` and `/proc` bound in. The same script
    a person runs from a shell, so it writes what that would and nothing
    else. Unmounted, unplugged and the VBD destroyed by a trap, however it
-   went;
+   went. When none holds it, what each one was is said: no filesystem, its
+   type (an `LVM2_member` is a disk of LVM, whose volumes this does not open),
+   one that would not open with mount's words, or one with no `/opt/xo`;
 5. **start** it again if it was running, and wait up to five minutes for Xen
    Orchestra to answer. One that was off is left off, with the watchdog on
    its disk.

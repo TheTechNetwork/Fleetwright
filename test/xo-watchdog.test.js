@@ -56,7 +56,7 @@ function dom0(over = {}) {
     chrootCode: 0,
     ...over,
   }));
-  for (const role of ['xe', 'lsblk', 'blkid', 'mount', 'umount', 'mountpoint', 'chroot']) {
+  for (const role of ['xe', 'lsblk', 'blkid', 'mount', 'umount', 'mountpoint', 'chroot', 'udevadm']) {
     writeFileSync(path.join(bin, role), `#!/bin/sh\nFAKE_DOM0_STATE='${state}' exec '${process.execPath}' '${path.join(HERE, 'helpers', 'fake-dom0.mjs')}' ${role} "$@"\n`);
     chmodSync(path.join(bin, role), 0o755);
   }
@@ -123,6 +123,29 @@ test('the disk is opened, the watchdog put in with the add script inside it, and
   // AND THE FILESYSTEM LOOKED AT READ-ONLY before it was opened for writing.
   const mounts = d.log().filter((e) => e.role === 'mount' && e.argv[0] !== '--bind').map((e) => e.argv[0] === '-o' ? 'ro' : 'rw');
   assert.deepEqual(mounts, ['ro', 'rw']);
+});
+
+// THE PARTITIONS COME A MOMENT AFTER THE DISK. A search started the moment
+// the disk appeared could list the disk alone, and say no filesystem held
+// Xen Orchestra on a disk that held one; and it said only that, so nobody
+// could tell. Seen from a phone, on Fleetwright's own install.
+test('partitions that appear a moment after the disk are waited for, and Xen Orchestra is found on them', async () => {
+  const d = dom0({ partsAfter: 3, vms: { 'vm-xo': { name: 'fleetwright-xo', running: false, vdi: 'vdi-xo', networks: '' } } });
+  const added = await addToDisk(d.pool, 'vdi-xo', watchdogFiles());
+  assert.match(added.output, /Added to/);
+  assert.equal(d.read().vbd, null, 'the disk is given back');
+});
+
+test('a disk with no Xen Orchestra on it says what each of its partitions was', async () => {
+  const lvm = dom0({ vms: { 'vm-xo': { name: 'fleetwright-xo', running: false, vdi: 'vdi-xo', networks: '' } }, parts: ['/dev/xvdb1', '/dev/xvdb2', '/dev/xvdb5'], types: { '/dev/xvdb1': 'ext2', '/dev/xvdb2': '', '/dev/xvdb5': 'LVM2_member' }, rootPart: '/dev/xvdb9' });
+  await assert.rejects(addToDisk(lvm.pool, 'vdi-xo', watchdogFiles()), (e) => {
+    const m = /** @type {Error} */ (e).message;
+    assert.match(m, /On its disk: xvdb: no filesystem; xvdb1: ext2 that would not open \(mount: \/dev\/xvdb1: wrong fs type\s*\); xvdb2: no filesystem; xvdb5: LVM2_member;/);
+    assert.match(m, /Its disk was not changed\.$/);
+    return true;
+  });
+  assert.equal(lvm.read().everRw, undefined, 'nothing was mounted for writing');
+  assert.equal(lvm.read().vbd, null, 'the disk is given back');
 });
 
 test('a disk that will not open for writing, or a script that refuses, changes nothing and gives the disk back', async () => {
