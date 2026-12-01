@@ -87,14 +87,14 @@ test('the files it adds are the ones the deploy builds in', () => {
 
 test('Xen Orchestra’s VM is found by the address it answers on, and its disk with it', async () => {
   const d = dom0();
-  assert.deepEqual(await findXoVm(d.pool, [XO]), { vm: 'vm-xo', name: 'fleetwright-xo', running: true, vdi: 'vdi-xo', how: 'address' });
+  assert.deepEqual(await findXoVm(d.pool, [XO]), { vm: 'vm-xo', name: 'fleetwright-xo', running: true, vdi: 'vdi-xo', how: 'address', blocked: {} });
   // NOTHING ASKED BUT QUESTIONS.
   assert.deepEqual([...new Set(d.xe())].sort(), ['pbd-list', 'pool-list', 'pool-param-get', 'vbd-list', 'vdi-param-get', 'vm-list', 'vm-param-get']);
 });
 
 test('a stopped VM, which reports no address, is found by the name an install gives it, and only then', async () => {
   const d = dom0({ vms: { 'vm-xo': { name: 'fleetwright-xo', running: false, vdi: 'vdi-xo', networks: '' } } });
-  assert.deepEqual(await findXoVm(d.pool, [XO]), { vm: 'vm-xo', name: 'fleetwright-xo', running: false, vdi: 'vdi-xo', how: 'name' });
+  assert.deepEqual(await findXoVm(d.pool, [XO]), { vm: 'vm-xo', name: 'fleetwright-xo', running: false, vdi: 'vdi-xo', how: 'name', blocked: {} });
   const none = dom0({ vms: { 'vm-web': { name: 'web', running: false, vdi: 'vdi-web', networks: '' } } });
   await assert.rejects(findXoVm(none.pool, [XO]), /no VM on this pool reports the address .* Nothing was changed/);
 });
@@ -284,6 +284,69 @@ test('a VM that will not start again is named, rather than called fine', async (
   const { end } = await addWatchdog(m, pool.pin);
   assert.equal(end.state, 'failed');
   assert.match(end.text, /Xen Orchestra’s VM was shut down and did not start again .*HOST_NOT_ENOUGH_FREE_MEMORY.*start it from the pool\.$/);
+});
+
+// A VM PROTECTED FROM SHUTDOWN, as Xen Orchestra's "Protect from accidental
+// shutdown" leaves it: what a person saw refused, from a phone, with the
+// words "was shut down and did not start again" about a VM that had never
+// stopped. Asked for: lift it for the add, and put it back.
+
+/** The blocked_operations Xen Orchestra's protection sets, with its value. */
+const PROTECTED = Object.freeze({ clean_reboot: 'true', clean_shutdown: 'true', hard_reboot: 'true', hard_shutdown: 'true', pause: 'true', shutdown: 'true', suspend: 'true' });
+
+/** @param {Record<string, any>} [over] */
+function protectedDom0(over = {}) {
+  return dom0({ vms: { 'vm-xo': { name: 'fleetwright-xo', running: true, vdi: 'vdi-xo', networks: `0/ip: ${XO}`, blocked: { ...PROTECTED } } }, ...over });
+}
+
+test('a VM protected from shutdown has that lifted for the add and put back exactly as it was', async () => {
+  const d = protectedDom0();
+  const pool = poolMaster(d);
+  const m = await machine();
+  const { begun, end } = await addWatchdog(m, pool.pin);
+  // SAID BEFORE THE PASSWORD IS SENT, by a phone that reads this.
+  assert.ok(begun.xosetup.can.includes('watchdog-unprotect'));
+  assert.equal(end.state, 'done', end.text);
+  assert.match(end.text, /answers on its port again\..* Its protection from shutdown was turned off for this and is on again\.$/);
+  assert.deepEqual(d.read().vms['vm-xo'].blocked, PROTECTED, 'put back as it was, value and all');
+  // LIFTED ONLY WHERE THIS JOB HAD TO, and only while it did: the shutdown
+  // keys before the shutdown, back after the VM is running again.
+  const removed = d.log().filter((e) => e.argv[0] === 'vm-param-remove').map((e) => e.argv.find((a) => a.startsWith('param-key=')));
+  assert.deepEqual(removed.sort(), ['param-key=clean_shutdown', 'param-key=shutdown']);
+  const acts = d.xe().filter((c) => ['vm-param-remove', 'vm-shutdown', 'vm-start', 'vm-param-set'].includes(c));
+  assert.deepEqual(acts, ['vm-param-remove', 'vm-param-remove', 'vm-shutdown', 'vm-start', 'vm-param-set', 'vm-param-set']);
+  assert.equal(d.read().vms['vm-xo'].running, true);
+});
+
+test('protection lifted for an add that then fails is put back too', async () => {
+  const d = protectedDom0({ mountRefuses: true });
+  const pool = poolMaster(d);
+  const m = await machine();
+  const { end } = await addWatchdog(m, pool.pin);
+  assert.equal(end.state, 'failed');
+  assert.match(end.text, /Xen Orchestra’s VM was started again, as it was\. Its protection from shutdown was turned off for this and is on again\.$/);
+  assert.deepEqual(d.read().vms['vm-xo'].blocked, PROTECTED);
+});
+
+test('protection that cannot be put back is named, with where to turn it on', async () => {
+  const d = protectedDom0({ protectRefuses: true });
+  const pool = poolMaster(d);
+  const m = await machine();
+  const { end } = await addWatchdog(m, pool.pin);
+  assert.equal(end.state, 'done', end.text);
+  assert.match(end.text, /Its protection from shutdown, turned off for this, could not be turned back on \(.*internal error.*\): turn it on again in Xen Orchestra, on the VM’s Advanced tab\.$/);
+});
+
+test('a shutdown that is refused leaves the VM running, and it is never said to have stopped', async () => {
+  const d = dom0({ shutdownRefuses: true });
+  const pool = poolMaster(d);
+  const m = await machine();
+  const { end } = await addWatchdog(m, pool.pin);
+  assert.equal(end.state, 'failed');
+  assert.match(end.text, /^Shutting it down stopped: Xen Orchestra's VM did not shut down cleanly \(VM_FAILED_SHUTDOWN_ACKNOWLEDGMENT\), so its disk was not touched\. Xen Orchestra’s VM is running, as it was\.$/);
+  assert.doesNotMatch(end.text, /was shut down|did not start/);
+  assert.ok(!d.xe().includes('vm-start'), 'a running VM is not asked to start');
+  assert.equal(d.read().vms['vm-xo'].running, true);
 });
 
 test('a VM that was off is left off, with the watchdog on its disk', async () => {
