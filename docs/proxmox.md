@@ -149,6 +149,12 @@ comment on each. The two fields become lists, still starting at **Found by
 itself** and **vmbr0**, which is what leaving them empty always meant. A
 node that lists nothing, or cannot be read, keeps the fields to type in,
 and so does the route through a machine, where the phone never signs in.
+**A node that lists nothing says why, in its own words.** The command ends
+in `echo`, so it exits 0 whatever `pvesh` said, and both phones read only
+what it printed: a `pvesh` that refused left the lists empty and the screen
+said "The node listed no storage or bridges", with the refusal thrown away.
+They now keep the command's error output apart from what they parse, and
+say its last line ("The node didn't list them: …") when nothing was listed.
 
 1. **The host key** is read and nothing is sent. The phone shows
    its fingerprint, as `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
