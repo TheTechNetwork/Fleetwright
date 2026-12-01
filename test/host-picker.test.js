@@ -93,6 +93,40 @@ test('a pool’s own machine runs no sessions: never placed, refused by name, an
   assert.doesNotMatch(r.get('deb13')?.reason || '', /[`<>]/);
 });
 
+// A QUESTION ABOUT ONE BOX GOES TO THAT BOX. Check for updates on a pool's
+// own machine answered that it "runs no sessions", and a full box's or a
+// degraded one's could not be asked either: `health` and `updates` were held
+// to the rules for putting work on a box, which they put none on.
+test('health and updates go to the box named, whatever it runs, and starting work there is still refused', () => {
+  const r = new HostRegistry();
+  const add = (/** @type {string} */ id, /** @type {any} */ h = {}) => {
+    r.connect(id, () => {});
+    r.recordHealth(id, { hub: { reachable: true }, maxSessions: 4, running: 0, free: 4, labels: [], sandboxed: true, ...h });
+  };
+  add('holder-e8309c', { claudeAccounts: 0 });
+  add('full', { running: 4, free: 0 });
+  add('signedout', { claudeAccounts: 0 });
+  assert.equal(r.get('signedout')?.state, 'degraded');
+  const me = { email: 'me@example.com', admin: false };
+  for (const verb of ['updates', 'health']) {
+    for (const host of ['holder-e8309c', 'full', 'signedout']) {
+      const p = place(r, { verb, params: {} }, { preferHost: host, requester: me });
+      assert.equal(p.kind, 'host', `${verb} on ${host}: ${/** @type {any} */ (p).reason}`);
+      assert.equal(/** @type {any} */ (p).host.hostId, host);
+    }
+  }
+  // Work is still not put there.
+  const started = place(r, start, { preferHost: 'holder-e8309c', requester: me });
+  assert.equal(started.kind, 'refused');
+  assert.equal(/** @type {any} */ (started).why, 'pools_own');
+  assert.equal(place(r, start, { preferHost: 'full', requester: me }).kind, 'refused');
+  // A box that is not connected is still said to be offline.
+  r.disconnect('full', 'socket closed: 1006');
+  const gone = place(r, { verb: 'updates', params: {} }, { preferHost: 'full', requester: me });
+  assert.equal(gone.kind, 'refused');
+  assert.equal(/** @type {any} */ (gone).why, 'offline');
+});
+
 test('a host_unavailable refusal says which kind it is, as one word beside the sentence', () => {
   // THE TITLE'S WORD. The phones title a refusal from `error.code`, and for
   // host_unavailable from `why` beside it (scheduler.js UNAVAILABLE_WHY);
