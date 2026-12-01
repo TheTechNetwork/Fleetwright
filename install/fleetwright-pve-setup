@@ -850,8 +850,24 @@ fi
 #
 # BEFORE THE EDGE ROUTER, which sends its logs to this machine and is told
 # where when it is built (edge-watch.js on the box that reads them).
+#
+# NAMED FOR WHAT IT IS on this cluster: `fw-pve-` and its fleet name, so
+# `holder-e3352d` is the VM fw-pve-holder-e3352d (holder-join.js,
+# holderVmName). Asked for by an owner who could not tell which VM was which
+# holder. Only the VM's name: its hostname, and every name the fleet calls it
+# by, stay the fleet name. One made before this is named so the next time a
+# run finds it, and nothing else of it changes.
 step holder
 HOLDER_TAG=fleetwright-holder
+HOLDER_VM_PREFIX=fw-pve-
+# The fleet name of a holder's VM, from either name it can have, or nothing
+# for a name somebody gave it: never a host the fleet should retire.
+holder_fleet_name() {
+  case "$1" in
+    holder-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f] | "$HOLDER_VM_PREFIX"holder-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+      printf '%s\n' "${1#"$HOLDER_VM_PREFIX"}" ;;
+  esac
+}
 # Its machines: outside the pool, not templates, with the tag. One to a line,
 # `vmid node status name`, lowest number first.
 holders() {
@@ -872,8 +888,10 @@ if [ "$HOLDER_AGAIN" = 1 ] && [ -n "$there" ]; then
     pvesh create "/nodes/$hnode/qemu/$hid/status/stop" --skiplock 1 >/dev/null 2>&1 || true
     pvesh delete "/nodes/$hnode/qemu/$hid" --purge 1 --destroy-unreferenced-disks 1 >/dev/null ||
       die "could not remove $hname (VM $hid), the machine of its own being made again"
-    # SAID BY NAME, so the fleet retires the host it was (core.js, #onHolderRemoved).
-    case "$hname" in holder-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) printf 'fleetwright-holder-removed: %s\n' "$hname" ;; esac
+    # SAID BY ITS FLEET NAME, so the fleet retires the host it was (core.js,
+    # #onHolderRemoved), whichever name its VM had.
+    hfleet="$(holder_fleet_name "$hname")"
+    [ -z "$hfleet" ] || printf 'fleetwright-holder-removed: %s\n' "$hfleet"
   done <<<"$there"
   there=""
 fi
@@ -885,6 +903,19 @@ if [ -n "$there" ]; then
   else
     say "the machine of its own, $hname (VM $hid), is already there"
   fi
+  # ONE MADE BEFORE THE CONVENTION, named by it: the one this step already
+  # takes for its own (holders: the tag, outside the pool), and only while it
+  # still has the bare fleet name, which is the one name that says nothing
+  # else gave it. Through the node it is on, as it is started. Not a stop when
+  # Proxmox refuses: the machine is there either way.
+  case "$hname" in
+    holder-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+      if pvesh set "/nodes/$hnode/qemu/$hid/config" --name "$HOLDER_VM_PREFIX$hname" >/dev/null; then
+        say "named it $HOLDER_VM_PREFIX$hname; the fleet still knows it as $hname"
+      else
+        say "could not name it $HOLDER_VM_PREFIX$hname, so it is still $hname on this cluster"
+      fi ;;
+  esac
   [ -z "$HOLDER_JOIN" ] || rm -f "$HOLDER_JOIN"
 elif [ -n "$HOLDER_JOIN" ]; then
   # THE PIN AND THE NAME, read and checked, and the file gone either way.
@@ -908,12 +939,15 @@ elif [ -n "$HOLDER_JOIN" ]; then
     { rm -f "$HOLDER_JOIN"; die "the file the app wrote for the machine of its own is not one: ${join_said}"; }
   rm -f "$HOLDER_JOIN"
   read -r hname hup hjson <<<"$join_said"
+  # Its fleet name, which it boots as and joins under; the VM's is that
+  # with the cluster's mark before it.
+  hvm="$HOLDER_VM_PREFIX$hname"
   # FROM THE DEBIAN IMAGE, or any of the pool's when there is none.
   tpl="$(templates_of debian-13 | head -n 1)"
   [ -n "$tpl" ] || tpl="$(tagged 1 fleetwright-image | head -n 1)"
   [ -n "$tpl" ] || die "the pool has no machine image to make its own machine from. Run this again without --no-image."
   hid="$(free_vmid)"
-  part - "making $hname from template $tpl"
+  part - "making $hname from template $tpl, named $hvm on this cluster"
   # ITS CLOUD-INIT, which writes the join where the fleet's join script reads
   # it and runs that script: the same lines Xen Orchestra's holder boots
   # with (xo-holder.js, holderCloudConfig), which the test holds equal.
@@ -941,7 +975,7 @@ UPGRADE
 JOIN
     } >"$hfile"
   )
-  qm clone "$tpl" "$hid" --name "$hname" --full 1 --storage "$STORAGE" >/dev/null ||
+  qm clone "$tpl" "$hid" --name "$hvm" --full 1 --storage "$STORAGE" >/dev/null ||
     { rm -f "$hfile"; die "could not clone template $tpl into VM $hid for the machine of its own"; }
   qm set "$hid" --delete cicustom >/dev/null 2>&1 || true
   qm set "$hid" --cicustom "user=$SNIPPETS:snippets/fleetwright-holder-$hid.yaml" --tags "$HOLDER_TAG" \
@@ -959,7 +993,7 @@ JOIN
   systemd-run --unit "fleetwright-holder-forget-$hid" --collect --on-active=2h /bin/sh -c \
     "rm -f '$hfile'; qm set $hid --delete cicustom >/dev/null 2>&1; ${ci:+qm set $hid --delete $ci >/dev/null 2>&1;} true" >/dev/null 2>&1 ||
     say "could not schedule removing $hfile; remove it once $hname has joined"
-  say "the machine of its own, $hname (VM $hid), is starting on $BRIDGE. Once it is up it joins, and the app asks you to approve it to manage this cluster."
+  say "the machine of its own, $hname (VM $hid, $hvm), is starting on $BRIDGE. Once it is up it joins, and the app asks you to approve it to manage this cluster."
 else
   say "no machine of its own was asked for"
 fi

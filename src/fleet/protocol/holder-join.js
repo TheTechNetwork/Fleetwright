@@ -26,6 +26,47 @@ export const HOLDER_SECRET_RE = /^[0-9a-f]{64}$/;
 export const HOLDER_PROOF_RE = /^[0-9a-f]{64}$/;
 /** The name the coordinator gives a pool's own machine. */
 export const HOLDER_ID_RE = /^holder-[0-9a-f]{6}$/;
+
+/**
+ * WHAT A POOL'S OWN MACHINE IS CALLED ON ITS HYPERVISOR: its fleet name with
+ * the hypervisor's mark before it, `fw-xo-holder-d27a71` in Xen Orchestra and
+ * `fw-pve-holder-e3352d` on Proxmox VE. Asked for by the owner, who could not
+ * tell which VM on a hypervisor was which holder in the fleet: a bare
+ * `holder-…` among a hypervisor's VMs said neither that Fleetwright made it
+ * nor which kind of hypervisor it held. Only the hypervisor's display name
+ * changes: the fleet name, the machine's hostname and everything the fleet
+ * calls it stay `holder-…`, the name the coordinator gave and the pin was
+ * bound to. docs/hypervisors.md, "A machine of its own".
+ */
+export const HOLDER_VM_PREFIX = Object.freeze({ xo: 'fw-xo-', proxmox: 'fw-pve-' });
+
+/**
+ * The VM's name for a fleet name, on that kind of hypervisor.
+ *
+ * @param {string} hostId @param {'xo'|'proxmox'} kind
+ */
+export function holderVmName(hostId, kind) {
+  if (!HOLDER_ID_RE.test(hostId)) throw new Error(`${hostId} is not a name the coordinator gives a pool's own machine`);
+  return `${HOLDER_VM_PREFIX[kind]}${hostId}`;
+}
+
+/**
+ * THE FLEET NAME OF A HOLDER'S VM, from either name it can have: the bare
+ * `holder-…` every one was made with before the convention, and the
+ * hypervisor's own form since. Null for anything else, which is a label
+ * somebody gave it and never a host the fleet may retire by: a removed
+ * report carries the fleet name and nothing else (core.js, #onHolderRemoved).
+ * The other hypervisor's mark is not this one's: `fw-pve-` on a Xen
+ * Orchestra VM is a label too.
+ *
+ * @param {unknown} name @param {'xo'|'proxmox'} kind
+ * @returns {string|null}
+ */
+export function holderOfVm(name, kind) {
+  const s = String(name ?? '');
+  const bare = s.startsWith(HOLDER_VM_PREFIX[kind]) ? s.slice(HOLDER_VM_PREFIX[kind].length) : s;
+  return HOLDER_ID_RE.test(bare) ? bare : null;
+}
 /** The whole SHA-256 of a box key, hex (src/fleet/minter/vault.js, boxKeyHash). */
 export const KEY_HASH_RE = /^[0-9a-f]{64}$/;
 

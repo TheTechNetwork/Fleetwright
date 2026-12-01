@@ -803,11 +803,16 @@ test('the look says the cluster’s own machine, and the box that is it says so'
   try {
     pve.state.vms.set(150, { vmid: 150, node: 'pve1', name: 'holder-0a0b0c', template: 0, tags: 'fleetwright-holder', status: 'running', pool: null, config: {} });
     pve.state.vms.set(151, { vmid: 151, node: 'pve1', name: 'planted', template: 0, tags: 'fleetwright-holder', status: 'running', config: {} });
+    // BY ITS FLEET NAME, the one Machines lists it under, whichever name its
+    // VM has: the bare one from before the convention, `fw-pve-` and the
+    // fleet name since. A name somebody gave it is still the machine there.
+    pve.state.vms.set(152, { vmid: 152, node: 'pve2', name: 'fw-pve-holder-0d0e0f', template: 0, tags: 'fleetwright-holder', status: 'stopped', pool: null, config: {} });
+    pve.state.vms.set(153, { vmid: 153, node: 'pve2', name: 'my holder', template: 0, tags: 'fleetwright-holder', status: 'stopped', pool: null, config: {} });
     const pools = new PvePools({ now: () => NOW, ...fast });
     pools.adopt(vaultWith(recordFor(pve.address, certs.ca)));
     await pools.refresh();
     const [seen] = pools.report();
-    assert.deepEqual(seen.holders.map((/** @type {any} */ h) => [h.name, h.running]), [['holder-0a0b0c', true]]);
+    assert.deepEqual(seen.holders.map((/** @type {any} */ h) => [h.name, h.running]), [['holder-0a0b0c', true], ['holder-0d0e0f', false], ['my holder', false]]);
     assert.equal(seen.holder, undefined, 'only the box that is the cluster’s own machine says it is');
     const it = new PvePools({ now: () => NOW, holderFor: pve.address, ...fast });
     it.adopt(vaultWith(recordFor(pve.address, certs.ca)));

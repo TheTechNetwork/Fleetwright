@@ -132,7 +132,7 @@ import { EDGE, EDGE_HA, GROUP_PREFIX, LAB, MAX_GROUPS, edgeLabsOf, ensureEdge, e
 import { VM_IMAGE, IMAGES, IMAGE_CHANNELS, ensureImage, removeImage, imageKeyOf, imageChannelOf, isFleetImage } from './vm-image.js';
 import { ensureHolder, isHolder } from './xo-holder.js';
 import { FLEET_SET, setsOf } from './xo-made.js';
-import { HOLDER_SECRET_RE } from '../protocol/holder-join.js';
+import { HOLDER_SECRET_RE, holderOfVm } from '../protocol/holder-join.js';
 import { clearExposed, exposedOn, keptFor, newWatch, watchOf } from './edge-credentials.js';
 import { DEFAULT_ADMIN, INSTALLER, MIN_ADMIN_PASSWORD, STAGES, jobDir, openPool, prepareInstaller, readPool, runInstaller, sshProbe } from './xo-deploy.js';
 import { addToDisk, findXoVm, protectXoVm, startXoVm, stopXoVm, waitForXo } from './xo-watchdog.js';
@@ -3198,10 +3198,14 @@ export function inventoryOf(ctx, set) {
     // along: `stable` or `rolling`.
     channel: imageChannelOf(t),
   }));
-  // Each pool's own machine, by pool and name, and whether it is up.
+  // Each pool's own machine, by pool and name, and whether it is up. The
+  // name is the fleet's, the one Machines lists it under, from either name
+  // its VM has (`fw-xo-` before it or not, holder-join.js, holderOfVm): the
+  // phone says "Replacing holder-d27a71", which is the row the person came
+  // from. A VM somebody renamed keeps the label it has.
   const holders = (ctx.holders || []).map((/** @type {any} */ v) => ({
     pool: v.$pool ? String(v.$pool) : null,
-    name: String(v.name_label || '').slice(0, 80),
+    name: holderOfVm(v.name_label, 'xo') ?? String(v.name_label || '').slice(0, 80),
     running: v.power_state === 'Running',
   }));
   return {
