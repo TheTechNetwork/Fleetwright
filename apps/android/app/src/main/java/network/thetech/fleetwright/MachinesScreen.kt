@@ -747,6 +747,16 @@ private fun MachinePage(
     // Whether the one explanation on this page, under the grants, is open.
     // Closed by default: it is the mechanism, read once.
     var howGrantsWork by remember { mutableStateOf(false) }
+    // WHAT APT KEEPS BACK, from the last Check (HeldPackages.kt). Kept here
+    // and not on the machine, because the snapshot a reload reads carries
+    // neither, and a reload after any action would otherwise take the line
+    // away. Null until a Check says, and null is said as nothing.
+    var held by remember(hostId) { mutableStateOf<List<Fleet.HeldPackage>?>(null) }
+    var heldPlan by remember(hostId) { mutableStateOf<Fleet.HeldPlan?>(null) }
+    // The plan the confirmation is showing, and the host's sentence when it
+    // was reopened because the plan had changed. Null is closed.
+    var confirmingHeld by remember { mutableStateOf<Fleet.HeldPlan?>(null) }
+    var heldSaid by remember { mutableStateOf<String?>(null) }
 
     /** Re-read this machine from the fleet. A failure keeps what was there. */
     suspend fun reload() {
@@ -788,10 +798,50 @@ private fun MachinePage(
                     setLabels = set.sorted()
                 }
                 r.channel?.let { now -> host = host?.let { it.copy(channel = now, channelPinned = r.channelPinned) } }
-                r.waiting?.let { w -> host = host?.let { withWaiting(it, w) } }
+                r.waiting?.let { w ->
+                    host = host?.let { withWaiting(it, w) }
+                    // A Check answers these afresh, null included.
+                    held = w.held
+                    heldPlan = w.heldPlan
+                }
             }
             busy = false
             onChanged()
+        }
+    }
+
+    /**
+     * Upgrade the held packages, as the plan the person just confirmed.
+     *
+     * THE PLAN CHANGED: the host refused, ran nothing, and sent the plan as it
+     * is now beside its sentence. The confirmation stays open and shows that
+     * plan under that sentence, for the person to decide again; a yes to the
+     * old plan is never turned into a yes to the new one. Anything else
+     * closes it, and the reply is said on the page as every action's is.
+     * Done, the line goes until the next Check says what is still held.
+     */
+    fun upgradeHeld(plan: Fleet.HeldPlan) {
+        run { fleet ->
+            val r = try {
+                fleet.upgrade(hostId, held = plan.id)
+            } catch (e: Exception) {
+                confirmingHeld = null
+                throw e
+            }
+            val now = if (r.ok) null else (r.heldPlan ?: r.waiting?.heldPlan)
+            if (now != null && now.id != plan.id) {
+                heldPlan = now
+                heldSaid = r.text.said().ifEmpty { null }
+                confirmingHeld = now
+            } else {
+                confirmingHeld = null
+                heldSaid = null
+                if (r.ok) {
+                    held = null
+                    heldPlan = null
+                }
+            }
+            r
         }
     }
 
@@ -803,6 +853,18 @@ private fun MachinePage(
         run { it.labels(hostId, add = wanted) }
     }
 
+    confirmingHeld?.let { plan ->
+        HeldConfirmPage(
+            plan = plan,
+            said = heldSaid,
+            busy = busy,
+            onConfirm = { upgradeHeld(plan) },
+            onDismiss = {
+                confirmingHeld = null
+                heldSaid = null
+            },
+        )
+    }
     if (poolPage) VmMachinePage(settings, hostId, onDismiss = { poolPage = false })
     if (bootPage) BootLogsPage(settings, hostId, onDismiss = { bootPage = false })
     if (confirmingRevoke) {
@@ -968,7 +1030,21 @@ private fun MachinePage(
                 // ONLY WHERE IT WOULD WORK. Null is cannot tell (an older host) and
                 // keeps the button; the box's own refusal explains.
                 if (h.systemPending && h.grantUpgrades != false && actsOnBox) {
-                    QuietButton("Apply upgrade", enabled = !busy, onClick = { run { it.upgrade(hostId, apply = true) } })
+                    QuietButton("Apply system upgrade", enabled = !busy, onClick = { run { it.upgrade(hostId, apply = true) } })
+                }
+                // WHAT APPLY SYSTEM UPGRADE LEAVES, said where it is offered,
+                // so the count above is not a promise the button cannot keep
+                // (C-5). Nothing where the host could not tell. Upgrading them
+                // is offered only with a plan to show and where the machine
+                // takes upgrades from the app (C-2): the plan arrives in the
+                // same reply as the grants, so true is the machine saying yes.
+                HeldWords.line(held)?.let { Hint(it) }
+                val plan = heldPlan
+                if (plan != null && h.grantUpgrades == true && actsOnBox) {
+                    QuietButton(HeldWords.BUTTON, enabled = !busy, onClick = {
+                        heldSaid = null
+                        confirmingHeld = plan
+                    })
                 }
                 // WHAT THIS MACHINE ALLOWS FROM THE APP, said only when it is
                 // off: the allowed case is the ordinary one and not news. Said

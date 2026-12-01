@@ -1050,7 +1050,41 @@ class Fleet(
         val grantReboot: Boolean? = null,
         /** What the last update left undone, as the frame's `updates.incomplete`. */
         val incomplete: String? = null,
+        /**
+         * The packages apt keeps back, which Apply system upgrade never
+         * installs: `waiting.system.held`. NULL IS CANNOT TELL (the host could
+         * not simulate the upgrade, or is too old to say) and the page then
+         * says nothing about held packages; `[]` is none held.
+         */
+        val held: List<HeldPackage>? = null,
+        /**
+         * What upgrading them would do, exactly, and its id: what the
+         * confirmation lists and what `upgrade` with `held` sends back. Null
+         * when nothing is held or the host could not read the plan, and then
+         * there is nothing to confirm and no button (C-2).
+         */
+        val heldPlan: HeldPlan? = null,
     )
+
+    /** One package apt keeps back, as `waiting.system.held` lists it. */
+    data class HeldPackage(val name: String, val from: String?, val to: String?)
+
+    /**
+     * What upgrading the held packages would do, as the host simulated it.
+     *
+     * @property id the plan's id, 16 hex characters: the host refuses an
+     *   upgrade whose plan is no longer this one, so what a person confirmed
+     *   is what runs, or nothing does.
+     */
+    data class HeldPlan(
+        val id: String,
+        val install: List<HeldStep>,
+        val upgrade: List<HeldStep>,
+        val remove: List<HeldStep>,
+    )
+
+    /** One line of a [HeldPlan]: `to` on an install, `from` on a remove, both on an upgrade. */
+    data class HeldStep(val name: String, val from: String?, val to: String?)
 
     /** One Proxmox VE machine a box made, and how its join went, as the box kept it. */
     data class BootMachine(val name: String, val address: String?, val at: Long?, val reading: Boolean, val joined: Boolean)
@@ -1150,6 +1184,13 @@ class Fleet(
          * Apply button, because the button reads the row.
          */
         val waiting: Waiting? = null,
+        /**
+         * The held-package plan as it is now, beside a refusal of `upgrade`
+         * with `held`: the plan changed between the person's look and their
+         * yes, so nothing ran, and this is what to ask them again with.
+         * Null on every other reply.
+         */
+        val heldPlan: HeldPlan? = null,
         /**
          * Which machine answered, when the coordinator says. `xosetup` names
          * it on every phase, so the screen can say where the setup is running
@@ -2738,9 +2779,21 @@ class Fleet(
             host = host,
         )
 
-    /** What the OS has waiting, and optionally install it. */
-    suspend fun upgrade(host: String, apply: Boolean = false): Reply =
-        intent("upgrade", if (apply) mapOf("apply" to "yes") else emptyMap(), host = host)
+    /**
+     * What the OS has waiting, and optionally install it: [apply] for what
+     * apt upgrades by itself, or [held] for the packages it keeps back, with
+     * the id of the plan the person confirmed. Never both: the host refuses
+     * the pair.
+     */
+    suspend fun upgrade(host: String, apply: Boolean = false, held: String? = null): Reply =
+        intent(
+            "upgrade",
+            buildMap {
+                if (apply) put("apply", "yes")
+                if (!held.isNullOrBlank()) put("held", held)
+            },
+            host = host,
+        )
 
     /**
      * Reboot a box. Two steps: bare asks for a pin and names what will die;
@@ -4383,6 +4436,8 @@ class Fleet(
                             grantUpgrades = w.optJSONObject("grants")?.takeIf { it.has("upgrades") && !it.isNull("upgrades") }?.optBoolean("upgrades"),
                             grantReboot = w.optJSONObject("grants")?.takeIf { it.has("reboot") && !it.isNull("reboot") }?.optBoolean("reboot"),
                             incomplete = w.optString("incomplete")?.takeIf { it.isNotBlank() && it != "null" },
+                            held = parseHeld(sy),
+                            heldPlan = parseHeldPlan(sy?.optJSONObject("heldPlan")),
                         )
                     },
                     profiles = json.optJSONArray("profiles")?.let { a ->
@@ -4428,6 +4483,7 @@ class Fleet(
                     },
                     url = json.optString("url").takeIf { it.isNotBlank() && it != "null" },
                     sealed = json.optJSONObject("sealed"),
+                    heldPlan = parseHeldPlan(json.optJSONObject("heldPlan")),
                     hostId = json.optString("hostId").takeIf { it.isNotBlank() && it != "null" },
                     state = json.optString("state").takeIf { it.isNotBlank() && it != "null" },
                     detail = json.optString("detail").takeIf { it.isNotBlank() && it != "null" },
