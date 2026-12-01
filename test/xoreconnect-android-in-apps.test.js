@@ -120,12 +120,14 @@ test('Android: Reconnect on a lost pool’s notification opens the app, for an a
   // broadcast would run it with none.
   assert.ok(notice.includes('PendingIntent.getActivity('));
   assert.ok(!notice.includes('getBroadcast'), 'Reconnect is never a broadcast');
-  assert.match(notice, /if \(kind == LOST && data\["category"\] == CATEGORY\) \{\s*builder\.addAction\(0, ACTION_TITLE,/);
+  assert.match(notice, /if \(lost\(kind\) && data\["category"\] == CATEGORY\) \{\s*builder\.addAction\(0, ACTION_TITLE,/);
+  assert.match(notice, /fun lost\(kind: String\?\): Boolean = kind == LOST \|\| kind == STORAGE_LOST\n/);
   assert.ok(notice.includes('const val CATEGORY = "fleet.pool.reconnect"'));
   assert.ok(notice.includes('const val ACTION = "reconnect"'));
   assert.ok(notice.includes('const val ACTION_TITLE = "Reconnect"'));
   // One notification per pool, so the word it is back replaces the word it went.
-  assert.ok(notice.includes('val id = (data["name"]?.takeIf { it.isNotBlank() } ?: "$LOST-$address").hashCode()'));
+  assert.ok(notice.includes('val id = (data["name"]?.takeIf { it.isNotBlank() } ?: lostName(kind, address)).hashCode()'));
+  assert.ok(notice.includes('"${if (kind == STORAGE_LOST || kind == STORAGE_BACK) STORAGE_LOST else LOST}-$address"'));
   // Read before the answerable categories, which it is not one of.
   const messaging = fn(file('Messaging.kt'), 'override fun onMessageReceived(');
   assert.ok(messaging.indexOf('PoolNotice.handles(') > 0);
@@ -182,5 +184,101 @@ test('Android: the ongoing notification says the coordinator’s titles for a re
     assert.ok(reconnect.includes(`"${title}"`), `the notification says: ${title}`);
     // Once the coordinator picks them (RECONNECT_TITLES), they must be its words too.
     if (core.includes('RECONNECT_TITLES')) assert.ok(core.includes(`'${title}'`), `the coordinator says: ${title}`);
+  }
+});
+
+// ─── Storage: the same reconnect, then the pool's storage ────────────────────
+// Asked for: "Just like we have the reconnect watchdog for pools have
+// watchdog for hosts followed by sr[s]", and for storage "Both, and a button
+// too". The words are the ones both phones say; the arithmetic behind them
+// is run by XoReconnectTest.kt and ManageParityTest.kt.
+
+const bare = (/** @type {string} */ s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+
+test('Android: a PBD is read for whether it is plugged in, on which host, for which storage, and nothing else', () => {
+  const model = file('Manage.kt');
+  assert.match(model, /val objectTypes = listOf\([^)]*"PBD"\)/);
+  // The one function that reads a PBD names its fields, and only these.
+  const read = fn(model, 'fun connection(o: JSONObject): Connection?');
+  assert.deepEqual([...read.matchAll(/o\.opt\("([^"]+)"\)/g)].map((m) => m[1]), ['id', 'attached', 'host', 'SR']);
+  assert.match(model, /data class Connection\(val attached: Boolean\?, val host: String\?, val sr: String\?\)\n/);
+  assert.match(model, /"PBD" -> connection\(o\)\?\.let \{ connections\[id\] = it \}/);
+  // A PBD's device_config can hold a CHAP secret: no code on any path that
+  // reads, keeps, draws or sends what the pool's page read names it.
+  for (const name of ['Manage.kt', 'PoolPage.kt', 'PoolWatch.kt', 'XoReconnect.kt', 'HypervisorSheet.kt', 'PoolNotice.kt']) {
+    assert.doesNotMatch(bare(file(name)), /device_?config|other_?config/i, `${name} names a PBD's configuration`);
+  }
+});
+
+test('Android: a storage not connected on some hosts says so in words, and its page offers an admin Reconnect its storage', () => {
+  const page = file('PoolPage.kt');
+  const model = file('Manage.kt');
+  assert.ok(model.includes('fun storageOut(out: Int, of: Int) = "not connected on $out of $of host${if (of == 1) "" else "s"}"'));
+  assert.ok(model.includes('const val reconnectStorage = "Reconnect its storage"'));
+  // The row: the words lead, with `!` in the attention tone, so it reads the
+  // same with the colour gone; all plugged in, or cannot tell, as it was.
+  const row = fn(page, 'private fun ComponentRow(');
+  assert.match(row, /val unplugged = Manage\.storageWords\(c, s\)/);
+  assert.match(row, /unplugged != null -> "!" to Design\.Palette\.attention\.now/);
+  assert.match(row, /state = word \?: unplugged \?: Manage\.what\(c, s\)/);
+  // Its page: the state in words, then the one action, a quiet button, only
+  // once the pool has answered and only for an admin (XoReconnect.storageOffered).
+  const own = fn(page, 'private fun ComponentPage(');
+  assert.match(own, /Manage\.storageWords\(c, s\)\?\.let \{\s*Fact\("State", it, Design\.Palette\.attention\.now\)/);
+  assert.match(own, /val storageAsk = XoReconnect\.storageOffered\(admin, watch\.phase == PoolWatch\.Phase\.Live, Manage\.storageWords\(c, s\) != null\)/);
+  assert.match(own, /watch\.phase != PoolWatch\.Phase\.Live -> Hint\(Manage\.Words\.notConnected\)[\s\S]*?storageAsk && onReconnectStorage != null -> QuietButton\(Manage\.Words\.reconnectStorage, onClick = onReconnectStorage\)/);
+  assert.match(fn(file('XoReconnect.kt'), 'fun storageOffered('), /admin == true && loaded && unplugged/);
+  // It opens the pool's reconnect, for storage.
+  const machines = file('MachinesScreen.kt');
+  assert.match(machines, /onReconnectStorage = \{ reconnectVia = null; reconnectStorage = true; reconnectFor = address \}/);
+  assert.match(machines, /HypervisorSheet\(settings, reconnectFor = pool, via = reconnectVia, storage = reconnectStorage,/);
+});
+
+test('Android: a reconnect opened for storage goes only to a machine that plugs storage in, said before anything is sealed', () => {
+  const reconnect = file('XoReconnect.kt');
+  assert.ok(reconnect.includes('const val STORAGE = "reconnect-storage"'));
+  assert.ok(reconnect.includes('fun storageTooOld(machine: String) = "$machine can reconnect servers but not storage yet. Update it, or choose another."'));
+  const sheet = file('HypervisorSheet.kt');
+  const begin = fn(sheet, 'fun begin(');
+  const check = begin.indexOf('reconnect && storage && XoReconnect.STORAGE !in setup.can ->');
+  assert.ok(check > begin.indexOf('reconnect && XoReconnect.SIGNIN !in setup.can ->'), 'begin checks for storage after the sign-in binding');
+  for (const later of ['XoSetup.verifyKeySig(', 'approval == PhoneVault.Approval.APPROVED -> run(pending)', 'else -> unvouched = pending']) {
+    assert.ok(begin.indexOf(later) > check, `the storage check comes before ${later}`);
+  }
+  assert.match(begin.slice(check), /refusal = XoReconnect\.storageTooOld\(hostId\)\s*runCatching \{ fleet\.xosetup\("cancel", job = setup\.job\) \}/);
+  const run = fn(sheet, 'suspend fun runReconnect(');
+  assert.match(run, /if \(storage && XoReconnect\.STORAGE !in p\.setup\.can\) \{\s*password = ""\s*refusal = XoReconnect\.storageTooOld\(p\.hostId\)\s*return\s*\}/);
+  assert.ok(run.indexOf('XoReconnect.STORAGE !in p.setup.can') < run.indexOf('XoReconnect.sealSignIn('));
+  // A storage-lost push's Reconnect is a reconnect for storage too.
+  assert.match(file('PoolNotice.kt'), /storage = reconnect && kind == STORAGE_LOST\)/);
+  assert.match(file('MachinesScreen.kt'), /reconnectFor = tap\.address\s*reconnectStorage = tap\.storage/);
+});
+
+test('Android: what was done to each storage connection is listed in words, after the servers', () => {
+  const reconnect = file('XoReconnect.kt');
+  for (const words of ['"plugged in again"', '"could not be plugged in: $it"', '"left: its host is down"', '"left: storage in maintenance mode"']) {
+    assert.ok(reconnect.includes(words), `the outcome says ${words}`);
+  }
+  // Each as the machine seals it: the storage's name, the host's, the action.
+  const parse = fn(reconnect, 'fun parse(');
+  assert.match(parse, /json\.optJSONArray\("storage"\)/);
+  for (const key of ['sr', 'host', 'action', 'error']) assert.ok(parse.includes(`text(p, "${key}")`), key);
+  for (const raw of ['plugged', 'failed', 'left-host-down', 'left-maintenance']) assert.ok(reconnect.includes(`("${raw}")`), raw);
+  const outcome = fn(file('HypervisorSheet.kt'), 'private fun ReconnectOutcome(');
+  assert.ok(outcome.indexOf('XoReconnect.plugLine(p)') > outcome.indexOf('XoReconnect.serverLine(s)'));
+  assert.match(outcome, /r\.storage\?\.takeIf \{ it\.isNotEmpty\(\) \}\?\.let \{ plugs ->\s*SectionHead\(Manage\.Words\.heading\(Manage\.Kind\.SR\)\)/);
+  assert.match(outcome, /color = if \(XoReconnect\.plugFailed\(p\)\) Design\.Palette\.bad\.now else Design\.Palette\.ink\.now/);
+});
+
+test('Android: storage-lost and storage-back are drawn as a pool’s are, with Reconnect on the lost one for an admin', () => {
+  const notice = file('PoolNotice.kt');
+  assert.ok(notice.includes('const val STORAGE_LOST = "storage-lost"'));
+  assert.ok(notice.includes('const val STORAGE_BACK = "storage-back"'));
+  assert.match(notice, /fun handles\(kind: String\?\): Boolean = kind == LOST \|\| kind == BACK \|\| kind == STORAGE_LOST \|\| kind == STORAGE_BACK\n/);
+  // Once the coordinator sends them, under the same category and names.
+  const core = readFileSync(new URL('../src/fleet/coordinator/core.js', import.meta.url), 'utf8');
+  if (core.includes('storage-lost')) {
+    assert.ok(core.includes("'storage-back'"), 'the coordinator sends storage-back by another name');
+    assert.ok(core.includes('storage-lost-'), 'the coordinator names them another way');
   }
 });

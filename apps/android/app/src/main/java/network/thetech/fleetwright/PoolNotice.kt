@@ -13,8 +13,12 @@ import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import java.security.SecureRandom
 
-/** Where a pool's notification goes when tapped: its page, or, from Reconnect, the reconnect for its address on the machine that noticed. */
-data class PoolTap(val address: String, val hostId: String?, val reconnect: Boolean)
+/**
+ * Where a pool's notification goes when tapped: its page, or, from Reconnect,
+ * the reconnect for its address on the machine that noticed. [storage] is a
+ * reconnect for storage, from a `storage-lost` push.
+ */
+data class PoolTap(val address: String, val hostId: String?, val reconnect: Boolean, val storage: Boolean = false)
 
 /**
  * A pool whose servers Xen Orchestra lost, and the word that it is back.
@@ -29,6 +33,14 @@ data class PoolTap(val address: String, val hostId: String?, val reconnect: Bool
  * Reconnect on it. When the pool shows again, `kind: "pool-back"` comes under
  * the same `name` and replaces the first, with no action: there is nothing
  * left to do.
+ *
+ * STORAGE THE SAME WAY. When a storage repository has stayed unplugged on
+ * some of its hosts for fifteen minutes, the coordinator pushes
+ * `storage-lost` (its name `storage-lost-<address>`), with Reconnect for an
+ * admin under the same category, and `storage-back` under the same name when
+ * it is connected on all its hosts again. Drawn here as the pool's are, under
+ * the coordinator's words; Reconnect opens the reconnect for storage, and a
+ * tap on the body opens the pool's page.
  *
  * RECONNECT OPENS THE APP. It is an activity PendingIntent, never a
  * broadcast: what it starts is the admin sign-in opened with a fingerprint
@@ -49,6 +61,8 @@ internal object PoolNotice {
 
     const val LOST = "pool-lost"
     const val BACK = "pool-back"
+    const val STORAGE_LOST = "storage-lost"
+    const val STORAGE_BACK = "storage-back"
 
     /** The category an admin's lost-pool push carries, and the one action under it. */
     const val CATEGORY = "fleet.pool.reconnect"
@@ -69,17 +83,25 @@ internal object PoolNotice {
     private val random = SecureRandom()
 
     /** Whether a push is one of these. */
-    fun handles(kind: String?): Boolean = kind == LOST || kind == BACK
+    fun handles(kind: String?): Boolean = kind == LOST || kind == BACK || kind == STORAGE_LOST || kind == STORAGE_BACK
+
+    /** Whether it says something went: the only kind Reconnect is drawn on, or a tap reconnects from. */
+    fun lost(kind: String?): Boolean = kind == LOST || kind == STORAGE_LOST
+
+    /** The name the lost one and the back one share, when the push carries none. */
+    private fun lostName(kind: String, address: String): String =
+        "${if (kind == STORAGE_LOST || kind == STORAGE_BACK) STORAGE_LOST else LOST}-$address"
 
     /**
      * A tap from a notification's extras, or null when it is not one of
-     * these. Reconnect only from a lost pool's button: a pool that is back,
-     * or a body tap, opens its page.
+     * these. Reconnect only from a lost pool's or lost storage's button: one
+     * that is back, or a body tap, opens the pool's page.
      */
     fun tap(kind: String?, address: String?, hostId: String?, action: String?): PoolTap? {
         if (!handles(kind)) return null
         val where = address?.takeIf { XoSetup.ADDRESS_RE.matches(it) } ?: return null
-        return PoolTap(where, hostId?.takeIf { it.isNotBlank() }, reconnect = kind == LOST && action == ACTION)
+        val reconnect = lost(kind) && action == ACTION
+        return PoolTap(where, hostId?.takeIf { it.isNotBlank() }, reconnect = reconnect, storage = reconnect && kind == STORAGE_LOST)
     }
 
     /**
@@ -100,13 +122,14 @@ internal object PoolNotice {
 
         context.getSystemService(NotificationManager::class.java)?.createNotificationChannel(
             NotificationChannel(CHANNEL, "Pools", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "A pool Xen Orchestra stopped showing, and when it shows again."
+                description = "A pool Xen Orchestra stopped showing, or storage it lost, and when it is back."
             },
         )
 
         // ONE PER POOL, by name: `pool-lost-<address>` for both, so the word
-        // that it is back replaces the word that it went.
-        val id = (data["name"]?.takeIf { it.isNotBlank() } ?: "$LOST-$address").hashCode()
+        // that it is back replaces the word that it went; its storage's are
+        // `storage-lost-<address>`, beside it.
+        val id = (data["name"]?.takeIf { it.isNotBlank() } ?: lostName(kind, address)).hashCode()
         val words = body?.takeIf { it.isNotBlank() }.orEmpty()
         val nonce = issue(context)
         val builder = NotificationCompat.Builder(context, CHANNEL)
@@ -117,10 +140,10 @@ internal object PoolNotice {
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setAutoCancel(true)
             .setContentIntent(openIntent(context, kind, address, hostId, id, nonce, action = null))
-        // THE BUTTON ONLY WHERE IT CAN BE PRESSED (C-2): a lost pool, pushed
-        // to an admin. A member could not run it, and a pool that is back
-        // has nothing to reconnect.
-        if (kind == LOST && data["category"] == CATEGORY) {
+        // THE BUTTON ONLY WHERE IT CAN BE PRESSED (C-2): a lost pool or lost
+        // storage, pushed to an admin. A member could not run it, and one
+        // that is back has nothing to reconnect.
+        if (lost(kind) && data["category"] == CATEGORY) {
             builder.addAction(0, ACTION_TITLE, openIntent(context, kind, address, hostId, id, nonce, action = ACTION))
         }
         NotificationManagerCompat.from(context).notify(id, builder.build())

@@ -372,4 +372,60 @@ class ManageParityTest {
         assertEquals(checked, words.keys().asSequence().toSet())
         assertFalse(checked.isEmpty())
     }
+
+    /**
+     * A STORAGE NOT CONNECTED ON SOME OF ITS HOSTS, said from its PBDs, and a
+     * PBD kept as its three fields and nothing else: the table's pbd-3 carries
+     * a device_config, which can hold a CHAP secret, and the Connection it
+     * becomes is equal to one built from the three alone, so nothing else
+     * rode along. A storage naming a PBD the token cannot see says nothing.
+     */
+    @Test
+    fun `a storage says how many of its hosts it is not connected on, from its PBDs alone`() {
+        val storage = table.getJSONObject("storage")
+        val s = snapshot()
+        val rows = storage.getJSONArray("rows")
+        assertTrue(rows.length() > 0)
+        for (i in 0 until rows.length()) {
+            val want = rows.getJSONObject(i)
+            val c = component(s, want.getString("id"))
+            assertEquals("${c.id} says", opt(want, "says"), Manage.storageWords(c, s))
+        }
+        val kept = storage.getJSONObject("kept")
+        val pbd = (0 until table.getJSONArray("objects").length()).map { table.getJSONArray("objects").getJSONObject(it) }
+            .first { it.getString("id") == kept.getString("id") }
+        assertTrue("the table's PBD carries what must be dropped", pbd.has("device_config"))
+        assertEquals(Manage.Connection(kept.getBoolean("attached"), kept.getString("host"), kept.getString("sr")), Manage.connection(pbd))
+        assertEquals(Manage.connection(pbd), s.connections[kept.getString("id")])
+
+        val words = storage.getJSONObject("words")
+        assertEquals(words.getString("reconnectStorage"), Manage.Words.reconnectStorage)
+        val out = words.getJSONArray("storageOut")
+        for (i in 0 until out.length()) {
+            val c = out.getJSONArray(i)
+            assertEquals(c.getString(2), Manage.Words.storageOut(c.getInt(0), c.getInt(1)))
+        }
+        assertEquals(setOf("reconnectStorage", "storageOut"), words.keys().asSequence().toSet())
+    }
+
+    /** Cannot tell is not unplugged: a PBD whose state was not sent, or that went, takes the claim away (C-5). */
+    @Test
+    fun `a storage whose connections cannot all be told says nothing about them`() {
+        val nas = { s: Manage.Snapshot -> component(s, "sr-2") }
+        val unsaid = snapshot().applying(
+            "all",
+            JSONObject().put("type", "enter").put("items", JSONObject().put("pbd-3", JSONObject().put("type", "PBD").put("id", "pbd-3").put("host", "host-2").put("SR", "sr-2"))),
+        )!!
+        assertNull(Manage.storageWords(nas(unsaid), unsaid))
+        val gone = snapshot().applying("all", JSONObject().put("type", "exit").put("items", JSONObject().put("pbd-3", JSONObject())))!!
+        assertNull(Manage.storageWords(nas(gone), gone))
+        // Plugged in again, as Xen Orchestra pushes it: the row is as it was.
+        val back = snapshot().applying(
+            "all",
+            JSONObject().put("type", "enter").put("items", JSONObject().put("pbd-3", JSONObject().put("type", "PBD").put("id", "pbd-3").put("attached", true).put("host", "host-2").put("SR", "sr-2"))),
+        )!!
+        assertNull(Manage.storageWords(nas(back), back))
+        // And a host or a VM never has storage words.
+        assertNull(Manage.storageWords(component(snapshot(), "host-2"), snapshot()))
+    }
 }
