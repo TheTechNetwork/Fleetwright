@@ -212,3 +212,55 @@ test('the counts travel as data, so a screen sizes its own ceremony', () => {
   assert.equal(typeof empty.reboot.pinRequired, 'boolean');
   assert.equal(empty.reboot.hostname, os.hostname());
 });
+
+test('the name the sidecar says this box has reaches the reboot, through the hub', async (t) => {
+  // THE BOUNDARY THE NAME CROSSES. reboot() took a fleet name and accepted it,
+  // and the hub read that name from the sidecar's state directory, which is
+  // 0700 and the sidecar's own: on a real box the hub found nothing there,
+  // fell back to the kernel hostname, and RPI-7550-ARM refused the reboot its
+  // phone confirmed as rpi-7550. The sidecar now says the name with the
+  // reboot (sidecar.js). Driven through the real HTTP adapter on the
+  // sidecar's token, and only ever with a wrong name, so nothing here can
+  // reach the command that reboots: the refusal names the box both ways,
+  // which is the name having arrived.
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const path = await import('node:path');
+  const { HttpAdapter } = await import('../src/adapters/http.js');
+  const { ensureApiToken, ensureSidecarToken } = await import('../src/core/api-token.js');
+  const stateDir = mkdtempSync(path.join(os.tmpdir(), 'reboot-name-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const cfg = /** @type {any} */ ({
+    stateDir, bind: '127.0.0.1', port: 0, token: '', hostname: os.hostname(), workdir: path.join(stateDir, 'work'),
+    maxSessions: 5, loginEnabled: true, sandbox: false, sandboxCredentialsFile: '', systemReboot: true, runUser: 'agent',
+  });
+  // A session running, so the box asks for its pin and a wrong name is the
+  // only thing this test ever sends with it.
+  const sessions = /** @type {any} */ ({ list: async () => [{ name: 'cc-brave-otter', status: 'running' }], running: () => [], binned: () => [] });
+  const login = /** @type {any} */ ({ status: () => ({ loggedIn: true }), isPending: () => false, pending: null });
+  const adapter = new HttpAdapter(cfg, { sessions, login, token: ensureApiToken(cfg), sidecarToken: ensureSidecarToken(cfg) });
+  await adapter.start();
+  t.after(() => adapter.server?.close());
+  const port = /** @type {any} */ (adapter.server).address().port;
+  const send = async (/** @type {Record<string, unknown>} */ body) => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/command`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${ensureSidecarToken(cfg)}` },
+      body: JSON.stringify({ actor: 'fleet:a@b.com', via: 'fleet', ...body }),
+    });
+    return { status: r.status, body: /** @type {any} */ (await r.json()) };
+  };
+
+  cancelReboot();
+  const first = await send({ command: '/reboot', fleetName: 'rpi-7550' });
+  const pin = /\/reboot (\d{6})/.exec(first.body.text)?.[1];
+  assert.ok(pin, first.body.text);
+  const wrong = await send({ command: `/reboot ${pin} some-other-box`, fleetName: 'rpi-7550' });
+  assert.equal(wrong.body.ok, false);
+  assert.match(wrong.body.text, new RegExp(`This box is ${os.hostname()} \\(rpi-7550 in the fleet\\), not some-other-box`));
+
+  // Checked for its form like every field beside a command, and not quoted back.
+  const bad = await send({ command: '/reboot', fleetName: 'rpi 7550; reboot' });
+  assert.equal(bad.status, 400);
+  assert.match(bad.body.text, /fleetName is not in the form this accepts/);
+  cancelReboot();
+});

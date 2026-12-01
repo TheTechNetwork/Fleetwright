@@ -1853,6 +1853,13 @@ export class Sidecar {
       // app is displaying. FLEETWRIGHT_LABELS is in this process's environment
       // and in no other, which is why it has to travel.
       if (intent.verb === 'labels') meta.hostLabels = this.givenLabels.join(',');
+      // THE NAME THIS BOX HAS IN THE FLEET, for a reboot, whose last step is
+      // that name typed back. The hub reads it from the name the coordinator
+      // assigned, in this process's state directory, which is 0700 and this
+      // process's own: the hub cannot open it, fell back to the kernel's
+      // hostname, and refused every reboot from a phone with "This box is
+      // RPI-7550-ARM, not rpi-7550". The name is this process's to say.
+      if (intent.verb === 'reboot') meta.fleetName = this.hostId;
       // FROM THE FLEET, said on every line built from an intent, so the hub
       // holds a start to the operator's FLEETWRIGHT_SKIP_PERMISSIONS off even
       // where this process still holds the operator's token, which the hub

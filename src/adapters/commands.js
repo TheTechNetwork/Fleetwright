@@ -64,6 +64,9 @@
  * @property {string} [ticket]     a coordinator-minted dispatch ticket, for
  *   `/provision`. A credential, so it travels as a field rather than on the
  *   command line — see src/core/redact.js for why that distinction exists
+ * @property {string} [fleetName]  the name this box has in the fleet, as the
+ *   sidecar says it with a reboot: held in the sidecar's own state directory,
+ *   which this process cannot read
  * @property {string[]} [hostLabels] what the sidecar says this box is already
  *   labelled — FLEETWRIGHT_LABELS plus what the machine derived. Carried as a
  *   field because FLEETWRIGHT_LABELS is in the SIDECAR's environment and
@@ -2804,13 +2807,19 @@ export const COMMANDS = {
       'Every running session dies — a reboot takes the tmux server with it.',
     run: async (ctx, args) => {
       const running = (await ctx.sessions.list()).filter((s) => s.status === 'running').map((s) => s.name);
-      // THE NAME THE APPS SHOW, so the confirmation they send is accepted. The
-      // hub does not read the sidecar's env and so does not know this box's
-      // fleet name on its own (see update's hostKey); reboot.js says why the
-      // name matters. A box that cannot read it keeps the kernel hostname
-      // alone, which is what every box had before.
-      let fleetName = null;
-      try { fleetName = sidecarConfig().hostId ?? null; } catch { /* a checkout with no sidecar config: hostname alone */ }
+      // THE NAME THE APPS SHOW, so the confirmation they send is accepted;
+      // reboot.js says why the name matters. The sidecar says it with the
+      // reboot (http.js, `fleetName`), because the name the coordinator
+      // assigned is kept in the sidecar's state directory, which is 0700 and
+      // the sidecar's own: read from here it was not there, the lookup fell
+      // back to the kernel hostname, and a box called RPI-7550-ARM refused
+      // every reboot its phone confirmed as rpi-7550. Read from the sidecar's
+      // config only when no sidecar said it (a command typed on this box). A
+      // box that knows neither keeps the kernel hostname alone.
+      let fleetName = typeof ctx.fleetName === 'string' && ctx.fleetName ? ctx.fleetName : null;
+      if (!fleetName) {
+        try { fleetName = sidecarConfig().hostId ?? null; } catch { /* a checkout with no sidecar config: hostname alone */ }
+      }
       const r = reboot(ctx.cfg, args, { actor: ctx.actor, sessions: running, fleetName });
       // THE COUNTS AS DATA, so a screen can size its own ceremony rather than
       // reading a number out of the sentence. An empty host asks for a
