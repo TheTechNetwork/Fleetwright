@@ -488,8 +488,12 @@ struct AddProxmoxView: View {
             let (status, out) = try await ProxmoxSSH.run(nodeKey, fingerprint: key, password: password, command: ProxmoxSSH.startCommand(coordinator: settings.coordinatorURL, vmids: trimmedVmids, options: options, holderJoin: holderJoin))
             if status == 0 {
                 // THE ONE MADE AGAIN goes from the fleet too, by the name the
-                // fleet gave it, so it does not stay listed as not reporting.
-                for name in replaced where name.range(of: "^holder-[0-9a-f]{6}$", options: .regularExpression) != nil {
+                // fleet gave it, so it does not stay listed as not reporting:
+                // its VM's name without the setup's mark, whichever name the
+                // VM had (`fw-pve-holder-…`, or the bare one from before), and
+                // nothing for a name somebody gave it.
+                let fleetNames = replaced.map { $0.hasPrefix(ProxmoxSSH.holderVMPrefix) ? String($0.dropFirst(ProxmoxSSH.holderVMPrefix.count)) : $0 }
+                for name in fleetNames where name.range(of: "^holder-[0-9a-f]{6}$", options: .regularExpression) != nil {
                     _ = try? await Fleet(settings: settings).revokeHost(name)
                 }
                 ProxmoxDirectHandoff.started(address: nodeKey, fingerprint: key, since: now, password: password)
