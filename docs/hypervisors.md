@@ -483,6 +483,25 @@ owner, so it does not sit under Machines as "not reporting" beside the new
 one. Asked for: "Recreating holder didn't delete old one", about a row the
 VM had already left behind.
 
+**Machines says which hypervisor each one holds.** Where another machine says
+who can start a session on it, its card and its page read *Holds Xen
+Orchestra at 10.10.10.230. Runs no sessions.*, or *Holds Proxmox VE at
+10.69.10.10:8006. Runs no sessions.* for a cluster's, and a calm one's row
+leads with the same words before what it runs: *healthy · holds Proxmox VE at
+10.69.10.10:8006 · main-956*. Asked: *"Which holder is for which
+hypervisor?"*, by an owner with one of each. The one that wanted a look was a
+card that said "Manages this pool", which names no pool, and the calm one was
+a row that drew only what it runs, as if it were any other machine. The
+snapshot sends the kind beside the address (`holdsKind`, `xo` or `proxmox`,
+from the same entry of its health as `holds`), to the person whose pool it is
+and nobody else. Anybody else, a machine that has not said, and a coordinator
+from before it read *Manages this pool. Runs no sessions.*, which is cannot
+tell (C-5); a coordinator that sent the address and no kind gives the address
+alone. A Proxmox VE cluster's machine marks its entry `holder` before its
+first look and while the cluster does not answer, as Xen Orchestra's always
+did: only a look that answered used to say it, so one cut off from its
+cluster stopped being named.
+
 **It holds nothing until your phone approves it.** Without the asking, it
 joins the fleet like any box, and the pool's token reaches it only as the
 `hypervisor:` vault item, once you approve its key on its page under Machines.
