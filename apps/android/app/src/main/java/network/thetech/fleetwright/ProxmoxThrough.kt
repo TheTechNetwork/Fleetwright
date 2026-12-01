@@ -452,7 +452,10 @@ internal fun ProxmoxThroughSheet(
                 if (found != null) {
                     SectionHead("Which machine sets it up")
                     XoDeploy.nobody(found, address.trim())?.let { Hint(it, color = Design.Palette.attention.now) }
-                    found.filter { it.ssh?.reachable == true }.forEach { p ->
+                    // A row for each machine that reached SSH and each that did
+                    // not, which says why; one that could not check or needs
+                    // an update is named in the sentence above instead.
+                    found.filter { it.ssh?.reachable != null }.forEach { p ->
                         if (XoDeploy.canInstall(p)) {
                             Row(
                                 Modifier
@@ -479,8 +482,11 @@ internal fun ProxmoxThroughSheet(
                                 }
                             }
                         } else {
-                            // Said, and not offered (C-2): it reached the node,
-                            // and cannot sign in to it from there.
+                            // Said, and not offered (C-2): it reached the node
+                            // and cannot sign in to it from there, or it did
+                            // not reach it and says why. Asked for: "The ssh
+                            // issue is in multiple pages like get storage and
+                            // networks in the proxmox page."
                             Text("${p.hostId} · ${XoWatchdog.describe(p)}", style = Design.Style.label, color = Design.Palette.attention.now)
                         }
                     }

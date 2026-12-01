@@ -338,7 +338,10 @@ internal fun XoDeploySheet(settings: Settings, startAddress: String, startProbes
                 if (found != null) {
                     SectionHead("Which machine installs it")
                     XoDeploy.nobody(found, address.trim())?.let { Hint(it, color = Design.Palette.attention.now) }
-                    found.filter { it.ssh?.reachable == true }.forEach { p ->
+                    // A row for each machine that reached SSH and each that did
+                    // not, which says why; one that could not check or needs
+                    // an update is named in the sentence above instead.
+                    found.filter { it.ssh?.reachable != null }.forEach { p ->
                         if (XoDeploy.canInstall(p)) {
                             Row(
                                 Modifier
@@ -369,7 +372,8 @@ internal fun XoDeploySheet(settings: Settings, startAddress: String, startProbes
                             }
                         } else {
                             // Said, and not offered (C-2): it reached the pool
-                            // master, and cannot install from there.
+                            // master and cannot install from there, or it did
+                            // not reach it and says why (XoDeploy.describe).
                             Text("${p.hostId} · ${XoDeploy.describe(p)}", style = Design.Style.label, color = Design.Palette.attention.now)
                         }
                     }
