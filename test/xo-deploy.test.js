@@ -483,10 +483,16 @@ test('the probe of an address with no Xen Orchestra reports its SSH host key, an
   assert.equal(found.ssh.reachable, true);
   assert.deepEqual(found.ssh.keys, [{ type: 'ssh-ed25519', fingerprint: pool.sshKey, sha256: pool.pin }]);
   assert.equal(found.ssh.deploy, found.ssh.missing.length === 0);
+  assert.equal('said' in found.ssh, false, 'a server that answered has no reason it was not reached');
+  // The HTTPS sentence alone said nothing of the SSH server a pool master
+  // is reached through, which is the half a watchdog or an install needs.
+  assert.match(found.text, /The SSH server at 127\.0\.0\.1:1 answered/);
   poolMaster({ unreachable: true });
   const none = await sshProbe(POOL_MASTER);
   assert.equal(none.ssh.reachable, false);
   assert.deepEqual(none.ssh.keys, []);
+  // Silent, said as silent, for the phone's row: never only "unreachable".
+  assert.equal(none.ssh.said, 'nothing answered in 5 seconds');
 });
 
 // A WATCHDOG JOB ON rpi-7550, 1 November 2026: the sheet said the machine had
@@ -518,6 +524,9 @@ test('a pool master that keeps turning SSH away is said in ssh-keyscan’s words
   // The probe says the same of it, in place of "nothing answered".
   const probed = await sshProbe(POOL_MASTER);
   assert.equal(probed.ssh.reachable, false);
+  // And carries the server's own words to the phone, beside the machine
+  // that heard them: refused is a server that is up, not one that is off.
+  assert.equal(probed.ssh.said, said);
   assert.equal(probed.text, `SSH at ${POOL_MASTER} would not talk to this machine: ssh-keyscan said “${said}”.`);
 });
 
