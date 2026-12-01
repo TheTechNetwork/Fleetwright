@@ -501,6 +501,14 @@ private fun needsALook(host: Fleet.FleetHost): Boolean =
  * one line; it is on the machine's page (HealthLines there), where it always
  * was. When it IS a fault, needsALook makes the machine a card, and the card
  * draws it in the attention tone as before. The same as iOS.
+ *
+ * A POOL'S OWN MACHINE SAYS SO, AND WHICH HYPERVISOR, first on the line
+ * (holderRowWords): "healthy · holds Proxmox VE at 10.69.10.10:8006 ·
+ * main-956". Its who-can-start line is where a holder said what it was, and
+ * the row has none, so a calm holder read like any other machine while one
+ * that wanted a look, being a card, said "Manages this pool". The same shape
+ * as every row, whichever hypervisor; what it runs follows, and is what gives
+ * way when the line is too long. The same as iOS (reportingRow).
  */
 @Composable
 private fun MachineRow(host: Fleet.FleetHost, onClick: () -> Unit) {
@@ -510,7 +518,7 @@ private fun MachineRow(host: Fleet.FleetHost, onClick: () -> Unit) {
         name = host.hostId,
         monospacedName = true,
         state = "healthy",
-        rest = describeRunning(host),
+        rest = if (host.holder) listOf(holderRowWords(host), describeRunning(host)).filter { it.isNotBlank() }.joinToString(" · ") else describeRunning(host),
         onOpen = onClick,
     )
 }
