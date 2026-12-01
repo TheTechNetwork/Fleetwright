@@ -469,7 +469,7 @@ async function choosing(/** @type {any} */ xo, /** @type {XoSetups} */ setups, a
   const begun = await setups.begin({ address: xo.address, pin: xo.pin, trust: 'accepted', actor });
   assert.deepEqual(
     begun.xosetup.can,
-    ['policy', 'policy-signin', 'reconnect', 'reconnect-signin', 'edge', 'egress-any', 'edge-disk', 'edge-block', 'edge-ha', 'groups', 'box-users', ...(setups.coordinatorUrl ? ['image', 'images', 'labs', 'labs-each', 'image-manage', 'machine-grants', 'image-channel'] : []), ...(setups.coordinatorUrl && setups.holderPin ? ['holder', 'holder-ask'] : [])],
+    ['policy', 'policy-signin', 'reconnect', 'reconnect-signin', 'reconnect-storage', 'edge', 'egress-any', 'edge-disk', 'edge-block', 'edge-ha', 'groups', 'box-users', ...(setups.coordinatorUrl ? ['image', 'images', 'labs', 'labs-each', 'image-manage', 'machine-grants', 'image-channel'] : []), ...(setups.coordinatorUrl && setups.holderPin ? ['holder', 'holder-ask'] : [])],
     'a machine that can says so before any sign-in is sealed',
   );
   const reply = await newSealKey();
@@ -1534,7 +1534,9 @@ test('a reconnect leaves a connected server, enables a disconnected one, cycles 
   const relayed = JSON.stringify({ events, end: { ...end, result: undefined } });
   for (const secret of ['Rack ', '10.0.0.', 'Pool A', PASSWORD]) assert.ok(!relayed.includes(secret), secret);
   // FROM `servers` ON, said as a reconnect's.
-  assert.deepEqual(events.map((e) => [e.phase, e.state, e.purpose]), [['servers', 'running', 'reconnect'], ['reconnect', 'running', 'reconnect'], ['wait', 'running', 'reconnect'], ['done', 'done', 'reconnect']]);
+  assert.deepEqual(events.map((e) => [e.phase, e.state, e.purpose]), [['servers', 'running', 'reconnect'], ['reconnect', 'running', 'reconnect'], ['wait', 'running', 'reconnect'], ['storage', 'running', 'reconnect'], ['done', 'done', 'reconnect']]);
+  // NOTHING UNPLUGGED, and nothing new said about storage.
+  assert.deepEqual(said.storage, []);
   assert.ok(!xo.calls.some((/** @type {any} */ c) => /^(user|token|resourceSet)\./.test(c.method)), 'nothing else is changed');
   assert.ok(!JSON.stringify([...setups.jobs.values()]).includes(PASSWORD), 'the job kept no copy of the sign-in');
   await letGo(xo);
@@ -1587,7 +1589,8 @@ test('a reconnect waits three minutes for the pools and no longer, and still han
   const said = await account(end, reply, xo.address);
   assert.deepEqual(said.servers.map((/** @type {any} */ s) => [s.action, s.after]), [['enabled', 'connecting']]);
   assert.deepEqual(said.pools, []);
-  assert.deepEqual(events.at(-1), { event: 'xosetup.progress', job, step: 4, of: 5, phase: 'wait', state: 'failed', text: end.text, purpose: 'reconnect' });
+  assert.deepEqual(events.at(-1), { event: 'xosetup.progress', job, step: 4, of: XORECONNECT_STEPS.length, phase: 'wait', state: 'failed', text: end.text, purpose: 'reconnect' });
+  assert.ok(!xo.calls.some((/** @type {any} */ x) => x.params?.filter?.type === 'PBD'), 'pools that did not come back: storage is not looked at');
   await letGo(xo);
 });
 
@@ -1603,6 +1606,99 @@ test('every server already connected changes nothing and says so', { skip }, asy
   assert.ok(!xo.calls.some((/** @type {any} */ x) => x.method === 'server.enable' || x.method === 'server.disable'));
   assert.equal(c.elapsed, 0);
   assert.deepEqual((await account(end, reply, xo.address)).servers.map((/** @type {any} */ s) => s.action), ['left', 'left']);
+  await letGo(xo);
+});
+
+// AND THEN ITS STORAGE. Asked for, of hosts and storage after pools: "Both,
+// and a button too". The stand-in's PBDs carry a CHAP password in their
+// device_config, as an iSCSI SR's do from xo-server, unmasked.
+const CHAP = 'chap-secret-for-the-stand-in-only';
+
+/** A PBD of the stand-in's, with its secret where xo-server keeps it. */
+const pbdOn = (/** @type {string} */ id, /** @type {string} */ sr, /** @type {string} */ host, /** @type {boolean} */ attached) => ({ id, type: 'PBD', SR: sr, host, attached, $pool: 'p1', device_config: { target: '10.0.0.9', chapuser: 'fleet', chapsecret: CHAP }, otherConfig: {} });
+
+/** Hosts, SRs and PBDs: a NAS on three hosts and a store in maintenance mode. */
+const storageOf = () => ({
+  hosts: {
+    h1: { id: 'h1', type: 'host', name_label: 'rack-1', power_state: 'Running', enabled: true, $pool: 'p1' },
+    h2: { id: 'h2', type: 'host', name_label: 'rack-2', power_state: 'Halted', enabled: true, $pool: 'p1' },
+    h3: { id: 'h3', type: 'host', name_label: 'rack-3', power_state: 'Running', enabled: false, $pool: 'p1' },
+  },
+  SR: {
+    nas: { id: 'nas', type: 'SR', name_label: 'NAS', $pool: 'p1', shared: true, $PBDs: ['p1', 'p2', 'p3', 'p5'] },
+    mm: { id: 'mm', type: 'SR', name_label: 'Being moved', $pool: 'p1', shared: true, inMaintenanceMode: true, $PBDs: ['p4'] },
+  },
+  PBD: {
+    p1: pbdOn('p1', 'nas', 'h1', false),
+    p2: pbdOn('p2', 'nas', 'h2', false),
+    p3: pbdOn('p3', 'nas', 'h3', true),
+    p4: pbdOn('p4', 'mm', 'h1', false),
+    p5: pbdOn('p5', 'nas', 'h3', false),
+  },
+  plug: { p5: 'SR_BACKEND_FAILURE_73(, NFS mount error, )' },
+});
+
+test('after its servers, a reconnect plugs in each storage connection unplugged on a running host, one at a time, and leaves one whose host is down or whose storage is in maintenance', { skip }, async (t) => {
+  const storage = storageOf();
+  const xo = await standIn(t, { servers: [xenServer('a')], storage });
+  const c = clock();
+  const { setups, events } = await machine({ now: c.now, sleep: c.sleep });
+  const actor = 'eli@example.com';
+  const { reply, job } = await reconnecting(xo, setups, actor);
+  const end = await finished(setups, job, actor);
+  assert.equal(end.state, 'done', end.text);
+  assert.deepEqual(asked(xo, 'pbd.connect'), ['p1', 'p5'], 'only the two on a running host, out of maintenance, each once');
+  assert.equal(storage.PBD.p1.attached, true);
+  assert.ok(!xo.calls.some((/** @type {any} */ x) => /^(host\.|pbd\.disconnect|server\.(enable|disable))/.test(x.method)), 'no host enabled or disabled, nothing unplugged');
+  assert.equal(end.text, `The one server of Xen Orchestra at ${xo.address} was already connected; it shows 1 pool. 1 storage connection was plugged in again, and 1 could not be; which and why are on your phone.`);
+  const said = await account(end, reply, xo.address);
+  assert.deepEqual(said.storage, [
+    { sr: 'NAS', host: 'rack-1', action: 'plugged' },
+    { sr: 'NAS', host: 'rack-2', action: 'left-host-down' },
+    { sr: 'Being moved', host: 'rack-1', action: 'left-maintenance' },
+    { sr: 'NAS', host: 'rack-3', action: 'failed', error: 'SR_BACKEND_FAILURE_73(, NFS mount error, )' },
+  ]);
+  assert.deepEqual(events.map((e) => e.phase), ['servers', 'reconnect', 'wait', 'storage', 'done']);
+  // NOTHING OF A PBD'S CONFIGURATION, on any way out of here.
+  for (const where of [JSON.stringify(events), JSON.stringify(end), JSON.stringify(said), JSON.stringify([...setups.jobs.values()])]) {
+    assert.ok(!where.includes(CHAP) && !where.includes('chapuser'), where.slice(0, 200));
+  }
+  await letGo(xo);
+});
+
+test('a reconnect cancelled while it plugs storage in stops before the next, and says what it had done', { skip }, async (t) => {
+  const storage = storageOf();
+  delete storage.plug.p5;
+  const actor = 'eli@example.com';
+  const c = clock();
+  const { setups } = await machine({ now: c.now, sleep: c.sleep });
+  /** @type {string} */
+  let job = '';
+  const xo = await standIn(t, { servers: [xenServer('a')], storage, on: { 'pbd.connect': () => setups.cancel({ job, actor }) } });
+  const started = await reconnecting(xo, setups, actor);
+  job = started.job;
+  const end = await finished(setups, job, actor);
+  assert.equal(end.state, 'cancelled');
+  assert.equal(end.text, 'Cancelled while reconnecting storage, after the servers. What was already asked of Xen Orchestra stands; which servers and storage were touched is on your phone.');
+  assert.deepEqual(asked(xo, 'pbd.connect'), ['p1'], 'the one in flight finished, and the next was not begun');
+  const said = await account(end, started.reply, xo.address);
+  assert.deepEqual(said.storage.filter((/** @type {any} */ x) => x.host === 'rack-3'), [{ sr: 'NAS', host: 'rack-3', action: 'failed', error: 'the reconnect was cancelled before it was tried' }]);
+  await letGo(xo);
+});
+
+test('a Xen Orchestra that does not offer pbd.connect says so, and what the servers did stands', { skip }, async (t) => {
+  const xo = await standIn(t, { servers: [xenServer('b', { status: 'disconnected' })], storage: storageOf(), drop: ['pbd.connect'] });
+  const c = clock();
+  const { setups } = await machine({ now: c.now, sleep: c.sleep });
+  const actor = 'eli@example.com';
+  const { reply, job } = await reconnecting(xo, setups, actor);
+  const end = await finished(setups, job, actor);
+  assert.equal(end.state, 'done', end.text);
+  assert.equal(end.text, `1 of 1 server is connected again; Xen Orchestra at ${xo.address} shows 1 pool. This Xen Orchestra does not offer pbd.connect, so its storage cannot be reconnected from here.`);
+  assert.deepEqual(asked(xo, 'pbd.connect'), []);
+  const said = await account(end, reply, xo.address);
+  assert.deepEqual(said.servers.map((/** @type {any} */ x) => x.action), ['enabled']);
+  assert.deepEqual(said.storage.filter((/** @type {any} */ x) => x.action === 'failed').map((/** @type {any} */ x) => [x.host, x.error]), [['rack-1', 'this Xen Orchestra does not offer pbd.connect'], ['rack-3', 'this Xen Orchestra does not offer pbd.connect']]);
   await letGo(xo);
 });
 

@@ -112,12 +112,16 @@ enum XOSetupWords {
         case "packages": return "Installing packages"
         case "build": return "Building Xen Orchestra"
         case "admin": return "Replacing the default admin password"
-        // A reconnect's own three steps (XORECONNECT_STEPS), after the
-        // first two of onboarding's. The middle one is the job itself, so
-        // it says what the coordinator's banner says while it runs.
+        // A reconnect's own four steps (XORECONNECT_STEPS), after the
+        // first two of onboarding's. The second is the job itself, so it
+        // says what the coordinator's banner says while it runs. The last
+        // plugs storage back in once the pools are back, on a machine that
+        // lists `reconnect-storage`. "Storage", as the spec names the step,
+        // the same word as Android.
         case "servers": return "Reading Xen Orchestra’s servers"
         case "reconnect": return reconnectRunning
         case "wait": return "Waiting for the pools to come back"
+        case "storage": return "Storage"
         // Adding the watchdog's own four (XOWATCHDOG_STEPS), after an
         // install's `reach`, in the words the host leaves on the job.
         case "find": return "Finding Xen Orchestra’s VM"

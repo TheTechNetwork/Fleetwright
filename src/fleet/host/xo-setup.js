@@ -54,6 +54,15 @@
 // coordinator relays is counts. The whole job holds the signed-in session,
 // never the password, for at most ten minutes, and keeps nothing.
 //
+// AND THEN ITS STORAGE. Asked for, of hosts and storage after pools: "Both,
+// and a button too". Once the pools are back, or were there, the same job
+// plugs in, one at a time with `pbd.connect`, each storage connection (PBD)
+// that is unplugged on a running host of an SR not in maintenance mode. It
+// never changes whether a host is enabled (a person may be doing
+// maintenance; the watchdog plugin handles the host that came back stuck)
+// and never unplugs anything. Of a PBD it reads `id`, `attached`, `host` and
+// `SR` alone: its `device_config` can hold a storage password.
+//
 // A POOL WITH NO XEN ORCHESTRA is a job of its own too, begun with `deploy`
 // and the pool master's SSH host key as its pin instead of a certificate's.
 // The probe found that key: at an address with no Xen Orchestra it also says
@@ -681,6 +690,11 @@ export class XoSetups {
         // (xosetupPolicySigninAad), which under the setup's name a machine
         // from before policy changes ran as a whole setup, resetting the
         // pool's resource set (seventh audit).
+        // `reconnect-storage`: a reconnect goes on to plug in the storage
+        // connections unplugged on a running host (#reconnectStorage), and
+        // its sealed answer lists them. An older one reconnects servers
+        // only, which a phone says before it seals when that is not what
+        // the person asked for.
         // `box-users`: a policy choice may name the boxes approved for the
         // pool (`boxes`, `retireShared`) and this machine gives each its own
         // Xen Orchestra user (xo-box-users.js). A phone sends them, and says
@@ -688,7 +702,7 @@ export class XoSetups {
         // choice without them and leave the shared user, and the phone would
         // have promised otherwise above Apply.
         can: [
-          'policy', 'policy-signin', 'reconnect', 'reconnect-signin', 'edge', 'egress-any', 'edge-disk', 'edge-block', 'edge-ha', 'groups', 'box-users',
+          'policy', 'policy-signin', 'reconnect', 'reconnect-signin', 'reconnect-storage', 'edge', 'egress-any', 'edge-disk', 'edge-block', 'edge-ha', 'groups', 'box-users',
           ...(this.coordinatorUrl ? ['image', 'images', 'labs', 'labs-each', 'image-manage', 'machine-grants', 'image-channel'] : []),
           ...(this.coordinatorUrl && this.holderPin ? ['holder', 'holder-ask'] : []),
         ],
@@ -1264,7 +1278,7 @@ export class XoSetups {
     // about Xen Orchestra rather than about the sign-in the person has just
     // given with Face ID on the screen in front of them.
     const reconnect = rec.purpose === 'reconnect';
-    if (reconnect && !['servers', 'reconnect', 'wait', 'done'].includes(rec.phase)) return;
+    if (reconnect && !['servers', 'reconnect', 'wait', 'storage', 'done'].includes(rec.phase)) return;
     rec.reportedAt = this.now();
     try {
       this.emit({
@@ -1431,7 +1445,9 @@ export class XoSetups {
         rec.state = rec.cancelled ? 'cancelled' : 'failed';
       } else if (reconnect && rec.cancelled) {
         rec.state = 'cancelled';
-        rec.text = ctx.outcomes
+        rec.text = rec.phase === 'storage'
+          ? 'Cancelled while reconnecting storage, after the servers. What was already asked of Xen Orchestra stands; which servers and storage were touched is on your phone.'
+          : ctx.outcomes
           ? 'Cancelled while reconnecting the servers. What was already asked of Xen Orchestra stands; which servers were touched is on your phone.'
           : 'Cancelled before anything was changed.';
       } else if (reconnect && (ctx.outcome || ctx.expired)) {
@@ -2242,7 +2258,8 @@ export class XoSetups {
 
   /**
    * A reconnect's steps, in XORECONNECT_STEPS order: onboarding's first two,
-   * then the servers, reconnecting them, and waiting for their pools.
+   * then the servers, reconnecting them, waiting for their pools, and then
+   * their storage (#reconnectStorage).
    *
    * WHAT XEN ORCHESTRA DOES WITH EACH CALL, read from its source
    * (xo-server's xo-mixins/xen-servers.mjs) and not assumed:
@@ -2273,6 +2290,7 @@ export class XoSetups {
         const methods = await ctx.admin.call('system.getMethodsInfo');
         const missing = RECONNECT_METHODS.filter((m) => !(methods && Object.hasOwn(methods, m)));
         if (missing.length) throw new Error(`this Xen Orchestra does not offer ${missing.join(', ')}, so its servers cannot be reconnected from here. Nothing was changed.`);
+        ctx.methods = methods;
         ctx.servers = await this.#xenServers(ctx);
         await this.#poolsNow(ctx);
         if (!ctx.servers.length) throw new Error('Xen Orchestra has no servers to reconnect: no pool was ever added to it. Add one in Xen Orchestra. Nothing was changed.');
@@ -2284,15 +2302,112 @@ export class XoSetups {
       // wait
       async (/** @type {any} */ ctx) => {
         const { back, tried, waitedFor } = await this.#waitForPools(ctx);
-        await this.#sealReconnect(ctx);
-        const said = reconnectSentence(ctx, { back, gaveUp: !back && waitedFor.length > 0 });
+        ctx.waited = { back, gaveUp: !back && waitedFor.length > 0 };
+        // THE POOLS DID NOT COME BACK: the job ends here, failed, and its
+        // storage is not looked at.
         if (!back && tried.length) {
+          await this.#sealReconnect(ctx);
+          const said = reconnectSentence(ctx, ctx.waited);
           ctx.outcome = said;
           throw new Error(said);
         }
-        ctx.summary = said;
+      },
+      // storage
+      async (/** @type {any} */ ctx) => {
+        const note = await this.#reconnectStorage(ctx);
+        await this.#sealReconnect(ctx);
+        ctx.summary = [reconnectSentence(ctx, ctx.waited), storageSentence(ctx), note].filter(Boolean).join(' ');
       },
     ];
+  }
+
+  /**
+   * The storage step: each storage connection (PBD) that is unplugged, read
+   * with the admin session, and plugged in one at a time with `pbd.connect`
+   * where its host is running and its SR is not in maintenance mode. Each
+   * one found unplugged is kept on `ctx.storage` with what became of it, by
+   * the SR's and host's names, for the phone. The sentence for anything that
+   * stopped it from looking, or null.
+   *
+   * WHAT XEN ORCHESTRA DOES, read from its source and not assumed:
+   * `pbd.connect({ id })` is `PBD.plug` on that one PBD, for an admin, and
+   * does not ask whether it is plugged already. So only one this look found
+   * unplugged is asked, and one at a time, because a NAS that is down makes
+   * each plug wait on it.
+   *
+   * NOTHING OF A PBD BUT FOUR FIELDS is read (pbdOf): its `device_config`
+   * can hold a storage password, which must reach no record, no event and
+   * no phone. Hosts are read for whether they run, and never enabled or
+   * disabled from here.
+   *
+   * @param {any} ctx with `methods` read
+   * @returns {Promise<string|null>}
+   */
+  async #reconnectStorage(ctx) {
+    /** @type {Array<{ sr: string, host: string, action: 'plugged'|'failed'|'left-host-down'|'left-maintenance', error?: string }>} */
+    const storage = [];
+    ctx.storage = storage;
+    const callMs = ctx.admin?.callTimeoutMs ?? CALL_TIMEOUT_MS;
+    if (ctx.expired || this.now() + 4 * callMs >= ctx.deadline) return 'There was no time left in the ten minutes this machine holds an admin session for to look at its storage.';
+    /** @type {any[]} */
+    let hosts;
+    /** @type {any[]} */
+    let srs;
+    /** @type {Array<{ id: string, attached: boolean|null, host: string, SR: string }>} */
+    let pbds;
+    try {
+      const read = async (/** @type {string} */ type) => Object.values((await ctx.admin.call('xo.getAllObjects', { filter: { type } })) || {});
+      hosts = await read('host');
+      srs = await read('SR');
+      pbds = (await read('PBD')).map(pbdOf).filter((p) => p !== null);
+    } catch (e) {
+      return `Its storage could not be read: ${scrub(/** @type {Error} */ (e).message, ctx.secrets ?? {}, 200)}.`;
+    }
+    const hostBy = new Map(hosts.filter((h) => typeof h?.id === 'string').map((h) => [h.id, h]));
+    const srBy = new Map(srs.filter((x) => typeof x?.id === 'string').map((x) => [x.id, x]));
+    // AN UNPLUGGED ONE WHOSE HOST OR SR THE ADMIN CANNOT SEE is cannot tell,
+    // and left out rather than said to be on a host that is down.
+    const unplugged = pbds.filter((p) => p.attached === false && hostBy.has(p.host) && srBy.has(p.SR));
+    if (!unplugged.length) return null;
+    const named = (/** @type {any} */ o) => String(o?.name_label || o?.address || '').slice(0, 80);
+    /** @type {Array<{ id: string, entry: (typeof storage)[number] }>} */
+    const toPlug = [];
+    for (const p of unplugged) {
+      const sr = srBy.get(p.SR);
+      const host = hostBy.get(p.host);
+      /** @type {(typeof storage)[number]} */
+      const entry = { sr: named(sr), host: named(host), action: 'failed' };
+      if (sr.inMaintenanceMode === true) entry.action = 'left-maintenance';
+      else if (host.power_state !== 'Running') entry.action = 'left-host-down';
+      else toPlug.push({ id: p.id, entry });
+      storage.push(entry);
+    }
+    if (!toPlug.length) return null;
+    if (!(ctx.methods && Object.hasOwn(ctx.methods, 'pbd.connect'))) {
+      ctx.storageUnoffered = true;
+      for (const { entry } of toPlug) entry.error = 'this Xen Orchestra does not offer pbd.connect';
+      return null;
+    }
+    for (const [i, { id, entry }] of toPlug.entries()) {
+      if (ctx.rec.cancelled) {
+        for (const left of toPlug.slice(i)) left.entry.error = 'the reconnect was cancelled before it was tried';
+        throw new Error('cancelled');
+      }
+      // ROOM FOR ONE CALL before the ten minutes, or none is begun: the
+      // session closes under whatever is waiting when they are up.
+      if (ctx.expired || this.now() + callMs >= ctx.deadline) {
+        for (const left of toPlug.slice(i)) left.entry.error = 'there was no time left in the ten minutes this machine holds an admin session for';
+        break;
+      }
+      ctx.rec.text = `Reconnecting storage: ${i + 1} of ${toPlug.length}.`;
+      try {
+        await ctx.admin.call('pbd.connect', { id });
+        entry.action = 'plugged';
+      } catch (e) {
+        entry.error = scrub(/** @type {Error} */ (e).message, ctx.secrets ?? {}, 300);
+      }
+    }
+    return null;
   }
 
   /**
@@ -2903,6 +3018,7 @@ export const STEP_WORDS = Object.freeze(/** @type {Record<string, string>} */ ({
   servers: 'Reading Xen Orchestra’s servers',
   reconnect: 'Reconnecting its servers',
   wait: 'Waiting for the pools',
+  storage: 'Reconnecting storage',
   // An install's own (XODEPLOY_STEPS); the apps say the same.
   reach: 'Reaching the pool master',
   installer: 'Fetching the installer',
@@ -3455,7 +3571,42 @@ function reconnectResult(ctx) {
       };
     }),
     pools: (ctx.lastPools || []).filter((/** @type {any} */ p) => p?.id).map((/** @type {any} */ p) => ({ id: String(p.id), name: String(p.name_label || '').slice(0, 80) })),
+    // EACH STORAGE CONNECTION FOUND UNPLUGGED, by its SR's and host's names
+    // and nothing else of it (#reconnectStorage); empty when none was, or
+    // the job ended before it looked.
+    storage: (ctx.storage || []).map((/** @type {any} */ x) => ({ sr: x.sr, host: x.host, action: x.action, ...(x.error ? { error: x.error } : {}) })),
   };
+}
+
+/**
+ * A PBD, an SR's connection to one host, as a reconnect reads it: these four
+ * and NOTHING ELSE, because its `device_config` can hold a storage password.
+ * Null for anything that is not one.
+ *
+ * @param {any} p @returns {{ id: string, attached: boolean|null, host: string, SR: string }|null}
+ */
+function pbdOf(p) {
+  if (!p || typeof p !== 'object' || typeof p.id !== 'string' || !p.id) return null;
+  return { id: p.id, attached: typeof p.attached === 'boolean' ? p.attached : null, host: String(p.host ?? ''), SR: String(p.SR ?? '') };
+}
+
+/**
+ * What the storage step did, in counts, for the coordinator and a Lock
+ * Screen, or nothing when it found nothing to plug in: "1 storage connection
+ * was plugged in again." Which SR on which host, and why one could not be,
+ * are sealed to the phone.
+ *
+ * @param {any} ctx
+ */
+function storageSentence(ctx) {
+  if (ctx.storageUnoffered) return 'This Xen Orchestra does not offer pbd.connect, so its storage cannot be reconnected from here.';
+  const list = /** @type {Array<{ action: string, error?: string }>} */ (ctx.storage || []);
+  const plugged = list.filter((x) => x.action === 'plugged').length;
+  const failed = list.filter((x) => x.action === 'failed').length;
+  if (plugged && failed) return `${plural(plugged, 'storage connection')} ${plugged === 1 ? 'was' : 'were'} plugged in again, and ${failed} could not be; which and why are on your phone.`;
+  if (plugged) return `${plural(plugged, 'storage connection')} ${plugged === 1 ? 'was' : 'were'} plugged in again.`;
+  if (failed) return `${plural(failed, 'storage connection')} could not be plugged in again; which and why are on your phone.`;
+  return '';
 }
 
 /**
@@ -3476,7 +3627,9 @@ function reconnectSentence(ctx, { back, gaveUp }) {
   const failed = actions.filter((a) => a === 'failed').length;
   const tried = actions.filter((a) => a === 'enabled' || a === 'cycled' || a === 'failed').length;
   if (!tried && !off) {
-    return `${servers.length === 1 ? 'The one server' : `All ${servers.length} servers`} of Xen Orchestra at ${ctx.rec.address} ${servers.length === 1 ? 'was' : 'were'} already connected, so nothing was changed; it shows ${pools}.`;
+    // NOTHING WAS CHANGED only when no storage was plugged in either.
+    const storageTried = (ctx.storage || []).some((/** @type {any} */ x) => x.action === 'plugged' || x.action === 'failed');
+    return `${servers.length === 1 ? 'The one server' : `All ${servers.length} servers`} of Xen Orchestra at ${ctx.rec.address} ${servers.length === 1 ? 'was' : 'were'} already connected${storageTried ? '' : ', so nothing was changed'}; it shows ${pools}.`;
   }
   const said = [`${gaveUp ? 'After three minutes, ' : ''}${connected} of ${plural(servers.length, 'server')} ${connected === 1 || servers.length === 1 ? 'is' : 'are'} connected${back && tried ? ' again' : ''}; Xen Orchestra at ${ctx.rec.address} shows ${pools}.`];
   if (off) said.push(`${off === 1 ? 'One server is' : `${off} servers are`} turned off in Xen Orchestra and ${off === 1 ? 'was' : 'were'} left that way.`);

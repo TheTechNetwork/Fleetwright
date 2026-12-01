@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
-import { XoPools, poolRecord, machineCloudConfig, groupPlace, trafficFrom, NET_POINTS, MISSING_FORGET_MS } from '../src/fleet/host/xo-pools.js';
+import { XoPools, poolRecord, machineCloudConfig, groupPlace, trafficFrom, NET_POINTS, MISSING_FORGET_MS, STORAGE_OUT_MAX } from '../src/fleet/host/xo-pools.js';
 import { VM_IMAGE, CONFIG_DRIVE_NAME, buildCloudConfig, ensureImage, removeImage, imageStorage, imageChannelOf, DEBIAN_IMAGE } from '../src/fleet/host/vm-image.js';
 import { enrolVmOnce, vmLogin, forgetJoin } from '../src/fleet/host/vm-join.js';
 import { readAssignedName } from '../src/fleet/host/identity.js';
@@ -314,6 +314,106 @@ test('a pool the token saw and no longer sees is reported missing, and for how l
   await empty.refresh();
   assert.deepEqual(/** @type {any} */ (empty.report()[0]).pools, []);
   assert.equal('missing' in /** @type {any} */ (empty.report()[0]), false);
+});
+
+/** What an iSCSI SR's PBD keeps in `device_config`, unmasked by xo-server: never to be read. */
+const CHAP = 'chap-secret-for-the-stand-in-only';
+
+/**
+ * A PBD as xo-server shows it (an SR's connection to one host), whose
+ * `device_config` and `otherConfig` record every read of them in `reads`.
+ *
+ * @param {string} id @param {string} sr @param {string} host @param {boolean} attached @param {string[]} reads
+ */
+function pbd(id, sr, host, attached, reads) {
+  const o = { type: 'PBD', id, SR: sr, host, attached, $pool: 'pool-1', $poolId: 'pool-1', _xapiRef: `OpaqueRef:${id}` };
+  for (const [k, v] of [['device_config', { target: '10.0.0.9', chapuser: 'fleet', chapsecret: CHAP }], ['otherConfig', { note: CHAP }]]) {
+    Object.defineProperty(o, k, { enumerable: true, get: () => (reads.push(`${id}.${k}`), v) });
+  }
+  return o;
+}
+
+test('storage a look can see is down is reported as how many of its connections, from the first look that found it, and never what it cannot tell', async () => {
+  // WHAT THE COORDINATOR'S STORAGE PUSH COUNTS ITS FIFTEEN MINUTES FROM.
+  // Asked for: "have watchdog for hosts followed by sr[s]".
+  let now = 1_800_000_000_000;
+  /** @type {string[]} */
+  const reads = [];
+  const sr = (/** @type {string} */ id, /** @type {string} */ name, /** @type {string[]} */ pbds, extra = {}) => ({ type: 'SR', id, name_label: name, $pool: 'pool-1', $PBDs: pbds, ...extra });
+  const p2 = pbd('p2', 'nas', 'h2', false, reads);
+  const objects = [
+    pool,
+    sr('nas', 'NAS', ['p1', 'p2']), pbd('p1', 'nas', 'h1', true, reads), p2,
+    // ONE OF ITS PBDs NOT SHOWN to this token: cannot tell, not reported.
+    sr('iscsi', 'iSCSI', ['p3', 'p4']), pbd('p4', 'iscsi', 'h2', false, reads),
+    // In maintenance mode, unplugged because a person asked: not news.
+    sr('mm', 'Being moved', ['p5'], { inMaintenanceMode: true }), pbd('p5', 'mm', 'h1', false, reads),
+    sr('local', 'Local storage', ['p6']), pbd('p6', 'local', 'h1', true, reads),
+    // No connections at all: nothing to say.
+    sr('empty', 'Empty', []),
+  ];
+  let down = false;
+  const stand = xo({ objects });
+  const pools = new XoPools({ connect: /** @type {any} */ (async () => { if (down) throw new Error('connect ECONNREFUSED'); return stand.rpc; }), now: () => now });
+  pools.adopt([{ email: ELI, items: [{ name: 'hypervisor:xo.lan', value: record() }] }]);
+  const look = async () => {
+    await pools.refresh();
+    return /** @type {any} */ (pools.report()[0]);
+  };
+
+  let seen = await look();
+  assert.deepEqual([seen.storage, seen.storageFor], [[{ id: 'nas', name: 'NAS', out: 1, of: 2 }], 0]);
+  now += 4 * 60_000;
+  seen = await look();
+  assert.deepEqual([seen.storage, seen.storageFor], [[{ id: 'nas', name: 'NAS', out: 1, of: 2 }], 4 * 60_000]);
+
+  // A LOOK THAT DID NOT REACH IT stops the clock, and the next one that does starts it again.
+  down = true;
+  now += 60_000;
+  seen = await look();
+  assert.equal('storage' in seen || 'storageFor' in seen, false);
+  down = false;
+  now += 60_000;
+  seen = await look();
+  assert.equal(seen.storageFor, 0);
+
+  // ALL CONNECTED AGAIN is said as nothing at all.
+  p2.attached = true;
+  now += 60_000;
+  seen = await look();
+  assert.equal('storage' in seen || 'storageFor' in seen, false);
+
+  // OUT AGAIN, beside more than a frame names: the longest first, at most
+  // eight, each name cut to eighty, and the clock the longest one's.
+  p2.attached = false;
+  now += 60_000;
+  await look();
+  for (let i = 0; i < STORAGE_OUT_MAX + 1; i++) objects.push(sr(`more-${i}`, `${'N'.repeat(100)}${i}`, [`m${i}`]), pbd(`m${i}`, `more-${i}`, 'h1', false, reads));
+  now += 2 * 60_000;
+  seen = await look();
+  assert.equal(seen.storage.length, STORAGE_OUT_MAX);
+  assert.deepEqual(seen.storage[0], { id: 'nas', name: 'NAS', out: 1, of: 2 });
+  assert.equal(seen.storage[1].name, 'N'.repeat(80));
+  assert.equal(seen.storageFor, 2 * 60_000);
+
+  // NOTHING OF A PBD'S CONFIGURATION was read, so none of it can be in a frame.
+  assert.deepEqual(reads, []);
+  assert.ok(!JSON.stringify(pools.report()).includes(CHAP));
+});
+
+test('a storage read Xen Orchestra will not answer is cannot tell, and the rest of the look stands', async () => {
+  const stand = xo({ objects: [pool, { type: 'SR', id: 'nas', name_label: 'NAS', $pool: 'pool-1', $PBDs: ['p1'] }, pbd('p1', 'nas', 'h1', false, [])] });
+  const call = stand.rpc.call;
+  stand.rpc.call = async (/** @type {string} */ method, /** @type {any} */ params) => {
+    if (method === 'xo.getAllObjects' && params?.filter?.type === 'PBD') throw new Error('not enough permissions');
+    return call(method, params);
+  };
+  const pools = holder(stand);
+  pools.adopt([{ email: ELI, items: [{ name: 'hypervisor:xo.lan', value: record() }] }]);
+  await pools.refresh();
+  const seen = /** @type {any} */ (pools.report()[0]);
+  assert.deepEqual([seen.reachable, seen.pools], [true, [{ id: 'pool-1', name: 'rack' }]]);
+  assert.equal('storage' in seen, false);
 });
 
 test('a machine is made from the person’s own image, on the uplink, with its ticket and its end, and never its owner’s login on the drive', async () => {
@@ -1814,6 +1914,19 @@ test('a pool’s page is read under its owner’s token and sealed to the phone�
   assert.equal(stand.rpc.closed, true);
 });
 
+test('a storage’s connections are on its page, whether each is plugged in and where, and nothing of their configuration', async () => {
+  /** @type {string[]} */
+  const reads = [];
+  const { pools } = pageHolder({ objects: [pool, pbd('p1', 'sr-1', 'host-1', false, reads)] });
+  const key = await newSealKey();
+  const r = await pools.look({ owner: ELI, address: 'xo.lan', reply: key.publicKey });
+  assert.equal(r.ok, true, r.text);
+  const page = await openSealed({ privateKey: key.privateKey, publicKey: key.publicKey, aad: xolookAad('xo.lan'), sealed: /** @type {any} */ (r.sealed) });
+  assert.deepEqual(page.objects.find((/** @type {any} */ o) => o.type === 'PBD'), { id: 'p1', type: 'PBD', attached: false, host: 'host-1', SR: 'sr-1', $pool: 'pool-1' });
+  assert.deepEqual(reads, [], 'its device_config, where a storage password can be, was never read');
+  assert.ok(!JSON.stringify(page).includes(CHAP));
+});
+
 test('the pool’s own machine keeps the one tag that says so on its page, and no other', async () => {
   const own = { ...PAGE_VM, id: 'vm-holder', name_label: 'holder-c09fcd', tags: ['private', HOLDER.tag, `${HOLDER.forPrefix}xo.lan`] };
   const { pools } = pageHolder({ objects: [pool, PAGE_VM, own] });
@@ -1890,7 +2003,7 @@ test('the key to a pool’s edge routers is kept with its token when it is whole
 
 test('a pool’s page asks for the method list and every object type at once, not one after another', async () => {
   // Seven round trips to Xen Orchestra, in turn, was the wait before a phone
-  // away from the pool saw anything.
+  // away from the pool saw anything; eight now that the page reads PBDs.
   const { stand, pools } = pageHolder();
   /** @type {Array<() => void>} */
   const waiting = [];
@@ -1907,11 +2020,11 @@ test('a pool’s page asks for the method list and every object type at once, no
   };
   const key = await newSealKey();
   const looking = pools.look({ owner: ELI, address: 'xo.lan', reply: key.publicKey });
-  while (waiting.length < 7) await new Promise((r) => setImmediate(r));
+  while (waiting.length < 8) await new Promise((r) => setImmediate(r));
   for (const go of waiting.splice(0)) go();
   const r = await looking;
   assert.equal(r.ok, true, r.text);
-  assert.equal(most, 7, 'the method list and the six types were all asked before any answer came');
+  assert.equal(most, 8, 'the method list and the seven types were all asked before any answer came');
 });
 
 test('where the pool’s edge routers are is read from Xen Orchestra now, by their tag, a running one first', async () => {
