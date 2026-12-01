@@ -357,6 +357,15 @@ the node's sign-in and no token on the phone, so it is offered on any phone,
 to the fleet's admin, where the fleet's list says the address it holds is a
 Proxmox VE cluster.
 
+**Machines names the cluster it holds.** Its row reads *healthy · holds
+Proxmox VE at 10.69.10.10:8006*, and its page *Holds Proxmox VE at
+10.69.10.10:8006. Runs no sessions.*, beside a Xen Orchestra pool's own
+machine saying *Holds Xen Orchestra at* its address (`hypervisors.md`, "A
+machine of its own"). Which cluster it holds is its own setting,
+`FLEETWRIGHT_HOLDER_FOR`, written by its join, so it says so before it has
+looked at the cluster and while the cluster does not answer (`pve-pools.js`,
+`report`).
+
 ### What it makes
 
 Finding each first, so it is safe to run again:
