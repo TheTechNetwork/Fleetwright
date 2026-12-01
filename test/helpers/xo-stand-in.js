@@ -292,11 +292,13 @@ export async function standIn(t, { tls: givenTls = undefined, adminPassword = PA
           // AS xo-server's api/pbd.mjs: `administrate` on the PBD, then
           // PBD.plug on it, which XAPI refuses on a host that is not live.
           case 'pbd.connect': {
-            const pbd = /** @type {any} */ (objects.PBD)[p.id];
+            // Its own PBDs only: an id of `__proto__` names no PBD, and must
+            // not reach Object.prototype through the lookup.
+            const pbd = typeof p.id === 'string' && Object.hasOwn(objects.PBD, p.id) ? /** @type {any} */ (objects.PBD)[p.id] : undefined;
             if (!pbd) { refuse(`no such PBD ${p.id}`, 1); break; }
             if (users.find((x) => x.email === as)?.permission !== 'admin') { refuse('not enough permissions', 2); break; }
             if (/** @type {any} */ (objects.host)[pbd.host]?.power_state !== 'Running') { refuse(`HOST_OFFLINE(OpaqueRef:${pbd.host})`, -32000); break; }
-            if (storage?.plug?.[p.id]) { refuse(storage.plug[p.id], -32000); break; }
+            if (storage?.plug && Object.hasOwn(storage.plug, p.id)) { refuse(storage.plug[p.id], -32000); break; }
             pbd.attached = true;
             answer(true);
             break;
