@@ -140,10 +140,14 @@ the image is built.
 
 `entrypoint.sh` therefore asks, at container start, on the box the session is
 about to run on: if `unshare --user` works, chromium keeps its own sandbox and
-nothing is passed; if it does not, `CHROMIUM_FLAGS=--no-sandbox` is exported and
-two lines say so in the session log. Debian's `/usr/bin/chromium` is a wrapper
-that reads that variable, so every tool shelling out to `chromium` gets the
-right answer without knowing this paragraph exists.
+nothing is passed; if it does not, `--no-sandbox` is passed and two lines say so
+in the session log. **As root, which a session is, the answer is always the
+second**: Chromium will not start as root with its sandbox, whatever the box
+allows. The flag is written to `/etc/chromium.d/zz-fleetwright-sandbox`, which
+Debian's `/usr/bin/chromium` wrapper reads, so every tool shelling out to
+`chromium` gets it without knowing this paragraph exists. (It used to be only
+exported as `CHROMIUM_FLAGS`, which the wrapper empties before reading that
+directory, so it never arrived.)
 
 CI runs the same question, but **under docker** — and a session runs under
 rootless podman. Those two differ on precisely what is being measured, so the

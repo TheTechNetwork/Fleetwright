@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -174,42 +174,65 @@ test('whether the browser keeps its own sandbox is measured, not assumed', () =>
 
 // The block entrypoint.sh runs on the real box, lifted out and executed here so
 // this test is about behaviour rather than about the file containing a word.
+// Its /etc/chromium.d, where Debian's wrapper reads flags from, is a directory
+// of the test's own: the block is the file's, run against a scratch /etc.
 function probe(bin) {
   const src = readFileSync(new URL('../sandbox/entrypoint.sh', import.meta.url), 'utf8');
   const from = src.indexOf('if command -v chromium');
   const to = src.indexOf('\nfi\n', from);
   assert.ok(from > 0 && to > from, 'the chromium probe is no longer where this test looks');
-  const block = src.slice(from, to + 4);
+  const etc = mkdtempSync(join(tmpdir(), 'chromium.d-'));
+  const block = src.slice(from, to + 4).replaceAll('/etc/chromium.d', etc);
   // PATH is REPLACED, not prepended: with the real /usr/bin/unshare still
   // reachable, the "no unshare" case silently found it and the test passed by
   // measuring the machine running the suite instead of the case it named.
   const out = execFileSync('sh', ['-c', `exec 2>&1; PATH=${bin}; ${block}\necho "FLAGS=[$CHROMIUM_FLAGS]"`], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   });
-  return out;
+  const written = join(etc, 'zz-fleetwright-sandbox');
+  return { out, wrapper: existsSync(written) ? readFileSync(written, 'utf8') : null };
 }
 
+/** Each name exits with its number, or runs its string as a script. */
 function fakeBins(names) {
   const dir = mkdtempSync(join(tmpdir(), 'probe-'));
   for (const [name, code] of Object.entries(names)) {
-    writeFileSync(join(dir, name), `#!/bin/sh\nexit ${code}\n`, { mode: 0o755 });
+    writeFileSync(join(dir, name), `#!/bin/sh\n${typeof code === 'string' ? code : `exit ${code}`}\n`, { mode: 0o755 });
   }
   return dir;
 }
+
+// Not root, unless a test says so: `id` is one of the stand-ins.
+const user = 'echo 1000';
 
 test('the browser keeps its sandbox where the box can give it one', () => {
   // A box whose kernel and runtime allow a user namespace: the flag is NOT set.
   // This is the case that made the probe worth writing — --no-sandbox as a
   // build-time default would have taken chromium's confinement away on every
   // host, including the ones that never needed it taken away.
-  const out = probe(fakeBins({ chromium: 0, unshare: 0 }));
+  const { out, wrapper } = probe(fakeBins({ chromium: 0, unshare: 0, id: user }));
   assert.match(out, /FLAGS=\[\]/);
   assert.match(out, /keeps its own sandbox/);
+  assert.equal(wrapper, null);
+});
+
+test('a session that is root runs the browser without its sandbox, and the wrapper is told so', () => {
+  // Chromium will not start as root with its sandbox, on any box, and a
+  // session is root. AND THE FLAG REACHES IT: Debian's /usr/bin/chromium
+  // starts with CHROMIUM_FLAGS="" and reads /etc/chromium.d, so an exported
+  // variable alone never did, and every `chromium` started by name on the
+  // browser image refused to run as root.
+  const { out, wrapper } = probe(fakeBins({ chromium: 0, unshare: 0, id: 'echo 0' }));
+  assert.match(out, /FLAGS=\[--no-sandbox\]/);
+  assert.match(out, /runs as root/);
+  assert.match(out, /as confined as this session is, and no more/);
+  assert.equal(wrapper, 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox"\n');
 });
 
 test('a box with no user namespace is degraded out loud, not silently', () => {
-  const out = probe(fakeBins({ chromium: 0, unshare: 1 }));
+  const { out, wrapper } = probe(fakeBins({ chromium: 0, unshare: 1, id: user }));
   assert.match(out, /FLAGS=\[--no-sandbox\]/);
+  assert.match(wrapper ?? '', /--no-sandbox/);
   // SAID INTO THE SESSION LOG. The person reading a transcript later should not
   // have to work out which of the two happened.
   assert.match(out, /as confined as this session is, and no more/);
@@ -219,7 +242,7 @@ test('no way to ask is answered as no, and says so differently', () => {
   // Without unshare the question cannot be put, and "cannot tell" resolves to
   // the safe-for-function side — but with its own sentence, because "no user
   // namespace" and "no way to check" send somebody to different places.
-  const out = probe(fakeBins({ chromium: 0 }));
+  const { out } = probe(fakeBins({ chromium: 0, id: user }));
   assert.match(out, /FLAGS=\[--no-sandbox\]/);
   assert.match(out, /cannot be checked/);
 });
@@ -227,8 +250,9 @@ test('no way to ask is answered as no, and says so differently', () => {
 test('a session with no browser is not told about browser sandboxes', () => {
   // The minimal image is the default and most sessions run on it. It gets no
   // CHROMIUM_FLAGS and no line in its log about a binary it does not have.
-  const out = probe(fakeBins({ unshare: 1 }));
+  const { out, wrapper } = probe(fakeBins({ unshare: 1, id: 'echo 0' }));
   assert.match(out, /FLAGS=\[\]/);
+  assert.equal(wrapper, null);
   assert.doesNotMatch(out, /chromium/);
 });
 

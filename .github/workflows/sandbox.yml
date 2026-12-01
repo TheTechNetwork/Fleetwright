@@ -238,6 +238,17 @@ jobs:
               exit 1
             fi
           '
+          # AND STARTED BY NAME, WITH NO FLAG, THROUGH THE IMAGE'S ENTRYPOINT,
+          # as a tool in a session starts it. The entrypoint decides the
+          # sandbox and has to get its answer past Debian's wrapper, which
+          # empties CHROMIUM_FLAGS before reading /etc/chromium.d. An exported
+          # variable alone never reached Chromium, and as root, which a
+          # session is, Chromium will not start without the flag.
+          docker run --rm fleetwright-session:web sh -euc '
+            chromium --headless --disable-gpu --dump-dom "data:text/html,<h1>fleetwright</h1>" 2>/dev/null | grep -q fleetwright \
+              || { echo "chromium started by name, through the entrypoint, did not render a page"; exit 1; }
+            echo "--- chromium started by name renders, with what the entrypoint decided ---"
+          '
 
       # THE ENGINES VARIANT, RUN, for the reason the browser one is: an image
       # that builds is not one that works, and "the npm line names both

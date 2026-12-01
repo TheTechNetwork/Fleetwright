@@ -168,28 +168,47 @@ fi
 # podman. That answer is about a different container: it is worth having, and it
 # is not this one. The probe below is the one that decides what the session gets.
 #
-# Debian's /usr/bin/chromium is a wrapper that reads CHROMIUM_FLAGS, so this
-# reaches every tool that shells out to `chromium` without any of them knowing.
-# --no-sandbox is set ONLY when the sandbox cannot be entered: a browser that
-# keeps its own confinement should keep it, and the flag is not a default
-# somebody once pasted.
+# AS ROOT IT CANNOT, WHATEVER THE BOX. Chromium refuses to start as root with
+# its sandbox on ("Running as root without --no-sandbox is not supported",
+# seen in CI on this image), and a session is root. So the namespace question
+# below is asked only of a session that is not, and a root one is told the
+# truth: the browser runs without its sandbox, as confined as the session is.
+#
+# WHERE THE FLAG HAS TO GO. Debian's /usr/bin/chromium is a wrapper, and the
+# first thing it does is `CHROMIUM_FLAGS=""`; it then sources every file in
+# /etc/chromium.d and passes what they add. So the variable this used to
+# export alone never reached Chromium, from any tool, and the flag is written
+# where the wrapper reads it. The export stays for anything that reads the
+# variable itself. --no-sandbox is set ONLY when the sandbox cannot be
+# entered: a browser that keeps its own confinement should keep it, and the
+# flag is not a default somebody once pasted.
 if command -v chromium >/dev/null 2>&1; then
   # NOT ANSWERABLE IS NOT THE SAME AS NO. Without `unshare` this cannot tell,
   # and it degrades the browser rather than guessing it will be fine — but it
   # says which of the two happened, because "no user namespace" and "no way to
   # ask" send somebody to different places.
-  if ! command -v unshare >/dev/null 2>&1; then
-    echo "sandbox: no unshare here, so chromium's sandbox cannot be checked — running with --no-sandbox" >&2
-    export CHROMIUM_FLAGS="${CHROMIUM_FLAGS:+$CHROMIUM_FLAGS }--no-sandbox"
+  if [ "$(id -u 2>/dev/null)" = 0 ]; then
+    unsandboxed="this session runs as root, and chromium will not start as root with its sandbox, so it runs with --no-sandbox"
+  elif ! command -v unshare >/dev/null 2>&1; then
+    unsandboxed="no unshare here, so chromium's sandbox cannot be checked — running with --no-sandbox"
   elif unshare --user --map-root-user true >/dev/null 2>&1; then
+    unsandboxed=""
+  else
+    unsandboxed="chromium has no user namespace here, so it runs with --no-sandbox"
+  fi
+  if [ -z "$unsandboxed" ]; then
     echo "sandbox: chromium keeps its own sandbox (user namespaces available)" >&2
+    rm -f /etc/chromium.d/zz-fleetwright-sandbox
   else
     # SAID OUT LOUD, to the session's log, because it is a real reduction and
-    # the person reading a transcript later should not have to guess. A page
-    # this browser renders is as confined as the session is, and no more.
-    echo "sandbox: chromium has no user namespace here, so it runs with --no-sandbox" >&2
+    # the person reading a transcript later should not have to guess.
+    echo "sandbox: $unsandboxed" >&2
     echo "sandbox: a page it renders is as confined as this session is, and no more" >&2
     export CHROMIUM_FLAGS="${CHROMIUM_FLAGS:+$CHROMIUM_FLAGS }--no-sandbox"
+    if [ -d /etc/chromium.d ]; then
+      echo 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox"' > /etc/chromium.d/zz-fleetwright-sandbox \
+        || echo "sandbox: could not write /etc/chromium.d, so chromium started by name will not get --no-sandbox" >&2
+    fi
   fi
 fi
 
