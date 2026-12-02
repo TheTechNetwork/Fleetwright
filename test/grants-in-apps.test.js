@@ -47,7 +47,8 @@ test('iOS draws Reboot only where the box allows it, and nothing in its place: t
 
 test('iOS says what the box allows before a button is pressed, and nothing from silence', () => {
   // Only when the host said: an older host sends nothing and gets no section.
-  assert.match(IOS, /if let grants = health\?\.updates\?\.grants \{[\s\S]*?SectionHead\("Allowed from the app"\)/);
+  // (Or a Mac says a row is not available: test/mac-box-ios-in-apps.test.js.)
+  assert.match(IOS, /if health\?\.updates\?\.grants != nil \|\| macSaysNotFromHere \{[\s\S]*?SectionHead\("Allowed from the app"\)/);
   assert.match(IOS, /LabeledContent\("System upgrades"\)[\s\S]*?upgrades \? "On" : "Off"/);
   assert.match(IOS, /LabeledContent\("Reboot"\)[\s\S]*?reboot \? "On" : "Off"/);
   assert.match(IOS, /if !upgrades \{ grantOff\("To turn it on, run this on the machine:", line: grantLine\("upgrades"\)\) \}/);
@@ -71,12 +72,12 @@ test('Android parses the grants with a has-check, from the frame and from a chec
 test('Android draws Reboot only where the box allows it, and nothing in its place: the line is said once, beside the grant', () => {
   // On the machine's page, as on iOS: no button when the machine refuses,
   // and the line once, under Software, where the grant is said to be off.
-  assert.match(ANDROID, /if \(h != null && actsOnBox && h\.grantReboot != false\) \{\s*if \(!rebooting\) \{/);
+  assert.match(ANDROID, /if \(h != null && actsOnBox && h\.grantReboot != false && !h\.rebootUnavailable\) \{\s*if \(!rebooting\) \{/);
   assert.match(ANDROID, /h\.grantReboot\?\.let \{ allowed ->\s*if \(!allowed\) \{\s*Hint\("Reboot: Off"\)\s*GrantOff\("To turn it on, run this on the machine:", grantLine\("reboot"\)\)/);
   const page = ANDROID.slice(ANDROID.indexOf('private fun MachinePage('), ANDROID.indexOf('private fun AddMachineSheet('));
   assert.equal((page.match(/grantLine\("reboot"\)/g) || []).length, 1, 'the reboot line is said once on the machine page');
   // (and where the machine takes it from this person: test/pinned-admins-in-apps.test.js)
-  assert.match(ANDROID, /if \(h\.systemPending && h\.grantUpgrades != false && actsOnBox\)/);
+  assert.match(ANDROID, /if \(h\.systemPending && h\.grantUpgrades != false && !h\.systemUpgradesUnavailable && actsOnBox\)/);
   // Only the case that is news is said: "allowed" is the ordinary state.
   assert.match(ANDROID, /h\.grantUpgrades\?\.let \{ allowed ->\s*if \(!allowed\) \{\s*Hint\("System upgrades: Off"\)\s*GrantOff\("To turn it on, run this on the machine:", grantLine\("upgrades"\)\)/);
   // The mechanism, once, behind the page's one "How this works".

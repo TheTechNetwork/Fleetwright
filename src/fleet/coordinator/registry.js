@@ -135,7 +135,8 @@ export function poolMachineReason(host) {
  *   lets a member's session onto a box they do not administer (hosts.js
  *   runsSessionsFor).
  * @property {string|null} [sandboxedWhy]  beside `sandboxed: false`, why: `off`,
- *   `unsafe_args`, `userns_root`, `userns_docker` or `userns_host` (http.js
+ *   `unsafe_args`, `userns_root`, `userns_docker`, `userns_host` or `platform`
+ *   (an operating system with no sandbox, which nothing set opens) (http.js
  *   #hostFacts). It changes only what a refusal says (scheduler.js
  *   NOT_CONTAINED), never whether a member's session goes there. Absent from
  *   an older box, which is read as `off`.
@@ -144,6 +145,12 @@ export function poolMachineReason(host) {
  *   box with its sandbox off). Absent from a box that gives only the first.
  *   Both are held to a short code here (attributed), and an entry that is
  *   not one reads as a reason this fleet does not know.
+ * @property {Platform} [platform]  what the machine under the box is and what
+ *   it can do from the fleet: its operating system and service manager,
+ *   whether it restarts itself to apply an update and puts back one that
+ *   does not start, and whether it has a sandbox, system upgrades and a
+ *   reboot (platformShape). ABSENT IS CANNOT TELL, never "available": an
+ *   older box sends none, and nothing here fills one in (C-5).
  * @property {{ pinned: string[]|null, stranded?: string, left?: string, problem?: string }} [admins]
  *   the admins this box pins itself for reboot, upgrade, update, its channel
  *   and sandbox image, and restoring somebody else's work
@@ -153,6 +160,17 @@ export function poolMachineReason(host) {
  *   sent: the sentence is the coordinator's (intents.js PIN_SENTENCES). Absent from a box that cannot pin, which is also how a
  *   phone knows not to offer `pinadmin` there. Never sent to a person as it
  *   is: core.js adminsSeenBy.
+ */
+
+/**
+ * @typedef {object} Platform
+ * @property {'linux'|'darwin'} [os]
+ * @property {'systemd'|'launchd'|'none'} [service]
+ * @property {boolean} [selfRestart]  the hub restarts itself to apply an update
+ * @property {boolean} [autoRevert]  the update watchdog is installed and puts back a release that does not start
+ * @property {'available'|'unavailable'} [sandbox]
+ * @property {'available'|'unavailable'} [systemUpgrades]
+ * @property {'available'|'unavailable'} [reboot]
  */
 
 /**
@@ -209,6 +227,9 @@ export function poolMachineReason(host) {
  * NOT_CONTAINED): it becomes NOT_A_REASON, which nothing knows, and the
  * refusal says only "not contained".
  *
+ * AND WHAT THE MACHINE UNDER IT IS (`platform`), for the same reason: each
+ * field the box sent as one of its words, the rest left out (platformShape).
+ *
  * @param {{ actsFor?: string|null }} host
  * @param {HostHealth} health
  * @returns {HostHealth}
@@ -223,7 +244,7 @@ export function attributed(host, health) {
   /** @param {unknown} list */
   const labels = (list) =>
     Array.isArray(list) ? list.filter((l) => typeof l === 'string' && LABEL_RE.test(l)).slice(0, LABELS_MAX) : [];
-  return {
+  const held = {
     ...health,
     ...('sessions' in health ? { sessions: each(health.sessions) } : {}),
     ...('bin' in health ? { bin: each(health.bin) } : {}),
@@ -234,6 +255,54 @@ export function attributed(host, health) {
     ...('sandboxedAlso' in health ? { sandboxedAlso: reasons(health.sandboxedAlso) } : {}),
     ...('browse' in health ? { browse: browseShape(/** @type {any} */ (health).browse) } : {}),
   };
+  if ('platform' in held) {
+    const platform = platformShape(held.platform);
+    if (platform) held.platform = platform;
+    else delete held.platform;
+  }
+  return held;
+}
+
+/**
+ * The words each field of a box's `platform` may take, and nothing else.
+ * One table, so a value the hosts add is added here once.
+ */
+const PLATFORM_WORDS = /** @type {const} */ ({
+  os: ['linux', 'darwin'],
+  service: ['systemd', 'launchd', 'none'],
+  sandbox: ['available', 'unavailable'],
+  systemUpgrades: ['available', 'unavailable'],
+  reboot: ['available', 'unavailable'],
+});
+
+/** The fields of `platform` that are yes or no. */
+const PLATFORM_FLAGS = /** @type {const} */ (['selfRestart', 'autoRevert']);
+
+/**
+ * What a box says about the machine under it (health `platform`), held to its
+ * shape, because both phones decode it, strictly on iOS, and a field of
+ * another type there would blank the whole health report on every phone, as
+ * `sandboxedWhy` would (attributed).
+ *
+ * A FIELD THAT IS NOT ONE IS LEFT OUT, never replaced: absent is cannot tell,
+ * and a `reboot` this fleet cannot read is not "available" (C-5). A block
+ * with no field left, or that is not an object at all, is left out whole, as
+ * an older box's is. Nothing is added: the box's word or nothing.
+ *
+ * @param {unknown} p
+ * @returns {Platform|null}
+ */
+function platformShape(p) {
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+  const o = /** @type {Record<string, unknown>} */ (p);
+  /** @type {Record<string, string|boolean>} */
+  const out = {};
+  for (const [field, words] of Object.entries(PLATFORM_WORDS)) {
+    const said = o[field];
+    if (typeof said === 'string' && /** @type {readonly string[]} */ (words).includes(said)) out[field] = said;
+  }
+  for (const field of PLATFORM_FLAGS) if (typeof o[field] === 'boolean') out[field] = /** @type {boolean} */ (o[field]);
+  return Object.keys(out).length ? /** @type {Platform} */ (out) : null;
 }
 
 /**

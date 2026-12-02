@@ -39,8 +39,10 @@ test('iOS: Apply update and Apply system upgrade only where this person may', ()
   // The coordinator's rule, and then the machine's own when it pins its
   // admins (test/pinned-admins-in-apps.test.js): it can only take away.
   assert.match(PAGE, /private var mayActOnBox: Bool \{ mayAdminister && \(health\?\.boxWideAllowed \?\? true\) \}/);
+  // And then the box's own platform takes the system upgrade away
+  // (test/mac-box-ios-in-apps.test.js); a box that says nothing keeps it.
   assert.match(PAGE, /if mayActOnBox && health\?\.updates\?\.appUpdatePending == true \{\s*Button\("Apply update"\)/);
-  assert.match(PAGE, /if mayActOnBox && health\?\.updates\?\.systemPending == true && health\?\.updates\?\.grants\?\.upgrades != false \{\s*Button\("Apply system upgrade"\)/);
+  assert.match(PAGE, /if mayActOnBox && health\?\.updates\?\.systemPending == true && health\?\.updates\?\.grants\?\.upgrades != false && health\?\.upgradesUnavailable != true \{\s*Button\("Apply system upgrade"\)/);
   // Check stays: asking what is waiting changes nothing.
   assert.match(PAGE, /Button\("Check for updates"\) \{ run \{ try await fleet\.updates\(host: hostId\) \} \}\s*(?:\.buttonStyle\(\.\w+\)\s*)?if mayActOnBox/);
   // Why the rest of the page reads as answers, said once.

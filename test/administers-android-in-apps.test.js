@@ -34,8 +34,8 @@ test('Android: a machine’s update, upgrade, releases, image, labels and reboot
   // which can only take away.
   assert.ok(APP.includes('val actsOnBox = administers && h?.boxWideAllowed != false'));
   // Check stays for everybody: it reads, and changes nothing.
-  assert.match(APP, /QuietButton\("Check", enabled = !busy, onClick = \{ run \{ it\.updates\(hostId\) \} \}\)\s*if \(h\.appPending && actsOnBox\) \{\s*QuietButton\("Apply update", enabled = !busy, onClick = \{ run \{ it\.update\(hostId, restart = true\) \} \}\)/);
-  assert.match(APP, /if \(administers\) \{[^{}]*?if \(h\.systemPending && h\.grantUpgrades != false && actsOnBox\) \{\s*QuietButton\("Apply system upgrade", enabled = !busy, onClick = \{ run \{ it\.upgrade\(hostId, apply = true\) \} \}\)/);
+  assert.match(APP, /QuietButton\("Check", enabled = !busy, onClick = \{ run \{ it\.updates\(hostId\) \} \}\)\s*if \(h\.appPending && actsOnBox\) \{\s*QuietButton\("Apply update", enabled = !busy, onClick = \{ run \{ it\.update\(hostId, restart = h\.restartsToApply\) \} \}\)/);
+  assert.match(APP, /if \(administers\) \{[^{}]*?if \(h\.systemPending && h\.grantUpgrades != false && !h\.systemUpgradesUnavailable && actsOnBox\) \{\s*QuietButton\("Apply system upgrade", enabled = !busy, onClick = \{ run \{ it\.upgrade\(hostId, apply = true\) \} \}\)/);
   // Releases and image keep their answer and lose the choice, behind the
   // same gate as update: a machine that pins its admins takes a new channel
   // or image from them alone.
@@ -47,7 +47,7 @@ test('Android: a machine’s update, upgrade, releases, image, labels and reboot
   // Reboot, both steps, inside the one gate.
   // And not where the machine refuses it: Reboot: Off is said once, under
   // Software, with the line that turns it on (test/grants-in-apps.test.js).
-  const gate = APP.indexOf('if (h != null && actsOnBox && h.grantReboot != false) {');
+  const gate = APP.indexOf('if (h != null && actsOnBox && h.grantReboot != false && !h.rebootUnavailable) {');
   assert.ok(gate > 0, 'the reboot section is gated');
   const end = APP.indexOf('if (member != null) {', gate);
   for (const call of ['run { it.reboot(hostId) }', 'run { it.reboot(hostId, rebootPin, rebootConfirm) }']) {

@@ -1049,6 +1049,58 @@ const OPENAPI = JSON.stringify({
                   },
                   "additionalProperties": false
                 }
+              },
+              "platform": {
+                "type": "object",
+                "description": "What the machine under the box is and what it can do from the fleet, as the box said it. ABSENT IS CANNOT TELL, never available: a box older than this report sends none, and the coordinator fills nothing in. A field the box sent that is not one of these words is left out, and a block with none left is left out whole. On macOS a box says sandbox, systemUpgrades and reboot are unavailable, and a reboot or upgrade asked of a box that says so is refused with `platform_unavailable`.",
+                "properties": {
+                  "os": {
+                    "type": "string",
+                    "enum": [
+                      "linux",
+                      "darwin"
+                    ]
+                  },
+                  "service": {
+                    "type": "string",
+                    "enum": [
+                      "systemd",
+                      "launchd",
+                      "none"
+                    ],
+                    "description": "What keeps the box's services running."
+                  },
+                  "selfRestart": {
+                    "type": "boolean",
+                    "description": "The hub restarts itself to apply an update."
+                  },
+                  "autoRevert": {
+                    "type": "boolean",
+                    "description": "The update watchdog is installed and puts back a release that does not start. True only when it is."
+                  },
+                  "sandbox": {
+                    "type": "string",
+                    "enum": [
+                      "available",
+                      "unavailable"
+                    ]
+                  },
+                  "systemUpgrades": {
+                    "type": "string",
+                    "enum": [
+                      "available",
+                      "unavailable"
+                    ]
+                  },
+                  "reboot": {
+                    "type": "string",
+                    "enum": [
+                      "available",
+                      "unavailable"
+                    ]
+                  }
+                },
+                "additionalProperties": false
               }
             }
           },
@@ -1431,7 +1483,7 @@ const OPENAPI = JSON.stringify({
                         "string",
                         "null"
                       ],
-                      "description": "The one line that installs a fresh box and joins it with this pin \u2014 `curl -fsSL <origin>/install | sudo FLEETWRIGHT_ENROL_PIN=123456 sh`. Null when this coordinator publishes no installer, or for a device pin; an older coordinator omits it. The pin rides as an environment variable, never in the URL."
+                      "description": "The one line that installs a fresh box and joins it with this pin \u2014 `curl -fsSL <origin>/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh`, with the shell named by its path so sudo never finds another `sh` on the caller's PATH. Null when this coordinator publishes no installer, or for a device pin; an older coordinator omits it. The pin rides as an environment variable, never in the URL."
                     }
                   }
                 }

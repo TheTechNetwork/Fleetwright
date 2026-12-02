@@ -355,7 +355,7 @@ export function emailOf(actor) {
 /**
  * The one line that installs a box AND joins it, for a pin just minted.
  *
- *     curl -fsSL https://fleet.example/install | sudo FLEETWRIGHT_ENROL_PIN=123456 sh
+ *     curl -fsSL https://fleet.example/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
  *
  * THE PIN IS IN THE COMMAND, NOT IN THE URL. The obvious form — `/install?pin=`
  * — would put a live credential in the coordinator's request path, where
@@ -364,6 +364,13 @@ export function emailOf(actor) {
  * for a reason. As an environment variable on the command line it reaches the
  * installer through the shell that runs it and nothing else; the shell history
  * it lands in is the same one `fleetwright-sidecar enrol 123456` lands in.
+ *
+ * `/bin/sh` BY ITS PATH, NOT `sh`. sudo looks a bare name up on the
+ * caller's PATH, and on a Mac that starts with /opt/homebrew/bin, which the
+ * box's own account can write: a `sh` planted there by anything running as
+ * that account ran as root the next time the person pasted this line, which
+ * a Mac box tells them to do. /bin/sh is there on Linux and on macOS, and
+ * only root can write /bin.
  *
  * Null when this coordinator publishes no installer (FLEETWRIGHT_INSTALL_URL
  * unset — its /install answers 404) or does not know its own address: a
@@ -383,5 +390,5 @@ export function installCommand({ origin, installUrl, code }) {
   } catch {
     return null;
   }
-  return `curl -fsSL ${base}/install | sudo FLEETWRIGHT_ENROL_PIN=${code} sh`;
+  return `curl -fsSL ${base}/install | sudo FLEETWRIGHT_ENROL_PIN=${code} /bin/sh`;
 }

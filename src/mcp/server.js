@@ -327,6 +327,29 @@ function sessionFrom(reply, name = '') {
 }
 
 /**
+ * A box's `platform`, as one line of clauses, or null when it said nothing.
+ * Only what it said: a field it left out is left out here too.
+ *
+ * @param {any} p
+ */
+function describePlatform(p) {
+  if (!p || typeof p !== 'object') return null;
+  const os = p.os === 'darwin' ? 'macOS' : p.os === 'linux' ? 'Linux' : null;
+  const where = os === 'macOS' ? 'on macOS' : 'from the fleet';
+  const said = [
+    os && `${os}${p.service === 'systemd' || p.service === 'launchd' ? ` under ${p.service}` : ''}`,
+    p.sandbox === 'unavailable' && 'no sandbox, so only its admins start sessions there',
+    p.reboot === 'unavailable' && `reboot not available ${where}`,
+    p.systemUpgrades === 'unavailable' && `system upgrades not available ${where}`,
+    p.selfRestart === true && 'restarts itself to apply an update',
+    p.selfRestart === false && 'does not restart itself to apply an update',
+    p.autoRevert === true && 'puts back an update that does not start',
+    p.autoRevert === false && 'does not put back an update that does not start',
+  ].filter(Boolean);
+  return said.length ? said.join('; ') : null;
+}
+
+/**
  * A health frame, as something a model can act on.
  *
  * Not JSON.stringify: the frame carries fields that answer nothing here
@@ -422,6 +445,13 @@ function describeHealth(h) {
     lines.push('claude: the box itself is logged in (this host predates per-person accounts)');
   }
   if (h.hub && h.hub.reachable === false) lines.push('hub: unreachable from the sidecar');
+  // WHAT THE MACHINE UNDER IT IS AND CAN DO FROM HERE (registry.js
+  // platformShape): a Mac has no sandbox, no reboot and no system upgrades
+  // from the fleet, and an agent about to ask for one should read that
+  // first. Each part only as the box said it; a box that said nothing prints
+  // nothing, because absent is cannot tell and not "available".
+  const platform = describePlatform(h.platform);
+  if (platform) lines.push(`platform: ${platform}`);
 
   // THE COUNTDOWN, BEFORE IT MATTERS. A returning beta tester learned their
   // token had eleven minutes left from `fleet_verify`, which they called out of

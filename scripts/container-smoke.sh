@@ -157,7 +157,7 @@ CODE1="$(field code <"$WORK/pin1.json")"
 INSTALL="$(field install <"$WORK/pin1.json")"
 [[ "$CODE1" =~ ^[0-9]{6}$ ]] || die "no six-digit code in $(cat "$WORK/pin1.json")"
 case "$INSTALL" in
-  *"FLEETWRIGHT_ENROL_PIN=$CODE1 sh"*) ;;
+  *"FLEETWRIGHT_ENROL_PIN=$CODE1 /bin/sh"*) ;;
   *) die "the install line does not carry the pin as an environment variable: $INSTALL" ;;
 esac
 case "$INSTALL" in
