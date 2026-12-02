@@ -63,10 +63,12 @@ object MacWords {
     const val NOT_AVAILABLE = "Not available on macOS."
 
     /**
-     * Add a machine: which machines a pairing code is for, and on a Mac whose
-     * account runs the line. The line beside it says "as root", which is true
-     * on Linux and not on a Mac, where a box installed from a root shell runs
-     * as root.
+     * Add a machine: which machines a pairing code is for, and on a Mac who
+     * runs the line. The line beside it says "as root", which is true on
+     * Linux and not on a Mac, where a box installed from a root shell runs as
+     * root. It asks for sudo, so a standard account cannot run it: an
+     * administrator does, and a box meant to run as a standard account is
+     * named in FLEETWRIGHT_USER, which the docs say.
      */
-    const val ADD_A_MACHINE = "Linux or macOS. On a Mac, install Homebrew first, then run it from the account the machine will run as."
+    const val ADD_A_MACHINE = "Linux or macOS. On a Mac, install Homebrew first, then run it from an administrator account, not a root shell."
 }
