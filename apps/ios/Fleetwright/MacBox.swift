@@ -32,8 +32,10 @@ enum MacWords {
 
     /// Add a machine: which machines can be added, said before the pairing
     /// code is made. THE ACCOUNT, not only Homebrew: the install shown below
-    /// says "as root", which is right on Linux and wrong on a Mac, where the
-    /// machine's service runs as whoever ran it, so pasted into a root shell
-    /// it runs as root.
-    static let addMachine = "Linux or macOS. On a Mac, install Homebrew first, then run it from the account the machine will run as."
+    /// says "as root", which is right on Linux and wrong on a Mac, where
+    /// pasted into a root shell it makes the machine's service run as root.
+    /// An ADMINISTRATOR account, because a standard one cannot sudo: a Mac
+    /// meant to run as a separate standard account is installed by an
+    /// administrator naming it (FLEETWRIGHT_USER), which the docs say.
+    static let addMachine = "Linux or macOS. On a Mac, install Homebrew first, then run it from an administrator account, not a root shell."
 }
