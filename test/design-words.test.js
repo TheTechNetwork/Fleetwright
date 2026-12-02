@@ -53,10 +53,6 @@ const ALLOWED = new Map([
   // test/fixtures/parity/reassurance.json holds both phones to it.
   ['The fleet has not yet said which machines report, so this cannot say whether anything is running.', 'Reassurance.basis'],
   ['The coordinator has no health from any machine, so this cannot say whether anything is running.', 'Reassurance.basis'],
-  // THE MACOS BOX CONTRACT'S WORDS, the same on both phones: "the account the
-  // box will run as" names the service the line installs, which on a Mac runs
-  // as whichever account ran it, not the machine the person is adding.
-  ['Linux or macOS. On a Mac, install Homebrew first, then run the line from the account the box will run as.', 'MacWords.ADD_A_MACHINE'],
 ]);
 
 /**

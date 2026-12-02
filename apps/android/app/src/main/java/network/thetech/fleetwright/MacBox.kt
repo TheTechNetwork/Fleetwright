@@ -68,5 +68,5 @@ object MacWords {
      * on Linux and not on a Mac, where a box installed from a root shell runs
      * as root.
      */
-    const val ADD_A_MACHINE = "Linux or macOS. On a Mac, install Homebrew first, then run the line from the account the box will run as."
+    const val ADD_A_MACHINE = "Linux or macOS. On a Mac, install Homebrew first, then run it from the account the machine will run as."
 }
