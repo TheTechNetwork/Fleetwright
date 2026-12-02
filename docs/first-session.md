@@ -10,9 +10,9 @@ If a step here stops being true, this page is the bug.
 ## On the box
 
 ```sh
-curl -fsSL https://fleet.thetech.network/install | sudo sh -s -- --check   # changes nothing; prints what it would do
-curl -fsSL https://fleet.thetech.network/prereq  | sudo sh                # only if --check said node is too old
-curl -fsSL https://fleet.thetech.network/install | sudo sh                # installs tmux, podman, the CLI, the services
+curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh -s -- --check   # changes nothing; prints what it would do
+curl -fsSL https://fleet.thetech.network/prereq  | sudo /bin/sh                # only if --check said node is too old
+curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh                # installs tmux, podman, the CLI, the services
 ```
 
 The URL is the fleet the box will join; yours goes in its place if you run
@@ -35,6 +35,11 @@ is not a thing an installer does on your behalf — and it refuses *before*
 changing anything, naming the prerequisite script at the coordinator you gave
 it.
 
+**On a Mac**, install the Command Line Tools and Homebrew first, and read
+[On a Mac](./deployment.md#on-a-mac) before running the line. It says which
+account to run it from (never a root shell), when you also need a node from
+nodejs.org, and what a Mac does without a sandbox.
+
 ## Join it to a coordinator
 
 The coordinator is a Cloudflare Worker, and a box is never one. No coordinator
@@ -47,7 +52,7 @@ Then a pin. From the app — Machines › Add a machine — which shows, beside 
 six digits, the one line that installs a fresh box and joins it:
 
 ```sh
-curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 sh
+curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
 ```
 
 A box already installed takes the pin by hand, as the sidecar's account:

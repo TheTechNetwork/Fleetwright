@@ -69,27 +69,30 @@ is how much of a host each platform can be:
 | | fleetwright | sidecar | sandbox | what it is for |
 |---|---|---|---|---|
 | **Linux** | works | works | podman, works | everything today |
-| **macOS** | needs checking — tmux is fine, the systemd units are not | should work: Node, tmux and HTTP, nothing Linux-specific | no. podman on a Mac is a Linux VM, which gets you Linux containers on Apple hardware and still no Xcode | Xcode, `xcodebuild`, signing, the iOS simulator |
+| **macOS** | works under launchd: installed with the phone's line, updated from the app, a bad update put back by its watchdog. Proven on a GitHub macOS runner, not yet on a Mac kept as a box | works, as the same account as the hub | none. podman on a Mac is a Linux VM, which gets you Linux containers on Apple hardware and still no Xcode, so the box says `platform` and only its admins start sessions there | Xcode, `xcodebuild`, signing, the iOS simulator |
 | **Windows** | tmux does not exist there | same problem | no | Visual Studio, MSVC, Windows-only runtimes |
 
 Two real pieces of work fall out of that table:
 
-- **launchd units and a macOS install path.** STARTED. The installer no longer
-  refuses a Mac — it detects the platform, installs what works, and prints what
-  it skipped. There are launchd plists for all three services in `install/`,
-  Homebrew is used for dependencies (as the invoking user, since brew refuses to
-  run as root), and the podman/subuid path is skipped with a reason.
+- **launchd units and a macOS install path.** BUILT. The installer detects the
+  platform, stops before changing anything when Homebrew or the Command Line
+  Tools are missing, and writes LaunchDaemons for the hub, the sidecar and the
+  update watchdog. Homebrew installs node and tmux as the account that owns
+  Homebrew, since brew refuses to run as root. The update helper and its one
+  sudoers rule are installed as on Linux, so an update from the app does its
+  root half too, except on an Intel Mac whose Homebrew is the box account's,
+  where `/usr/local/sbin` is that account's to change.
+  [`deployment.md`](./deployment.md#on-a-mac) is the page a person with a Mac
+  follows.
 
   What made this possible was unrelated: **launchd has no `EnvironmentFile`**,
   so a service under it only works if the binary reads its own config file —
   which the CLIs started doing when the enrol bug forced it. Without that, the
   plists would load and every service would come up with an empty environment.
 
-  Still open: `StateDirectory` and `RuntimeDirectory` have no launchd
-  equivalent, so the state and hook-socket directories need creating and
-  chown-ing by the installer instead of by the service manager. Untested on real
-  hardware. Sessions on a Mac run unsandboxed, which should be said in the UI
-  rather than assumed.
+  Still open: a Mac somebody keeps as a box. CI cannot reboot a runner, let
+  it sleep or turn FileVault on, and its account already has every `sudo`, so
+  those are proven only by running one.
 - **Windows is really WSL2.** fleetwright drives sessions through tmux
   `capture-pane` and `send-keys`; there is no tmux on Windows and no obvious
   substitute that keeps resume-dialog detection and `peek` working. A WSL2 host
@@ -98,10 +101,8 @@ Two real pieces of work fall out of that table:
   probably the right answer, and it is worth deciding deliberately instead of
   discovering it after writing a Windows pane driver.
 
-The cheapest first step for the Mac is not the installer: it is running the
-sidecar on one by hand against the deployed coordinator and seeing what breaks.
-Nothing in `src/fleet/host/` imports anything platform-specific, so the answer
-may be "nothing", and that is worth knowing before designing launchd units.
+Sessions on a Mac run without a sandbox, and both phones say so on the
+machine's page rather than leaving it to be assumed.
 
 ## Elsewhere
 

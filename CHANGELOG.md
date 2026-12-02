@@ -16,6 +16,13 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **A Mac can be a permanent machine in your fleet.** After Homebrew and
+  the Command Line Tools, run the command Add a machine shows from the
+  account the Mac will run as. It runs sessions without a sandbox, so only
+  its admins start them there, and the app never restarts or upgrades it,
+  though updates from the app work and one that cannot start is put back
+  on its own. Machines need the new release to say any of this.
+
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or
   OpenCode need the new session image.
