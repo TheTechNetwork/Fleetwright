@@ -109,7 +109,8 @@ box's account to root: the helper's first command, `uname`, came off that
   Defaults!/usr/local/sbin/fleetwright-migrate env_reset, always_set_home, secure_path="/usr/bin:/bin:/usr/sbin:/sbin"
   ```
 
-- **The helper, the one-liner and the installer pin it again themselves**,
+- **The helper, the one-liner, the installer and the uninstaller pin it
+  again themselves**,
   before any other command, after asking `/usr/bin/uname` by its path whether
   this is a Mac: `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and `HOME=/var/root`.
   Neither the sudoers line nor the scripts lean on the other. On a Mac they
@@ -118,7 +119,9 @@ box's account to root: the helper's first command, `uname`, came off that
   The helper unpacks the release with `sudo -u` as the base's owner, and writes
   the installer's run to root's `/var/log/fleetwright-migrate.log` before
   anything else sees it, so the hub restarting halfway does not cut it off.
-  Linux runs all three as it did.
+  Linux runs all four as it did. And every `sudo` line the box prints for a
+  person to type names Apple's tool by its path (`sudo /bin/launchctl …`,
+  `sudo /usr/bin/pmset -c sleep 0`), as its install line names `/bin/sh`.
 - **What a Mac needs from elsewhere is reached by its path, or as its owner.**
   tmux and node by absolute path, and as root only where the box's account
   cannot replace them (`root_may_run`, the check Linux makes); brew as the
@@ -154,7 +157,11 @@ box's account to root: the helper's first command, `uname`, came off that
   what it finds only as that account.
 - **Never as root.** The installer will not make root the box's account,
   which is what the line pasted into a root shell, or
-  `FLEETWRIGHT_USER=root`, would otherwise do.
+  `FLEETWRIGHT_USER=root`, would otherwise do. It is run from an
+  administrator account, since only an administrator can `sudo` on a Mac;
+  a box meant to run as a separate standard account is installed by an
+  administrator naming it (`FLEETWRIGHT_USER=<account>`), and every later
+  run reads it back from the plist.
 
 What is still true, said plainly:
 
@@ -162,19 +169,13 @@ What is still true, said plainly:
   account's login shell, which reads its startup files; one that waits on
   input or on the network holds the install with it. It is asked only when
   claude or npm is not where the installer looks first.
-- **A planted Homebrew binary is reached by what a person types.** Nothing
-  the box runs as root finds a bare name on Homebrew's `PATH`: its install
-  line names `/bin/sh`, and root's scripts set their own `PATH`. A command a
-  person types after `sudo` in their own shell still looks there, and on a
-  box whose Homebrew belongs to its own account, anything running as that
-  account (a session, with no sandbox to stop it) can put a file there. Some
-  lines the box prints for a person to type are such commands: the sleep line
-  (`sudo pmset -c sleep 0`, from the installer and `fleetwright doctor`) and
-  the `sudo launchctl …` lines the installer, `fleetwright doctor` and
-  `fleetwright-sidecar enrol` print. And `uninstall.sh`, run with `sudo`,
-  sets no `PATH` of its own on a Mac, so every command in it is looked up the
-  same way. [`deployment.md`](./deployment.md#on-a-mac) writes each with its
-  full path.
+- **A planted Homebrew binary is reached only by what a person types.**
+  Nothing the box runs as root finds a bare name on Homebrew's `PATH`, and
+  every `sudo` line it prints names its tool by path. A command a person
+  types after `sudo` in their own shell, that is not one of the box's lines,
+  still looks there, and on a box whose Homebrew belongs to its own account,
+  anything running as that account (a session, with no sandbox to stop it)
+  can put a file there. Name the full path, as the box's own lines do.
 - **A session holds what the box's account holds**, the sidecar's key
   included, since on a Mac they are one account. Pinned admins do not hold
   against a session there, for that reason ([`security.md`](./security.md)

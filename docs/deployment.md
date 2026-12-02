@@ -462,14 +462,19 @@ replace. Homebrew installed by another administrator avoids both.
 
 ### Which account runs the line
 
-The box runs as the account the line is run from: the hub, the sidecar (one
-account on a Mac, where Linux gives the sidecar its own) and every session.
+Run it from an administrator account, in that account's own Terminal: on a
+Mac only an administrator can `sudo`. The phone says the same: "Linux or
+macOS. On a Mac, install Homebrew first, then run it from an administrator
+account, not a root shell."
 
-- **A Mac only you use:** your own account, in Terminal.
+The box runs as one account: the hub, the sidecar (one account on a Mac,
+where Linux gives the sidecar its own) and every session.
+
+- **A Mac only you use:** your own administrator account, and the box runs as
+  you.
 - **A Mac other members use:** a standard account made for the box, so their
-  sessions run as that account and not as you. A standard account cannot use
-  `sudo`, so run the line from an administrator's account and name the box's
-  account in it:
+  sessions run as that account and not as you. A standard account cannot run
+  the line, so an administrator runs it and names the account after `sudo`:
 
   ```sh
   curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
@@ -479,14 +484,15 @@ account on a Mac, where Linux gives the sidecar its own) and every session.
   `FLEETWRIGHT_USER`.
 - **Never from a root shell.** After `sudo -s`, or in root's own Terminal, the
   line has no account to run the box as except root. It stops before changing
-  anything and says so.
+  anything and says to run it from an administrator account, naming
+  `FLEETWRIGHT_USER=<account>` for a separate standard account.
 
 **`/bin/sh`, not `sh`.** `sudo` on a Mac looks a bare name up on your own
 `PATH`, where Homebrew's directory comes first; `/bin/sh` is Apple's, and only
-root can change it. The phone's line is written that way. The same goes for
-anything else you type after `sudo` on a box whose Homebrew is its own
-account's, which is why the commands below name `/bin/launchctl` and
-`/usr/bin/pmset` in full.
+root can change it. The phone's line is written that way, and so is every
+`sudo` line the box prints for you to type: `/bin/launchctl`,
+`/usr/bin/pmset`. Do the same with anything else you type after `sudo` on a
+box whose Homebrew is its own account's.
 
 ### What it does and does not do
 
@@ -511,13 +517,12 @@ is set to sleep, the end of the install says so and prints the line that
 keeps it awake on power:
 
 ```sh
-sudo pmset -c sleep 0
+sudo /usr/bin/pmset -c sleep 0
 ```
 
 `fleetwright doctor` warns about it, with the same line, every time it runs.
 `-c` means on power: a laptop kept as a box still sleeps on its battery rather
-than running it flat. On a Mac whose Homebrew is the box's own, type it as
-`sudo /usr/bin/pmset -c sleep 0`.
+than running it flat.
 
 ### After a power cut
 
@@ -532,7 +537,7 @@ the setting), and FileVault itself.
 ### Is it running
 
 ```sh
-sudo /bin/launchctl print system/network.thetech.fleetwright           # the hub: "state = running"
+sudo /bin/launchctl print system/network.thetech.fleetwright           # the hub: "state = running"; the installer prints this line
 sudo /bin/launchctl print system/network.thetech.fleetwright-sidecar   # the sidecar, the same
 sudo /bin/launchctl print system/network.thetech.fleetwright-confirm   # the update watchdog: loaded, not running between runs
 curl -s http://127.0.0.1:8790/healthz                                  # {"ok":true,"host":"…"}
@@ -548,7 +553,8 @@ is root's. newsyslog rotates each at 10 MB and keeps five
 
 As root, `fleetwright` refuses to run on a packaged Mac: its code is the box
 account's to change, and a Mac keeps no copy that only root can. Root's way
-in is the install line again, which fetches and checks the release itself:
+in is the install line again, run from an administrator account, which keeps
+the account the box runs as and fetches and checks the release itself:
 `curl -fsSL https://your-coordinator/install | sudo /bin/sh -s -- --repair`.
 
 ### Taking it out
@@ -563,20 +569,15 @@ administrator's account on a Mac with a box account of its own, add
 `FLEETWRIGHT_USER=fleetbox` after `sudo`, so it edits that account's Claude
 Code settings and not yours.
 
-Two things differ from Linux. A Linux box runs root's own copy of the
-uninstaller, and a Mac has none, so this is the box account's copy run as
-root, which trusts that account as far as installing did. And unlike the
-installer, it does not set root's `PATH` on a Mac, so the commands in it are
-found on yours, Homebrew's first. Where that matters, give it Apple's:
-
-```sh
-sudo /usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/bash /opt/fleetwright/current/install/uninstall.sh
-```
-
-That finds no node, so it says there is no `settings.json` to edit and leaves
-the Fleetwright SessionStart hook in the account's `~/.claude/settings.json`
-for you to delete. Either way the logs in `/var/log`, `~/fleetwright-runs`,
-Homebrew and what it installed are left where they are.
+A Linux box runs root's own copy of the uninstaller, and a Mac has none, so
+this is the box account's copy run as root, which trusts that account as far
+as installing did. Like the installer, it sets root's `PATH` to Apple's
+directories and root's `HOME` before it runs anything. It removes the
+Fleetwright SessionStart hook from the account's `~/.claude/settings.json`
+with Homebrew's node (`/opt/homebrew/bin/node` or `/usr/local/bin/node`), run
+as that account; with neither, it says so and leaves the hook for you to
+remove by hand. The logs in `/var/log`, `~/fleetwright-runs`, Homebrew and
+what it installed are left where they are.
 
 ## 2. Run the fleet
 

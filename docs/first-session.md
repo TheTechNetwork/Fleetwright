@@ -36,9 +36,10 @@ changing anything, naming the prerequisite script at the coordinator you gave
 it.
 
 **On a Mac**, install the Command Line Tools and Homebrew first, and read
-[On a Mac](./deployment.md#on-a-mac) before running the line. It says which
-account to run it from (never a root shell), when you also need a node from
-nodejs.org, and what a Mac does without a sandbox.
+[On a Mac](./deployment.md#on-a-mac) before running the line. Run it from an
+administrator account, never a root shell; that page says how to run the box
+as a separate standard account, when you also need a node from nodejs.org,
+and what a Mac does without a sandbox.
 
 ## Join it to a coordinator
 
