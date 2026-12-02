@@ -5004,6 +5004,15 @@ export class CoordinatorCore {
         };
       }
     }
+    // A MACHINE THAT SAYS IT CANNOT BE REBOOTED, OR UPGRADED, FROM HERE is
+    // not asked to (health `platform`, registry.js platformShape): a Mac,
+    // which FileVault leaves at its unlock screen after a reboot nobody is
+    // there for, and whose system updates are not the packages `upgrade`
+    // installs. Refused here in the words its page uses,
+    // so an agent is told what a phone is shown (C-2), and a box that has
+    // not said is asked, and answers for itself.
+    const unable = placement.host ? cannotFromHere(spec.verb, placement.host) : null;
+    if (unable) return unable;
 
     // THE TASK'S LOCK, taken now that the box is known and before anything is
     // sent, so of two starts on one task the second is refused here and never
@@ -10661,6 +10670,32 @@ function withArchiveNote(answer, spec, host) {
       `${answer?.text ? `${answer.text} ` : ''}${host?.hostId ?? 'That machine'} is too old to archive a session, so this ` +
       `one will not be pushed to ${archive} when it stops. Update it and the sessions you start there afterwards will be.`,
   };
+}
+
+/**
+ * The refusal for `reboot` or `upgrade` on a machine that says it has neither
+ * from the fleet (`platform.reboot`, `platform.systemUpgrades`: `unavailable`),
+ * or null to send it. Only that word refuses: absent is cannot tell, and the
+ * box is asked.
+ *
+ * @param {string} verb
+ * @param {{ hostId: string, health?: any }} host
+ * @returns {{ ok: false, error: { code: string }, text: string }|null}
+ */
+function cannotFromHere(verb, host) {
+  const platform = host.health?.platform;
+  const field = verb === 'reboot' ? 'reboot' : verb === 'upgrade' ? 'systemUpgrades' : null;
+  if (!field || platform?.[field] !== 'unavailable') return null;
+  const mac = platform.os === 'darwin';
+  const text =
+    verb === 'reboot'
+      ? mac
+        ? `${host.hostId} is a Mac, and rebooting it from the fleet is not available on macOS: one with FileVault on waits at its unlock screen until somebody is there to sign in.`
+        : `${host.hostId} says it cannot be rebooted from the fleet.`
+      : mac
+        ? `${host.hostId} is a Mac, and system upgrades from the fleet are not available on macOS: its updates are installed on the Mac itself.`
+        : `${host.hostId} says its system cannot be upgraded from the fleet.`;
+  return { ok: false, error: { code: 'platform_unavailable' }, text };
 }
 
 /**

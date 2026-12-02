@@ -916,6 +916,24 @@ test('fleet_health names the API providers a machine’s operator turned on, and
   assert.doesNotMatch(await said(undefined), /API providers/);
 });
 
+test('fleet_health says what a Mac cannot do from the fleet, and prints no platform line for a box that said none', async () => {
+  // A Mac has no sandbox, no reboot and no system upgrades from the fleet,
+  // and an agent about to ask for one reads that here first. Absent is
+  // cannot tell, so a box that said nothing is not described as able.
+  const said = async (/** @type {unknown} */ platform) => {
+    const health = { hub: { reachable: true }, maxSessions: 5, running: 0, free: 5, claudeAccounts: 1, labels: [], sessions: [], ...(platform ? { platform } : {}) };
+    const { server, written } = serverWith({ ok: true, text: 'ok', health });
+    await server.handleLine(rpc(18, 'tools/call', { name: 'fleet_health', arguments: {} }));
+    return String(written[0].result.content[0].text);
+  };
+  assert.match(
+    await said({ os: 'darwin', service: 'launchd', selfRestart: true, autoRevert: false, sandbox: 'unavailable', systemUpgrades: 'unavailable', reboot: 'unavailable' }),
+    /^platform: macOS under launchd; no sandbox, so only its admins start sessions there; reboot not available on macOS; system upgrades not available on macOS; restarts itself to apply an update; does not put back an update that does not start$/m,
+  );
+  assert.match(await said({ os: 'linux', service: 'systemd', reboot: 'available' }), /^platform: Linux under systemd$/m);
+  assert.doesNotMatch(await said(undefined), /platform/);
+});
+
 test('an agent may pick a box\'s image and may not relabel the fleet', () => {
   // TWO NEW VERBS AND ONLY ONE IS OFFERED, which looks inconsistent from the
   // outside and is the same rule applied twice.

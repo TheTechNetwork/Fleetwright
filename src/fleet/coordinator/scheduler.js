@@ -1156,6 +1156,16 @@ function describeWhyNoHolders(registry) {
  * first, `sandboxedAlso` the rest), and the sentence names each with its
  * `step` and says it takes all of them. `short` and `step` are the shapes
  * that join; `why` and `fix` are the one-reason sentence, unchanged.
+ *
+ * AND ONE REASON HAS NO FIX. `platform` is a box whose operating system has
+ * no sandbox to turn on: a Mac, where podman is a Linux machine of its own
+ * with no Xcode in it (http.js uncontained). It was told "Turning its
+ * sandbox on (FLEETWRIGHT_SANDBOX=1)", which nothing set on a Mac does. So
+ * its `fix` and `step` are null, and a sentence that names it names no way
+ * on, for that box or as one of a list: a list of steps that leaves out the
+ * one that has none is the partial list this table exists to stop. Who may
+ * start work there is unchanged: those who administer it (hosts.js
+ * runsSessionsFor).
  */
 const NOT_CONTAINED = {
   off: {
@@ -1187,6 +1197,12 @@ const NOT_CONTAINED = {
     short: 'has FLEETWRIGHT_SANDBOX_USERNS=host',
     fix: 'Setting that back to nomap',
     step: 'setting FLEETWRIGHT_SANDBOX_USERNS back to nomap',
+  },
+  platform: {
+    why: 'runs sessions without a sandbox, because its operating system has none here',
+    short: 'has no sandbox on its operating system',
+    fix: null,
+    step: null,
   },
 };
 
@@ -1253,12 +1269,13 @@ function unsandboxed(hosts, verb) {
     const said = notContained(h);
     const refused = `so only this fleet\u2019s admin can ${doing} there`;
     let reason = `${h.hostId} says its sessions are not contained, ${refused}.`;
+    const steps = said?.map((s) => s.step).filter((s) => s !== null) ?? [];
     if (said?.length === 1) {
-      reason = `${h.hostId} ${said[0].why}, ${refused}. ${said[0].fix} opens it to everyone it acts for.`;
+      reason = `${h.hostId} ${said[0].why}, ${refused}.${said[0].fix ? ` ${said[0].fix} opens it to everyone it acts for.` : ''}`;
     } else if (said) {
       reason =
-        `${h.hostId} ${together(said.map((s) => s.short))}, ${refused}. It takes ${allOf(said.length)} to open it ` +
-        `to everyone it acts for: ${together(said.map((s) => s.step))}.`;
+        `${h.hostId} ${together(said.map((s) => s.short))}, ${refused}.` +
+        (steps.length === said.length ? ` It takes ${allOf(said.length)} to open it to everyone it acts for: ${together(steps)}.` : '');
     }
     return { kind: 'refused', code: 'unsandboxed', reason };
   }
@@ -1287,12 +1304,14 @@ function unsandboxed(hosts, verb) {
     const said = notContained(h);
     return `${h.hostId} ${said ? together(said.map((s) => s.short)) : 'says its sessions are not contained'}`;
   });
+  // A box with nothing to set (`platform`) is opened by no naming of it.
+  const unfixable = hosts.some((h) => h.health?.sandboxed === false && notContained(h)?.some((s) => s.fix === null));
   return {
     kind: 'refused',
     code: 'unsandboxed',
     reason:
       `No machine that could take this would contain a member\u2019s session: ${each.join('; ')}. ` +
-      `Only this fleet\u2019s admin can ${doing} on those; naming one says what would open it to everyone it acts for.`,
+      `Only this fleet\u2019s admin can ${doing} on those; naming one says what${unfixable ? ', if anything,' : ''} would open it to everyone it acts for.`,
   };
 }
 
