@@ -190,10 +190,10 @@ when that version is cut.
   has less.** A router with less crashes. A pool's or cluster's page names a
   short router, and where a rebuild can work from that phone it has one
   button, Rebuild it with 4 GiB. On Proxmox VE the button opens setup with
-  that already chosen, and still asks for the node's root password. Every existing router with less is rebuilt once on its next
-  Apply or Proxmox setup. The new one is built beside the old, so the host
-  needs 4 GiB free then, and machines behind it have no internet while it
-  starts.
+  that already chosen, and still asks for the node's root password. Every
+  existing router with less is rebuilt once on its next Apply or Proxmox
+  setup. The new one is built beside the old, so the host needs 4 GiB free
+  then, and machines behind it have no internet while it starts.
 - **The reconnect watchdog looks after hosts and storage as well as
   servers.** Inside Xen Orchestra, a host it saw enabled that comes back
   disabled after going away or restarting is enabled again after ten
@@ -253,9 +253,9 @@ when that version is cut.
   `--no-sandbox`, and a session is root, so it refused to start; only tools
   that passed the flag themselves worked. Machines on the browser image need
   the new session image for both.
-- **The engines image is about 270 MB smaller to download.** It no longer
-  carries OpenCode's binaries for other platforms or Codex's voice files.
-  Nothing changes in what it runs.
+- **The engines image takes about 270 MB less space on a machine.** It no
+  longer carries OpenCode's binaries for other platforms or Codex's voice
+  files. Nothing changes in what it runs.
 
 ## 0.4.16 — 2026-11-04
 
