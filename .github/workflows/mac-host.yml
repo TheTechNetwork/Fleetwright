@@ -486,8 +486,35 @@ jobs:
           pid() { sudo launchctl print "system/network.thetech.$1" 2>/dev/null | awk '/^\tpid = / {print $3}'; }
           finished() { sudo grep -c '^--- the installer finished' /var/log/fleetwright-migrate.log 2>/dev/null || echo 0; }
           TOKEN="$(sudo cat /var/lib/fleetwright/api-token)"
-          curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-            -d '{"command":"/new outlives-the-update"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/new.json"
+          # THE BOX'S LOAD GATE, WAITED FOR AND NOT TESTED. A runner fresh from
+          # booting and installing sits at a load of 70 on 3 cores, and the hub
+          # refuses a new session above 1.5 a core (src/core/capacity.js,
+          # FLEETWRIGHT_MAX_LOAD_PER_CORE) — the product doing its job, and
+          # not what this step is about. So /new is asked again while the
+          # answer is "Too busy", for about five minutes, saying the load each
+          # time; if the runner is still that busy, this job alone raises the
+          # gate in the box's env file, restarts the hub through launchctl, and
+          # says so in the log. The product's default is never touched.
+          new_session() {
+            curl -s -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+              -d '{"command":"/new outlives-the-update"}' http://127.0.0.1:8790/api/command > "$RUNNER_TEMP/new.json" || true
+          }
+          busy=yes
+          for i in $(seq 1 30); do
+            new_session
+            if grep -q '"ok":true' "$RUNNER_TEMP/new.json"; then busy=no; break; fi
+            grep -q 'Too busy' "$RUNNER_TEMP/new.json" || { busy=no; break; }
+            echo "too busy ($i/30): load $(sysctl -n vm.loadavg) — $(node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).text.split("\n")[0]) } catch { console.log("(no reply)") }' "$RUNNER_TEMP/new.json")"
+            sleep 10
+          done
+          if [ "$busy" = yes ]; then
+            echo "::notice::the runner was still too busy for a session after five minutes (load $(sysctl -n vm.loadavg)); this job raised FLEETWRIGHT_MAX_LOAD_PER_CORE for its own box and restarted the hub"
+            printf 'FLEETWRIGHT_MAX_LOAD_PER_CORE=1000\n' | sudo tee -a /etc/fleetwright.env >/dev/null
+            sudo launchctl kickstart -k system/network.thetech.fleetwright
+            for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
+            new_session
+          fi
+          cat "$RUNNER_TEMP/new.json"; echo
           grep -q '"ok":true' "$RUNNER_TEMP/new.json" || { echo "::error::the hub did not start a session"; exit 1; }
           for _ in $(seq 1 20); do tmux has-session -t outlives-the-update 2>/dev/null && break || sleep 1; done
           pane_before="$(tmux list-panes -t outlives-the-update -F '#{pane_pid}' | head -1)"
