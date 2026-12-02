@@ -96,7 +96,36 @@ FLEET_BASE="${FLEETWRIGHT_BASE:-/opt/fleetwright}"
 PACKAGED=0
 if [ -f "$DIR/lib/fleetwright.mjs" ]; then PACKAGED=1; fi
 if [ "$PACKAGED" = 1 ]; then PURGE_DIR="$FLEET_BASE"; else PURGE_DIR="$DIR"; fi
-RUN_USER="${FLEETWRIGHT_USER:-${SUDO_USER:-root}}"
+# WHO THE BOX RUNS AS — READ FROM THE HUB'S UNIT, as install.sh's unit_user
+# reads it, and only then guessed from who is typing. Whoever runs this is
+# usually an administrator, and the box may run as a standard account named
+# when it was installed (FLEETWRIGHT_USER, or Add a machine's "Account on the
+# machine"). Taken from SUDO_USER, the hook was looked for in the
+# administrator's settings.json, which never had it, and stayed in the
+# account's, pointing at a command this is about to remove. So the unit's User=, or the plist's
+# UserName, before anybody's name; an explicit FLEETWRIGHT_USER still wins,
+# as it does in the installer. Read here, before the services section below
+# removes the unit it is read from.
+#
+# THE OLD NAME TOO: a box can be uninstalled without ever having been moved
+# off agent-hub (SERVICES, below). A name that no longer exists is no answer.
+unit_user() {
+  local u got
+  for u in /etc/systemd/system/fleetwright.service /etc/systemd/system/agent-hub.service; do
+    [ -f "$u" ] || continue
+    got="$(sed -n 's/^User=[[:space:]]*//p' "$u" | head -1)"
+    [ -n "$got" ] && id "$got" >/dev/null 2>&1 && { printf '%s' "$got"; return 0; }
+  done
+  if [ "$PLATFORM" = macos ] && [ -x /usr/libexec/PlistBuddy ]; then
+    for u in /Library/LaunchDaemons/network.thetech.fleetwright.plist /Library/LaunchDaemons/network.thetech.agent-hub.plist; do
+      [ -f "$u" ] || continue
+      got="$(/usr/libexec/PlistBuddy -c 'Print :UserName' "$u" 2>/dev/null || true)"
+      [ -n "$got" ] && id "$got" >/dev/null 2>&1 && { printf '%s' "$got"; return 0; }
+    done
+  fi
+  return 1
+}
+RUN_USER="${FLEETWRIGHT_USER:-$(unit_user || printf '%s' "${SUDO_USER:-root}")}"
 # The sidecar's own account, which install.sh makes with its home at its state
 # directory. That home is how this script tells an account it made from one
 # somebody else did, so that only the former is removed.
