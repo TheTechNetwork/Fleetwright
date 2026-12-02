@@ -87,10 +87,33 @@ final class MacBoxTests: XCTestCase {
         XCTAssertTrue(h.upgradesUnavailable)
     }
 
-    func testACheckKeepsTheBlock() throws {
+    func testABlockWithNothingReadableIsAnOlderBox() throws {
+        // A word outside the contract, a field of another type, nothing at
+        // all: cannot tell, as no block is, and Apply update restarts as
+        // before. The same as Android, which drops such a block to null.
+        for block in [#"{"os":"windows"}"#, #"{"selfRestart":"yes","reboot":7}"#, "{}", #""darwin""#] {
+            let h = try health(block)
+            XCTAssertNil(h.platformSaid, block)
+            XCTAssertTrue(h.restartsToApply, block)
+            XCTAssertFalse(h.upgradesUnavailable, block)
+            XCTAssertFalse(h.rebootUnavailable, block)
+            XCTAssertFalse(h.sandboxUnavailable, block)
+        }
+        // A word outside the contract is not said, beside one that is.
+        let h = try health(#"{"os":"windows","reboot":"unavailable"}"#)
+        XCTAssertNil(h.platform?.os)
+        XCTAssertFalse(h.platform?.isMac ?? true)
+        XCTAssertTrue(h.rebootUnavailable)
+        XCTAssertFalse(h.restartsToApply, "a block that says something, but not that it restarts itself")
+    }
+
+    func testEveryRebuildKeepsTheBlock() throws {
         let h = try health(Self.mac)
         let w = try JSONDecoder().decode(Fleet.HostHealth.Waiting.self, from: Data(#"{"app":{"kind":"release","pending":true}}"#.utf8))
+        let image = try JSONDecoder().decode(Fleet.HostHealth.Sandbox.self, from: Data(#"{"variant":"browser"}"#.utf8))
         XCTAssertEqual(h.withUpdates(w).platform, h.platform)
         XCTAssertEqual(h.withChannel("stable", pinned: false).platform, h.platform)
+        XCTAssertEqual(h.withSandbox(image).platform, h.platform)
+        XCTAssertEqual(h.withLabels(all: ["arm64"], set: []).platform, h.platform)
     }
 }

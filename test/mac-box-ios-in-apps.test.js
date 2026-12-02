@@ -20,11 +20,12 @@
 // sentence, which already says it is not available on macOS. Nor is there a
 // "Restart to apply" control on either phone: Apply update is that restart.
 //
-// What the block decodes to, and what each answer draws, is run by
-// MacBoxTests.swift; this reads where the words and the gates sit, the way
-// every *-in-apps test reads a phone that does not build here. The Android
-// half, in the same words, is mac-box-android-in-apps.test.js, which holds
-// the two phones equal.
+// THIS READS THE WORDS AND THE GATE AT EACH CONTROL, and nothing else. What
+// the block decodes to and what each helper answers for it (no block, an
+// unreadable one, Linux, a Mac, a Check) is MacBoxTests.swift's, which runs
+// it; a helper renamed or rewritten without a change anybody sees is not
+// this file's business. The Android half, in the same words, is
+// mac-box-android-in-apps.test.js.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,50 +54,11 @@ test('iOS carries the contract’s three sentences, word for word, once each', (
   }
 });
 
-test('iOS reads the platform block as the box sent it, field by field, and keeps it across a Check', () => {
-  // Additive and optional: a box from before it sends none, and a field
-  // this phone cannot read is nil on its own, never either answer.
-  assert.match(IOS, /var platform: Platform\? = nil/);
-  for (const [key, type] of [['os', 'String'], ['service', 'String'], ['selfRestart', 'Bool'], ['autoRevert', 'Bool'], ['sandbox', 'String'], ['systemUpgrades', 'String'], ['reboot', 'String']]) {
-    assert.ok(
-      IOS.includes(`${key} = (try? c?.decodeIfPresent(${type}.self, forKey: .${key})) ?? nil`),
-      `platform.${key} is not read leniently as ${type}`,
-    );
-  }
-  // Every rebuild of a health report carries it, so a Check, a new channel,
-  // image or label does not forget it and redraw a Mac as an older box.
-  const rebuilds = IOS.match(/return HostHealth\(|^\s*HostHealth\(/gm) ?? [];
-  const carried = IOS.match(/engines: engines, platform: platform,/g) ?? [];
-  assert.ok(rebuilds.length >= 4, `found ${rebuilds.length} rebuilds; the grep is broken`);
-  assert.equal(carried.length, rebuilds.length, 'a rebuild drops the platform block');
-});
-
-test('only the box’s own word takes a control away; no block keeps every control as before', () => {
-  // `unavailable` is the one word that hides; nil, `available` and anything
-  // else ask as before, and the coordinator refuses only on that word too.
-  assert.match(IOS, /var upgradesUnavailable: Bool \{ platform\?\.systemUpgrades == "unavailable" \}/);
-  assert.match(IOS, /var rebootUnavailable: Bool \{ platform\?\.reboot == "unavailable" \}/);
-  assert.match(IOS, /var sandboxUnavailable: Bool \{ platform\?\.sandbox == "unavailable" \}/);
-  // The restart rides where the box restarts itself, and on every box that
-  // has not said, as before; a block that does not say true is not one.
-  assert.match(IOS, /var restartsToApply: Bool \{ platform\.map \{ \$0\.selfRestart == true \} \?\? true \}/);
-  // A Mac is a box that says darwin, and nothing else is; it has no sandbox
-  // by either of the box's ways of saying so.
-  assert.match(IOS, /var isMac: Bool \{ os == "darwin" \}/);
-  assert.match(
-    IOS,
-    /var macWithoutSandbox: Bool \{\s*let none = sandboxUnavailable \|\| sandboxedWhy == "platform" \|\| \(sandboxedAlso \?\? \[\]\)\.contains\("platform"\)\s*return platform\?\.isMac == true && none\s*\}/,
-  );
-});
-
 test('iOS: a Mac’s machine page says who can start work there, and names no fix', () => {
   assert.match(PAGE, /if health\?\.macWithoutSandbox == true \{\s*Text\(MacWords\.noSandbox\)\s*\.fleetType\(\.label\)\s*\.foregroundStyle\(Design\.Palette\.inkDim\)/);
   // No way on is offered for it: nothing set on a Mac turns a sandbox on,
   // so the page never pairs the Mac with FLEETWRIGHT_SANDBOX.
   assert.doesNotMatch(IOS, /"[^"\n]*Mac[^"\n]*FLEETWRIGHT_SANDBOX[^"\n]*"/);
-  // A member reading a stopped session there is told who can resume it,
-  // the same sentence as any machine that does not contain a session.
-  assert.match(IOS, /var resumeKept: String\? \{\s*guard administers == false, health\?\.sandboxed != true else \{ return nil \}/);
 });
 
 test('iOS: System upgrades and Reboot on a Mac say "Not available on macOS." in place of the controls and the grant line', () => {
@@ -113,7 +75,6 @@ test('iOS: System upgrades and Reboot on a Mac say "Not available on macOS." in 
   // The section is drawn for a Mac that says so with no grants at all, and
   // How this works only beside a grant it explains.
   assert.match(PAGE, /if health\?\.updates\?\.grants != nil \|\| macSaysNotFromHere \{/);
-  assert.match(PAGE, /private var macSaysNotFromHere: Bool \{\s*health\?\.platform\?\.isMac == true && \(health\?\.upgradesUnavailable == true \|\| health\?\.rebootUnavailable == true\)\s*\}/);
   assert.match(PAGE, /if health\?\.updates\?\.grants != nil && !\(health\?\.upgradesUnavailable == true && health\?\.rebootUnavailable == true\) \{\s*DisclosureGroup\("How this works"/);
   // And the controls go (C-2): the coordinator refuses both unsent.
   assert.match(PAGE, /\} else if health\?\.rebootUnavailable == true \{\s*EmptyView\(\)\s*\} else \{\s*Button\("Reboot", role: \.destructive\)/);
@@ -122,7 +83,8 @@ test('iOS: System upgrades and Reboot on a Mac say "Not available on macOS." in 
 });
 
 test('iOS: Apply update asks for the restart only where the box restarts itself, and on an older box as before', () => {
-  // The button's own gate is test/host-administers-in-apps.test.js's.
+  // The button's own gate is test/host-administers-in-apps.test.js's; what
+  // restartsToApply answers for each block is MacBoxTests.swift's.
   assert.match(PAGE, /Button\("Apply update"\) \{ run \{ try await fleet\.update\(host: hostId, restart: health\?\.restartsToApply != false\) \} \}/);
   assert.equal((IOS.match(/fleet\.update\(host: /g) ?? []).length, 1, 'another Apply update that does not ask the box');
   // What is left where it installs without restarting is said by the line
@@ -133,7 +95,6 @@ test('iOS: Apply update asks for the restart only where the box restarts itself,
   // its watchdog is armed; this phone does not say it, and a line that
   // does belongs behind `autoRevert == true`.
   assert.doesNotMatch(IOS, /"[^"\n]*(?:back on its own|puts? (?:it|the release) back)[^"\n]*"/i, 'iOS claims a revert without reading platform.autoRevert');
-  assert.match(IOS, /let autoRevert: Bool\?/);
 });
 
 test('iOS: no Session image picker on a box with no sandbox, which its hub refuses', () => {

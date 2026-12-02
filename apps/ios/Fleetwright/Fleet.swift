@@ -3680,21 +3680,45 @@ struct Fleet {
             /// `Waiting.System` gives: a box that sends one field in a shape
             /// this phone does not know must not cost the page the whole
             /// health report, and must not have that field read as either
-            /// answer.
+            /// answer. AND HELD TO THE CONTRACT'S WORDS, as the coordinator
+            /// holds them (registry.js PLATFORM_WORDS) and Android reads
+            /// them (parsePlatform): a word outside them is not said.
             init(from decoder: Decoder) throws {
                 let c = try? decoder.container(keyedBy: CodingKeys.self)
-                os = (try? c?.decodeIfPresent(String.self, forKey: .os)) ?? nil
-                service = (try? c?.decodeIfPresent(String.self, forKey: .service)) ?? nil
+                os = Self.word(c, .os, ["linux", "darwin"])
+                service = Self.word(c, .service, ["systemd", "launchd", "none"])
                 selfRestart = (try? c?.decodeIfPresent(Bool.self, forKey: .selfRestart)) ?? nil
                 autoRevert = (try? c?.decodeIfPresent(Bool.self, forKey: .autoRevert)) ?? nil
-                sandbox = (try? c?.decodeIfPresent(String.self, forKey: .sandbox)) ?? nil
-                systemUpgrades = (try? c?.decodeIfPresent(String.self, forKey: .systemUpgrades)) ?? nil
-                reboot = (try? c?.decodeIfPresent(String.self, forKey: .reboot)) ?? nil
+                sandbox = Self.word(c, .sandbox, Self.ability)
+                systemUpgrades = Self.word(c, .systemUpgrades, Self.ability)
+                reboot = Self.word(c, .reboot, Self.ability)
+            }
+
+            private static let ability: Set<String> = ["available", "unavailable"]
+
+            /// The box's word under `key` if it is one of `words`, else nil.
+            private static func word(_ c: KeyedDecodingContainer<CodingKeys>?, _ key: CodingKeys, _ words: Set<String>) -> String? {
+                guard let said = (try? c?.decodeIfPresent(String.self, forKey: key)) ?? nil, words.contains(said) else { return nil }
+                return said
             }
 
             /// A Mac, as the box said, and only as it said.
             var isMac: Bool { os == "darwin" }
+
+            /// Whether anything in the block could be read. A block with no
+            /// word this phone knows (`{"os":"windows"}`, from a coordinator
+            /// that does not hold it to its words) says nothing.
+            var saysAnything: Bool {
+                os != nil || service != nil || selfRestart != nil || autoRevert != nil
+                    || sandbox != nil || systemUpgrades != nil || reboot != nil
+            }
         }
+
+        /// The block, or nil where the box sent none OR NOTHING IN IT COULD
+        /// BE READ: both are cannot tell, and both are drawn as an older box
+        /// is. Android drops such a block to null when it parses it; this
+        /// is the same rule, read here because the decode cannot return nil.
+        var platformSaid: Platform? { platform.flatMap { $0.saysAnything ? $0 : nil } }
 
         /// Whether the box says system upgrades from the fleet are not
         /// available, which the coordinator then refuses unsent
@@ -3705,13 +3729,13 @@ struct Fleet {
         var rebootUnavailable: Bool { platform?.reboot == "unavailable" }
 
         /// Whether Apply update asks the box to restart onto what it fetched.
-        /// A box that says nothing about its platform is an older one, and
-        /// is asked as before; one that says is asked only where it restarts
-        /// itself, since anywhere else the restart is a hub that stops and
-        /// does not come back. There the update installs without it, and the
+        /// A box that says nothing about its platform (`platformSaid`) is an
+        /// older one, and is asked as before; one that says is asked only
+        /// where it restarts itself, since anywhere else the restart is a hub
+        /// that stops and does not come back. There the update installs without it, and the
         /// page's "installed and not yet running" line says what is left.
         /// The same rule as Android's.
-        var restartsToApply: Bool { platform.map { $0.selfRestart == true } ?? true }
+        var restartsToApply: Bool { platformSaid.map { $0.selfRestart == true } ?? true }
 
         /// Whether the box says it has no sandbox to choose an image for:
         /// the hub refuses `sandbox` on a Mac, so the Session image section
