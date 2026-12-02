@@ -422,6 +422,36 @@ test('--restart exits so systemd brings the new code back', async (t) => {
   });
 });
 
+test('--restart under launchd exits too: the plist says who brings it back, as INVOCATION_ID does for systemd', async (t) => {
+  // launchd sets nothing a process can read, so a Mac's hub answered "cannot
+  // restart itself" under a KeepAlive that would have brought it straight
+  // back, and the phones drew no Restart to apply. The plists now set
+  // FLEETWRIGHT_SUPERVISOR=launchd, and that is a supervisor like any other.
+  const { cfg, pushUpstream } = deployment(t);
+  pushUpstream('something worth applying');
+  const saved = { id: process.env.INVOCATION_ID, sup: process.env.FLEETWRIGHT_SUPERVISOR };
+  delete process.env.INVOCATION_ID;
+  process.env.FLEETWRIGHT_SUPERVISOR = 'launchd';
+  t.after(() => {
+    if (saved.id === undefined) delete process.env.INVOCATION_ID;
+    else process.env.INVOCATION_ID = saved.id;
+    if (saved.sup === undefined) delete process.env.FLEETWRIGHT_SUPERVISOR;
+    else process.env.FLEETWRIGHT_SUPERVISOR = saved.sup;
+  });
+
+  /** @type {number|null} */
+  let code = null;
+  const r = await runUpdate(cfg, { restart: true, exit: (c) => (code = c) });
+  assert.equal(canSelfRestart(), true);
+  assert.equal(r.restarting, true);
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  assert.equal(code, 0, 'it exits, for launchd to bring it back on the new code');
+
+  // And a value that is not launchd's word is no supervisor.
+  process.env.FLEETWRIGHT_SUPERVISOR = 'yes';
+  assert.equal(canSelfRestart(), false);
+});
+
 test('without systemd it says so instead of exiting into nothing', async (t) => {
   const { cfg, pushUpstream } = deployment(t);
   pushUpstream('a change');

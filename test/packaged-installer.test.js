@@ -268,7 +268,7 @@ test('a migration uses the installer the box already has', () => {
   // The smoke check still runs before `current` moves, because a release whose
   // installer cannot start is now one that cannot be adopted OR healed.
   const smoke = mig.indexOf('install.sh" --help');
-  const swap = mig.indexOf('mv -Tf "$1/.current.new" "$1/current"');
+  const swap = mig.indexOf('mv "$3" "$1/.current.new" "$1/current"');
   assert.ok(smoke > 0 && smoke < swap, 'the smoke check comes after the symlink moves');
 });
 
@@ -543,7 +543,9 @@ test('re-running the one-liner on a converted box does not un-convert it', () =>
   const sh = readFileSync(new URL('../install/install.sh', import.meta.url), 'utf8');
 
   assert.match(sh, /CONVERTED=0/);
-  assert.match(sh, /grep -q "\$FLEET_BASE\/current" \/etc\/systemd\/system\/fleetwright\.service/);
+  // The hub's unit, which is the systemd unit off a Mac ($HUB_UNIT).
+  assert.match(sh, /^HUB_UNIT=\/etc\/systemd\/system\/fleetwright\.service$/m);
+  assert.match(sh, /grep -q "\$FLEET_BASE\/current" "\$HUB_UNIT"/);
 
   // Units and links are pointed at the release rather than at this checkout —
   // see the next test for why they are REWRITTEN rather than skipped.

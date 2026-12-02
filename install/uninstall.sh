@@ -145,9 +145,15 @@ for s in "${SERVICES[@]}"; do
     rm -f "/etc/systemd/system/$s.service"
   fi
 done
-# The commit-confirm watchdog is a timer, not one of the SERVICES above, and it
-# is Linux-only. Left behind, it would keep firing against a box that no longer
-# has a release layout to revert to.
+# The commit-confirm watchdog is a timer, not one of the SERVICES above — on a
+# Mac a LaunchDaemon on a clock. Left behind, it would keep firing against a
+# box that no longer has a release layout to revert to. And on a Mac the log
+# rotation the installer wrote, which names logs that are going too.
+if [ "$PLATFORM" = macos ]; then
+  launchctl bootout system/network.thetech.fleetwright-confirm >/dev/null 2>&1 \
+    && ok "commit-confirm watchdog stopped" || true
+  rm -f /Library/LaunchDaemons/network.thetech.fleetwright-confirm.plist /etc/newsyslog.d/fleetwright.conf
+fi
 if [ "$PLATFORM" = linux ]; then
   systemctl disable --now fleetwright-confirm.timer >/dev/null 2>&1 && ok "commit-confirm watchdog stopped and disabled" || true
   systemctl disable --now agent-fleet-confirm.timer >/dev/null 2>&1 || true
@@ -225,13 +231,16 @@ fi
 # reinstall that is not told otherwise keeps them, from a box that no longer
 # exists — its address, and its yes to rules the reinstall then writes on its
 # first --repair — rather than learning the new box's.
-for f in release-manifest system-upgrade system-reboot; do
-  if [ -f "/usr/local/etc/fleetwright/$f" ]; then
-    rm -f "/usr/local/etc/fleetwright/$f"
-    ok "/usr/local/etc/fleetwright/$f"
-  fi
+# /Library/Fleetwright on a Mac, where the installer keeps them (ROOT_ETC).
+for d in /usr/local/etc/fleetwright /Library/Fleetwright; do
+  for f in release-manifest system-upgrade system-reboot; do
+    if [ -f "$d/$f" ]; then
+      rm -f "$d/$f"
+      ok "$d/$f"
+    fi
+  done
+  rmdir "$d" 2>/dev/null || true
 done
-rmdir /usr/local/etc/fleetwright 2>/dev/null || true
 if [ -f /usr/local/sbin/fleetwright-confirm ]; then
   rm -f /usr/local/sbin/fleetwright-confirm
   ok "/usr/local/sbin/fleetwright-confirm"

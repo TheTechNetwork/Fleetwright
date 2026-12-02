@@ -171,10 +171,16 @@ export function upgradeFailureDetail(r) {
  * wrong answer — guessing at a package manager is how you end up reporting
  * "0 updates" on a machine that has never checked.
  *
- * @returns {{ supported: boolean, count: number, security: number, rebootRequired: boolean, packages: string[], listsAgeHours?: number|null, reason?: string }}
+ * `rebootRequired` IS NULL WHERE IT CANNOT BE TOLD. It was `false` on every
+ * box this could not read — a Mac, a box with no apt, an apt that failed — and
+ * `false` is a claim: "no reboot is pending". Nothing here looked. Null is the
+ * health frame's word for cannot tell, and the phones show a pending reboot
+ * only on `true`, so the honest answer costs nothing they draw (C-5).
+ *
+ * @returns {{ supported: boolean, count: number, security: number, rebootRequired: boolean|null, packages: string[], listsAgeHours?: number|null, reason?: string }}
  */
 export function systemUpdates() {
-  const none = { supported: false, count: 0, security: 0, rebootRequired: false, packages: [] };
+  const none = { supported: false, count: 0, security: 0, rebootRequired: null, packages: [] };
   if (!existsSync('/usr/bin/apt')) return { ...none, reason: 'not an apt system' };
 
   const r = run(['apt', 'list', '--upgradable']);

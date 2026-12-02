@@ -32,6 +32,7 @@ import { log } from '../log.js';
 import { Connections } from './connectors.js';
 import { refreshSandboxImage, podmanAvailable } from './podman.js';
 import { requestRestart } from './restart-watch.js';
+import { canSelfRestart as supervisorCanRestart } from './platform.js';
 import { recordUpdateOutcome, STEP_NAMES } from './update-outcome.js';
 import { sessionImage } from './sandbox-variant.js';
 import { unitName } from '../fleet/legacy-paths.js';
@@ -602,11 +603,6 @@ const STEPS = [
 
 
 /**
- * Is this process running under systemd, and therefore able to come back after
- * exiting? INVOCATION_ID is set by systemd for every service it starts, and is
- * the cheapest reliable signal — far better than guessing from PPID.
- */
-/**
  * The sibling services shipped from the same directory, and still running the
  * code that was on disk before this pull.
  *
@@ -637,8 +633,16 @@ export function staleSiblings() {
   return stale;
 }
 
+/**
+ * Is this process running under a supervisor that brings it back after it
+ * exits — systemd, or launchd under the plists — and so able to restart itself
+ * onto new code? src/core/platform.js decides, because the `platform` block on
+ * /api/state says the same thing to the phones (`selfRestart`) and two
+ * answers to one question is how a button and its effect disagree. Kept here
+ * by name: everything that restarts imports it from the updater.
+ */
 export function canSelfRestart() {
-  return Boolean(process.env.INVOCATION_ID);
+  return supervisorCanRestart();
 }
 
 /**
@@ -658,7 +662,7 @@ export function canSelfRestart() {
  */
 export function restartSelf({ actor = null, stateDir = null, head = null, exit } = {}) {
   if (!canSelfRestart()) {
-    return { ok: true, restarting: false, message: 'Not running under systemd, so this cannot restart itself — restart it however you started it.' };
+    return { ok: true, restarting: false, message: 'Not running under systemd or launchd, so this cannot restart itself — restart it however you started it.' };
   }
   // Told BEFORE exiting. After would be too late: this process is about to
   // stop, and a marker written from a dead process is not written at all.
@@ -759,7 +763,7 @@ export async function runUpdate(cfg, { restart = false, actor = null, exit } = {
   // that turns out to be unnecessary costs a few seconds and leaves every
   // session running.
   if (!canSelfRestart()) {
-    parts.push('Not running under systemd, so this cannot restart itself — restart it however you started it.');
+    parts.push('Not running under systemd or launchd, so this cannot restart itself — restart it however you started it.');
     return { ok: true, changed, incomplete, message: parts.join('\n\n'), restarting: false };
   }
 

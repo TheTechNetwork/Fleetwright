@@ -55,3 +55,14 @@ test('quiet never prompts — the installer enrols before it starts anything', (
   // itself, two lines later, by starting the service.
   assert.equal(enrolNextStep({ ...base, quiet: true }).kind, 'tell-start');
 });
+
+test('on a Mac the command that starts it is launchd’s, never systemctl, and still never a restart', () => {
+  // A Mac has no systemctl, so the one instruction this printed there was a
+  // command not found. A LaunchDaemon that is not running is one launchd does
+  // not hold, so the start is a bootstrap of its plist.
+  const r = enrolNextStep({ ...base, tty: false, platform: 'darwin' });
+  assert.equal(r.kind, 'tell-start');
+  assert.match(r.text, /sudo launchctl bootstrap system \/Library\/LaunchDaemons\/network\.thetech\.fleetwright-sidecar\.plist/);
+  assert.doesNotMatch(r.text, /systemctl|restart|kickstart -k/);
+  assert.match(enrolNextStep({ ...base, tty: false, platform: 'linux' }).text, /sudo systemctl start fleetwright-sidecar/);
+});

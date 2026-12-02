@@ -178,8 +178,8 @@ record_root_setting() { # record_root_setting FILE VALUE
   local tmp
   tmp="$(mktemp)" || return 1
   printf '%s\n' "$2" > "$tmp"
-  if install -d -m 0755 -o root -g root "${1%/*}" \
-     && install -m 0644 -o root -g root "$tmp" "$1"; then
+  if install -d -m 0755 -o root -g "$ROOT_GROUP" "${1%/*}" \
+     && install -m 0644 -o root -g "$ROOT_GROUP" "$tmp" "$1"; then
     rm -f "$tmp"
     return 0
   fi
@@ -426,6 +426,86 @@ migrate_legacy_names() {
 }
 migrate_legacy_names "$@"
 
+# --- what this script is installing onto -----------------------------------
+#
+# MOVED UP FROM BELOW, ABOVE THE FIRST THING THAT ASKS. Deciding whether this
+# box is already on packaged releases means reading the hub's unit, and on a
+# Mac the unit is a plist, so the platform has to be known before that block
+# rather than after it. Nothing above this line reads it.
+#
+# Checked FIRST, because the first thing a Mac used to hit was `getent:
+# command not found` on the line that looks up a home directory — a tool
+# nobody has heard of, failing under `set -e`, naming nothing about the cause.
+#
+# NOT a refusal. A Mac as a fleet host is intended, so this installs what it
+# can and says exactly where it stops, rather than putting up a wall that has
+# to be taken down again later. What it cannot do yet is listed at the end of
+# the run, not hidden in a comment here.
+PLATFORM=linux
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  Linux) PLATFORM=linux ;;
+  Darwin) PLATFORM=macos ;;
+  *) PLATFORM=unknown ;;
+esac
+
+# THE FEW WORDS THAT ARE SPELLED DIFFERENTLY ON A MAC, decided once, here, so
+# every line below says the same thing on both and only these differ. Linux
+# keeps exactly the spellings it always had.
+#
+# ROOT'S GROUP. `install -o root -g root` is `unknown group root` on a Mac,
+# whose root is in wheel; the first macOS runner stopped on exactly that.
+ROOT_GROUP=root
+# SWAPPING A SYMLINK THAT POINTS AT A DIRECTORY. `current` is replaced by
+# making the new link under another name and renaming it over the old one, so
+# there is never a moment with no `current`. A plain `mv` follows the old link
+# and moves the new one INTO the release it names; GNU says "do not" with -T
+# and BSD with -h. The phone's install line takes this path on a fresh Mac,
+# and GNU's spelling ended it there under `set -e`.
+LINK_SWAP_FLAGS=-Tf
+# THE HUB'S UNIT, which is what says who this service runs as and what it runs.
+HUB_UNIT=/etc/systemd/system/fleetwright.service
+if [ "$PLATFORM" = macos ]; then
+  ROOT_GROUP=wheel
+  LINK_SWAP_FLAGS=-hf
+  HUB_UNIT=/Library/LaunchDaemons/network.thetech.fleetwright.plist
+  # ROOT'S OWN SETTINGS, WHERE ONLY ROOT CAN WRITE ON THE WAY. /usr/local/etc
+  # is Homebrew's on an Intel Mac — its user owns it, and could swap the
+  # directory these live in — so a Mac keeps them under /Library, which is
+  # root's on every Mac. fleetwright-migrate reads the same path there.
+  ROOT_ETC=/Library/Fleetwright
+  RELEASE_MANIFEST_FILE="$ROOT_ETC/release-manifest"
+  SYSTEM_UPGRADE_FILE="$ROOT_ETC/system-upgrade"
+  SYSTEM_REBOOT_FILE="$ROOT_ETC/system-reboot"
+  # ROOT LOOKS IN ROOT'S DIRECTORIES FIRST. sudo on a Mac keeps the caller's
+  # PATH, and that PATH starts with /opt/homebrew/bin — a directory the
+  # account that installed Homebrew owns, which is usually the account this
+  # box runs as. Every bare `curl`, `openssl`, `git` and `tmux` below would
+  # then be a program that account can replace, run as root, and on the heal
+  # it is that account that asks for the run (`sudo -n fleetwright-migrate`).
+  # The system's own come first; what is only in Homebrew is still found, and
+  # the two that are (node, tmux) are run as their owner where root may not
+  # (root_may_run). Linux is untouched: its sudo already hands root a
+  # secure_path of root's directories.
+  PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+  export PATH
+fi
+swap_link() { # swap_link NEW LINK — see LINK_SWAP_FLAGS
+  mv "$LINK_SWAP_FLAGS" "$1" "$2"
+}
+
+# OWNER, GROUP, MODE AND KIND OF ONE PATH, on one line in GNU stat's
+# `%u %g %a %F` shape whichever stat this is, without following a final
+# symlink. BSD stat spells it `%u %g %Mp%Lp %HT` and capitalises the kind
+# ("Symbolic Link"), so it is lowered to GNU's words; the mode keeps its
+# special bits (the sticky bit is load-bearing below) either way.
+file_ugmk() { # file_ugmk PATH
+  if [ "$PLATFORM" = macos ]; then
+    stat -f '%u %g %Mp%Lp %HT' -- "$1" 2>/dev/null | tr '[:upper:]' '[:lower:]'
+  else
+    stat -c '%u %g %a %F' -- "$1" 2>/dev/null
+  fi
+}
+
 # MOVED DOWN, BECAUSE IT SPOKE BEFORE IT COULD SPEAK.
 #
 # This block was twenty lines above `warn()`, and its else-branch calls `warn`.
@@ -444,9 +524,11 @@ migrate_legacy_names "$@"
 # argument loop set it — code placed above the thing it depends on — and the fix
 # is the same one: move the block, do not paper over the symptom.
 #
+# $HUB_UNIT, which on a Mac is the plist: a packaged Mac's plist names
+# $FLEET_BASE/current as its program and directory exactly as the unit does.
 CONVERTED=0
-if [ "$PACKAGED" = 0 ] && [ -f /etc/systemd/system/fleetwright.service ] \
-   && grep -q "$FLEET_BASE/current" /etc/systemd/system/fleetwright.service 2>/dev/null; then
+if [ "$PACKAGED" = 0 ] && [ -f "$HUB_UNIT" ] \
+   && grep -q "$FLEET_BASE/current" "$HUB_UNIT" 2>/dev/null; then
   # AND THE RELEASE IT NAMES HAS TO BE THERE. "Converted" meant "the unit points
   # at the release tree", which is true of a box whose release tree is GONE —
   # and that is a state boxes reached, because an earlier installer deleted the
@@ -475,22 +557,6 @@ if [ "$PACKAGED" = 0 ] && [ -f /etc/systemd/system/fleetwright.service ] \
 fi
 
 
-# --- what this script is installing onto -----------------------------------
-#
-# Checked FIRST, because the first thing a Mac used to hit was `getent:
-# command not found` on the line that looks up a home directory — a tool
-# nobody has heard of, failing under `set -e`, naming nothing about the cause.
-#
-# NOT a refusal. A Mac as a fleet host is intended, so this installs what it
-# can and says exactly where it stops, rather than putting up a wall that has
-# to be taken down again later. What it cannot do yet is listed at the end of
-# the run, not hidden in a comment here.
-PLATFORM=linux
-case "$(uname -s 2>/dev/null || echo unknown)" in
-  Linux) PLATFORM=linux ;;
-  Darwin) PLATFORM=macos ;;
-  *) PLATFORM=unknown ;;
-esac
 # Collected as they are skipped, and printed together at the end. One warning
 # in the middle of two hundred lines of output is a warning nobody read.
 MISSING=()
@@ -534,6 +600,16 @@ unit_user() {
     # hand every chown below a user that cannot own anything.
     [ -n "$got" ] && id "$got" >/dev/null 2>&1 && { printf '%s' "$got"; return 0; }
   done
+  # ON A MAC THE PLIST IS THE UNIT, and its UserName is the answer. Without
+  # this a Mac's re-run, and every heal (which is root with no SUDO_USER),
+  # found no unit, made RUN_USER root, and wrote plists running the hub as
+  # root — the failure described above, on the platform that had no unit to
+  # read. PlistBuddy reads the key and nothing else; a plist with no UserName
+  # is no answer, as a unit with no User= is.
+  if [ "$PLATFORM" = macos ] && [ -f "$HUB_UNIT" ] && [ -x /usr/libexec/PlistBuddy ]; then
+    got="$(/usr/libexec/PlistBuddy -c 'Print :UserName' "$HUB_UNIT" 2>/dev/null || true)"
+    [ -n "$got" ] && id "$got" >/dev/null 2>&1 && { printf '%s' "$got"; return 0; }
+  fi
   return 1
 }
 RUN_USER="${FLEETWRIGHT_USER:-$(unit_user || printf '%s' "${SUDO_USER:-$(id -un)}")}"
@@ -784,6 +860,49 @@ if [ "$WIZARD" = auto ]; then
 fi
 [ "$CHECK_ONLY" = 1 ] && WIZARD=no
 
+# --- a Mac's two prerequisites, before anything is changed -------------------
+#
+# HOMEBREW AND THE COMMAND LINE TOOLS, AND A STOP THAT NAMES THEM. On a Mac
+# without Homebrew pkg_install returned 1 and said nothing, so the first sign
+# was "node is not installed and could not be installed automatically" well
+# into the run, after the release had been laid out. Both are a person's
+# decision about how their Mac gets software, and both put up a dialog of
+# their own, so this installer does not run either; it stops here, before
+# anything is written, and prints the one line that installs each.
+#
+#   THE COMMAND LINE TOOLS are git and the compilers. Without them /usr/bin/git
+#   is a stub that opens an install dialog nobody is in front of, and every
+#   session's first git command waits on it. Homebrew's installer brings them,
+#   so a Mac with Homebrew usually has them; asked anyway, of the tool that
+#   knows.
+#   HOMEBREW is where node and tmux come from (the phones say so: "A Mac needs
+#   Homebrew first"). FLEETWRIGHT_NO_INSTALL_DEPS=1 is a Mac whose software is
+#   somebody else's job, and it is not asked for there.
+#
+# NOT for --grant, which changes one answer and installs nothing.
+BREW=""
+if [ "$PLATFORM" = macos ] && [ "$GRANT_ONLY" != 1 ]; then
+  if ! xcode-select -p >/dev/null 2>&1; then
+    die "this Mac has no command line developer tools, and sessions need its git. Nothing was changed.
+       Install them, then run this again:
+           xcode-select --install"
+  fi
+  # Where Homebrew puts itself, then the PATH: sudo keeps the caller's PATH on
+  # a Mac, but a shell that never ran `brew shellenv` has no brew on it.
+  for c in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$c" ] && { BREW="$c"; break; }; done
+  [ -n "$BREW" ] || BREW="$(command -v brew 2>/dev/null || true)"
+  if [ -z "$BREW" ] && [ "${FLEETWRIGHT_NO_INSTALL_DEPS:-0}" != 1 ]; then
+    die "this Mac has no Homebrew, which is where node and tmux come from. Nothing was changed.
+       Install it, then run this again:
+           /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
+  fi
+  # What Homebrew installs is found after root's own directories (see PATH,
+  # above), never before them.
+  if [ -n "$BREW" ]; then
+    case ":$PATH:" in *":$(dirname "$BREW"):"*) ;; *) PATH="$PATH:$(dirname "$BREW")"; export PATH ;; esac
+  fi
+fi
+
 if [ "$PACKAGED" = 1 ]; then
   RELEASE_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$DIR/package.json" | head -1)"
   [ -n "$RELEASE_VERSION" ] || RELEASE_VERSION="unversioned"
@@ -857,14 +976,14 @@ if [ "$PACKAGED" = 1 ]; then
         rm -rf "$1/releases/$2"
         mv "$1/releases/.installing-$2" "$1/releases/$2"
         ln -sfn "$1/releases/$2" "$1/.current.new"
-        mv -Tf "$1/.current.new" "$1/current"' sh "$FLEET_BASE" "$RELEASE_VERSION" \
+        mv "$3" "$1/.current.new" "$1/current"' sh "$FLEET_BASE" "$RELEASE_VERSION" "$LINK_SWAP_FLAGS" \
         || die "could not lay $RELEASE_VERSION out in $FLEET_BASE as $BASE_OWNER, whose directory it is."
     else
       mkdir -p "$FLEET_BASE/releases"
       rm -rf "$RELEASE_DIR"
       cp -a "$DIR/." "$RELEASE_DIR"
       ln -sfn "$RELEASE_DIR" "$FLEET_BASE/.current.new"
-      mv -Tf "$FLEET_BASE/.current.new" "$FLEET_BASE/current"
+      swap_link "$FLEET_BASE/.current.new" "$FLEET_BASE/current"
     fi
   fi
   # Everything below templates units and runs binaries from here, so it is the
@@ -1128,7 +1247,7 @@ refresh_sidecar_store() {
       mv "$SIDECAR_BASE/releases/.incoming-$ver" "$SIDECAR_BASE/releases/$ver"
       # Atomically, for the reason the release lay-out above gives.
       ln -sfn "releases/$ver" "$SIDECAR_BASE/.current.new"
-      mv -Tf "$SIDECAR_BASE/.current.new" "$SIDECAR_BASE/current"
+      swap_link "$SIDECAR_BASE/.current.new" "$SIDECAR_BASE/current"
       install -m 0644 -o root -g root "$SIDECAR_BASE/releases/$ver/install/fleetwright-sidecar-launch.mjs" "$SIDECAR_BASE/launch.mjs"
       # THIS ONE AND THE ONE IT REPLACED, the deb's rule for releases/. The
       # one before is what the commit-confirm watchdog points `current` back
@@ -1181,10 +1300,12 @@ refresh_sidecar_store() {
 #   - a sticky directory (/tmp) protects an entry $RUN_USER does not own.
 #
 # Read from the mode bits with the owner/group/other precedence the kernel
-# applies, as GNU stat reports them — not by running `test -w` as the user,
+# applies, as GNU stat reports them (file_ugmk speaks BSD's on a Mac) — not
+# by running `test -w` as the user,
 # which needs root and an account to test, and gets /tmp's sticky bit wrong.
 # ACLs are not read; a box that grants $RUN_USER write through one has said so
-# itself. Linux only, which is the only place the sidecar has its own account.
+# itself. Asked about the sidecar's separation on Linux, the only place it
+# has an account of its own, and through root_may_run on a Mac too.
 #
 # Returns 0 when $RUN_USER could change it — and when it cannot tell, because
 # a check that fails open is not a check.
@@ -1212,18 +1333,18 @@ _rua_walk() { # _rua_walk PATH DEPTH [notree]
   [ "$depth" -lt 40 ] || return 0
   case "$path" in /*) ;; *) path="$PWD/$path" ;; esac
   IFS=/ read -r -a parts <<<"$path"
-  read -r uid gid mode kind < <(stat -c '%u %g %a %F' -- / 2>/dev/null) || return 0
+  read -r uid gid mode kind < <(file_ugmk /) || return 0
   [ "$uid" = "$RUA_UID" ] && return 0
   for ((i = 0; i < ${#parts[@]}; i++)); do
     c="${parts[$i]}"
     case "$c" in ''|.) continue ;; ..) cur="$(dirname "$cur")"; continue ;; esac
-    read -r puid gid mode kind < <(stat -c '%u %g %a %F' -- "$cur" 2>/dev/null) || return 0
+    read -r puid gid mode kind < <(file_ugmk "$cur") || return 0
     pbits="$(_rua_bits "$puid" "$gid" "$mode")"
     sticky=$(((8#$mode) & 01000))
     # Cannot search the directory: nothing in it is reachable, this included.
     [ $((pbits & 1)) = 1 ] || return 1
     next="${cur%/}/$c"
-    if ! read -r uid gid mode kind < <(stat -c '%u %g %a %F' -- "$next" 2>/dev/null); then
+    if ! read -r uid gid mode kind < <(file_ugmk "$next"); then
       # Not there. Theirs to create if the directory is theirs to write.
       [ $((pbits & 2)) = 2 ] && return 0
       return 1
@@ -1244,7 +1365,7 @@ _rua_walk() { # _rua_walk PATH DEPTH [notree]
     cur="$next"
   done
   # The thing itself, then — for a directory — everything under it.
-  read -r uid gid mode kind < <(stat -c '%u %g %a %F' -- "$cur" 2>/dev/null) || return 0
+  read -r uid gid mode kind < <(file_ugmk "$cur") || return 0
   bits="$(_rua_bits "$uid" "$gid" "$mode")"
   [ $((bits & 2)) = 2 ] && return 0
   [ "$kind" = directory ] && [ -z "$notree" ] || return 1
@@ -1287,10 +1408,16 @@ _rua_walk() { # _rua_walk PATH DEPTH [notree]
 # running their program. The question for every binary root runs out of
 # somewhere the service user reaches — a node in ~/.nvm, a claude in
 # ~/.local/bin — on every route, and most of all on the heal, which the service
-# user can start for itself with `sudo -n fleetwright-migrate`. Linux only,
-# like run_user_can_alter; a Mac is a checkout, which is $RUN_USER's whole.
+# user can start for itself with `sudo -n fleetwright-migrate`.
+#
+# ON A MAC TOO, NOW THAT A MAC HAS THE HEAL. This said "a Mac is a checkout,
+# which is $RUN_USER's whole", which stopped being true the day the phone's
+# install line put a Mac on packaged releases and fleetwright-migrate got a
+# sudoers rule there. Homebrew's node and tmux are the account's that
+# installed Homebrew, which is usually the account this box runs as, so the
+# question is the same one and the answer is not "nothing to protect".
 root_may_run() { # root_may_run PATH → 0 when root may execute PATH
-  [ "$PLATFORM" = linux ] && [ "$(id -u)" = 0 ] && [ "$RUN_USER" != root ] || return 0
+  { [ "$PLATFORM" = linux ] || [ "$PLATFORM" = macos ]; } && [ "$(id -u)" = 0 ] && [ "$RUN_USER" != root ] || return 0
   ! run_user_can_alter "$1"
 }
 
@@ -1336,7 +1463,10 @@ launchd_running() { # launchd_running NAME
 # retried, since the teardown can outlast the wait on a busy box — and print
 # launchd's own words when it still refuses. Every load of a daemon goes
 # through here; test/install-upgrade.test.js holds that.
-launchd_reload() { # launchd_reload NAME
+#
+# `loaded` for a job on a clock (the update watchdog), which is "not running"
+# between its runs by design: its question is whether launchd holds it.
+launchd_reload() { # launchd_reload NAME [loaded]
   local label="system/network.thetech.$1" plist="/Library/LaunchDaemons/network.thetech.$1.plist"
   local i err=""
   launchctl bootout "$label" >/dev/null 2>&1 || true
@@ -1346,6 +1476,7 @@ launchd_reload() { # launchd_reload NAME
   done
   for i in 1 2 3; do
     if err="$(launchctl bootstrap system "$plist" 2>&1)"; then
+      if [ "${2:-}" = loaded ]; then launchctl print "$label" >/dev/null 2>&1; return; fi
       launchd_running "$1"
       return
     fi
@@ -1435,9 +1566,18 @@ pkg_install() {
   # Homebrew REFUSES to run as root, which is the opposite of every package
   # manager below it — so this branch comes before the root check, and runs as
   # the invoking user rather than the one this script became.
+  #
+  # BY ITS PATH AND AS ITS OWNER. `brew` in the login shell of $RUN_USER was
+  # found only by a shell that had run `brew shellenv` (bash -l on a Mac whose
+  # person uses zsh has not), and as $RUN_USER only worked where that account
+  # had installed Homebrew; for any other account it is "permission denied"
+  # in /opt/homebrew. The prefix's owner is the account Homebrew expects.
   if [ "$PLATFORM" = macos ]; then
-    command -v brew >/dev/null || return 1
-    as_user "brew install $*" >/dev/null 2>&1
+    [ -n "$BREW" ] || return 1
+    local brew_user
+    brew_user="$(owner_of "$(dirname "$(dirname "$BREW")")")"
+    [ -n "$brew_user" ] && [ "$brew_user" != root ] || brew_user="$RUN_USER"
+    run_as "$brew_user" env HOMEBREW_NO_AUTO_UPDATE=1 "$BREW" install "$@" >/dev/null 2>&1
     return $?
   fi
   [ "$(id -u)" = "0" ] || return 1
@@ -1458,7 +1598,8 @@ pkg_install() {
 # Why it could not be installed, phrased for whoever has to fix it.
 pkg_why() {
   if [ "${FLEETWRIGHT_NO_INSTALL_DEPS:-0}" = "1" ]; then printf 'FLEETWRIGHT_NO_INSTALL_DEPS=1 is set'
-  elif [ "$PLATFORM" = macos ]; then printf 'Homebrew is not installed — see https://brew.sh'
+  elif [ "$PLATFORM" = macos ] && [ -z "$BREW" ]; then printf 'Homebrew is not installed — see https://brew.sh'
+  elif [ "$PLATFORM" = macos ]; then printf '%s could not install it — no network, or a formula it does not know' "$BREW"
   elif [ "$(id -u)" != "0" ]; then printf 'not running as root — re-run with sudo'
   else
     # THE MANAGER THAT IS HERE, IF ONE IS. This said "no supported package
@@ -1693,12 +1834,21 @@ write_upgrade_sudoers() {
 # matches it with ANY arguments — `sudo -l` on a box answered yes to
 # `fleetwright-migrate --anything` — so the rule allowed what this comment
 # said it did not, and only the helper ignoring its argv stood in between.
+#
+# THE SAME LINE ON A MAC, and nothing more. macOS's own /etc/sudoers ends in
+# `#includedir /private/etc/sudoers.d`, and /etc is /private/etc there, so the
+# file lands in the directory sudo reads on both; the directory is made, root's
+# and 0755, on a Mac that has never had one. Root-owned, 0440, validated by
+# visudo first, naming the root-owned helper with no arguments: the rule is
+# exactly Linux's, because the helper is the boundary and not the platform.
 write_migrate_sudoers() {
-  local tmp
+  local tmp dir=/etc/sudoers.d
+  [ "$PLATFORM" = macos ] && dir=/private/etc/sudoers.d
   tmp="$(mktemp)"
   printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/fleetwright-migrate ""\n' "$RUN_USER" > "$tmp"
   if visudo -cf "$tmp" >/dev/null 2>&1; then
-    install -m 0440 "$tmp" /etc/sudoers.d/fleetwright-migrate
+    [ -d "$dir" ] || install -d -m 0755 -o root -g "$ROOT_GROUP" "$dir" || { rm -f "$tmp"; return 1; }
+    install -m 0440 -o root -g "$ROOT_GROUP" "$tmp" "$dir/fleetwright-migrate"
     rm -f "$tmp"
     return 0
   fi
@@ -2091,10 +2241,13 @@ if ! command -v tmux >/dev/null; then
     ok "installed tmux"
   else
     die "tmux is not installed and could not be installed automatically ($(pkg_why)).
-       Install it and re-run:  apt install -y tmux"
+       Install it and re-run:  $([ "$PLATFORM" = macos ] && echo 'brew install tmux' || echo 'apt install -y tmux')"
   fi
 fi
-command -v tmux >/dev/null && ok "tmux $(tmux -V | awk '{print $2}')"
+# Asked through node_ask, which runs it as root only where root may run it: on
+# a Mac this is Homebrew's tmux, which the account that installed Homebrew can
+# replace. On Linux it is the distribution's and nothing changes.
+command -v tmux >/dev/null && ok "tmux $(node_ask "$(command -v tmux)" -V | awk '{print $2}')"
 
 # claude may legitimately be missing at this point — fleetwright can install
 # nothing for you, but it CAN log you in once it is running, so this is a
@@ -2187,9 +2340,15 @@ HAVE_PODMAN=0
 # the sandbox setup takes below — newuidmap, /etc/subuid, usermod — is
 # meaningless there. Skipping is the honest outcome: allocating nothing and
 # then starting sessions that report themselves sandboxed would be worse.
+#
+# AND NOT OFFERED AS A STEP TO TAKE. This listed `podman machine init` as the
+# way to sandboxed sessions, and it is not one: a session in podman's Linux VM
+# has no Xcode and no simulator, which is most of why a Mac is in a fleet. So
+# a Mac has no sandbox, the box says so (the hub's reason is `platform`, not
+# `off`), and the fleet lets only this box's admins start sessions on it.
 if [ "$PLATFORM" = macos ]; then
-  warn "sandboxing is off — podman on macOS needs a Linux VM, which this does not set up"
-  MISSING+=("sandboxed sessions: run 'podman machine init && podman machine start', then re-run this")
+  warn "no sandbox on macOS — sessions run directly on this Mac, so only its admins can start them here"
+  MISSING+=("sandboxed sessions: there is no sandbox on macOS, so only this Mac's admins can start sessions on it")
 # A box that is its own sandbox: the machine image a pool's sessions are
 # cloned from (src/fleet/host/vm-image.js) sets this, because the VM is the
 # sandbox there and FLEETWRIGHT_SANDBOX is never turned on in a clone. podman
@@ -2606,11 +2765,12 @@ fi
 #     from apt alone, and a manifest address of root's would only be the
 #     second updater "A BOX THAT APT OWNS" above refuses to make.
 #
-# NOT ON A MAC, where there is no helper to read it (see "THE MIGRATION
-# HELPER" below) and /usr/local/etc is often the Homebrew user's directory.
+# ON A MAC TOO, now that a Mac has the helper that reads it (see "THE
+# MIGRATION HELPER" below): in /Library/Fleetwright there, which is root's
+# all the way down, where /usr/local/etc is often the Homebrew user's.
 ENV_MANIFEST="$(get_env "$ENV_FILE" FLEETWRIGHT_RELEASE_MANIFEST)"
 ROOT_MANIFEST=""
-if [ "$PLATFORM" != macos ]; then
+if [ "$PLATFORM" = linux ] || [ "$PLATFORM" = macos ]; then
   MANIFEST_FROM=""
   if [ -n "${FLEETWRIGHT_RELEASE_MANIFEST:-}" ]; then
     ROOT_MANIFEST="$FLEETWRIGHT_RELEASE_MANIFEST"
@@ -2681,7 +2841,7 @@ if [ "$(get_env "$ENV_FILE" FLEETWRIGHT_RELEASE_SOURCE)" != "apt" ]; then
   # ROOT KEPT "NONE" and the env file names one: said, because nothing else
   # will. Root's record was seeded once with nothing to take, and is not
   # seeded again from a file the service user writes (above).
-  if [ "$PLATFORM" != macos ] && [ -z "$ROOT_MANIFEST" ] && [ -n "$(get_env "$ENV_FILE" FLEETWRIGHT_RELEASE_MANIFEST)" ]; then
+  if [ -z "$ROOT_MANIFEST" ] && [ -n "$(get_env "$ENV_FILE" FLEETWRIGHT_RELEASE_MANIFEST)" ]; then
     warn "root has no release address of its own ($RELEASE_MANIFEST_FILE) and does not take $ENV_FILE's,"
     warn "  so it will not move this box onto a release. To give it one: re-run this installer as root with FLEETWRIGHT_RELEASE_MANIFEST=<url>"
   fi
@@ -2721,17 +2881,36 @@ fi
 # helper's own verified copy on those routes, and the checkout on a checkout,
 # where it is the same tree as $DIR.
 #
-# NOT ON A MAC. The helper rewrites systemd units under /etc/systemd/system and
-# runs the packaged release's installer, and a Mac has neither the units nor
-# the packaged layout — /update there pulls the checkout and the operator
-# re-runs this script with --upgrade, which is what the launchd path exercises
-# in CI. The first macOS runner got exactly this far and stopped on BSD
-# install's `unknown group root`: root's group on a Mac is wheel. Saying that
-# the helper is not for this box is the honest answer, not a portable group.
-if [ "$PLATFORM" = macos ]; then
-  say "the release-migration helper is systemd-only — a Mac updates by re-running this installer with --upgrade"
-elif [ "$CHECK_ONLY" != 1 ] && [ -f "$SELF_DIR/install/fleetwright-migrate" ]; then
-  install -m 0755 -o root -g root "$SELF_DIR/install/fleetwright-migrate" /usr/local/sbin/fleetwright-migrate
+# ON A MAC TOO. This said the helper was systemd-only and a Mac updated by a
+# person re-running this script with --upgrade — true while a Mac was always a
+# checkout. The phone's install line puts a Mac on packaged releases, and an
+# update from the app is only wholly an update if root's half runs too: the
+# plists rewritten and reloaded, exactly as the units are. So the helper has a
+# launchd branch (install/fleetwright-migrate) and is installed here the same
+# way, root's and wheel's, in /usr/local/sbin, which this run makes root's if
+# a Mac has none. The first macOS runner stopped on `unknown group root`
+# here; $ROOT_GROUP is wheel on a Mac.
+#
+# AND ONLY WHERE THE SERVICE USER CANNOT REACH IT. The rule's whole argument is
+# that the helper lives outside anything the service can touch. On an Intel
+# Mac /usr/local/sbin is Homebrew's, which is the account that installed
+# Homebrew and usually the account this box runs as: a helper there is one
+# they can rename away and replace, and the rule would run their file as root.
+# So on a Mac the directory is asked first (run_user_can_alter: the path and
+# the directory itself), and where it is theirs the rule is not written and
+# the run says why. Linux's /usr/local/sbin is root's and is not asked.
+MIGRATE_SAFE=1
+if [ "$PLATFORM" = macos ] && [ "$CHECK_ONLY" != 1 ] && [ "$RUN_USER" != root ] \
+   && [ -d /usr/local/sbin ] && run_user_can_alter /usr/local/sbin notree; then
+  MIGRATE_SAFE=0
+  warn "/usr/local/sbin can be changed by $RUN_USER (Homebrew's, on an Intel Mac), so the update helper is not"
+  warn "  installed there and the app cannot run root's half of an update: each update needs, on the box,"
+  warn "      curl -fsSL <your coordinator>/install | sudo sh -s -- --repair"
+  MISSING+=("root's half of an update from the app: /usr/local/sbin is $RUN_USER's to change, so no helper is installed in it")
+fi
+if [ "$CHECK_ONLY" != 1 ] && [ "$MIGRATE_SAFE" = 1 ] && [ -f "$SELF_DIR/install/fleetwright-migrate" ]; then
+  [ -d /usr/local/sbin ] || install -d -m 0755 -o root -g "$ROOT_GROUP" /usr/local/sbin
+  install -m 0755 -o root -g "$ROOT_GROUP" "$SELF_DIR/install/fleetwright-migrate" /usr/local/sbin/fleetwright-migrate
   ok "installed /usr/local/sbin/fleetwright-migrate"
   if write_migrate_sudoers; then
     ok "the app can move this box onto packaged releases without a shell"
@@ -3266,9 +3445,25 @@ if [ -n "${UNIT_DIR_SAVED:-}" ]; then DIR="$UNIT_DIR_SAVED"; unset UNIT_DIR_SAVE
 # cannot prove itself on — see src/core/update-confirm.js and
 # install/fleetwright-confirm. It lives OUTSIDE the app on purpose: a watchdog
 # inside a service cannot catch that service failing to start, and any of the
-# three can be the one an update breaks. Packaged Linux only: a checkout has no
+# three can be the one an update breaks. Packaged boxes only: a checkout has no
 # `current` symlink to move back and nothing kept to revert to, so there is
 # nothing here to guard.
+#
+# A PACKAGED MAC TOO, as a LaunchDaemon on a sixty-second clock
+# (install/fleetwright-confirm.plist) in place of the timer, running the same
+# script, which reads the Mac's uptime from kern.boottime where Linux has
+# /proc/uptime. Before this a Mac had no watchdog at all, and an update reply
+# that said one would put the release back was a claim with nothing behind it.
+# Loaded where the Linux timer is armed, below.
+if [ "$PACKAGED" = 1 ] && [ "$PLATFORM" = macos ] && [ "$CHECK_ONLY" != 1 ]; then
+  CONFIRM_SRC="$SELF_DIR"
+  if [ -f "$CONFIRM_SRC/install/fleetwright-confirm" ] && [ -f "$CONFIRM_SRC/install/fleetwright-confirm.plist" ]; then
+    [ -d /usr/local/sbin ] || install -d -m 0755 -o root -g "$ROOT_GROUP" /usr/local/sbin
+    install -m 0755 -o root -g "$ROOT_GROUP" "$CONFIRM_SRC/install/fleetwright-confirm" /usr/local/sbin/fleetwright-confirm
+    install_unit fleetwright-confirm
+    ok "commit-confirm watchdog installed (reverts an update that cannot prove itself)"
+  fi
+fi
 if [ "$PACKAGED" = 1 ] && [ "$PLATFORM" != macos ] && [ "$CHECK_ONLY" != 1 ]; then
   # From this installer's tree only, never the payload: a root helper copied
   # out of `current` is the service user's code installed as root's.
@@ -3281,6 +3476,41 @@ if [ "$PACKAGED" = 1 ] && [ "$PLATFORM" != macos ] && [ "$CHECK_ONLY" != 1 ]; th
     install -m 0644 -o root -g root "$CONFIRM_SRC/install/fleetwright-confirm.timer" /etc/systemd/system/fleetwright-confirm.timer
     ok "commit-confirm watchdog installed (reverts an update that cannot prove itself)"
   fi
+fi
+
+# THE MAC'S LOG FILES, KEPT FROM FILLING THE DISK. The plists send each
+# daemon's output to /var/log/<name>.log because there is no journal, and
+# nothing ever trimmed them: a box that runs for months logged for months.
+# newsyslog is the Mac's own rotator and reads /etc/newsyslog.d, so this is one
+# file of its format: each log rotated at 10 MB, five kept, uncompressed.
+#
+# THE OWNER IS THE DAEMON'S USER, and that is load-bearing, not tidiness:
+# newsyslog makes the fresh file, and launchd opens StandardOutPath AS the
+# job's user, so a fresh file left root's is a daemon that cannot start
+# (EX_CONFIG, "spawn scheduled" for ever — install_unit's comment has the
+# story). No signal and no compression, because launchd holds the file open
+# and nothing can ask it to reopen: a running daemon goes on writing to the
+# newest archive until it next restarts, which every update does, and
+# compressing that archive would unlink the file it is writing to.
+if [ "$PLATFORM" = macos ] && [ "$CHECK_ONLY" != 1 ]; then
+  NEWSYSLOG_TMP="$(mktemp)"
+  {
+    printf '# Written by the Fleetwright installer; rewritten on every run.\n'
+    printf '# logfilename\t\t\t\t[owner:group]\tmode\tcount\tsize\twhen\tflags\n'
+    for u in fleetwright fleetwright-sidecar fleetwright-confirm; do
+      [ -f "/Library/LaunchDaemons/network.thetech.$u.plist" ] || continue
+      lo="$RUN_USER"
+      [ "$u" = fleetwright-sidecar ] && lo="$SIDECAR_USER"
+      printf '/var/log/%s.log\t%s:%s\t644\t5\t10240\t*\tN\n' "$u" "$lo" "$(id -gn "$lo" 2>/dev/null || echo staff)"
+    done
+  } > "$NEWSYSLOG_TMP"
+  if install -d -m 0755 -o root -g "$ROOT_GROUP" /etc/newsyslog.d \
+     && install -m 0644 -o root -g "$ROOT_GROUP" "$NEWSYSLOG_TMP" /etc/newsyslog.d/fleetwright.conf; then
+    ok "/etc/newsyslog.d/fleetwright.conf — the daemons' logs rotate at 10 MB, five kept"
+  else
+    warn "could not write /etc/newsyslog.d/fleetwright.conf — the logs in /var/log will grow until removed"
+  fi
+  rm -f "$NEWSYSLOG_TMP"
 fi
 
 # THE STALE-RELEASE RECLAIMER. prune cannot delete a legacy release left
@@ -3374,6 +3604,17 @@ if [ "$PACKAGED" = 1 ] && [ "$PLATFORM" = linux ] && [ "$CHECK_ONLY" != 1 ] && [
     ok "commit-confirm watchdog armed — a bad update reverts itself"
   else
     warn "could not arm fleetwright-confirm.timer — updates will not auto-revert"
+  fi
+fi
+# THE MAC'S, loaded the way every daemon here is (launchd_reload), and asked
+# only whether launchd holds it: a job on a clock is "not running" between its
+# runs, which is the state it should be in.
+if [ "$PACKAGED" = 1 ] && [ "$PLATFORM" = macos ] && [ "$CHECK_ONLY" != 1 ] \
+   && [ -f /Library/LaunchDaemons/network.thetech.fleetwright-confirm.plist ]; then
+  if launchd_reload fleetwright-confirm loaded; then
+    ok "commit-confirm watchdog armed — a bad update reverts itself"
+  else
+    warn "could not load network.thetech.fleetwright-confirm — updates will not auto-revert"
   fi
 fi
 
@@ -4671,6 +4912,24 @@ if [ "$UPGRADE" = 1 ] && [ "$CHECK_ONLY" != 1 ]; then
   fi
 fi
 
+# A MAC THAT SLEEPS IS A BOX THAT IS NOT THERE. Its sessions stop, its sidecar
+# drops off the fleet, and the phone shows it offline until somebody wakes it.
+# Changing how a person's Mac sleeps is their decision and not this
+# installer's, so nothing here changes it: it says so, once, at the end where
+# it is read, with the one line that does it. `fleetwright doctor` says the
+# same thing in the same words (src/core/mac-sleep.js, PMSET_FIX; a test holds
+# the two to one line). `sleep 0` is never; a Mac already there is told nothing.
+if [ "$PLATFORM" = macos ] && command -v pmset >/dev/null 2>&1; then
+  MAC_SLEEP="$(pmset -g 2>/dev/null | awk '$1 == "sleep" { print $2; exit }' || true)"
+  if [ -n "$MAC_SLEEP" ] && [ "$MAC_SLEEP" != 0 ]; then
+    say "This Mac goes to sleep"
+    printf '  After %s idle minutes it sleeps, and while it is asleep its sessions stop and\n' "$MAC_SLEEP"
+    printf '  the fleet sees it offline. This installer does not change power settings.\n'
+    printf '  To keep it awake on power:\n'
+    printf '      sudo pmset -c sleep 0\n'
+  fi
+fi
+
 if [ ${#MISSING[@]} -gt 0 ]; then
   say "Not set up on this platform"
   printf '  This is a %s box, and parts of this are still Linux-only:\n\n' "$PLATFORM"
@@ -4762,7 +5021,16 @@ if [ "$WIZARD" = yes ]; then
     printf '      %s %s/bin/fleetwright-sidecar\n' "$SIDECAR_NODE_BIN" "$(sidecar_tree)"
   elif [ "${STARTED:-0}" != 1 ]; then
     printf '\n  Start them when you are ready:\n'
-    printf '      systemctl enable --now fleetwright fleetwright-sidecar\n'
+    # launchd's words on a Mac, which has no systemctl to type. Advice, so
+    # the verb is a printf argument: the one place this script loads a daemon
+    # is launchd_reload, and test/install-upgrade.test.js holds it there.
+    if [ "$PLATFORM" = macos ]; then
+      for u in fleetwright fleetwright-sidecar; do
+        printf '      sudo launchctl %s system /Library/LaunchDaemons/network.thetech.%s.plist\n' bootstrap "$u"
+      done
+    else
+      printf '      systemctl enable --now fleetwright fleetwright-sidecar\n'
+    fi
   fi
 
   # Said when this box is still not enrolled — a local coordinator that was not
@@ -4834,7 +5102,11 @@ elif [ "$UPGRADE" = 1 ] || [ "$HAD_PREVIOUS" = 1 ]; then
     printf '  checksum from here on, and `/update` from the app applies them.\n'
   fi
   printf '\n  Check it:\n'
-  printf '      systemctl status fleetwright fleetwright-sidecar\n'
+  if [ "$PLATFORM" = macos ]; then
+    printf '      sudo launchctl print system/network.thetech.fleetwright\n'
+  else
+    printf '      systemctl status fleetwright fleetwright-sidecar\n'
+  fi
   printf '      fleetwright doctor\n\n'
 else
   cat <<EOF

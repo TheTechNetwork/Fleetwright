@@ -29,6 +29,7 @@ import { Accounts, operatorAccount } from '../src/core/accounts.js';
 import { vaultBox, vaultClaudePeople, vaultClaudeSource } from '../src/core/vault-store.js';
 import { preferExisting, unitName } from '../src/fleet/legacy-paths.js';
 import { asServiceUser } from '../src/core/as-service-user.js';
+import { PMSET_FIX, sleepMinutes } from '../src/core/mac-sleep.js';
 
 const argv = process.argv.slice(2);
 // HELP, NOT SERVE, when nothing is said. This is the command a person types
@@ -331,6 +332,18 @@ async function doctor({ repair = false } = {}) {
   }
 
   ok('a control surface is configured', cfg.webEnabled, 'web, app, MCP and CLI');
+
+  // A MAC THAT SLEEPS takes its sessions and its place in the fleet with it.
+  // Warned, never changed and never a FAIL: how a Mac sleeps is its owner's
+  // call (src/core/mac-sleep.js), and the box is otherwise fine.
+  if (process.platform === 'darwin') {
+    const minutes = sleepMinutes(spawnSync('pmset', ['-g'], { encoding: 'utf8' }).stdout || '');
+    if (minutes === null) console.log('note  could not read whether this Mac sleeps (pmset -g said nothing about sleep)');
+    else if (minutes > 0) {
+      console.log(`warn  this Mac sleeps after ${minutes} idle minutes, and asleep it runs no sessions and is offline to the fleet`);
+      console.log(`      to keep it awake on power:  ${PMSET_FIX}`);
+    }
+  }
 
   // --- the install itself ---------------------------------------------------
   //

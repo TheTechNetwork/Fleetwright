@@ -66,6 +66,43 @@ ENV_FILE="${FLEETWRIGHT_ENV_FILE:-/etc/fleetwright.env}"
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 
+# A MAC IS THE SAME HELPER WITH A FEW WORDS SPELLED ITS WAY. Everything this
+# does — which address, which release, verified how, laid out as whom, and
+# that the release's own installer then does the rest — is the same on both,
+# and so is the sudoers line that lets the service user ask for it
+# (install.sh, write_migrate_sudoers). What differs is spelling, decided here
+# once so every line below says one thing:
+#
+#   the unit that says what the box runs   a systemd unit / the hub's plist
+#   swapping `current` without following   mv -T (GNU)    / mv -h (BSD)
+#   owner and mode of a file               stat -c        / stat -f
+#   a sha256                               sha256sum      / shasum -a 256
+#   root's own settings                    /usr/local/etc / /Library (install.sh)
+#
+# THE PLISTS ARE REWRITTEN AND RELOADED BY THE INSTALLER THIS RUNS, not by a
+# `launchctl kickstart -k` here. kickstart restarts a job with the plist
+# launchd already holds, so a plist the release changed would not take effect
+# until the next boot; the installer's bootout-then-bootstrap (launchd_reload)
+# re-reads it, which is the launchd equivalent of the daemon-reload and
+# restart the units get. And the root-owned PATH: sudo on a Mac keeps the
+# caller's, which is the hub's, Homebrew's first; root's tools come first here
+# as they do in install.sh.
+IS_MAC=0
+[ "$(uname -s 2>/dev/null || true)" = Darwin ] && IS_MAC=1
+if [ "$IS_MAC" = 1 ]; then
+  PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+  export PATH
+  LINK_SWAP_FLAGS=-hf
+  file_mode()  { stat -f %Lp "$1"; }
+  file_owner() { stat -f %Su "$1"; }
+  sha256_of()  { shasum -a 256 "$1" | cut -d' ' -f1; }
+else
+  LINK_SWAP_FLAGS=-Tf
+  file_mode()  { stat -c %a "$1"; }
+  file_owner() { stat -c %U "$1"; }
+  sha256_of()  { sha256sum "$1" | cut -d' ' -f1; }
+fi
+
 # BEING ROOT IS NOT THE REQUIREMENT; BEING ABLE TO WRITE IS — the same rule
 # bootstrap.sh states, and for the same reason. This said "run as root" and
 # meant "I am going to write /opt and /etc", which is true on a box and false
@@ -98,13 +135,17 @@ env_get_named() { v="$(env_get "$1")"; [ -n "$v" ] || v="$(env_get "AGENT_HUB_${
 # The override is the same seam FLEETWRIGHT_ENV_FILE is, for the same tests,
 # and sudo's env_reset strips it the same way: the rule cannot be pointed at a
 # file the service user wrote.
-MANIFEST_FILE="${FLEETWRIGHT_RELEASE_MANIFEST_FILE:-/usr/local/etc/fleetwright/release-manifest}"
+# /Library on a Mac, where /usr/local/etc is often Homebrew's; install.sh
+# writes it there (ROOT_ETC).
+MANIFEST_DEFAULT=/usr/local/etc/fleetwright/release-manifest
+[ "$IS_MAC" = 1 ] && MANIFEST_DEFAULT=/Library/Fleetwright/release-manifest
+MANIFEST_FILE="${FLEETWRIGHT_RELEASE_MANIFEST_FILE:-$MANIFEST_DEFAULT}"
 REINSTALL='Re-run the installer as root — curl -fsSL <your coordinator>/install | sudo sh -s -- --repair — and it records the address again.'
 [ -f "$MANIFEST_FILE" ] \
   || die "$MANIFEST_FILE does not exist, so root has no release address of its own to migrate to. $REINSTALL"
 [ -O "$MANIFEST_FILE" ] \
   || die "$MANIFEST_FILE is not owned by $(id -un), so it is not an address root wrote, and it is not used. $REINSTALL"
-MODE="$(stat -c %a "$MANIFEST_FILE")"
+MODE="$(file_mode "$MANIFEST_FILE")"
 [ $((0$MODE & 022)) -eq 0 ] \
   || die "$MANIFEST_FILE can be changed by accounts other than $(id -un) (mode $MODE), so it is not used. $REINSTALL"
 MANIFEST_URL="$(head -n 1 "$MANIFEST_FILE" | tr -d '[:space:]')"
@@ -159,12 +200,28 @@ STATE_DIR="$(env_get_named FLEETWRIGHT_STATE_DIR)"
 # decides is whether this box is treated as already converted. The payload is
 # still checked against the manifest's sha256, the manifest URL still comes from
 # root's own file, and the units still run as the service user.
-UNIT_DIR="${FLEETWRIGHT_UNIT_DIR:-/etc/systemd/system}"
-UNIT="$UNIT_DIR/fleetwright.service"
-[ -f "$UNIT" ] || [ ! -f "$UNIT_DIR/agent-hub.service" ] || UNIT="$UNIT_DIR/agent-hub.service"
+#
+# ON A MAC THE UNIT IS THE PLIST, and what it RUNS is its ProgramArguments —
+# the same one line, in launchd's spelling: argument 1 is the module node is
+# handed, as ExecStart's second word is. Read with PlistBuddy, which reads the
+# key and nothing else; WorkingDirectory, like the unit's, is not asked.
 CONVERTED=no
-if [ -f "$UNIT" ] && grep '^ExecStart=' "$UNIT" | grep -q "$BASE/current"; then
-  CONVERTED=yes
+if [ "$IS_MAC" = 1 ]; then
+  UNIT_DIR="${FLEETWRIGHT_UNIT_DIR:-/Library/LaunchDaemons}"
+  UNIT="$UNIT_DIR/network.thetech.fleetwright.plist"
+  [ -f "$UNIT" ] || [ ! -f "$UNIT_DIR/network.thetech.agent-hub.plist" ] || UNIT="$UNIT_DIR/network.thetech.agent-hub.plist"
+  if [ -f "$UNIT" ]; then
+    case "$(/usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$UNIT" 2>/dev/null || true)" in
+      "$BASE/current/"*) CONVERTED=yes ;;
+    esac
+  fi
+else
+  UNIT_DIR="${FLEETWRIGHT_UNIT_DIR:-/etc/systemd/system}"
+  UNIT="$UNIT_DIR/fleetwright.service"
+  [ -f "$UNIT" ] || [ ! -f "$UNIT_DIR/agent-hub.service" ] || UNIT="$UNIT_DIR/agent-hub.service"
+  if [ -f "$UNIT" ] && grep '^ExecStart=' "$UNIT" | grep -q "$BASE/current"; then
+    CONVERTED=yes
+  fi
 fi
 
 # CONVERTED IS NOT THE SAME QUESTION AS UP TO DATE, and answering the first one
@@ -284,7 +341,7 @@ curl -fsSL "$TARBALL_URL" -o "$WORK/$FILE" || die "could not download the releas
 
 # VERIFIED BEFORE IT IS UNPACKED, not after. A tarball that is unpacked and then
 # checked has already written whatever it contained.
-GOT="$(sha256sum "$WORK/$FILE" | cut -d' ' -f1)"
+GOT="$(sha256_of "$WORK/$FILE")"
 [ "$GOT" = "$SHA" ] || die "the release does not match its manifest: expected $SHA, got $GOT"
 say "sha256 ok"
 
@@ -355,7 +412,7 @@ fi
 #
 # Replaced atomically, for the reason install.sh gives: a symlink that briefly
 # does not exist is a service that briefly cannot start.
-BASE_OWNER="$(stat -c %U "$BASE" 2>/dev/null || echo root)"
+BASE_OWNER="$(file_owner "$BASE" 2>/dev/null || echo root)"
 as_base_owner() { # as_base_owner CMD [ARG...]
   if [ "$BASE_OWNER" = root ] || [ "$BASE_OWNER" = "$(id -un)" ]; then "$@"
   elif command -v runuser >/dev/null 2>&1; then runuser -u "$BASE_OWNER" -- "$@"
@@ -371,7 +428,7 @@ as_base_owner sh -c '
   rm -rf "$1/releases/$2"
   mv "$1/releases/.incoming-$2" "$1/releases/$2"
   ln -sfn "$1/releases/$2" "$1/.current.new"
-  mv -Tf "$1/.current.new" "$1/current"' sh "$BASE" "$VERSION" < "$WORK/$FILE" \
+  mv "$3" "$1/.current.new" "$1/current"' sh "$BASE" "$VERSION" "$LINK_SWAP_FLAGS" < "$WORK/$FILE" \
   || die "could not lay $VERSION out in $BASE as $BASE_OWNER, whose directory it is."
 say "laid out $BASE/releases/$VERSION"
 

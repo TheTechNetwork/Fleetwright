@@ -17,6 +17,7 @@ import {
   evidencePath,
   proveHub,
   canStartDirect,
+  revertClaim,
 } from '../src/core/update-confirm.js';
 
 /** A config with a throwaway state directory. */
@@ -120,4 +121,15 @@ test('a sandboxed box still proves its half by starting a container, and a settl
   armConfirmation(cfg, { from: 'main-207', to: 'main-214', windowMs: 60_000 });
   assert.equal((await proveHub(cfg, { sandboxed, direct: () => { throw new Error('not the direct probe'); } })).noted, true);
   assert.equal(probed, 1);
+});
+
+test('the reply promises a revert only where a trial was armed and the watchdog that reverts is installed', (t) => {
+  // "a watchdog puts X back on its own" was said on every box that armed a
+  // record, every Mac among them, where nothing would ever have read it.
+  const s = box(t);
+  const armed = armConfirmation(s.cfg, { from: 'main-1', to: 'main-2', windowMs: 10 * 60_000 });
+  assert.match(revertClaim(armed, { watchdog: true }), /within 10 minutes, a watchdog puts main-1 back on its own/);
+  assert.equal(revertClaim(armed, { watchdog: false }), '', 'armed, and nothing installed to act on it');
+  const off = armConfirmation(s.cfg, { from: 'main-1', to: 'main-2', windowMs: 0 });
+  assert.equal(revertClaim(off, { watchdog: true }), '', 'installed, and no trial to act on');
 });

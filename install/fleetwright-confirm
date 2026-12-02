@@ -1,6 +1,8 @@
 #!/bin/sh
-# The commit-confirm watchdog. Runs from a systemd timer, as the service user,
-# on a schedule — INDEPENDENT of whether the hub or the sidecar can start.
+# The commit-confirm watchdog. Runs from a systemd timer — or, on a Mac, a
+# LaunchDaemon on a sixty-second clock (install/fleetwright-confirm.plist) — as
+# the service user, on a schedule, INDEPENDENT of whether the hub or the
+# sidecar can start.
 #
 # That independence is the whole point. An update can break any of the three
 # services, and a watchdog living inside one of them cannot catch its own
@@ -62,10 +64,29 @@ if [ -f "$hub" ] && [ -f "$coord" ] && [ "$hub" -nt "$trial" ] && [ "$coord" -nt
   exit 0
 fi
 
-now_ms=$(($(date +%s) * 1000))
+now_s=$(date +%s)
+now_ms=$((now_s * 1000))
 deadline=$((ARMED_AT + WINDOW_MS))
 # /proc/uptime is seconds-since-boot; awk turns it into ms without needing bc.
-uptime_ms=$(awk '{printf "%d", $1 * 1000}' /proc/uptime 2>/dev/null || echo 0)
+#
+# A MAC HAS NO /proc. It has the time it booted, as
+#   { sec = 1764650000, usec = 123456 } Tue Dec  2 04:33:20 2026
+# from `sysctl -n kern.boottime`, and uptime is now less that. Read on Darwin
+# only: Linux keeps exactly the line it had. Anything unreadable is 0, which is
+# "not up a full window yet" — the same answer /proc's absence gave, and the
+# side to be wrong on, because it waits rather than reverts.
+if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then
+  boot_s=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ *sec *= *\([0-9][0-9]*\).*/\1/p')
+  case "$boot_s" in
+    ''|*[!0-9]*) uptime_ms=0 ;;
+    *) uptime_ms=$(( (now_s - boot_s) * 1000 )) ;;
+  esac
+  # The same rename as below, in BSD's spelling.
+  link_swap=-hf
+else
+  uptime_ms=$(awk '{printf "%d", $1 * 1000}' /proc/uptime 2>/dev/null || echo 0)
+  link_swap=-fT
+fi
 
 # Not yet: either still inside the window on the clock, or the box has not been
 # up a full window since boot. Wait for a later fire.
@@ -83,7 +104,8 @@ if [ -d "$target" ]; then
   # -T / --no-target-directory: `current` is a symlink to a DIRECTORY, and a
   # plain `mv` would move tmp INTO it rather than replace it. -T makes the rename
   # atomic over the link, the same swap release-apply.js does going forward.
-  mv -fT "$tmp" "$link"
+  # BSD's mv has no -T and says the same thing with -h ($link_swap, above).
+  mv "$link_swap" "$tmp" "$link"
   # The restart marker (src/core/restart-watch.js) bounces all three services
   # onto the reverted release — the same mechanism /update --restart uses to go
   # forward. Written in the JSON shape readMarker expects.

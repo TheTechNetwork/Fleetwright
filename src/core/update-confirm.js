@@ -89,6 +89,24 @@ export function armConfirmation(cfg, { from, to, windowMs, now = Date.now }) {
 }
 
 /**
+ * The sentence an update's reply adds about its trial, or nothing.
+ *
+ * "A watchdog puts X back on its own" is a promise about a process outside
+ * the app, so it is made only when that process is installed — the script and
+ * the clock that runs it (platform.js, watchdogInstalled) — and a trial was
+ * actually armed. Before this the reply said it on every box that armed a
+ * record, including every Mac, where nothing would ever have read it.
+ *
+ * @param {{ armed: boolean, from?: string, windowMs?: number }} trial what armConfirmation returned
+ * @param {{ watchdog: boolean }} installed
+ * @returns {string}
+ */
+export function revertClaim(trial, { watchdog }) {
+  if (!trial.armed || !watchdog) return '';
+  return `\n\nOn trial: unless this box both starts a session and reaches its coordinator within ${Math.round((trial.windowMs ?? 0) / 60_000)} minutes, a watchdog puts ${trial.from} back on its own.`;
+}
+
+/**
  * The trial in progress, or null. Never throws — an unreadable record is no
  * trial rather than a reason to take a box down.
  *

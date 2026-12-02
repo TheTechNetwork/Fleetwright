@@ -48,6 +48,15 @@
   <dict>
     <key>PATH</key>
     <string>__PATH__</string>
+    <!-- WHO BRINGS THIS PROCESS BACK. systemd says so with INVOCATION_ID and
+         launchd says nothing, so the hub could not tell it was supervised:
+         it answered "Not running under systemd, so this cannot restart
+         itself" and drew no Restart to apply on a Mac whose KeepAlive would
+         have brought it straight back. This is the word it reads instead
+         (src/core/platform.js), and the `platform.selfRestart` the phones
+         draw that control from. -->
+    <key>FLEETWRIGHT_SUPERVISOR</key>
+    <string>launchd</string>
   </dict>
 
   <!-- RunAtLoad + KeepAlive is systemd's Restart=always. It is also what lets
@@ -57,6 +66,12 @@
   <true/>
   <key>KeepAlive</key>
   <true/>
+
+  <!-- NO AbandonProcessGroup HERE, deliberately, where the hub's plist has
+       one. Its .service is KillMode=control-group, not process: the sidecar
+       starts no session and no helper, so nothing it leaves behind is
+       anybody's work, and launchd's default of ending the job's process
+       group with it is the same rule the Linux unit chose. -->
 
   <!-- There is no journal on macOS, so the logs need somewhere to go or they
        are discarded. `/logs` reads these. -->
