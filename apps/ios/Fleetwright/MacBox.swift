@@ -31,6 +31,9 @@ enum MacWords {
     static let notOnMacOS = "Not available on macOS."
 
     /// Add a machine: which machines can be added, said before the pairing
-    /// code is made, so somebody with a Mac knows the one thing to do first.
-    static let addMachine = "Linux or macOS. A Mac needs Homebrew first."
+    /// code is made. THE ACCOUNT, not only Homebrew: the install shown below
+    /// says "as root", which is right on Linux and wrong on a Mac, where the
+    /// machine's service runs as whoever ran it, so pasted into a root shell
+    /// it runs as root.
+    static let addMachine = "Linux or macOS. On a Mac, install Homebrew first, then run it from the account the machine will run as."
 }

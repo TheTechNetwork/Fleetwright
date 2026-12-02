@@ -44,7 +44,7 @@ const ADD = bare(read('apps/ios/Fleetwright/AddMachineView.swift'));
 const WORDS = {
   noSandbox: 'This Mac runs sessions without a sandbox, so only its admins can start them here.',
   notOnMacOS: 'Not available on macOS.',
-  addMachine: 'Linux or macOS. A Mac needs Homebrew first.',
+  addMachine: 'Linux or macOS. On a Mac, install Homebrew first, then run it from the account the machine will run as.',
 };
 
 test('iOS carries the contract’s three sentences, word for word, once each', () => {
