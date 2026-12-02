@@ -29,6 +29,7 @@ import { Accounts, operatorAccount } from '../src/core/accounts.js';
 import { vaultBox, vaultClaudePeople, vaultClaudeSource } from '../src/core/vault-store.js';
 import { preferExisting, unitName } from '../src/fleet/legacy-paths.js';
 import { asServiceUser } from '../src/core/as-service-user.js';
+import { PMSET_FIX, sleepMinutes } from '../src/core/mac-sleep.js';
 
 const argv = process.argv.slice(2);
 // HELP, NOT SERVE, when nothing is said. This is the command a person types
@@ -137,6 +138,21 @@ switch (sub) {
 }
 
 function usage() {
+  // A Mac's root commands are the install line (see doctor's hint), and a Mac
+  // has no grants: the two `sudo` lines are a Linux box's.
+  if (process.platform === 'darwin') {
+    console.log(`fleetwright — Claude Code sessions a fleet can reach   (also: fw)
+
+  fleetwright doctor             check this box can run sessions
+  fleetwright hook               SessionStart hook (reads Claude's JSON on stdin)
+  fleetwright <command...>       run a command against the running hub
+
+  Joining a fleet, repairing and updating as root are the install line the app
+  shows (Add a machine), run from an administrator account. A re-run keeps the
+  account the box runs as; a new box runs as a standard account when the line
+  names it after sudo: FLEETWRIGHT_USER=<account>.`);
+    return;
+  }
   console.log(`fleetwright — Claude Code sessions a fleet can reach   (also: fw)
 
   sudo fleetwright join <coordinator> [--pin 123456]
@@ -325,12 +341,24 @@ async function doctor({ repair = false } = {}) {
   if (!unit.known || hubUp) {
     // A Mac has no systemd unit and never will; launchd is where its answer is.
     const where = process.platform === 'darwin'
-      ? 'is it running? sudo launchctl print system/network.thetech.fleetwright'
+      ? 'is it running? sudo /bin/launchctl print system/network.thetech.fleetwright'
       : 'is it running? there is no systemd unit here';
     ok(`hub reachable at ${base}`, hubUp, hubUp ? '' : where);
   }
 
   ok('a control surface is configured', cfg.webEnabled, 'web, app, MCP and CLI');
+
+  // A MAC THAT SLEEPS takes its sessions and its place in the fleet with it.
+  // Warned, never changed and never a FAIL: how a Mac sleeps is its owner's
+  // call (src/core/mac-sleep.js), and the box is otherwise fine.
+  if (process.platform === 'darwin') {
+    const minutes = sleepMinutes(spawnSync('/usr/bin/pmset', ['-g'], { encoding: 'utf8' }).stdout || '');
+    if (minutes === null) console.log('note  could not read whether this Mac sleeps (pmset -g said nothing about sleep)');
+    else if (minutes > 0) {
+      console.log(`warn  this Mac sleeps after ${minutes} idle minutes, and asleep it runs no sessions and is offline to the fleet`);
+      console.log(`      to keep it awake on power:  ${PMSET_FIX}`);
+    }
+  }
 
   // --- the install itself ---------------------------------------------------
   //
@@ -464,7 +492,12 @@ async function doctor({ repair = false } = {}) {
       }
       // The remedy travels with the failure, because "FAIL" on its own is a
       // dead end for the one person who can act on it.
-      const hint = done ? '' : `  — try: sudo fleetwright doctor --repair${why ? ` (${why})` : ''}`;
+      // On a Mac root's `fleetwright` is refused (install.sh, ROOT'S COMMAND
+      // IS ROOT'S CODE); what repairs a Mac as root is the install line.
+      const how = process.platform === 'darwin'
+        ? 're-run the install line the app shows, from an administrator account'
+        : 'sudo fleetwright doctor --repair';
+      const hint = done ? '' : `  — try: ${how}${why ? ` (${why})` : ''}`;
       console.log(`${done ? ' ok ' : 'FAIL'}  ${r.what}${hint}`);
       // A REPAIR THAT DID NOT WORK IS STILL A FAILURE. Reporting the attempt
       // and exiting 0 is how "doctor says it fixed it" and "the box is still

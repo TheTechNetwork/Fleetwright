@@ -47,7 +47,8 @@ test('root’s half goes too: the migrate rule and the helper it names', () => {
   // And root's record of the box — the address it fetches from and the two
   // sudoers answers — or a reinstall that is not told otherwise would keep a
   // box's that no longer exists, and write the rules it said yes to.
-  assert.match(SH, /for f in release-manifest system-upgrade system-reboot; do\n\s+if \[ -f "\/usr\/local\/etc\/fleetwright\/\$f" \]; then\n\s+rm -f "\/usr\/local\/etc\/fleetwright\/\$f"/);
+  // Both places the installer keeps them: /usr/local/etc, and /Library on a Mac.
+  assert.match(SH, /for d in \/usr\/local\/etc\/fleetwright \/Library\/Fleetwright; do\n\s+for f in release-manifest system-upgrade system-reboot; do\n\s+if \[ -f "\$d\/\$f" \]; then\n\s+rm -f "\$d\/\$f"/);
   // And the join script a clone runs as root, root's copy.
   assert.match(SH, /rm -f \/usr\/local\/sbin\/fleetwright-vm-join/);
   // All three rules the installer can write, in one loop, so a fourth cannot

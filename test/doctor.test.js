@@ -246,7 +246,10 @@ test('a repair that failed is a failure, not a line of output', () => {
   assert.match(block, /if \(!done\) bad\+\+/);
   // AND THE REMEDY TRAVELS WITH THE FAILURE. "FAIL" on its own is a dead end
   // for the one person who can act on it.
-  assert.match(block, /try: sudo fleetwright doctor --repair/);
+  // (On a Mac the remedy is the install line, since root's `fleetwright` is
+  // refused there; on Linux it is still this.)
+  assert.match(block, /try: \$\{how\}/);
+  assert.match(block, /'sudo fleetwright doctor --repair'/);
   // NOT PREDICTED FROM uid. This used to skip when `getuid() !== 0`, which is a
   // guess about authority and wrong in both directions — polkit lets a session
   // user start a service on plenty of boxes, and being root is not sufficient

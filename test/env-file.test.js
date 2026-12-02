@@ -11,7 +11,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, appendFileSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -81,4 +82,31 @@ test('an unreadable file is not an error either', () => {
 test('returns the names it set, so a caller can say where a value came from', () => {
   const env = { B: 'already' };
   assert.deepEqual(loadEnvFile(envFile('A=1\nB=2\nC=3\n'), env), ['A', 'C']);
+});
+
+test('a key the installer added, then a line appended by hand, are both read', () => {
+  // install.sh's set_env adds a key the template has only as a comment. It
+  // used to leave the file ending mid-line, so the next line anyone appended
+  // with `>>` or `tee -a` (install/fleetwright-vm-join does; so did the Mac CI
+  // job, raising the load gate) joined it, and the hub read CLAUDE_BIN as
+  // "/usr/local/bin/claudeFLEETWRIGHT_MAX_LOAD_PER_CORE=1000" and never saw
+  // the second key. Both shapes of file the installer meets: the template,
+  // which ends in a newline, and a box's file that does not.
+  const SH = readFileSync(new URL('../install/install.sh', import.meta.url), 'utf8');
+  const fn = /^set_env\(\) \{[\s\S]*?\n\}/m.exec(SH)?.[0] ?? '';
+  assert.ok(fn, 'set_env is gone');
+  for (const start of ['# FLEETWRIGHT_CLAUDE_BIN=claude\nFLEETWRIGHT_USER=agent\n', 'FLEETWRIGHT_USER=agent']) {
+    const f = envFile(start);
+    execFileSync('bash', ['-euo', 'pipefail', '-c', `${fn}\nset_env "$1" "$2" "$3"`, 'set_env', f, 'FLEETWRIGHT_CLAUDE_BIN', '/usr/local/bin/claude'], {
+      env: { ...process.env, NODE_BIN: process.execPath },
+    });
+    appendFileSync(f, 'FLEETWRIGHT_MAX_LOAD_PER_CORE=1000\n');
+    const env = {};
+    loadEnvFile(f, env);
+    assert.deepEqual(
+      { bin: env.FLEETWRIGHT_CLAUDE_BIN, load: env.FLEETWRIGHT_MAX_LOAD_PER_CORE, user: env.FLEETWRIGHT_USER },
+      { bin: '/usr/local/bin/claude', load: '1000', user: 'agent' },
+      JSON.stringify(start),
+    );
+  }
 });

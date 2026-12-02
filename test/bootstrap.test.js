@@ -175,7 +175,7 @@ test('it refuses somewhere it cannot write, and names both ways out', (t) => {
     return;
   }
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /sudo sh/);
+  assert.match(r.stderr, /sudo \/bin\/sh/);
   assert.match(r.stderr, /FLEETWRIGHT_DIR/, 'and the answer for somebody who does not want sudo');
 });
 

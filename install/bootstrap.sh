@@ -1,12 +1,12 @@
 #!/bin/sh
 # The one-liner. Takes a bare box to a working install.
 #
-#   curl -fsSL https://fleet.thetech.network/install | sudo sh
+#   curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh
 #
 # ...and with arguments, which need the `-s --` that tells sh the rest is for
 # the script rather than for sh:
 #
-#   curl -fsSL https://fleet.thetech.network/install | sudo sh -s -- --check
+#   curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh -s -- --check
 #
 # ALL THIS DOES IS FETCH. It gets a release — the manifest, then the tarball
 # the manifest names, checked against the sha256 the manifest carries — unpacks
@@ -34,6 +34,27 @@
 # and `printf -v`, none of which dash has. Written as bash and piped to sh, it
 # fails on line 16 with "Bad substitution" and no clue as to why. So the piece
 # that gets piped is sh, and it runs the other under bash.
+
+# ON A MAC, A PATH AND A HOME OF ROOT'S BEFORE ANY COMMAND. sudo on a Mac keeps
+# the person's PATH, which starts with /opt/homebrew/bin, and their HOME. This
+# is root's one way in on a Mac — the box tells people to re-run the install
+# line — so a `sha256sum` (a Mac has none, so one found was put there), a
+# `curl`, a `tar` or a `bash` in a directory the box's account owns ran as
+# root here, and the hash one chose the release. So, asked of an absolute
+# uname: Apple's four directories and nothing after them, root's HOME, and
+# shasum and curl -q below. Linux is left exactly as it was: its sudo hands
+# root a secure_path.
+# FLEETWRIGHT_BOOTSTRAP_PLATFORM is the tests' way to the Darwin branch on
+# Linux; it only ever narrows what runs.
+IS_MAC=0
+if [ "${FLEETWRIGHT_BOOTSTRAP_PLATFORM:-}" = darwin ]; then IS_MAC=1
+elif [ -x /usr/bin/uname ] && [ "$(/usr/bin/uname -s 2>/dev/null)" = Darwin ]; then IS_MAC=1
+fi
+if [ "$IS_MAC" = 1 ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  HOME=/var/root
+  export PATH HOME
+fi
 set -eu
 
 # SETTINGS FROM BEFORE THE RENAME, read under their new names. A coordinator
@@ -107,7 +128,7 @@ for arg in "$@"; do [ "$arg" = "--from-source" ] && SOURCE=1 && ASKED_SOURCE=1; 
 # core.fsmonitor, and then their install/install.sh — with git trusting a
 # repository owned by the account that ran sudo. And on a converted box this
 # is not a person's choice: the repair the hub prints for a stale helper is
-# `curl …/install | sudo sh -s -- --repair`.
+# `curl …/install | sudo /bin/sh -s -- --repair`.
 #
 # So as root a checkout is used only when root owns it outright: root's every
 # directory from / down to it (a sticky one on the way tolerated, as /tmp is,
@@ -210,7 +231,7 @@ if [ "$SOURCE" = 0 ]; then
   [ -e "$TARGET" ] || TARGET="$(dirname "$BASE")"
   [ -w "$TARGET" ] || die "cannot write $TARGET.
        For the default location that means:
-           curl -fsSL https://fleet.thetech.network/install | sudo sh
+           curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh
        Or keep a checkout somewhere you own instead:
            curl -fsSL https://fleet.thetech.network/install | FLEETWRIGHT_DIR=~/fleetwright sh -s -- --from-source"
 
@@ -220,22 +241,32 @@ if [ "$SOURCE" = 0 ]; then
   # One of three, because a box has whichever its OS ships: coreutils on Linux,
   # perl's shasum on macOS, and openssl nearly everywhere as the fallback.
   sha256_of() {
-    if   command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+    # A Mac's own first: shasum is Apple's, and on a Mac nothing else is.
+    if   [ "$IS_MAC" = 1 ]; then shasum -a 256 "$1" | cut -d' ' -f1
+    elif command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
     elif command -v shasum    >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
     elif command -v openssl   >/dev/null 2>&1; then openssl dgst -sha256 -r "$1" | cut -d' ' -f1
     else return 1
     fi
   }
 
+  # NO ~/.curlrc. sudo keeps HOME on a Mac (reset to root's above, and this
+  # holds if that ever goes), so as root this read the person's
+  # curl configuration — or, if a session as the box's account had left one in
+  # that home, theirs: an `insecure` and a `resolve` there, and the manifest
+  # root checks against would be one of their choosing. -q reads none. On
+  # Linux sudo resets HOME to root's, and the flag changes nothing there.
+  CURL_Q=""
+  [ "$IS_MAC" = 1 ] && CURL_Q=-q
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/fleetwright-install.XXXXXX")"
   # Removed however this ends — a refusal above leaves nothing behind either.
   trap 'rm -rf "$WORK"' EXIT
   say "Fetching the release"
   printf '  from %s\n' "$MANIFEST"
-  curl -fsSL "$MANIFEST" -o "$WORK/manifest.json" \
+  curl $CURL_Q -fsSL "$MANIFEST" -o "$WORK/manifest.json" \
     || die "could not fetch the manifest at $MANIFEST.
        A fork or a mirror can say where its releases are:
-           curl -fsSL ... | FLEETWRIGHT_MANIFEST=https://host/path/manifest.json sudo sh"
+           curl -fsSL ... | FLEETWRIGHT_MANIFEST=https://host/path/manifest.json sudo /bin/sh"
 
   # sed, because this is sh with no jq. The manifest is ours, one key per
   # line, written by tools/build-host-package.mjs; the same three expressions
@@ -254,7 +285,7 @@ if [ "$SOURCE" = 0 ]; then
   esac
 
   TARBALL="${MANIFEST%/*}/$FILE"
-  curl -fsSL "$TARBALL" -o "$WORK/$FILE" || die "could not download $TARBALL"
+  curl $CURL_Q -fsSL "$TARBALL" -o "$WORK/$FILE" || die "could not download $TARBALL"
 
   # VERIFIED BEFORE IT IS UNPACKED, not after. A tarball that is unpacked and
   # then checked has already written whatever it contained.
@@ -302,7 +333,7 @@ TARGET="$DIR"
 [ -e "$TARGET" ] || TARGET="$(dirname "$DIR")"
 [ -w "$TARGET" ] || die "cannot write $TARGET.
        For the default location that means:
-           curl -fsSL https://fleet.thetech.network/install | sudo sh
+           curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh
        Or choose somewhere you own:
            curl -fsSL https://fleet.thetech.network/install | FLEETWRIGHT_DIR=~/fleetwright sh"
 

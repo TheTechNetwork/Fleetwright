@@ -26,22 +26,15 @@ import { APT_REPAIR } from './apt-release.js';
 
 export const MIGRATE_BIN = '/usr/local/sbin/fleetwright-migrate';
 
-/**
- * What a Mac is told instead of "re-run the installer and it will put the
- * helper there" — which it will not. The helper rewrites systemd units and
- * runs a packaged release's installer; a Mac has launchd daemons and a
- * checkout, and install.sh says so as it skips the helper. So on a Mac the
- * root half of an update stays what it was: the installer, run by hand.
- *
- * NOT THE CHECKOUT'S INSTALLER. This said `sudo bash <checkout>/install/
- * install.sh --upgrade`, which is root running a script the service user can
- * rewrite — the thing upgrades.js, repairCommand, says root is never pointed
- * at. A fresh clone root owns is the copy to run it from, as /update says.
+/*
+ * A MAC HAS THE HELPER NOW, and is told what every other box is told. This
+ * file used to carry a sentence of its own for a Mac — "there is no helper to
+ * install ... the root half of an update is the installer itself, run by
+ * hand" — because install.sh skipped the helper on Darwin. It installs it
+ * there now (install/fleetwright-migrate has a launchd branch, with the same
+ * one-line sudoers rule), so a Mac without one is a Mac installed before
+ * that, and re-running the installer once is exactly what puts it there.
  */
-export const MAC_HAS_NO_HELPER =
-  'On a Mac there is no helper to install: a Mac host is a checkout under launchd, and the root half\n' +
-  'of an update is the installer itself, run by hand with --upgrade from a fresh clone only root can write,\n' +
-  'never from the checkout, which the service user can rewrite.';
 
 /**
  * Can this box be moved onto packaged releases, and is there one to move to?
@@ -50,10 +43,10 @@ export const MAC_HAS_NO_HELPER =
  * @param {{ packaged?: boolean }} status what updateStatus said — `packaged`
  *   is absent on a checkout, which is the shape updateStatus really returns
  * @param {{ available: string|null, configured: boolean }} release what checkRelease found
- * @param {{ exists?: (p: string) => boolean, platform?: string }} [opts]
+ * @param {{ exists?: (p: string) => boolean }} [opts]
  * @returns {{ can: boolean, reason: string, message: string }}
  */
-export function migrationState(cfg, status, release, { exists = existsSync, platform = process.platform } = {}) {
+export function migrationState(cfg, status, release, { exists = existsSync } = {}) {
   if (status.packaged) {
     return { can: false, reason: 'packaged', message: 'This box already installs packaged releases.' };
   }
@@ -77,7 +70,7 @@ export function migrationState(cfg, status, release, { exists = existsSync, plat
       reason: 'no_helper',
       message:
         `${MIGRATE_BIN} is not installed on this box, so it cannot move itself.\n` +
-        (platform === 'darwin' ? MAC_HAS_NO_HELPER : 'Re-run the installer with --upgrade and it will put it there.'),
+        'Re-run the installer with --upgrade and it will put it there.',
     };
   }
   if (!release.available) {
@@ -266,7 +259,9 @@ export function helperState({ installRoot, bin = MIGRATE_BIN, read = (p) => read
  */
 export function helperRefreshCommand(cfg) {
   if (cfg?.releaseSource === 'apt') return APT_REPAIR;
-  return 'curl -fsSL <your coordinator>/install | sudo sh -s -- --repair';
+  // /bin/sh, not `sh`: sudo finds a bare name on the caller's PATH, which on
+  // a Mac starts with Homebrew's, the box account's to fill.
+  return 'curl -fsSL <your coordinator>/install | sudo /bin/sh -s -- --repair';
 }
 
 /**
@@ -329,7 +324,7 @@ export function describeHelper(state, cfg) {
  *   after?: (fn: () => void) => void, restart?: () => void,
  *   mark?: typeof requestRestart, record?: typeof recordUpdateOutcome,
  *   head?: string|null, actor?: string|null, stateDir?: string|null,
- *   logger?: { warn: Function, info: Function }, platform?: string }} [opts]
+ *   logger?: { warn: Function, info: Function } }} [opts]
  * @returns {{ scheduled: boolean, text: string }}
  */
 export function healAfterRelease({
@@ -343,20 +338,8 @@ export function healAfterRelease({
   actor = null,
   stateDir = null,
   logger = console,
-  platform = process.platform,
 } = {}) {
   if (!exists(MIGRATE_BIN)) {
-    if (platform === 'darwin') {
-      // The daemons are still on the tree they started from, and nothing here
-      // can restart them: --upgrade is the thing that does, and it is a
-      // person's command on a Mac. Said so, rather than promising a helper.
-      return {
-        scheduled: false,
-        text:
-          'The checkout moved, but the daemons are still running the code they started from, and the plists ' +
-          'and log files were not refreshed. ' + MAC_HAS_NO_HELPER,
-      };
-    }
     // AND THE SIDECAR STAYS WHERE IT IS. On a packaged Linux box it runs
     // root's copy of a verified release (install.sh, refresh_sidecar_store),
     // which this process cannot write by design — so without the root step it

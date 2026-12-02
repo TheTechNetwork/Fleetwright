@@ -21,6 +21,11 @@ name: macOS host
 # measures with systemd-analyze, which has no launchd equivalent. Both are
 # said in hardening.md's "None of this is a Mac".
 #
+# AND A SECOND JOB, `phone-path`, for the way a Mac is actually installed: the
+# line the app shows, which fetches a release rather than a checkout, and
+# then an update from the app and the watchdog putting a bad one back. Its
+# own header says what it proves and what it cannot.
+#
 # The coordinator is a name that does not resolve, so the sidecar dials, is
 # refused by DNS and retries — which is exactly the state a Mac is in before
 # somebody enrols it, and enough to show the daemon stays up under launchd
@@ -36,6 +41,18 @@ on:
       - 'src/core/which.js'
       - 'src/core/box-memory.js'
       - 'src/core/capacity.js'
+      # What the phone's path below runs on a Mac: the updater, its root
+      # half, the watchdog's record, what the box reports, and the packager
+      # the job builds its releases with.
+      - 'src/core/platform.js'
+      - 'src/core/update.js'
+      - 'src/core/update-confirm.js'
+      - 'src/core/migrate.js'
+      - 'src/core/release-apply.js'
+      - 'src/core/mac-sleep.js'
+      - 'src/adapters/commands.js'
+      - 'src/adapters/http.js'
+      - 'tools/build-host-package.mjs'
       - '.github/workflows/mac-host.yml'
   pull_request:
     paths:
@@ -46,6 +63,18 @@ on:
       - 'src/core/which.js'
       - 'src/core/box-memory.js'
       - 'src/core/capacity.js'
+      # What the phone's path below runs on a Mac: the updater, its root
+      # half, the watchdog's record, what the box reports, and the packager
+      # the job builds its releases with.
+      - 'src/core/platform.js'
+      - 'src/core/update.js'
+      - 'src/core/update-confirm.js'
+      - 'src/core/migrate.js'
+      - 'src/core/release-apply.js'
+      - 'src/core/mac-sleep.js'
+      - 'src/adapters/commands.js'
+      - 'src/adapters/http.js'
+      - 'tools/build-host-package.mjs'
       - '.github/workflows/mac-host.yml'
   workflow_dispatch:
 
@@ -78,6 +107,11 @@ jobs:
           # renovate: datasource=npm depName=@anthropic-ai/claude-code
           npm install -g @anthropic-ai/claude-code@2.1.332
           claude --version
+          # WHERE A MAC'S INSTALLER LOOKS. Root's PATH there is Apple's alone,
+          # so a claude only setup-node's PATH knows is not found as root; a
+          # link where Claude Code's own installers put it is.
+          sudo mkdir -p /usr/local/bin
+          sudo ln -sf "$(command -v claude)" /usr/local/bin/claude
 
       - name: Install, the way the one-liner would with nobody watching
         env:
@@ -98,7 +132,9 @@ jobs:
             env FLEETWRIGHT_NODE_BIN="$NODE" \
             bash install/install.sh --wizard --from-source </dev/null | tee /tmp/install.log
           grep -q "enrolment failed" /tmp/install.log || { echo "::error::the pin was not spent"; exit 1; }
-          if grep -qi "unbound variable\|command not found\|syntax error" /tmp/install.log; then
+          # -E and a plain `|`: `\|` in a basic pattern is a GNU extension,
+          # and on a Mac's grep it may match nothing, ever.
+          if grep -qiE "unbound variable|command not found|syntax error" /tmp/install.log; then
             echo "::error::the installer hit a shell error on Darwin"; exit 1
           fi
 
@@ -227,3 +263,415 @@ jobs:
           sudo launchctl print system/network.thetech.fleetwright 2>/dev/null | head -40 || true
           sudo launchctl print system/network.thetech.fleetwright-sidecar 2>/dev/null | head -40 || true
           sudo cat /etc/fleetwright.env 2>/dev/null | sed 's/\(TOKEN=\).*/\1…/' || true
+
+  # THE PHONE'S PATH, which the job above does not take. The app's "Add a
+  # machine" shows `curl …/install | sudo FLEETWRIGHT_ENROL_PIN=… sh`, and that
+  # is bootstrap.sh fetching a RELEASE, checking its sha256 and running the
+  # installer inside it — the packaged layout, a `current` symlink, the root
+  # half of every update (fleetwright-migrate) and the watchdog that puts a bad
+  # update back. The job above installs a checkout, so none of that ever ran on
+  # a Mac, and the first line of it to run there (`mv -Tf`, GNU's spelling)
+  # would have ended a fresh Mac's install under `set -e`.
+  #
+  # WHAT IT PROVES, IN ORDER: the bootstrap installs two releases built the way
+  # host-release.yml builds them, under /bin/bash 3.2 as a fresh Mac has it;
+  # all three daemons load (the watchdog on its clock); the box reports the
+  # contract's `platform` block and `platform` as its reason; an update from
+  # the app (/update --restart, through the hub's own API) swaps `current`,
+  # restarts the hub and the sidecar onto the new release and leaves a tmux
+  # session running; fleetwright-migrate's launchd branch runs the release's
+  # installer as root at the service user's `sudo -n`; and a release that
+  # cannot start is put back by the watchdog, on its own.
+  #
+  # WHAT IT CANNOT: enrol. No stand-in coordinator exists for a Mac to dial
+  # (the job above and machine-smoke both point at a name that resolves
+  # nowhere), so the pin is spent and refused, and the box is proved up to the
+  # fleet's door and not through it. Because no coordinator is reached, the
+  # coordinator's half of an update's health never arrives, so the good update
+  # is closed by hand before the watchdog would revert it — a real box closes
+  # it itself. A reboot (a runner cannot take one), sleep, FileVault, and the
+  # sudoers rule mattering (the runner's account already has every sudo) are
+  # the owner's Mac's to prove.
+  # THE RELEASES phone-path installs, built where every real one is: on
+  # Linux, by the packager host-release.yml runs, the same way (the same
+  # Node, `npm ci`, then tools/build-host-package.mjs with RELEASE_VERSION and
+  # RELEASE_PRERELEASE in its environment). The packager uses GNU tar's
+  # --sort=name for a reproducible tarball, which a Mac's tar does not have,
+  # and a release is never built on a Mac. Three of them, each in its own
+  # directory (RELEASE_OUT_DIR, which is what that variable is for); the
+  # third made unable to start, and its manifest re-hashed.
+  phone-path-releases:
+    name: the releases the phone's path installs, built as host-release.yml builds them
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '26.13.1'
+      - run: npm ci --no-audit --no-fund
+      - name: Build main-9001, main-9002 and main-9003
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          for v in main-9001 main-9002 main-9003; do
+            RELEASE_VERSION="$v" RELEASE_PRERELEASE=false RELEASE_OUT_DIR="$RUNNER_TEMP/rel-$v" node tools/build-host-package.mjs
+            cp "$RUNNER_TEMP/rel-$v/fleetwright-host-$v.tar.gz" "$out/"
+            cp "$RUNNER_TEMP/rel-$v/manifest.json" "$out/manifest-$v.json"
+          done
+          # main-9003 CANNOT START: its hub exits the moment it is asked to
+          # serve, and `--help` still answers, so every smoke check before the
+          # swap passes it — the shape of the outage the watchdog is for.
+          work="$RUNNER_TEMP/broken"
+          mkdir -p "$work"
+          tar -xzf "$out/fleetwright-host-main-9003.tar.gz" -C "$work"
+          lib="$work/fleetwright-host-main-9003/lib/fleetwright.mjs"
+          # AFTER THE SHEBANG, which is legal only on line 1: put first, the
+          # guard pushed `#!/usr/bin/env node` to line 2, a syntax error, and
+          # the hub's pre-install `--help` refused the release before it was
+          # ever installed. Static imports still run before the guard (ESM
+          # hoists them); the bundle starts serving only when `serve` is asked.
+          guard="if (process.argv.includes('serve')) { console.error('main-9003 cannot start, on purpose'); process.exit(1); }"
+          if head -n 1 "$lib" | grep -q '^#!'; then
+            { head -n 1 "$lib"; printf '%s\n' "$guard"; tail -n +2 "$lib"; } > "$lib.new"
+          else
+            { printf '%s\n' "$guard"; cat "$lib"; } > "$lib.new"
+          fi
+          mv "$lib.new" "$lib"
+          (cd "$work" && tar -czf "$out/fleetwright-host-main-9003.tar.gz" fleetwright-host-main-9003)
+          # EVERY FIELD OF THE MANIFEST THAT DESCRIBES THE FILE, read off the
+          # repacked tarball itself: tools/build-host-package.mjs writes
+          # `sha256` and `bytes` from the bytes it packed (`file` keeps its
+          # name), and the hub refuses a download whose size or digest
+          # disagrees (src/core/release.js, verifyDownload). Rewriting the hash
+          # alone left a stale `bytes`, and main-9003 was refused as a bad
+          # download instead of being installed and put back.
+          node -e '
+            const fs = require("fs"); const crypto = require("crypto");
+            const [f, tarball] = process.argv.slice(1);
+            const bytes = fs.readFileSync(tarball);
+            const m = JSON.parse(fs.readFileSync(f, "utf8"));
+            m.sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+            m.bytes = bytes.length;
+            fs.writeFileSync(f, JSON.stringify(m, null, 2) + "\n");
+            console.log(`main-9003 repacked: ${m.bytes} bytes, sha256 ${m.sha256}`);' \
+            "$out/manifest-main-9003.json" "$out/fleetwright-host-main-9003.tar.gz"
+          ls -l "$out"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: phone-path-releases
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  phone-path:
+    name: the phone's install line, an update from the app, and the watchdog
+    needs: phone-path-releases
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      MANIFEST_PORT: '8799'
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '26.13.1'
+
+      - name: A Mac as the phone's line meets it
+        # THE CLAUDE CLI is preinstalled for the reason the job above gives.
+        #
+        # A NODE AND A /usr/local OF ROOT'S. The root half of an update runs the
+        # installer as root at the service user's request, and it refuses a
+        # node that account could replace (install.sh, root_may_run). On a
+        # GitHub runner setup-node's node and /usr/local are the runner
+        # account's — which is also the account the box runs as — so this
+        # puts a node where root owns every directory on the way, as the
+        # official Node installer does, and gives /usr/local/sbin to root, as
+        # it is on an Apple Silicon Mac. Without them the heal refuses and says
+        # why, which is right, and not what this job is here to watch.
+        run: |
+          set -euo pipefail
+          brew untap aws/tap >/dev/null 2>&1 || true
+          # The version the job above pins, read from its line: one pin per
+          # file is what Renovate moves and what scripts/claude-dialog-check.mjs
+          # reads, so a second copy here would be a pin nothing bumps.
+          ver="$(sed -n 's|^ *npm install -g @anthropic-ai/claude-code@\([0-9][0-9.]*\)$|\1|p' .github/workflows/mac-host.yml | head -1)"
+          [ -n "$ver" ] || { echo "::error::no pinned Claude Code version in this workflow"; exit 1; }
+          npm install -g "@anthropic-ai/claude-code@$ver"
+          claude --version
+          sudo mkdir -p /usr/local/bin /usr/local/sbin
+          sudo chown root:wheel /usr/local /usr/local/bin /usr/local/sbin
+          sudo chmod 0755 /usr/local /usr/local/bin /usr/local/sbin
+          sudo install -o root -g wheel -m 0755 "$(command -v node)" /usr/local/bin/node
+          # Claude Code where a Mac's installer looks for it, since root's PATH
+          # there is Apple's alone (install.sh, the top of the file).
+          sudo ln -sf "$(command -v claude)" /usr/local/bin/claude
+          /usr/local/bin/node --version
+          echo "bash a fresh Mac has: $(/bin/bash --version | head -1)"
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: phone-path-releases
+          path: ${{ runner.temp }}/serve
+
+      - name: The releases, served on loopback
+        # Built on Linux by the job before this one, as host-release.yml builds
+        # every real release. Over HTTP on 127.0.0.1 rather than file://:
+        # bootstrap.sh's curl reads either, but the hub's /update is Node's
+        # fetch, which does not read file://, and the hub is what this job
+        # updates. `serve/manifest.json` is whichever release the box should see
+        # next; the three are kept beside it as manifest-<version>.json.
+        run: |
+          set -euo pipefail
+          ls -l "$RUNNER_TEMP/serve"
+          cp "$RUNNER_TEMP/serve/manifest-main-9001.json" "$RUNNER_TEMP/serve/manifest.json"
+          nohup python3 -m http.server "$MANIFEST_PORT" --bind 127.0.0.1 --directory "$RUNNER_TEMP/serve" > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for _ in $(seq 1 20); do curl -sf -o /dev/null "http://127.0.0.1:$MANIFEST_PORT/manifest.json" && break || sleep 0.5; done
+          curl -sf "http://127.0.0.1:$MANIFEST_PORT/manifest.json"
+
+      - name: Install with the phone's line, under the bash a fresh Mac has
+        # The phone's command, piped from this checkout's bootstrap.sh rather
+        # than a coordinator's /install, which serves the same file. Three
+        # differences, each said: the manifest is the one served above; the
+        # system's /bin comes first on PATH, so `bash` is the 3.2 a fresh Mac
+        # runs (Homebrew's is on this runner and on few Macs); and --wizard
+        # with nobody to ask, because a runner has no terminal for bootstrap.sh
+        # to hand the installer, and the wizard is what a person at a Mac gets.
+        env:
+          FLEETWRIGHT_COORDINATOR_URL: nowhere.invalid
+          FLEETWRIGHT_ASK_NONE: '1'
+        run: |
+          set -euo pipefail
+          cat install/bootstrap.sh | sudo env \
+            PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" \
+            FLEETWRIGHT_ENROL_PIN=123456 \
+            FLEETWRIGHT_MANIFEST="http://127.0.0.1:$MANIFEST_PORT/manifest.json" \
+            FLEETWRIGHT_COORDINATOR_URL="$FLEETWRIGHT_COORDINATOR_URL" \
+            FLEETWRIGHT_ASK_NONE=1 \
+            FLEETWRIGHT_NODE_BIN=/usr/local/bin/node \
+            sh -s -- --wizard 2>&1 | tee "$RUNNER_TEMP/install.log"
+          grep -q "main-9001, sha256 ok" "$RUNNER_TEMP/install.log" || { echo "::error::the release was not fetched and checked"; exit 1; }
+          # -E, for the reason the job above gives.
+          if grep -qiE "unbound variable|command not found|syntax error|illegal option|invalid option" "$RUNNER_TEMP/install.log"; then
+            echo "::error::the installer hit a shell error on Darwin"; exit 1
+          fi
+          [ "$(readlink /opt/fleetwright/current)" = /opt/fleetwright/releases/main-9001 ] \
+            || { echo "::error::current is $(readlink /opt/fleetwright/current), not main-9001"; exit 1; }
+
+      - name: Three daemons, root's half and the box's own word about itself
+        run: |
+          set -euo pipefail
+          for u in fleetwright fleetwright-sidecar fleetwright-confirm; do
+            plist="/Library/LaunchDaemons/network.thetech.$u.plist"
+            [ "$(stat -f '%Su:%Sg %Lp' "$plist")" = "root:wheel 644" ] || { echo "::error::$plist is missing or not root's"; exit 1; }
+            sudo launchctl print "system/network.thetech.$u" >/dev/null || { echo "::error::$u is not loaded"; exit 1; }
+          done
+          /usr/libexec/PlistBuddy -c 'Print :AbandonProcessGroup' /Library/LaunchDaemons/network.thetech.fleetwright.plist | grep -qx true
+          /usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:FLEETWRIGHT_SUPERVISOR' /Library/LaunchDaemons/network.thetech.fleetwright.plist | grep -qx launchd
+          [ "$(stat -f '%Su:%Sg %Lp' /usr/local/sbin/fleetwright-migrate)" = "root:wheel 755" ] || { echo "::error::the update helper is missing or not root's"; exit 1; }
+          [ "$(stat -f '%Su:%Sg %Lp' /Library/Fleetwright/fleetwright-confirm)" = "root:wheel 755" ] || { echo "::error::the watchdog is missing or not root's"; exit 1; }
+          sudo cat /private/etc/sudoers.d/fleetwright-migrate | grep -qx "$(id -un) ALL=(root) NOPASSWD: /usr/local/sbin/fleetwright-migrate \"\"" \
+            || { echo "::error::the helper's sudoers rule is not the Linux one"; sudo cat /private/etc/sudoers.d/fleetwright-migrate || true; exit 1; }
+          # And what root is handed with it: a reset environment, root's HOME,
+          # Apple's PATH. Asked of sudo itself, as the account the rule names.
+          sudo cat /private/etc/sudoers.d/fleetwright-migrate | grep -q '^Defaults!/usr/local/sbin/fleetwright-migrate env_reset, always_set_home, secure_path=' \
+            || { echo "::error::the helper's sudoers file does not pin its environment"; exit 1; }
+          [ "$(head -n 1 /Library/Fleetwright/release-manifest)" = "http://127.0.0.1:$MANIFEST_PORT/manifest.json" ] || { echo "::error::root has no release address"; exit 1; }
+          sudo newsyslog -nv -f /etc/newsyslog.d/fleetwright.conf | tee "$RUNNER_TEMP/newsyslog.log"
+          for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
+          TOKEN="$(sudo cat /var/lib/fleetwright/api-token)"
+          curl -sf -H "authorization: Bearer $TOKEN" http://127.0.0.1:8790/api/state > "$RUNNER_TEMP/state.json"
+          node -e '
+            const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const want = { os: "darwin", service: "launchd", selfRestart: true, autoRevert: true, sandbox: "unavailable", systemUpgrades: "unavailable", reboot: "unavailable" };
+            const bad = [];
+            if (JSON.stringify(s.platform) !== JSON.stringify(want)) bad.push(`platform is ${JSON.stringify(s.platform)}`);
+            if (s.sandboxedWhy !== "platform") bad.push(`sandboxedWhy is ${s.sandboxedWhy}`);
+            if (bad.length) { console.error(`::error::${bad.join("; ")}`); process.exit(1); }
+            console.log("the box says:", JSON.stringify(s.platform));' "$RUNNER_TEMP/state.json"
+          fleetwright doctor | tee "$RUNNER_TEMP/doctor.log" || true
+
+      - name: An update from the app restarts both daemons onto it, its root half finishes, and the hub's session survives
+        # THE ROOT HALF FINISHING IS WHAT TESTS AbandonProcessGroup. The hub
+        # runs the helper through sudo, in the hub's own process group, and the
+        # helper's installer restarts the hub partway through: without the key,
+        # launchd ends the hub's group with it and the installer never reaches
+        # its last line. This waits for that line in root's log (the helper
+        # writes the run there first, fleetwright-migrate run_installer).
+        #
+        # THE SESSION IS THE HUB'S, started through it, so the tmux server is
+        # one the daemon started rather than this step's. It is not the
+        # AbandonProcessGroup test — tmux leaves the hub's process group as it
+        # starts — but it is a session the update must leave running.
+        #
+        # WITH NO CLAUDE ACCOUNT, AND NO REAL CREDENTIAL OF ANY KIND, the way
+        # scripts/machine-smoke.mjs starts one (step 3b): a plain program
+        # stands where Claude Code would be, the hub is handed a made-up login
+        # for a made-up owner through the sidecar's own route
+        # (/api/runner-login, with the sidecar's token), and the session is
+        # started as that owner. The hub refuses a session for somebody with
+        # no login, and nothing reads the made-up one: the stand-in answers
+        # --version and then waits. This marks the job's box as a runner,
+        # which a throwaway CI box may be.
+        run: |
+          set -euo pipefail
+          # EMPTY, NEVER A FAILURE. While a daemon is restarting, or the repair
+          # re-bootstraps it, launchctl says "Could not find service" (113), and
+          # under pipefail that ended this step mid-wait with no message. And
+          # grep -c prints its 0 AND fails when the log has no such line, so
+          # `|| echo 0` made "0 0", which no -gt can compare.
+          pid() { sudo launchctl print "system/network.thetech.$1" 2>/dev/null | awk '/^\tpid = / {print $3}' || true; }
+          finished() { n="$(sudo grep -c '^--- the installer finished' /var/log/fleetwright-migrate.log 2>/dev/null)" || true; echo "${n:-0}"; }
+          TOKEN="$(sudo cat /var/lib/fleetwright/api-token)"
+          # THE BOX'S LOAD GATE, WAITED FOR AND NOT TESTED. A runner fresh from
+          # booting and installing sits at a load of 70 on 3 cores, and the hub
+          # refuses a new session above 1.5 a core (src/core/capacity.js,
+          # FLEETWRIGHT_MAX_LOAD_PER_CORE) — the product doing its job, and
+          # not what this step is about. So the start is asked again while the
+          # answer is "Too busy", for about five minutes, saying the load each
+          # time; if the runner is still that busy, this job alone raises the
+          # gate in the box's env file, restarts the hub through launchctl, and
+          # says so in the log. The product's default is never touched.
+          #
+          # (The gate is asked before the account is, so on the first runs the
+          # load refused /new first; the missing account would have refused it
+          # next, and the stand-in below is what answers that.)
+          SIDECAR_TOKEN="$(sudo cat /var/lib/fleetwright/sidecar-token)"
+          printf '%s\n' '#!/bin/sh' \
+            '# Where Claude Code would be, for the mac-host phone-path job: no engine, no sign-in.' \
+            'case "${1:-}" in' \
+            '  --version) echo "0.0.0 (mac-host stand-in)"; exit 0 ;;' \
+            '  auth) echo "{\"loggedIn\": false}"; exit 0 ;;' \
+            'esac' \
+            'exec /bin/sleep 86400' > "$RUNNER_TEMP/claude-stand-in"
+          sudo rm -f /usr/local/bin/claude
+          sudo install -o root -g wheel -m 0755 "$RUNNER_TEMP/claude-stand-in" /usr/local/bin/claude
+          curl -sf -H "authorization: Bearer $SIDECAR_TOKEN" -H 'content-type: application/json' \
+            -d '{"email":"phone-path@example.com","login":null,"token":"sk-ant-oat01-not-a-login-the-mac-host-job-made-this-up"}' \
+            http://127.0.0.1:8790/api/runner-login | tee "$RUNNER_TEMP/runner-login.json"; echo
+          grep -q '"ok":true' "$RUNNER_TEMP/runner-login.json" || { echo "::error::the hub would not take the made-up login"; exit 1; }
+          new_session() {
+            curl -s -H "authorization: Bearer $SIDECAR_TOKEN" -H 'content-type: application/json' \
+              -d '{"command":"/start outlives-the-update","actor":"fleet:phone-path@example.com","task":"Nothing is asked of anything: this is the mac-host job."}' \
+              http://127.0.0.1:8790/api/command > "$RUNNER_TEMP/new.json" || true
+          }
+          busy=yes
+          for i in $(seq 1 30); do
+            new_session
+            if grep -q '"ok":true' "$RUNNER_TEMP/new.json"; then busy=no; break; fi
+            grep -q 'Too busy' "$RUNNER_TEMP/new.json" || { busy=no; break; }
+            echo "too busy ($i/30): load $(sysctl -n vm.loadavg) — $(node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).text.split("\n")[0]) } catch { console.log("(no reply)") }' "$RUNNER_TEMP/new.json")"
+            sleep 10
+          done
+          if [ "$busy" = yes ]; then
+            echo "::notice::the runner was still too busy for a session after five minutes (load $(sysctl -n vm.loadavg)); this job raised FLEETWRIGHT_MAX_LOAD_PER_CORE for its own box and restarted the hub"
+            # Onto a line of its own: an env file the installer wrote without a final
+            # newline glued this onto its last value, and the hub never saw it.
+            sudo sh -c 'f=/etc/fleetwright.env; [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"'
+            printf 'FLEETWRIGHT_MAX_LOAD_PER_CORE=1000\n' | sudo tee -a /etc/fleetwright.env >/dev/null
+            sudo launchctl kickstart -k system/network.thetech.fleetwright
+            for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
+            new_session
+          fi
+          cat "$RUNNER_TEMP/new.json"; echo
+          grep -q '"ok":true' "$RUNNER_TEMP/new.json" || { echo "::error::the hub did not start a session"; exit 1; }
+          for _ in $(seq 1 20); do tmux has-session -t outlives-the-update 2>/dev/null && break || sleep 1; done
+          pane_before="$(tmux list-panes -t outlives-the-update -F '#{pane_pid}' | head -1)" || true
+          [ -n "$pane_before" ] || { echo "::error::the hub's session has no pane"; exit 1; }
+          heals_before="$(finished)"
+          hub_before="$(pid fleetwright)"; sidecar_before="$(pid fleetwright-sidecar)"
+          echo "before: hub $hub_before, sidecar $sidecar_before, session pane $pane_before"
+          cp "$RUNNER_TEMP/serve/manifest-main-9002.json" "$RUNNER_TEMP/serve/manifest.json"
+          # A reply the hub sends as it restarts can be cut off; the greps after
+          # each such curl are the check, and they say what was missing.
+          curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            -d '{"command":"/update --restart"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/update.json" || true
+          grep -q '"ok":true' "$RUNNER_TEMP/update.json" || { echo "::error::/update --restart did not answer ok"; exit 1; }
+          grep -q 'puts main-9001 back on its own' "$RUNNER_TEMP/update.json" || { echo "::error::the reply did not say the watchdog guards it, on a box that has one"; exit 1; }
+          hub_after="" sidecar_after=""
+          for _ in $(seq 1 180); do
+            hub_after="$(pid fleetwright)"; sidecar_after="$(pid fleetwright-sidecar)"
+            if [ -n "$hub_after" ] && [ "$hub_after" != "$hub_before" ] && [ -n "$sidecar_after" ] && [ "$sidecar_after" != "$sidecar_before" ] \
+               && curl -sf -o /dev/null http://127.0.0.1:8790/healthz; then break; fi
+            sleep 2
+          done
+          echo "after: hub $hub_after, sidecar $sidecar_after"
+          [ -n "$hub_after" ] && [ "$hub_after" != "$hub_before" ] || { echo "::error::the hub was not restarted"; exit 1; }
+          [ -n "$sidecar_after" ] && [ "$sidecar_after" != "$sidecar_before" ] || { echo "::error::the sidecar was not restarted"; exit 1; }
+          [ "$(readlink /opt/fleetwright/current)" = /opt/fleetwright/releases/main-9002 ] || { echo "::error::current is $(readlink /opt/fleetwright/current)"; exit 1; }
+          # THE ROOT HALF FIRST. Its installer re-bootstraps the hub with
+          # --repair, so anything asked of the hub before it has finished can
+          # land in that restart; asked after it, and after the hub answers
+          # again, the version and the session are what the update left behind.
+          for _ in $(seq 1 150); do [ "$(finished)" -gt "$heals_before" ] && break || sleep 2; done
+          [ "$(finished)" -gt "$heals_before" ] || { echo "::error::the root half the hub started never finished"; sudo tail -n 40 /var/log/fleetwright-migrate.log || true; exit 1; }
+          sudo tail -n 1 /var/log/fleetwright-migrate.log | grep -qx -- '--- the installer finished, exit 0' \
+            || { echo "::error::the root half the hub started failed"; sudo tail -n 40 /var/log/fleetwright-migrate.log || true; exit 1; }
+          for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
+          curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            -d '{"command":"/update --check"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/check.json" || true
+          grep -q 'main-9002' "$RUNNER_TEMP/check.json" || { echo "::error::the box does not say it is on main-9002"; exit 1; }
+          tmux has-session -t outlives-the-update || { echo "::error::the update ended the hub's session"; exit 1; }
+          [ "$(tmux list-panes -t outlives-the-update -F '#{pane_pid}' | head -1)" = "$pane_before" ] \
+            || { echo "::error::the session's process was replaced by the update"; exit 1; }
+          # CLOSED BY HAND, for the reason in the job's header: no coordinator,
+          # so the coordinator's half of health never comes, and the watchdog
+          # would put main-9001 back ten minutes from now, in the middle of
+          # the steps below.
+          sudo rm -f /var/lib/fleetwright/update-confirm
+
+      - name: The root half on its own, as the service user asks for it
+        # What the hub runs after every update: `sudo -n` the helper, no
+        # arguments. Its launchd branch finds the box converted by the plist,
+        # checks the tarball with shasum, reads root's address from /Library,
+        # and runs the release's installer as root with --repair.
+        run: |
+          set -euo pipefail
+          sudo -n /usr/local/sbin/fleetwright-migrate 2>&1 | tee "$RUNNER_TEMP/migrate.log"
+          grep -q "already on the packaged layout, running main-9002" "$RUNNER_TEMP/migrate.log" || { echo "::error::the helper did not see a converted Mac"; exit 1; }
+          grep -q "running the installer from the verified release, with --repair" "$RUNNER_TEMP/migrate.log" || { echo "::error::the helper did not run the installer"; exit 1; }
+          for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
+          curl -sf -o /dev/null http://127.0.0.1:8790/healthz || { echo "::error::the hub did not come back from the heal"; exit 1; }
+
+      - name: A release that cannot start is put back by the watchdog, on its own
+        # A one-minute window, so this takes minutes and not ten. The watchdog
+        # fires every sixty seconds, so the revert lands within about three.
+        run: |
+          set -euo pipefail
+          sudo sh -c 'f=/etc/fleetwright.env; [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"'
+          printf 'FLEETWRIGHT_UPDATE_CONFIRM_MS=60000\n' | sudo tee -a /etc/fleetwright.env >/dev/null
+          sudo launchctl kickstart -k system/network.thetech.fleetwright
+          for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
+          cp "$RUNNER_TEMP/serve/manifest-main-9003.json" "$RUNNER_TEMP/serve/manifest.json"
+          TOKEN="$(sudo cat /var/lib/fleetwright/api-token)"
+          curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            -d '{"command":"/update --restart"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/broken.json" || true
+          grep -q 'puts main-9002 back on its own' "$RUNNER_TEMP/broken.json" || { echo "::error::main-9003 was not put on trial"; exit 1; }
+          [ "$(readlink /opt/fleetwright/current)" = /opt/fleetwright/releases/main-9003 ] || { echo "::error::main-9003 was not applied"; exit 1; }
+          reverted=no
+          for _ in $(seq 1 150); do
+            if [ "$(readlink /opt/fleetwright/current)" = /opt/fleetwright/releases/main-9002 ]; then reverted=yes; break; fi
+            sleep 2
+          done
+          [ "$reverted" = yes ] || { echo "::error::the watchdog did not put main-9002 back"; sudo cat /var/log/fleetwright-confirm.log || true; exit 1; }
+          sudo grep -q '"actor":"auto-rollback"' /var/lib/fleetwright/restart-marker.json || { echo "::error::no restart was asked for after the revert"; exit 1; }
+          for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 2; done
+          curl -sf -o /dev/null http://127.0.0.1:8790/healthz || { echo "::error::the hub did not come back on main-9002"; exit 1; }
+          tmux has-session -t outlives-the-update || { echo "::error::the revert ended the hub's session"; exit 1; }
+          echo "--- installed with the phone's line, updated from the app, reverted by the watchdog ---"
+
+      - name: What the box looked like, when something above failed
+        if: failure()
+        run: |
+          sudo tail -n 80 /var/log/fleetwright.log 2>/dev/null || true
+          sudo tail -n 40 /var/log/fleetwright-sidecar.log 2>/dev/null || true
+          sudo tail -n 40 /var/log/fleetwright-confirm.log 2>/dev/null || true
+          for u in fleetwright fleetwright-sidecar fleetwright-confirm; do sudo launchctl print "system/network.thetech.$u" 2>/dev/null | head -30 || true; done
+          ls -la /opt/fleetwright /opt/fleetwright/releases 2>/dev/null || true
+          sudo cat /var/lib/fleetwright/update-confirm /var/lib/fleetwright/last-update.json 2>/dev/null || true
+          # The settings the hub was given, live lines only. A value whose key reads
+          # like a secret is not printed, even glued onto another line's value.
+          sudo grep -v -e '^#' -e '^[[:space:]]*$' /etc/fleetwright.env 2>/dev/null \
+            | sed -E 's/((TOKEN|SECRET|PASSWORD|KEY)[A-Z0-9_]*=).+/\1(not shown)/' || true
+          echo "last byte of /etc/fleetwright.env: $(sudo tail -c 1 /etc/fleetwright.env 2>/dev/null | od -An -c | tr -d ' ')" || true
+          cat "$RUNNER_TEMP/serve.log" 2>/dev/null | tail -20 || true

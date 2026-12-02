@@ -41,6 +41,7 @@ import { readVariant, sessionImage, pinnedByEnv as sandboxPinnedByEnv } from '..
 import { readHouseRules } from '../core/rules.js';
 import { unsafeSandboxArgs } from '../core/sandbox-args.js';
 import { noteHealth } from '../core/update-confirm.js';
+import { hostOs, platformFacts } from '../core/platform.js';
 import { renewProviderTokens } from '../core/keepalive.js';
 import { Machines } from '../core/machines.js';
 import { runnerAuthKind, saveRunnerLogin } from '../core/runner-login.js';
@@ -54,7 +55,7 @@ import { answerSessionPort, isSessionPortUpgrade } from '../core/session-port.js
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-/** @typedef {'off'|'unsafe_args'|'userns_root'|'userns_docker'|'userns_host'} UncontainedWhy */
+/** @typedef {'platform'|'off'|'unsafe_args'|'userns_root'|'userns_docker'|'userns_host'} UncontainedWhy */
 
 /**
  * Why a session on this box is not contained: every reason, or none when it is.
@@ -82,6 +83,14 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
  * @returns {UncontainedWhy[]}
  */
 function uncontained(cfg) {
+  // `platform` FIRST AND ALONE, ON A MAC. "This operating system has no
+  // sandbox here" is a different fact from `off`, which is an operator's
+  // choice and answered by the coordinator with "turn it on": on a Mac there
+  // is nothing to turn on (podman there is a Linux VM, with no Xcode in it),
+  // so the fleet names no fix for it, and the settings the other reasons are
+  // about do not apply to a sandbox that does not exist. Admins only, as for
+  // every box that is not contained.
+  if (hostOs() === 'darwin') return ['platform'];
   /** @type {UncontainedWhy[]} */
   const why = [];
   if (!cfg.sandbox) why.push('off');
@@ -836,7 +845,7 @@ export class HttpAdapter {
    * apps already render null as "not reported". Caught per field rather than
    * around the whole object so one bad file does not blank the others.
    *
-   * @returns {{ labels: { auto: string[], set: string[] }|null, channel: 'stable'|'rolling'|null, channelPinned: boolean|null, sandbox: { variant: string, image: string, pinned: boolean }|null, sandboxed: boolean, sandboxedWhy: UncontainedWhy|null, sandboxedAlso: UncontainedWhy[], houseRules: number|null, permissions: 'asks'|'bypassed' }}
+   * @returns {{ labels: { auto: string[], set: string[] }|null, channel: 'stable'|'rolling'|null, channelPinned: boolean|null, sandbox: { variant: string, image: string, pinned: boolean }|null, sandboxed: boolean, sandboxedWhy: UncontainedWhy|null, sandboxedAlso: UncontainedWhy[], houseRules: number|null, permissions: 'asks'|'bypassed', platform: ReturnType<typeof platformFacts> }}
    */
   #hostFacts() {
     const cfg = this.cfg;
@@ -897,6 +906,12 @@ export class HttpAdapter {
       // configuration that cannot fail, so it is never null here; a hub too
       // old to send it is the sidecar's null, which is cannot tell.
       permissions: cfg.skipPermissions ? 'bypassed' : 'asks',
+      // WHAT THIS OPERATING SYSTEM LETS THE FLEET DO HERE, and whether an
+      // update can restart itself and be put back (src/core/platform.js).
+      // The phones draw a Mac's sandbox, upgrades and reboot rows from it,
+      // and "Restart to apply" and "puts it back on its own" only where it
+      // says so. Read from the environment and two stats, so never null.
+      platform: platformFacts(cfg),
     };
   }
 

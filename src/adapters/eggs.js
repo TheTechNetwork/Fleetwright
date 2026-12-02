@@ -35,7 +35,10 @@ const EGGS = {
 // What this box allows from chat is set in exactly one place, and it is not
 // here. Saying where is more use than a joke about sandwiches, unless the
 // sandwich is the one from xkcd 149, below.
-const SUDO = 'Not from here. What this box allows from chat is set by `sudo fleetwright grant`, on the box itself.';
+// On a Mac there is no grant to set, and the line would be refused there.
+const SUDO = process.platform === 'darwin'
+  ? 'Not from here. Reboot and system upgrades from chat are not available on macOS.'
+  : 'Not from here. What this box allows from chat is set by `sudo fleetwright grant`, on the box itself.';
 
 /**
  * How many times anybody at this box has typed xyzzy since the hub started.

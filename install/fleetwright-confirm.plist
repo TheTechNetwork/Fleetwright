@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  fleetwright-confirm, the commit-confirm watchdog, as a launchd daemon. The
+  macOS counterpart of install/fleetwright-confirm.service and .timer — kept
+  beside them deliberately, so a change to one is an obvious prompt to look at
+  the other.
+
+  __USER__ / __STATE_DIR__ / __FLEET_BASE__ are substituted by install.sh, as
+  in the systemd unit.
+
+  WHY IT IS ITS OWN DAEMON AND NOT PART OF THE HUB: the watchdog decides
+  whether an update the box took is kept or put back, and any of the services
+  an update ships can be the one that no longer starts. launchd is the one
+  thing on a Mac that is always up and never part of an update, so the arbiter
+  is a few lines of POSIX shell it runs on a clock (install/fleetwright-confirm),
+  depending on nothing the update ships — not node, not the app.
+
+  AS THE SERVICE USER, NOT ROOT, as on Linux: moving the `current` symlink and
+  writing the restart marker are things that account already owns, so the
+  watchdog needs no privilege the services themselves lack.
+
+  EVERY SIXTY SECONDS, which is the timer's OnUnitActiveSec. StartInterval
+  first fires one interval after the job is loaded, which is the timer's
+  OnBootSec, so there is no RunAtLoad. And no KeepAlive: this runs, decides
+  and exits, and a run that exits is not a run to restart. A Mac that was
+  asleep through a tick does not catch up with a burst of them (launchd
+  coalesces missed StartInterval firings into one), and the script measures a
+  Mac's uptime from when it last woke (kern.waketime), not from boot, so a Mac
+  back from a long sleep is given a fresh window before anything is reverted.
+
+  THE SCRIPT IS IN /Library/Fleetwright, not /usr/local/sbin as on Linux: on
+  an Intel Mac /usr/local/sbin is Homebrew's, and its owner could replace what
+  this runs. /Library is root's on every Mac.
+
+  Installed only on a box that takes packaged releases — the only box where
+  there is a `current` to put back and a release kept to put back to.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>network.thetech.fleetwright-confirm</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Library/Fleetwright/fleetwright-confirm</string>
+  </array>
+
+  <key>UserName</key>
+  <string>__USER__</string>
+
+  <!-- The two paths the script reads, from here and not from the record it
+       acts on, as the systemd unit's Environment= lines give them. -->
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>FLEETWRIGHT_STATE_DIR</key>
+    <string>__STATE_DIR__</string>
+    <key>FLEET_BASE</key>
+    <string>__FLEET_BASE__</string>
+  </dict>
+
+  <key>StartInterval</key>
+  <integer>60</integer>
+
+  <!-- The script logs through `logger` too; this is where anything else it
+       says goes, since there is no journal. -->
+  <key>StandardOutPath</key>
+  <string>/var/log/fleetwright-confirm.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/fleetwright-confirm.log</string>
+</dict>
+</plist>

@@ -35,6 +35,19 @@
 #                  not kill them, which is the whole point of KillMode=process.
 #   node, tmux,    installed as dependencies, but something else on the box may
 #   podman, claude want them now.
+# ON A MAC, ROOT'S PATH AND HOME BEFORE ANY COMMAND. A Mac keeps no
+# root-owned copy of the release, so this runs as root out of `current`, and
+# sudo there keeps the caller's PATH (Homebrew's first, a directory the box's
+# account may own) and HOME. So, asked of an absolute uname: Apple's four
+# directories and nothing after them, and root's HOME — what install.sh and
+# bootstrap.sh do. Linux is left as it was. FLEETWRIGHT_UNINSTALL_PLATFORM is
+# the tests' way to this branch on Linux; it only ever narrows what runs.
+if [ "${FLEETWRIGHT_UNINSTALL_PLATFORM:-}" = darwin ] \
+   || { [ -x /usr/bin/uname ] && [ "$(/usr/bin/uname -s 2>/dev/null)" = Darwin ]; }; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  HOME=/var/root
+  export PATH HOME
+fi
 set -euo pipefail
 
 PURGE=0
@@ -145,9 +158,16 @@ for s in "${SERVICES[@]}"; do
     rm -f "/etc/systemd/system/$s.service"
   fi
 done
-# The commit-confirm watchdog is a timer, not one of the SERVICES above, and it
-# is Linux-only. Left behind, it would keep firing against a box that no longer
-# has a release layout to revert to.
+# The commit-confirm watchdog is a timer, not one of the SERVICES above — on a
+# Mac a LaunchDaemon on a clock. Left behind, it would keep firing against a
+# box that no longer has a release layout to revert to. And on a Mac the log
+# rotation the installer wrote, which names logs that are going too.
+if [ "$PLATFORM" = macos ]; then
+  launchctl bootout system/network.thetech.fleetwright-confirm >/dev/null 2>&1 \
+    && ok "commit-confirm watchdog stopped" || true
+  rm -f /Library/LaunchDaemons/network.thetech.fleetwright-confirm.plist /etc/newsyslog.d/fleetwright.conf \
+        /Library/Fleetwright/fleetwright-confirm
+fi
 if [ "$PLATFORM" = linux ]; then
   systemctl disable --now fleetwright-confirm.timer >/dev/null 2>&1 && ok "commit-confirm watchdog stopped and disabled" || true
   systemctl disable --now agent-fleet-confirm.timer >/dev/null 2>&1 || true
@@ -225,13 +245,16 @@ fi
 # reinstall that is not told otherwise keeps them, from a box that no longer
 # exists — its address, and its yes to rules the reinstall then writes on its
 # first --repair — rather than learning the new box's.
-for f in release-manifest system-upgrade system-reboot; do
-  if [ -f "/usr/local/etc/fleetwright/$f" ]; then
-    rm -f "/usr/local/etc/fleetwright/$f"
-    ok "/usr/local/etc/fleetwright/$f"
-  fi
+# /Library/Fleetwright on a Mac, where the installer keeps them (ROOT_ETC).
+for d in /usr/local/etc/fleetwright /Library/Fleetwright; do
+  for f in release-manifest system-upgrade system-reboot; do
+    if [ -f "$d/$f" ]; then
+      rm -f "$d/$f"
+      ok "$d/$f"
+    fi
+  done
+  rmdir "$d" 2>/dev/null || true
 done
-rmdir /usr/local/etc/fleetwright 2>/dev/null || true
 if [ -f /usr/local/sbin/fleetwright-confirm ]; then
   rm -f /usr/local/sbin/fleetwright-confirm
   ok "/usr/local/sbin/fleetwright-confirm"
@@ -272,8 +295,19 @@ as_run_user() { # as_run_user CMD [ARG...]
   elif command -v runuser >/dev/null; then runuser -u "$RUN_USER" -- "$@"
   else return 1; fi
 }
-if [ -f "$SETTINGS" ] && command -v node >/dev/null; then
-  as_run_user "$(command -v node)" -e '
+# THE NODE THAT EDITS IT, run as them. On Linux, PATH's. On a Mac PATH is
+# Apple's alone (the top of this file), so Homebrew's is asked for by its path;
+# it runs as the account, never as root.
+NODE_FOR_SETTINGS="$(command -v node 2>/dev/null || true)"
+if [ "$PLATFORM" = macos ]; then
+  NODE_FOR_SETTINGS=""
+  for c in /opt/homebrew/bin/node /usr/local/bin/node; do [ -x "$c" ] && { NODE_FOR_SETTINGS="$c"; break; }; done
+fi
+if [ -f "$SETTINGS" ] && [ -z "$NODE_FOR_SETTINGS" ] && [ "$PLATFORM" = macos ]; then
+  warn "$SETTINGS is here, but no node was found at /opt/homebrew/bin or /usr/local/bin to edit it with"
+  warn "  remove the fleetwright SessionStart hook from it by hand (the entry naming fleetwright under \"hooks\")"
+elif [ -f "$SETTINGS" ] && [ -n "$NODE_FOR_SETTINGS" ]; then
+  as_run_user "$NODE_FOR_SETTINGS" -e '
     const fs = require("fs");
     const f = process.argv[1];
     let s;

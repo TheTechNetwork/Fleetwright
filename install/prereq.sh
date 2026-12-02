@@ -1,7 +1,7 @@
 #!/bin/sh
 # The one thing install.sh refuses to do: a new-enough Node.
 #
-#   curl -fsSL https://fleet.thetech.network/prereq | sudo sh
+#   curl -fsSL https://fleet.thetech.network/prereq | sudo /bin/sh
 #
 # WHY THIS IS A SEPARATE COMMAND. install.sh installs git, tmux and podman
 # itself, on the argument that reporting a missing dependency makes the operator
@@ -87,12 +87,12 @@ if [ -n "$existing" ]; then
   if [ -n "$onpath" ] && [ "$onpath" != "$existing" ]; then
     warn "your shell's \`node\` is still $onpath ($("$onpath" -v 2>/dev/null || echo unknown)) — that is expected, and the services use the one above"
   fi
-  printf '\n  Next:\n      curl -fsSL https://fleet.thetech.network/install | sudo sh\n\n'
+  printf '\n  Next:\n      curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh\n\n'
   exit 0
 fi
 
 [ "$(id -u)" = 0 ] || die "run this with sudo — it installs into $RUN_USER's home:
-       curl -fsSL https://fleet.thetech.network/prereq | sudo sh"
+       curl -fsSL https://fleet.thetech.network/prereq | sudo /bin/sh"
 command -v curl >/dev/null 2>&1 || die "curl is needed to fetch nvm, and is not installed."
 
 # SAID OUT LOUD, BEFORE IT HAPPENS. This is the entire reason the step is
@@ -124,4 +124,4 @@ now="$("$installed" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo
 ok "node $("$installed" -v) at $installed"
 
 printf '\n  install.sh finds this on its own — the units use an absolute path.\n'
-printf '\n  Next:\n      curl -fsSL https://fleet.thetech.network/install | sudo sh\n\n'
+printf '\n  Next:\n      curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh\n\n'

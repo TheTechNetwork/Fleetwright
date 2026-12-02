@@ -39,7 +39,10 @@ test('the two helpers that take no arguments are granted with none', () => {
       // The writer as the installer runs it, with root's `install` pointed
       // here instead of /etc/sudoers.d, and the real visudo where there is one.
       const script = [
-        `install() { cp "$3" "${dir}/$(basename "$4")"; }`,
+        // The last two arguments are the file and where it goes, whatever
+        // owner and group are named before them; a directory made is no file.
+        `install() { case " $* " in *" -d "*) return 0 ;; esac; while [ $# -gt 2 ]; do shift; done; cp "$1" "${dir}/$(basename "$2")"; }`,
+        'PLATFORM=linux ROOT_GROUP=root',
         hasVisudo ? '' : 'visudo() { return 0; }',
         fn(writer),
         `RUN_USER=fwsvc ${writer}`,

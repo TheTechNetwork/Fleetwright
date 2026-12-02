@@ -14,15 +14,35 @@
 // not know what it is doing.
 
 /**
+ * How to start the sidecar's service on this operating system, by hand.
+ *
+ * ON A MAC IT IS launchd's, NOT systemd's. This printed `sudo systemctl start
+ * fleetwright-sidecar` on every box, and a Mac has no systemctl: the one
+ * instruction the box gave was a command not found. A LaunchDaemon that is
+ * not running is one launchd does not hold (KeepAlive restarts any it does),
+ * so the start is a bootstrap of its plist — and `kickstart` would only
+ * answer that the service is not loaded. By absolute path: sudo looks a bare
+ * name up on the caller's PATH, which on a Mac starts with Homebrew's.
+ *
+ * @param {string} [platform]
+ */
+export function startCommand(platform = process.platform) {
+  return platform === 'darwin'
+    ? 'sudo /bin/launchctl bootstrap system /Library/LaunchDaemons/network.thetech.fleetwright-sidecar.plist'
+    : 'sudo systemctl start fleetwright-sidecar';
+}
+
+/**
  * @param {object} o
- * @param {boolean} o.unitInstalled  is there a unit file for this on this box
- * @param {string}  o.state          `systemctl is-active` output, trimmed
+ * @param {boolean} o.unitInstalled  is there a unit file (or, on a Mac, a plist) for this on this box
+ * @param {string}  o.state          `systemctl is-active` output, trimmed; on a Mac, `active` when launchd says running
  * @param {boolean} o.tty            can we ask a question and get an answer
  * @param {boolean} o.quiet          caller does its own service management
  * @param {number}  o.maxBackoffMs   the transport's reconnect ceiling
+ * @param {string}  [o.platform]     process.platform, for which command starts it
  * @returns {{ kind: 'connects-itself'|'no-service'|'offer-start'|'tell-start', text: string }}
  */
-export function enrolNextStep({ unitInstalled, state, tty, quiet, maxBackoffMs }) {
+export function enrolNextStep({ unitInstalled, state, tty, quiet, maxBackoffMs, platform = process.platform }) {
   // Not an installed box at all — a checkout, a container, a Mac. `systemctl
   // is-active` answers "inactive" for a unit it has never heard of (exit 4), so
   // the state alone cannot tell these apart, and naming a unit that does not
@@ -41,7 +61,7 @@ export function enrolNextStep({ unitInstalled, state, tty, quiet, maxBackoffMs }
 
   // Not running. The verb is `start`, never `restart`.
   if (quiet || !tty) {
-    return { kind: 'tell-start', text: 'The sidecar is not running.  sudo systemctl start fleetwright-sidecar' };
+    return { kind: 'tell-start', text: `The sidecar is not running.  ${startCommand(platform)}` };
   }
   return { kind: 'offer-start', text: 'The sidecar is not running. Start it now?' };
 }

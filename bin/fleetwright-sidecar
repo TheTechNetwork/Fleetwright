@@ -26,7 +26,7 @@ import { existsSync } from 'node:fs';
 import * as readline from 'node:readline/promises';
 import { log, setLogLevel, setLogStream } from '../src/log.js';
 import { loadEnvFile } from '../src/core/env-file.js';
-import { enrolNextStep } from '../src/fleet/host/enrol-next.js';
+import { enrolNextStep, startCommand } from '../src/fleet/host/enrol-next.js';
 import { adoptLegacyEnv } from '../src/fleet/legacy-names.js';
 import { preferExisting, unitName } from '../src/fleet/legacy-paths.js';
 import { loadMinter } from '../src/fleet/host/minter-config.js';
@@ -217,7 +217,7 @@ async function run() {
   /**
  * What the last update check found. Read by every health frame; written only
  * by the timer below.
- * @type {{ appBehind: number|null, system: any, rebootRequired: boolean, release: import('../src/core/release-check.js').ReleaseCheck|null }|null}
+ * @type {{ appBehind: number|null, system: any, rebootRequired: boolean|null, release: import('../src/core/release-check.js').ReleaseCheck|null }|null}
  */
 let lastUpdates = null;
 
@@ -418,9 +418,16 @@ const sidecar = new Sidecar({
       // Carried over when absent, because `false` would CLEAR the flag on a box
       // that still needs one — an older hub not sending it must not be read as
       // an answer.
-      rebootRequired: typeof sys.rebootRequired === 'boolean'
-        ? sys.rebootRequired
-        : (lastUpdates?.rebootRequired ?? false),
+      //
+      // AND NULL CARRIED AS NULL. A hub that answers `rebootRequired: null`
+      // has said it cannot tell (a Mac, a box without apt: upgrades.js), which
+      // is an answer, not an absence, and turning it into the last value or
+      // `false` would be a claim nobody made.
+      rebootRequired: sys.rebootRequired === null
+        ? null
+        : typeof sys.rebootRequired === 'boolean'
+          ? sys.rebootRequired
+          : (lastUpdates?.rebootRequired ?? false),
       release:
         app.kind === 'release'
           ? {
@@ -617,6 +624,10 @@ async function doEnrol(pin) {
 
 /** Print what actually needs doing, and do it if asked. See enrol-next.js. */
 async function afterEnrol() {
+  // A MAC'S SERVICE IS A LaunchDaemon, asked of launchd: its plist, and
+  // `launchctl print`'s state line for whether it runs. Linux's question is
+  // unchanged. See enrol-next.js, startCommand.
+  if (process.platform === 'darwin') return afterEnrolOnMac();
   const unit = unitName('fleetwright-sidecar');
   const unitInstalled = ['/etc/systemd/system', '/lib/systemd/system', '/usr/lib/systemd/system']
     .some((d) => existsSync(`${d}/${unit}.service`));
@@ -651,6 +662,46 @@ async function afterEnrol() {
     ? spawnSync('systemctl', ['start', unit], { stdio: 'inherit' })
     : spawnSync('sudo', ['systemctl', 'start', unit], { stdio: 'inherit' });
   console.log(started.status === 0 ? `started — journalctl -u ${unit} -f` : `could not start it.  sudo systemctl start ${unit}`);
+}
+
+/** afterEnrol on a Mac: the same answers, from launchd. */
+async function afterEnrolOnMac() {
+  const label = 'network.thetech.fleetwright-sidecar';
+  const plist = `/Library/LaunchDaemons/${label}.plist`;
+  // Apple's tools by their paths: nothing this runs, as root or through sudo,
+  // is looked up on a PATH whose first directory may be the account's.
+  const probe = spawnSync('/bin/launchctl', ['print', `system/${label}`], { encoding: 'utf8' });
+  const running = !probe.error && probe.status === 0 && /^\s*state = running\s*$/m.test(probe.stdout || '');
+  const step = enrolNextStep({
+    unitInstalled: existsSync(plist) && !probe.error,
+    state: running ? 'active' : 'inactive',
+    tty: Boolean(process.stdin.isTTY),
+    quiet: process.env.FLEETWRIGHT_ENROL_QUIET === '1',
+    maxBackoffMs: MAX_BACKOFF_MS,
+    platform: 'darwin',
+  });
+  console.log(`\n${step.text}`);
+  if (step.kind === 'connects-itself') console.log(`Watch it:  tail -f /var/log/fleetwright-sidecar.log`);
+  if (step.kind !== 'offer-start') return;
+
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let answer = '';
+  try {
+    answer = (await rl.question('[Y/n]: ')).trim().toLowerCase();
+  } finally {
+    rl.close();
+  }
+  if (answer && !['y', 'yes'].includes(answer)) {
+    console.log(`Left alone.  ${startCommand('darwin')}  when you want it.`);
+    return;
+  }
+  const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  const args = ['bootstrap', 'system', plist];
+  // inherit, so a sudo password prompt is visible and answerable.
+  const started = asRoot
+    ? spawnSync('/bin/launchctl', args, { stdio: 'inherit' })
+    : spawnSync('/usr/bin/sudo', ['/bin/launchctl', ...args], { stdio: 'inherit' });
+  console.log(started.status === 0 ? 'started — tail -f /var/log/fleetwright-sidecar.log' : `could not start it.  ${startCommand('darwin')}`);
 }
 
 async function identity() {

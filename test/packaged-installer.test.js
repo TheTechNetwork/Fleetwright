@@ -261,14 +261,17 @@ test('a migration uses the installer the box already has', () => {
   // script the service user could rewrite. Root now runs only what the
   // manifest's sha256 vouched for, unpacked where only root can reach.
   assert.match(mig, /FLEETWRIGHT_PAYLOAD="\$BASE\/current" exec bash "\$WORK\/release\/install\/install\.sh" --upgrade/);
-  assert.match(mig, /FLEETWRIGHT_PAYLOAD="\$BASE\/current" bash "\$WORK\/release\/install\/install\.sh" --repair/);
+  // Through run_installer, which runs exactly this on Linux and writes the
+  // run to root's log first on a Mac.
+  assert.match(mig, /FLEETWRIGHT_PAYLOAD="\$BASE\/current" bash "\$WORK\/release\/install\/install\.sh" "\$1"/);
+  assert.match(mig, /run_installer --repair/);
   assert.doesNotMatch(mig, /LOCAL_INSTALLER/, 'the checkout\u2019s installer must not run as root');
   assert.doesNotMatch(mig, /exec bash "\$BASE\/current\/install\/install\.sh"/, 'nor the one under a symlink the service user swaps');
 
   // The smoke check still runs before `current` moves, because a release whose
   // installer cannot start is now one that cannot be adopted OR healed.
   const smoke = mig.indexOf('install.sh" --help');
-  const swap = mig.indexOf('mv -Tf "$1/.current.new" "$1/current"');
+  const swap = mig.indexOf('mv "$3" "$1/.current.new" "$1/current"');
   assert.ok(smoke > 0 && smoke < swap, 'the smoke check comes after the symlink moves');
 });
 
@@ -543,7 +546,9 @@ test('re-running the one-liner on a converted box does not un-convert it', () =>
   const sh = readFileSync(new URL('../install/install.sh', import.meta.url), 'utf8');
 
   assert.match(sh, /CONVERTED=0/);
-  assert.match(sh, /grep -q "\$FLEET_BASE\/current" \/etc\/systemd\/system\/fleetwright\.service/);
+  // The hub's unit, which is the systemd unit off a Mac ($HUB_UNIT).
+  assert.match(sh, /^HUB_UNIT=\/etc\/systemd\/system\/fleetwright\.service$/m);
+  assert.match(sh, /grep -q "\$FLEET_BASE\/current" "\$HUB_UNIT"/);
 
   // Units and links are pointed at the release rather than at this checkout —
   // see the next test for why they are REWRITTEN rather than skipped.
@@ -597,7 +602,7 @@ test('the reporting sections cannot end the installer', () => {
   assert.match(sh, /get_env\(\) \{ # get_env FILE KEY\n\s+\[ -f "\$1" \] \|\| return 0/);
 
   // The health probe: guarded by `if`, so a failure is an empty answer.
-  assert.match(sh, /if UPGRADE_HEALTH="\$\(curl -fsS --max-time 10/);
+  assert.match(sh, /if UPGRADE_HEALTH="\$\(if \[ "\$PLATFORM" = macos \]; then curl -q -fsS --max-time 10 [^\n]*; else curl -fsS --max-time 10 /);
   assert.doesNotMatch(
     sh,
     /UPGRADE_THEIRS="\$\(curl -fsS/,

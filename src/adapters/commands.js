@@ -127,11 +127,12 @@ import { readCredentialState, describeCredential } from '../core/claude-credenti
 import { pickCredentialSource, sandboxImageStatus } from '../core/podman.js';
 import { runUpdate, updateStatus, updateAvailable, canSelfRestart, restartSelf, refreshSandboxImageStep } from '../core/update.js';
 import { applyRelease, currentVersion, versionDrift } from '../core/release-apply.js';
-import { armConfirmation } from '../core/update-confirm.js';
+import { armConfirmation, revertClaim } from '../core/update-confirm.js';
 import { PROTOCOL_VERSION, LINK_ROLES, REPO_RE, RUNNER_HOST_RE, HELD_PLAN_RE, runnerImageProblem } from '../fleet/protocol/intents.js';
 import { listSecretNames } from '../core/secret-store.js';
 import { readChannel, writeChannel, pinnedByEnv, aptSuite, switchAptSuite } from '../core/channel.js';
 import { readVariant, writeVariant, sessionImage, pinnedByEnv as sandboxPinned } from '../core/sandbox-variant.js';
+import { hostOs, MAC_NO_SESSION_IMAGE, watchdogInstalled } from '../core/platform.js';
 import { readLabels, addLabel, removeLabel, describeLabels } from '../core/labels.js';
 import { autoLabels } from '../fleet/host/auto-labels.js';
 import { manifestUrlFor } from '../core/release.js';
@@ -1221,6 +1222,17 @@ export const COMMANDS = {
       'sessions keep the image they started in — this decides what the next one gets.',
     run: (ctx, args) => {
       const [wanted] = args;
+      // A MAC RUNS NO SESSION CONTAINER (src/core/platform.js), so there is
+      // no image for a session to run in and nothing for this to switch. The
+      // coordinator still sends the verb and the fleet's tools still offer
+      // it; answered here, refused when asked to change something, and never
+      // reported as done. No `sandbox` in the reply: there is none to describe,
+      // and the health frame already says null for it.
+      if (hostOs() === 'darwin') {
+        return wanted
+          ? { ok: false, text: `${MAC_NO_SESSION_IMAGE} Nothing was changed.` }
+          : { ok: true, text: MAC_NO_SESSION_IMAGE };
+      }
       const describe = () => ({
         variant: readVariant(ctx.cfg),
         image: sessionImage(ctx.cfg),
@@ -2437,9 +2449,12 @@ export const COMMANDS = {
           // afterwards": it does not need to tell you, it reverts. A no-op when
           // commit-confirm is off or there is nothing to fall back to.
           const trial = armConfirmation(ctx.cfg, { from: before, to: r.version ?? '' });
-          const trialNote = trial.armed
-            ? `\n\nOn trial: unless this box both starts a session and reaches its coordinator within ${Math.round((trial.windowMs ?? 0) / 60_000)} minutes, a watchdog puts ${trial.from} back on its own.`
-            : '';
+          // SAID ONLY WHERE THE WATCHDOG IS. Arming writes a record; what
+          // reverts is install/fleetwright-confirm on its clock, and a box
+          // without it (a Mac before it had one, an install that could not
+          // lay it) was told something would put the release back when
+          // nothing would. revertClaim decides; platform.js looks.
+          const trialNote = revertClaim(trial, { watchdog: watchdogInstalled() });
           // Root's half of the update — units, hook, sudoers, the helper —
           // rides the release from here: the helper runs the release's own
           // installer with --repair and restarts the services itself. Only

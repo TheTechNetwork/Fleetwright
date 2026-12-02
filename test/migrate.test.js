@@ -274,27 +274,6 @@ test('with no helper installed the update says what was not refreshed, and how t
   assert.match(heal.text, /not refreshed/);
 });
 
-test('a Mac is not told to install a helper it can never have', () => {
-  // The helper rewrites systemd units and runs a packaged release's installer.
-  // install.sh skips it on Darwin and says why, so "re-run the installer and it
-  // will put it there" would send somebody round a loop: the installer, run
-  // again, still would not. Both texts that name the missing helper say what
-  // a Mac does instead — the root half of an update is the installer, by hand.
-  // From a fresh clone root owns: it said `sudo bash <checkout>/install/
-  // install.sh --upgrade`, a script the service user can rewrite, as root.
-  const heal = healAfterRelease({ exists: () => false, platform: 'darwin', after: () => { throw new Error('must not schedule'); } });
-  assert.equal(heal.scheduled, false);
-  assert.match(heal.text, /still running the code they started from/);
-  assert.match(heal.text, /the installer itself, run by hand with --upgrade from a fresh clone only root can write,\nnever from the checkout/);
-  assert.doesNotMatch(heal.text, /install\.sh/);
-  assert.doesNotMatch(heal.text, /every update after it will/, 'that promise is false on a Mac');
-
-  const m = migrationState(cfg, { packaged: false }, READY, { ...ABSENT, platform: 'darwin' });
-  assert.equal(m.reason, 'no_helper');
-  assert.match(m.message, /no helper to install/);
-  assert.doesNotMatch(m.message, /will put it there/);
-});
-
 test('a helper that exits 0 without running the installer is not called a success', () => {
   // THE BOX THIS PINS ran main-103 under `current`, with a hub that had
   // restarted at 04:14 and a sidecar that had not, and the journal said
@@ -330,7 +309,7 @@ test('a helper that exits 0 without running the installer is not called a succes
   // the box will: a verified installer run. Never a copy out of the install
   // dir, which is this account's to rewrite and which root would be putting
   // at the path sudoers lets this account run as root.
-  assert.match(warned[0], /curl -fsSL <your coordinator>\/install \| sudo sh -s -- --repair/);
+  assert.match(warned[0], /curl -fsSL <your coordinator>\/install \| sudo \/bin\/sh -s -- --repair/);
   assert.doesNotMatch(warned[0], /sudo install -m/);
   assert.match(warned[0], /nothing to do/, 'the helper’s own last words are in the log');
   // And the box still moves: the marker went down first, so the sidecar
@@ -397,7 +376,7 @@ test('the stale sentence says what it costs, then the one command, which runs on
   // `sudo install … <install dir>/install/fleetwright-migrate …`: the service
   // user's file, installed by root at the path sudoers lets the service user
   // run as root.
-  assert.match(text, /curl -fsSL <your coordinator>\/install \| sudo sh -s -- --repair$/);
+  assert.match(text, /curl -fsSL <your coordinator>\/install \| sudo \/bin\/sh -s -- --repair$/);
   assert.doesNotMatch(text, /sudo install -m|\/opt\/fleetwright/);
   assert.equal(helperRefreshCommand({ releaseSource: 'apt' }), 'sudo apt-get install --reinstall fleetwright', 'apt’s own package on an apt box');
   assert.equal(helperRefreshCommand(), helperRefreshCommand({ releaseSource: 'manifest' }));

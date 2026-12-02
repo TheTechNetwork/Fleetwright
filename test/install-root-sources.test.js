@@ -27,7 +27,7 @@ const SH = readFileSync(new URL('../install/install.sh', import.meta.url), 'utf8
 test('the root helper sudoers names is installed from the installer’s tree, not the payload', () => {
   // The block itself, run with `install` and the sudoers writer stood in for,
   // against a payload and an installer tree that each carry a helper.
-  const start = SH.indexOf('if [ "$PLATFORM" = macos ]; then\n  say "the release-migration helper');
+  const start = SH.indexOf('if [ "$CHECK_ONLY" != 1 ] && [ "$MIGRATE_SAFE" = 1 ] && [ -f "$SELF_DIR/install/fleetwright-migrate" ]; then');
   assert.ok(start > 0, 'the helper block moved');
   const block = SH.slice(start, SH.indexOf('\nfi\n', start) + 4);
   const t = mkdtempSync(path.join(tmpdir(), 'helper-'));
@@ -40,7 +40,7 @@ test('the root helper sudoers names is installed from the installer’s tree, no
 install() { echo "install $*"; }
 write_migrate_sudoers() { return 0; }
 ok() { :; }; warn() { :; }; say() { :; }
-PLATFORM=linux CHECK_ONLY=0 SELF_DIR=${JSON.stringify(path.join(t, 'self'))} DIR=${JSON.stringify(path.join(t, 'payload'))}
+PLATFORM=linux ROOT_GROUP=root MIGRATE_SAFE=1 CHECK_ONLY=0 SELF_DIR=${JSON.stringify(path.join(t, 'self'))} DIR=${JSON.stringify(path.join(t, 'payload'))}
 ${block}`], { encoding: 'utf8' });
     assert.match(r.stdout, new RegExp(`install -m 0755 -o root -g root ${t}/self/install/fleetwright-migrate /usr/local/sbin/fleetwright-migrate`), r.stdout + r.stderr);
     assert.doesNotMatch(r.stdout, /payload/);
@@ -89,6 +89,10 @@ const bash = (/** @type {string} */ script, /** @type {Record<string,string>} */
 /** Define these installer functions as the installer has them (absent ones are skipped). */
 const fns = (/** @type {string[]} */ names) => `
 fn() { awk -v name="$1" '$0 ~ "^"name"\\\\(\\\\) \\\\{" {p=1} p {print} p && /^}/ {exit}' "$FW_INSTALL_SH"; }
+# The spellings the installer settles once, near its top, as Linux has them;
+# a case that is about a Mac sets its own after this.
+PLATFORM=linux ROOT_GROUP=root LINK_SWAP_FLAGS=-Tf
+eval "$(fn file_ugmk)"; eval "$(fn swap_link)"
 ${names.map((n) => `eval "$(fn ${n})"`).join('\n')}
 ok() { printf 'ok   %s\\n' "$*"; }; warn() { printf 'warn %s\\n' "$*"; }; say() { :; }
 die() { printf 'FAIL %s\\n' "$*"; exit 1; }

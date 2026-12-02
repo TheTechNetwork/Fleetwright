@@ -41,6 +41,9 @@ const sh = (/** @type {string} */ script, /** @type {Record<string,string>} */ e
 /** A preamble that defines the named installer functions, as the installer has them. */
 const functions = (/** @type {string[]} */ names) => `
 fn() { awk -v name="$1" '$0 ~ "^"name"\\\\(\\\\) \\\\{" {p=1} p {print} p && /^}/ {exit}' "$FW_INSTALL_SH"; }
+# The spellings the installer settles once near its top, as Linux has them.
+PLATFORM=linux ROOT_GROUP=root LINK_SWAP_FLAGS=-Tf
+eval "$(fn file_ugmk)"; eval "$(fn swap_link)"
 ${names.map((n) => `eval "$(fn ${n})"`).join('\n')}
 ok() { printf 'ok   %s\\n' "$*"; }; warn() { printf 'warn %s\\n' "$*"; }
 `;

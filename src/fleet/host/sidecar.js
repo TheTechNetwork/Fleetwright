@@ -103,7 +103,54 @@ const SILENT = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {
  * @property {string[]} sandboxedAlso
  * @property {number|null} houseRules
  * @property {'asks'|'bypassed'|null} permissions
+ * @property {PlatformFacts|null} platform
  */
+
+/**
+ * What the operating system lets the fleet do on this box (src/core/platform.js),
+ * as the macOS contract shapes it.
+ *
+ * @typedef {object} PlatformFacts
+ * @property {'linux'|'darwin'} [os]
+ * @property {'systemd'|'launchd'|'none'} [service]
+ * @property {boolean} [selfRestart]
+ * @property {boolean} [autoRevert]
+ * @property {'available'|'unavailable'} [sandbox]
+ * @property {'available'|'unavailable'} [systemUpgrades]
+ * @property {'available'|'unavailable'} [reboot]
+ */
+
+/** Each field of the `platform` block and the values it may take. */
+const PLATFORM_FIELDS = Object.freeze({
+  os: ['linux', 'darwin'],
+  service: ['systemd', 'launchd', 'none'],
+  selfRestart: [true, false],
+  autoRevert: [true, false],
+  sandbox: ['available', 'unavailable'],
+  systemUpgrades: ['available', 'unavailable'],
+  reboot: ['available', 'unavailable'],
+});
+
+/**
+ * The hub's `platform` block, held to the contract's shape: a field with a
+ * value it does not allow is left out, never defaulted, and a block with
+ * nothing valid left is null — cannot tell, which every reader takes as
+ * neither available nor unavailable. The coordinator holds it to the same
+ * shape on arrival; this is so the box never sends what it would drop.
+ *
+ * @param {unknown} block
+ * @returns {PlatformFacts|null}
+ */
+function platformFrom(block) {
+  if (!block || typeof block !== 'object' || Array.isArray(block)) return null;
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  for (const [key, allowed] of Object.entries(PLATFORM_FIELDS)) {
+    const v = /** @type {Record<string, unknown>} */ (block)[key];
+    if (/** @type {unknown[]} */ (allowed).includes(v)) out[key] = v;
+  }
+  return Object.keys(out).length ? /** @type {PlatformFacts} */ (out) : null;
+}
 
 /** What a reason the hub gives looks like: a short code (http.js uncontained). */
 const REASON_RE = /^[a-z_]{1,32}$/;
@@ -202,6 +249,9 @@ export function factsFrom(state) {
     sandboxedAlso: why === null ? [] : reasonsAfter(state?.sandboxedAlso),
     houseRules: typeof state?.houseRules === 'number' ? state.houseRules : null,
     permissions: state?.permissions === 'asks' || state?.permissions === 'bypassed' ? state.permissions : null,
+    // WHAT THIS OPERATING SYSTEM ALLOWS HERE, shape-checked (platformFrom).
+    // Null from a hub too old to send it: cannot tell, never "available".
+    platform: platformFrom(state?.platform),
   };
 }
 
@@ -339,7 +389,7 @@ export class Sidecar {
    *   hubConfig?: any,
    *   fetchImpl?: typeof globalThis.fetch,
    *   watch?: boolean,
-   *   updates?: (() => { appBehind: number|null, system: string|null, rebootRequired: boolean, release?: any, appPending?: boolean|null, grants?: { upgrades: boolean, reboot: boolean }|null, incomplete?: string|null })|null,
+   *   updates?: (() => { appBehind: number|null, system: string|null, rebootRequired: boolean|null, release?: any, appPending?: boolean|null, grants?: { upgrades: boolean, reboot: boolean }|null, incomplete?: string|null })|null,
    *   adoptUpdates?: ((waiting: any) => void)|null,
    *   version?: (() => { head: string|null, branch: string|null, installed?: string|null, helper?: 'current'|'stale'|null }|null)|null,
    *   onRestartRequested?: ((at: number) => void)|null,
@@ -460,7 +510,7 @@ export class Sidecar {
     };
     // Injected rather than read here: the sidecar knows about a coordinator
     // and an fleetwright, and nothing about git checkouts or package managers.
-    /** @type {(() => { appBehind: number|null, system: string|null, rebootRequired: boolean, release?: any })|null} */
+    /** @type {(() => { appBehind: number|null, system: string|null, rebootRequired: boolean|null, release?: any })|null} */
     this.updates = updates;
     // Lets a fresh check replace the cached answer health reports. See the
     // `updates` verb below, and adoptUpdates in bin/fleetwright-sidecar.
@@ -3435,6 +3485,13 @@ export class Sidecar {
         // an older coordinator stores it with the rest and an older phone
         // never reads it.
         permissions: this.facts?.permissions ?? null,
+        // WHAT THE OPERATING SYSTEM LETS THE FLEET DO HERE (src/core/platform.js):
+        // the contract's `platform` block — a Mac's no sandbox, no system
+        // upgrades and no reboot, and whether an update can restart itself and
+        // be put back. Additive, no protocol change: the coordinator stores
+        // health as it arrives, and an older one or an older phone ignores it.
+        // Null from a hub too old to say, which is cannot tell.
+        platform: this.facts?.platform ?? null,
         // WHAT THIS BOX OPENS FOR A PHONE'S WEB VIEW (docs/browse.md):
         // `sessions`, whether a session's own ports can be opened, which is
         // whether its sessions are contained; `web` and `hosts`, what its
