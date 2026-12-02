@@ -931,6 +931,12 @@ private fun MachinePage(
             // that names none gets no line: that is every machine until
             // somebody with a shell on it says otherwise.
             machineApiProvidersLine(h?.apiProviders)?.let { Hint(it) }
+            // A MAC HAS NO SANDBOX, said where the box says so and says it is
+            // a Mac, as a fact about the machine and not a fault: dim, and
+            // with no way on, because nothing set on a Mac gives it one. Who
+            // may start sessions here is the whole of what changes. Same words
+            // as iOS (MacWords).
+            h?.macSandboxLine?.let { Hint(it) }
             // THE GAP, in the attention colour: the one line that says the
             // machine is not running what it holds. Same sentence as iOS, held
             // equal by test/restart-waiting.test.js.
@@ -1013,11 +1019,15 @@ private fun MachinePage(
             if (!administers) {
                 Hint("Only an admin can change this machine.")
             }
-            // CHECK ALWAYS; APPLY ONLY WHEN THERE IS SOMETHING TO APPLY.
+            // CHECK ALWAYS; APPLY ONLY WHEN THERE IS SOMETHING TO APPLY. Apply
+            // asks for the restart only where the box says it restarts itself
+            // (Fleet.FleetHost.restartsToApply); elsewhere it installs, and the
+            // top of the page says what is not yet running. A box that sends
+            // no platform is asked as it always was.
             Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
                 QuietButton("Check", enabled = !busy, onClick = { run { it.updates(hostId) } })
                 if (h.appPending && actsOnBox) {
-                    QuietButton("Apply update", enabled = !busy, onClick = { run { it.update(hostId, restart = true) } })
+                    QuietButton("Apply update", enabled = !busy, onClick = { run { it.update(hostId, restart = h.restartsToApply) } })
                 }
             }
             // WHAT THE LAST UPDATE DID NOT FINISH, in the host's words: the
@@ -1028,8 +1038,10 @@ private fun MachinePage(
             h.updateIncomplete?.let { Hint(it, color = Design.Palette.attention.now) }
             if (administers) {
                 // ONLY WHERE IT WOULD WORK. Null is cannot tell (an older host) and
-                // keeps the button; the box's own refusal explains.
-                if (h.systemPending && h.grantUpgrades != false && actsOnBox) {
+                // keeps the button; the box's own refusal explains. Not on a
+                // box that says system upgrades are not done from the fleet
+                // there (a Mac), which the coordinator refuses unsent.
+                if (h.systemPending && h.grantUpgrades != false && !h.systemUpgradesUnavailable && actsOnBox) {
                     QuietButton("Apply system upgrade", enabled = !busy, onClick = { run { it.upgrade(hostId, apply = true) } })
                 }
                 // WHAT APPLY SYSTEM UPGRADE LEAVES, said where it is offered,
@@ -1056,19 +1068,38 @@ private fun MachinePage(
                 // machine. The mechanism (a root-owned rule, sudo fleetwright
                 // grant) is the one explanation on this page, behind How this
                 // works.
-                h.grantUpgrades?.let { allowed ->
-                    if (!allowed) {
-                        Hint("System upgrades: Off")
-                        GrantOff("To turn it on, run this on the machine:", grantLine("upgrades"))
+                //
+                // ON A MAC, NEITHER IS A GRANT. Nothing typed on a Mac turns
+                // either on from here, so the grant's line would send somebody
+                // to a terminal for nothing: the row says it is not available
+                // on macOS, in place of the grant and its line, and is said
+                // here once, as Off is. A box that says unavailable and not
+                // that it is a Mac (none does today) loses the button and is
+                // not called a Mac. Same words as iOS (MacWords).
+                if (h.systemUpgradesUnavailable) {
+                    if (h.onMac) Hint("System upgrades: ${MacWords.NOT_AVAILABLE}")
+                } else {
+                    h.grantUpgrades?.let { allowed ->
+                        if (!allowed) {
+                            Hint("System upgrades: Off")
+                            GrantOff("To turn it on, run this on the machine:", grantLine("upgrades"))
+                        }
                     }
                 }
-                h.grantReboot?.let { allowed ->
-                    if (!allowed) {
-                        Hint("Reboot: Off")
-                        GrantOff("To turn it on, run this on the machine:", grantLine("reboot"))
+                if (h.rebootUnavailable) {
+                    if (h.onMac) Hint("Reboot: ${MacWords.NOT_AVAILABLE}")
+                } else {
+                    h.grantReboot?.let { allowed ->
+                        if (!allowed) {
+                            Hint("Reboot: Off")
+                            GrantOff("To turn it on, run this on the machine:", grantLine("reboot"))
+                        }
                     }
                 }
-                if (h.grantUpgrades == false || h.grantReboot == false) {
+                // The mechanism, for a grant that is off and drawn as one.
+                val upgradesOff = h.grantUpgrades == false && !h.systemUpgradesUnavailable
+                val rebootOff = h.grantReboot == false && !h.rebootUnavailable
+                if (upgradesOff || rebootOff) {
                     QuietButton("How this works", onClick = { howGrantsWork = !howGrantsWork })
                     AnimatedVisibility(
                         visible = howGrantsWork,
@@ -1328,8 +1359,9 @@ private fun MachinePage(
         // NOR WHERE THE MACHINE REFUSES IT, and nothing in its place: Software
         // above already says Reboot: Off with the one line that changes it,
         // and saying it here again was the same fact twice on one page. Held
-        // by test/grants-in-apps.test.js.
-        if (h != null && actsOnBox && h.grantReboot != false) {
+        // by test/grants-in-apps.test.js. NOR ON A MAC, whose row under
+        // Software says it is not available on macOS, for the same reason.
+        if (h != null && actsOnBox && h.grantReboot != false && !h.rebootUnavailable) {
             if (!rebooting) {
                 QuietButton("Reboot", enabled = !busy, destructive = true, onClick = { rebooting = true; rebootPin = ""; rebootConfirm = "" })
             } else {
@@ -1475,6 +1507,9 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
 
     FullScreen(title = "Add a machine", onDismiss = onDismiss) {
         SectionHead("A machine you have")
+        // WHICH MACHINES, before the step, so nobody mints a code for one
+        // the installer will not take. Same words as iOS (MacWords).
+        Hint(MacWords.ADD_A_MACHINE)
         // TEMPORARY IS A PROPERTY OF THE PIN, not of the machine.
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.heightIn(min = 48.dp)) {
             Switch(checked = ephemeralPin, onCheckedChange = { ephemeralPin = it }, enabled = !busy)
