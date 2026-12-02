@@ -3476,7 +3476,9 @@ struct Fleet {
         /// nil, a box too old to say, is read the way it reads it: not.
         let sandboxed: Bool?
         /// Why not, beside a false: `off`, `unsafe_args`, `userns_root`,
-        /// `userns_docker` or `userns_host` (http.js uncontained). A box can
+        /// `userns_docker`, `userns_host`, or `platform`, an operating system
+        /// with no sandbox here, which nothing set on the box turns on
+        /// (http.js uncontained, scheduler.js NOT_CONTAINED). A box can
         /// have its sandbox on and still not contain a session, run as root,
         /// so the reason and its way on are the machine page's to name for
         /// its admin; the session list says only that an admin can resume
@@ -3641,6 +3643,89 @@ struct Fleet {
             let since: Double?
         }
 
+        /// What the machine under the box is, and what it can do from the
+        /// fleet (the macOS box contract: the hub's `/api/state` and the
+        /// sidecar's `factsFrom`, held to its words by the coordinator,
+        /// registry.js platformShape).
+        ///
+        /// NIL IS CANNOT TELL, NEVER "AVAILABLE" AND NEVER "UNAVAILABLE"
+        /// (C-5): every box from before it sends none, and then each control
+        /// it decides is drawn exactly as it was. A field the box did not
+        /// send, or sent in a shape this phone does not know, is nil on its
+        /// own, and is read as not said.
+        ///
+        /// A `var` with a default for the reason `permissions` is one, and
+        /// carried by every rebuild below, so a Check does not forget it.
+        var platform: Platform? = nil
+
+        struct Platform: Codable, Hashable {
+            /// `linux` or `darwin`.
+            let os: String?
+            /// `systemd`, `launchd` or `none`.
+            let service: String?
+            /// The hub restarts itself to apply an update (systemd, or the
+            /// launchd plists). Only true draws a restart from here.
+            let selfRestart: Bool?
+            /// The update watchdog is installed and puts back a release that
+            /// does not start. Only true may say so; nothing on this phone
+            /// says it today, and the host's own reply says it only when its
+            /// watchdog is armed (commands.js, `trialNote`).
+            let autoRevert: Bool?
+            /// `available` or `unavailable`, each of the three.
+            let sandbox: String?
+            let systemUpgrades: String?
+            let reboot: String?
+
+            /// READ OR LEFT NIL, field by field, for the reason
+            /// `Waiting.System` gives: a box that sends one field in a shape
+            /// this phone does not know must not cost the page the whole
+            /// health report, and must not have that field read as either
+            /// answer.
+            init(from decoder: Decoder) throws {
+                let c = try? decoder.container(keyedBy: CodingKeys.self)
+                os = (try? c?.decodeIfPresent(String.self, forKey: .os)) ?? nil
+                service = (try? c?.decodeIfPresent(String.self, forKey: .service)) ?? nil
+                selfRestart = (try? c?.decodeIfPresent(Bool.self, forKey: .selfRestart)) ?? nil
+                autoRevert = (try? c?.decodeIfPresent(Bool.self, forKey: .autoRevert)) ?? nil
+                sandbox = (try? c?.decodeIfPresent(String.self, forKey: .sandbox)) ?? nil
+                systemUpgrades = (try? c?.decodeIfPresent(String.self, forKey: .systemUpgrades)) ?? nil
+                reboot = (try? c?.decodeIfPresent(String.self, forKey: .reboot)) ?? nil
+            }
+
+            /// A Mac, as the box said, and only as it said.
+            var isMac: Bool { os == "darwin" }
+        }
+
+        /// Whether the box says system upgrades from the fleet are not
+        /// available, which the coordinator then refuses unsent
+        /// (`platform_unavailable`). Only that word: nil asks as before.
+        var upgradesUnavailable: Bool { platform?.systemUpgrades == "unavailable" }
+
+        /// The same for a reboot.
+        var rebootUnavailable: Bool { platform?.reboot == "unavailable" }
+
+        /// Whether Apply update asks the box to restart onto what it fetched.
+        /// A box that says nothing about its platform is an older one, and
+        /// is asked as before; one that says is asked only where it restarts
+        /// itself, since anywhere else the restart is a hub that stops and
+        /// does not come back. There the update installs without it, and the
+        /// page's "installed and not yet running" line says what is left.
+        /// The same rule as Android's.
+        var restartsToApply: Bool { platform.map { $0.selfRestart == true } ?? true }
+
+        /// Whether the box says it has no sandbox to choose an image for:
+        /// the hub refuses `sandbox` on a Mac, so the Session image section
+        /// is not drawn (C-2). Only that word; nil draws it as before.
+        var sandboxUnavailable: Bool { platform?.sandbox == "unavailable" }
+
+        /// A Mac that runs its sessions with no sandbox, in its own words:
+        /// `platform` among its uncontained reasons, or its sandbox said to
+        /// be unavailable. Said only of a box that says it is a Mac.
+        var macWithoutSandbox: Bool {
+            let none = sandboxUnavailable || sandboxedWhy == "platform" || (sandboxedAlso ?? []).contains("platform")
+            return platform?.isMac == true && none
+        }
+
         /// Mirrors `waiting` in the host's `/updates` reply.
         struct Waiting: Codable, Hashable {
             struct App: Codable, Hashable {
@@ -3787,7 +3872,7 @@ struct Fleet {
                 loggedIn: loggedIn, claudeAccounts: claudeAccounts, runnerAuth: runnerAuth, running: running,
                 maxSessions: maxSessions, bin: bin, channel: channel, channelPinned: channelPinned,
                 sandbox: sandbox, sandboxed: sandboxed, sandboxedWhy: sandboxedWhy, sandboxedAlso: sandboxedAlso, labels: labels, setLabels: setLabels, logs: logs, houseRules: houseRules, admins: admins,
-                permissions: permissions, browse: browse, engines: engines,
+                permissions: permissions, browse: browse, engines: engines, platform: platform,
             )
         }
 
@@ -3797,7 +3882,7 @@ struct Fleet {
                 loggedIn: loggedIn, claudeAccounts: claudeAccounts, runnerAuth: runnerAuth, running: running,
                 maxSessions: maxSessions, bin: bin, channel: channel, channelPinned: pinned,
                 sandbox: sandbox, sandboxed: sandboxed, sandboxedWhy: sandboxedWhy, sandboxedAlso: sandboxedAlso, labels: labels, setLabels: setLabels, logs: logs, houseRules: houseRules, admins: admins,
-                permissions: permissions, browse: browse, engines: engines,
+                permissions: permissions, browse: browse, engines: engines, platform: platform,
             )
         }
 
@@ -3811,7 +3896,7 @@ struct Fleet {
                 loggedIn: loggedIn, claudeAccounts: claudeAccounts, runnerAuth: runnerAuth, running: running,
                 maxSessions: maxSessions, bin: bin, channel: channel, channelPinned: channelPinned,
                 sandbox: sandbox, sandboxed: sandboxed, sandboxedWhy: sandboxedWhy, sandboxedAlso: sandboxedAlso, labels: labels, setLabels: setLabels, logs: logs, houseRules: houseRules, admins: admins,
-                permissions: permissions, browse: browse, engines: engines,
+                permissions: permissions, browse: browse, engines: engines, platform: platform,
             )
         }
 
@@ -3827,7 +3912,7 @@ struct Fleet {
                 loggedIn: loggedIn, claudeAccounts: claudeAccounts, runnerAuth: runnerAuth, running: running,
                 maxSessions: maxSessions, bin: bin, channel: channel, channelPinned: channelPinned,
                 sandbox: sandbox, sandboxed: sandboxed, sandboxedWhy: sandboxedWhy, sandboxedAlso: sandboxedAlso, labels: all, setLabels: set, logs: logs, houseRules: houseRules, admins: admins,
-                permissions: permissions, browse: browse, engines: engines,
+                permissions: permissions, browse: browse, engines: engines, platform: platform,
             )
         }
     }
@@ -3900,6 +3985,11 @@ struct Fleet {
         /// the two fields; here a person who cannot resume is told that, and
         /// who can. The row says less still: `resumeKeptRow`. The same words
         /// as Android.
+        ///
+        /// `platform`, A MAC, GETS THE SAME SENTENCE and no fix, as the
+        /// coordinator's NOT_CONTAINED entry has none: "your admin can resume
+        /// it" is true there, and there is nothing else a person could do.
+        /// The machine's page says why (MacWords.noSandbox).
         var resumeKept: String? {
             guard administers == false, health?.sandboxed != true else { return nil }
             guard health?.sandboxed == false else {

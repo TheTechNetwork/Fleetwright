@@ -38,6 +38,13 @@ struct AddMachineView: View {
     var body: some View {
         Form {
             Section {
+                // WHICH MACHINES, FIRST: the question somebody holding a Mac
+                // asks before anything else here, and the one step a Mac
+                // needs before the line below will run (MacWords).
+                Text(MacWords.addMachine)
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
                 // TEMPORARY IS A PROPERTY OF THE PIN, not of the box. Without it
                 // every CI runner enrolled as permanent and left its entry
                 // behind when the job ended.

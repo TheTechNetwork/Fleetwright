@@ -55,8 +55,9 @@ final class ResumeKeptTests: XCTestCase {
         // Root, docker, an environment variable: each is the machine's
         // business and its admin's, said on the machine's page. A member
         // reading the session is told the same thing whichever it is, and
-        // nothing a later box might say changes that.
-        for why in ["userns_root", "userns_docker", "userns_host", "unsafe_args", "off", "a_reason_from_later"] {
+        // nothing a later box might say changes that. A Mac (`platform`)
+        // has no fix at all, and is told the same.
+        for why in ["userns_root", "userns_docker", "userns_host", "unsafe_args", "off", "platform", "a_reason_from_later"] {
             XCTAssertEqual(try said(why), Self.without, why)
         }
     }

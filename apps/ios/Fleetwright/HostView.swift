@@ -223,15 +223,24 @@ struct HostView: View {
             Section {
                 Button("Check for updates") { run { try await fleet.updates(host: hostId) } }
                     .buttonStyle(.fleetQuiet)
+                // THE RESTART RIDES ONLY WHERE THE BOX RESTARTS ITSELF
+                // (`platform.selfRestart`, HostHealth.restartsToApply).
+                // Anywhere else it is a hub that stops and does not come
+                // back, so the update installs without it, and "is installed
+                // and not yet running. A restart applies it." above says what
+                // is left. A box that says nothing about its platform is an
+                // older one, and is asked as before.
                 if mayActOnBox && health?.updates?.appUpdatePending == true {
-                    Button("Apply update") { run { try await fleet.update(host: hostId, restart: true) } }
+                    Button("Apply update") { run { try await fleet.update(host: hostId, restart: health?.restartsToApply != false) } }
                         .buttonStyle(.fleetPrimary)
                 }
                 // ONLY WHERE IT WOULD WORK. A box that has not granted the
                 // upgrade refuses it with a paragraph; the button that earns
                 // that paragraph is the fault C-2 names. Nil is cannot tell
                 // (an older host) and keeps the button — the refusal explains.
-                if mayActOnBox && health?.updates?.systemPending == true && health?.updates?.grants?.upgrades != false {
+                // A Mac says upgrades are not available at all, and the
+                // coordinator refuses one unsent; Allowed from the app says so.
+                if mayActOnBox && health?.updates?.systemPending == true && health?.updates?.grants?.upgrades != false && health?.upgradesUnavailable != true {
                     Button("Apply system upgrade") { run { try await fleet.upgrade(host: hostId, apply: true) } }
                         .buttonStyle(.fleetQuiet)
                 }
@@ -246,7 +255,7 @@ struct HostView: View {
                         .fleetType(.label)
                         .foregroundStyle(Design.Palette.inkDim)
                         .fixedSize(horizontal: false, vertical: true)
-                    if mayActOnBox, let plan = heldPlan, health?.updates?.grants?.upgrades == true {
+                    if mayActOnBox, let plan = heldPlan, health?.updates?.grants?.upgrades == true, health?.upgradesUnavailable != true {
                         Button(HeldWords.button) { heldAsk = HeldAsk(id: UUID(), plan: plan, note: nil) }
                             .buttonStyle(.fleetQuiet)
                     }
@@ -320,7 +329,12 @@ struct HostView: View {
             // decided once and read rarely.
             channelSection
 
-            sandboxSection
+            // NOT ON A BOX WITH NO SANDBOX: a Mac's hub refuses `sandbox`,
+            // since no session there runs in an image, so a picker would be
+            // a dead control (C-2). The summary already says why.
+            if health?.sandboxUnavailable != true {
+                sandboxSection
+            }
 
             labelsSection
 
@@ -417,6 +431,18 @@ struct HostView: View {
                     .fleetType(.label)
                     .foregroundStyle(whoCanStartIsFault(accounts, runnerAuth: health?.runnerAuth, runner: runner, holder: holder)
                                      ? Design.Palette.attention : Design.Palette.inkDim)
+            }
+            // A MAC HAS NO SANDBOX, said under who can start, since it is the
+            // other half of that answer: only its admins can (hosts.js
+            // runsSessionsFor). Dim, not attention: nothing on the Mac is
+            // wrong and nothing set there changes it, so no fix is named
+            // (scheduler.js NOT_CONTAINED, `platform`). Only where the box
+            // says it is a Mac; anything else is drawn as before.
+            if health?.macWithoutSandbox == true {
+                Text(MacWords.noSandbox)
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             // WHAT IT RUNS (docs/engines.md): "Runs: Claude Code, Codex". A
             // machine that says nothing about engines runs Claude Code
@@ -828,30 +854,65 @@ struct HostView: View {
     /// This machine, which was the same fact twice on one page. The mechanism
     /// (a root-owned rule, sudo fleetwright grant) is the one explanation on
     /// this page, behind How this works.
+    ///
+    /// A MAC SAYS "Not available on macOS." in a row's place, and no line:
+    /// a grant there turns on nothing, so the line was a dead end with a
+    /// command in it. Its section is drawn when the Mac says so even with no
+    /// grants, and How this works only beside a grant it explains. A box that
+    /// says nothing about its platform, or says Linux, is drawn as before.
     @ViewBuilder private var allowedSection: some View {
-        if let grants = health?.updates?.grants {
+        if health?.updates?.grants != nil || macSaysNotFromHere {
             Section {
-                if let upgrades = grants.upgrades {
-                    LabeledContent("System upgrades") {
-                        Text(upgrades ? "On" : "Off").fleetType(.label)
+                upgradesAllowedRow
+                rebootAllowedRow
+                if health?.updates?.grants != nil && !(health?.upgradesUnavailable == true && health?.rebootUnavailable == true) {
+                    DisclosureGroup("How this works", isExpanded: $howGrantsWork) {
+                        Text("Each one is a root-owned rule on the machine, set by somebody with a shell there. Nothing on a phone can change it; sudo fleetwright grant does, and sessions keep running.")
+                            .fleetType(.label)
+                            .foregroundStyle(Design.Palette.inkDim)
                     }
-                    if !upgrades { grantOff("To turn it on, run this on the machine:", line: grantLine("upgrades")) }
+                    .fleetType(.label)
                 }
-                if let reboot = grants.reboot {
-                    LabeledContent("Reboot") {
-                        Text(reboot ? "On" : "Off").fleetType(.label)
-                    }
-                    if !reboot { grantOff("To turn it on, run this on the machine:", line: grantLine("reboot")) }
-                }
-                DisclosureGroup("How this works", isExpanded: $howGrantsWork) {
-                    Text("Each one is a root-owned rule on the machine, set by somebody with a shell there. Nothing on a phone can change it; sudo fleetwright grant does, and sessions keep running.")
-                        .fleetType(.label)
-                        .foregroundStyle(Design.Palette.inkDim)
-                }
-                .fleetType(.label)
             } header: {
                 SectionHead("Allowed from the app")
             }
+        }
+    }
+
+    /// A Mac that says a system upgrade or a reboot is not available from
+    /// the fleet, which is a row to draw whether or not it sent grants.
+    private var macSaysNotFromHere: Bool {
+        health?.platform?.isMac == true && (health?.upgradesUnavailable == true || health?.rebootUnavailable == true)
+    }
+
+    /// System upgrades: not available, on a Mac that says so; else the grant
+    /// as the box said it, with the line that turns it on when it is off.
+    /// Unavailable on a box that does not say it is a Mac draws nothing: no
+    /// such box exists under the contract, and these words are a Mac's.
+    @ViewBuilder private var upgradesAllowedRow: some View {
+        if health?.upgradesUnavailable == true {
+            if health?.platform?.isMac == true {
+                LabeledContent("System upgrades") { Text(MacWords.notOnMacOS).fleetType(.label) }
+            }
+        } else if let upgrades = health?.updates?.grants?.upgrades {
+            LabeledContent("System upgrades") {
+                Text(upgrades ? "On" : "Off").fleetType(.label)
+            }
+            if !upgrades { grantOff("To turn it on, run this on the machine:", line: grantLine("upgrades")) }
+        }
+    }
+
+    /// Reboot, the same way.
+    @ViewBuilder private var rebootAllowedRow: some View {
+        if health?.rebootUnavailable == true {
+            if health?.platform?.isMac == true {
+                LabeledContent("Reboot") { Text(MacWords.notOnMacOS).fleetType(.label) }
+            }
+        } else if let reboot = health?.updates?.grants?.reboot {
+            LabeledContent("Reboot") {
+                Text(reboot ? "On" : "Off").fleetType(.label)
+            }
+            if !reboot { grantOff("To turn it on, run this on the machine:", line: grantLine("reboot")) }
         }
     }
 
@@ -909,6 +970,14 @@ struct HostView: View {
                     // already says Reboot: Off with the one line that changes
                     // it. Saying it here again was the same fact twice on one
                     // page. Held by test/grants-in-apps.test.js.
+                    EmptyView()
+                } else if health?.rebootUnavailable == true {
+                    // NOR FOR ONE IT CANNOT DO FROM HERE: a Mac, which
+                    // FileVault leaves at its unlock screen after a reboot
+                    // nobody is there for. The coordinator refuses it unsent
+                    // (`platform_unavailable`), and Allowed from the app says
+                    // "Not available on macOS." Held by
+                    // test/mac-box-ios-in-apps.test.js.
                     EmptyView()
                 } else {
                     Button("Reboot", role: .destructive) {

@@ -40,8 +40,8 @@ test('iOS says what is held, in the spec’s words, and offers the upgrade only 
   // is a button (C-5).
   assert.match(PAGE, /if let names = HeldWords\.held\(held\) \{\s*Text\(HeldWords\.line\(names\)\)/);
   // A plan to show, this person may act on the machine, and the machine
-  // takes upgrades from the app (C-2).
-  assert.match(PAGE, /if mayActOnBox, let plan = heldPlan, health\?\.updates\?\.grants\?\.upgrades == true \{\s*Button\(HeldWords\.button\) \{ heldAsk = HeldAsk\(id: UUID\(\), plan: plan, note: nil\) \}/);
+  // takes upgrades from the app (C-2), which a Mac does not.
+  assert.match(PAGE, /if mayActOnBox, let plan = heldPlan, health\?\.updates\?\.grants\?\.upgrades == true, health\?\.upgradesUnavailable != true \{\s*Button\(HeldWords\.button\) \{ heldAsk = HeldAsk\(id: UUID\(\), plan: plan, note: nil\) \}/);
   // Only a plan with a good id and something in it is kept to offer.
   assert.match(PAGE, /heldPlan = system\.heldPlan\?\.isWhole == true \? system\.heldPlan : nil/);
 });

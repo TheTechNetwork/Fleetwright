@@ -47,7 +47,8 @@ test('iOS draws Reboot only where the box allows it, and nothing in its place: t
 
 test('iOS says what the box allows before a button is pressed, and nothing from silence', () => {
   // Only when the host said: an older host sends nothing and gets no section.
-  assert.match(IOS, /if let grants = health\?\.updates\?\.grants \{[\s\S]*?SectionHead\("Allowed from the app"\)/);
+  // (Or a Mac says a row is not available: test/mac-box-ios-in-apps.test.js.)
+  assert.match(IOS, /if health\?\.updates\?\.grants != nil \|\| macSaysNotFromHere \{[\s\S]*?SectionHead\("Allowed from the app"\)/);
   assert.match(IOS, /LabeledContent\("System upgrades"\)[\s\S]*?upgrades \? "On" : "Off"/);
   assert.match(IOS, /LabeledContent\("Reboot"\)[\s\S]*?reboot \? "On" : "Off"/);
   assert.match(IOS, /if !upgrades \{ grantOff\("To turn it on, run this on the machine:", line: grantLine\("upgrades"\)\) \}/);
