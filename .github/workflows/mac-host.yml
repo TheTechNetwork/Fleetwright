@@ -560,6 +560,9 @@ jobs:
           done
           if [ "$busy" = yes ]; then
             echo "::notice::the runner was still too busy for a session after five minutes (load $(sysctl -n vm.loadavg)); this job raised FLEETWRIGHT_MAX_LOAD_PER_CORE for its own box and restarted the hub"
+            # Onto a line of its own: an env file the installer wrote without a final
+            # newline glued this onto its last value, and the hub never saw it.
+            sudo sh -c 'f=/etc/fleetwright.env; [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"'
             printf 'FLEETWRIGHT_MAX_LOAD_PER_CORE=1000\n' | sudo tee -a /etc/fleetwright.env >/dev/null
             sudo launchctl kickstart -k system/network.thetech.fleetwright
             for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
@@ -623,6 +626,7 @@ jobs:
         # fires every sixty seconds, so the revert lands within about three.
         run: |
           set -euo pipefail
+          sudo sh -c 'f=/etc/fleetwright.env; [ -z "$(tail -c 1 "$f")" ] || echo >> "$f"'
           printf 'FLEETWRIGHT_UPDATE_CONFIRM_MS=60000\n' | sudo tee -a /etc/fleetwright.env >/dev/null
           sudo launchctl kickstart -k system/network.thetech.fleetwright
           for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
@@ -653,4 +657,9 @@ jobs:
           for u in fleetwright fleetwright-sidecar fleetwright-confirm; do sudo launchctl print "system/network.thetech.$u" 2>/dev/null | head -30 || true; done
           ls -la /opt/fleetwright /opt/fleetwright/releases 2>/dev/null || true
           sudo cat /var/lib/fleetwright/update-confirm /var/lib/fleetwright/last-update.json 2>/dev/null || true
+          # The settings the hub was given, live lines only. A value whose key reads
+          # like a secret is not printed, even glued onto another line's value.
+          sudo grep -v -e '^#' -e '^[[:space:]]*$' /etc/fleetwright.env 2>/dev/null \
+            | sed -E 's/((TOKEN|SECRET|PASSWORD|KEY)[A-Z0-9_]*=).+/\1(not shown)/' || true
+          echo "last byte of /etc/fleetwright.env: $(sudo tail -c 1 /etc/fleetwright.env 2>/dev/null | od -An -c | tr -d ' ')" || true
           cat "$RUNNER_TEMP/serve.log" 2>/dev/null | tail -20 || true

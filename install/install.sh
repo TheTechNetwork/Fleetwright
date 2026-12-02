@@ -1094,8 +1094,17 @@ set_env() { # set_env FILE KEY VALUE
       if (m[2].trim() !== "") return line;
       return `${ENVKEY}=${ENVVAL}`;
     });
-    if (!done) out.push(`${ENVKEY}=${ENVVAL}`);
-    fs.writeFileSync(ENVFILE, out.join("\n"));
+    // ENDS IN A NEWLINE, ALWAYS. Appending used to land after the "" that
+    // split() leaves for a final newline and then join() without one, so the
+    // file ended mid-line — and the next line anyone added with `>>` or
+    // `tee -a` (vm-join does, and so does a person) was glued onto this one
+    // and read back as part of its value: the key it set never took effect.
+    if (!done) {
+      if (out[out.length - 1] === "") out.pop();
+      out.push(`${ENVKEY}=${ENVVAL}`, "");
+    }
+    const text = out.join("\n");
+    fs.writeFileSync(ENVFILE, text === "" || text.endsWith("\n") ? text : `${text}\n`);
   '
 }
 
