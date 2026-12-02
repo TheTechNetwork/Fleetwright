@@ -430,15 +430,18 @@ jobs:
             console.log("the box says:", JSON.stringify(s.platform));' "$RUNNER_TEMP/state.json"
           fleetwright doctor | tee "$RUNNER_TEMP/doctor.log" || true
 
-      - name: An update from the app restarts both daemons onto it, finishes its root half, and a session outlives it
-        # THE SESSION IS THE HUB'S, started with /new, so its tmux server is one
-        # the hub's daemon started — the thing AbandonProcessGroup is there to
-        # keep through a restart — and not one this step's shell owns.
+      - name: An update from the app restarts both daemons onto it, its root half finishes, and the hub's session survives
+        # THE ROOT HALF FINISHING IS WHAT TESTS AbandonProcessGroup. The hub
+        # runs the helper through sudo, in the hub's own process group, and the
+        # helper's installer restarts the hub partway through: without the key,
+        # launchd ends the hub's group with it and the installer never reaches
+        # its last line. This waits for that line in root's log (the helper
+        # writes the run there first, fleetwright-migrate run_installer).
         #
-        # AND THE ROOT HALF FINISHES. The hub starts the helper and the helper's
-        # installer restarts the hub, which held the pipe the helper writes to;
-        # on a Mac the helper writes the installer's run to root's log first
-        # (fleetwright-migrate, run_installer), and this waits for its last line.
+        # THE SESSION IS THE HUB'S, started with /new, so the tmux server is
+        # one the daemon started rather than this step's. It is not the
+        # AbandonProcessGroup test — tmux leaves the hub's process group as it
+        # starts — but it is a session the update must leave running.
         run: |
           set -euo pipefail
           pid() { sudo launchctl print "system/network.thetech.$1" 2>/dev/null | awk '/^\tpid = / {print $3}'; }
