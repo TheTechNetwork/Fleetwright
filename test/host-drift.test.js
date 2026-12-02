@@ -164,7 +164,7 @@ test('unsupported_version explains itself, and names the command that still land
   // The installer stays named, for the case the update cannot answer: a pull
   // that finds nothing newer. Offered as the second thing rather than the only
   // one.
-  assert.match(reply.text, /install \| sudo sh/);
+  assert.match(reply.text, /install \| sudo \/bin\/sh\n/);
 });
 
 test('a host ahead of the fleet is told the truth, which is the opposite one', async () => {

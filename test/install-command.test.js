@@ -32,7 +32,9 @@ const DROID_VIEW = readFileSync(new URL('../apps/android/app/src/main/java/netwo
 
 test('the command names the fleet and carries the pin as a variable, never in the URL', () => {
   const line = installCommand({ origin: 'https://fleet.example', installUrl: 'https://raw.example/bootstrap.sh', code: '123456' });
-  assert.equal(line, 'curl -fsSL https://fleet.example/install | sudo FLEETWRIGHT_ENROL_PIN=123456 sh');
+  // The shell by its path: sudo looks a bare `sh` up on the caller's PATH,
+  // which on a Mac starts with a directory the box's account can write.
+  assert.equal(line, 'curl -fsSL https://fleet.example/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh');
   assert.equal(/\?/.test(String(line)), false, 'no query string');
 
   // A path or a trailing slash on the origin is normalised to the origin.
@@ -78,7 +80,7 @@ test('the Worker offers the line when it publishes an installer, and names its c
   const mint = workerFleet({ FLEETWRIGHT_INSTALL_URL: 'https://raw.example/bootstrap.sh', FLEETWRIGHT_PUBLIC_ORIGIN: 'https://fleet.thetech.network' });
   const reply = /** @type {any} */ (await (await mint({ kind: 'host' })).json());
   assert.equal(reply.ok, true);
-  assert.equal(reply.install, `curl -fsSL https://fleet.thetech.network/install | sudo FLEETWRIGHT_ENROL_PIN=${reply.code} sh`);
+  assert.equal(reply.install, `curl -fsSL https://fleet.thetech.network/install | sudo FLEETWRIGHT_ENROL_PIN=${reply.code} /bin/sh`);
 });
 
 test('the Worker offers none for a device pin, and none when it publishes no installer', async () => {

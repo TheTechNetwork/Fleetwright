@@ -10631,7 +10631,8 @@ function explainUnsupportedVersion(reply, host) {
         `  Apply update, on ${host.hostId}, from the app or \`fleet_update\`\n` +
         'If it comes back still on the old version, the pull found nothing newer — this box is pinned to a\n' +
         'channel that has no release for it, and that is the case that needs somebody on the machine:\n' +
-        '  curl -fsSL <your coordinator>/install | sudo sh\n' +
+        // /bin/sh by its path, for the reason enrollment.js installCommand gives.
+        '  curl -fsSL <your coordinator>/install | sudo /bin/sh\n' +
         'Nothing else in the fleet is affected, and this host is already marked degraded so no new work ' +
         'is being sent to it.'
       : preamble +
