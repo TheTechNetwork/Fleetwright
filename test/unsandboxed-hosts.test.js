@@ -99,6 +99,11 @@ test('a box with its sandbox on that still does not contain a session is refused
   assert.match(await said('userns_host'), /^ops-box has FLEETWRIGHT_SANDBOX_USERNS=host.*Setting that back to nomap opens it/);
   assert.match(await said('unsafe_args'), /^ops-box lets an option in FLEETWRIGHT_SANDBOX_ARGS end its sandbox.*Taking that option out opens it/);
   assert.match(await said('off'), /^ops-box runs sessions without the sandbox.*Turning its sandbox on \(FLEETWRIGHT_SANDBOX=1\) opens it/);
+  // A Mac has no sandbox to turn on, so nothing is named as the way on.
+  assert.equal(
+    await said('platform'),
+    'ops-box runs sessions without a sandbox, because its operating system has none here, so only this fleet’s admin can start work there.',
+  );
   // A reason from a newer box is not guessed at: it said not contained.
   assert.equal(await said('a_reason_from_later'), 'ops-box says its sessions are not contained, so only this fleet’s admin can start work there.');
   assert.deepEqual(delivered, []);
@@ -140,6 +145,11 @@ test('a box that gives more than one reason is told every fix, and that it takes
   assert.match(await said('userns_root', undefined), /Running fleetwright as its own user, not root, opens it to everyone it acts for\.$/);
   // A reason said twice is one fix, not "both" of the same one.
   assert.equal(await said('userns_root', ['userns_root']), await said('userns_root', []));
+  // Beside a reason nothing opens, the others' steps are not the way on.
+  assert.equal(
+    await said('platform', ['userns_root']),
+    'ops-box has no sandbox on its operating system and runs fleetwright as root, so only this fleet’s admin can start work there.',
+  );
 
   // A reason it cannot read makes the rest a partial list, and a partial list
   // of fixes is the false sentence: not contained, and no way on named. So is
@@ -178,6 +188,19 @@ test('when the boxes a member could reach do not contain a session for different
   const both = String((await start(core, carol, { preferLabels: 'linux' })).text);
   assert.match(both, /^No machine that could take this would contain a member’s session: .*ops-box runs sessions without the sandbox and runs fleetwright as root/);
   assert.doesNotMatch(both, /FLEETWRIGHT_SANDBOX=1/);
+
+  // A Mac among them: naming it says nothing would open it.
+  core.registry.recordHealth('ops-box', { ...core.registry.hosts.get('ops-box').health, sandboxedWhy: 'platform', sandboxedAlso: [] });
+  const mac = String((await start(core, carol, { preferLabels: 'linux' })).text);
+  assert.match(mac, /ops-box has no sandbox on its operating system/);
+  assert.match(mac, /naming one says what, if anything, would open it/);
+
+  // Every one a Mac: nothing opens any of them, so naming one is not offered.
+  core.registry.recordHealth('bob-box', { ...core.registry.hosts.get('bob-box').health, sandboxedWhy: 'platform', sandboxedAlso: [] });
+  const macs = String((await start(core, carol, { preferLabels: 'linux' })).text);
+  assert.match(macs, /bob-box has no sandbox on its operating system/);
+  assert.match(macs, /Only this fleet’s admin can start work on those\.$/);
+  assert.doesNotMatch(macs, /naming one/);
   assert.deepEqual(delivered, []);
 });
 
