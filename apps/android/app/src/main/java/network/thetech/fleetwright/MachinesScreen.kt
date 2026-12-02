@@ -1493,6 +1493,13 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
     // THE ONE LINE THAT INSTALLS A BOX AND JOINS IT with the pin in hand, or
     // empty when this coordinator publishes no installer.
     var pinInstall by remember { mutableStateOf("") }
+    // THE ACCOUNT THE NEW MACHINE RUNS AS, as typed, and as the reply says the
+    // pin carries it (null for none). Dropped is an account asked for that an
+    // older coordinator did not carry (Fleet.MintedPin).
+    var runAs by remember { mutableStateOf("") }
+    var pinRunAs by remember { mutableStateOf<String?>(null) }
+    var accountDropped by remember { mutableStateOf(false) }
+    val runAsWrong = runAsProblem(runAs)
     var result by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var runnerRepo by remember { mutableStateOf<String?>(null) }
@@ -1526,16 +1533,56 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
         if (ephemeralPin) {
             Hint("Removed the moment it disconnects. Never chosen for work automatically.")
         }
-        // THE PAGE'S ONE STEP: a code to type on the machine.
+        // WHICH ACCOUNT ON THE MACHINE its sessions run as, named here so the
+        // install line carries it (FLEETWRIGHT_USER) and nobody has to know
+        // the variable. Optional: blank is whoever runs the line, as before.
+        // Checked as it is typed against the coordinator's own rule (the
+        // pattern and the names it refuses), so a name it would refuse is not
+        // sent to find out; the installer checks it again on the machine,
+        // where it can tell whether the account exists.
+        OutlinedTextField(
+            value = runAs,
+            onValueChange = { runAs = it },
+            label = { Text("Account on the machine") },
+            placeholder = { Text("The account that installs it") },
+            singleLine = true,
+            enabled = !busy,
+            isError = runAsWrong != null,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Ascii,
+            ),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Text(
+            "Optional. Name a standard account made for this machine, and sessions there run as it instead of as you. It must already exist there.",
+            style = Design.Style.label,
+            color = Design.Palette.inkDim.now,
+        )
+        runAsWrong?.let { Hint(it, color = Design.Palette.bad.now) }
+        // THE PAGE'S ONE STEP: a code to type on the machine. Waits while the
+        // account would be refused.
         PrimaryButton(
             "New pairing code",
-            enabled = !busy,
+            enabled = !busy && runAsWrong == null,
             onClick = {
                 scope.launch {
                     busy = true
                     pinInstall = ""
-                    pin = runCatching { Fleet(settings).mintHostPin(ephemeralPin) }
-                        .onSuccess { pinInstall = it.install ?: "" }
+                    pinRunAs = null
+                    accountDropped = false
+                    result = ""
+                    pin = runCatching { Fleet(settings).mintHostPin(ephemeralPin, runAs = runAs) }
+                        .onSuccess {
+                            pinRunAs = it.runAs
+                            accountDropped = it.accountDropped
+                            // NOT THE LINE FOR A DROPPED ACCOUNT: it would
+                            // install the machine as whoever pastes it, which
+                            // is not what was asked for.
+                            pinInstall = (if (it.accountDropped) null else it.install) ?: ""
+                        }
                         .map { it.code }
                         .getOrElse { result = it.message ?: "could not make a pairing code"; "" }
                     busy = false
@@ -1553,6 +1600,11 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
                 )
             }
             if (pinInstall.isNotBlank()) {
+                // THE ACCOUNT AS THE REPLY SAYS THE PIN CARRIES IT, not as it
+                // was typed: what the line below will name.
+                pinRunAs?.let { account ->
+                    Text("Runs as $account", style = Design.Style.label, color = Design.Palette.inkDim.now)
+                }
                 // THE LINE IS THE PRODUCT. On a fresh machine this is the whole join.
                 Hint("On a fresh machine, as root — installs it and joins it:")
                 SelectionContainer {
@@ -1564,6 +1616,16 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
                     fontFamily = FontFamily.Monospace,
                     color = Design.Palette.inkDim.now,
                 )
+                // ENROL DOES NOT MOVE A MACHINE. Only the installer changes
+                // the account a machine runs as, so one already installed
+                // keeps its own, whatever this pin names.
+                if (pinRunAs != null) {
+                    Text(
+                        "Already installed, it keeps the account it runs as now.",
+                        style = Design.Style.label,
+                        color = Design.Palette.inkDim.now,
+                    )
+                }
             } else {
                 Text(
                     "On that machine: fleetwright-sidecar enrol $pin\nGood for ten minutes, once.",
@@ -1571,6 +1633,16 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
                     fontFamily = FontFamily.Monospace,
                     color = Design.Palette.ink.now,
                 )
+                // NO INSTALL LINE, AND WHY. An account asked for and not
+                // carried means a coordinator older than the field: its line
+                // would run the machine as whoever pastes it, so it is not
+                // shown, and the way to get one back is said.
+                if (accountDropped) {
+                    Hint(
+                        "Account not set: your fleet needs an update. Leave it blank to get the install command.",
+                        color = Design.Palette.attention.now,
+                    )
+                }
             }
         }
         if (result.isNotBlank()) Hint(result, color = Design.Palette.bad.now)
@@ -1594,6 +1666,35 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
         SectionHead("A repository's workflow")
         OpenRow("Runner tokens") { showRunnerTokens = true }
         Hint("Only a workflow you start yourself needs one, for its repository.")
+    }
+}
+
+/**
+ * The account names the coordinator takes for a machine to run as: a letter
+ * or underscore, then letters, digits, dot, dash and underscore, 32 at most.
+ * A copy of RUN_AS_PATTERN in src/fleet/coordinator/enrollment.js, held equal
+ * by test/run-as-android-in-apps.test.js. Every character it allows is inert
+ * in a shell, which is why the install line carries the name unquoted.
+ */
+private val RUN_AS_PATTERN = Regex("""^[A-Za-z_][A-Za-z0-9_.-]{0,31}$""")
+
+/**
+ * Why the account typed under Add a machine would be refused, or null when it
+ * would not be (blank included: no account). The coordinator's checks, in
+ * the phone's shorter words, so New pairing code waits instead of asking
+ * for a refusal. Trimmed first, as it is sent. The names are refused in any
+ * case: root (and toor, its BSD twin) would give every session the whole
+ * machine, and fleetwright-sidecar is the account kept apart from sessions
+ * so they cannot reach the machine's key.
+ */
+private fun runAsProblem(typed: String): String? {
+    val name = typed.trim()
+    if (name.isEmpty()) return null
+    if (!RUN_AS_PATTERN.matches(name)) return "Letters, digits, dot, dash and underscore, starting with a letter, up to 32."
+    return when (name.lowercase()) {
+        "root", "toor" -> "Not root. Name an account sessions can run as."
+        "fleetwright-sidecar" -> "That account is Fleetwright's own. Name another."
+        else -> null
     }
 }
 
