@@ -35,7 +35,10 @@ test('Android says what Apply system upgrade leaves, in the spec’s words, and 
 
 test('Android offers Upgrade held packages… only with a plan to confirm, on a machine that takes upgrades, for somebody who may', () => {
   assert.ok(APP.includes('const val BUTTON = "Upgrade held packages…"'));
-  assert.match(PAGE, /if \(plan != null && h\.grantUpgrades == true && actsOnBox\) \{\s*QuietButton\(HeldWords\.BUTTON, enabled = !busy, onClick = \{\s*heldSaid = null\s*confirmingHeld = plan/);
+  // Not on a machine that says system upgrades are not done from your fleet
+  // there (a Mac, platform.systemUpgrades "unavailable"): the coordinator
+  // refuses the upgrade unsent (test/mac-box-android-in-apps.test.js).
+  assert.match(PAGE, /if \(plan != null && h\.grantUpgrades == true && !h\.systemUpgradesUnavailable && actsOnBox\) \{\s*QuietButton\(HeldWords\.BUTTON, enabled = !busy, onClick = \{\s*heldSaid = null\s*confirmingHeld = plan/);
   // A Check answers the line and the plan afresh, null included, so a host
   // that stopped being able to tell takes the button away.
   assert.match(PAGE, /r\.waiting\?\.let \{ w ->[\s\S]{0,200}?held = w\.held\s*heldPlan = w\.heldPlan/);

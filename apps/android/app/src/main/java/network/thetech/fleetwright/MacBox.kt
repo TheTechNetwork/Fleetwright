@@ -62,6 +62,11 @@ object MacWords {
     /** In place of the System upgrades and Reboot controls on a Mac, and of the line that would turn them on. */
     const val NOT_AVAILABLE = "Not available on macOS."
 
-    /** Add a machine: which machines a pairing code is for. */
-    const val ADD_A_MACHINE = "Linux or macOS. A Mac needs Homebrew first."
+    /**
+     * Add a machine: which machines a pairing code is for, and on a Mac whose
+     * account runs the line. The line beside it says "as root", which is true
+     * on Linux and not on a Mac, where a box installed from a root shell runs
+     * as root.
+     */
+    const val ADD_A_MACHINE = "Linux or macOS. On a Mac, install Homebrew first, then run the line from the account the box will run as."
 }

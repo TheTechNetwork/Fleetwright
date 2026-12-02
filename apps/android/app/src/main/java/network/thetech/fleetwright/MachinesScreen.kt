@@ -1052,7 +1052,7 @@ private fun MachinePage(
                 // same reply as the grants, so true is the machine saying yes.
                 HeldWords.line(held)?.let { Hint(it) }
                 val plan = heldPlan
-                if (plan != null && h.grantUpgrades == true && actsOnBox) {
+                if (plan != null && h.grantUpgrades == true && !h.systemUpgradesUnavailable && actsOnBox) {
                     QuietButton(HeldWords.BUTTON, enabled = !busy, onClick = {
                         heldSaid = null
                         confirmingHeld = plan

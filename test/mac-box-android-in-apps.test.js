@@ -19,8 +19,9 @@
 // holds the same strings, character for character, so the two files are
 // held equal by holding each to the contract. What the block decodes to, and
 // each rule as a value, is run by MacBoxTest.kt; this reads where each line
-// sits and what it is gated on. The two buttons' gates sit beside the grants'
-// in test/grants-in-apps.test.js and test/administers-android-in-apps.test.js.
+// sits and what it is gated on. The buttons' gates sit beside their own:
+// test/grants-in-apps.test.js, test/administers-android-in-apps.test.js and
+// test/held-packages-android-in-apps.test.js.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,44 +36,24 @@ const ANDROID = bare(androidSources());
 const WORDS = {
   sandbox: 'This Mac runs sessions without a sandbox, so only its admins can start them here.',
   notAvailable: 'Not available on macOS.',
-  addAMachine: 'Linux or macOS. A Mac needs Homebrew first.',
+  addAMachine: 'Linux or macOS. On a Mac, install Homebrew first, then run the line from the account the box will run as.',
 };
 
 /** The machine's page, from its function to the next screen's. */
 const PAGE = ANDROID.slice(ANDROID.indexOf('private fun MachinePage('), ANDROID.indexOf('private fun withWaiting('));
 
 test('Android says the contract’s three sentences, each once, as the iPhone does', () => {
-  assert.ok(ANDROID.includes(`const val NO_SANDBOX = "${WORDS.sandbox}"`));
-  assert.ok(ANDROID.includes(`const val NOT_AVAILABLE = "${WORDS.notAvailable}"`));
-  assert.ok(ANDROID.includes(`const val ADD_A_MACHINE = "${WORDS.addAMachine}"`));
   for (const words of Object.values(WORDS)) {
-    assert.equal(ANDROID.split(`"${words}"`).length - 1, 1, `said more than once, or not by name: ${words}`);
+    assert.equal(ANDROID.split(`"${words}"`).length - 1, 1, `not said, or said more than once: ${words}`);
   }
+  // Read under the key the box sends.
+  assert.match(ANDROID, /optJSONObject\("platform"\)/);
 });
 
-test('Android reads the block as the box sent it, and a box that sent none as before', () => {
-  // Under the key the box sends, beside the other health fields, and null
-  // when it is not there.
-  assert.match(ANDROID, /platform = parsePlatform\(health\?\.optJSONObject\("platform"\)\),/);
-  assert.match(ANDROID, /val platform: Platform\? = null,/);
-  // ONLY THE WORD "unavailable" takes System upgrades or Reboot away, and
-  // only "darwin" makes it a Mac: absent, null and any other word are not.
-  assert.match(ANDROID, /val systemUpgradesUnavailable: Boolean\s*get\(\) = platform\?\.systemUpgrades == "unavailable"/);
-  assert.match(ANDROID, /val rebootUnavailable: Boolean\s*get\(\) = platform\?\.reboot == "unavailable"/);
-  assert.match(ANDROID, /val onMac: Boolean\s*get\(\) = platform\?\.os == "darwin"/);
-});
-
-test('Android: the machine page says a Mac has no sandbox, only where the box says both, and names no way on', () => {
-  // Either of the box's two ways of saying it: the block, or `platform` among
-  // its reasons for not containing a session. Never on a box not said to be
-  // a Mac.
-  assert.match(
-    ANDROID,
-    /val none = platform\?\.sandbox == "unavailable" \|\| sandboxedWhy == "platform" \|\| "platform" in sandboxedAlso\s*return if \(onMac && none\) MacWords\.NO_SANDBOX else null/,
-  );
-  // On the page, under what the machine runs, in Hint's dim ink: a fact, not
-  // a fault. The sentence is all of it: no fix follows, as the coordinator
-  // has none for `platform` (scheduler.js NOT_CONTAINED).
+test('Android: the machine page says a Mac has no sandbox, under what the machine runs, and names no way on', () => {
+  // When it is said is MacBoxTest.kt's (theSandboxLineIsSaidOnlyOnAMacThatSaysItHasNone).
+  // Here: on the page, in Hint's dim ink, a fact and not a fault, with no fix
+  // after it, as the coordinator has none for `platform` (NOT_CONTAINED).
   assert.match(PAGE, /machineApiProvidersLine\(h\?\.apiProviders\)\?\.let \{ Hint\(it\) \}\s*h\?\.macSandboxLine\?\.let \{ Hint\(it\) \}\s*h\?\.restartWaitingFor/);
 });
 
@@ -92,14 +73,13 @@ test('Android: System upgrades and Reboot say they are not available on macOS, i
   assert.match(PAGE, /val upgradesOff = h\.grantUpgrades == false && !h\.systemUpgradesUnavailable/);
   assert.match(PAGE, /val rebootOff = h\.grantReboot == false && !h\.rebootUnavailable/);
   assert.match(PAGE, /if \(upgradesOff \|\| rebootOff\) \{\s*QuietButton\("How this works"/);
-  // That neither button is drawn there is held beside the grants' own gate
-  // (test/grants-in-apps.test.js).
+  // The buttons' own gates are held beside the grants'
+  // (test/grants-in-apps.test.js) and the held plan's
+  // (test/held-packages-android-in-apps.test.js).
 });
 
-test('Android: a machine with no sandbox has no Session image section, and one that has not said keeps it', () => {
+test('Android: a machine with no sandbox has no Session image section', () => {
   // The hub refuses `/sandbox` on a Mac: no container, so no image to choose.
-  // Only the block's word hides it; absent is drawn as before.
-  assert.match(ANDROID, /val sandboxUnavailable: Boolean\s*get\(\) = platform\?\.sandbox == "unavailable"/);
   assert.match(PAGE, /if \(!h\.sandboxUnavailable\) \{\s*SectionHead\("Session image"\)[\s\S]*?Hint\("Browser includes Chromium\. Running sessions keep the image they started in\."\)\s*\}/);
   // The one choice of image on the page is inside that gate.
   const gate = PAGE.indexOf('if (!h.sandboxUnavailable) {');
@@ -109,12 +89,11 @@ test('Android: a machine with no sandbox has no Session image section, and one t
   assert.ok(choices[0] > gate && choices[0] < close, 'the image choice is outside the gate');
 });
 
-test('Android: Apply update asks for the restart only where the box says it restarts itself, and on an older box as before', () => {
-  // The button's own gate is test/administers-android-in-apps.test.js's.
-  // No block is an older box, asked as it always was; a block that does not
-  // say true is not a box that said it can.
-  assert.match(ANDROID, /val restartsToApply: Boolean\s*get\(\) = platform == null \|\| platform\.selfRestart == true/);
-  assert.equal((ANDROID.match(/it\.update\(hostId, restart = /g) ?? []).length, 1, 'another Apply update that does not ask the box');
+test('Android: Apply update asks for the restart as the box says, not always', () => {
+  // When restartsToApply is true is MacBoxTest.kt's: no block as before,
+  // and with one only where the box says it restarts itself.
+  assert.match(PAGE, /QuietButton\("Apply update", enabled = !busy, onClick = \{ run \{ it\.update\(hostId, restart = h\.restartsToApply\) \} \}\)/);
+  assert.equal((ANDROID.match(/\.update\(hostId, restart = /g) ?? []).length, 1, 'another Apply update that does not ask the box');
 });
 
 test('Android claims a broken update is put back on its own nowhere, until a claim is gated on autoRevert', () => {
@@ -122,7 +101,6 @@ test('Android claims a broken update is put back on its own nowhere, until a cla
   // No screen on this phone makes it, so the rule is that none does without
   // that gate: one added here must be gated, and this test changed with it.
   assert.doesNotMatch(ANDROID, /"[^"\n]*(?:back on its own|puts? (?:it|the release) back)[^"\n]*"/i);
-  assert.match(ANDROID, /val autoRevert: Boolean\? = null,/);
 });
 
 test('Android: Add a machine says which machines, before the pairing code', () => {
