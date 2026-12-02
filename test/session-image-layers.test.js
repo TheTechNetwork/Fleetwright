@@ -55,11 +55,12 @@ test('the coordinator image copies its bundle last, after the account it runs as
   assert.ok(lineOf(f, 'COPY package.json package-lock.json') < lineOf(f, 'COPY src '), 'dependencies are installed before the source is copied');
 });
 
-test('each session image variant keeps its own build cache in CI', () => {
+test('each session image variant keeps its own build cache in CI, per architecture', () => {
   // Shared, each export replaced the last, so only the final variant's layers
-  // survived to the next run.
+  // survived to the next run. The same holds between the two architectures,
+  // which build on separate machines into the same cache.
   const wf = read('.github/workflows/sandbox.yml');
-  const to = [...wf.matchAll(/cache-to: type=gha,mode=max,scope=([\w-]+)/g)].map((m) => m[1]);
-  assert.deepEqual(to.sort(), ['session-engines', 'session-minimal', 'session-web']);
+  const to = [...wf.matchAll(/cache-to: type=gha,mode=max,scope=(.+)$/gm)].map((m) => m[1]);
+  assert.deepEqual(to.sort(), ['engines', 'minimal', 'web'].map((v) => `session-${v}-\${{ matrix.arch }}`));
   assert.ok(!/cache-(from|to): type=gha(,mode=max)?\n/.test(wf), 'no build reads or writes the shared default scope');
 });
