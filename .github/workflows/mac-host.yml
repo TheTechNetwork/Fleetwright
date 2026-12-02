@@ -327,7 +327,17 @@ jobs:
           mkdir -p "$work"
           tar -xzf "$out/fleetwright-host-main-9003.tar.gz" -C "$work"
           lib="$work/fleetwright-host-main-9003/lib/fleetwright.mjs"
-          { printf "if (process.argv.includes('serve')) { console.error('main-9003 cannot start, on purpose'); process.exit(1); }\n"; cat "$lib"; } > "$lib.new"
+          # AFTER THE SHEBANG, which is legal only on line 1: put first, the
+          # guard pushed `#!/usr/bin/env node` to line 2, a syntax error, and
+          # the hub's pre-install `--help` refused the release before it was
+          # ever installed. Static imports still run before the guard (ESM
+          # hoists them); the bundle starts serving only when `serve` is asked.
+          guard="if (process.argv.includes('serve')) { console.error('main-9003 cannot start, on purpose'); process.exit(1); }"
+          if head -n 1 "$lib" | grep -q '^#!'; then
+            { head -n 1 "$lib"; printf '%s\n' "$guard"; tail -n +2 "$lib"; } > "$lib.new"
+          else
+            { printf '%s\n' "$guard"; cat "$lib"; } > "$lib.new"
+          fi
           mv "$lib.new" "$lib"
           (cd "$work" && tar -czf "$out/fleetwright-host-main-9003.tar.gz" fleetwright-host-main-9003)
           # EVERY FIELD OF THE MANIFEST THAT DESCRIBES THE FILE, read off the
