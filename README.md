@@ -59,8 +59,8 @@ these two lines is the address of the fleet the box will join — this one is
 your own fleet means your own coordinator's URL in its place:
 
 ```sh
-curl -fsSL https://fleet.thetech.network/prereq  | sudo sh   # once, if node is old
-curl -fsSL https://fleet.thetech.network/install | sudo FLEETWRIGHT_ENROL_PIN=123456 sh
+curl -fsSL https://fleet.thetech.network/prereq  | sudo /bin/sh   # once, if node is old
+curl -fsSL https://fleet.thetech.network/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
 ```
 
 The six digits are a pin from the app — Fleet → Add a host mints one and shows

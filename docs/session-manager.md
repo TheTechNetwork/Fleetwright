@@ -45,7 +45,7 @@ machine never needs a terminal.
 
 > **Upstream said 18+.** `package.json` in this repository requires `>= 24` and
 > that is the number to believe. Node is the one thing the installer refuses to
-> install for you — `curl -fsSL <coordinator>/prereq | sudo sh` (or
+> install for you — `curl -fsSL <coordinator>/prereq | sudo /bin/sh` (or
 > `install/prereq.sh`) puts it in the run user's home with nvm; the installer
 > itself installs tmux, podman, git and curl. A beta tester found three
 > different answers across three files and could not tell which was real.
@@ -83,7 +83,7 @@ this page against two others and could not tell which to believe.
 **Install this repository's way:**
 
 ```sh
-curl -fsSL https://<your coordinator>/install | sudo sh
+curl -fsSL https://<your coordinator>/install | sudo /bin/sh
 ```
 
 [`deployment.md`](./deployment.md) is the full account and

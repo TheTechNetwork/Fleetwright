@@ -538,7 +538,7 @@ which is every box from before them, is drawn as before.
 - **Pins hold only where the sidecar's account is not the session user's.**
   On a packaged Linux box the record sits in the sidecar account's own `0700`
   directory, which sessions and the hub cannot write. On a Mac, where the
-  sidecar runs as the person's own account (`SIDECAR_USER=$RUN_USER`) and
+  sidecar runs as the box's account (`SIDECAR_USER=$RUN_USER`) and
   sessions run as that account too, outside any container; on a Linux box
   where the installer could not create the sidecar's account and fell back to
   the session user; and on a git checkout, a session runs as the account that

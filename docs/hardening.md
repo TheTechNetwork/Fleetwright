@@ -59,31 +59,133 @@ give.
 **And the session half is different too, which matters more.** The premise at
 the top of this page is that hardening the host narrows what a compromised
 fleetwright or sidecar reaches, while what a SESSION can do is bounded by the
-container. On a Mac there is usually no container. `install.sh` says so as it
-goes:
+container. On a Mac there is no container. `install.sh` says so as it goes:
 
-    sandboxing is off — podman on macOS needs a Linux VM, which this does not set up
+    no sandbox on macOS — sessions run directly on this Mac, so only its admins can start them here
 
 Rootless podman on macOS is not rootless podman: there is no user namespace to
-be root in, so podman runs a Linux VM, and the installer declines to set one up
-rather than doing it silently. Until somebody runs `podman machine init &&
-podman machine start`, a session on a Mac host is an ordinary process running as
-the service user on the real machine — not root in a filesystem that is thrown
+be root in, so podman runs a Linux VM, and a session in that VM has no Xcode
+and no simulator, which is most of why a Mac is in a fleet. So the installer
+no longer offers `podman machine` as a way on. The hub gives `platform` as the
+reason it is not contained, which no setting changes, and only the box's
+admins can start sessions there, the rule for every box that is not contained
+(`runsSessionsFor`). A session on a Mac is an ordinary process running as the
+box's account on the real machine, not root in a filesystem that is thrown
 away on stop. Everything [`trust.md`](./trust.md) says about what a session
 holds still applies; what does not apply is the containment either side of it.
 
 **What this page would need to be true of a Mac** is the launchd equivalent of
-the table below, measured the same way rather than recommended — and the
-`podman machine` question answered one way or the other. Neither is done.
+the table below, measured the same way rather than recommended. It is not done.
 
-**What is done is the install itself.** `.github/workflows/mac-host.yml` runs
-`install.sh` on a GitHub macOS runner on every change to what it installs:
-both launchd daemons load and stay up as the service user, the hub answers on
-loopback, the host key is made 0600 in a 0700 directory with the right owner,
-the plists' log files fill and `/logs` reads them, `--upgrade` restarts both
-daemons and `uninstall.sh` takes it all back out. That is the evidence
-[`ROADMAP.md`](../ROADMAP.md)'s macOS row lacked; what the row still says is
-that sessions there are unsandboxed, and that this page has no number for it.
+**What is done is the install, the update, and what root does in both.**
+`.github/workflows/mac-host.yml` runs `install.sh` on a GitHub macOS runner on
+every change to what it installs: both launchd daemons load and stay up as the
+service user, the hub answers on loopback, the host key is made 0600 in a 0700
+directory with the right owner, the plists' log files fill and `/logs` reads
+them, `--upgrade` restarts both daemons and `uninstall.sh` takes it all back
+out. A second job installs with the phone's line, updates from the app and
+watches the watchdog put a release that cannot start back
+([`ci.md`](./ci.md#the-macos-hosts-phone-path)). What neither can prove is in
+the next section, with the boundary between the box's account and root.
+
+## The box's account and root, on a Mac
+
+On Linux, `sudo` hands root a fixed `secure_path` and root's own `HOME`, so a
+root helper the service user may start runs nothing that user put on its
+`PATH`. A Mac's `sudo` does neither. It keeps the caller's `PATH`, where
+Homebrew's directory comes first and belongs to whoever installed Homebrew,
+often the box's own account, and it keeps the caller's `HOME`, where curl
+reads `~/.curlrc` and git `~/.gitconfig`. A security review of this layer
+found that this made the update helper's passwordless rule a way from the
+box's account to root: the helper's first command, `uname`, came off that
+`PATH`. What is built:
+
+- **The helper's sudoers file pins root's environment.**
+  `/private/etc/sudoers.d/fleetwright-migrate` holds Linux's one line and one
+  more, root's, 0440, checked with `visudo` before it is installed:
+
+  ```
+  <account> ALL=(root) NOPASSWD: /usr/local/sbin/fleetwright-migrate ""
+  Defaults!/usr/local/sbin/fleetwright-migrate env_reset, always_set_home, secure_path="/usr/bin:/bin:/usr/sbin:/sbin"
+  ```
+
+- **The helper, the one-liner, the installer and the uninstaller pin it
+  again themselves**,
+  before any other command, after asking `/usr/bin/uname` by its path whether
+  this is a Mac: `PATH=/usr/bin:/bin:/usr/sbin:/sbin` and `HOME=/var/root`.
+  Neither the sudoers line nor the scripts lean on the other. On a Mac they
+  run curl with `-q`, which reads no `~/.curlrc`, and check the release with
+  Apple's `shasum`, since a `sha256sum` on a Mac is one somebody put there.
+  The helper unpacks the release with `sudo -u` as the base's owner, and writes
+  the installer's run to root's `/var/log/fleetwright-migrate.log` before
+  anything else sees it, so the hub restarting halfway does not cut it off.
+  Linux runs all four as it did. And every `sudo` line the box prints for a
+  person to type names Apple's tool by its path (`sudo /bin/launchctl …`,
+  `sudo /usr/bin/pmset -c sleep 0`), as its install line names `/bin/sh`.
+- **What a Mac needs from elsewhere is reached by its path, or as its owner.**
+  tmux and node by absolute path, and as root only where the box's account
+  cannot replace them (`root_may_run`, the check Linux makes); brew as the
+  account that owns Homebrew; claude and npm as the box's account. On a heal,
+  the root half of an update, a node the box's account could replace is
+  refused outright, which is why a Mac whose Homebrew is that account's needs
+  a node from nodejs.org ([`deployment.md`](./deployment.md#on-a-mac)).
+- **Root's files live where only root writes.** The helper goes in
+  `/usr/local/sbin`, and only when the box's account cannot change that
+  directory: on an Intel Mac whose Homebrew is that account's it can, so the
+  installer leaves the helper and its rule out and says each update needs the
+  install line by hand. The update watchdog and root's record of the release
+  address live in `/Library/Fleetwright`, which is root's on every Mac.
+- **`ROOT_GUARD` on a packaged Mac.** `sudo fleetwright …` and
+  `sudo fleetwright-sidecar …` are refused with the reason: the code is under
+  `/opt/fleetwright/current`, which the box's account rewrites on every
+  update, and a Mac keeps no copy that only root can change. Root's way in is
+  the install line, which fetches and checks the release itself. Where
+  `/usr/local/bin` is the account's to change (Intel Homebrew again), the
+  refusal there could be swapped for something else, and the installer warns.
+- **A value written into a plist is letters, digits and `._/:+@-`.** The
+  installer writes each LaunchDaemon with `sed`, and on a Mac some of the
+  values come from places the box's account names: the directory of a claude
+  found in its shell, a node under `~/.nvm`. `<` or `&` is markup in a plist
+  root loads, and `|`, `\` or a newline would bend the `sed` expression that
+  writes it, so a value with anything else is refused, not escaped.
+- **`user_which` asks the account's own shell, as the account.** Where the
+  installer needs to know where the box's account finds claude or npm, it
+  reads that account's login shell from Directory Services by its path, runs
+  it with `-lc` as the account (one of Apple's `/bin/zsh`, `/bin/bash`,
+  `/bin/sh`, `/bin/ksh`; anything else is asked as zsh), and takes the answer
+  only when it is an absolute path in the plist's character set. Root runs
+  what it finds only as that account.
+- **Never as root.** The installer will not make root the box's account,
+  which is what the line pasted into a root shell, or
+  `FLEETWRIGHT_USER=root`, would otherwise do. It is run from an
+  administrator account, since only an administrator can `sudo` on a Mac;
+  a box meant to run as a separate standard account is installed by an
+  administrator naming it (`FLEETWRIGHT_USER=<account>`), and every later
+  run reads it back from the plist.
+
+What is still true, said plainly:
+
+- **A login shell that stalls can stall an install.** `user_which` runs the
+  account's login shell, which reads its startup files; one that waits on
+  input or on the network holds the install with it. It is asked only when
+  claude or npm is not where the installer looks first.
+- **A planted Homebrew binary is reached only by what a person types.**
+  Nothing the box runs as root finds a bare name on Homebrew's `PATH`, and
+  every `sudo` line it prints names its tool by path. A command a person
+  types after `sudo` in their own shell, that is not one of the box's lines,
+  still looks there, and on a box whose Homebrew belongs to its own account,
+  anything running as that account (a session, with no sandbox to stop it)
+  can put a file there. Name the full path, as the box's own lines do.
+- **A session holds what the box's account holds**, the sidecar's key
+  included, since on a Mac they are one account. Pinned admins do not hold
+  against a session there, for that reason ([`security.md`](./security.md)
+  §9-G8, G10).
+- **No reboot reaches a Mac from the fleet.** A remote reboot with FileVault
+  on strands the Mac at its unlock screen, so the coordinator refuses
+  `reboot` and `upgrade` for a box that says so (`platform_unavailable`).
+  What a runner cannot show is the owner's Mac's to prove: a reboot, sleep,
+  FileVault, and the sudoers rule mattering on an account that does not
+  already have every `sudo`.
 
 ## What breaks fleetwright, and how
 

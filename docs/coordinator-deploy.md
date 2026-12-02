@@ -216,7 +216,7 @@ sign in is the fleet's admin; Machines › Add a machine mints a pin and shows, 
 it, the one line that installs a fresh box and joins it:
 
 ```sh
-curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 sh
+curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
 ```
 
 The pin rides as an environment variable on the command line, never in the
@@ -243,7 +243,7 @@ up there:
 curl -sX POST https://your-coordinator/api/enroll \
      -H "authorization: Bearer $FLEETWRIGHT_API_TOKEN" \
      -H 'content-type: application/json' -d '{"kind":"host"}'
-# {"ok":true,"code":"123456","install":"curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 sh",…}
+# {"ok":true,"code":"123456","install":"curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh",…}
 ```
 
 The reply carries the same one line the app would show.

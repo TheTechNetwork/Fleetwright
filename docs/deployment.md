@@ -15,6 +15,7 @@ standable-up yet.
 | **Push notifications** | ✅ built end to end; delivery confirmed on both platforms, 3 Sep 2026 |
 | **Android app** | ⚠️ in open testing on Play — what is proven is [`app-parity.md`'s table](./app-parity.md#what-is-actually-proven-about-the-apps), which this row defers to |
 | **iOS app** | ⚠️ in beta on TestFlight — same table, same deferral |
+| **A Mac as a box** | ⚠️ built: installed with the phone's line, updated from the app and put back by its watchdog on a GitHub macOS runner in CI ([On a Mac](#on-a-mac)); not yet run on a Mac somebody keeps as a box |
 
 A box you set up today runs its half of the loop: this box as a fleet host,
 and sandboxed sessions with real root inside a container whose filesystem is
@@ -35,11 +36,9 @@ the thing it had been waiting on since the sender was written.
 
 **A Linux host**, and nothing else you have to install by hand. §9 of
 `design.md` explains why validating any of the sandbox work on macOS proves less
-than it looks like it does. A Mac installs too — launchd daemons instead of
-systemd units, Homebrew for what is missing, and CI installs one for real on
-every change to the installer — but its sessions run unsandboxed, so a member
-starts one there only on a Mac that acts for them alone (§3 below), and nothing
-applies from chat there; [`hardening.md`](./hardening.md) says what that costs.
+than it looks like it does. A Mac can be a permanent box too, with Homebrew and
+the Command Line Tools installed first and no sandbox for its sessions:
+[On a Mac](#on-a-mac) below is the whole of it, and [`hardening.md`](./hardening.md) says what it costs.
 
 The installer installs what is missing — tmux, podman, git, curl — from the
 distribution's own repositories. It does not pipe a remote script into a shell.
@@ -52,8 +51,8 @@ closing that gap means changing how the machine gets software. The refusal
 prints the command; it is a no-op on a box that already has Node 24:
 
 ```sh
-curl -fsSL https://fleet.thetech.network/prereq | sudo sh
-# or, from a clone: sudo sh install/prereq.sh
+curl -fsSL https://fleet.thetech.network/prereq | sudo /bin/sh
+# or, from a clone: sudo /bin/sh install/prereq.sh
 ```
 
 It uses nvm, into the run user's home — nothing system-wide, `rm -rf ~/.nvm`
@@ -69,7 +68,7 @@ works and sessions run directly on the box.
 ## 1. Install the session manager
 
 ```sh
-curl -fsSL https://fleet.thetech.network/install | sudo sh
+curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh
 ```
 
 That fetches the current release, checks it against its manifest, and runs the
@@ -78,7 +77,7 @@ That fetches the current release, checks it against its manifest, and runs the
 rest belongs to the script:
 
 ```sh
-curl -fsSL https://fleet.thetech.network/install | sudo sh -s -- --check
+curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh -s -- --check
 ```
 
 `/install` serves `install/bootstrap.sh` from this repository, through the
@@ -419,6 +418,166 @@ unit's cgroup. With the default `KillMode=control-group` a plain
 `systemctl restart fleetwright` reaps the whole cgroup — including tmux — and
 takes down every live session at once. That is not hypothetical; it is why the
 comment is there.
+
+## On a Mac
+
+A Mac can be a permanent box. It joins with the line the phone shows, runs as
+three LaunchDaemons that start at boot without waiting for anybody to sign in
+(FileVault aside: see [After a power cut](#after-a-power-cut)), and takes
+updates from the app. It runs sessions without a sandbox, and the fleet
+never reboots it or installs macOS updates on it. CI installs and updates one
+on a GitHub macOS runner on every change to this path
+([`ci.md`](./ci.md#the-macos-hosts-phone-path)); no Mac somebody keeps as a box
+has run it yet.
+
+### Before the line
+
+- **The Command Line Tools:** `xcode-select --install`. Sessions need git, and
+  without the tools `/usr/bin/git` opens an install dialog nobody is there to
+  answer. Homebrew's installer brings them.
+- **Homebrew**, from [brew.sh](https://brew.sh). node and tmux come from it.
+- **Claude Code**, installed for the account the box will run as, as on Linux.
+- **A node from [nodejs.org](https://nodejs.org), when Homebrew belongs to the
+  box's account.** The installer runs node as root, and it will not run, as
+  root, a node the box's account could replace. Homebrew's node belongs to
+  whoever installed Homebrew. On an Apple silicon Mac the installer from
+  nodejs.org puts a node at `/usr/local/bin/node` that only root can change,
+  and root uses that one. Without it the first install finishes with a
+  warning, and the root half of every update from the app stops and says why.
+  With Homebrew installed by a different administrator account, its node is
+  fine and this step is not needed.
+
+The installer checks the first two before it changes anything, stops if
+either is missing, and prints the line that installs it.
+`FLEETWRIGHT_NO_INSTALL_DEPS=1` skips the Homebrew check, for a Mac whose
+software is managed some other way.
+
+**An Intel Mac whose Homebrew belongs to the box's account** keeps Homebrew in
+`/usr/local`, so `/usr/local/sbin` and `/usr/local/bin` are that account's to
+change. The installer does not put the update helper there, since the account
+could replace what root runs, and says so at the end. Each update then needs
+the install line run again on the Mac, with `-s -- --repair` after `/bin/sh`,
+and each of those runs warns that root is running a node the account can
+replace. Homebrew installed by another administrator avoids both.
+
+### Which account runs the line
+
+Run it from an administrator account, in that account's own Terminal: on a
+Mac only an administrator can `sudo`. The phone says the same: "Linux or
+macOS. On a Mac, install Homebrew first, then run it from an administrator
+account, not a root shell."
+
+The box runs as one account: the hub, the sidecar (one account on a Mac,
+where Linux gives the sidecar its own) and every session.
+
+- **A Mac only you use:** your own administrator account, and the box runs as
+  you.
+- **A Mac other members use:** a standard account made for the box, so their
+  sessions run as that account and not as you. A standard account cannot run
+  the line, so an administrator runs it and names the account after `sudo`:
+
+  ```sh
+  curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
+  ```
+
+  Later runs read the account from the box's own daemon and need no
+  `FLEETWRIGHT_USER`.
+- **Never from a root shell.** After `sudo -s`, or in root's own Terminal, the
+  line has no account to run the box as except root. It stops before changing
+  anything and says to run it from an administrator account, naming
+  `FLEETWRIGHT_USER=<account>` for a separate standard account.
+
+**`/bin/sh`, not `sh`.** `sudo` on a Mac looks a bare name up on your own
+`PATH`, where Homebrew's directory comes first; `/bin/sh` is Apple's, and only
+root can change it. The phone's line is written that way, and so is every
+`sudo` line the box prints for you to type: `/bin/launchctl`,
+`/usr/bin/pmset`. Do the same with anything else you type after `sudo` on a
+box whose Homebrew is its own account's.
+
+### What it does and does not do
+
+| | on a Mac | why |
+|---|---|---|
+| Sandbox | none | Podman on a Mac is a Linux virtual machine, with no Xcode and no simulator in it, and those are most of why a Mac is in a fleet. Sessions run as the box's account on the Mac itself, so only the box's admins can start them there, the rule for every box without a sandbox. The box gives `platform` as the reason, and no setting changes it. |
+| Reboot from the app | not offered | With FileVault on, a Mac restarted from afar waits at its unlock screen until somebody signs in at it. |
+| System upgrades from the app | not offered | macOS updates are installed on the Mac itself. |
+| Updates from the app | work | Apply update lays the release out and restarts the hub and the sidecar onto it, which launchd brings back. The update helper then runs as root through its one sudoers rule and rewrites and reloads the daemons, as it rewrites the units on Linux. Running sessions keep running. |
+| A bad update put back | on its own, where the watchdog is installed | Every Mac installed with the phone's line has it: a LaunchDaemon that runs once a minute. A release that does not both start a session and reach its coordinator within ten minutes is put back. An update's reply promises this only on a box that has it. |
+
+The coordinator refuses a reboot or an upgrade for a Mac before anything
+reaches it, with the code `platform_unavailable`. Both phones show "Not
+available on macOS." on those rows, and on the machine's page: "This Mac runs
+sessions without a sandbox, so only its admins can start them here."
+
+### Sleep
+
+A Mac that sleeps runs no sessions, and the fleet shows it offline until
+somebody wakes it. The installer does not change power settings. If the Mac
+is set to sleep, the end of the install says so and prints the line that
+keeps it awake on power:
+
+```sh
+sudo /usr/bin/pmset -c sleep 0
+```
+
+`fleetwright doctor` warns about it, with the same line, every time it runs.
+`-c` means on power: a laptop kept as a box still sleeps on its battery rather
+than running it flat.
+
+### After a power cut
+
+With FileVault on, a Mac that lost power starts at its unlock screen, and
+nothing runs until somebody signs in at the Mac itself: not the box's
+daemons, not its sessions. The fleet shows it offline until then. It is the
+same reason the app offers no reboot. The installer changes neither of the two
+settings that decide how a power cut goes: whether the Mac starts again when
+power comes back (`sudo /usr/bin/pmset -a autorestart 1`, on a Mac that has
+the setting), and FileVault itself.
+
+### Is it running
+
+```sh
+sudo /bin/launchctl print system/network.thetech.fleetwright           # the hub: "state = running"; the installer prints this line
+sudo /bin/launchctl print system/network.thetech.fleetwright-sidecar   # the sidecar, the same
+sudo /bin/launchctl print system/network.thetech.fleetwright-confirm   # the update watchdog: loaded, not running between runs
+curl -s http://127.0.0.1:8790/healthz                                  # {"ok":true,"host":"…"}
+fleetwright doctor                                                     # as the box's account
+fleetwright-sidecar doctor                                             # the same account, on a Mac
+```
+
+There is no journal. The daemons write `/var/log/fleetwright.log`,
+`/var/log/fleetwright-sidecar.log` and `/var/log/fleetwright-confirm.log`, and
+each update's root half appends to `/var/log/fleetwright-migrate.log`, which
+is root's. newsyslog rotates each at 10 MB and keeps five
+(`/etc/newsyslog.d/fleetwright.conf`).
+
+As root, `fleetwright` refuses to run on a packaged Mac: its code is the box
+account's to change, and a Mac keeps no copy that only root can. Root's way
+in is the install line again, run from an administrator account, which keeps
+the account the box runs as and fetches and checks the release itself:
+`curl -fsSL https://your-coordinator/install | sudo /bin/sh -s -- --repair`.
+
+### Taking it out
+
+```sh
+sudo /bin/bash /opt/fleetwright/current/install/uninstall.sh           # daemons, watchdog, config, the fleet identity
+sudo /bin/bash /opt/fleetwright/current/install/uninstall.sh --purge   # and the releases under /opt/fleetwright
+```
+
+It shows what it will remove and asks for the Mac's hostname first. From an
+administrator's account on a Mac with a box account of its own, add
+`FLEETWRIGHT_USER=fleetbox` after `sudo`, so it edits that account's Claude
+Code settings and not yours.
+
+A Linux box runs root's own copy of the uninstaller, and a Mac has none, so
+this is the box account's copy run as root, which trusts that account as far
+as installing did. Like the installer, it sets root's `PATH` to Apple's
+directories and root's `HOME` before it runs anything. It removes the
+Fleetwright SessionStart hook from the account's `~/.claude/settings.json`
+with Homebrew's node (`/opt/homebrew/bin/node` or `/usr/local/bin/node`), run
+as that account; with neither, it says so and leaves the hook for you to
+remove by hand. The logs in `/var/log`, `~/fleetwright-runs`, Homebrew and
+what it installed are left where they are.
 
 ## 2. Run the fleet
 

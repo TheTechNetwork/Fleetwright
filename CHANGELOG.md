@@ -30,6 +30,24 @@ when that version is cut.
   asking, Remote Control while it runs, Resume once it has stopped. On
   Android this page was a dialog.
 
+- **A Mac can be a permanent machine in your fleet.** After Homebrew and
+  the Command Line Tools, run the command Add a machine shows from an
+  administrator account, not a root shell. It runs sessions without a
+  sandbox, so only its admins start them there, and the app never restarts
+  or upgrades it, though updates from the app work and one that cannot
+  start is put back on its own. Machines need the new release to say any
+  of this.
+- **A setting added to the end of `/etc/fleetwright.env` takes effect.**
+  Whenever the installer added a setting to the file, on Linux and macOS
+  alike, it left the last line without a newline, so the next line added
+  with `>>` or `tee -a` was joined onto it. That setting was never read,
+  and the one it joined was spoiled: in the case found, the recorded path
+  to Claude, so the machine looked for Claude where there is nothing. A
+  machine joining from a VM image adds to its sidecar's file the same way.
+  A box installed or repaired before this keeps the unterminated file
+  until the installer next runs on it, as `--repair` does. A line already
+  joined stays joined, so split it in two by hand.
+
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or
   OpenCode need the new session image.

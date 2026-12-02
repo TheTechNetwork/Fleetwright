@@ -35,7 +35,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `apt-repo.yml` | a release's or a merge to main's build finishing, a push to main touching `apt/`, or manual | `APT_SIGNING_KEY`, Cloudflare — skips with a notice without either. See [apt](#apt--a-signed-repository-on-a-worker) |
 | `tail.yml` | manual | Cloudflare |
 | `ephemeral-mac.yml` | manual | `FLEETWRIGHT_RUNNER_TOKEN` — see [`ephemeral-hosts.md`](./ephemeral-hosts.md) |
-| `mac-host.yml` | PRs and pushes touching `install/`, `bin/` or the files the installer's macOS path leans on; manual | none — installs for real on a macOS runner: both launchd daemons up, the hub answering, the key's owner and mode, `/logs` on the plists' files, `--upgrade`, `uninstall.sh` |
+| `mac-host.yml` | PRs and pushes touching `install/`, `bin/`, the files the installer's macOS path leans on, or what the phone's path runs there (the updater, its root half, the watchdog's record, `platform.js`, the hub's commands and API, the packager); manual | none — installs a checkout for real on a macOS runner: both launchd daemons up, the hub answering, the key's owner and mode, `/logs` on the plists' files, `--upgrade`, `uninstall.sh`. A second job, `phone-path`, installs a release with the phone's line, updates it from the app and watches the watchdog put a bad one back; see [below](#the-macos-hosts-phone-path) |
 | `renovate-config.yml` | PRs touching `renovate.json` | none |
 | `label.yml` | every PR, on open and every push (`pull_request_target`, no checkout) | none — `GITHUB_TOKEN` with `pull-requests: write`, applying `platform/*` and `area/*` from `.github/labeler.yml`; `test/labeler.test.js` keeps the rules covering every tracked file |
 
@@ -105,6 +105,64 @@ would be green having tested nothing. Its first run on Node 26 found root's
 doctor passing the service user's env file to root's own children, which is
 why it runs on both Nodes. A new root-only test in a seventh file must be added
 to that list, or it stays unrun.
+
+## The macOS host's phone path
+
+`mac-host.yml`'s first job installs a checkout. A Mac is installed another
+way: the line Add a machine shows, which fetches a release, checks it and
+runs the installer inside it, with the packaged layout, the update helper and
+the watchdog that only a release has. **`phone-path` is that way**, on a
+`macos-26` runner, with no secrets and nothing published.
+
+What it proves, in order:
+
+- **Install.** Three releases built as `host-release.yml` builds them are
+  served on loopback, the third patched so its hub exits as it starts. The
+  bootstrap installs the first with a pin under `/bin/bash` 3.2, the bash a
+  fresh Mac has, and the job fails on the release not being checked, on any
+  shell error in the output, or on `current` pointing anywhere else.
+- **What root laid down.** All three LaunchDaemons loaded, each plist
+  root's and 0644; the hub's `AbandonProcessGroup` and
+  `FLEETWRIGHT_SUPERVISOR=launchd`; the update helper and the watchdog root's
+  and 0755; the sudoers file holding Linux's line and the line that pins
+  root's environment for the helper; root's release address in
+  `/Library/Fleetwright`; and the log rotation file read by `newsyslog`.
+- **What the box says.** `/api/state` carries exactly the contract's
+  `platform` block for a Mac (`darwin`, `launchd`, restarts itself, puts a
+  bad update back, no sandbox, no system upgrades, no reboot) and `platform`
+  as the reason it is not contained.
+- **An update from the app.** `/update --restart` through the hub's own API
+  moves `current`, both daemons come back with new processes, the reply says
+  the watchdog would put the old release back, and a session the hub started
+  is still running in the same process. Before it starts that session the
+  job waits up to about five minutes for the box's load gate to take it,
+  because a freshly booted macOS runner is briefly very busy (a load of 71 on
+  3 cores was seen); if it is still that busy, the job raises
+  `FLEETWRIGHT_MAX_LOAD_PER_CORE` for its own box for that run only and says
+  so with a notice. The product's default is unchanged. The root half the
+  hub started then writes its last line to `/var/log/fleetwright-migrate.log` with exit 0,
+  which is the check that `AbandonProcessGroup` works: without it launchd
+  would end the helper when the installer restarts the hub.
+- **The root half on its own.** `sudo -n` the helper, as the service user
+  asks for it, sees a Mac already on releases, runs the release's installer
+  with `--repair`, and the hub comes back.
+- **The watchdog.** With a one-minute window, an update to the release that
+  cannot start is put back on its own within minutes.
+
+What only a real Mac can prove:
+
+- **Joining a fleet.** There is no stand-in coordinator to dial, so the pin is
+  spent and refused, and the box is proved up to the fleet's door. For the
+  same reason the coordinator's half of an update's health never arrives, so
+  the job closes the good update's trial by hand before the watchdog would
+  revert it; a box that reaches its coordinator closes it itself.
+- **A reboot, sleep and FileVault.** A runner cannot take a reboot, and is
+  never asleep or locked.
+- **The sudoers rule mattering.** The runner's account already has every
+  `sudo`. It also owns `/usr/local`, so the job gives that to root and puts a
+  root-owned node at `/usr/local/bin/node`, as the installer from nodejs.org
+  does on an Apple silicon Mac; without it the root half refuses, which is
+  right and not what this job watches.
 
 ## The Worker's deploy filter
 

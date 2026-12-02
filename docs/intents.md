@@ -504,6 +504,26 @@ A boolean `confirm: true` would be one tap from a phone in a pocket, and a token
 the coordinator minted would let a compromised coordinator mint its own. The pin
 is issued by the **host**, which is the party that would be rebooted.
 
+**A Mac is not rebooted or upgraded from the fleet, and its health says so.**
+A box reports a `platform` block on `/api/state` and on its health frame:
+`os` (`linux` or `darwin`), `service` (`systemd`, `launchd` or `none`),
+`selfRestart` (the hub restarts itself to apply an update, which it can under
+systemd, or under launchd where the plists say so), `autoRevert` (the update
+watchdog is installed and its window is not zero, so a release that does not
+start is put back), and `sandbox`, `systemUpgrades` and `reboot`, each
+`available` or `unavailable`. A Mac says all three are unavailable: it has no
+session sandbox, FileVault leaves a Mac rebooted from afar at its unlock
+screen, and its system updates are installed on the Mac. The coordinator
+refuses `reboot` and `upgrade` for a box that says `unavailable`, before
+anything is sent, with `error.code` `platform_unavailable` and a sentence that
+names the machine; a box that sent no block is asked as before and answers for
+itself. The block is additive and changes no protocol version. A box too old
+to send it has not said, which every reader takes as cannot tell and never as
+available, and the coordinator keeps each field only as one of its own words,
+dropping a block with none left. Both phones send an update's restart only to
+a box that says `selfRestart: true` or sent no block, and neither maps
+`platform_unavailable` to a word yet: they show the coordinator's sentence.
+
 **`pinadmin` changes who a box takes that from, and only a pinned admin may.**
 A box can pin its own admins (`src/fleet/host/pinned-admins.js`,
 `signed-intents.md` "Pinned admins"); while it pins nobody it takes the

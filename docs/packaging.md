@@ -197,7 +197,7 @@ not fix itself: refreshing it is the installer's job, and the stale helper was
 the one thing on the box that would not run the installer. A box on a release
 from before this change refreshes it once, with a verified installer run:
 
-    curl -fsSL <your coordinator>/install | sudo sh -s -- --repair
+    curl -fsSL <your coordinator>/install | sudo /bin/sh -s -- --repair
 
 (or `sudo apt-get install --reinstall fleetwright` on an apt box). This page
 used to say `sudo install … /opt/fleetwright/current/install/fleetwright-migrate
@@ -302,7 +302,7 @@ verifies the release there, and hands that address down; a repair through the
 one-liner without it records the address it verified against, which is ours.
 
 ```sh
-curl -fsSL <your coordinator>/install | sudo FLEETWRIGHT_MANIFEST=https://releases.example/fleet/manifest.json sh -s -- --repair
+curl -fsSL <your coordinator>/install | sudo FLEETWRIGHT_MANIFEST=https://releases.example/fleet/manifest.json /bin/sh -s -- --repair
 ```
 
 ## Channels and staged rollouts
@@ -657,7 +657,7 @@ ran the installer *inside* the release, so a broken one could not be migrated
 to and could only be **superseded**: one afternoon produced three releases that
 way, each fixing a bug the previous one had hidden, in code that had never
 executed. `FLEETWRIGHT_PAYLOAD` was the answer for a while — the helper ran
-the installer **the box already had**, refreshed by `curl … | sudo sh`, and
+the installer **the box already had**, refreshed by `curl … | sudo /bin/sh`, and
 pointed it at the release as payload. That also meant root executing a script
 out of a checkout the service user owns, which is the grant the helper's own
 header refuses. So both routes through the helper run the installer out of a
@@ -705,7 +705,7 @@ the service user so `/update` can pull, so after its first install it is
 theirs, and root running its `install.sh` (or git running its hooks) would be
 root running their code. A **converted** box, whose units run
 `/opt/fleetwright/current`, keeps its old checkout and now fetches and checks
-the release instead, which is what makes `curl … | sudo sh -s -- --repair`
+the release instead, which is what makes `curl … | sudo /bin/sh -s -- --repair`
 safe advice there. A box that **runs** its checkout is refused with the two
 ways on: `sudo /usr/local/sbin/fleetwright-migrate` onto releases, or reading
 the checkout and running its installer as root knowingly — the one place it
