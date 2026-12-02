@@ -409,9 +409,17 @@ test('a Mac’s plist takes only plain path characters, so nothing in a value is
   const guard = /case "\$v" in \*\[!A-Za-z0-9\._\/:\+@-\]\*\)/;
   assert.match(fn, guard, 'install_unit no longer holds a Mac’s values to a character set');
   assert.ok(fn.search(guard) < fn.indexOf('sed -e "s|__USER__|'), 'the check comes after the sed that writes the plist');
+  // The installer's own pattern, read out of install_unit and out of
+  // user_which, so a character dropped from either is caught here.
+  const sets = [fn, sh.slice(sh.indexOf('user_which() {'), sh.indexOf('\n}\n', sh.indexOf('user_which() {')))]
+    .map((text) => (/case "\$(?:v|found)" in (\*\[![^\]]*\]\*)\)/.exec(text) ?? [])[1]);
+  assert.ok(sets.every(Boolean), 'a character set moved');
   const allowed = (/** @type {string} */ v) =>
-    spawnSync('bash', ['-c', 'case "$1" in *[!A-Za-z0-9._/:+@-]*) exit 1 ;; esac', 'sh', v]).status === 0;
+    sets.every((set) => spawnSync('bash', ['-c', `case "$1" in ${set}) exit 1 ;; esac`, 'sh', v]).status === 0);
   assert.ok(allowed('/Users/eli/.nvm/versions/node/v24.10.0/bin:/opt/homebrew/bin:/usr/bin'));
+  // An underscore is a Mac short name's (john_doe) and a service account's
+  // (_fleetwright): refusing it would stop an ordinary install.
+  for (const good of ['john_doe', '/Users/john_doe/.local/bin', '_fleetwright']) assert.ok(allowed(good), good);
   for (const bad of ['/x<y', '/a&b', '/a|w /etc/sudoers.d/x', '/a\\b', '/a\nb', '/Users/John Smith/bin']) {
     assert.equal(allowed(bad), false, JSON.stringify(bad));
   }

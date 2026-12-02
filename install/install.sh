@@ -2292,7 +2292,9 @@ user_which() { # user_which NAME → a path, or nothing
   # Apple's own shells that take -lc; anything else (csh's -l stands alone,
   # a Homebrew shell is the account's file) is asked as zsh, the Mac default.
   case "$sh" in /bin/zsh|/bin/bash|/bin/sh|/bin/ksh) ;; *) sh=/bin/zsh ;; esac
-  found="$(run_as "$RUN_USER" "$sh" -lc "command -v $1" 2>/dev/null | /usr/bin/tail -n 1 || true)"
+  # Stdin from nowhere: a login shell that reads it would otherwise take the
+  # person's terminal, and a profile that asks a question would wait on it.
+  found="$(run_as "$RUN_USER" "$sh" -lc "command -v $1" </dev/null 2>/dev/null | /usr/bin/tail -n 1 || true)"
   case "$found" in /*) ;; *) return 1 ;; esac
   case "$found" in *[!A-Za-z0-9._/:+@-]*) return 1 ;; esac
   printf '%s\n' "$found"
