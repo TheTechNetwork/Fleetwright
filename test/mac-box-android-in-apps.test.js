@@ -1,6 +1,7 @@
 // A Fleetwright box on a Mac, on the Android phone: the sandbox line, System
-// upgrades and Reboot said as not available, Apply update's restart only
-// where the box restarts itself, and which machines Add a machine is for.
+// upgrades and Reboot said as not available, no Session image where there is
+// no sandbox, Apply update's restart only where the box restarts itself, and
+// which machines Add a machine is for.
 //
 //   node --test test/mac-box-android-in-apps.test.js
 //
@@ -93,6 +94,19 @@ test('Android: System upgrades and Reboot say they are not available on macOS, i
   assert.match(PAGE, /if \(upgradesOff \|\| rebootOff\) \{\s*QuietButton\("How this works"/);
   // That neither button is drawn there is held beside the grants' own gate
   // (test/grants-in-apps.test.js).
+});
+
+test('Android: a machine with no sandbox has no Session image section, and one that has not said keeps it', () => {
+  // The hub refuses `/sandbox` on a Mac: no container, so no image to choose.
+  // Only the block's word hides it; absent is drawn as before.
+  assert.match(ANDROID, /val sandboxUnavailable: Boolean\s*get\(\) = platform\?\.sandbox == "unavailable"/);
+  assert.match(PAGE, /if \(!h\.sandboxUnavailable\) \{\s*SectionHead\("Session image"\)[\s\S]*?Hint\("Browser includes Chromium\. Running sessions keep the image they started in\."\)\s*\}/);
+  // The one choice of image on the page is inside that gate.
+  const gate = PAGE.indexOf('if (!h.sandboxUnavailable) {');
+  const close = PAGE.indexOf('SectionHead("Labels")', gate);
+  const choices = [...PAGE.matchAll(/run \{ it\.sandbox\(hostId, to = value\) \}/g)].map((m) => m.index ?? -1);
+  assert.equal(choices.length, 1, 'more than one place chooses the image');
+  assert.ok(choices[0] > gate && choices[0] < close, 'the image choice is outside the gate');
 });
 
 test('Android: Apply update asks for the restart only where the box says it restarts itself, and on an older box as before', () => {

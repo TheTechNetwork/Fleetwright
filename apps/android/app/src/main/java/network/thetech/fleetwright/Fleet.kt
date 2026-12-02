@@ -976,6 +976,15 @@ class Fleet(
             }
 
         /**
+         * The box says it has no sandbox (`platform.sandbox` "unavailable": a
+         * Mac), so its sessions run in no container and there is no session
+         * image to choose; the hub refuses the choice. Only that word hides
+         * the Session image section: absent is cannot tell, drawn as before.
+         */
+        val sandboxUnavailable: Boolean
+            get() = platform?.sandbox == "unavailable"
+
+        /**
          * The box says system upgrades are not done from the fleet here, and
          * the coordinator refuses `upgrade` on it unsent (`platform_unavailable`,
          * core.js cannotFromHere). Only the word "unavailable" takes the button

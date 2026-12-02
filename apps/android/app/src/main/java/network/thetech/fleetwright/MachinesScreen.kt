@@ -1244,34 +1244,41 @@ private fun MachinePage(
                 Hint("Stable takes published releases. Rolling takes the newest build of main, on every merge.")
             }
 
-            SectionHead("Session image")
-            val v = variant
-            when {
-                // NULL IS CANNOT TELL (§7). A control defaulted to "no browser"
-                // would tell somebody their machine has no Chromium when it
-                // might. One word, never "none".
-                v == null -> Hint("Unknown")
-                pinned || (v != "minimal" && v != "browser") -> Text(
-                    (if (pinned) "Fixed on this machine: " else "Custom image: ") + h.sandboxImage.orEmpty(),
-                    style = Design.Style.label,
-                    fontFamily = FontFamily.Monospace,
-                    color = Design.Palette.inkDim.now,
-                )
-                // The answer without the choice, for somebody who may not make it.
-                !actsOnBox -> Hint(if (v == "browser") "Browser" else "No browser")
-                else -> Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                    listOf("minimal" to "No browser", "browser" to "Browser").forEach { (value, label) ->
-                        FilterChip(
-                            selected = v == value,
-                            enabled = !busy && v != value,
-                            onClick = { run { it.sandbox(hostId, to = value) } },
-                            label = { Text(label) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        )
+            // NO SESSION IMAGE ON A MACHINE WITH NO SANDBOX, by its own word
+            // (`platform.sandbox` "unavailable", a Mac): it runs sessions in no
+            // container, so there is no image to choose, and the hub refuses the
+            // choice. The sandbox line at the top says why. A box that sends no
+            // platform is drawn as it always was.
+            if (!h.sandboxUnavailable) {
+                SectionHead("Session image")
+                val v = variant
+                when {
+                    // NULL IS CANNOT TELL (§7). A control defaulted to "no browser"
+                    // would tell somebody their machine has no Chromium when it
+                    // might. One word, never "none".
+                    v == null -> Hint("Unknown")
+                    pinned || (v != "minimal" && v != "browser") -> Text(
+                        (if (pinned) "Fixed on this machine: " else "Custom image: ") + h.sandboxImage.orEmpty(),
+                        style = Design.Style.label,
+                        fontFamily = FontFamily.Monospace,
+                        color = Design.Palette.inkDim.now,
+                    )
+                    // The answer without the choice, for somebody who may not make it.
+                    !actsOnBox -> Hint(if (v == "browser") "Browser" else "No browser")
+                    else -> Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
+                        listOf("minimal" to "No browser", "browser" to "Browser").forEach { (value, label) ->
+                            FilterChip(
+                                selected = v == value,
+                                enabled = !busy && v != value,
+                                onClick = { run { it.sandbox(hostId, to = value) } },
+                                label = { Text(label) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            )
+                        }
                     }
                 }
+                Hint("Browser includes Chromium. Running sessions keep the image they started in.")
             }
-            Hint("Browser includes Chromium. Running sessions keep the image they started in.")
 
             SectionHead("Labels")
             if (labels.isEmpty()) Hint("No labels")

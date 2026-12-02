@@ -16,7 +16,7 @@ import org.junit.Test
  * null and never available, unavailable, true or false (C-5); that the Mac's
  * sandbox line is said only where the box says it is a Mac and has no
  * sandbox, by either of its two ways of saying so; that only the word
- * "unavailable" takes System upgrades or Reboot away; and that Apply update
+ * "unavailable" takes System upgrades, Reboot or the Session image away; and that Apply update
  * asks for the restart on a box with no block, as before, and on a box with
  * one only where it says it restarts itself. Where each is drawn, and that
  * the words are the iPhone's, is read by test/mac-box-android-in-apps.test.js.
@@ -101,6 +101,18 @@ class MacBoxTest {
             assertFalse(h.rebootUnavailable)
         }
         assertEquals("Not available on macOS.", MacWords.NOT_AVAILABLE)
+    }
+
+    @Test
+    fun onlyNoSandboxHidesTheSessionImage() {
+        assertTrue(host(platform(mac)).sandboxUnavailable)
+        // No block, a block that does not say, and a sandbox that is there:
+        // the Session image section as before.
+        for (p in listOf(null, Fleet.Platform(os = "darwin"), Fleet.Platform(os = "linux", sandbox = "available"))) {
+            assertFalse(host(p).sandboxUnavailable)
+        }
+        // The reason code alone is not the block's word, and keeps it.
+        assertFalse(host(Fleet.Platform(os = "darwin"), sandboxedWhy = "platform").sandboxUnavailable)
     }
 
     @Test
