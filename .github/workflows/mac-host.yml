@@ -477,10 +477,20 @@ jobs:
         # its last line. This waits for that line in root's log (the helper
         # writes the run there first, fleetwright-migrate run_installer).
         #
-        # THE SESSION IS THE HUB'S, started with /new, so the tmux server is
+        # THE SESSION IS THE HUB'S, started through it, so the tmux server is
         # one the daemon started rather than this step's. It is not the
         # AbandonProcessGroup test — tmux leaves the hub's process group as it
         # starts — but it is a session the update must leave running.
+        #
+        # WITH NO CLAUDE ACCOUNT, AND NO REAL CREDENTIAL OF ANY KIND, the way
+        # scripts/machine-smoke.mjs starts one (step 3b): a plain program
+        # stands where Claude Code would be, the hub is handed a made-up login
+        # for a made-up owner through the sidecar's own route
+        # (/api/runner-login, with the sidecar's token), and the session is
+        # started as that owner. The hub refuses a session for somebody with
+        # no login, and nothing reads the made-up one: the stand-in answers
+        # --version and then waits. This marks the job's box as a runner,
+        # which a throwaway CI box may be.
         run: |
           set -euo pipefail
           pid() { sudo launchctl print "system/network.thetech.$1" 2>/dev/null | awk '/^\tpid = / {print $3}'; }
@@ -490,14 +500,33 @@ jobs:
           # booting and installing sits at a load of 70 on 3 cores, and the hub
           # refuses a new session above 1.5 a core (src/core/capacity.js,
           # FLEETWRIGHT_MAX_LOAD_PER_CORE) — the product doing its job, and
-          # not what this step is about. So /new is asked again while the
+          # not what this step is about. So the start is asked again while the
           # answer is "Too busy", for about five minutes, saying the load each
           # time; if the runner is still that busy, this job alone raises the
           # gate in the box's env file, restarts the hub through launchctl, and
           # says so in the log. The product's default is never touched.
+          #
+          # (The gate is asked before the account is, so on the first runs the
+          # load refused /new first; the missing account would have refused it
+          # next, and the stand-in below is what answers that.)
+          SIDECAR_TOKEN="$(sudo cat /var/lib/fleetwright/sidecar-token)"
+          printf '%s\n' '#!/bin/sh' \
+            '# Where Claude Code would be, for the mac-host phone-path job: no engine, no sign-in.' \
+            'case "${1:-}" in' \
+            '  --version) echo "0.0.0 (mac-host stand-in)"; exit 0 ;;' \
+            '  auth) echo "{\"loggedIn\": false}"; exit 0 ;;' \
+            'esac' \
+            'exec /bin/sleep 86400' > "$RUNNER_TEMP/claude-stand-in"
+          sudo rm -f /usr/local/bin/claude
+          sudo install -o root -g wheel -m 0755 "$RUNNER_TEMP/claude-stand-in" /usr/local/bin/claude
+          curl -sf -H "authorization: Bearer $SIDECAR_TOKEN" -H 'content-type: application/json' \
+            -d '{"email":"phone-path@example.com","login":null,"token":"sk-ant-oat01-not-a-login-the-mac-host-job-made-this-up"}' \
+            http://127.0.0.1:8790/api/runner-login | tee "$RUNNER_TEMP/runner-login.json"; echo
+          grep -q '"ok":true' "$RUNNER_TEMP/runner-login.json" || { echo "::error::the hub would not take the made-up login"; exit 1; }
           new_session() {
-            curl -s -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-              -d '{"command":"/new outlives-the-update"}' http://127.0.0.1:8790/api/command > "$RUNNER_TEMP/new.json" || true
+            curl -s -H "authorization: Bearer $SIDECAR_TOKEN" -H 'content-type: application/json' \
+              -d '{"command":"/start outlives-the-update","actor":"fleet:phone-path@example.com","task":"Nothing is asked of anything: this is the mac-host job."}' \
+              http://127.0.0.1:8790/api/command > "$RUNNER_TEMP/new.json" || true
           }
           busy=yes
           for i in $(seq 1 30); do
