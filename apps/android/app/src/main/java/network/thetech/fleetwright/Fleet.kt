@@ -552,6 +552,30 @@ class Fleet(
     /** One entry of a machine's [FleetHost.engineSignins]: a member, an engine, and since when. */
     data class EngineSignedInThere(val member: String, val engine: String, val since: Long?)
 
+    /**
+     * What the machine under a box is and what it can do from the fleet
+     * (health `platform`, the macOS box contract; read by [parsePlatform]).
+     *
+     * EVERY FIELD IS NULL WHERE THE BOX DID NOT SAY IT, never a default
+     * (C-5): a `reboot` this phone was not told is not "available", and a
+     * `selfRestart` it was not told is not true. The words are the box's:
+     * `os` "linux" or "darwin", `service` "systemd", "launchd" or "none",
+     * and the three abilities "available" or "unavailable".
+     *
+     * [autoRevert] is the update watchdog that puts back a release that does
+     * not start. No sentence on this phone claims that today; it is read so
+     * the first one that does is gated on it, and on nothing else.
+     */
+    data class Platform(
+        val os: String? = null,
+        val service: String? = null,
+        val selfRestart: Boolean? = null,
+        val autoRevert: Boolean? = null,
+        val sandbox: String? = null,
+        val systemUpgrades: String? = null,
+        val reboot: String? = null,
+    )
+
     data class FleetHost(
         val hostId: String,
         val state: String?,
@@ -696,7 +720,9 @@ class Fleet(
         val sandboxed: Boolean? = null,
         /**
          * Why not, beside a false: `off`, `unsafe_args`, `userns_root`,
-         * `userns_docker` or `userns_host` (http.js uncontained). A box can
+         * `userns_docker`, `userns_host` or `platform`, an operating system
+         * with no sandbox, which nothing set on it turns on: a Mac
+         * ([macSandboxLine]) (http.js uncontained). A box can
          * have its sandbox on and still not contain a session, run as root,
          * so the reason and its way on are the machine page's to name for its
          * admin; the session list says only that an admin can resume
@@ -710,6 +736,16 @@ class Fleet(
          * not open it. Empty from a box that gives only the first.
          */
         val sandboxedAlso: List<String> = emptyList(),
+        /**
+         * What the machine under the box is: its operating system, whether it
+         * restarts itself onto an update, and whether it has a sandbox, system
+         * upgrades and a reboot from the fleet ([Platform]).
+         *
+         * NULL IS CANNOT TELL: every box from before the Mac. A box that
+         * sends none, and a Linux box, are drawn exactly as they were; nothing
+         * on the page reads null as "available" or as "unavailable".
+         */
+        val platform: Platform? = null,
         /**
          * What `tag` matches on for this box: os, architecture, distribution,
          * whether its image has a browser, plus anything set from an app or in
@@ -911,6 +947,68 @@ class Fleet(
          */
         val rootHalfBehind: Boolean
             get() = helper == "stale"
+
+        /**
+         * A Mac, by the box's own word ([platform] `os` "darwin"). False for
+         * Linux and for a box that has not said, which is every box from
+         * before the Mac: a page that called one of those a Mac would be
+         * making it up (C-5).
+         */
+        val onMac: Boolean
+            get() = platform?.os == "darwin"
+
+        /**
+         * The machine page's sandbox line on a Mac, or null. Said where the
+         * box says it is a Mac and that it has no sandbox, by either word it
+         * has for that: `platform.sandbox` "unavailable", or `platform` among
+         * its reasons for not containing a session ([sandboxedWhy],
+         * [sandboxedAlso]).
+         *
+         * NO WAY ON, on purpose, as the coordinator's NOT_CONTAINED has none
+         * for `platform` (scheduler.js): nothing set on a Mac gives it a
+         * sandbox, so the line says who may start sessions there and stops.
+         * Who may is unchanged, its admins (hosts.js runsSessionsFor).
+         */
+        val macSandboxLine: String?
+            get() {
+                val none = platform?.sandbox == "unavailable" || sandboxedWhy == "platform" || "platform" in sandboxedAlso
+                return if (onMac && none) MacWords.NO_SANDBOX else null
+            }
+
+        /**
+         * The box says it has no sandbox (`platform.sandbox` "unavailable": a
+         * Mac), so its sessions run in no container and there is no session
+         * image to choose; the hub refuses the choice. Only that word hides
+         * the Session image section: absent is cannot tell, drawn as before.
+         */
+        val sandboxUnavailable: Boolean
+            get() = platform?.sandbox == "unavailable"
+
+        /**
+         * The box says system upgrades are not done from the fleet here, and
+         * the coordinator refuses `upgrade` on it unsent (`platform_unavailable`,
+         * core.js cannotFromHere). Only the word "unavailable" takes the button
+         * away: absent is cannot tell, and the button keeps its old rule.
+         */
+        val systemUpgradesUnavailable: Boolean
+            get() = platform?.systemUpgrades == "unavailable"
+
+        /** The same for a reboot: on a Mac, FileVault leaves it at its unlock screen with nobody there. */
+        val rebootUnavailable: Boolean
+            get() = platform?.reboot == "unavailable"
+
+        /**
+         * Whether Apply update asks the box to restart onto what it installs.
+         *
+         * ONLY WHERE IT SAYS IT CAN, once it says anything (`platform.selfRestart`
+         * true: systemd, or the launchd plists). A box that reports a block and
+         * not that is asked to install and not to restart, and the page then
+         * says what is installed and not yet running ([restartWaitingFor]).
+         * A box with no block at all is asked as it always was: the hub answers
+         * for itself there (update.js restartSelf).
+         */
+        val restartsToApply: Boolean
+            get() = platform == null || platform.selfRestart == true
 
         /**
          * Why a session here is not offered Resume, as the session's sheet
@@ -4666,7 +4764,10 @@ class Fleet(
                     sandboxedAlso = health?.optJSONArray("sandboxedAlso")?.let { arr ->
                         (0 until arr.length()).map { i -> arr.optString(i) }
                     } ?: emptyList(),
-                    labels = health?.optJSONArray("labels")?.let { arr ->
+                    // ABSENT STAYS NULL, and so does every field in it the box
+                    // did not say in its own words (parsePlatform).
+                    platform = parsePlatform(health?.optJSONObject("platform")),
+                    labels =health?.optJSONArray("labels")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
                     } ?: emptyList(),
                     setLabels = health?.optJSONArray("setLabels")?.let { arr ->
