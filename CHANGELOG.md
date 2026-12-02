@@ -253,6 +253,9 @@ when that version is cut.
   `--no-sandbox`, and a session is root, so it refused to start; only tools
   that passed the flag themselves worked. Machines on the browser image need
   the new session image for both.
+- **The engines image is about 270 MB smaller to download.** It no longer
+  carries OpenCode's binaries for other platforms or Codex's voice files.
+  Nothing changes in what it runs.
 
 ## 0.4.16 — 2026-11-04
 
