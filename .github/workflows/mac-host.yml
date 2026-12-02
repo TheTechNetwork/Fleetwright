@@ -132,7 +132,9 @@ jobs:
             env FLEETWRIGHT_NODE_BIN="$NODE" \
             bash install/install.sh --wizard --from-source </dev/null | tee /tmp/install.log
           grep -q "enrolment failed" /tmp/install.log || { echo "::error::the pin was not spent"; exit 1; }
-          if grep -qi "unbound variable\|command not found\|syntax error" /tmp/install.log; then
+          # -E and a plain `|`: `\|` in a basic pattern is a GNU extension,
+          # and on a Mac's grep it may match nothing, ever.
+          if grep -qiE "unbound variable|command not found|syntax error" /tmp/install.log; then
             echo "::error::the installer hit a shell error on Darwin"; exit 1
           fi
 
@@ -290,8 +292,59 @@ jobs:
   # it itself. A reboot (a runner cannot take one), sleep, FileVault, and the
   # sudoers rule mattering (the runner's account already has every sudo) are
   # the owner's Mac's to prove.
+  # THE RELEASES phone-path installs, built where every real one is: on
+  # Linux, by the packager host-release.yml runs, the same way (the same
+  # Node, `npm ci`, then tools/build-host-package.mjs with RELEASE_VERSION and
+  # RELEASE_PRERELEASE in its environment). The packager uses GNU tar's
+  # --sort=name for a reproducible tarball, which a Mac's tar does not have,
+  # and a release is never built on a Mac. Three of them, each in its own
+  # directory (RELEASE_OUT_DIR, which is what that variable is for); the
+  # third made unable to start, and its manifest re-hashed.
+  phone-path-releases:
+    name: the releases the phone's path installs, built as host-release.yml builds them
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '26.13.1'
+      - run: npm ci --no-audit --no-fund
+      - name: Build main-9001, main-9002 and main-9003
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          for v in main-9001 main-9002 main-9003; do
+            RELEASE_VERSION="$v" RELEASE_PRERELEASE=false RELEASE_OUT_DIR="$RUNNER_TEMP/rel-$v" node tools/build-host-package.mjs
+            cp "$RUNNER_TEMP/rel-$v/fleetwright-host-$v.tar.gz" "$out/"
+            cp "$RUNNER_TEMP/rel-$v/manifest.json" "$out/manifest-$v.json"
+          done
+          # main-9003 CANNOT START: its hub exits the moment it is asked to
+          # serve, and `--help` still answers, so every smoke check before the
+          # swap passes it — the shape of the outage the watchdog is for.
+          work="$RUNNER_TEMP/broken"
+          mkdir -p "$work"
+          tar -xzf "$out/fleetwright-host-main-9003.tar.gz" -C "$work"
+          lib="$work/fleetwright-host-main-9003/lib/fleetwright.mjs"
+          { printf "if (process.argv.includes('serve')) { console.error('main-9003 cannot start, on purpose'); process.exit(1); }\n"; cat "$lib"; } > "$lib.new"
+          mv "$lib.new" "$lib"
+          (cd "$work" && tar -czf "$out/fleetwright-host-main-9003.tar.gz" fleetwright-host-main-9003)
+          sha="$(sha256sum "$out/fleetwright-host-main-9003.tar.gz" | cut -d' ' -f1)"
+          node -e '
+            const fs = require("fs"); const f = process.argv[1];
+            const m = JSON.parse(fs.readFileSync(f, "utf8")); m.sha256 = process.argv[2];
+            fs.writeFileSync(f, JSON.stringify(m, null, 2) + "\n");' "$out/manifest-main-9003.json" "$sha"
+          ls -l "$out"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: phone-path-releases
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
   phone-path:
     name: the phone's install line, an update from the app, and the watchdog
+    needs: phone-path-releases
     runs-on: macos-26
     timeout-minutes: 45
     env:
@@ -301,9 +354,6 @@ jobs:
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: '26.13.1'
-      # esbuild, for the packager. Nothing from here is on the box: it runs the
-      # tarballs, which carry their one bundle each.
-      - run: npm ci --no-audit --no-fund
 
       - name: A Mac as the phone's line meets it
         # THE CLAUDE CLI is preinstalled for the reason the job above gives.
@@ -337,34 +387,22 @@ jobs:
           /usr/local/bin/node --version
           echo "bash a fresh Mac has: $(/bin/bash --version | head -1)"
 
-      - name: Two releases, built as host-release.yml builds them, and served on loopback
-        # Over HTTP on 127.0.0.1 rather than file://: bootstrap.sh's curl reads
-        # either, but the hub's /update is Node's fetch, which does not read
-        # file://, and the hub is what this job updates. `serve/manifest.json`
-        # is whichever release the box should see next.
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: phone-path-releases
+          path: ${{ runner.temp }}/serve
+
+      - name: The releases, served on loopback
+        # Built on Linux by the job before this one, as host-release.yml builds
+        # every real release. Over HTTP on 127.0.0.1 rather than file://:
+        # bootstrap.sh's curl reads either, but the hub's /update is Node's
+        # fetch, which does not read file://, and the hub is what this job
+        # updates. `serve/manifest.json` is whichever release the box should see
+        # next; the three are kept beside it as manifest-<version>.json.
         run: |
           set -euo pipefail
-          for v in main-9001 main-9002 main-9003; do
-            RELEASE_VERSION="$v" RELEASE_PRERELEASE=false RELEASE_OUT_DIR="$RUNNER_TEMP/rel-$v" node tools/build-host-package.mjs
-          done
-          # main-9003 CANNOT START: its hub exits the moment it is asked to
-          # serve, and `--help` still answers, so every smoke check before the
-          # swap passes it — the shape of the outage the watchdog is for.
-          work="$RUNNER_TEMP/broken"
-          mkdir -p "$work"
-          tar -xzf "$RUNNER_TEMP/rel-main-9003/fleetwright-host-main-9003.tar.gz" -C "$work"
-          lib="$work/fleetwright-host-main-9003/lib/fleetwright.mjs"
-          { printf "if (process.argv.includes('serve')) { console.error('main-9003 cannot start, on purpose'); process.exit(1); }\n"; cat "$lib"; } > "$lib.new"
-          mv "$lib.new" "$lib"
-          (cd "$work" && tar -czf "$RUNNER_TEMP/rel-main-9003/fleetwright-host-main-9003.tar.gz" fleetwright-host-main-9003)
-          sha="$(shasum -a 256 "$RUNNER_TEMP/rel-main-9003/fleetwright-host-main-9003.tar.gz" | cut -d' ' -f1)"
-          node -e '
-            const fs = require("fs"); const f = process.argv[1];
-            const m = JSON.parse(fs.readFileSync(f, "utf8")); m.sha256 = process.argv[2];
-            fs.writeFileSync(f, JSON.stringify(m, null, 2) + "\n");' "$RUNNER_TEMP/rel-main-9003/manifest.json" "$sha"
-          mkdir -p "$RUNNER_TEMP/serve"
-          cp "$RUNNER_TEMP"/rel-main-900*/fleetwright-host-*.tar.gz "$RUNNER_TEMP/serve/"
-          cp "$RUNNER_TEMP/rel-main-9001/manifest.json" "$RUNNER_TEMP/serve/manifest.json"
+          ls -l "$RUNNER_TEMP/serve"
+          cp "$RUNNER_TEMP/serve/manifest-main-9001.json" "$RUNNER_TEMP/serve/manifest.json"
           nohup python3 -m http.server "$MANIFEST_PORT" --bind 127.0.0.1 --directory "$RUNNER_TEMP/serve" > "$RUNNER_TEMP/serve.log" 2>&1 &
           for _ in $(seq 1 20); do curl -sf -o /dev/null "http://127.0.0.1:$MANIFEST_PORT/manifest.json" && break || sleep 0.5; done
           curl -sf "http://127.0.0.1:$MANIFEST_PORT/manifest.json"
@@ -391,7 +429,8 @@ jobs:
             FLEETWRIGHT_NODE_BIN=/usr/local/bin/node \
             sh -s -- --wizard 2>&1 | tee "$RUNNER_TEMP/install.log"
           grep -q "main-9001, sha256 ok" "$RUNNER_TEMP/install.log" || { echo "::error::the release was not fetched and checked"; exit 1; }
-          if grep -qi "unbound variable\|command not found\|syntax error\|illegal option\|invalid option" "$RUNNER_TEMP/install.log"; then
+          # -E, for the reason the job above gives.
+          if grep -qiE "unbound variable|command not found|syntax error|illegal option|invalid option" "$RUNNER_TEMP/install.log"; then
             echo "::error::the installer hit a shell error on Darwin"; exit 1
           fi
           [ "$(readlink /opt/fleetwright/current)" = /opt/fleetwright/releases/main-9001 ] \
@@ -456,7 +495,7 @@ jobs:
           heals_before="$(finished)"
           hub_before="$(pid fleetwright)"; sidecar_before="$(pid fleetwright-sidecar)"
           echo "before: hub $hub_before, sidecar $sidecar_before, session pane $pane_before"
-          cp "$RUNNER_TEMP/rel-main-9002/manifest.json" "$RUNNER_TEMP/serve/manifest.json"
+          cp "$RUNNER_TEMP/serve/manifest-main-9002.json" "$RUNNER_TEMP/serve/manifest.json"
           curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
             -d '{"command":"/update --restart"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/update.json"
           grep -q '"ok":true' "$RUNNER_TEMP/update.json" || { echo "::error::/update --restart did not answer ok"; exit 1; }
@@ -509,7 +548,7 @@ jobs:
           printf 'FLEETWRIGHT_UPDATE_CONFIRM_MS=60000\n' | sudo tee -a /etc/fleetwright.env >/dev/null
           sudo launchctl kickstart -k system/network.thetech.fleetwright
           for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
-          cp "$RUNNER_TEMP/rel-main-9003/manifest.json" "$RUNNER_TEMP/serve/manifest.json"
+          cp "$RUNNER_TEMP/serve/manifest-main-9003.json" "$RUNNER_TEMP/serve/manifest.json"
           TOKEN="$(sudo cat /var/lib/fleetwright/api-token)"
           curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
             -d '{"command":"/update --restart"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/broken.json"
