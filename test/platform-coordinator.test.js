@@ -50,8 +50,10 @@ test('a box’s platform reaches the phones as it said it, and a box that said n
   assert.equal('platform' in health('empty'), false);
 });
 
-test('a reboot or system upgrade a box says it cannot take from the fleet is refused and not sent; one that has not said is asked', async () => {
-  const { sent, ask } = fleet({ mac: MAC, old: undefined, linux: { os: 'linux', reboot: 'available', systemUpgrades: 'available' } });
+test('a reboot or system upgrade a box says it cannot take from the fleet is refused and not sent; one that has not said, wholly or in part, is asked', async () => {
+  // `partial` names its system and nothing else: a field it left out is
+  // cannot tell, never "unavailable", so it is asked like any box.
+  const { sent, ask } = fleet({ mac: MAC, old: undefined, linux: { os: 'linux', reboot: 'available', systemUpgrades: 'available' }, partial: { os: 'darwin' } });
   const reboot = await ask('reboot', 'mac');
   assert.equal(reboot.error?.code, 'platform_unavailable');
   assert.match(String(reboot.text), /^mac is a Mac, and rebooting it from the fleet is not available on macOS/);
@@ -63,9 +65,9 @@ test('a reboot or system upgrade a box says it cannot take from the fleet is ref
   assert.deepEqual(sent, []);
   // Everything else a Mac takes as before, and so do the others.
   assert.equal((await ask('update', 'mac')).ok, true);
-  for (const host of ['old', 'linux']) {
+  for (const host of ['old', 'linux', 'partial']) {
     assert.equal((await ask('reboot', host)).ok, true);
     assert.equal((await ask('upgrade', host)).ok, true);
   }
-  assert.deepEqual(sent, ['update@mac', 'reboot@old', 'upgrade@old', 'reboot@linux', 'upgrade@linux']);
+  assert.deepEqual(sent, ['update@mac', 'reboot@old', 'upgrade@old', 'reboot@linux', 'upgrade@linux', 'reboot@partial', 'upgrade@partial']);
 });

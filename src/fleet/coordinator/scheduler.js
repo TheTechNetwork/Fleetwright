@@ -1304,14 +1304,19 @@ function unsandboxed(hosts, verb) {
     const said = notContained(h);
     return `${h.hostId} ${said ? together(said.map((s) => s.short)) : 'says its sessions are not contained'}`;
   });
-  // A box with nothing to set (`platform`) is opened by no naming of it.
-  const unfixable = hosts.some((h) => h.health?.sandboxed === false && notContained(h)?.some((s) => s.fix === null));
+  // A box with nothing to set (`platform`) is opened by no naming of it, and
+  // when that is every box, naming one is not offered as a way on at all.
+  const unfixable = (/** @type {any} */ h) => h.health?.sandboxed === false && Boolean(notContained(h)?.some((s) => s.fix === null));
+  const none = hosts.every(unfixable);
+  const some = !none && hosts.some(unfixable);
   return {
     kind: 'refused',
     code: 'unsandboxed',
     reason:
       `No machine that could take this would contain a member\u2019s session: ${each.join('; ')}. ` +
-      `Only this fleet\u2019s admin can ${doing} on those; naming one says what${unfixable ? ', if anything,' : ''} would open it to everyone it acts for.`,
+      (none
+        ? `Only this fleet\u2019s admin can ${doing} on those.`
+        : `Only this fleet\u2019s admin can ${doing} on those; naming one says what${some ? ', if anything,' : ''} would open it to everyone it acts for.`),
   };
 }
 

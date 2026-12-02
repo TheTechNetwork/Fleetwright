@@ -194,6 +194,13 @@ test('when the boxes a member could reach do not contain a session for different
   const mac = String((await start(core, carol, { preferLabels: 'linux' })).text);
   assert.match(mac, /ops-box has no sandbox on its operating system/);
   assert.match(mac, /naming one says what, if anything, would open it/);
+
+  // Every one a Mac: nothing opens any of them, so naming one is not offered.
+  core.registry.recordHealth('bob-box', { ...core.registry.hosts.get('bob-box').health, sandboxedWhy: 'platform', sandboxedAlso: [] });
+  const macs = String((await start(core, carol, { preferLabels: 'linux' })).text);
+  assert.match(macs, /bob-box has no sandbox on its operating system/);
+  assert.match(macs, /Only this fleet’s admin can start work on those\.$/);
+  assert.doesNotMatch(macs, /naming one/);
   assert.deepEqual(delivered, []);
 });
 
