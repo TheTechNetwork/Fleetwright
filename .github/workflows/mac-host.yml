@@ -330,11 +330,23 @@ jobs:
           { printf "if (process.argv.includes('serve')) { console.error('main-9003 cannot start, on purpose'); process.exit(1); }\n"; cat "$lib"; } > "$lib.new"
           mv "$lib.new" "$lib"
           (cd "$work" && tar -czf "$out/fleetwright-host-main-9003.tar.gz" fleetwright-host-main-9003)
-          sha="$(sha256sum "$out/fleetwright-host-main-9003.tar.gz" | cut -d' ' -f1)"
+          # EVERY FIELD OF THE MANIFEST THAT DESCRIBES THE FILE, read off the
+          # repacked tarball itself: tools/build-host-package.mjs writes
+          # `sha256` and `bytes` from the bytes it packed (`file` keeps its
+          # name), and the hub refuses a download whose size or digest
+          # disagrees (src/core/release.js, verifyDownload). Rewriting the hash
+          # alone left a stale `bytes`, and main-9003 was refused as a bad
+          # download instead of being installed and put back.
           node -e '
-            const fs = require("fs"); const f = process.argv[1];
-            const m = JSON.parse(fs.readFileSync(f, "utf8")); m.sha256 = process.argv[2];
-            fs.writeFileSync(f, JSON.stringify(m, null, 2) + "\n");' "$out/manifest-main-9003.json" "$sha"
+            const fs = require("fs"); const crypto = require("crypto");
+            const [f, tarball] = process.argv.slice(1);
+            const bytes = fs.readFileSync(tarball);
+            const m = JSON.parse(fs.readFileSync(f, "utf8"));
+            m.sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+            m.bytes = bytes.length;
+            fs.writeFileSync(f, JSON.stringify(m, null, 2) + "\n");
+            console.log(`main-9003 repacked: ${m.bytes} bytes, sha256 ${m.sha256}`);' \
+            "$out/manifest-main-9003.json" "$out/fleetwright-host-main-9003.tar.gz"
           ls -l "$out"
       - uses: actions/upload-artifact@v7.0.2
         with:
