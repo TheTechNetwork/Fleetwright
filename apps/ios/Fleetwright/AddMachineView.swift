@@ -43,6 +43,10 @@ struct AddMachineView: View {
     @State private var runnerRepo: String?
     @State private var runnersAnswered = false
 
+    /// The account field's name, written once: shown above the field and given
+    /// to it as its own label, which inside a Form iOS only reads aloud.
+    private let accountLabel = "Account on the machine"
+
     private var formattedPin: String {
         pin.count == 6 ? "\(pin.prefix(3)) \(pin.suffix(3))" : pin
     }
@@ -69,10 +73,24 @@ struct AddMachineView: View {
                 // FOR EVERY MACHINE, Linux or a Mac: the account is the
                 // installer's to check on the machine, where it can see
                 // whether one by that name exists.
-                TextField("Account on the machine", text: $runAs, prompt: Text("The account that installs it"))
-                    .fleetField()
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                //
+                // ITS NAME IS ABOVE IT, VISIBLE. A TextField's own title is
+                // not drawn inside a Form, so the field showed only its
+                // placeholder, which goes the moment somebody types. The words
+                // sit over the field as this app's other fields have theirs
+                // (RunnersFromPhone, ClaudeSetup), in one row with it so the
+                // row's hairline does not part them, and are hidden from
+                // VoiceOver, which reads the field's own label.
+                VStack(alignment: .leading, spacing: Design.Space.hair) {
+                    Text(accountLabel)
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.ink)
+                        .accessibilityHidden(true)
+                    TextField(accountLabel, text: $runAs, prompt: Text("The account that installs it"))
+                        .fleetField()
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
                 Text("Optional. Name a standard account made for this machine, and sessions there run as it instead of as you. It must already exist there.")
                     .fleetType(.label)
                     .foregroundStyle(Design.Palette.inkDim)

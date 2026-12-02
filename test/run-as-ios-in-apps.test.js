@@ -74,10 +74,15 @@ test('the field sits under Temporary and above the button, says what it is for, 
   // The Mac's sentence stays first (test/mac-box-ios-in-apps.test.js); the
   // account belongs to the code being made, so it comes before the button.
   const toggle = ADD.indexOf('Toggle("Temporary machine (CI runner)"');
-  const field = ADD.indexOf(`TextField("${WORDS.label}", text: $runAs, prompt: Text("${WORDS.prompt}"))`);
+  const field = ADD.indexOf(`TextField(accountLabel, text: $runAs, prompt: Text("${WORDS.prompt}"))`);
   const button = ADD.indexOf('Button("New pairing code")');
   assert.ok(toggle > ADD.indexOf('Text(MacWords.addMachine)'), 'MacWords.addMachine is no longer first');
   assert.ok(toggle < field && field < button, 'Account on the machine is not between Temporary and New pairing code');
+  // ITS NAME IS DRAWN, above it. A TextField's title is not shown inside a
+  // Form on iOS, so without this the field is a placeholder that goes the
+  // moment somebody types. One string, for the words and the field's label.
+  assert.match(ADD, new RegExp(`private let accountLabel = "${lit(WORDS.label)}"`));
+  assert.match(ADD, /VStack\(alignment: \.leading, spacing: Design\.Space\.hair\) \{\s*Text\(accountLabel\)\s*\.fleetType\(\.label\)\s*\.foregroundStyle\(Design\.Palette\.ink\)\s*\.accessibilityHidden\(true\)\s*TextField\(accountLabel, /, 'the field’s name is not drawn above it');
   // An account name, so no capital or correction put in by the keyboard.
   assert.match(ADD.slice(field, button), /\.fleetField\(\)\s*\.textInputAutocapitalization\(\.never\)\s*\.autocorrectionDisabled\(\)/);
   // The helper in the quiet tone, the refusal in the bad one.
