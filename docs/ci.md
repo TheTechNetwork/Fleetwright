@@ -134,8 +134,13 @@ What it proves, in order:
 - **An update from the app.** `/update --restart` through the hub's own API
   moves `current`, both daemons come back with new processes, the reply says
   the watchdog would put the old release back, and a session the hub started
-  is still running in the same process. The root half the hub started then
-  writes its last line to `/var/log/fleetwright-migrate.log` with exit 0,
+  is still running in the same process. Before it starts that session the
+  job waits up to about five minutes for the box's load gate to take it,
+  because a freshly booted macOS runner is briefly very busy (a load of 71 on
+  3 cores was seen); if it is still that busy, the job raises
+  `FLEETWRIGHT_MAX_LOAD_PER_CORE` for its own box for that run only and says
+  so with a notice. The product's default is unchanged. The root half the
+  hub started then writes its last line to `/var/log/fleetwright-migrate.log` with exit 0,
   which is the check that `AbandonProcessGroup` works: without it launchd
   would end the helper when the installer restarts the hub.
 - **The root half on its own.** `sudo -n` the helper, as the service user
