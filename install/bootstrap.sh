@@ -128,7 +128,7 @@ for arg in "$@"; do [ "$arg" = "--from-source" ] && SOURCE=1 && ASKED_SOURCE=1; 
 # core.fsmonitor, and then their install/install.sh — with git trusting a
 # repository owned by the account that ran sudo. And on a converted box this
 # is not a person's choice: the repair the hub prints for a stale helper is
-# `curl …/install | sudo sh -s -- --repair`.
+# `curl …/install | sudo /bin/sh -s -- --repair`.
 #
 # So as root a checkout is used only when root owns it outright: root's every
 # directory from / down to it (a sticky one on the way tolerated, as /tmp is,
@@ -266,7 +266,7 @@ if [ "$SOURCE" = 0 ]; then
   curl $CURL_Q -fsSL "$MANIFEST" -o "$WORK/manifest.json" \
     || die "could not fetch the manifest at $MANIFEST.
        A fork or a mirror can say where its releases are:
-           curl -fsSL ... | FLEETWRIGHT_MANIFEST=https://host/path/manifest.json sudo sh"
+           curl -fsSL ... | FLEETWRIGHT_MANIFEST=https://host/path/manifest.json sudo /bin/sh"
 
   # sed, because this is sh with no jq. The manifest is ours, one key per
   # line, written by tools/build-host-package.mjs; the same three expressions

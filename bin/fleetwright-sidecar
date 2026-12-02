@@ -668,7 +668,9 @@ async function afterEnrol() {
 async function afterEnrolOnMac() {
   const label = 'network.thetech.fleetwright-sidecar';
   const plist = `/Library/LaunchDaemons/${label}.plist`;
-  const probe = spawnSync('launchctl', ['print', `system/${label}`], { encoding: 'utf8' });
+  // Apple's tools by their paths: nothing this runs, as root or through sudo,
+  // is looked up on a PATH whose first directory may be the account's.
+  const probe = spawnSync('/bin/launchctl', ['print', `system/${label}`], { encoding: 'utf8' });
   const running = !probe.error && probe.status === 0 && /^\s*state = running\s*$/m.test(probe.stdout || '');
   const step = enrolNextStep({
     unitInstalled: existsSync(plist) && !probe.error,
@@ -697,8 +699,8 @@ async function afterEnrolOnMac() {
   const args = ['bootstrap', 'system', plist];
   // inherit, so a sudo password prompt is visible and answerable.
   const started = asRoot
-    ? spawnSync('launchctl', args, { stdio: 'inherit' })
-    : spawnSync('sudo', ['launchctl', ...args], { stdio: 'inherit' });
+    ? spawnSync('/bin/launchctl', args, { stdio: 'inherit' })
+    : spawnSync('/usr/bin/sudo', ['/bin/launchctl', ...args], { stdio: 'inherit' });
   console.log(started.status === 0 ? 'started — tail -f /var/log/fleetwright-sidecar.log' : `could not start it.  ${startCommand('darwin')}`);
 }
 

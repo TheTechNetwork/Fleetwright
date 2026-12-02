@@ -274,7 +274,7 @@ function plantedTools(t) {
   const ran = path.join(dir, 'ran');
   writeFileSync(ran, '');
   chmodSync(ran, 0o666);
-  for (const name of ['uname', 'runuser', 'getent', 'loginctl', 'tmux', 'curl', 'sudo', 'sha256sum', 'tar', 'bash']) {
+  for (const name of ['uname', 'runuser', 'getent', 'loginctl', 'tmux', 'curl', 'sudo', 'sha256sum', 'tar', 'bash', 'launchctl', 'node', 'pmset']) {
     // uname answers Darwin, as a planted one would to steer the branch.
     writeFileSync(path.join(dir, name), `#!/bin/sh\necho ${name} >> "${ran}"\n${name === 'uname' ? 'echo Darwin' : 'exit 1'}\n`);
     chmodSync(path.join(dir, name), 0o755);
@@ -423,4 +423,25 @@ test('a Mac’s plist takes only plain path characters, so nothing in a value is
   for (const bad of ['/x<y', '/a&b', '/a|w /etc/sudoers.d/x', '/a\\b', '/a\nb', '/Users/John Smith/bin']) {
     assert.equal(allowed(bad), false, JSON.stringify(bad));
   }
+});
+
+test('the uninstaller on a Mac pins root’s PATH and HOME before its first command', (t) => {
+  // A Mac keeps no root-owned copy of the release, so uninstall.sh runs as
+  // root out of `current`, under sudo's kept PATH. Its own preamble is run
+  // here — the whole file would uninstall this machine — with the Darwin
+  // branch forced and planted tools first on the caller's PATH, and then the
+  // names the rest of the script runs, each of which must be Apple's.
+  const planted = plantedTools(t);
+  const un = readFileSync(path.join(ROOT, 'install', 'uninstall.sh'), 'utf8');
+  const preamble = un.slice(0, un.indexOf('set -euo pipefail\n'));
+  assert.ok(preamble.length > 0, 'the preamble moved');
+  const r = spawnSync('/bin/bash', ['-c', `${preamble}
+printf 'HOME=%s\\n' "$HOME"
+for c in uname launchctl node pmset curl tar sudo sha256sum getent loginctl; do "$c" --version >/dev/null 2>&1 || true; done`], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${planted.dir}:${process.env.PATH}`, HOME: '/home/somebody', FLEETWRIGHT_UNINSTALL_PLATFORM: 'darwin' },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(planted.ran(), [], 'root ran a tool off the caller’s PATH');
+  assert.match(r.stdout, /^HOME=\/var\/root$/m);
 });

@@ -930,10 +930,15 @@ if [ "$PLATFORM" = macos ] && [ "$GRANT_ONLY" != 1 ]; then
   # no SUDO_USER and no plist yet, so that account was root: the hub, every
   # session and every credential on the box, as root. Said before anything
   # is written, with the account to use. FLEETWRIGHT_USER=root is the same.
+  #
+  # AN ADMINISTRATOR'S, because only an administrator can sudo on a Mac: a
+  # standard account cannot run the line at all. A box meant to run as a
+  # standard account is installed by an administrator naming it, and every
+  # later run reads it back from the plist (unit_user).
   if [ "$RUN_USER" = root ]; then
     die "this would run the box as root, because the install line was run from root's own shell. Nothing was changed.
-       Run the line from the account this Mac will run as (a person's own account, or a standard
-       account made for the box), in its own Terminal, with sudo as the line has it."
+       Run the line in an administrator account's own Terminal, with sudo as the line has it.
+       To run the box as a separate standard account, name it after sudo: FLEETWRIGHT_USER=<account>"
   fi
 fi
 
@@ -4222,7 +4227,7 @@ for pair in fleetwright:fleetwright fw:fleetwright \
       else
         printf '  echo %s >&2\n' "$(sq "$link: not as root on this box. Its code is $tree, which $RUN_USER can change, and ${ROOT_WHY:-root has no copy of $cli}.")"
         if [ "$PLATFORM" = macos ]; then
-          printf '  echo %s >&2\n' "$(sq "  As $RUN_USER it runs as usual. What needs root on a Mac is the install line the app shows, run again from $RUN_USER's account: it fetches and checks the release itself.")"
+          printf '  echo %s >&2\n' "$(sq "  As $RUN_USER it runs as usual. As root on a Mac, re-run the install line the app shows, from an administrator account: it keeps $RUN_USER, and fetches and checks the release itself.")"
         elif [ -n "$ROOT_NODE$ROOT_TREE" ] || [ "$SIDECAR_STORE" != 1 ]; then
           printf '  echo %s >&2\n' "$(sq "  A verified install makes root's copy: sudo /usr/local/sbin/fleetwright-migrate, the one-liner, or apt.")"
         else
@@ -4696,7 +4701,7 @@ if [ "$WIZARD" = yes ]; then
             ok "$1 running"
             return 0
           fi
-          warn "$1 failed to start — see above, then: sudo launchctl print $label"
+          warn "$1 failed to start — see above, then: sudo /bin/launchctl print $label"
           return 1
         fi
         systemctl daemon-reload >/dev/null 2>&1 || true
@@ -4975,7 +4980,7 @@ if [ "$UPGRADE" = 1 ] && [ "$CHECK_ONLY" != 1 ]; then
       if launchd_reload "$unit"; then
         ok "$unit restarted, on the new code"
       else
-        warn "$unit did not come back — sudo launchctl print $label"
+        warn "$unit did not come back — sudo /bin/launchctl print $label"
       fi
       continue
     fi
@@ -5089,7 +5094,7 @@ if [ "$PLATFORM" = macos ] && command -v pmset >/dev/null 2>&1; then
     printf '  After %s idle minutes it sleeps, and while it is asleep its sessions stop and\n' "$MAC_SLEEP"
     printf '  the fleet sees it offline. This installer does not change power settings.\n'
     printf '  To keep it awake on power:\n'
-    printf '      sudo pmset -c sleep 0\n'
+    printf '      sudo /usr/bin/pmset -c sleep 0\n'
   fi
 fi
 
@@ -5138,7 +5143,7 @@ if [ -n "$LEGACY_RUNNING" ] && [ "$CHECK_ONLY" != 1 ]; then
       if launchd_reload "$unit"; then
         ok "$unit running — it was running before the rename"
       else
-        warn "$unit was running as $(legacy_unit_for "$unit") and did not start under its new label — sudo launchctl print system/network.thetech.$unit"
+        warn "$unit was running as $(legacy_unit_for "$unit") and did not start under its new label — sudo /bin/launchctl print system/network.thetech.$unit"
       fi
       continue
     fi
@@ -5189,7 +5194,7 @@ if [ "$WIZARD" = yes ]; then
     # is launchd_reload, and test/install-upgrade.test.js holds it there.
     if [ "$PLATFORM" = macos ]; then
       for u in fleetwright fleetwright-sidecar; do
-        printf '      sudo launchctl %s system /Library/LaunchDaemons/network.thetech.%s.plist\n' bootstrap "$u"
+        printf '      sudo /bin/launchctl %s system /Library/LaunchDaemons/network.thetech.%s.plist\n' bootstrap "$u"
       done
     else
       printf '      systemctl enable --now fleetwright fleetwright-sidecar\n'
@@ -5266,7 +5271,7 @@ elif [ "$UPGRADE" = 1 ] || [ "$HAD_PREVIOUS" = 1 ]; then
   fi
   printf '\n  Check it:\n'
   if [ "$PLATFORM" = macos ]; then
-    printf '      sudo launchctl print system/network.thetech.fleetwright\n'
+    printf '      sudo /bin/launchctl print system/network.thetech.fleetwright\n'
   else
     printf '      systemctl status fleetwright fleetwright-sidecar\n'
   fi

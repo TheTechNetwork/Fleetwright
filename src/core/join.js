@@ -112,8 +112,11 @@ export function rootRefusal(uid, typed, hasPin) {
   // ROOT'S COMMAND IS ROOT'S CODE), so that line would be refused. The install
   // line is root's own way in there; it carries the pin and checks the release.
   if (process.platform === 'darwin') {
+    // From an administrator: a standard account cannot sudo on a Mac, and a
+    // box that runs as one is installed by an administrator naming it.
     return 'joining writes the system\u2019s files, so it needs root. On a Mac that is the install line the app shows ' +
-      '(Add a machine), run from the account this Mac runs as: it carries the pin and fetches and checks the release itself.';
+      '(Add a machine), run from an administrator account: it carries the pin and fetches and checks the release itself. ' +
+      'To run the box as a separate standard account, name it after sudo: FLEETWRIGHT_USER=<account>.';
   }
   return `joining writes /etc and the service units, so it needs root:\n      sudo fleetwright join ${typed}${hasPin ? ' --pin …' : ''}`;
 }

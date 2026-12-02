@@ -12,7 +12,9 @@
 // plugged in, and one on its battery is better left to sleep than drained.
 
 /** The command that keeps this Mac awake on power. */
-export const PMSET_FIX = 'sudo pmset -c sleep 0';
+// By absolute path: sudo looks a bare name up on the caller's PATH, which on
+// a Mac starts with Homebrew's, a directory the box's account may own.
+export const PMSET_FIX = 'sudo /usr/bin/pmset -c sleep 0';
 
 /**
  * The idle minutes before this Mac sleeps, out of `pmset -g`, whose settings

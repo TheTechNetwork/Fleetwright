@@ -21,13 +21,14 @@
  * instruction the box gave was a command not found. A LaunchDaemon that is
  * not running is one launchd does not hold (KeepAlive restarts any it does),
  * so the start is a bootstrap of its plist — and `kickstart` would only
- * answer that the service is not loaded.
+ * answer that the service is not loaded. By absolute path: sudo looks a bare
+ * name up on the caller's PATH, which on a Mac starts with Homebrew's.
  *
  * @param {string} [platform]
  */
 export function startCommand(platform = process.platform) {
   return platform === 'darwin'
-    ? 'sudo launchctl bootstrap system /Library/LaunchDaemons/network.thetech.fleetwright-sidecar.plist'
+    ? 'sudo /bin/launchctl bootstrap system /Library/LaunchDaemons/network.thetech.fleetwright-sidecar.plist'
     : 'sudo systemctl start fleetwright-sidecar';
 }
 

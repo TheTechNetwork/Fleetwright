@@ -62,7 +62,7 @@ test('on a Mac the command that starts it is launchd’s, never systemctl, and s
   // not hold, so the start is a bootstrap of its plist.
   const r = enrolNextStep({ ...base, tty: false, platform: 'darwin' });
   assert.equal(r.kind, 'tell-start');
-  assert.match(r.text, /sudo launchctl bootstrap system \/Library\/LaunchDaemons\/network\.thetech\.fleetwright-sidecar\.plist/);
+  assert.match(r.text, /sudo \/bin\/launchctl bootstrap system \/Library\/LaunchDaemons\/network\.thetech\.fleetwright-sidecar\.plist/);
   assert.doesNotMatch(r.text, /systemctl|restart|kickstart -k/);
   assert.match(enrolNextStep({ ...base, tty: false, platform: 'linux' }).text, /sudo systemctl start fleetwright-sidecar/);
 });
