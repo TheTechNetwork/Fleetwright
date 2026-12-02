@@ -3676,6 +3676,15 @@ struct Fleet {
             let systemUpgrades: String?
             let reboot: String?
 
+            /// WRITTEN OUT, not left to synthesis: a synthesised CodingKeys is
+            /// not visible to name lookup in this type's own member
+            /// signatures, so `word` below resolved `CodingKeys` to
+            /// HostHealth's and the build failed. Encoding still synthesises
+            /// from this.
+            enum CodingKeys: String, CodingKey {
+                case os, service, selfRestart, autoRevert, sandbox, systemUpgrades, reboot
+            }
+
             /// READ OR LEFT NIL, field by field, for the reason
             /// `Waiting.System` gives: a box that sends one field in a shape
             /// this phone does not know must not cost the page the whole
@@ -3684,20 +3693,20 @@ struct Fleet {
             /// holds them (registry.js PLATFORM_WORDS) and Android reads
             /// them (parsePlatform): a word outside them is not said.
             init(from decoder: Decoder) throws {
-                let c = try? decoder.container(keyedBy: CodingKeys.self)
-                os = Self.word(c, .os, ["linux", "darwin"])
-                service = Self.word(c, .service, ["systemd", "launchd", "none"])
+                let c = try? decoder.container(keyedBy: Platform.CodingKeys.self)
+                os = Platform.word(c, .os, ["linux", "darwin"])
+                service = Platform.word(c, .service, ["systemd", "launchd", "none"])
                 selfRestart = (try? c?.decodeIfPresent(Bool.self, forKey: .selfRestart)) ?? nil
                 autoRevert = (try? c?.decodeIfPresent(Bool.self, forKey: .autoRevert)) ?? nil
-                sandbox = Self.word(c, .sandbox, Self.ability)
-                systemUpgrades = Self.word(c, .systemUpgrades, Self.ability)
-                reboot = Self.word(c, .reboot, Self.ability)
+                sandbox = Platform.word(c, .sandbox, Platform.ability)
+                systemUpgrades = Platform.word(c, .systemUpgrades, Platform.ability)
+                reboot = Platform.word(c, .reboot, Platform.ability)
             }
 
             private static let ability: Set<String> = ["available", "unavailable"]
 
             /// The box's word under `key` if it is one of `words`, else nil.
-            private static func word(_ c: KeyedDecodingContainer<CodingKeys>?, _ key: CodingKeys, _ words: Set<String>) -> String? {
+            private static func word(_ c: KeyedDecodingContainer<Platform.CodingKeys>?, _ key: Platform.CodingKeys, _ words: Set<String>) -> String? {
                 guard let said = (try? c?.decodeIfPresent(String.self, forKey: key)) ?? nil, words.contains(said) else { return nil }
                 return said
             }
