@@ -599,16 +599,21 @@ jobs:
           [ -n "$hub_after" ] && [ "$hub_after" != "$hub_before" ] || { echo "::error::the hub was not restarted"; exit 1; }
           [ -n "$sidecar_after" ] && [ "$sidecar_after" != "$sidecar_before" ] || { echo "::error::the sidecar was not restarted"; exit 1; }
           [ "$(readlink /opt/fleetwright/current)" = /opt/fleetwright/releases/main-9002 ] || { echo "::error::current is $(readlink /opt/fleetwright/current)"; exit 1; }
+          # THE ROOT HALF FIRST. Its installer re-bootstraps the hub with
+          # --repair, so anything asked of the hub before it has finished can
+          # land in that restart; asked after it, and after the hub answers
+          # again, the version and the session are what the update left behind.
+          for _ in $(seq 1 150); do [ "$(finished)" -gt "$heals_before" ] && break || sleep 2; done
+          [ "$(finished)" -gt "$heals_before" ] || { echo "::error::the root half the hub started never finished"; sudo tail -n 40 /var/log/fleetwright-migrate.log || true; exit 1; }
+          sudo tail -n 1 /var/log/fleetwright-migrate.log | grep -qx -- '--- the installer finished, exit 0' \
+            || { echo "::error::the root half the hub started failed"; sudo tail -n 40 /var/log/fleetwright-migrate.log || true; exit 1; }
+          for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
           curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
             -d '{"command":"/update --check"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/check.json" || true
           grep -q 'main-9002' "$RUNNER_TEMP/check.json" || { echo "::error::the box does not say it is on main-9002"; exit 1; }
           tmux has-session -t outlives-the-update || { echo "::error::the update ended the hub's session"; exit 1; }
           [ "$(tmux list-panes -t outlives-the-update -F '#{pane_pid}' | head -1)" = "$pane_before" ] \
             || { echo "::error::the session's process was replaced by the update"; exit 1; }
-          for _ in $(seq 1 150); do [ "$(finished)" -gt "$heals_before" ] && break || sleep 2; done
-          [ "$(finished)" -gt "$heals_before" ] || { echo "::error::the root half the hub started never finished"; sudo tail -n 40 /var/log/fleetwright-migrate.log || true; exit 1; }
-          sudo tail -n 1 /var/log/fleetwright-migrate.log | grep -qx -- '--- the installer finished, exit 0' \
-            || { echo "::error::the root half the hub started failed"; sudo tail -n 40 /var/log/fleetwright-migrate.log || true; exit 1; }
           # CLOSED BY HAND, for the reason in the job's header: no coordinator,
           # so the coordinator's half of health never comes, and the watchdog
           # would put main-9001 back ten minutes from now, in the middle of
