@@ -107,6 +107,11 @@ jobs:
           # renovate: datasource=npm depName=@anthropic-ai/claude-code
           npm install -g @anthropic-ai/claude-code@2.1.332
           claude --version
+          # WHERE A MAC'S INSTALLER LOOKS. Root's PATH there is Apple's alone,
+          # so a claude only setup-node's PATH knows is not found as root; a
+          # link where Claude Code's own installers put it is.
+          sudo mkdir -p /usr/local/bin
+          sudo ln -sf "$(command -v claude)" /usr/local/bin/claude
 
       - name: Install, the way the one-liner would with nobody watching
         env:
@@ -326,6 +331,9 @@ jobs:
           sudo chown root:wheel /usr/local /usr/local/bin /usr/local/sbin
           sudo chmod 0755 /usr/local /usr/local/bin /usr/local/sbin
           sudo install -o root -g wheel -m 0755 "$(command -v node)" /usr/local/bin/node
+          # Claude Code where a Mac's installer looks for it, since root's PATH
+          # there is Apple's alone (install.sh, the top of the file).
+          sudo ln -sf "$(command -v claude)" /usr/local/bin/claude
           /usr/local/bin/node --version
           echo "bash a fresh Mac has: $(/bin/bash --version | head -1)"
 
@@ -381,7 +389,7 @@ jobs:
             FLEETWRIGHT_COORDINATOR_URL="$FLEETWRIGHT_COORDINATOR_URL" \
             FLEETWRIGHT_ASK_NONE=1 \
             FLEETWRIGHT_NODE_BIN=/usr/local/bin/node \
-            sh -s -- --wizard | tee "$RUNNER_TEMP/install.log"
+            sh -s -- --wizard 2>&1 | tee "$RUNNER_TEMP/install.log"
           grep -q "main-9001, sha256 ok" "$RUNNER_TEMP/install.log" || { echo "::error::the release was not fetched and checked"; exit 1; }
           if grep -qi "unbound variable\|command not found\|syntax error\|illegal option\|invalid option" "$RUNNER_TEMP/install.log"; then
             echo "::error::the installer hit a shell error on Darwin"; exit 1
@@ -400,8 +408,13 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Print :AbandonProcessGroup' /Library/LaunchDaemons/network.thetech.fleetwright.plist | grep -qx true
           /usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:FLEETWRIGHT_SUPERVISOR' /Library/LaunchDaemons/network.thetech.fleetwright.plist | grep -qx launchd
           [ "$(stat -f '%Su:%Sg %Lp' /usr/local/sbin/fleetwright-migrate)" = "root:wheel 755" ] || { echo "::error::the update helper is missing or not root's"; exit 1; }
+          [ "$(stat -f '%Su:%Sg %Lp' /Library/Fleetwright/fleetwright-confirm)" = "root:wheel 755" ] || { echo "::error::the watchdog is missing or not root's"; exit 1; }
           sudo cat /private/etc/sudoers.d/fleetwright-migrate | grep -qx "$(id -un) ALL=(root) NOPASSWD: /usr/local/sbin/fleetwright-migrate \"\"" \
             || { echo "::error::the helper's sudoers rule is not the Linux one"; sudo cat /private/etc/sudoers.d/fleetwright-migrate || true; exit 1; }
+          # And what root is handed with it: a reset environment, root's HOME,
+          # Apple's PATH. Asked of sudo itself, as the account the rule names.
+          sudo cat /private/etc/sudoers.d/fleetwright-migrate | grep -q '^Defaults!/usr/local/sbin/fleetwright-migrate env_reset, always_set_home, secure_path=' \
+            || { echo "::error::the helper's sudoers file does not pin its environment"; exit 1; }
           [ "$(head -n 1 /Library/Fleetwright/release-manifest)" = "http://127.0.0.1:$MANIFEST_PORT/manifest.json" ] || { echo "::error::root has no release address"; exit 1; }
           sudo newsyslog -nv -f /etc/newsyslog.d/fleetwright.conf | tee "$RUNNER_TEMP/newsyslog.log"
           for _ in $(seq 1 30); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 1; done
@@ -417,15 +430,30 @@ jobs:
             console.log("the box says:", JSON.stringify(s.platform));' "$RUNNER_TEMP/state.json"
           fleetwright doctor | tee "$RUNNER_TEMP/doctor.log" || true
 
-      - name: An update from the app restarts both daemons onto it, and a session outlives it
+      - name: An update from the app restarts both daemons onto it, finishes its root half, and a session outlives it
+        # THE SESSION IS THE HUB'S, started with /new, so its tmux server is one
+        # the hub's daemon started — the thing AbandonProcessGroup is there to
+        # keep through a restart — and not one this step's shell owns.
+        #
+        # AND THE ROOT HALF FINISHES. The hub starts the helper and the helper's
+        # installer restarts the hub, which held the pipe the helper writes to;
+        # on a Mac the helper writes the installer's run to root's log first
+        # (fleetwright-migrate, run_installer), and this waits for its last line.
         run: |
           set -euo pipefail
           pid() { sudo launchctl print "system/network.thetech.$1" 2>/dev/null | awk '/^\tpid = / {print $3}'; }
-          tmux new-session -d -s outlives-the-update 'sleep 86400'
-          hub_before="$(pid fleetwright)"; sidecar_before="$(pid fleetwright-sidecar)"
-          echo "before: hub $hub_before, sidecar $sidecar_before"
-          cp "$RUNNER_TEMP/rel-main-9002/manifest.json" "$RUNNER_TEMP/serve/manifest.json"
+          finished() { sudo grep -c '^--- the installer finished' /var/log/fleetwright-migrate.log 2>/dev/null || echo 0; }
           TOKEN="$(sudo cat /var/lib/fleetwright/api-token)"
+          curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+            -d '{"command":"/new outlives-the-update"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/new.json"
+          grep -q '"ok":true' "$RUNNER_TEMP/new.json" || { echo "::error::the hub did not start a session"; exit 1; }
+          for _ in $(seq 1 20); do tmux has-session -t outlives-the-update 2>/dev/null && break || sleep 1; done
+          pane_before="$(tmux list-panes -t outlives-the-update -F '#{pane_pid}' | head -1)"
+          [ -n "$pane_before" ] || { echo "::error::the hub's session has no pane"; exit 1; }
+          heals_before="$(finished)"
+          hub_before="$(pid fleetwright)"; sidecar_before="$(pid fleetwright-sidecar)"
+          echo "before: hub $hub_before, sidecar $sidecar_before, session pane $pane_before"
+          cp "$RUNNER_TEMP/rel-main-9002/manifest.json" "$RUNNER_TEMP/serve/manifest.json"
           curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
             -d '{"command":"/update --restart"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/update.json"
           grep -q '"ok":true' "$RUNNER_TEMP/update.json" || { echo "::error::/update --restart did not answer ok"; exit 1; }
@@ -444,7 +472,13 @@ jobs:
           curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
             -d '{"command":"/update --check"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/check.json"
           grep -q 'main-9002' "$RUNNER_TEMP/check.json" || { echo "::error::the box does not say it is on main-9002"; exit 1; }
-          tmux has-session -t outlives-the-update || { echo "::error::the update ended a tmux session"; exit 1; }
+          tmux has-session -t outlives-the-update || { echo "::error::the update ended the hub's session"; exit 1; }
+          [ "$(tmux list-panes -t outlives-the-update -F '#{pane_pid}' | head -1)" = "$pane_before" ] \
+            || { echo "::error::the session's process was replaced by the update"; exit 1; }
+          for _ in $(seq 1 150); do [ "$(finished)" -gt "$heals_before" ] && break || sleep 2; done
+          [ "$(finished)" -gt "$heals_before" ] || { echo "::error::the root half the hub started never finished"; sudo tail -n 40 /var/log/fleetwright-migrate.log || true; exit 1; }
+          sudo tail -n 1 /var/log/fleetwright-migrate.log | grep -qx -- '--- the installer finished, exit 0' \
+            || { echo "::error::the root half the hub started failed"; sudo tail -n 40 /var/log/fleetwright-migrate.log || true; exit 1; }
           # CLOSED BY HAND, for the reason in the job's header: no coordinator,
           # so the coordinator's half of health never comes, and the watchdog
           # would put main-9001 back ten minutes from now, in the middle of
@@ -487,7 +521,7 @@ jobs:
           sudo grep -q '"actor":"auto-rollback"' /var/lib/fleetwright/restart-marker.json || { echo "::error::no restart was asked for after the revert"; exit 1; }
           for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:8790/healthz && break || sleep 2; done
           curl -sf -o /dev/null http://127.0.0.1:8790/healthz || { echo "::error::the hub did not come back on main-9002"; exit 1; }
-          tmux has-session -t outlives-the-update || { echo "::error::the revert ended a tmux session"; exit 1; }
+          tmux has-session -t outlives-the-update || { echo "::error::the revert ended the hub's session"; exit 1; }
           echo "--- installed with the phone's line, updated from the app, reverted by the watchdog ---"
 
       - name: What the box looked like, when something above failed
