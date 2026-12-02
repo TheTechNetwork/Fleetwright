@@ -130,10 +130,13 @@ test('the iOS app reads the line off the reply and shows it beside the pin, and 
   // fresh box it is the whole join.
   assert.match(IOS_CLIENT, /let install: String\?/, 'the reply\'s install field is not decoded');
   assert.match(IOS_CLIENT, /struct MintedPin \{\n\s+let code: String\n\s+let install: String\?/);
-  assert.match(IOS_VIEW, /pinInstall = minted\.install/);
+  // A code minted without the account it was sent for shows no line at all
+  // (test/run-as-ios-in-apps.test.js owns why).
+  assert.match(IOS_VIEW, /pinInstall = minted\.accountDropped \? nil : minted\.install/);
   // Shown only when the coordinator offered one — an older coordinator or one
   // with no installer gets the two-step form, never a line that would 404.
-  assert.match(IOS_VIEW, /if let install = pinInstall \{[\s\S]{0,600}?Text\(install\)[\s\S]{0,200}?\.textSelection\(\.enabled\)/);
+  // The window holds the "Runs as" line above the command as well.
+  assert.match(IOS_VIEW, /if let install = pinInstall \{[\s\S]{0,800}?Text\(install\)[\s\S]{0,200}?\.textSelection\(\.enabled\)/);
   assert.match(IOS_VIEW, /\} else \{\n\s+Text\("On that machine: fleetwright-sidecar enrol \\\(pin\)"\)/);
   // A bound pin re-keys a box that exists, on that box's page; no install line
   // for it, only the code.

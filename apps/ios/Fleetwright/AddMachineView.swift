@@ -16,6 +16,11 @@ import SwiftUI
 /// on it, which spent Actions minutes until the person came back to start a
 /// session, and it explained itself in different words from New session's,
 /// which does the same thing with the work already attached.
+///
+/// THE ACCOUNT THE MACHINE RUNS AS can be named before the code is made
+/// (RunAs), and the install line then carries it. The same field, words and
+/// checks as Android's AddMachineSheet; test/run-as-ios-in-apps.test.js reads
+/// them here.
 struct AddMachineView: View {
     let settings: Settings
 
@@ -25,6 +30,13 @@ struct AddMachineView: View {
     /// command as an environment variable, never in the URL.
     @State private var pinInstall: String?
     @State private var ephemeralPin = false
+    /// The account as typed. Blank is the default: whoever runs the line.
+    @State private var runAs = ""
+    /// The account the code on screen carries, as the reply said: the code's,
+    /// not the field's, which may have been edited since.
+    @State private var pinRunAs: String?
+    /// An account was sent and the reply did not carry it back.
+    @State private var accountDropped = false
     @State private var result = ""
     /// Where a temporary machine would come from, or nil when this fleet
     /// cannot start one. Nil until asked as well, which draws neither answer.
@@ -54,8 +66,27 @@ struct AddMachineView: View {
                         .fleetType(.label)
                         .foregroundStyle(Design.Palette.inkDim)
                 }
+                // FOR EVERY MACHINE, Linux or a Mac: the account is the
+                // installer's to check on the machine, where it can see
+                // whether one by that name exists.
+                TextField("Account on the machine", text: $runAs, prompt: Text("The account that installs it"))
+                    .fleetField()
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Text("Optional. Name a standard account made for this machine, and sessions there run as it instead of as you. It must already exist there.")
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let problem = RunAs.problem(runAs) {
+                    Text(problem)
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.bad)
+                }
+                // NOT OFFERED FOR A NAME THAT WOULD BE REFUSED (C-2); blank
+                // is never one.
                 Button("New pairing code") { Task { await mint() } }
                     .buttonStyle(.fleetPrimary)
+                    .disabled(RunAs.problem(runAs) != nil)
                 if !pin.isEmpty {
                     VStack(alignment: .leading, spacing: Design.Space.hair) {
                         Text(formattedPin)
@@ -63,6 +94,11 @@ struct AddMachineView: View {
                             .monospaced()
                             .textSelection(.enabled)
                         if let install = pinInstall {
+                            if let account = pinRunAs {
+                                Text("Runs as \(account)")
+                                    .fleetType(.label)
+                                    .foregroundStyle(Design.Palette.inkDim)
+                            }
                             // THE LINE IS THE PRODUCT. On a fresh machine this
                             // is the whole join.
                             Text("On a fresh machine, as root — installs it and joins it:")
@@ -74,10 +110,27 @@ struct AddMachineView: View {
                             Text("Already installed: fleetwright-sidecar enrol \(pin)")
                                 .fleetType(.microMono)
                                 .foregroundStyle(Design.Palette.inkDim)
+                            // Joining does not move an installed machine to
+                            // another account; only a fresh install names one.
+                            // Said only for a code that names one, as Android.
+                            if pinRunAs != nil {
+                                Text("Already installed, it keeps the account it runs as now.")
+                                    .fleetType(.label)
+                                    .foregroundStyle(Design.Palette.inkDim)
+                            }
                         } else {
                             Text("On that machine: fleetwright-sidecar enrol \(pin)")
                                 .fleetType(.microMono)
                                 .foregroundStyle(Design.Palette.inkDim)
+                            // AN OLDER FLEET LEFT THE ACCOUNT OFF, so its line
+                            // was withheld (mint): it would run as whoever
+                            // pastes it. Waiting on the person, so attention.
+                            if accountDropped {
+                                Text("Account not set: your fleet needs an update. Leave it blank to get the install command.")
+                                    .fleetType(.label)
+                                    .foregroundStyle(Design.Palette.attention)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                 }
@@ -137,11 +190,18 @@ struct AddMachineView: View {
     private func mint() async {
         pin = ""
         pinInstall = nil
+        pinRunAs = nil
+        accountDropped = false
         result = ""
         do {
-            let minted = try await Fleet(settings: settings).mintHostPin(ephemeral: ephemeralPin)
+            let minted = try await Fleet(settings: settings).mintHostPin(ephemeral: ephemeralPin, runAs: runAs)
             pin = minted.code
-            pinInstall = minted.install
+            // FAILS CLOSED. A code minted without the account it was asked
+            // for keeps its two-step form, and no install line that would
+            // make the machine run as somebody else.
+            accountDropped = minted.accountDropped
+            pinInstall = minted.accountDropped ? nil : minted.install
+            pinRunAs = minted.accountDropped ? nil : minted.runAs
         } catch {
             result = error.localizedDescription
         }
