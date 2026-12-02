@@ -45,17 +45,33 @@ jobs:
   # from the same Containerfile at the same commit with the same pins. What
   # can differ between the two is what a pin does not hold: a package Debian
   # moved in those minutes. The arm64 half is run nowhere, here or there.
+  #
+  # EACH ARCHITECTURE ON ITS OWN MACHINE. arm64 as well as amd64, because
+  # design.md's case for dialling out rather than listening is a Pi behind a
+  # NAT, and an image that only runs on x86 makes that a story rather than a
+  # deployment. It was built under QEMU on the x86 runner, and QEMU's
+  # emulation of a JIT is not exact: on 1 December 2026 the arm64 leg died
+  # in `npm install -g @anthropic-ai/claude-code` with "qemu: uncaught target
+  # signal 4 (Illegal instruction)", Node itself, nine seconds in, on the
+  # same commit, emulator and runner image that built it cleanly an hour
+  # later and forty times before. A publish that fails one run in forty for
+  # no reason in this repository is a box that does not get its fix. Each
+  # leg now builds natively, arm64 on GitHub's arm64 runner (free for a
+  # public repository), and pushes untagged, by digest; `publish` below
+  # names the pair once both have built, so either failing publishes
+  # neither.
   image:
     needs: smoke
-    runs-on: ubuntu-26.04
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7.0.1
-
-      # arm64 as well as amd64: design.md's case for dialling out rather than
-      # listening is a Pi behind a NAT, and an image that only runs on x86 makes
-      # that a story rather than a deployment. QEMU makes the arm64 leg slow;
-      # it is built once here instead of on the Pi, which is the trade.
-      - uses: docker/setup-qemu-action@v4.4.0
       - uses: docker/setup-buildx-action@v4.4.1
 
       - uses: docker/login-action@v4.8.0
@@ -64,6 +80,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A registry name is lower case, and the owner is not.
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fleetwright-session" >> "$GITHUB_OUTPUT"
 
       - id: meta
         uses: docker/metadata-action@v6.2.0
@@ -75,23 +95,26 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=long
 
-      - uses: docker/build-push-action@v7.4.0
+      - id: build-minimal
+        uses: docker/build-push-action@v7.4.0
         with:
           context: sandbox
           file: sandbox/Containerfile
-          platforms: linux/amd64,linux/arm64
-          # A pull request builds and throws it away: the point there is finding
-          # out that the Containerfile is broken, not publishing it.
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
+          platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
-          # ONE CACHE PER IMAGE. The three builds below shared the default
-          # scope, and each export replaces that scope's index, so the last
-          # build of a run (engines) was the only one whose layers the next run
-          # could find: the browser image installed Chromium again on every
-          # push. Each now keeps its own; the smoke job reads this one.
-          cache-from: type=gha,scope=session-minimal
-          cache-to: type=gha,mode=max,scope=session-minimal
+          # BY DIGEST AND UNTAGGED: this is half of an image, and `publish`
+          # gives the pair its names. A pull request builds and throws it
+          # away: the point there is finding out that the Containerfile is
+          # broken, not publishing it.
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          # ONE CACHE PER IMAGE AND ARCHITECTURE. The three builds below
+          # shared the default scope, and each export replaces that scope's
+          # index, so the last build of a run (engines) was the only one whose
+          # layers the next run could find: the browser image installed
+          # Chromium again on every push. Each now keeps its own; the smoke job
+          # reads the amd64 one of this.
+          cache-from: type=gha,scope=session-minimal-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=session-minimal-${{ matrix.arch }}
 
       # THE SAME IMAGE WITH A BROWSER IN IT, as a separate tag rather than a
       # bigger default. Nobody pays for a capability they are not using: a box
@@ -109,17 +132,17 @@ jobs:
             type=raw,value=web,enable={{is_default_branch}}
             type=sha,format=long,suffix=-web
 
-      - uses: docker/build-push-action@v7.4.0
+      - id: build-web
+        uses: docker/build-push-action@v7.4.0
         with:
           context: sandbox
           file: sandbox/Containerfile
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/${{ matrix.arch }}
           build-args: WITH_CHROMIUM=1
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta-web.outputs.tags }}
           labels: ${{ steps.meta-web.outputs.labels }}
-          cache-from: type=gha,scope=session-web
-          cache-to: type=gha,mode=max,scope=session-web
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          cache-from: type=gha,scope=session-web-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=session-web-${{ matrix.arch }}
 
       # AND THE SAME IMAGE WITH THE OTHER ENGINES IN IT (docs/engines.md):
       # Codex and OpenCode, at the versions the Containerfile pins. A third
@@ -139,17 +162,91 @@ jobs:
             type=raw,value=engines,enable={{is_default_branch}}
             type=sha,format=long,suffix=-engines
 
-      - uses: docker/build-push-action@v7.4.0
+      - id: build-engines
+        uses: docker/build-push-action@v7.4.0
         with:
           context: sandbox
           file: sandbox/Containerfile
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/${{ matrix.arch }}
           build-args: WITH_ENGINES=1
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta-engines.outputs.tags }}
           labels: ${{ steps.meta-engines.outputs.labels }}
-          cache-from: type=gha,scope=session-engines
-          cache-to: type=gha,mode=max,scope=session-engines
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          cache-from: type=gha,scope=session-engines-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=session-engines-${{ matrix.arch }}
+
+      # WHAT WAS PUSHED, for the job that names it: each variant's digest on
+      # this architecture, and the tags it gets, in a directory of its own.
+      - name: Record each variant's digest and tags
+        if: github.event_name != 'pull_request'
+        env:
+          MINIMAL: ${{ steps.build-minimal.outputs.digest }}
+          WEB: ${{ steps.build-web.outputs.digest }}
+          ENGINES: ${{ steps.build-engines.outputs.digest }}
+          MINIMAL_TAGS: ${{ steps.meta.outputs.tags }}
+          WEB_TAGS: ${{ steps.meta-web.outputs.tags }}
+          ENGINES_TAGS: ${{ steps.meta-engines.outputs.tags }}
+        run: |
+          set -eu
+          record() {
+            case "$2" in sha256:*) ;; *) echo "the $1 build reported no digest: '$2'"; exit 1 ;; esac
+            mkdir -p "$RUNNER_TEMP/digests/$1"
+            touch "$RUNNER_TEMP/digests/$1/${2#sha256:}"
+            printf '%s\n' "$3" > "$RUNNER_TEMP/digests/$1/tags"
+          }
+          record minimal "$MINIMAL" "$MINIMAL_TAGS"
+          record web "$WEB" "$WEB_TAGS"
+          record engines "$ENGINES" "$ENGINES_TAGS"
+          find "$RUNNER_TEMP/digests" -type f | sort
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: session-digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/
+          if-no-files-found: error
+          retention-days: 1
+
+  # THE NAMES, given once both architectures have built: each variant's tags
+  # on an index holding its amd64 and its arm64 digest. A variant with
+  # anything but exactly two is refused, so a box is never handed an image
+  # that has only one of its halves.
+  publish:
+    needs: image
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: session-digests-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # EVERY VARIANT IS CHECKED BEFORE ANY IS NAMED, so a variant short of a
+      # half stops the run before `latest` has moved, not after.
+      - name: Name each variant's two halves
+        run: |
+          set -eu
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fleetwright-session"
+          halves() {
+            find "$RUNNER_TEMP/digests/$1" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | grep -E '^[0-9a-f]{64}$' | sort || true
+          }
+          for variant in minimal web engines; do
+            count=$(halves "$variant" | grep -c . || true)
+            test "$count" = 2 || { echo "$variant has $count architectures built, not 2: nothing is published"; exit 1; }
+          done
+          for variant in minimal web engines; do
+            tags=()
+            while IFS= read -r tag; do [ -n "$tag" ] && tags+=(-t "$tag"); done < "$RUNNER_TEMP/digests/$variant/tags"
+            sources=()
+            for digest in $(halves "$variant"); do sources+=("$image@sha256:$digest"); done
+            docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+            docker buildx imagetools inspect "${tags[1]}"
+          done
 
   # THE IMAGE, RUNNING. Everything above this line proves the Containerfile
   # builds; nothing proved the thing it built works, and the difference is not
@@ -161,11 +258,11 @@ jobs:
   # A build is a syntax check for a container. These are the assertions a
   # session makes on its first second, made here instead of on somebody's box.
   #
-  # amd64 only and `load: true` rather than push: the arm64 leg is emulated
-  # under QEMU and takes minutes to produce an answer that cannot differ for any
-  # of this — every check below is about whether a file is present and runs, not
-  # about machine code. cache-from is the GHA cache the last run's `image` job
-  # filled, so this rebuilds only what changed since.
+  # amd64 only and `load: true` rather than push: every check below is about
+  # whether a file is present and runs, not about machine code, so a second
+  # architecture would answer the same questions twice. cache-from is the GHA
+  # cache the last run's amd64 `image` leg filled, so this rebuilds only what
+  # changed since.
   #
   # FIRST, AND THE JOB ABOVE WAITS FOR IT (it says why): it is written below
   # `image` because it was once run after it.
@@ -183,7 +280,7 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: fleetwright-session:smoke
-          cache-from: type=gha,scope=session-minimal
+          cache-from: type=gha,scope=session-minimal-amd64
 
       # --entrypoint is overridden deliberately: tini + entrypoint.sh ends by
       # exec'ing claude, which would sit waiting for a terminal nobody is
