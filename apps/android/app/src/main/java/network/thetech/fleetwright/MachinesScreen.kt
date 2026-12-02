@@ -1690,7 +1690,7 @@ private val RUN_AS_PATTERN = Regex("""^[A-Za-z_][A-Za-z0-9_.-]{0,31}$""")
 private fun runAsProblem(typed: String): String? {
     val name = typed.trim()
     if (name.isEmpty()) return null
-    if (!RUN_AS_PATTERN.matches(name)) return "Letters, digits, dot, dash and underscore, starting with a letter, up to 32."
+    if (!RUN_AS_PATTERN.matches(name)) return "Letters, digits, dot, dash and underscore, starting with a letter or underscore, up to 32."
     return when (name.lowercase()) {
         "root", "toor" -> "Not root. Name an account sessions can run as."
         "fleetwright-sidecar" -> "That account is Fleetwright's own. Name another."

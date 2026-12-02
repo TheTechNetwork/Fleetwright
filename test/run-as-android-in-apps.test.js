@@ -57,7 +57,7 @@ const WORDS = {
   label: 'Account on the machine',
   placeholder: 'The account that installs it',
   helper: 'Optional. Name a standard account made for this machine, and sessions there run as it instead of as you. It must already exist there.',
-  badName: 'Letters, digits, dot, dash and underscore, starting with a letter, up to 32.',
+  badName: 'Letters, digits, dot, dash and underscore, starting with a letter or underscore, up to 32.',
   root: 'Not root. Name an account sessions can run as.',
   sidecar: "That account is Fleetwright's own. Name another.",
   dropped: 'Account not set: your fleet needs an update. Leave it blank to get the install command.',
