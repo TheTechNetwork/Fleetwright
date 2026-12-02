@@ -25,8 +25,13 @@
   OnBootSec, so there is no RunAtLoad. And no KeepAlive: this runs, decides
   and exits, and a run that exits is not a run to restart. A Mac that was
   asleep through a tick does not catch up with a burst of them (launchd
-  coalesces missed StartInterval firings into one), and the script's own
-  uptime rule gives a Mac back from a long sleep a fresh window either way.
+  coalesces missed StartInterval firings into one), and the script measures a
+  Mac's uptime from when it last woke (kern.waketime), not from boot, so a Mac
+  back from a long sleep is given a fresh window before anything is reverted.
+
+  THE SCRIPT IS IN /Library/Fleetwright, not /usr/local/sbin as on Linux: on
+  an Intel Mac /usr/local/sbin is Homebrew's, and its owner could replace what
+  this runs. /Library is root's on every Mac.
 
   Installed only on a box that takes packaged releases — the only box where
   there is a `current` to put back and a release kept to put back to.
@@ -38,7 +43,7 @@
 
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/sbin/fleetwright-confirm</string>
+    <string>/Library/Fleetwright/fleetwright-confirm</string>
   </array>
 
   <key>UserName</key>

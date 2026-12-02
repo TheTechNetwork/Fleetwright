@@ -48,7 +48,7 @@ function onAMac(t) {
 // --- the platform block ------------------------------------------------------
 
 test('the platform block says what each operating system lets the fleet do, and only what is so', () => {
-  const both = (/** @type {string} */ p) => new Set([CONFIRM_BIN, CONFIRM_CLOCK[p === 'darwin' ? 'darwin' : 'linux']]);
+  const both = (/** @type {string} */ p) => new Set([CONFIRM_BIN[p === 'darwin' ? 'darwin' : 'linux'], CONFIRM_CLOCK[p === 'darwin' ? 'darwin' : 'linux']]);
   /** @type {Array<[string, string, Record<string, string>, Set<string>, number|undefined, object]>} */
   const cases = [
     ['a systemd box with its watchdog', 'linux', { INVOCATION_ID: 'x' }, both('linux'), undefined,
@@ -56,7 +56,7 @@ test('the platform block says what each operating system lets the fleet do, and 
     ['a Mac under the plists, with its watchdog', 'darwin', { FLEETWRIGHT_SUPERVISOR: 'launchd' }, both('darwin'), 600_000,
       { os: 'darwin', service: 'launchd', selfRestart: true, autoRevert: true, sandbox: 'unavailable', systemUpgrades: 'unavailable', reboot: 'unavailable' }],
     // A Mac installed before it had a watchdog: the script, and no clock.
-    ['a Mac with the script and no LaunchDaemon', 'darwin', { FLEETWRIGHT_SUPERVISOR: 'launchd' }, new Set([CONFIRM_BIN]), undefined,
+    ['a Mac with the script and no LaunchDaemon', 'darwin', { FLEETWRIGHT_SUPERVISOR: 'launchd' }, new Set([CONFIRM_BIN.darwin]), undefined,
       { os: 'darwin', service: 'launchd', selfRestart: true, autoRevert: false, sandbox: 'unavailable', systemUpgrades: 'unavailable', reboot: 'unavailable' }],
     // A Linux clock is not a Mac's: each looks for its own.
     ['a Mac holding only a systemd timer', 'darwin', {}, both('linux'), undefined,
@@ -173,7 +173,7 @@ test('a box whose package manager cannot be read says it cannot tell whether a r
  *
  * @param {import('node:test').TestContext} t @param {number} bootedSecondsAgo
  */
-function macWatchdog(t, bootedSecondsAgo) {
+function macWatchdog(t, bootedSecondsAgo, wokeSecondsAgo = null) {
   const base = mkdtempSync(path.join(os.tmpdir(), 'macwd-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   for (const v of ['main-1', 'main-2']) mkdirSync(path.join(base, 'releases', v), { recursive: true });
@@ -188,7 +188,12 @@ function macWatchdog(t, bootedSecondsAgo) {
     chmodSync(path.join(bin, name), 0o755);
   };
   tool('uname', 'echo Darwin');
-  tool('sysctl', `[ "$*" = "-n kern.boottime" ] || exit 1\necho "{ sec = ${boot}, usec = 52384 } Tue Dec  2 04:33:20 2026"`);
+  const wake = wokeSecondsAgo === null ? 0 : Math.floor(Date.now() / 1000) - wokeSecondsAgo;
+  tool('sysctl', [
+    `[ "$*" = "-n kern.boottime" ] && { echo "{ sec = ${boot}, usec = 52384 } Tue Dec  2 04:33:20 2026"; exit 0; }`,
+    `[ "$*" = "-n kern.waketime" ] && { echo "{ sec = ${wake}, usec = 0 } Tue Dec  2 05:00:00 2026"; exit 0; }`,
+    'exit 1',
+  ].join('\n'));
   tool('mv', `[ "$1" = -hf ] || { echo "not BSD's spelling: $1" >&2; exit 64; }\nshift\nexec /bin/mv -Tf "$@"`);
   // Armed ten minutes ago with a five-minute window, and only the hub's half
   // of the health ever arrived: past the deadline on the clock.
@@ -213,6 +218,13 @@ test('on a Mac the watchdog takes its uptime from kern.boottime, and waits a who
   const fresh = macWatchdog(t, 60);
   assert.equal(fresh.current, 'main-2', 'a Mac back from a restart is given its window');
   assert.ok(existsSync(fresh.trial), 'and the trial stays open');
+
+  // Booted an hour ago but asleep until a minute ago: kern.boottime counts the
+  // sleep, so on it alone this was reverted on the first tick after waking,
+  // before the hub had reconnected. Measured from the wake, it waits.
+  const woke = macWatchdog(t, 3600, 60);
+  assert.equal(woke.current, 'main-2', 'a Mac back from sleep is given its window');
+  assert.ok(existsSync(woke.trial));
 
   // Up an hour, past the window and the deadline: put back, through BSD's mv.
   const up = macWatchdog(t, 3600);
@@ -244,4 +256,111 @@ test('the installer and doctor print the same pmset line, and doctor reads pmset
   assert.equal(sleepMinutes(said), 1);
   assert.equal(sleepMinutes(said.replace(' sleep                1 (sleep prevented by sharingd)', ' sleep                0')), 0);
   assert.equal(sleepMinutes('pmset: command not found'), null);
+});
+
+// --- root never runs what the service user put on its PATH -----------------
+
+/**
+ * A directory of stand-ins for tools a Mac does not have, or that root must
+ * never find on the caller's PATH, each of which writes its name to `ran`
+ * when it is executed. The test then asks whether any ran.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+function plantedTools(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'planted-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  chmodSync(dir, 0o755);
+  const ran = path.join(dir, 'ran');
+  writeFileSync(ran, '');
+  chmodSync(ran, 0o666);
+  for (const name of ['uname', 'runuser', 'getent', 'loginctl', 'tmux', 'curl', 'sudo']) {
+    // uname answers Darwin, as a planted one would to steer the branch.
+    writeFileSync(path.join(dir, name), `#!/bin/sh\necho ${name} >> "${ran}"\n${name === 'uname' ? 'echo Darwin' : 'exit 1'}\n`);
+    chmodSync(path.join(dir, name), 0o755);
+  }
+  return { dir, ran: () => readFileSync(ran, 'utf8').split('\n').filter(Boolean) };
+}
+
+const isRoot = process.getuid?.() === 0;
+const nobodyId = spawnSync('id', ['-u', 'nobody'], { encoding: 'utf8' });
+const canBeNobody = isRoot && nobodyId.status === 0 && existsSync('/usr/bin/sudo') && existsSync('/usr/bin/shasum');
+
+test('the update helper on a Mac runs nothing from the caller’s PATH, uname first', { skip: !canBeNobody && 'needs root, /usr/bin/sudo, shasum and a nobody account' }, (t) => {
+  // FOUND BY A SECURITY REVIEW, AND REPRODUCED: sudo on a Mac keeps the
+  // caller's PATH, the caller is the service user, and the helper's first
+  // command, `uname`, was looked up on it — as root. Then `command -v runuser`
+  // (a Mac has none) on the same PATH, to unpack as the base's owner. The
+  // Darwin branch is forced the way sudo's env_reset cannot be told to
+  // (FLEETWRIGHT_HELPER_PLATFORM); the planted tools are first on PATH, and the
+  // run goes as far as unpacking as that owner, which is where runuser was
+  // looked for. It stops at BSD's `mv -h`, which Linux's mv does not have.
+  const planted = plantedTools(t);
+  const root = mkdtempSync(path.join(os.tmpdir(), 'machelper-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  chmodSync(root, 0o755);
+  const stage = path.join(root, 'stage', 'fleetwright-host-v2');
+  mkdirSync(path.join(stage, 'install'), { recursive: true });
+  writeFileSync(path.join(stage, 'package.json'), '{"version":"v2"}');
+  writeFileSync(path.join(stage, 'install', 'install.sh'), '#!/bin/bash\necho "installer ran $*"\n');
+  chmodSync(path.join(stage, 'install', 'install.sh'), 0o755);
+  const dist = path.join(root, 'dist');
+  mkdirSync(dist);
+  spawnSync('tar', ['-czf', path.join(dist, 'r.tar.gz'), '-C', path.dirname(stage), 'fleetwright-host-v2']);
+  const sha = spawnSync('shasum', ['-a', '256', path.join(dist, 'r.tar.gz')], { encoding: 'utf8' }).stdout.split(' ')[0];
+  writeFileSync(path.join(dist, 'manifest.json'), `{\n  "version": "v2",\n  "file": "r.tar.gz",\n  "sha256": "${sha}"\n}\n`);
+  const manifestFile = path.join(root, 'release-manifest');
+  writeFileSync(manifestFile, `file://${dist}/manifest.json\n`);
+  chmodSync(manifestFile, 0o644);
+  // A checkout, as the helper's bring-forward wants one, and a base that is
+  // the service user's (nobody's), so the unpack runs as them.
+  mkdirSync(path.join(root, 'checkout', '.git'), { recursive: true });
+  const base = path.join(root, 'base');
+  mkdirSync(base);
+  spawnSync('chown', ['nobody', base]);
+  const envFile = path.join(root, 'env');
+  writeFileSync(envFile, `FLEETWRIGHT_INSTALL_DIR=${root}/checkout\nFLEETWRIGHT_STATE_DIR=${root}/state\n`);
+  const r = spawnSync('sh', [path.join(ROOT, 'install', 'fleetwright-migrate')], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${planted.dir}:${process.env.PATH}`,
+      FLEETWRIGHT_HELPER_PLATFORM: 'darwin',
+      FLEETWRIGHT_ENV_FILE: envFile,
+      FLEETWRIGHT_RELEASE_MANIFEST_FILE: manifestFile,
+      FLEETWRIGHT_BASE: base,
+      FLEETWRIGHT_UNIT_DIR: path.join(root, 'units'),
+    },
+  });
+  const out = `${r.stdout}${r.stderr}`;
+  assert.deepEqual(planted.ran(), [], `root ran the caller's tools:\n${out}`);
+  assert.match(out, /sha256 ok/, out);
+  assert.match(out, /could not lay v2 out .* as nobody/, 'it reached the unpack as the base’s owner');
+});
+
+test('the installer on a Mac finds a home, tmux and node by Apple’s paths, never a bare name on the caller’s PATH', (t) => {
+  // The installer's own root-run names, as functions it defines: getent is
+  // glibc's and a Mac has none, so a `getent` found there was put there;
+  // tmux and node are Homebrew's, the account's to replace, reached by path
+  // and run through root_may_run.
+  const planted = plantedTools(t);
+  const sh = path.join(ROOT, 'install', 'install.sh');
+  const r = spawnSync('bash', ['-c', `
+fn() { awk -v name="$1" '$0 ~ "^"name"\\\\(\\\\) \\\\{" {p=1} p {print} p && /^}/ {exit}' "$FW_INSTALL_SH"; }
+eval "$(fn user_home)"; eval "$(fn tmux_bin)"
+PLATFORM=macos
+user_home nobody >/dev/null
+tmux_bin >/dev/null || true
+`], { encoding: 'utf8', env: { ...process.env, FW_INSTALL_SH: sh, PATH: `${planted.dir}:${process.env.PATH}` } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(planted.ran(), [], 'a Mac’s installer ran a tool off the caller’s PATH');
+
+  // And the lines that are not functions: PATH is Apple's four directories
+  // before the first command on a Mac, with nothing of the caller's after
+  // them, and the Linux-only tools are asked only on Linux.
+  const text = readFileSync(sh, 'utf8');
+  const top = text.slice(0, text.indexOf('set -euo pipefail'));
+  assert.match(top, /\[ "\$\(\/usr\/bin\/uname -s 2>\/dev\/null\)" = Darwin \]; then\n  PATH=\/usr\/bin:\/bin:\/usr\/sbin:\/sbin\n/);
+  assert.doesNotMatch(text, /^\s*(?:export )?PATH="[^"\n]*:\$PATH"/m, 'root’s PATH keeps the caller’s on the end');
+  assert.match(text, /if \[ "\$PLATFORM" = linux \] && command -v loginctl/);
 });

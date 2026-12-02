@@ -51,6 +51,34 @@
 #   NOT the payload, which is checked against the sha256 in that manifest.
 #   NOT what runs as root afterwards: the units it writes run AS THE SERVICE
 #     USER, exactly as they did before. Nothing here gives away a shell.
+
+# ON A MAC, A PATH OF ROOT'S BEFORE ANYTHING IS RUN, AND NOTHING OF THE CALLER'S.
+#
+# sudo on a Mac keeps the caller's PATH, and the caller is the service user —
+# the hub, whose PATH starts with the directories of its node, its tmux and its
+# claude (~/.local/bin among them). So the first bare command this ran as root,
+# `uname`, was whatever that account had put first on its own PATH: root at the
+# service user's request, the one thing the sudoers rule exists to rule out.
+# Found by a security review and reproduced. The sudoers line now pins a
+# secure_path for this command too (install.sh, write_migrate_sudoers), and
+# this does not lean on it: the very first thing, before any command, is a
+# fixed PATH of Apple's own directories with no tail of the caller's, asked of
+# an absolute uname. Root's HOME too: macOS's sudoers keeps the caller's, and
+# curl reads ~/.curlrc from it.
+#
+# LINUX IS UNTOUCHED, deliberately: its sudo already hands root secure_path,
+# and the deb's postinst runs this under apt's PATH, which is where a box's
+# own node is found. The override is for the tests, which drive the Darwin
+# spellings on Linux; sudo's env_reset strips it, as every override here.
+IS_MAC=0
+if [ "${FLEETWRIGHT_HELPER_PLATFORM:-}" = darwin ]; then IS_MAC=1
+elif [ -x /usr/bin/uname ] && [ "$(/usr/bin/uname -s 2>/dev/null)" = Darwin ]; then IS_MAC=1
+fi
+if [ "$IS_MAC" = 1 ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  HOME=/var/root
+  export PATH HOME
+fi
 set -eu
 
 # The box's configuration, which the service user owns (see the header): read
@@ -87,20 +115,23 @@ die()  { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 # restart the units get. And the root-owned PATH: sudo on a Mac keeps the
 # caller's, which is the hub's, Homebrew's first; root's tools come first here
 # as they do in install.sh.
-IS_MAC=0
-[ "$(uname -s 2>/dev/null || true)" = Darwin ] && IS_MAC=1
+#
+# On a Mac the owner and the mode are read with `ls` and `find`, which say the
+# same thing on BSD and GNU, so the Darwin branch runs in the tests on Linux;
+# Linux keeps the `stat -c` it had. curl is told `-q` on a Mac: no ~/.curlrc
+# of anybody's, root's HOME above notwithstanding.
 if [ "$IS_MAC" = 1 ]; then
-  PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
-  export PATH
   LINK_SWAP_FLAGS=-hf
-  file_mode()  { stat -f %Lp "$1"; }
-  file_owner() { stat -f %Su "$1"; }
+  file_mode()  { if [ -n "$(find "$1" -prune \( -perm -020 -o -perm -002 \) -print)" ]; then echo 22; else echo 0; fi; }
+  file_owner() { ls -ld "$1" | awk '{print $3}'; }
   sha256_of()  { shasum -a 256 "$1" | cut -d' ' -f1; }
+  fetch()      { curl -q "$@"; }
 else
   LINK_SWAP_FLAGS=-Tf
   file_mode()  { stat -c %a "$1"; }
   file_owner() { stat -c %U "$1"; }
   sha256_of()  { sha256sum "$1" | cut -d' ' -f1; }
+  fetch()      { curl "$@"; }
 fi
 
 # BEING ROOT IS NOT THE REQUIREMENT; BEING ABLE TO WRITE IS — the same rule
@@ -289,7 +320,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
 say "fetching $MANIFEST_URL"
-curl -fsSL "$MANIFEST_URL" -o "$WORK/manifest.json" || die "could not fetch the release manifest"
+fetch -fsSL "$MANIFEST_URL" -o "$WORK/manifest.json" || die "could not fetch the release manifest"
 
 json() { sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORK/manifest.json" | head -1; }
 VERSION="$(json version)"
@@ -337,7 +368,7 @@ fi
 
 TARBALL_URL="$(printf '%s' "$MANIFEST_URL" | sed 's|/[^/]*$||')/$FILE"
 say "fetching $TARBALL_URL"
-curl -fsSL "$TARBALL_URL" -o "$WORK/$FILE" || die "could not download the release"
+fetch -fsSL "$TARBALL_URL" -o "$WORK/$FILE" || die "could not download the release"
 
 # VERIFIED BEFORE IT IS UNPACKED, not after. A tarball that is unpacked and then
 # checked has already written whatever it contained.
@@ -394,9 +425,28 @@ fi
 # for. Neither asks a question. The installer restarts the services itself,
 # fleetwright included, and KillMode=process is what lets this helper outlive the
 # process that called it.
+#
+# ON A MAC ITS OUTPUT GOES TO A FILE FIRST (run_installer). The hub reads this
+# helper's output through a pipe, and the installer restarts the hub partway
+# through; every line written after that is a write to a pipe nobody reads,
+# and SIGPIPE ended the installer before the sidecar, the watchdog and the
+# rest were done. Written to root's log, then copied out for a hub that is
+# still there to read, the run finishes whoever stopped listening.
+INSTALL_LOG=/var/log/fleetwright-migrate.log
+run_installer() { # run_installer ARG — the verified installer, with `current` as its payload
+  if [ "$IS_MAC" != 1 ]; then
+    FLEETWRIGHT_PAYLOAD="$BASE/current" bash "$WORK/release/install/install.sh" "$1"
+    return $?
+  fi
+  rc=0
+  FLEETWRIGHT_PAYLOAD="$BASE/current" bash "$WORK/release/install/install.sh" "$1" > "$WORK/installer.log" 2>&1 || rc=$?
+  { printf '\n--- %s %s, %s\n' "$(date)" "$VERSION" "$1"; cat "$WORK/installer.log"; printf '%s\n' "--- the installer finished, exit $rc"; } >> "$INSTALL_LOG" 2>/dev/null || true
+  cat "$WORK/installer.log" 2>/dev/null || true
+  return "$rc"
+}
 if [ "$HEAL" = yes ]; then
   say "running the installer from the verified release, with --repair"
-  FLEETWRIGHT_PAYLOAD="$BASE/current" bash "$WORK/release/install/install.sh" --repair
+  run_installer --repair
   exit $?
 fi
 
@@ -413,8 +463,11 @@ fi
 # Replaced atomically, for the reason install.sh gives: a symlink that briefly
 # does not exist is a service that briefly cannot start.
 BASE_OWNER="$(file_owner "$BASE" 2>/dev/null || echo root)"
+# On a Mac there is no runuser, and a name looked for there is looked for on
+# the PATH: sudo, by its absolute path, and nothing resolved.
 as_base_owner() { # as_base_owner CMD [ARG...]
   if [ "$BASE_OWNER" = root ] || [ "$BASE_OWNER" = "$(id -un)" ]; then "$@"
+  elif [ "$IS_MAC" = 1 ]; then /usr/bin/sudo -u "$BASE_OWNER" -H -- "$@"
   elif command -v runuser >/dev/null 2>&1; then runuser -u "$BASE_OWNER" -- "$@"
   elif command -v sudo >/dev/null 2>&1; then sudo -u "$BASE_OWNER" -H -- "$@"
   else return 1; fi
@@ -461,4 +514,6 @@ say "laid out $BASE/releases/$VERSION"
 # heals a box anyway — a release has to carry a correct installer now, and CI
 # runs it (test/packaged-installer.test.js) so one that does not never ships.
 say "running the installer from the verified release"
+# Not exec'd on a Mac, for run_installer's reason; Linux's line is as it was.
+[ "$IS_MAC" = 1 ] && { run_installer --upgrade; exit $?; }
 FLEETWRIGHT_PAYLOAD="$BASE/current" exec bash "$WORK/release/install/install.sh" --upgrade

@@ -104,7 +104,7 @@ test('a launchd daemon is given a PATH that has Homebrew on it', () => {
   const fn = SH.slice(SH.indexOf('launchd_path() {'), SH.indexOf('\n}\n', SH.indexOf('launchd_path() {')));
   // The tools this installer found come first, then launchd's own defaults
   // with Homebrew ahead of them.
-  assert.match(fn, /command -v tmux/);
+  assert.match(fn, /tmux_bin/);
   assert.match(fn, /CLAUDE_BIN/);
   assert.match(fn, /\/opt\/homebrew\/bin \/usr\/local\/bin \/usr\/bin \/bin \/usr\/sbin \/sbin/);
 });

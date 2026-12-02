@@ -261,7 +261,10 @@ test('a migration uses the installer the box already has', () => {
   // script the service user could rewrite. Root now runs only what the
   // manifest's sha256 vouched for, unpacked where only root can reach.
   assert.match(mig, /FLEETWRIGHT_PAYLOAD="\$BASE\/current" exec bash "\$WORK\/release\/install\/install\.sh" --upgrade/);
-  assert.match(mig, /FLEETWRIGHT_PAYLOAD="\$BASE\/current" bash "\$WORK\/release\/install\/install\.sh" --repair/);
+  // Through run_installer, which runs exactly this on Linux and writes the
+  // run to root's log first on a Mac.
+  assert.match(mig, /FLEETWRIGHT_PAYLOAD="\$BASE\/current" bash "\$WORK\/release\/install\/install\.sh" "\$1"/);
+  assert.match(mig, /run_installer --repair/);
   assert.doesNotMatch(mig, /LOCAL_INSTALLER/, 'the checkout\u2019s installer must not run as root');
   assert.doesNotMatch(mig, /exec bash "\$BASE\/current\/install\/install\.sh"/, 'nor the one under a symlink the service user swaps');
 
@@ -599,7 +602,7 @@ test('the reporting sections cannot end the installer', () => {
   assert.match(sh, /get_env\(\) \{ # get_env FILE KEY\n\s+\[ -f "\$1" \] \|\| return 0/);
 
   // The health probe: guarded by `if`, so a failure is an empty answer.
-  assert.match(sh, /if UPGRADE_HEALTH="\$\(curl -fsS --max-time 10/);
+  assert.match(sh, /if UPGRADE_HEALTH="\$\(if \[ "\$PLATFORM" = macos \]; then curl -q -fsS --max-time 10 [^\n]*; else curl -fsS --max-time 10 /);
   assert.doesNotMatch(
     sh,
     /UPGRADE_THEIRS="\$\(curl -fsS/,

@@ -227,12 +227,19 @@ if [ "$SOURCE" = 0 ]; then
     fi
   }
 
+  # NO ~/.curlrc. sudo keeps HOME on a Mac, so as root this read the person's
+  # curl configuration — or, if a session as the box's account had left one in
+  # that home, theirs: an `insecure` and a `resolve` there, and the manifest
+  # root checks against would be one of their choosing. -q reads none. On
+  # Linux sudo resets HOME to root's, and the flag changes nothing there.
+  CURL_Q=""
+  [ "$(uname -s 2>/dev/null || true)" = Darwin ] && CURL_Q=-q
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/fleetwright-install.XXXXXX")"
   # Removed however this ends — a refusal above leaves nothing behind either.
   trap 'rm -rf "$WORK"' EXIT
   say "Fetching the release"
   printf '  from %s\n' "$MANIFEST"
-  curl -fsSL "$MANIFEST" -o "$WORK/manifest.json" \
+  curl $CURL_Q -fsSL "$MANIFEST" -o "$WORK/manifest.json" \
     || die "could not fetch the manifest at $MANIFEST.
        A fork or a mirror can say where its releases are:
            curl -fsSL ... | FLEETWRIGHT_MANIFEST=https://host/path/manifest.json sudo sh"
@@ -254,7 +261,7 @@ if [ "$SOURCE" = 0 ]; then
   esac
 
   TARBALL="${MANIFEST%/*}/$FILE"
-  curl -fsSL "$TARBALL" -o "$WORK/$FILE" || die "could not download $TARBALL"
+  curl $CURL_Q -fsSL "$TARBALL" -o "$WORK/$FILE" || die "could not download $TARBALL"
 
   # VERIFIED BEFORE IT IS UNPACKED, not after. A tarball that is unpacked and
   # then checked has already written whatever it contained.

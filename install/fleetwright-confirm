@@ -69,17 +69,31 @@ now_ms=$((now_s * 1000))
 deadline=$((ARMED_AT + WINDOW_MS))
 # /proc/uptime is seconds-since-boot; awk turns it into ms without needing bc.
 #
-# A MAC HAS NO /proc. It has the time it booted, as
+# A MAC HAS NO /proc. It has the time it booted and the time it last woke, as
 #   { sec = 1764650000, usec = 123456 } Tue Dec  2 04:33:20 2026
-# from `sysctl -n kern.boottime`, and uptime is now less that. Read on Darwin
-# only: Linux keeps exactly the line it had. Anything unreadable is 0, which is
-# "not up a full window yet" — the same answer /proc's absence gave, and the
-# side to be wrong on, because it waits rather than reverts.
+# from `sysctl -n kern.boottime` and `kern.waketime`, and what this rule means
+# by uptime is the time since the LATER of the two. A Mac's boottime counts
+# the hours it slept, so on it alone a Mac that slept through the window was
+# reverted on the first tick after waking, before its hub had reconnected —
+# the "powered off across the window" case this rule exists for, in the form
+# a Mac has it. Measured from waking, a Mac back from sleep is given a fresh
+# window exactly as a Linux box back from a power cut is. A Mac that has
+# never slept reports a waketime of 0, and boottime decides.
+#
+# Read on Darwin only: Linux keeps exactly the line it had. Anything
+# unreadable is 0, which is "not up a full window yet" — the same answer
+# /proc's absence gave, and the side to be wrong on, because it waits rather
+# than reverts.
 if [ "$(uname -s 2>/dev/null || true)" = Darwin ]; then
-  boot_s=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^{ *sec *= *\([0-9][0-9]*\).*/\1/p')
+  since() { sysctl -n "$1" 2>/dev/null | sed -n 's/^{ *sec *= *\([0-9][0-9]*\).*/\1/p'; }
+  boot_s=$(since kern.boottime)
+  wake_s=$(since kern.waketime)
+  case "$wake_s" in ''|*[!0-9]*) wake_s=0 ;; esac
   case "$boot_s" in
     ''|*[!0-9]*) uptime_ms=0 ;;
-    *) uptime_ms=$(( (now_s - boot_s) * 1000 )) ;;
+    *)
+      [ "$wake_s" -gt "$boot_s" ] && boot_s=$wake_s
+      uptime_ms=$(( (now_s - boot_s) * 1000 )) ;;
   esac
   # The same rename as below, in BSD's spelling.
   link_swap=-hf

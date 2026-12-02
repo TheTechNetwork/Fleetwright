@@ -9,6 +9,23 @@ if [ -z "${BASH_VERSION:-}" ]; then
   exit 2
 fi
 
+# ON A MAC, ROOT'S PATH IS APPLE'S DIRECTORIES AND NOTHING ELSE, FROM LINE ONE.
+#
+# sudo on a Mac keeps the caller's PATH, and on the heal the caller is the
+# service user (fleetwright-migrate, at its `sudo -n`), whose PATH starts with
+# directories it owns: Homebrew's, ~/.local/bin. Every bare name this script
+# runs as root — `sed` in the next block, `getent`, `loginctl`, a `uname` it
+# asks before it knows where it is — would be found there first. So before
+# any command, and asked of an absolute uname, a Mac's PATH is set to the four
+# directories SIP keeps root's, with no tail of anybody's. What a Mac needs
+# from elsewhere is reached by its absolute path: node and tmux through
+# root_may_run (tmux_bin, node_candidates), brew as its owner ($BREW), claude
+# as the service user. Linux is untouched: sudo there hands root secure_path.
+if [ -x /usr/bin/uname ] && [ "$(/usr/bin/uname -s 2>/dev/null)" = Darwin ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  export PATH
+fi
+
 # fleetwright installer — the whole thing, in one script.
 #
 #   curl -fsSL https://fleet.thetech.network/install | sudo sh
@@ -343,7 +360,7 @@ migrate_legacy_names() {
       ok "unit agent-fleet-confirm.$f removed — fleetwright-confirm replaces it"
     fi
   done
-  [ -n "$LEGACY_UNITS" ] && { systemctl daemon-reload >/dev/null 2>&1 || true; }
+  [ -n "$LEGACY_UNITS" ] && [ "$PLATFORM" != macos ] && { systemctl daemon-reload >/dev/null 2>&1 || true; }
 
   # STATE: moved whole, the old path a symlink, so an open file, a running
   # sidecar reading its key, and any absolute path recorded anywhere still
@@ -424,7 +441,7 @@ migrate_legacy_names() {
     ok "$f → $new"
   done
 }
-migrate_legacy_names "$@"
+# (Called below, once the platform is known: it asks which one this is.)
 
 # --- what this script is installing onto -----------------------------------
 #
@@ -476,18 +493,7 @@ if [ "$PLATFORM" = macos ]; then
   RELEASE_MANIFEST_FILE="$ROOT_ETC/release-manifest"
   SYSTEM_UPGRADE_FILE="$ROOT_ETC/system-upgrade"
   SYSTEM_REBOOT_FILE="$ROOT_ETC/system-reboot"
-  # ROOT LOOKS IN ROOT'S DIRECTORIES FIRST. sudo on a Mac keeps the caller's
-  # PATH, and that PATH starts with /opt/homebrew/bin — a directory the
-  # account that installed Homebrew owns, which is usually the account this
-  # box runs as. Every bare `curl`, `openssl`, `git` and `tmux` below would
-  # then be a program that account can replace, run as root, and on the heal
-  # it is that account that asks for the run (`sudo -n fleetwright-migrate`).
-  # The system's own come first; what is only in Homebrew is still found, and
-  # the two that are (node, tmux) are run as their owner where root may not
-  # (root_may_run). Linux is untouched: its sudo already hands root a
-  # secure_path of root's directories.
-  PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
-  export PATH
+  # (PATH was fixed to Apple's directories at the top of this file.)
 fi
 swap_link() { # swap_link NEW LINK — see LINK_SWAP_FLAGS
   mv "$LINK_SWAP_FLAGS" "$1" "$2"
@@ -505,6 +511,11 @@ file_ugmk() { # file_ugmk PATH
     stat -c '%u %g %a %F' -- "$1" 2>/dev/null
   fi
 }
+
+# The names from before the rename, moved here from above the platform block
+# because they now ask which platform this is; still before anything reads a
+# unit.
+migrate_legacy_names "$@"
 
 # MOVED DOWN, BECAUSE IT SPOKE BEFORE IT COULD SPEAK.
 #
@@ -664,6 +675,14 @@ SIDECAR_STORE=0
 # password database with, and works wherever bash does.
 user_home() {
   local u="$1" home=""
+  # A MAC FIRST, AND ONLY BY ABSOLUTE PATHS. getent is glibc's and not a Mac's,
+  # so looking for it there could only find something somebody put on the
+  # PATH; Directory Services is the answer, asked by its own path.
+  if [ "$PLATFORM" = macos ]; then
+    [ -x /usr/bin/dscl ] && home="$(/usr/bin/dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}' || true)"
+    printf '%s' "$home"
+    return 0
+  fi
   if command -v getent >/dev/null 2>&1; then
     home="$(getent passwd "$u" 2>/dev/null | cut -d: -f6 || true)"
   fi
@@ -896,10 +915,20 @@ if [ "$PLATFORM" = macos ] && [ "$GRANT_ONLY" != 1 ]; then
        Install it, then run this again:
            /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
   fi
-  # What Homebrew installs is found after root's own directories (see PATH,
-  # above), never before them.
-  if [ -n "$BREW" ]; then
-    case ":$PATH:" in *":$(dirname "$BREW"):"*) ;; *) PATH="$PATH:$(dirname "$BREW")"; export PATH ;; esac
+  # NOT added to PATH, at either end: everything Homebrew installs is the
+  # Homebrew user's, and root reaches what it needs from there by absolute
+  # path and through root_may_run, never by a bare name (see the top of this
+  # file).
+  #
+  # AND NOT AS ROOT. The LaunchDaemons run as the account this resolves to,
+  # and with the line pasted into a root shell (or after `sudo -s`) there is
+  # no SUDO_USER and no plist yet, so that account was root: the hub, every
+  # session and every credential on the box, as root. Said before anything
+  # is written, with the account to use. FLEETWRIGHT_USER=root is the same.
+  if [ "$RUN_USER" = root ]; then
+    die "this would run the box as root, because the install line was run from root's own shell. Nothing was changed.
+       Run the line from the account this Mac will run as (a person's own account, or a standard
+       account made for the box), in its own Terminal, with sudo as the line has it."
   fi
 fi
 
@@ -1846,6 +1875,16 @@ write_migrate_sudoers() {
   [ "$PLATFORM" = macos ] && dir=/private/etc/sudoers.d
   tmp="$(mktemp)"
   printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/fleetwright-migrate ""\n' "$RUN_USER" > "$tmp"
+  # AND ON A MAC, WHAT ROOT IS HANDED WITH IT. macOS's sudo keeps the caller's
+  # PATH (there is no secure_path in its sudoers) and keeps HOME (env_keep), so
+  # the helper ran with the service user's PATH and their ~/.curlrc in reach.
+  # For this one command: the environment reset, root's own HOME, and a PATH
+  # of Apple's directories. The helper sets the same itself before anything
+  # runs, so neither depends on the other. Linux's sudo already does all three
+  # by default, and its file is the one line it always was.
+  if [ "$PLATFORM" = macos ]; then
+    printf 'Defaults!/usr/local/sbin/fleetwright-migrate env_reset, always_set_home, secure_path="/usr/bin:/bin:/usr/sbin:/sbin"\n' >> "$tmp"
+  fi
   if visudo -cf "$tmp" >/dev/null 2>&1; then
     [ -d "$dir" ] || install -d -m 0755 -o root -g "$ROOT_GROUP" "$dir" || { rm -f "$tmp"; return 1; }
     install -m 0440 -o root -g "$ROOT_GROUP" "$tmp" "$dir/fleetwright-migrate"
@@ -2037,6 +2076,10 @@ node_candidates() {
   # The login shell of whoever invoked sudo — this is what picks up nvm's and
   # asdf's shell functions and shims.
   as_user 'command -v node' 2>/dev/null || true
+  # Homebrew's, by its path, on a Mac, whose PATH here is Apple's alone.
+  [ "$PLATFORM" = macos ] && for candidate in /opt/homebrew/bin/node /usr/local/bin/node; do
+    [ -x "$candidate" ] && printf '%s\n' "$candidate"
+  done
   for candidate in \
       /usr/local/bin/node /usr/bin/node /snap/bin/node \
       "$USER_HOME/.local/bin/node" "$USER_HOME/.volta/bin/node" "$USER_HOME/.asdf/shims/node" \
@@ -2232,12 +2275,22 @@ case "${NODE_BIN:-}" in
     ;;
 esac
 
+# WHERE tmux IS. On Linux, PATH, as always. On a Mac PATH is Apple's own
+# directories (the top of this file), and tmux is Homebrew's, so it is looked
+# for where Homebrew puts it; root runs it only through node_ask.
+tmux_bin() {
+  if [ "$PLATFORM" = macos ]; then
+    for c in /opt/homebrew/bin/tmux /usr/local/bin/tmux; do [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }; done
+    return 1
+  fi
+  command -v tmux
+}
 # tmux is not optional — it is what holds every session — so a missing one is
 # fixed here rather than reported.
-if ! command -v tmux >/dev/null; then
+if ! tmux_bin >/dev/null; then
   if [ "$CHECK_ONLY" = 1 ]; then
     warn "tmux is not installed — the installer would install it"
-  elif pkg_install tmux && command -v tmux >/dev/null; then
+  elif pkg_install tmux && tmux_bin >/dev/null; then
     ok "installed tmux"
   else
     die "tmux is not installed and could not be installed automatically ($(pkg_why)).
@@ -2247,7 +2300,7 @@ fi
 # Asked through node_ask, which runs it as root only where root may run it: on
 # a Mac this is Homebrew's tmux, which the account that installed Homebrew can
 # replace. On Linux it is the distribution's and nothing changes.
-command -v tmux >/dev/null && ok "tmux $(node_ask "$(command -v tmux)" -V | awk '{print $2}')"
+tmux_bin >/dev/null && ok "tmux $(node_ask "$(tmux_bin)" -V | awk '{print $2}')"
 
 # claude may legitimately be missing at this point — fleetwright can install
 # nothing for you, but it CAN log you in once it is running, so this is a
@@ -2265,6 +2318,9 @@ for candidate in "$CLAUDE_HOME/.local/bin/claude" /usr/local/bin/claude /usr/bin
   [ -x "$candidate" ] && { CLAUDE_BIN="$candidate"; break; }
 done
 [ -z "$CLAUDE_BIN" ] && CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
+# On a Mac root's PATH is Apple's alone, so the service user's own shell says
+# where its claude is; root only ever runs it as them (as_user, below).
+[ -z "$CLAUDE_BIN" ] && [ "$PLATFORM" = macos ] && CLAUDE_BIN="$(as_user 'command -v claude' 2>/dev/null | head -1 || true)"
 
 if [ -n "$CLAUDE_BIN" ]; then
   # ITS VERSION AS $RUN_USER TOO. The first place looked is ~/.local/bin, the
@@ -2780,7 +2836,16 @@ if [ "$PLATFORM" = linux ] || [ "$PLATFORM" = macos ]; then
     MANIFEST_FROM=kept
   else
     MANIFEST_FROM=seeded
-    if [ "${FLEETWRIGHT_RELEASE_SOURCE:-}" = "apt" ]; then
+    # A MAC IS NOT SEEDED, ONLY TOLD. Linux seeds a box's first record from
+    # the env file or the checkout's remote on the grounds that its helper had
+    # been reading that value anyway, so the record adds nothing to reach. A
+    # Mac never had the helper: seeding there would make the service user's
+    # file the address root fetches its installer from. So a Mac's record is
+    # what root was told (the one-liner passes the manifest it verified), or
+    # empty, and the helper refuses an empty one in words.
+    if [ "$PLATFORM" = macos ]; then
+      ROOT_MANIFEST=""
+    elif [ "${FLEETWRIGHT_RELEASE_SOURCE:-}" = "apt" ]; then
       ROOT_MANIFEST=""
     elif [ -n "$ENV_MANIFEST" ]; then
       ROOT_MANIFEST="$ENV_MANIFEST"
@@ -2897,11 +2962,12 @@ fi
 # Homebrew and usually the account this box runs as: a helper there is one
 # they can rename away and replace, and the rule would run their file as root.
 # So on a Mac the directory is asked first (run_user_can_alter: the path and
-# the directory itself), and where it is theirs the rule is not written and
+# the directory itself — or, where it does not exist yet, whether its parent
+# is theirs to make it in), and where it is theirs the rule is not written and
 # the run says why. Linux's /usr/local/sbin is root's and is not asked.
 MIGRATE_SAFE=1
 if [ "$PLATFORM" = macos ] && [ "$CHECK_ONLY" != 1 ] && [ "$RUN_USER" != root ] \
-   && [ -d /usr/local/sbin ] && run_user_can_alter /usr/local/sbin notree; then
+   && run_user_can_alter /usr/local/sbin notree; then
   MIGRATE_SAFE=0
   warn "/usr/local/sbin can be changed by $RUN_USER (Homebrew's, on an Intel Mac), so the update helper is not"
   warn "  installed there and the app cannot run root's half of an update: each update needs, on the box,"
@@ -3182,7 +3248,7 @@ unit_entry() { # unit_entry NAME
 # its units name absolute paths and read the env file.
 launchd_path() {
   local out="" d tool
-  for tool in "${UNIT_NODE_BIN:-$NODE_BIN}" "$(command -v tmux 2>/dev/null || true)" "${CLAUDE_BIN:-}"; do
+  for tool in "${UNIT_NODE_BIN:-$NODE_BIN}" "$(tmux_bin 2>/dev/null || true)" "${CLAUDE_BIN:-}"; do
     [ -n "$tool" ] || continue
     d="$(dirname "$tool")"
     case ":$out:" in *":$d:"*) ;; *) out="${out:+$out:}$d" ;; esac
@@ -3234,6 +3300,20 @@ install_unit() { # install_unit NAME
       protect_home="ProtectHome=read-only"
       [ "$1" = fleetwright-sidecar ] && warn "$udir or $unode is under a home directory, so the sidecar's unit keeps ProtectHome=read-only" ;;
   esac
+  # A PLIST IS XML, AND ROOT'S. Each value below is written into it as text,
+  # and on a Mac several come from places the service user names: the
+  # directory of a claude found on their PATH, a node under ~/.nvm. A `<` or
+  # `&` in one is markup in a LaunchDaemon root loads — a key added, a program
+  # changed. Such a path is refused rather than escaped: nobody needs one,
+  # and a name built to contain them is the case this is for.
+  if [ "$PLATFORM" = macos ]; then
+    local v
+    for v in "$RUN_USER" "$SIDECAR_USER" "$uentry" "$DIR" "$udir" "$unode" "$(launchd_path)" "${STATE_DIR:-}" "$FLEET_BASE"; do
+      case "$v" in *'<'*|*'>'*|*'&'*)
+        die "$1's plist would carry \"$v\", and <, > and & are markup in a plist root loads. Move it to a path without them and run this again. Nothing was written for $1." ;;
+      esac
+    done
+  fi
   sed -e "s|__USER__|$RUN_USER|g" \
       -e "s|__SIDECAR_USER__|$SIDECAR_USER|g" \
       -e "s|^ProtectHome=yes$|$protect_home|" \
@@ -3455,11 +3535,15 @@ if [ -n "${UNIT_DIR_SAVED:-}" ]; then DIR="$UNIT_DIR_SAVED"; unset UNIT_DIR_SAVE
 # /proc/uptime. Before this a Mac had no watchdog at all, and an update reply
 # that said one would put the release back was a claim with nothing behind it.
 # Loaded where the Linux timer is armed, below.
+#
+# IN /Library/Fleetwright, NOT /usr/local/sbin: on an Intel Mac that is
+# Homebrew's, whose owner could then replace what the watchdog runs. /Library
+# is root's on every Mac (ROOT_ETC), and the plist names this path.
 if [ "$PACKAGED" = 1 ] && [ "$PLATFORM" = macos ] && [ "$CHECK_ONLY" != 1 ]; then
   CONFIRM_SRC="$SELF_DIR"
   if [ -f "$CONFIRM_SRC/install/fleetwright-confirm" ] && [ -f "$CONFIRM_SRC/install/fleetwright-confirm.plist" ]; then
-    [ -d /usr/local/sbin ] || install -d -m 0755 -o root -g "$ROOT_GROUP" /usr/local/sbin
-    install -m 0755 -o root -g "$ROOT_GROUP" "$CONFIRM_SRC/install/fleetwright-confirm" /usr/local/sbin/fleetwright-confirm
+    install -d -m 0755 -o root -g "$ROOT_GROUP" "$ROOT_ETC"
+    install -m 0755 -o root -g "$ROOT_GROUP" "$CONFIRM_SRC/install/fleetwright-confirm" "$ROOT_ETC/fleetwright-confirm"
     install_unit fleetwright-confirm
     ok "commit-confirm watchdog installed (reverts an update that cannot prove itself)"
   fi
@@ -3566,7 +3650,8 @@ fi
 
 # The tmux server must outlive the login session that spawned it, or every
 # session dies when the operator logs out.
-if command -v loginctl >/dev/null; then
+# Linux's: a Mac has no loginctl, and its LaunchDaemons outlive every login.
+if [ "$PLATFORM" = linux ] && command -v loginctl >/dev/null; then
   loginctl enable-linger "$RUN_USER" >/dev/null 2>&1 && ok "lingering enabled for $RUN_USER" \
     || warn "could not enable lingering for $RUN_USER — sessions may not survive logout"
 fi
@@ -3875,6 +3960,21 @@ if [ "$PACKAGED" = 1 ]; then
   ok "bundled — no npm install on this box"
 else
 NPM_BIN="$(command -v npm 2>/dev/null || true)"
+# A MAC'S CHECKOUT IS NPM'D AS ITS OWNER. Root's PATH there is Apple's alone,
+# and npm is Homebrew's or a version manager's — the service user's to
+# replace — so it is found in their shell and run as them (npm_in_dir). The
+# checkout is theirs already; nothing here needs root.
+[ -z "$NPM_BIN" ] && [ "$PLATFORM" = macos ] && NPM_BIN="$(as_user 'command -v npm' 2>/dev/null | head -1 || true)"
+npm_in_dir() { # npm_in_dir ARG... — npm in $DIR: root's on Linux, as $RUN_USER on a Mac
+  if [ "$PLATFORM" = macos ]; then
+    # npm starts `#!/usr/bin/env node`, and the PATH it inherits from here is
+    # Apple's alone, so the node this run chose goes first on it — as them.
+    run_as_user /usr/bin/env PATH="$(dirname "${NODE_BIN:-/usr/bin/node}"):/usr/bin:/bin:/usr/sbin:/sbin" \
+      /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$DIR" "$NPM_BIN" "$@"
+  else
+    (cd "$DIR" && "$NPM_BIN" "$@")
+  fi
+}
 if [ -z "$NPM_BIN" ]; then
   # Debian ships npm separately from nodejs, so a box that got node from
   # `pkg_install nodejs` above very often has no npm at all.
@@ -3900,13 +4000,13 @@ else
   # FLEETWRIGHT_PAYLOAD (above) used to let them steer a heal down this branch
   # in `current`. The two runtime dependencies, jose and oauth4webapi, are
   # plain JavaScript with no install step, so nothing is lost by it.
-  if (cd "$DIR" && "$NPM_BIN" ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null 2>&1) \
-     || (cd "$DIR" && "$NPM_BIN" install --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null 2>&1); then
+  if npm_in_dir ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null 2>&1 \
+     || npm_in_dir install --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null 2>&1; then
     # Owned by the service user, so `/update` can rewrite it after a pull that
     # changes a dependency. Root-owned node_modules is the same class of bug as
     # the root-owned .git objects the block below exists for.
     chown -Rh "$RUN_USER" "$DIR/node_modules" 2>/dev/null || true
-    ok "installed $(cd "$DIR" && "$NPM_BIN" ls --omit=dev --depth=0 2>/dev/null | grep -c '^[├└]' || echo '?') runtime dependencies"
+    ok "installed $(npm_in_dir ls --omit=dev --depth=0 2>/dev/null | grep -c '^[├└]' || echo '?') runtime dependencies"
   else
     warn "npm install failed in $DIR — the sidecar on this box will not start.
        Run it by hand and read the error:  cd $DIR && npm install --omit=dev"
@@ -4037,11 +4137,20 @@ fi
 # tree to send anybody to; the line below says so instead of implying a
 # boundary.
 sq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+#
+# A PACKAGED MAC TOO, which this said was a checkout and is not any more: the
+# phone's line puts it on releases, `current` is the service user's to
+# rewrite, and the box prints `sudo fleetwright doctor --repair`. A Mac has no
+# root-owned store, so its wrapper is always the refusal, in a Mac's words
+# (re-run the install line, which is root's own verified copy). And the
+# sidecar's command with it, which on a Mac runs as that same account.
 ROOT_GUARD=0 ROOT_TREE="" ROOT_NODE="" ROOT_WHY=""
-if [ "$PLATFORM" = linux ] && [ "$CHECK_ONLY" != 1 ] && [ "$RUN_USER" != root ] \
+if { [ "$PLATFORM" = linux ] || [ "$PLATFORM" = macos ]; } && [ "$CHECK_ONLY" != 1 ] && [ "$RUN_USER" != root ] \
    && { [ "$PACKAGED" = 1 ] || { [ "$CONVERTED" = 1 ] && [ "$FROM_SOURCE" = 0 ]; }; }; then
   ROOT_GUARD=1
-  if [ "$SIDECAR_STORE" = 1 ] && [ -f "$SIDECAR_BASE/current/bin/fleetwright" ] && ! run_user_can_alter "$SIDECAR_BASE"; then
+  if [ "$PLATFORM" = macos ]; then
+    ROOT_WHY="a Mac keeps no copy of the release that only root can change"
+  elif [ "$SIDECAR_STORE" = 1 ] && [ -f "$SIDECAR_BASE/current/bin/fleetwright" ] && ! run_user_can_alter "$SIDECAR_BASE"; then
     for candidate in "${SIDECAR_NODE_BIN:-}" "${UNIT_NODE_BIN:-}" "${NODE_BIN:-}"; do
       [ -n "$candidate" ] && [ -x "$candidate" ] || continue
       if ! run_user_can_alter "$candidate"; then ROOT_NODE="$candidate"; break; fi
@@ -4067,7 +4176,7 @@ for pair in fleetwright:fleetwright fw:fleetwright \
   # Never written through: the old entry may be a symlink into `current`, and
   # `>` would follow it and overwrite the service user's file as root.
   rm -f "$BIN_DIR/$link" "$BIN_DIR/.$link.new"
-  if [ "$ROOT_GUARD" = 1 ] && case "$cli" in *-sidecar) false ;; *) true ;; esac; then
+  if [ "$ROOT_GUARD" = 1 ] && case "$cli" in *-sidecar) [ "$PLATFORM" = macos ] ;; *) true ;; esac; then
     {
       printf '#!/bin/sh\n'
       printf '# Written by install.sh. Root never runs %s, which %s can change:\n' "$tree" "$RUN_USER"
@@ -4081,7 +4190,9 @@ for pair in fleetwright:fleetwright fw:fleetwright \
         printf '  exec %s %s "$@"\n' "$(sq "$ROOT_NODE")" "$(sq "$ROOT_TREE/bin/$cli")"
       else
         printf '  echo %s >&2\n' "$(sq "$link: not as root on this box. Its code is $tree, which $RUN_USER can change, and ${ROOT_WHY:-root has no copy of $cli}.")"
-        if [ -n "$ROOT_NODE$ROOT_TREE" ] || [ "$SIDECAR_STORE" != 1 ]; then
+        if [ "$PLATFORM" = macos ]; then
+          printf '  echo %s >&2\n' "$(sq "  As $RUN_USER it runs as usual. What needs root on a Mac is the install line the app shows, run again from $RUN_USER's account: it fetches and checks the release itself.")"
+        elif [ -n "$ROOT_NODE$ROOT_TREE" ] || [ "$SIDECAR_STORE" != 1 ]; then
           printf '  echo %s >&2\n' "$(sq "  A verified install makes root's copy: sudo /usr/local/sbin/fleetwright-migrate, the one-liner, or apt.")"
         else
           printf '  echo %s >&2\n' "$(sq "  A system node (apt install nodejs, $NODE_FLOOR or newer) and a re-run of the installer give root one.")"
@@ -4125,6 +4236,8 @@ if [ "$ROOT_GUARD" = 1 ] && [ -n "$ROOT_TREE" ]; then
   else
     ok "as root, fleetwright runs $ROOT_TREE — root's copy — and never $DIR"
   fi
+elif [ "$ROOT_GUARD" = 1 ] && [ "$PLATFORM" = macos ]; then
+  ok "as root, fleetwright refuses to run here: $DIR is $RUN_USER's — re-running the install line is root's way in"
 elif [ "$ROOT_GUARD" = 1 ]; then
   warn "as root, fleetwright refuses to run here: $ROOT_WHY, and $DIR is $RUN_USER's"
   MISSING+=("root's copy of the release, for \`sudo fleetwright grant\` and \`join\`: sudo /usr/local/sbin/fleetwright-migrate makes it")
@@ -4456,7 +4569,12 @@ if [ "$WIZARD" = yes ]; then
   # Validated with visudo before it is installed. A malformed file in
   # /etc/sudoers.d does not break one rule, it breaks sudo, and that is a bad
   # way to find out.
-  if [ -n "$GRANT_UPGRADES" ] && command -v visudo >/dev/null && [ -d /etc/sudoers.d ]; then
+  # NOT ON A MAC, where the hub can neither upgrade the system nor reboot it
+  # (the macOS contract, decision 5): asking would offer apt on a machine
+  # without it, and the line to change the answer later would be refused.
+  if [ "$PLATFORM" = macos ]; then
+    ok "system upgrades and reboot from chat are not available on macOS — not asked"
+  elif [ -n "$GRANT_UPGRADES" ] && command -v visudo >/dev/null && [ -d /etc/sudoers.d ]; then
     # Answered already — by debconf, a flag, or `fleetwright grant` — so the
     # answer is applied and the question is not asked.
     apply_grant upgrades "$GRANT_UPGRADES" || true
@@ -4486,7 +4604,9 @@ if [ "$WIZARD" = yes ]; then
   # and a reboot takes the tmux server with it, so every session dies
   # mid-thought. Folding the two into one question would mean somebody granting
   # the second while thinking about the first.
-  if [ -n "$GRANT_REBOOT" ] && command -v visudo >/dev/null && [ -d /etc/sudoers.d ]; then
+  if [ "$PLATFORM" = macos ]; then
+    : # said with the system-updates question, above
+  elif [ -n "$GRANT_REBOOT" ] && command -v visudo >/dev/null && [ -d /etc/sudoers.d ]; then
     apply_grant reboot "$GRANT_REBOOT" || true
   elif [ -z "$ROOT_SYSTEM_REBOOT" ] \
      && command -v sudo >/dev/null && command -v visudo >/dev/null && [ -d /etc/sudoers.d ]; then
@@ -4757,7 +4877,9 @@ fi
 # older than a commit.
 if [ "$REPAIR" = 1 ] && [ "$CHECK_ONLY" != 1 ]; then
   say "Repairing what this box has already agreed to"
-  if command -v visudo >/dev/null && [ -d /etc/sudoers.d ]; then
+  if [ "$PLATFORM" = macos ]; then
+    ok "system upgrades and reboot from chat are not available on macOS — nothing to repair"
+  elif command -v visudo >/dev/null && [ -d /etc/sudoers.d ]; then
     if [ "$ROOT_SYSTEM_UPGRADE" = 1 ]; then
       apply_grant upgrades yes || true
     else
@@ -4896,7 +5018,9 @@ if [ "$UPGRADE" = 1 ] && [ "$CHECK_ONLY" != 1 ]; then
     # "Checking the protocol" as its last line. Being unable to compare two
     # version numbers is a warning; it is not a reason to stop.
     UPGRADE_THEIRS=""
-    if UPGRADE_HEALTH="$(curl -fsS --max-time 10 "${UPGRADE_URL%/}/healthz" 2>/dev/null)"; then
+    # -q on a Mac: root's HOME there can still be the caller's, and curl reads
+    # a ~/.curlrc from it. Linux's line is as it was.
+    if UPGRADE_HEALTH="$(if [ "$PLATFORM" = macos ]; then curl -q -fsS --max-time 10 "${UPGRADE_URL%/}/healthz"; else curl -fsS --max-time 10 "${UPGRADE_URL%/}/healthz"; fi 2>/dev/null)"; then
       UPGRADE_THEIRS="$(printf '%s' "$UPGRADE_HEALTH" \
         | sed -n 's/.*"protocol"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
     fi

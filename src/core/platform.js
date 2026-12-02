@@ -17,8 +17,15 @@
 
 import { existsSync } from 'node:fs';
 
-/** The commit-confirm watchdog's script, root's and outside the release tree (install.sh). */
-export const CONFIRM_BIN = '/usr/local/sbin/fleetwright-confirm';
+/**
+ * The commit-confirm watchdog's script, root's and outside the release tree
+ * (install.sh): /usr/local/sbin on Linux, /Library/Fleetwright on a Mac,
+ * whose /usr/local/sbin is Homebrew's on Intel.
+ */
+export const CONFIRM_BIN = Object.freeze({
+  linux: '/usr/local/sbin/fleetwright-confirm',
+  darwin: '/Library/Fleetwright/fleetwright-confirm',
+});
 
 /** What starts it on a clock: the systemd timer, or the LaunchDaemon on a Mac. */
 export const CONFIRM_CLOCK = Object.freeze({
@@ -75,7 +82,8 @@ export function canSelfRestart(env = process.env) {
  * @param {{ platform?: string, exists?: (p: string) => boolean }} [opts]
  */
 export function watchdogInstalled({ platform = process.platform, exists = existsSync } = {}) {
-  return exists(CONFIRM_BIN) && exists(CONFIRM_CLOCK[hostOs(platform)]);
+  const os = hostOs(platform);
+  return exists(CONFIRM_BIN[os]) && exists(CONFIRM_CLOCK[os]);
 }
 
 /**

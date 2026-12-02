@@ -152,7 +152,8 @@ done
 if [ "$PLATFORM" = macos ]; then
   launchctl bootout system/network.thetech.fleetwright-confirm >/dev/null 2>&1 \
     && ok "commit-confirm watchdog stopped" || true
-  rm -f /Library/LaunchDaemons/network.thetech.fleetwright-confirm.plist /etc/newsyslog.d/fleetwright.conf
+  rm -f /Library/LaunchDaemons/network.thetech.fleetwright-confirm.plist /etc/newsyslog.d/fleetwright.conf \
+        /Library/Fleetwright/fleetwright-confirm
 fi
 if [ "$PLATFORM" = linux ]; then
   systemctl disable --now fleetwright-confirm.timer >/dev/null 2>&1 && ok "commit-confirm watchdog stopped and disabled" || true

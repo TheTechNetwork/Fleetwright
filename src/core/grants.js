@@ -52,12 +52,22 @@ export const GRANTS = Object.freeze({
 /** @typedef {keyof typeof GRANTS} GrantName */
 
 /**
- * The one line that turns a grant on or off, as a refusal should print it.
+ * What a Mac says instead of a grant command. There is nothing to grant there
+ * (the macOS contract, decision 5), and `sudo fleetwright …` on a packaged Mac
+ * is refused besides (install.sh, ROOT'S COMMAND IS ROOT'S CODE), so a line
+ * telling somebody to type it would be advice that cannot work.
+ */
+export const MAC_NO_GRANTS = 'Reboot and system upgrades from chat are not available on macOS.';
+
+/**
+ * The one line that turns a grant on or off, as a refusal should print it —
+ * or, on a Mac, the sentence that says there is none.
  *
  * @param {GrantName} name
  * @param {'on'|'off'} [to]
  */
 export function grantCommand(name, to = 'on') {
+  if (process.platform === 'darwin') return MAC_NO_GRANTS;
   return `sudo fleetwright grant ${name} ${to}`;
 }
 
@@ -163,6 +173,10 @@ export function runGrant(args, { cfg, root, node, uid, spawn, out = console.log,
   if (!args.length) {
     out(`What this box allows from chat:\n\n${describeGrants(cfg)}`);
     return 0;
+  }
+  if (process.platform === 'darwin') {
+    err(`grant: ${MAC_NO_GRANTS}`);
+    return 1;
   }
   const parsed = parseGrantArgs(args);
   if ('error' in parsed) {
