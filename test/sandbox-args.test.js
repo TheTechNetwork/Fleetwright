@@ -132,6 +132,11 @@ test('the session image is run before it is published, under any of its three na
   assert.match(job('image'), /^ {4}needs: smoke$/m, 'the job that pushes waits for the job that runs it');
   assert.match(job('publish'), /^ {4}needs: image$/m, 'and the job that names what was pushed waits for both architectures');
   assert.doesNotMatch(job('smoke'), /^ {4}needs:/m, 'and the job that runs it waits for nothing');
+  // On every architecture it publishes: an architecture built by `image` and
+  // not by `smoke` is one a box pulls without anything having started it.
+  const arches = (/** @type {string} */ text) => [...text.matchAll(/^ {10}- arch: (\S+)$/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(arches(job('smoke')), arches(job('image')));
+  assert.deepEqual(arches(job('image')), ['amd64', 'arm64']);
   // Every push is in the job that waits, and is by digest: a push there gives
   // nothing a name a box pulls. Names are given only by `publish`.
   const pushes = (/** @type {string} */ text) => (text.match(/push-by-digest=true,name-canonical=true,push=/g) ?? []).length;
