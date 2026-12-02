@@ -41,10 +41,10 @@ jobs:
   # nothing.
   #
   # WHAT WAS RUN IS NOT BYTE FOR BYTE WHAT IS PUSHED. `smoke` builds its own
-  # copies for one architecture and this job builds for two, minutes apart,
-  # from the same Containerfile at the same commit with the same pins. What
-  # can differ between the two is what a pin does not hold: a package Debian
-  # moved in those minutes. The arm64 half is run nowhere, here or there.
+  # copies, on each architecture, and this job builds them again minutes
+  # later, from the same Containerfile at the same commit with the same pins.
+  # What can differ between the two is what a pin does not hold: a package
+  # Debian moved in those minutes.
   #
   # EACH ARCHITECTURE ON ITS OWN MACHINE. arm64 as well as amd64, because
   # design.md's case for dialling out rather than listening is a Pi behind a
@@ -112,7 +112,7 @@ jobs:
           # index, so the last build of a run (engines) was the only one whose
           # layers the next run could find: the browser image installed
           # Chromium again on every push. Each now keeps its own; the smoke job
-          # reads the amd64 one of this.
+          # reads the one of this for its own architecture.
           cache-from: type=gha,scope=session-minimal-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=session-minimal-${{ matrix.arch }}
 
@@ -258,17 +258,33 @@ jobs:
   # A build is a syntax check for a container. These are the assertions a
   # session makes on its first second, made here instead of on somebody's box.
   #
-  # amd64 only and `load: true` rather than push: every check below is about
-  # whether a file is present and runs, not about machine code, so a second
-  # architecture would answer the same questions twice. cache-from is the GHA
-  # cache the last run's amd64 `image` leg filled, so this rebuilds only what
-  # changed since.
+  # ON BOTH ARCHITECTURES, each on its own machine, as `image` builds them.
+  # This ran on amd64 alone while arm64 was emulated, because QEMU took
+  # minutes over each answer; on a native arm64 runner it costs what amd64
+  # does, and the questions below are not all about whether a file is
+  # present. Chromium, Codex's sandbox, Podman's user namespaces and the
+  # engines' own binaries are each a different build per architecture, and
+  # the one a Pi pulls was published without ever being started.
+  #
+  # `load: true` rather than push: nothing here is published. cache-from is
+  # the GHA cache the last run's `image` leg for the same architecture
+  # filled, so this rebuilds only what changed since.
   #
   # FIRST, AND THE JOB ABOVE WAITS FOR IT (it says why): it is written below
   # `image` because it was once run after it.
   smoke:
-    name: the image actually runs
-    runs-on: ubuntu-26.04
+    name: the image actually runs (${{ matrix.arch }})
+    strategy:
+      # One architecture failing says nothing about the other: run both to
+      # the end, so a red arm64 leg is not hidden behind a cancelled amd64 one.
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: docker/setup-buildx-action@v4.4.1
@@ -277,10 +293,10 @@ jobs:
         with:
           context: sandbox
           file: sandbox/Containerfile
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           load: true
           tags: fleetwright-session:smoke
-          cache-from: type=gha,scope=session-minimal-amd64
+          cache-from: type=gha,scope=session-minimal-${{ matrix.arch }}
 
       # --entrypoint is overridden deliberately: tini + entrypoint.sh ends by
       # exec'ing claude, which would sit waiting for a terminal nobody is
