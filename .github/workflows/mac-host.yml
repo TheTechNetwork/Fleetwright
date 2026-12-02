@@ -515,8 +515,13 @@ jobs:
         # which a throwaway CI box may be.
         run: |
           set -euo pipefail
-          pid() { sudo launchctl print "system/network.thetech.$1" 2>/dev/null | awk '/^\tpid = / {print $3}'; }
-          finished() { sudo grep -c '^--- the installer finished' /var/log/fleetwright-migrate.log 2>/dev/null || echo 0; }
+          # EMPTY, NEVER A FAILURE. While a daemon is restarting, or the repair
+          # re-bootstraps it, launchctl says "Could not find service" (113), and
+          # under pipefail that ended this step mid-wait with no message. And
+          # grep -c prints its 0 AND fails when the log has no such line, so
+          # `|| echo 0` made "0 0", which no -gt can compare.
+          pid() { sudo launchctl print "system/network.thetech.$1" 2>/dev/null | awk '/^\tpid = / {print $3}' || true; }
+          finished() { n="$(sudo grep -c '^--- the installer finished' /var/log/fleetwright-migrate.log 2>/dev/null)" || true; echo "${n:-0}"; }
           TOKEN="$(sudo cat /var/lib/fleetwright/api-token)"
           # THE BOX'S LOAD GATE, WAITED FOR AND NOT TESTED. A runner fresh from
           # booting and installing sits at a load of 70 on 3 cores, and the hub
@@ -571,14 +576,16 @@ jobs:
           cat "$RUNNER_TEMP/new.json"; echo
           grep -q '"ok":true' "$RUNNER_TEMP/new.json" || { echo "::error::the hub did not start a session"; exit 1; }
           for _ in $(seq 1 20); do tmux has-session -t outlives-the-update 2>/dev/null && break || sleep 1; done
-          pane_before="$(tmux list-panes -t outlives-the-update -F '#{pane_pid}' | head -1)"
+          pane_before="$(tmux list-panes -t outlives-the-update -F '#{pane_pid}' | head -1)" || true
           [ -n "$pane_before" ] || { echo "::error::the hub's session has no pane"; exit 1; }
           heals_before="$(finished)"
           hub_before="$(pid fleetwright)"; sidecar_before="$(pid fleetwright-sidecar)"
           echo "before: hub $hub_before, sidecar $sidecar_before, session pane $pane_before"
           cp "$RUNNER_TEMP/serve/manifest-main-9002.json" "$RUNNER_TEMP/serve/manifest.json"
+          # A reply the hub sends as it restarts can be cut off; the greps after
+          # each such curl are the check, and they say what was missing.
           curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-            -d '{"command":"/update --restart"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/update.json"
+            -d '{"command":"/update --restart"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/update.json" || true
           grep -q '"ok":true' "$RUNNER_TEMP/update.json" || { echo "::error::/update --restart did not answer ok"; exit 1; }
           grep -q 'puts main-9001 back on its own' "$RUNNER_TEMP/update.json" || { echo "::error::the reply did not say the watchdog guards it, on a box that has one"; exit 1; }
           hub_after="" sidecar_after=""
@@ -593,7 +600,7 @@ jobs:
           [ -n "$sidecar_after" ] && [ "$sidecar_after" != "$sidecar_before" ] || { echo "::error::the sidecar was not restarted"; exit 1; }
           [ "$(readlink /opt/fleetwright/current)" = /opt/fleetwright/releases/main-9002 ] || { echo "::error::current is $(readlink /opt/fleetwright/current)"; exit 1; }
           curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-            -d '{"command":"/update --check"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/check.json"
+            -d '{"command":"/update --check"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/check.json" || true
           grep -q 'main-9002' "$RUNNER_TEMP/check.json" || { echo "::error::the box does not say it is on main-9002"; exit 1; }
           tmux has-session -t outlives-the-update || { echo "::error::the update ended the hub's session"; exit 1; }
           [ "$(tmux list-panes -t outlives-the-update -F '#{pane_pid}' | head -1)" = "$pane_before" ] \
@@ -633,7 +640,7 @@ jobs:
           cp "$RUNNER_TEMP/serve/manifest-main-9003.json" "$RUNNER_TEMP/serve/manifest.json"
           TOKEN="$(sudo cat /var/lib/fleetwright/api-token)"
           curl -sf -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
-            -d '{"command":"/update --restart"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/broken.json"
+            -d '{"command":"/update --restart"}' http://127.0.0.1:8790/api/command | tee "$RUNNER_TEMP/broken.json" || true
           grep -q 'puts main-9002 back on its own' "$RUNNER_TEMP/broken.json" || { echo "::error::main-9003 was not put on trial"; exit 1; }
           [ "$(readlink /opt/fleetwright/current)" = /opt/fleetwright/releases/main-9003 ] || { echo "::error::main-9003 was not applied"; exit 1; }
           reverted=no
