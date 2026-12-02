@@ -16,6 +16,20 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **Both phones and the console are on one design, and only what is asking
+  you is a card.** A session with a question up, a machine that needs a look
+  or has stopped reporting, an approval waiting on you: those are cards.
+  Every calm session and machine is a row with its name and its state in
+  words. Every other screen is built from the same rows, headings and
+  buttons, and the console now lists what needs you first and an asking
+  session once.
+- **Stop and Resume are on the session's page now, not in the list.** The
+  list's only buttons are the answers to a question, so stopping a session
+  is two taps where it was one. On its page the session's screen fills the
+  page, and the bottom edge holds the way to reply: the answers when it is
+  asking, Remote Control while it runs, Resume once it has stopped. On
+  Android this page was a dialog.
+
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or
   OpenCode need the new session image.
@@ -138,6 +152,107 @@ when that version is cut.
   permission prompts, or before work of a kind they name. Whoever manages
   that member gets the question on their phone, with the numbers; once they
   approve, the same start goes through. Off until an admin turns it on.
+
+- **End your own runner before its minutes run out.** A GitHub runner's
+  page has End it now, on both phones, for the person who started it. It
+  asks GitHub to cancel the runner's run with your own GitHub sign-in, and
+  the machine leaves Machines within about a minute; anything on it you have
+  not collected is lost. An agent does the same with `fleet_endrunner`.
+  Without a GitHub sign-in on the phone, a machine holding your GitHub
+  connection asks instead, and that machine needs updating first.
+- **A Mac runner with nothing running takes sessions.** Its free memory was
+  counted and its file cache was not, and macOS keeps almost nothing free,
+  so a fresh Mac offered no session at all. The file cache now counts as
+  memory a session can have, as it already did on Linux.
+
+- **Updates say what apt keeps back, and can upgrade it on your yes.** Apply
+  system upgrade leaves a package whose new version adds or removes other
+  packages. After Check, a machine's page names any it kept back, and where
+  the machine allows upgrades, Upgrade held packages… shows what would be
+  upgraded, installed and removed. Nothing runs until you confirm, and only
+  if the plan on the machine is still the one you saw. Machines need
+  updating first: an older one is refused by name.
+- **Apply system upgrade works on a machine a pool made with updates
+  turned on.** Turning updates on as it joined left out the parts the
+  upgrade runs, so it answered "Unit fleetwright-upgrade.service not
+  found", and updating Fleetwright from the app failed the same way. A
+  pool's own machine has no login, so make it again from its pool's page
+  once this is released. A box you can log in to is put right by
+  `sudo bash /opt/fleetwright/current/install/install.sh --repair`, or by
+  its next package update.
+- **Check for updates works on a pool's own machine.** It answered that the
+  machine runs no sessions, which is true and was not the question.
+- **Reboot from the phone is accepted under the name the phone shows.** A
+  machine whose hostname differs from its fleet name refused with "This box
+  is …, not …". Machines need updating first.
+
+- **The edge router is built with 4 GiB, and a pool's page says when one
+  has less.** A router with less crashes. A pool's or cluster's page names a
+  short router, and where a rebuild can work from that phone it has one
+  button, Rebuild it with 4 GiB. On Proxmox VE the button opens setup with
+  that already chosen, and still asks for the node's root password. Every existing router with less is rebuilt once on its next
+  Apply or Proxmox setup. The new one is built beside the old, so the host
+  needs 4 GiB free then, and machines behind it have no internet while it
+  starts.
+- **The reconnect watchdog looks after hosts and storage as well as
+  servers.** Inside Xen Orchestra, a host it saw enabled that comes back
+  disabled after going away or restarting is enabled again after ten
+  minutes; one a person disabled or put in maintenance is left alone. A
+  storage connection down on a running host is plugged in again after three
+  minutes. A Xen Orchestra that already has the watchdog keeps the old one
+  until you run Add the reconnect watchdog again.
+- **Storage that stays disconnected is said, with a button.** A storage's
+  row says "not connected on 1 of 3 hosts", and after fifteen minutes the
+  owner and the admins get a push, then "Storage back" when it returns. For
+  an admin, Reconnect its storage on that storage's page, or the push's
+  Reconnect, plugs its connections in again and lists what happened to each.
+  Machines need updating first; an older one says it can reconnect servers
+  but not storage yet.
+- **Adding the watchdog works on a Xen Orchestra VM protected from
+  shutdown.** The protection is lifted for the add and put back with the
+  values it had, and the last sentence says so. A shutdown Xen Orchestra
+  refuses now leaves the VM running and says that, where it used to report
+  the VM shut down and not started again.
+- **Adding the watchdog asks less and says more.** The pool master's
+  address is filled in from the pool, and typing Xen Orchestra's own address
+  says to enter the master's instead of asking you to update machines. A Xen
+  Orchestra imported as the prebuilt image, or laid out behind its
+  installer's link, is found on its disk. When no partition holds it, each
+  one is named with the reason, and when Xen Orchestra's next update will
+  drop the watchdog, the job says so.
+- **A pool's own machine says which hypervisor it holds**, on its row as
+  well as its page: "Holds Xen Orchestra at …" or "Holds Proxmox VE at …".
+  On the hypervisor its VM is named `fw-xo-holder-<id>` or
+  `fw-pve-holder-<id>`, with the same six characters as its fleet name
+  `holder-<id>`. One with the old name is renamed in place the next time an
+  updated machine runs its pool's setup; the fleet still knows it as
+  `holder-<id>`.
+- **Proxmox VE setup remembers what you chose.** Opening it from a cluster's
+  page, to turn on the firewall or make the edge router or the pool's own
+  machine again, put storage, the bridge and every other option back to
+  defaults. It now keeps your last choices and the node's address. The root
+  password is never kept. A node that lists no storage or bridges says why,
+  in its own words.
+- **A machine that could not reach a pool master over SSH says why.** On
+  Add the reconnect watchdog, Install Xen Orchestra and Proxmox VE through a
+  machine, its line reads "Unreachable:" and then ssh's own words, or that
+  nothing answered in 5 seconds. Machines need updating first; an older one
+  reads "Unreachable".
+
+- **`fleet_status` lists the VM images an agent can make a machine from**,
+  with the template id `fleet_provision` takes. An agent asked for a
+  Proxmox VE or Xen Orchestra machine had no way to learn it.
+
+- **Sessions on the browser image have reverse API tools.** Every session
+  on `:web` gets a `reverse-api` MCP server and a skill: a headless browser
+  works through a task on a website while its traffic is recorded, and
+  Claude writes a client for the API the site uses. A capture spends from
+  the session's own account. Sites behind a captcha or 2FA cannot be
+  captured.
+- **`chromium` started by name runs on the browser image.** It never got
+  `--no-sandbox`, and a session is root, so it refused to start; only tools
+  that passed the flag themselves worked. Machines on the browser image need
+  the new session image for both.
 
 ## 0.4.16 — 2026-11-04
 
