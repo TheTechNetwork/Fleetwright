@@ -274,7 +274,7 @@ function plantedTools(t) {
   const ran = path.join(dir, 'ran');
   writeFileSync(ran, '');
   chmodSync(ran, 0o666);
-  for (const name of ['uname', 'runuser', 'getent', 'loginctl', 'tmux', 'curl', 'sudo']) {
+  for (const name of ['uname', 'runuser', 'getent', 'loginctl', 'tmux', 'curl', 'sudo', 'sha256sum', 'tar', 'bash']) {
     // uname answers Darwin, as a planted one would to steer the branch.
     writeFileSync(path.join(dir, name), `#!/bin/sh\necho ${name} >> "${ran}"\n${name === 'uname' ? 'echo Darwin' : 'exit 1'}\n`);
     chmodSync(path.join(dir, name), 0o755);
@@ -345,7 +345,7 @@ test('the installer on a Mac finds a home, tmux and node by Apple’s paths, nev
   // and run through root_may_run.
   const planted = plantedTools(t);
   const sh = path.join(ROOT, 'install', 'install.sh');
-  const r = spawnSync('bash', ['-c', `
+  const r = spawnSync('/bin/bash', ['-c', `
 fn() { awk -v name="$1" '$0 ~ "^"name"\\\\(\\\\) \\\\{" {p=1} p {print} p && /^}/ {exit}' "$FW_INSTALL_SH"; }
 eval "$(fn user_home)"; eval "$(fn tmux_bin)"
 PLATFORM=macos
@@ -363,4 +363,56 @@ tmux_bin >/dev/null || true
   assert.match(top, /\[ "\$\(\/usr\/bin\/uname -s 2>\/dev\/null\)" = Darwin \]; then\n  PATH=\/usr\/bin:\/bin:\/usr\/sbin:\/sbin\n/);
   assert.doesNotMatch(text, /^\s*(?:export )?PATH="[^"\n]*:\$PATH"/m, 'root’s PATH keeps the caller’s on the end');
   assert.match(text, /if \[ "\$PLATFORM" = linux \] && command -v loginctl/);
+});
+
+test('the install line on a Mac checks and unpacks the release with Apple’s tools, never the caller’s', (t) => {
+  // bootstrap.sh is root's one way in on a Mac (the box tells people to re-run
+  // the line), and sudo there keeps the person's PATH, Homebrew's first. A
+  // `sha256sum` found on it (a Mac has none) ran as root and chose the hash;
+  // `curl`, `tar` and `bash` after it the same. The Darwin branch is forced
+  // with FLEETWRIGHT_BOOTSTRAP_PLATFORM; the planted tools are first on PATH.
+  const planted = plantedTools(t);
+  const root = mkdtempSync(path.join(os.tmpdir(), 'macboot-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const stage = path.join(root, 'stage', 'fleetwright-host-v7');
+  mkdirSync(path.join(stage, 'install'), { recursive: true });
+  writeFileSync(path.join(stage, 'install', 'install.sh'), '#!/bin/bash\necho "the release installer ran $*"\n');
+  chmodSync(path.join(stage, 'install', 'install.sh'), 0o755);
+  const dist = path.join(root, 'dist');
+  mkdirSync(dist);
+  spawnSync('/bin/tar', ['-czf', path.join(dist, 'r.tar.gz'), '-C', path.dirname(stage), 'fleetwright-host-v7']);
+  const sha = spawnSync('/usr/bin/shasum', ['-a', '256', path.join(dist, 'r.tar.gz')], { encoding: 'utf8' }).stdout.split(' ')[0];
+  writeFileSync(path.join(dist, 'manifest.json'), `{\n  "version": "v7",\n  "file": "r.tar.gz",\n  "sha256": "${sha}"\n}\n`);
+  const r = spawnSync('/bin/sh', [path.join(ROOT, 'install', 'bootstrap.sh')], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${planted.dir}:${process.env.PATH}`,
+      FLEETWRIGHT_BOOTSTRAP_PLATFORM: 'darwin',
+      FLEETWRIGHT_MANIFEST: `file://${dist}/manifest.json`,
+      FLEETWRIGHT_BASE: path.join(root, 'base'),
+      FLEETWRIGHT_DIR: path.join(root, 'no-checkout'),
+    },
+  });
+  const out = `${r.stdout}${r.stderr}`;
+  assert.deepEqual(planted.ran(), [], `root ran the caller's tools:\n${out}`);
+  assert.match(out, /v7, sha256 ok/, out);
+  assert.match(out, /the release installer ran/, out);
+});
+
+test('a Mac’s plist takes only plain path characters, so nothing in a value is markup or sed', () => {
+  // `<` and `&` are markup in a plist root loads; `|` ends the sed expression
+  // that writes it, `\\` and a newline bend it, and BSD sed's `w file` has
+  // root write a file. The values come partly from the service user's shell.
+  const sh = readFileSync(path.join(ROOT, 'install', 'install.sh'), 'utf8');
+  const fn = sh.slice(sh.indexOf('install_unit() {'), sh.indexOf('\n}\n', sh.indexOf('install_unit() {')));
+  const guard = /case "\$v" in \*\[!A-Za-z0-9\._\/:\+@-\]\*\)/;
+  assert.match(fn, guard, 'install_unit no longer holds a Mac’s values to a character set');
+  assert.ok(fn.search(guard) < fn.indexOf('sed -e "s|__USER__|'), 'the check comes after the sed that writes the plist');
+  const allowed = (/** @type {string} */ v) =>
+    spawnSync('bash', ['-c', 'case "$1" in *[!A-Za-z0-9._/:+@-]*) exit 1 ;; esac', 'sh', v]).status === 0;
+  assert.ok(allowed('/Users/eli/.nvm/versions/node/v24.10.0/bin:/opt/homebrew/bin:/usr/bin'));
+  for (const bad of ['/x<y', '/a&b', '/a|w /etc/sudoers.d/x', '/a\\b', '/a\nb', '/Users/John Smith/bin']) {
+    assert.equal(allowed(bad), false, JSON.stringify(bad));
+  }
 });

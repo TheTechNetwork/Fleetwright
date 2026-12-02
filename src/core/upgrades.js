@@ -1145,7 +1145,7 @@ function adviseOnProtectedEtc(u) {
       'as root, rewrites exactly those. There is no setting of it that lets an upgrade work.\n\n' +
       `The unit uses ProtectSystem=no now. This box is on an older one${u.fragment ? ` (${u.fragment})` : ''}.\n` +
       'Re-running the installer writes it:\n' +
-      '  curl -fsSL <your coordinator>/install | sudo sh'
+      '  curl -fsSL <your coordinator>/install | sudo /bin/sh'
     );
   }
   // EVERYTHING BELOW IS A CURRENT UNIT, and this branch had an older meaning

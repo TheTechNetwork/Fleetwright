@@ -309,7 +309,7 @@ test('a helper that exits 0 without running the installer is not called a succes
   // the box will: a verified installer run. Never a copy out of the install
   // dir, which is this account's to rewrite and which root would be putting
   // at the path sudoers lets this account run as root.
-  assert.match(warned[0], /curl -fsSL <your coordinator>\/install \| sudo sh -s -- --repair/);
+  assert.match(warned[0], /curl -fsSL <your coordinator>\/install \| sudo \/bin\/sh -s -- --repair/);
   assert.doesNotMatch(warned[0], /sudo install -m/);
   assert.match(warned[0], /nothing to do/, 'the helper’s own last words are in the log');
   // And the box still moves: the marker went down first, so the sidecar
@@ -376,7 +376,7 @@ test('the stale sentence says what it costs, then the one command, which runs on
   // `sudo install … <install dir>/install/fleetwright-migrate …`: the service
   // user's file, installed by root at the path sudoers lets the service user
   // run as root.
-  assert.match(text, /curl -fsSL <your coordinator>\/install \| sudo sh -s -- --repair$/);
+  assert.match(text, /curl -fsSL <your coordinator>\/install \| sudo \/bin\/sh -s -- --repair$/);
   assert.doesNotMatch(text, /sudo install -m|\/opt\/fleetwright/);
   assert.equal(helperRefreshCommand({ releaseSource: 'apt' }), 'sudo apt-get install --reinstall fleetwright', 'apt’s own package on an apt box');
   assert.equal(helperRefreshCommand(), helperRefreshCommand({ releaseSource: 'manifest' }));

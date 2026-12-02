@@ -171,7 +171,7 @@ env_get_named() { v="$(env_get "$1")"; [ -n "$v" ] || v="$(env_get "AGENT_HUB_${
 MANIFEST_DEFAULT=/usr/local/etc/fleetwright/release-manifest
 [ "$IS_MAC" = 1 ] && MANIFEST_DEFAULT=/Library/Fleetwright/release-manifest
 MANIFEST_FILE="${FLEETWRIGHT_RELEASE_MANIFEST_FILE:-$MANIFEST_DEFAULT}"
-REINSTALL='Re-run the installer as root — curl -fsSL <your coordinator>/install | sudo sh -s -- --repair — and it records the address again.'
+REINSTALL='Re-run the installer as root — curl -fsSL <your coordinator>/install | sudo /bin/sh -s -- --repair — and it records the address again.'
 [ -f "$MANIFEST_FILE" ] \
   || die "$MANIFEST_FILE does not exist, so root has no release address of its own to migrate to. $REINSTALL"
 [ -O "$MANIFEST_FILE" ] \

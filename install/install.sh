@@ -21,9 +21,14 @@ fi
 # from elsewhere is reached by its absolute path: node and tmux through
 # root_may_run (tmux_bin, node_candidates), brew as its owner ($BREW), claude
 # as the service user. Linux is untouched: sudo there hands root secure_path.
+#
+# AND ROOT'S HOME, which sudo on a Mac also leaves as the caller's: root's git
+# reads ~/.gitconfig and curl ~/.curlrc from it. The service user's home is
+# looked up by name where it is needed (user_home), never taken from $HOME.
 if [ -x /usr/bin/uname ] && [ "$(/usr/bin/uname -s 2>/dev/null)" = Darwin ]; then
   PATH=/usr/bin:/bin:/usr/sbin:/sbin
-  export PATH
+  HOME=/var/root
+  export PATH HOME
 fi
 
 # fleetwright installer — the whole thing, in one script.
@@ -2198,7 +2203,7 @@ if [ -n "$NODE_BIN" ]; then
        The prerequisite step installs it into your user's home with nvm, and is
        separate because changing how this machine gets software is not a thing
        an installer does on your behalf. Your coordinator serves it:
-           curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-coordinator>}/prereq | sudo sh
+           curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-coordinator>}/prereq | sudo /bin/sh
 
        Or install node any other way — nvm, fnm, a backport — and re-run. If
        you already have one that sudo cannot see:
@@ -2275,6 +2280,24 @@ case "${NODE_BIN:-}" in
     ;;
 esac
 
+# WHERE THE SERVICE USER'S OWN SHELL FINDS A TOOL, on a Mac: their login
+# shell, from Directory Services by absolute path, run as them with -lc. Not
+# bash's: a Mac's person uses zsh, and claude from nvm is on zsh's PATH and
+# nowhere bash -l looks. The answer is a path root never runs (root runs these
+# only as that account) and that may land in a plist, so it is held to the
+# characters install_unit allows; anything else is no answer.
+user_which() { # user_which NAME → a path, or nothing
+  local sh="" found=""
+  [ -x /usr/bin/dscl ] && sh="$(/usr/bin/dscl . -read "/Users/$RUN_USER" UserShell 2>/dev/null | /usr/bin/awk '{print $2}' || true)"
+  # Apple's own shells that take -lc; anything else (csh's -l stands alone,
+  # a Homebrew shell is the account's file) is asked as zsh, the Mac default.
+  case "$sh" in /bin/zsh|/bin/bash|/bin/sh|/bin/ksh) ;; *) sh=/bin/zsh ;; esac
+  found="$(run_as "$RUN_USER" "$sh" -lc "command -v $1" 2>/dev/null | /usr/bin/tail -n 1 || true)"
+  case "$found" in /*) ;; *) return 1 ;; esac
+  case "$found" in *[!A-Za-z0-9._/:+@-]*) return 1 ;; esac
+  printf '%s\n' "$found"
+}
+
 # WHERE tmux IS. On Linux, PATH, as always. On a Mac PATH is Apple's own
 # directories (the top of this file), and tmux is Homebrew's, so it is looked
 # for where Homebrew puts it; root runs it only through node_ask.
@@ -2320,7 +2343,7 @@ done
 [ -z "$CLAUDE_BIN" ] && CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
 # On a Mac root's PATH is Apple's alone, so the service user's own shell says
 # where its claude is; root only ever runs it as them (as_user, below).
-[ -z "$CLAUDE_BIN" ] && [ "$PLATFORM" = macos ] && CLAUDE_BIN="$(as_user 'command -v claude' 2>/dev/null | head -1 || true)"
+[ -z "$CLAUDE_BIN" ] && [ "$PLATFORM" = macos ] && CLAUDE_BIN="$(user_which claude || true)"
 
 if [ -n "$CLAUDE_BIN" ]; then
   # ITS VERSION AS $RUN_USER TOO. The first place looked is ~/.local/bin, the
@@ -2971,7 +2994,7 @@ if [ "$PLATFORM" = macos ] && [ "$CHECK_ONLY" != 1 ] && [ "$RUN_USER" != root ] 
   MIGRATE_SAFE=0
   warn "/usr/local/sbin can be changed by $RUN_USER (Homebrew's, on an Intel Mac), so the update helper is not"
   warn "  installed there and the app cannot run root's half of an update: each update needs, on the box,"
-  warn "      curl -fsSL <your coordinator>/install | sudo sh -s -- --repair"
+  warn "      curl -fsSL <your coordinator>/install | sudo /bin/sh -s -- --repair"
   MISSING+=("root's half of an update from the app: /usr/local/sbin is $RUN_USER's to change, so no helper is installed in it")
 fi
 if [ "$CHECK_ONLY" != 1 ] && [ "$MIGRATE_SAFE" = 1 ] && [ -f "$SELF_DIR/install/fleetwright-migrate" ]; then
@@ -3300,17 +3323,20 @@ install_unit() { # install_unit NAME
       protect_home="ProtectHome=read-only"
       [ "$1" = fleetwright-sidecar ] && warn "$udir or $unode is under a home directory, so the sidecar's unit keeps ProtectHome=read-only" ;;
   esac
-  # A PLIST IS XML, AND ROOT'S. Each value below is written into it as text,
-  # and on a Mac several come from places the service user names: the
-  # directory of a claude found on their PATH, a node under ~/.nvm. A `<` or
-  # `&` in one is markup in a LaunchDaemon root loads — a key added, a program
-  # changed. Such a path is refused rather than escaped: nobody needs one,
-  # and a name built to contain them is the case this is for.
+  # A PLIST IS XML, AND ROOT'S, AND THIS WRITES IT WITH sed. Each value below
+  # goes into the plist as text through a sed expression, and on a Mac several
+  # come from places the service user names: the directory of a claude found
+  # in their shell, a node under ~/.nvm. `<` or `&` is markup in a LaunchDaemon
+  # root loads; `|` ends the sed expression, `\` and a newline bend it, and
+  # BSD sed's `w file` then has root write a file. So on a Mac a value is
+  # letters, digits and `._/:+@-` and nothing else, and anything else is
+  # refused, not escaped: no path this needs has more, and one built to is
+  # the case this is for. Linux's units are as they were.
   if [ "$PLATFORM" = macos ]; then
     local v
     for v in "$RUN_USER" "$SIDECAR_USER" "$uentry" "$DIR" "$udir" "$unode" "$(launchd_path)" "${STATE_DIR:-}" "$FLEET_BASE"; do
-      case "$v" in *'<'*|*'>'*|*'&'*)
-        die "$1's plist would carry \"$v\", and <, > and & are markup in a plist root loads. Move it to a path without them and run this again. Nothing was written for $1." ;;
+      case "$v" in *[!A-Za-z0-9._/:+@-]*)
+        die "$1's plist would carry \"$v\", and a plist root loads takes only letters, digits and ._/:+@- (anything else is markup to launchd or to the sed that writes it). Move it to a path without spaces or other characters and run this again. Nothing was written for $1." ;;
       esac
     done
   fi
@@ -3587,6 +3613,9 @@ if [ "$PLATFORM" = macos ] && [ "$CHECK_ONLY" != 1 ]; then
       [ "$u" = fleetwright-sidecar ] && lo="$SIDECAR_USER"
       printf '/var/log/%s.log\t%s:%s\t644\t5\t10240\t*\tN\n' "$u" "$lo" "$(id -gn "$lo" 2>/dev/null || echo staff)"
     done
+    # The update helper's own log (fleetwright-migrate, run_installer): root's,
+    # appended once per update, and no daemon holds it open, so it compresses.
+    printf '/var/log/fleetwright-migrate.log\troot:wheel\t644\t5\t10240\t*\tJ\n'
   } > "$NEWSYSLOG_TMP"
   if install -d -m 0755 -o root -g "$ROOT_GROUP" /etc/newsyslog.d \
      && install -m 0644 -o root -g "$ROOT_GROUP" "$NEWSYSLOG_TMP" /etc/newsyslog.d/fleetwright.conf; then
@@ -3964,7 +3993,7 @@ NPM_BIN="$(command -v npm 2>/dev/null || true)"
 # and npm is Homebrew's or a version manager's — the service user's to
 # replace — so it is found in their shell and run as them (npm_in_dir). The
 # checkout is theirs already; nothing here needs root.
-[ -z "$NPM_BIN" ] && [ "$PLATFORM" = macos ] && NPM_BIN="$(as_user 'command -v npm' 2>/dev/null | head -1 || true)"
+[ -z "$NPM_BIN" ] && [ "$PLATFORM" = macos ] && NPM_BIN="$(user_which npm || true)"
 npm_in_dir() { # npm_in_dir ARG... — npm in $DIR: root's on Linux, as $RUN_USER on a Mac
   if [ "$PLATFORM" = macos ]; then
     # npm starts `#!/usr/bin/env node`, and the PATH it inherits from here is
@@ -4237,7 +4266,15 @@ if [ "$ROOT_GUARD" = 1 ] && [ -n "$ROOT_TREE" ]; then
     ok "as root, fleetwright runs $ROOT_TREE — root's copy — and never $DIR"
   fi
 elif [ "$ROOT_GUARD" = 1 ] && [ "$PLATFORM" = macos ]; then
-  ok "as root, fleetwright refuses to run here: $DIR is $RUN_USER's — re-running the install line is root's way in"
+  # THE REFUSAL IS ONLY AS GOOD AS ITS DIRECTORY. On an Intel Mac /usr/local/bin
+  # is Homebrew's, and its owner can put their own `fleetwright` where the
+  # refusal was — asked as Linux asks it.
+  if run_user_can_alter "$BIN_DIR/fleetwright"; then
+    warn "$RUN_USER can change $BIN_DIR/fleetwright, so \`sudo fleetwright …\` is theirs to redirect"
+    MISSING+=("a $BIN_DIR that $RUN_USER cannot write, so root's \`fleetwright\` stays a refusal")
+  else
+    ok "as root, fleetwright refuses to run here: $DIR is $RUN_USER's — re-running the install line is root's way in"
+  fi
 elif [ "$ROOT_GUARD" = 1 ]; then
   warn "as root, fleetwright refuses to run here: $ROOT_WHY, and $DIR is $RUN_USER's"
   MISSING+=("root's copy of the release, for \`sudo fleetwright grant\` and \`join\`: sudo /usr/local/sbin/fleetwright-migrate makes it")
@@ -4267,7 +4304,7 @@ if [ -n "${LINK_DIR_SAVED:-}" ]; then DIR="$LINK_DIR_SAVED"; unset LINK_DIR_SAVE
 # `/install` on a coordinator serves a six-line shim that exports this before
 # fetching the installer, so
 #
-#     curl -fsSL https://fleet.example/install | sudo sh
+#     curl -fsSL https://fleet.example/install | sudo /bin/sh
 #
 # carries "which fleet" all the way through. Curling a coordinator IS joining
 # that coordinator, and the installer should not then ask.

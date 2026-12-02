@@ -68,7 +68,7 @@ test('the message it prints names the same version it enforces', () => {
   // a refusal. The installer names a supported command; prereq.sh is what knows
   // about apt repositories, and it is separate precisely so that adding one is
   // a line somebody typed.
-  assert.match(sh, /\/prereq \| sudo sh/);
+  assert.match(sh, /\/prereq \| sudo \/bin\/sh/);
   // COMMENTS ARE WHERE THE HISTORY LIVES, and one of them records that this
   // script used to recommend nodesource's 22 line. Asserting over raw text
   // would fire on the sentence explaining why it no longer does.

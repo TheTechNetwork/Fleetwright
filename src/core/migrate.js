@@ -259,7 +259,9 @@ export function helperState({ installRoot, bin = MIGRATE_BIN, read = (p) => read
  */
 export function helperRefreshCommand(cfg) {
   if (cfg?.releaseSource === 'apt') return APT_REPAIR;
-  return 'curl -fsSL <your coordinator>/install | sudo sh -s -- --repair';
+  // /bin/sh, not `sh`: sudo finds a bare name on the caller's PATH, which on
+  // a Mac starts with Homebrew's, the box account's to fill.
+  return 'curl -fsSL <your coordinator>/install | sudo /bin/sh -s -- --repair';
 }
 
 /**
