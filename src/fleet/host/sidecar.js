@@ -75,7 +75,7 @@ import { IntentKeys, MINTER_KEY_FILE } from './intent-keys.js';
 import { decideBoxWide, decidePin, forgetPinned, isBoxWide, ownerOf, pinReport, readPins, updatePins } from './pinned-admins.js';
 import { actorEmail, needsSignature, keyId, signinAnswerInput, delegationShape, SESSION_VERBS } from '../protocol/intent-signature.js';
 import { accountOfMember, memberOfAccount, composeFirstMessage, MEMBER_ID_RE } from '../protocol/members.js';
-import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES } from '../protocol/engines.js';
+import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES, API_PROVIDER_IDS } from '../protocol/engines.js';
 import { composeTaskMessage, TASK_BRANCH_RE } from '../protocol/tasks.js';
 import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, mintRepoToken } from '../../core/repo-tokens.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
@@ -202,6 +202,21 @@ function signedInOn(list) {
       && SIGNIN_ENGINES.includes(e.engine) && Number.isFinite(e.since) && e.since > 0)
     .slice(0, SIGNINS_MAX)
     .map((/** @type {any} */ e) => ({ member: e.member, engine: e.engine, since: Math.round(e.since) }));
+}
+
+/**
+ * One of a hub's lists of engines or providers (v25), as the frame carries it:
+ * the ids in `known` it names, null where the hub said null, and nothing
+ * where the hub said nothing or something that is not a list.
+ *
+ * @param {Record<string, unknown>} state @param {string} key @param {readonly string[]} known
+ * @returns {Record<string, string[]|null>}
+ */
+function reportedList(state, key, known) {
+  const said = state[key];
+  if (said === null) return { [key]: null };
+  if (!Array.isArray(said)) return {};
+  return { [key]: [...new Set(said.filter((e) => typeof e === 'string' && known.includes(e)))] };
 }
 
 /**
@@ -3253,7 +3268,19 @@ export class Sidecar {
         // THE ENGINES THIS BOX RUNS (docs/engines.md), as its hub says. A hub
         // from before engines says nothing, and the coordinator reads that
         // as Claude Code alone.
-        ...(Array.isArray(state.engines) ? { engines: state.engines.filter((/** @type {unknown} */ e) => typeof e === 'string').slice(0, 8) } : {}),
+        //
+        // NULL IS CANNOT TELL (v25): a hub that could not read what its admins
+        // turned off says so, and the frame carries the null rather than
+        // leaving the field out, which a coordinator reads as Claude Code alone.
+        ...(Array.isArray(state.engines) ? { engines: state.engines.filter((/** @type {unknown} */ e) => typeof e === 'string').slice(0, 8) } : state.engines === null ? { engines: null } : {}),
+        // AND WHERE THAT COMES FROM (v25, engine-box.js engineReport): what the
+        // image can run, null for an image of the operator's own; and what the
+        // box's admins turned off, of engines and of API providers, [] for
+        // nothing and null for cannot tell. Held to the ids there are; a hub
+        // from before says none of them, and the frame then has none.
+        ...reportedList(state, 'enginesImage', ENGINE_IDS),
+        ...reportedList(state, 'enginesOff', ENGINE_IDS),
+        ...reportedList(state, 'apiProvidersOff', API_PROVIDER_IDS),
         // WHICH MEMBERS ARE SIGNED IN TO WHICH ENGINE HERE, as the hub was told
         // (docs/engines.md, "What a machine reports"): a member's id, an
         // engine and since when. Only the ones signed in now, and no account.

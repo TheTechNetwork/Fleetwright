@@ -77,7 +77,7 @@ import { log } from '../log.js';
 import { ENGINES, SIGNIN_ENGINES } from '../fleet/protocol/engines.js';
 import { MEMBER_ID_RE, accountOfMember, memberOfAccount } from '../fleet/protocol/members.js';
 import { normaliseEmail } from './accounts.js';
-import { boxEngines } from './engine-box.js';
+import { whyNotRun } from './engine-box.js';
 import { ENGINE_HOME, engineHomeVolume, memberOfEngineHome } from './engine-home.js';
 import { ensureEgress, egressArgs } from './egress.js';
 import { podmanAsync, podmanAvailable, sandboxImageExists } from './podman.js';
@@ -370,14 +370,6 @@ export class EngineSignins {
     }
     const volume = engineHomeVolume(account);
     if (!volume) return { ok: false, error: { code: 'bad_params' }, text: `No engine home can be named for ${member}.` };
-    // A BOX THAT DOES NOT RUN THE ENGINE SAYS SO, for every action: there is
-    // nothing here to sign in, and nothing to report on.
-    if (!boxEngines(this.cfg).includes(engine)) {
-      return {
-        ok: false, error: { code: 'no_engine' }, member, engine,
-        text: `${box} does not run ${says(engine)}, so it cannot be signed in here. Its operator adds ${says(engine)} to the session image and names it in FLEETWRIGHT_ENGINES, or the sign-in is made on a machine that runs it.`,
-      };
-    }
     // What happened while the record could not be written, now that it may be (#record).
     this.#settle();
     // WHAT THIS BOX KNOWS CANNOT BE READ: it cannot say where a sign-in
@@ -387,6 +379,19 @@ export class EngineSignins {
       return {
         ok: false, error: { code: 'state_unreadable' }, member, engine,
         text: `${box} cannot read its own record of engine sign-ins, so it cannot say where this one stands or begin another. Whoever runs ${box} looks at engine-signins.json in its state directory: moved aside, the record starts again, and a sign-in made before is not known here until it is made again.`,
+      };
+    }
+    // A BOX THAT DOES NOT RUN THE ENGINE SAYS SO, for every action: there is
+    // nothing here to sign in, and nothing to report on.
+    // SAID AS THE IMAGE OR THE MACHINE'S OWN SETTING (engine-box.js,
+    // whyNotRun), and not as the variable on the machine it once named: a
+    // person who may sign in can switch an image or a setting from a phone,
+    // and cannot edit a file on the machine.
+    const off = whyNotRun(this.cfg, engine);
+    if (off !== null) {
+      return {
+        ok: false, error: { code: 'no_engine' }, member, engine,
+        text: `${box} does not run ${says(engine)}${off}. Until it does, ${says(engine)} is signed in on a machine that runs it.`,
       };
     }
     const key = `${member}/${engine}`;

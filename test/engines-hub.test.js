@@ -171,3 +171,31 @@ test('a still pane on an engine that cannot be resumed is left alone, where Clau
     assert.equal(events.filter((e) => e.event === 'session.restarted').length, restarted ? 1 : 0);
   }
 });
+
+// WHAT A BOX SAYS OF ITS ENGINES REACHES THE FLEET (protocol 25): the image's
+// engines and the admins' switches beside the list that runs, each held to
+// the ids there are, and a hub's null carried as null. A frame without them
+// leaves a phone unable to say why an engine does not run; a null dropped
+// reads as Claude Code alone, which the box did not say.
+test('the health frame carries what the image runs and what is turned off, held to real ids, and a hub’s null as null', async (t) => {
+  const { Sidecar } = await import('../src/fleet/host/sidecar.js');
+  const hub = await startStubHub({ host: 'ops-box', facts: {
+    engines: ['claude-code', 'opencode'], enginesImage: ['claude-code', 'codex', 'opencode', 'gemini'], enginesOff: ['codex', 7], apiProvidersOff: ['openrouter', 'acme'],
+  } });
+  t.after(() => hub.close());
+  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  const sidecar = new Sidecar({
+    hub: new HubClient({ baseUrl: hub.baseUrl, token: null }), hostId: 'ops-box', watch: false, healthIntervalMs: 0, renewIntervalMs: 0, logger: quiet,
+    transport: /** @type {any} */ ({ origin: 'https://fleet.test', onMessage() {}, start: async () => true, stop: async () => {}, send: () => true }),
+  });
+  const frame = /** @type {any} */ (await sidecar.health());
+  assert.deepEqual([frame.engines, frame.enginesImage, frame.enginesOff, frame.apiProvidersOff],
+    [['claude-code', 'opencode'], ['claude-code', 'codex', 'opencode'], ['codex'], ['openrouter']]);
+  hub.setFacts({ engines: null, enginesImage: null, enginesOff: null, apiProvidersOff: null });
+  const blind = /** @type {any} */ (await sidecar.health());
+  assert.deepEqual([blind.engines, blind.enginesImage, blind.enginesOff, blind.apiProvidersOff], [null, null, null, null]);
+  // A hub from before says none of them, and the frame then has none.
+  hub.setFacts({ engines: undefined, enginesImage: undefined, enginesOff: undefined, apiProvidersOff: undefined });
+  const older = /** @type {any} */ (await sidecar.health());
+  for (const key of ['engines', 'enginesImage', 'enginesOff', 'apiProvidersOff']) assert.equal(key in older, false, key);
+});

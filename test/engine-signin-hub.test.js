@@ -384,7 +384,7 @@ test('a box that does not run the engine, has no image, or cannot run a containe
   for (const action of ['start', 'status', 'cancel', 'signout']) {
     const r = await b.ask(action, { engine: 'opencode' });
     assert.deepEqual([r.ok, r.error?.code], [false, 'no_engine'], action);
-    assert.equal(r.text, 'ops-box does not run OpenCode, so it cannot be signed in here. Its operator adds OpenCode to the session image and names it in FLEETWRIGHT_ENGINES, or the sign-in is made on a machine that runs it.');
+    assert.equal(r.text, 'ops-box does not run OpenCode: its operator’s own session image is not set up to run it. Until it does, OpenCode is signed in on a machine that runs it.');
   }
   // A box whose sessions are not in a container with the socket runs Claude Code alone, whatever is named.
   assert.equal((await box(t, { sandbox: false }).ask('start')).error?.code, 'no_engine');

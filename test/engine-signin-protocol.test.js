@@ -18,14 +18,15 @@ test('enginesignin names a member, one of two engines and one of four actions, a
       assert.equal(validateIntent(envelope({ member: 'debbie', engine, action })).ok, true, `${engine} ${action}`);
     }
   }
+  // NO MEMBER IS THE SIGNER'S OWN ENGINE, from protocol 25 (docs/engines.md):
+  // every person may run every engine on a sign-in of their own.
+  assert.equal(validateIntent(envelope({ engine: 'codex', action: 'start' })).ok, true);
   // Claude Code is signed in through the vault, and an engine on a key has no sign-in.
   for (const bad of [
     { member: 'debbie', engine: 'claude-code', action: 'start' },
     { member: 'debbie', engine: 'codex', action: 'renew' },
     { member: 'Debbie Smith', engine: 'codex', action: 'start' },
     { member: 'debbie@members.invalid', engine: 'codex', action: 'start' },
-    // No member is nobody's engine: a person names their own record.
-    { engine: 'codex', action: 'start' },
     { member: 'debbie', action: 'start' },
     { member: 'debbie', engine: 'codex' },
     // What the answer is sealed to is a seal key in the form a vault request's is, or it is refused by its shape.
@@ -55,7 +56,7 @@ test('a phone may name the key its answer is sealed to, and a string that is not
 test('nothing of an engine sign-in can be built for a box that speaks 21, and the refusal says to update it', () => {
   assert.throws(
     () => buildIntent({ id: 'signin-0002', verb: 'enginesignin', params: { member: 'debbie', engine: 'codex', action: 'start' }, actor: 'eli@example.com', speaks: 21 }),
-    /this host speaks protocol 21 and enginesignin\.member needs 22 — update the host, then retry/,
+    /this host speaks protocol 21 and enginesignin\.(?:member|engine) needs 22 — update the host, then retry/,
   );
   const now = buildIntent({ id: 'signin-0003', verb: 'enginesignin', params: { member: 'debbie', engine: 'codex', action: 'start' }, actor: 'eli@example.com', speaks: 22 });
   assert.deepEqual([now.v, now.params], [22, { member: 'debbie', engine: 'codex', action: 'start' }]);

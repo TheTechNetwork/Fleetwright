@@ -64,12 +64,62 @@ const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
  * test/api-engines.test.js says if the two stop agreeing.
  */
 export const API_PROVIDERS = Object.freeze({
-  openrouter: Object.freeze({ says: 'OpenRouter', opencode: 'openrouter', item: 'apikey:openrouter', env: 'OPENROUTER_API_KEY' }),
-  'ai-gateway': Object.freeze({ says: 'Vercel AI Gateway', opencode: 'vercel', item: 'apikey:ai-gateway', env: null }),
+  openrouter: Object.freeze({ says: 'OpenRouter', opencode: 'openrouter', item: 'apikey:openrouter', env: 'OPENROUTER_API_KEY', hosts: Object.freeze(['openrouter.ai']) }),
+  'ai-gateway': Object.freeze({ says: 'Vercel AI Gateway', opencode: 'vercel', item: 'apikey:ai-gateway', env: null, hosts: Object.freeze(['ai-gateway.vercel.sh']) }),
 });
 export const API_PROVIDER_IDS = /** @type {readonly string[]} */ (Object.freeze(Object.keys(API_PROVIDERS)));
 /** The vault items API keys are kept under. */
 export const API_KEY_ITEMS = /** @type {readonly string[]} */ (Object.freeze(Object.values(API_PROVIDERS).map((p) => p.item)));
+
+/**
+ * The engines each published session image carries (v25, docs/engines.md,
+ * "Which engines a machine runs"), by the variant a box can be put on
+ * (src/core/sandbox-variant.js). THE IMAGE DECIDES what a box can run: a box
+ * on one of these runs what it carries, less what its own settings turn off.
+ * Claude Code is in every image and is not listed. A custom image is in none
+ * of them, and its engines are what its operator names.
+ */
+export const IMAGE_ENGINES = Object.freeze({
+  minimal: Object.freeze([]),
+  browser: Object.freeze([]),
+  engines: Object.freeze(['codex', 'opencode']),
+  'browser-engines': Object.freeze(['codex', 'opencode']),
+});
+
+/**
+ * The hosts an engine reaches its provider at, for a box behind an egress
+ * allowlist (docs/engines.md, the measured table under "On a box behind an
+ * egress allowlist"). OpenCode's row is GitHub Copilot's: on an API key it
+ * reaches that provider's `hosts` instead (API_PROVIDERS). Claude Code's are
+ * the allowlist's own required hosts and are not repeated here.
+ */
+export const ENGINE_HOSTS = Object.freeze({
+  'claude-code': Object.freeze([]),
+  codex: Object.freeze(['auth.openai.com', 'chatgpt.com']),
+  opencode: Object.freeze(['api.githubcopilot.com']),
+});
+
+/**
+ * Every host a list of engines reaches, sorted and once each: an engine by
+ * its id, or a choice (`{ engine, model }`), whose model may name an API
+ * provider and then reaches that provider's hosts and not Copilot's.
+ * Anything that is not an engine adds nothing.
+ *
+ * @param {ReadonlyArray<string|{ engine: string, model?: string }>|null|undefined} engineList
+ * @returns {string[]}
+ */
+export function hostsFor(engineList) {
+  /** @type {Set<string>} */
+  const out = new Set();
+  for (const item of Array.isArray(engineList) ? engineList : []) {
+    const choice = typeof item === 'string' ? { engine: item } : item;
+    if (!choice || typeof choice.engine !== 'string' || !Object.hasOwn(ENGINE_HOSTS, choice.engine)) continue;
+    const provider = providerOf(choice);
+    const hosts = provider ? API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].hosts : ENGINE_HOSTS[/** @type {keyof typeof ENGINE_HOSTS} */ (choice.engine)];
+    for (const h of hosts) out.add(h);
+  }
+  return [...out].sort();
+}
 
 /**
  * An OpenCode model, `provider/model`. GitHub Copilot's is one name. An API

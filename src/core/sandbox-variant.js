@@ -1,7 +1,11 @@
 // WHICH IMAGE A SESSION RUNS IN, and where that answer lives.
 //
-// There are two published images and the difference is Chromium: the default is
-// small and has no browser, and `:web` is the same thing with one. Choosing
+// There are four published images, two choices crossed: Chromium or not, and
+// the other engines (Codex and OpenCode, docs/engines.md) or not. The default is
+// small and has neither; `:web` adds a browser, `:engines` the engines, and
+// `:web-engines` both. Which engines a box can run is the image's to say
+// (IMAGE_ENGINES, src/fleet/protocol/engines.js), and engine-box.js reads it
+// from here. Choosing
 // between them used to mean editing FLEETWRIGHT_SANDBOX_IMAGE in a root-owned
 // file and restarting the service — which is to say it was not a choice anybody
 // with a phone could make, which is the same shape src/core/channel.js exists
@@ -15,7 +19,7 @@
 // coordinator name any registry on the internet and have this box pull it and
 // run a session's credentials inside it — the `reply { text }` argument again,
 // where a fixed verb set stops bounding anything the moment one of its verbs
-// takes a free-form string. This one can express exactly two states, and both
+// takes a free-form string. This one can express exactly four states, and all
 // of them are tags on the repository this box was already configured with.
 //
 // A PER-SESSION CHOICE IS A PER-HOST CHOICE ROUTED TO. `start` gains no
@@ -33,16 +37,34 @@ import { readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
 /**
- * The only two answers, in the order a person would meet them.
+ * The only four answers, in the order a person would meet them.
  *
  * `minimal` is what a box gets by saying nothing, and stays the default on
- * purpose: the browser layer is ~400MB that most sessions never open, and a
- * default nobody chose should be the cheap one.
+ * purpose: the browser layer is ~400MB that most sessions never open, the
+ * engines are more again, and a default nobody chose should be the cheap one.
  */
-export const VARIANTS = Object.freeze(['minimal', 'browser']);
+export const VARIANTS = Object.freeze(['minimal', 'browser', 'engines', 'browser-engines']);
 
 /** The tag each variant means. `minimal` is the repository's own default tag. */
-const TAGS = Object.freeze({ minimal: 'latest', browser: 'web' });
+const TAGS = Object.freeze({ minimal: 'latest', browser: 'web', engines: 'engines', 'browser-engines': 'web-engines' });
+
+/** What each variant's image has, as the end of a sentence that names it. */
+const CARRIES = Object.freeze({
+  minimal: 'has no browser',
+  browser: 'has Chromium',
+  engines: 'has Codex and OpenCode beside Claude Code, and no browser',
+  'browser-engines': 'has Chromium, and Codex and OpenCode beside Claude Code',
+});
+
+/** Whether a variant has Chromium in it: the two the auto-label `browser` is put on, and the build adds it to. */
+export function hasBrowser(/** @type {string|null|undefined} */ variant) {
+  return variant === 'browser' || variant === 'browser-engines';
+}
+
+/** Whether a variant carries the engines beside Claude Code (IMAGE_ENGINES). */
+export function hasEngines(/** @type {string|null|undefined} */ variant) {
+  return variant === 'engines' || variant === 'browser-engines';
+}
 
 /** @param {import('../config.js').Config} cfg */
 function variantFile(cfg) {
@@ -86,7 +108,7 @@ export function imageFor(cfg, variant) {
 }
 
 /**
- * Which variant an image reference IS, or null if it is neither of ours.
+ * Which variant an image reference IS, or null if it is none of ours.
  *
  * A TAG WE PUBLISH IS A CLAIM WE MAKE, and any other tag is `null` rather than
  * rounded to minimal. `:latest` off our Containerfile with the browser layer
@@ -110,7 +132,7 @@ export function variantOf(ref) {
 }
 
 /**
- * Can this image be switched between the two variants by swapping its tag?
+ * Can this image be switched between the variants by swapping its tag?
  *
  * One of our tags on a registry: yes, that is what the tags are for. A
  * `localhost/` build: no — the other tag was never built, and pulling it would
@@ -150,11 +172,11 @@ export function pinnedByEnv(cfg) {
  * whole point is that it changes without a restart.
  *
  * @param {import('../config.js').Config} cfg
- * @returns {'minimal'|'browser'|'custom'}
+ * @returns {'minimal'|'browser'|'engines'|'browser-engines'|'custom'}
  */
 export function readVariant(cfg) {
   // AN IMAGE SOMEBODY NAMED WINS, and is reported as what it is. A box pointed
-  // at `localhost/my-session:latest` is on neither variant, and answering
+  // at `localhost/my-session:latest` is on none of the variants, and answering
   // "minimal" because that is the fallback would be this repository's oldest
   // bug: a value that cannot tell "something else" from "the default".
   if (pinnedByEnv(cfg)) return /** @type {any} */ (variantOf(cfg.sandboxImage) ?? 'custom');
@@ -210,7 +232,7 @@ export function writeVariant(cfg, value) {
     return {
       ok: false,
       message:
-        `FLEETWRIGHT_SANDBOX_IMAGE names "${cfg.sandboxImage}" outright, and that is not one of the two ` +
+        `FLEETWRIGHT_SANDBOX_IMAGE names "${cfg.sandboxImage}" outright, and that is not one of the ` +
         'published variants, so there is nothing here to switch between.\n' +
         'Point it at a fleetwright-session image on a registry, or remove the line, in /etc/fleetwright.env ' +
         'and restart — then choose here.',
@@ -241,9 +263,6 @@ export function writeVariant(cfg, value) {
     ok: true,
     variant: wanted,
     image,
-    message:
-      wanted === 'browser'
-        ? `New sessions on this box run in ${image}, which has Chromium. Running sessions keep the image they started in.`
-        : `New sessions on this box run in ${image}, which has no browser. Running sessions keep the image they started in.`,
+    message: `New sessions on this box run in ${image}, which ${CARRIES[/** @type {keyof typeof CARRIES} */ (wanted)]}. Running sessions keep the image they started in.`,
   };
 }

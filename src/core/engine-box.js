@@ -6,47 +6,182 @@
 // coordinator asks what a box runs and believes the answer; the session
 // asks for a sign-in and is answered for its own member and nobody else.
 
-import { ENGINES, DEFAULT_ENGINE, HANDS_ON, API_PROVIDER_IDS, API_KEY_ITEMS, API_PROVIDERS, providerOf, credentialOf, turnWords } from '../fleet/protocol/engines.js';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+import { ENGINES, ENGINE_IDS, DEFAULT_ENGINE, HANDS_ON, IMAGE_ENGINES, API_PROVIDER_IDS, API_KEY_ITEMS, API_PROVIDERS, providerOf, credentialOf, turnWords } from '../fleet/protocol/engines.js';
 import { ENGINE_ITEMS, vaultEngineItem, keepEngineItem } from './vault-store.js';
 import { emailFromActor } from './accounts.js';
 import { RESULT_FILE } from '../fleet/protocol/tasks.js';
+import { readVariant } from './sandbox-variant.js';
 
 /** The file a box writes when one engine stops and the next takes over. */
 export const HANDOFF_FILE = 'HANDOFF.md';
 /** How much of what the engine last printed the note keeps, in characters. */
 export const HANDOFF_TAIL = 2000;
 
+/** Where a box's own admins keep the engines and API providers they turned off (`boxengines`), beside `sandbox-variant`. */
+export const ENGINES_OFF_FILE = 'engines-off';
+export const PROVIDERS_OFF_FILE = 'providers-off';
+
+/** What a box's narrowing may name: the engines beside Claude Code, and the API providers. */
+const OFFABLE_ENGINES = Object.freeze(ENGINE_IDS.filter((e) => e !== DEFAULT_ENGINE));
+
 /**
- * The engines this box runs, Claude Code first.
+ * One of the two lists of what is turned off, as it is on disk: [] when there
+ * is no file, which is a box nobody narrowed, and NULL WHEN IT CANNOT BE READ,
+ * which is cannot tell and never "nothing is off". A word in it that is not
+ * one of `known` is left out, as a stored variant that is not one is.
  *
- * Another engine runs behind the runner, which reports to the session's own
- * socket and asks it for a sign-in, so a box runs one only where sessions
- * are in a container with that socket, and where its operator says the
- * image carries it (`FLEETWRIGHT_ENGINES`). The operator's word is the whole
- * of it: nothing here can see into the image cheaply, and a wrong word is a
- * session that says the command was not found.
+ * @param {{ stateDir?: string }} cfg @param {string} file @param {readonly string[]} known
+ * @returns {string[]|null}
+ */
+function offList(cfg, file, known) {
+  let text;
+  try {
+    // Inside the try, the state directory too: one that cannot be named is
+    // cannot tell, and this is read for every health frame.
+    if (!cfg.stateDir) return [];
+    text = readFileSync(path.join(cfg.stateDir, file), 'utf8');
+  } catch (e) {
+    return /** @type {any} */ (e)?.code === 'ENOENT' ? [] : null;
+  }
+  const said = new Set(String(text).toLowerCase().split(/[\s,]+/));
+  return known.filter((id) => said.has(id));
+}
+
+/**
+ * What the image this box runs sessions in can run beside Claude Code, or
+ * null for an image that is none of the published ones (sandbox-variant.js,
+ * `custom`): nothing here can see into that one, so its operator's word
+ * (`FLEETWRIGHT_ENGINES`) is all there is.
  *
- * @param {{ sandbox?: boolean, sandboxHookSocket?: boolean, engines?: string[] }} cfg
+ * @param {Parameters<typeof readVariant>[0]} cfg
+ * @returns {readonly string[]|null|undefined}  undefined when which image it is cannot be told
+ */
+function imageEngines(cfg) {
+  let variant;
+  try {
+    variant = readVariant(cfg);
+  } catch {
+    // A state directory that cannot be named: which image is cannot tell.
+    return undefined;
+  }
+  return Object.hasOwn(IMAGE_ENGINES, variant) ? IMAGE_ENGINES[/** @type {keyof typeof IMAGE_ENGINES} */ (variant)] : null;
+}
+
+/** An operator's list, held to the ids in `known`, lower-cased and once each. @param {unknown} list @param {readonly string[]} known */
+const named = (list, known) => [...new Set((Array.isArray(list) ? list : []).map((e) => String(e).trim().toLowerCase()).filter((e) => known.includes(e)))];
+
+/**
+ * What this box says of its engines (/api/state, docs/engines.md "What a
+ * machine reports"), every field of it from one reading.
+ *
+ * THE IMAGE DECIDES; THE BOX'S OWN SETTINGS NARROW, AND NARROWING WINS. On
+ * a published variant the engines are what its image carries
+ * (IMAGE_ENGINES), cut to `FLEETWRIGHT_ENGINES` where the operator named
+ * any, less what the box's admins turned off (`boxengines`). On an image of
+ * the operator's own, `FLEETWRIGHT_ENGINES` is the whole of what it carries,
+ * as it always was, less what is turned off. A box on `:engines` that names
+ * neither variable runs both engines: that is new with protocol 25, and it is
+ * what "the image decides" means.
+ *
+ * STILL ONLY IN A CONTAINER WITH THE SESSION'S SOCKET. Another engine runs
+ * behind the runner, which reports to the session's own socket and asks it
+ * for a sign-in, so a Mac, or a box with sessions out of a container, runs
+ * Claude Code alone, whatever its image.
+ *
+ * The API providers an engine may bill to (docs/api-engines.md) are every
+ * one there is wherever OpenCode runs, cut to `FLEETWRIGHT_API_PROVIDERS`
+ * where named, less what is turned off.
+ *
+ *   engines          what runs now, Claude Code first, or NULL when what
+ *                    is turned off, or which image it is, cannot be read:
+ *                    cannot tell, never "only Claude Code"
+ *   enginesImage     what the image can run, Claude Code first, or null for
+ *                    an image of the operator's own
+ *   enginesOff       what the box's admins turned off ([] for nothing)
+ *   apiProviders     the providers a key may be handed out for here ([]
+ *                    for none, and while `engines` is null)
+ *   apiProvidersOff  what the box's admins turned off of those
+ *
+ * @param {{ stateDir?: string, sandbox?: boolean, sandboxHookSocket?: boolean, engines?: string[], apiProviders?: string[], sandboxImage?: string, sandboxImagePinned?: boolean }} cfg
+ * @returns {{ engines: string[]|null, enginesImage: string[]|null, enginesOff: string[]|null, apiProviders: string[], apiProvidersOff: string[]|null }}
+ */
+export function engineReport(cfg) {
+  const image = imageEngines(/** @type {any} */ (cfg));
+  const operator = named(cfg.engines, OFFABLE_ENGINES);
+  const enginesOff = offList(cfg, ENGINES_OFF_FILE, OFFABLE_ENGINES);
+  const apiProvidersOff = offList(cfg, PROVIDERS_OFF_FILE, API_PROVIDER_IDS);
+  const carried = image === null || image === undefined ? operator : image.filter((e) => !operator.length || operator.includes(e));
+  /** @type {string[]|null} */
+  let engines = null;
+  if (enginesOff !== null && image !== undefined) {
+    const more = cfg.sandbox && cfg.sandboxHookSocket ? carried.filter((e) => !enginesOff.includes(e)) : [];
+    engines = [DEFAULT_ENGINE, ...more];
+  }
+  const operatorProviders = named(cfg.apiProviders, API_PROVIDER_IDS);
+  const apiProviders = engines?.includes('opencode') && apiProvidersOff !== null
+    ? API_PROVIDER_IDS.filter((p) => (!operatorProviders.length || operatorProviders.includes(p)) && !apiProvidersOff.includes(p))
+    : [];
+  return {
+    engines,
+    enginesImage: image === null || image === undefined ? null : [DEFAULT_ENGINE, ...image],
+    enginesOff,
+    apiProviders,
+    apiProvidersOff,
+  };
+}
+
+/**
+ * The engines this box runs, Claude Code first (engineReport).
+ *
+ * FOR RUNNING ONE, NOT FOR SAYING WHAT RUNS: where what is turned off cannot
+ * be read this is Claude Code alone, because an engine its admins may have
+ * turned off is not run on a guess. What the box REPORTS then is null
+ * (engineReport), so nobody is told the others are not there.
+ *
+ * @param {Parameters<typeof engineReport>[0]} cfg
  * @returns {string[]}
  */
 export function boxEngines(cfg) {
-  const more = cfg.sandbox && cfg.sandboxHookSocket
-    ? (cfg.engines ?? []).map((e) => String(e).trim().toLowerCase()).filter((e) => Object.hasOwn(ENGINES, e) && e !== DEFAULT_ENGINE)
-    : [];
-  return [DEFAULT_ENGINE, ...new Set(more)];
+  return engineReport(cfg).engines ?? [DEFAULT_ENGINE];
 }
 
 /**
  * The metered API providers an engine on this box may bill to
- * (docs/api-engines.md): the ones its operator named, and only on a box that
- * runs OpenCode, which is the engine that speaks to them. None unless said.
+ * (docs/api-engines.md, engineReport): every one wherever OpenCode runs,
+ * cut to what the operator named and less what the box's admins turned off.
  *
- * @param {{ sandbox?: boolean, sandboxHookSocket?: boolean, engines?: string[], apiProviders?: string[] }} cfg
+ * @param {Parameters<typeof engineReport>[0]} cfg
  * @returns {string[]}
  */
 export function boxApiProviders(cfg) {
-  if (!boxEngines(cfg).includes('opencode')) return [];
-  return [...new Set((cfg.apiProviders ?? []).map((p) => String(p).trim().toLowerCase()).filter((p) => API_PROVIDER_IDS.includes(p)))];
+  return engineReport(cfg).apiProviders;
+}
+
+/**
+ * Why this box does not run an engine, as the end of a sentence that begins
+ * "<machine> does not run <engine>": what keeps it off, said as the image or
+ * the machine's own setting and what turns it on, never as a variable name a
+ * person on a phone cannot reach. Null when it does run it.
+ *
+ * In the order a person would have to undo them: sessions out of a container
+ * run Claude Code alone whatever the image; an image without the engine has
+ * nothing to turn on; and only then is it a setting.
+ *
+ * @param {Parameters<typeof engineReport>[0]} cfg @param {string} engine
+ * @returns {string|null}
+ */
+export function whyNotRun(cfg, engine) {
+  const r = engineReport(cfg);
+  if (r.engines?.includes(engine)) return null;
+  if (!(cfg.sandbox && cfg.sandboxHookSocket)) return ': it runs Claude Code alone, because its sessions are not in a container';
+  if (r.engines === null) return ': it cannot read which engines its admins turned off, so it runs Claude Code alone until it can';
+  if (r.enginesOff?.includes(engine)) return ': a machine admin turned it off, and turns it back on from the machine’s page in the Fleetwright app';
+  if (r.enginesImage && !r.enginesImage.includes(engine)) return ': its session image does not have it, and a machine admin switches to the image with engines from the machine’s page in the Fleetwright app';
+  if (r.enginesImage) return ': the machine’s own settings leave it out';
+  return ': its operator’s own session image is not set up to run it';
 }
 
 /**
@@ -108,8 +243,15 @@ export function answerEngineCredential(cfg, rec, kind, value = null) {
   // a line to add.
   const provider = API_KEY_ITEMS.includes(kind) ? API_PROVIDER_IDS.find((id) => API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (id)].item === kind) : undefined;
   const key = provider ? `${API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].says} API key` : null;
+  //
+  // WHICH OF TWO WAYS IT IS OFF, because each has a different way back on: a
+  // machine admin turned it off from the app (`boxengines`), or the
+  // operator's own list on the machine leaves it out.
   if (API_KEY_ITEMS.includes(kind) && (!provider || !boxApiProviders(cfg).includes(provider))) {
     const says = provider ? API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].says : 'that API provider';
+    if (provider && engineReport(cfg).apiProvidersOff?.includes(provider)) {
+      return { ok: false, error: 'provider_off', message: `${says} is turned off on this machine, so no session here runs on its API key. A machine admin turns it back on from this machine's page in the Fleetwright app.` };
+    }
     return { ok: false, error: 'provider_off', message: `The operator of this machine has not turned ${says} on, so no session here runs on its API key. It is turned on in FLEETWRIGHT_API_PROVIDERS on this machine.` };
   }
   const who = emailFromActor(rec.createdBy ?? null) ?? String(rec.createdBy || '').toLowerCase();

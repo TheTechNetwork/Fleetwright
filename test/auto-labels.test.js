@@ -78,6 +78,8 @@ test('a browser is a label, because only the box can answer that', () => {
   // were configured how.
   const web = autoLabels({ sandboxImage: 'ghcr.io/o/fleetwright-session:web' }, linux);
   assert.ok(web.includes('browser'), web.join(' '));
+  // The image with a browser and the engines has Chromium too.
+  assert.ok(autoLabels({ sandboxImage: 'ghcr.io/o/fleetwright-session:web-engines' }, linux).includes('browser'));
 
   for (const image of ['ghcr.io/o/fleetwright-session:latest', 'ghcr.io/o/fleetwright-session', '']) {
     assert.ok(!autoLabels({ sandboxImage: image }, linux).includes('browser'), image);

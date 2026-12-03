@@ -577,8 +577,20 @@ export const PVESETUP_STEPS = Object.freeze([
 // `held` dropped, it would answer with what is waiting and do nothing, which
 // reads as the upgrade having been asked for and quietly not happening, so
 // the coordinator refuses rather than send it.
+//
+// v25, 3 Dec 2026: EVERY PERSON RUNS EVERY ENGINE, ON THEIR OWN SIGN-IN.
+// Engines were a member record's alone, so only whoever files members could
+// give anybody Codex or OpenCode. `start` takes `engines`, a person's own list
+// for a start that names no member, signed with the rest; `enginesignin` may
+// leave `member` out, and then signs the engine in for whoever signed the
+// request, in their own engine home. An older envelope always carried
+// `member`, so what it means is unchanged. `sandbox.to` gains `engines` and
+// `browser-engines`, the images that carry the engines, and `boxengines`
+// reads or sets which engines and API providers a box's own admins turned off
+// (docs/engines.md). A box under 25 answers `bad_params` to the new values
+// and `unknown_verb` to the verb, so the coordinator refuses both by name.
 /** @type {number} */
-export const PROTOCOL_VERSION = 24;
+export const PROTOCOL_VERSION = 25;
 
 /**
  * The GitHub images each runner platform may run on, newest first, and the
@@ -1107,6 +1119,17 @@ export const VERBS = Object.freeze({
         shapeName: 'engines, in order, like claude-code,codex=gpt-5.1-codex',
         describe: 'Set by the fleet from the member’s engines and what the machine runs; anything sent here is replaced.',
       },
+      // A PERSON'S OWN ENGINES (v25, docs/engines.md): the list for a start
+      // that names no member, in the same form as a member's. SIGNED, and not
+      // the fleet's to set: it says what the person's own sign-ins run, and a
+      // box runs it on their own vault. A start naming both is refused.
+      engines: {
+        type: 'text', required: false, max: 300, pattern: ENGINES_PARAM_RE, since: 25,
+        shapeName: 'engines, in order, like claude-code,codex=gpt-5.1-codex',
+        describe:
+          'The engines this session runs, in order, on your own sign-ins: claude-code, codex (optionally =model) or ' +
+          'opencode=model. Only for a session that names no member; a member’s engines are on its record.',
+      },
       // WHICH TASK THIS SESSION IS WORK ON (v20, docs/tasks.md). SIGNED, all
       // three, with the words in `task` and the assignee in `member`: the
       // person who starts a task's session signs the brief their device
@@ -1213,7 +1236,9 @@ export const VERBS = Object.freeze({
   // only bounds anything if the verbs are specific.
   sandbox: {
     params: {
-      to: { type: 'enum', required: false, values: ['minimal', 'browser'] },
+      // `engines` and `browser-engines` from 25: the same two with Codex and
+      // OpenCode in them. A host under 25 answers bad_params to either.
+      to: { type: 'enum', required: false, values: ['minimal', 'browser', 'engines', 'browser-engines'] },
     },
     mutating: true,
     summary:
@@ -2564,9 +2589,12 @@ export const VERBS = Object.freeze({
   // types is made by the engine on the box and travels back, never in.
   enginesignin: {
     params: {
+      // OPTIONAL FROM 25: left out, the engine is signed in for whoever
+      // signed the request, in their own engine home. Every envelope before
+      // 25 carried it, so none of them changes meaning.
       member: {
         type: 'text',
-        required: true,
+        required: false,
         max: 40,
         pattern: MEMBER_ID_RE,
         shapeName: 'a member’s id',

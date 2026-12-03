@@ -22,7 +22,7 @@
 // operator naming something this file also derives is not a conflict.
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
-import { sessionImage, variantOf } from '../../core/sandbox-variant.js';
+import { sessionImage, variantOf, hasBrowser } from '../../core/sandbox-variant.js';
 
 /**
  * The operating system, in the words somebody would type.
@@ -94,7 +94,9 @@ export function autoLabels(cfg = {}, io = {}) {
   // it ran something else — and routing by that label is precisely how a
   // session asks for a browser, so it would send browser work to a box with no
   // browser and the tag would say it was fine.
-  if (variantOf(sessionImage(cfg)) === 'browser') out.add('browser');
+  //
+  // `:web-engines` has Chromium too, so it carries the label as `:web` does.
+  if (hasBrowser(variantOf(sessionImage(cfg)))) out.add('browser');
 
   return [...out].sort();
 }

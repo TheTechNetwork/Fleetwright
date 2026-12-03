@@ -1214,12 +1214,13 @@ export const COMMANDS = {
   },
 
   sandbox: {
-    usage: '/sandbox [minimal|browser]',
+    usage: '/sandbox [minimal|browser|engines|browser-engines]',
     short: 'Which image new sessions run in',
     help:
       'Ask with no argument to see which image this box runs sessions in. `minimal` has no browser and ' +
-      'is the default; `browser` is the same image with Chromium in it, about 400MB larger. Running ' +
-      'sessions keep the image they started in — this decides what the next one gets.',
+      'is the default; `browser` is the same image with Chromium in it, about 400MB larger; `engines` ' +
+      'has Codex and OpenCode beside Claude Code, and `browser-engines` has both. Running sessions keep ' +
+      'the image they started in — this decides what the next one gets.',
     run: (ctx, args) => {
       const [wanted] = args;
       // A MAC RUNS NO SESSION CONTAINER (src/core/platform.js), so there is
@@ -1248,11 +1249,15 @@ export const COMMANDS = {
               ? 'That image has Chromium in it.'
               : now.variant === 'minimal'
                 ? 'That image has no browser. Switch to `browser` if a session needs one.'
-                // NEITHER OF OURS, SAID AS ITS OWN ANSWER rather than rounded to
-                // the default. A box pointed at its own image is not "minimal",
-                // and telling somebody it is would be a screen reporting a state
-                // it does not know.
-                : 'That is not one of the two published variants, so this box is on an image somebody chose.') +
+                : now.variant === 'engines'
+                  ? 'That image has Codex and OpenCode beside Claude Code, and no browser.'
+                  : now.variant === 'browser-engines'
+                    ? 'That image has Chromium, and Codex and OpenCode beside Claude Code.'
+                    // NONE OF OURS, SAID AS ITS OWN ANSWER rather than rounded to
+                    // the default. A box pointed at its own image is not "minimal",
+                    // and telling somebody it is would be a screen reporting a state
+                    // it does not know.
+                    : 'That is not one of the published variants, so this box is on an image somebody chose.') +
             (now.pinned ? '\n\nFLEETWRIGHT_SANDBOX_IMAGE names it outright and it is not one of the published variants, so there is nothing to switch between from here.' : ''),
           sandbox: now,
         };
