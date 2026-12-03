@@ -40,7 +40,9 @@ test('Android: a machine’s update, upgrade, releases, image, labels and reboot
   // same gate as update: a machine that pins its admins takes a new channel
   // or image from them alone.
   assert.match(APP, /\} else if \(!actsOnBox\) \{\s*Hint\(current\)\s*\} else \{[\s\S]{0,800}?run \{ it\.channel\(hostId, to = value\) \}/);
-  assert.match(APP, /!actsOnBox -> Hint\(if \(v == "browser"\) "Browser" else "No browser"\)\s*else -> Row[\s\S]{0,800}?run \{ it\.sandbox\(hostId, to = value\) \}/);
+  // The image's word without the choice, then the choice: which images are
+  // offered is test/engines-android-in-apps.test.js's.
+  assert.match(APP, /!actsOnBox -> Hint\(\w+\(v\)\.orEmpty\(\)\)[\s\S]{0,120}?else -> \w+\(v, h\.protocol, busy\) \{ value -> run \{ it\.sandbox\(hostId, to = value\) \} \}/);
   // Labels are listed for everybody; Remove and Add only for somebody who may.
   assert.match(APP, /if \(label in setLabels\) \{\s*if \(administers\) \{\s*InputChip\([\s\S]{0,300}?run \{ it\.labels\(hostId, remove = label\) \}/);
   assert.match(APP, /if \(administers\) Row\(Modifier\.fillMaxWidth\(\), verticalAlignment = Alignment\.CenterVertically\) \{\s*OutlinedTextField\(\s*value = newLabel,/);

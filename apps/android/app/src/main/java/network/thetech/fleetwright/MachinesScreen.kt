@@ -789,6 +789,9 @@ private fun MachinePage(
                     setLabels = set.sorted()
                 }
                 r.channel?.let { now -> host = host?.let { it.copy(channel = now, channelPinned = r.channelPinned) } }
+                // What the machine turned off, as `boxengines` answered it.
+                r.enginesOff?.let { now -> host = host?.let { it.copy(enginesOff = now) } }
+                r.apiProvidersOff?.let { now -> host = host?.let { it.copy(apiProvidersOff = now) } }
                 r.waiting?.let { w ->
                     host = host?.let { withWaiting(it, w) }
                     // A Check answers these afresh, null included.
@@ -1248,28 +1251,43 @@ private fun MachinePage(
                     // would tell somebody their machine has no Chromium when it
                     // might. One word, never "none".
                     v == null -> Hint("Unknown")
-                    pinned || (v != "minimal" && v != "browser") -> Text(
+                    // FOUR IMAGES FROM PROTOCOL 25 (SESSION_IMAGES): with a
+                    // browser, with engines, with both, or neither. Anything
+                    // else is a custom image, said by its name.
+                    pinned || sessionImageWord(v) == null -> Text(
                         (if (pinned) "Fixed on this machine: " else "Custom image: ") + h.sandboxImage.orEmpty(),
                         style = Design.Style.label,
                         fontFamily = FontFamily.Monospace,
                         color = Design.Palette.inkDim.now,
                     )
                     // The answer without the choice, for somebody who may not make it.
-                    !actsOnBox -> Hint(if (v == "browser") "Browser" else "No browser")
-                    else -> Row(horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight)) {
-                        listOf("minimal" to "No browser", "browser" to "Browser").forEach { (value, label) ->
-                            FilterChip(
-                                selected = v == value,
-                                enabled = !busy && v != value,
-                                onClick = { run { it.sandbox(hostId, to = value) } },
-                                label = { Text(label) },
-                                modifier = Modifier.heightIn(min = 48.dp),
-                            )
-                        }
-                    }
+                    !actsOnBox -> Hint(sessionImageWord(v).orEmpty())
+                    // The two with engines only where the machine takes them.
+                    else -> SessionImageChoice(v, h.protocol, busy) { value -> run { it.sandbox(hostId, to = value) } }
                 }
                 Hint("Browser includes Chromium. Running sessions keep the image they started in.")
             }
+
+            // WHAT RUNS HERE, ENGINE BY ENGINE (docs/engines.md): the image
+            // decides what can run and the machine's own setting may turn
+            // some off. Drawn on every machine, a Mac included, where each
+            // other engine needs sessions in a container. Its one button,
+            // the image with engines, only where this person may switch the
+            // image and the machine takes it (C-2); its switches only for
+            // whoever may change the machine. Same words as iOS.
+            SectionHead(MachineEngineWords.TITLE)
+            val imageSwitchable = actsOnBox && !pinned && !h.sandboxUnavailable &&
+                imageWithEngines(variant) != null && (h.protocol ?: 0) >= ENGINES_PROTOCOL
+            MachineEngines(
+                host = h,
+                variant = variant,
+                imageSwitchable = imageSwitchable,
+                actsOnBox = actsOnBox,
+                busy = busy,
+                setEnginesOff = { line -> run { it.boxEngines(hostId, engines = line) } },
+                setProvidersOff = { line -> run { it.boxEngines(hostId, providers = line) } },
+                useImage = { to -> run { it.sandbox(hostId, to = to) } },
+            )
 
             SectionHead("Labels")
             if (labels.isEmpty()) Hint("No labels")

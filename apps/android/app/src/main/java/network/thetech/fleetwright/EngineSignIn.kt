@@ -614,6 +614,10 @@ internal object EngineSignin {
      * WITH NOWHERE TO OFFER, ONE SENTENCE SAYS WHAT IS MISSING, and never a
      * button that would be refused. With no machines heard from at all it
      * says nothing: that is not known to be "none" (C-5).
+     *
+     * [needs] is the protocol "new enough" means: [PROTOCOL_NEEDED] for a
+     * member, and [ENGINES_PROTOCOL] for a person's own sign-in, which a
+     * machine below it refuses for want of a member.
      */
     fun places(
         engine: String,
@@ -621,6 +625,7 @@ internal object EngineSignin {
         keys: List<Fleet.Host>,
         grants: List<PhoneVault.Grant>,
         member: String?,
+        needs: Int = PROTOCOL_NEEDED,
     ): EngineSigninPlaces {
         if (hosts.isEmpty()) return EngineSigninPlaces()
         val name = engineName(engine)
@@ -632,7 +637,7 @@ internal object EngineSignin {
         val unapproved = mutableListOf<String>()
         val old = mutableListOf<String>()
         for (host in running) {
-            if ((host.protocol ?: 0) < PROTOCOL_NEEDED) {
+            if ((host.protocol ?: 0) < needs) {
                 old.add(host.hostId)
                 continue
             }
@@ -784,8 +789,9 @@ internal object EngineSignin {
  *
  * [engine] is "codex", or "opencode" for GitHub Copilot. [member] is who it
  * is signed in for, by id: the one whose vault is on screen, or this
- * person's own member. [memberName] is that member's name, for a sentence,
- * or null for this person's own. [hosts] is what every machine reports of
+ * person's own member, or empty for a person with no member, who signs an
+ * engine in for themselves (protocol 25). [memberName] is that member's
+ * name, for a sentence, or null for this person's own. [hosts] is what every machine reports of
  * itself, [keys] the machines in this fleet with the keys the fleet lists
  * for them, and [grants] the machines approved in this member's vault, as
  * this phone read them. [pasted] is whether the vault also keeps a pasted
@@ -824,7 +830,10 @@ internal fun EngineMachineSignIn(
     // against it where they are drawn, and so is whether the code has run
     // out, whether or not the machine is answering.
     var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val places = EngineSignin.places(engine, hosts, keys, grants, memberName)
+    // A PERSON'S OWN SIGN-IN (an empty [member]) goes only to a machine that
+    // takes one with no member, which is one speaking protocol 25.
+    val needs = if (member.isEmpty()) ENGINES_PROTOCOL else EngineSignin.PROTOCOL_NEEDED
+    val places = EngineSignin.places(engine, hosts, keys, grants, memberName, needs)
     // The machine that is asked every few seconds: one a code is out on, or
     // one that said it cannot tell yet how the last sign-in ended.
     val waitingOn = shown.keys.sorted().firstOrNull { shown[it]?.code != null || shown[it]?.unsure == true }
