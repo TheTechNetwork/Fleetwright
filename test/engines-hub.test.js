@@ -171,3 +171,90 @@ test('a still pane on an engine that cannot be resumed is left alone, where Clau
     assert.equal(events.filter((e) => e.event === 'session.restarted').length, restarted ? 1 : 0);
   }
 });
+
+// WHAT A BOX SAYS OF ITS ENGINES REACHES THE FLEET (protocol 25): the image's
+// engines and the admins' switches beside the list that runs, each held to
+// the ids there are, and a hub's null carried as null. A frame without them
+// leaves a phone unable to say why an engine does not run; a null dropped
+// reads as Claude Code alone, which the box did not say.
+test('the health frame carries what the image runs, what is turned off and a person’s own sign-ins, held to real ids, and a hub’s null as null', async (t) => {
+  const { Sidecar } = await import('../src/fleet/host/sidecar.js');
+  const hub = await startStubHub({ host: 'ops-box', facts: {
+    engines: ['claude-code', 'opencode'], enginesImage: ['claude-code', 'codex', 'opencode', 'gemini'], enginesOff: ['codex', 7], apiProvidersOff: ['openrouter', 'acme'],
+  } });
+  t.after(() => hub.close());
+  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  const sidecar = new Sidecar({
+    hub: new HubClient({ baseUrl: hub.baseUrl, token: null }), hostId: 'ops-box', watch: false, healthIntervalMs: 0, renewIntervalMs: 0, logger: quiet,
+    transport: /** @type {any} */ ({ origin: 'https://fleet.test', onMessage() {}, start: async () => true, stop: async () => {}, send: () => true }),
+  });
+  const frame = /** @type {any} */ (await sidecar.health());
+  assert.deepEqual([frame.engines, frame.enginesImage, frame.enginesOff, frame.apiProvidersOff],
+    [['claude-code', 'opencode'], ['claude-code', 'codex', 'opencode'], ['codex'], ['openrouter']]);
+  hub.setFacts({ engines: null, enginesImage: null, enginesOff: null, apiProvidersOff: null });
+  const blind = /** @type {any} */ (await sidecar.health());
+  assert.deepEqual([blind.engines, blind.enginesImage, blind.enginesOff, blind.apiProvidersOff], [null, null, null, null]);
+  // A PERSON'S OWN SIGN-IN is carried under their tag as `owner`, for the
+  // coordinator to show to them alone; nothing shaped otherwise is carried.
+  sidecar.coordinatorSpeaks = 25;
+  const at = Date.UTC(2026, 11, 3, 10);
+  hub.setFacts({ engineSignins: [
+    { owner: 'person.0123456789abcdef', engine: 'codex', state: 'signed_in', at, since: at },
+    { owner: 'eli@example.com', engine: 'codex', state: 'signed_in', at, since: at },
+    { owner: 'person.0123456789abcdef', member: 'Not An Id', engine: 'opencode', state: 'signed_in', at, since: at },
+  ] });
+  assert.deepEqual(/** @type {any} */ (await sidecar.health()).engineSignins, [
+    { owner: 'person.0123456789abcdef', engine: 'codex', since: at },
+    { owner: 'person.0123456789abcdef', engine: 'opencode', since: at },
+  ]);
+  // A hub from before says none of them, and the frame then has none.
+  hub.setFacts({ engines: undefined, enginesImage: undefined, enginesOff: undefined, apiProvidersOff: undefined });
+  const older = /** @type {any} */ (await sidecar.health());
+  for (const key of ['engines', 'enginesImage', 'enginesOff', 'apiProvidersOff']) assert.equal(key in older, false, key);
+});
+
+// A START ON A PERSON'S OWN ENGINES (protocol 25): the list is signed, so the
+// coordinator passes it whole and the box cuts it to what it runs. The
+// regressions: the signed `engines` reaching the hub uncut (an engine it does
+// not run started on somebody's word), a start that asked only for Codex
+// quietly run on Claude Code, and a member start that also names engines.
+test('a start on a person’s own engines runs what this box runs of them, and is refused only when nothing of them is left', async (t) => {
+  const { Sidecar } = await import('../src/fleet/host/sidecar.js');
+  const hub = await startStubHub({ host: 'ops-box', facts: { engines: ['claude-code', 'codex'] } });
+  t.after(() => hub.close());
+  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  const sidecar = new Sidecar({
+    hub: new HubClient({ baseUrl: hub.baseUrl, token: null }), hostId: 'ops-box', watch: false, healthIntervalMs: 0, renewIntervalMs: 0, logger: quiet,
+    transport: /** @type {any} */ ({ origin: 'https://fleet.test', onMessage() {}, start: async () => true, stop: async () => {}, send: () => true }),
+  });
+  let n = 0;
+  const start = async (/** @type {Record<string, unknown>} */ params) => /** @type {any} */ (await sidecar.handle({
+    v: 25, kind: 'intent', id: `own-start-${String(++n).padStart(4, '0')}`, verb: 'start', params, actor: 'eli@example.com', issuedAt: Date.now(),
+  }));
+  // Codex and Claude Code run here; OpenCode on OpenRouter does not, and the
+  // answer says so, in words and as data (C-5), and not only in a log.
+  const cut = await start({ name: 'mine', engines: 'codex=model-a,opencode=openrouter/model-a,claude-code' });
+  assert.equal(hub.bodies.at(-1).memberEngines, 'codex=model-a,claude-code');
+  assert.equal('engines' in hub.bodies.at(-1), false);
+  assert.equal(cut.ok, true, cut.text);
+  assert.deepEqual(cut.enginesLeftOut, ['opencode=openrouter/model-a']);
+  assert.match(cut.text, /It runs without OpenCode \(openrouter\/model-a\), which ops-box does not run\.$/);
+  // A START THAT NAMES NEITHER A MEMBER NOR ENGINES runs Claude Code: the
+  // fleet-set `memberEngines` is in nothing the person signed, so the
+  // coordinator alone cannot put their session on their own Codex or a paid key.
+  await start({ name: 'plain', memberEngines: 'opencode=openrouter/model-a' });
+  assert.equal(hub.commands.at(-1), '/new plain');
+  assert.equal('memberEngines' in hub.bodies.at(-1), false);
+  const sent = hub.commands.length;
+  // Nothing left: refused, by name, and nothing reaches the hub.
+  const none = await start({ name: 'mine2', engines: 'opencode=github-copilot/model-a' });
+  assert.deepEqual([none.ok, none.error?.code], [false, 'no_engine']);
+  assert.equal(none.text, 'ops-box does not run OpenCode (github-copilot/model-a), which is every engine this start names. It runs Claude Code, then Codex. Nothing was started.');
+  const both = await start({ name: 'mine3', member: 'debbie', engines: 'codex' });
+  assert.deepEqual([both.ok, both.error?.code], [false, 'bad_params']);
+  // A hub that cannot tell which engines it runs is not one known to run Claude Code alone.
+  hub.setFacts({ engines: null });
+  const blind = await start({ name: 'mine4', engines: 'codex,claude-code' });
+  assert.deepEqual([blind.ok, blind.error?.code, blind.text], [false, 'cannot_tell', 'ops-box cannot tell right now which engines it runs, so it started nothing. Try again in a moment.']);
+  assert.equal(hub.commands.length, sent);
+});

@@ -74,7 +74,7 @@ import { IntentKeys, MINTER_KEY_FILE } from './intent-keys.js';
 import { decideBoxWide, decidePin, forgetPinned, isBoxWide, ownerOf, pinReport, readPins, updatePins } from './pinned-admins.js';
 import { actorEmail, needsSignature, keyId, signinAnswerInput, delegationShape, SESSION_VERBS } from '../protocol/intent-signature.js';
 import { accountOfMember, memberOfAccount, composeFirstMessage, MEMBER_ID_RE } from '../protocol/members.js';
-import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES } from '../protocol/engines.js';
+import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES, API_PROVIDER_IDS, decodeEngines, encodeEngines, enginesOn, enginesWords } from '../protocol/engines.js';
 import { composeTaskMessage, TASK_BRANCH_RE } from '../protocol/tasks.js';
 import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, mintRepoToken } from '../../core/repo-tokens.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
@@ -183,24 +183,65 @@ const SIGNINS_MAX = 400;
 /** The protocol a coordinator speaks once it shows each person only the sign-ins they may see (core.js, signinsSeenBy). */
 const ENGINE_SIGNINS_SINCE = 22;
 
+/** A person's own sign-ins (v25) are kept under `person.` and the tag their engine home is named by. */
+const PERSON_OWNER_RE = /^person\.[0-9a-f]{16}$/;
+
 /**
  * Which members are signed in to which engine on this box, out of what its
  * hub says of every sign-in it knows: only the ones signed in now, each as
  * a member's id, an engine and since when, shape-checked.
+ *
+ * AND WHICH PEOPLE ON THEIR OWN SIGN-INS (v25), as `owner: 'person.<tag>'`
+ * and no address: the coordinator, which knows each person's address, shows
+ * such an entry to that person alone.
  *
  * An entry that does not read is left out, which here is the safe side: a
  * sign-in the frame does not carry is one nobody is told of, never one
  * somebody is wrongly told of (C-5).
  *
  * @param {unknown[]} list
- * @returns {Array<{ member: string, engine: string, since: number }>}
+ * @returns {Array<{ member?: string, owner?: string, engine: string, since: number }>}
  */
 function signedInOn(list) {
+  const whose = (/** @type {any} */ e) => (typeof e.member === 'string' && MEMBER_ID_RE.test(e.member) ? { member: e.member }
+    : typeof e.owner === 'string' && PERSON_OWNER_RE.test(e.owner) ? { owner: e.owner } : null);
   return list
-    .filter((/** @type {any} */ e) => e && typeof e === 'object' && typeof e.member === 'string' && MEMBER_ID_RE.test(e.member)
+    .filter((/** @type {any} */ e) => e && typeof e === 'object' && whose(e) !== null
       && SIGNIN_ENGINES.includes(e.engine) && Number.isFinite(e.since) && e.since > 0)
     .slice(0, SIGNINS_MAX)
-    .map((/** @type {any} */ e) => ({ member: e.member, engine: e.engine, since: Math.round(e.since) }));
+    .map((/** @type {any} */ e) => ({ ...whose(e), engine: e.engine, since: Math.round(e.since) }));
+}
+
+/**
+ * One of a hub's lists of engines or providers (v25), as the frame carries it:
+ * the ids in `known` it names, null where the hub said null, and nothing
+ * where the hub said nothing or something that is not a list.
+ *
+ * @param {Record<string, unknown>} state @param {string} key @param {readonly string[]} known
+ * @returns {Record<string, string[]|null>}
+ */
+function reportedList(state, key, known) {
+  const said = state[key];
+  if (said === null) return { [key]: null };
+  if (!Array.isArray(said)) return {};
+  return { [key]: [...new Set(said.filter((e) => typeof e === 'string' && known.includes(e)))] };
+}
+
+/**
+ * A start's answer with the engines this box left out of a person's own list
+ * (Sidecar#ownEngines): in the sentence, and as `enginesLeftOut`, each as it
+ * travels in a list. A start that failed says nothing of them.
+ *
+ * @param {any} reply @param {Array<{ engine: string, model?: string }>} leftOut @param {string} box
+ */
+function withLeftOut(reply, leftOut, box) {
+  if (!reply || reply.ok !== true) return reply;
+  const words = enginesWords(leftOut).replace(/, then /g, ' or ');
+  return {
+    ...reply,
+    enginesLeftOut: leftOut.map((e) => encodeEngines([e])),
+    text: `${typeof reply.text === 'string' && reply.text ? `${reply.text} ` : ''}It runs without ${words}, which ${box} does not run.`,
+  };
 }
 
 /**
@@ -316,6 +357,10 @@ const CAPABILITY_VERBS = new Set([
   'start',
   'resume',
   'stop',
+  // What this box runs (v25): the image decides which engines it can run,
+  // and its admins turn some off. Either changes `engines` in the next frame.
+  'sandbox',
+  'boxengines',
 ]);
 
 /**
@@ -1163,6 +1208,32 @@ export class Sidecar {
       }
     }
 
+    // A PERSON'S OWN ENGINES (v25, docs/engines.md): a start that names no
+    // member, with the list its signer signed. Cut here to what this box
+    // runs, because the coordinator may not cut a signed list (#ownEngines).
+    // Before the member checks, so a start naming both is refused for that.
+    //
+    // AND A START THAT NAMES NEITHER RUNS CLAUDE CODE. `memberEngines` is the
+    // fleet's to write (setBy fleet) and so in nothing the person signed: on
+    // a start with no member it would be the coordinator alone choosing which
+    // of the person's own sign-ins and paid keys their session runs on. So it
+    // is taken only from the signed `engines` (#ownEngines) and from a
+    // member's record, and here dropped.
+    if (intent.verb === 'start' && intent.params?.member === undefined && intent.params?.engines === undefined && intent.params?.memberEngines !== undefined) {
+      this.log.warn(`sidecar: start ${intent.id} from ${intent.actor ?? 'nobody'} names no member and no engines of its own, so the engines the fleet set on it are not run`);
+      const params = { ...intent.params };
+      delete params.memberEngines;
+      intent = { ...intent, params };
+    }
+    if (intent.verb === 'start' && intent.params?.engines !== undefined) {
+      const own = await this.#ownEngines(intent);
+      if (!own.ok) {
+        this.log.warn(`sidecar: refused start ${intent.id} from ${intent.actor ?? 'nobody'}: ${own.text}`);
+        return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: own.code }, text: own.text };
+      }
+      intent = own.intent;
+    }
+
     // AS A MEMBER (docs/members.md, "Starting as a member"): checked here,
     // against the list the minter signed, whatever this box's mode. From
     // here on the intent is the member's own start, with who asked beside it.
@@ -1191,7 +1262,7 @@ export class Sidecar {
     if (intent.verb === 'enginesignin') {
       const as = this.#signInAs(intent, verdict);
       if (!as.ok) {
-        this.log.warn(`sidecar: refused enginesignin ${intent.id} for ${String(intent.params.member)} from ${intent.actor ?? 'nobody'}: ${as.text}`);
+        this.log.warn(`sidecar: refused enginesignin ${intent.id} for ${intent.params.member === undefined ? 'its signer' : String(intent.params.member)} from ${intent.actor ?? 'nobody'}: ${as.text}`);
         return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: as.code }, text: as.text };
       }
       intent = as.intent;
@@ -1230,7 +1301,8 @@ export class Sidecar {
       this.log.info(`sidecar: ${intent.verb} ${intent.id} already handled — replaying the original reply`);
       return { ...was, replayed: true };
     }
-    const pending = this.#run(intent, verdict);
+    const leftOut = /** @type {any} */ (intent).enginesLeftOut;
+    const pending = leftOut ? this.#run(intent, verdict).then((r) => withLeftOut(r, leftOut, this.hostId)) : this.#run(intent, verdict);
     // WHAT IS REMEMBERED IS THE REPLY, EXCEPT AN ENGINE SIGN-IN'S, OF WHICH
     // NOTHING IS. The page and the code are for whoever asked, for as long as
     // they are of use, and ten minutes in this map is neither. And the rest
@@ -1540,6 +1612,65 @@ export class Sidecar {
   }
 
   /**
+   * A start on a person's own engines (v25, `start.engines`), as the start
+   * this box's hub takes: the list, cut to what this box runs now, as
+   * `memberEngines`, which is where the hub reads a session's engines from.
+   *
+   * THE LIST IS SIGNED, so the coordinator passes it whole and this box cuts
+   * it: an engine this box does not run, or an API key for a provider it does
+   * not offer, is left out and the rest runs. ONLY WHEN NOTHING IS LEFT is the
+   * start refused, saying what was left out, so a person who asked for Codex
+   * on a box without it is told so rather than handed Claude Code instead.
+   *
+   * WHAT THIS BOX RUNS IS ASKED OF ITS HUB NOW, and not taken from the last
+   * health frame: a box switched to the engines image a moment ago runs them.
+   * A hub that does not answer, or cannot tell (`engines: null`), runs
+   * Claude Code alone, as it would at its own start.
+   *
+   * With a member as well it is refused: a member's engines are on its record.
+   *
+   * @param {any} intent
+   * @returns {Promise<{ ok: true, intent: any } | { ok: false, code: string, text: string }>}
+   */
+  async #ownEngines(intent) {
+    if (intent.params.member !== undefined) {
+      return { ok: false, code: 'bad_params', text: 'A session as a member runs on the member’s engines, and this start names engines of its own as well. Nothing was started.' };
+    }
+    const asked = decodeEngines(intent.params.engines);
+    if (!asked.ok) return { ok: false, code: 'bad_params', text: `${asked.text} Nothing was started.` };
+    /** @type {any} */
+    let state = null;
+    try {
+      state = await this.hub.state();
+    } catch {
+      state = null;
+    }
+    // CANNOT TELL IS NOT "CLAUDE CODE ALONE" (C-5). A hub that did not
+    // answer, or says it cannot tell (`engines: null`), is not a box known to
+    // run Claude Code and nothing else, and running the person's session on
+    // that guess would leave out engines it may run. Refused for a list that
+    // names more than Claude Code; a hub from before engines says nothing at
+    // all, and does run Claude Code alone.
+    const unknown = !state || state.engines === null;
+    if (unknown && asked.engines.some((e) => e.engine !== DEFAULT_ENGINE)) {
+      return { ok: false, code: 'cannot_tell', text: `${this.hostId} cannot tell right now which engines it runs, so it started nothing. Try again in a moment.` };
+    }
+    const on = enginesOn(asked.engines, Array.isArray(state?.engines) ? state.engines : [DEFAULT_ENGINE], state?.apiProviders);
+    if (!on.kept.length) {
+      return {
+        ok: false, code: 'no_engine',
+        text: `${this.hostId} does not run ${enginesWords(on.dropped).replace(/, then /g, ' or ')}, which is every engine this start names. It runs ${enginesWords(on.runs.map((engine) => ({ engine })))}. Nothing was started.`,
+      };
+    }
+    if (on.dropped.length) this.log.info(`sidecar: start ${intent.id} runs without ${on.dropped.map((e) => e.engine).join(', ')}, which this box does not run`);
+    const params = { ...intent.params, memberEngines: encodeEngines(on.kept) };
+    delete params.engines;
+    // WHAT WAS LEFT OUT GOES BACK IN THE ANSWER (C-5), said and as data, so
+    // nobody reads a started session as running every engine they named.
+    return { ok: true, intent: { ...intent, params, ...(on.dropped.length ? { enginesLeftOut: on.dropped } : {}) } };
+  }
+
+  /**
    * May this engine sign-in be made for the member it names?
    *
    * EXACTLY WHO MAY START A SESSION AS THAT MEMBER (#actingAs), because what
@@ -1557,6 +1688,7 @@ export class Sidecar {
   #signInAs(intent, verdict) {
     /** @param {string} code @param {string} text */
     const refuse = (code, text) => /** @type {const} */ ({ ok: false, code, text: `${text} Nothing was done.` });
+    if (intent.params.member === undefined) return this.#signInSelf(intent, verdict, refuse);
     const as = this.#actingAs(intent, verdict);
     const { id, name, asker } = as;
     if (!as.ok) {
@@ -1599,6 +1731,52 @@ export class Sidecar {
       }
     }
     return { ok: true, intent: { ...intent, signInAs: { account: as.account, by: asker } } };
+  }
+
+  /**
+   * An engine sign-in that names no member (v25): the signer's own engine,
+   * in their own engine home, for their own sessions here.
+   *
+   * THE SIGNER'S OWN WORD, WHATEVER THIS BOX'S MODE. Whose home is opened is
+   * whoever the request says asked, so that word is taken only from a
+   * signature by a key the minter's list names for them, or a delegation of
+   * theirs that carries `enginesignin`: a box set to take unsigned work
+   * would otherwise let the coordinator name anybody and sign an engine in
+   * on their behalf. A request signed by one person in another's name does
+   * not hold as a signature, and is refused here with the unsigned.
+   *
+   * ONLY ON A MACHINE APPROVED FOR THEIR VAULT, for a start, by the same
+   * reasoning as a member's (#signInAs): the phone checks the answer's
+   * signature against the machines it approved.
+   *
+   * @param {any} intent @param {string|null} verdict
+   * @param {(code: string, text: string) => { ok: false, code: string, text: string }} refuse
+   * @returns {{ ok: true, intent: any } | { ok: false, code: string, text: string }}
+   */
+  #signInSelf(intent, verdict, refuse) {
+    const who = actorEmail(intent.actor);
+    if (!who) return refuse('signature_required', 'An engine signed in for nobody named is nobody’s.');
+    if (verdict !== 'signed' && verdict !== 'delegated') {
+      return refuse('signature_required', `An engine signed in for ${who} is what ${who}’s own sessions run on, so ${this.hostId} does it only when ${who} signed for it, or delegated it in a grant that carries engine sign-ins, and this was neither.`);
+    }
+    if (intent.params.action === 'start') {
+      const held = this.approvedFor;
+      if (!held && this.vaultUnchecked) {
+        return refuse('approval_unknown', `${this.hostId} cannot tell whether it is approved to hold ${who}’s credentials, because ${this.vaultUnchecked.why}. ${this.vaultUnchecked.todo}`);
+      }
+      if (!held) {
+        const asks = this.vaultKey && this.vaultIntervalMs > 0 && !this.jobToken;
+        return refuse('approval_unknown',
+          `${this.hostId} has not heard from the vault whose credentials it is approved to hold, so it cannot tell whether it is approved for ${who}’s. ` +
+          (asks ? `It asks every ${Math.round(this.vaultIntervalMs / 60_000)} minutes: try again in a few minutes.` : 'It does not ask the vault by itself, so the sign-in is made on a machine that does.'));
+      }
+      if (!held.people.has(who)) {
+        return refuse('not_approved',
+          `${this.hostId} is not approved to hold ${who}’s credentials, and an engine signed in here would be one of them. ` +
+          'Approve this machine from your Credentials in the Fleetwright app first, then sign in. If it was approved a moment ago, ask again shortly.');
+      }
+    }
+    return { ok: true, intent: { ...intent, signInAs: { account: who, by: who, self: true } } };
   }
 
   /**
@@ -1674,7 +1852,8 @@ export class Sidecar {
       const detail = typeof said.detail === 'string' ? plain(said.detail).replace(/[^\x20-\x7e]/g, '').slice(0, 200) : null;
       const expiresAt = coded && said.expiresAt !== null && Number.isFinite(Number(said.expiresAt)) ? Math.round(Number(said.expiresAt)) : null;
       const signed = {
-        id: intent.id, host: await keyId(hostKey), member: String(intent.params.member), engine: String(intent.params.engine),
+        // `member` is '' for a person's own sign-in (v25): the request named none.
+        id: intent.id, host: await keyId(hostKey), member: typeof intent.params.member === 'string' ? intent.params.member : '', engine: String(intent.params.engine),
         ...(coded ? { url: said.url, code: said.code } : {}), at,
         ...(sealTo ? { signedIn: said.signedIn ? { since: Number(said.signedIn.since), who } : null, state, detail, ...(expiresAt === null ? {} : { expiresAt }) } : {}),
       };
@@ -1835,8 +2014,10 @@ export class Sidecar {
             text: 'enginesignin.reply is not a key an answer can be sealed to. It is the public half of a P-256 key the asking phone makes for this one request, as for a vault request. Nothing was done.',
           });
         }
+        // A PERSON'S OWN (#signInSelf) names no member: the hub keys it by
+        // their account, which this process checked and the request did not choose.
         return reply(await this.#signAnswer(intent, await this.hub.engineSignin({
-          member: String(intent.params.member), account: as.account, engine: String(intent.params.engine), action: String(intent.params.action),
+          member: as.self ? '' : String(intent.params.member), account: as.account, engine: String(intent.params.engine), action: String(intent.params.action),
           by: String(as.by ?? ''), box: this.hostId, ...(sealTo ? { sealed: true } : {}),
         })));
       }
@@ -2039,6 +2220,9 @@ export class Sidecar {
         // channel beside it: a picker built by parsing the sentence breaks the
         // first time somebody improves the wording.
         ...(r.sandbox ? { sandbox: r.sandbox } : {}),
+        // What a box's admins turned off (`boxengines`, v25), as data, for
+        // the same reason: a switch is drawn from the list, not the sentence.
+        ...(Array.isArray(r.enginesOff) && Array.isArray(r.apiProvidersOff) ? { enginesOff: r.enginesOff, apiProvidersOff: r.apiProvidersOff } : {}),
         // What a runner repository check found, as data — public, installed,
         // which platforms — so the app draws three answers rather than parsing
         // one sentence, and the coordinator saves the name GitHub spells.
@@ -3262,7 +3446,19 @@ export class Sidecar {
         // THE ENGINES THIS BOX RUNS (docs/engines.md), as its hub says. A hub
         // from before engines says nothing, and the coordinator reads that
         // as Claude Code alone.
-        ...(Array.isArray(state.engines) ? { engines: state.engines.filter((/** @type {unknown} */ e) => typeof e === 'string').slice(0, 8) } : {}),
+        //
+        // NULL IS CANNOT TELL (v25): a hub that could not read what its admins
+        // turned off says so, and the frame carries the null rather than
+        // leaving the field out, which a coordinator reads as Claude Code alone.
+        ...(Array.isArray(state.engines) ? { engines: state.engines.filter((/** @type {unknown} */ e) => typeof e === 'string').slice(0, 8) } : state.engines === null ? { engines: null } : {}),
+        // AND WHERE THAT COMES FROM (v25, engine-box.js engineReport): what the
+        // image can run, null for an image of the operator's own; and what the
+        // box's admins turned off, of engines and of API providers, [] for
+        // nothing and null for cannot tell. Held to the ids there are; a hub
+        // from before says none of them, and the frame then has none.
+        ...reportedList(state, 'enginesImage', ENGINE_IDS),
+        ...reportedList(state, 'enginesOff', ENGINE_IDS),
+        ...reportedList(state, 'apiProvidersOff', API_PROVIDER_IDS),
         // WHICH MEMBERS ARE SIGNED IN TO WHICH ENGINE HERE, as the hub was told
         // (docs/engines.md, "What a machine reports"): a member's id, an
         // engine and since when. Only the ones signed in now, and no account.
@@ -3890,6 +4086,15 @@ export function toCommandLine({ verb, params, actor }) {
       return p.to ? `/channel ${p.to}` : '/channel';
     case 'sandbox':
       return p.to ? `/sandbox ${p.to}` : '/sandbox';
+    // Two lists of names and commas, each held by the protocol to a pattern
+    // of the names there are (engines.js ENGINES_OFF_RE, PROVIDERS_OFF_RE),
+    // so neither holds a space or can become a second flag. "" IS A VALUE,
+    // turning nothing off, so each goes as `--x=` with whatever it is, and a
+    // list left out of the intent is left out of the line.
+    case 'boxengines':
+      return ['/boxengines', p.engines !== undefined ? `--engines=${p.engines}` : null, p.providers !== undefined ? `--providers=${p.providers}` : null]
+        .filter(Boolean)
+        .join(' ');
     // `+gpu` / `-gpu`, so one command expresses both and a bare word never has
     // to mean one of them. Both are `name`-typed, so neither can carry a space
     // or become a second flag.

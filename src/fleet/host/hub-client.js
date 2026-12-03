@@ -76,6 +76,8 @@ export class HubError extends Error {
  * @property {string} [channel] which releases that box installs
  * @property {boolean} [channelPinned] its environment is forcing the channel,
  *   so an app must show the answer and not offer to change it
+ * @property {string[]} [enginesOff] the engines that box's admins turned off (`boxengines`, v25)
+ * @property {string[]} [apiProvidersOff] and the API providers
  * @property {{ variant: string, image: string, pinned: boolean }} [sandbox]
  *   which image new sessions on that box run in, and whether its environment
  *   names the image outright — so an app shows the answer rather than offering

@@ -1,5 +1,5 @@
-// The egress allowlist: an internal network per person, one proxy, and the
-// hosts it lets through.
+// The egress allowlist: an internal network per person, a proxy per person,
+// and the hosts each lets through.
 //
 //   node --test test/
 //
@@ -7,9 +7,9 @@
 // that would prove the routing does not run in CI, and src/core/egress.js
 // says so. What is pinned here is what a box on the allowlist ASKS podman
 // for — an internal network for each person with a subnet of its own, a
-// proxy on every one of them and on the default network, each session put on
-// its owner's network and told that proxy and nothing else — and that the
-// four hosts the CLI cannot work without are on every list.
+// proxy of their own on it and on the default network, with their own list,
+// each session put on its owner's network and told that proxy and nothing
+// else — and that the four hosts the CLI cannot work without are on every list.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,8 +26,11 @@ import {
   ensureEgress,
   REQUIRED_HOSTS,
   PROXY_CONTAINER,
+  proxyContainerFor,
   CONFIG_LABEL,
 } from '../src/core/egress.js';
+import { ownerTag } from '../src/core/accounts.js';
+import { hostsFor } from '../src/fleet/protocol/engines.js';
 import { buildCommand } from '../src/core/claude.js';
 
 /** Is this exact name on the list? Whole-string membership, never a substring:
@@ -166,22 +169,24 @@ case "$1 $2" in
     if cat ${net}/* | grep -qxF "$subnet "; then echo "Error: subnet $subnet is already used on the host or by another config" >&2; exit 125; fi
     echo "$subnet " > "${net}/$last"; exit 0 ;;
   "network ls") ls ${net}; exit 0 ;;
-  "network connect") echo "$5" >> ${dir}/proxy.nets; exit 0 ;;
+  "network disconnect") exit 0 ;;
   "image inspect") ${imageExists ? 'exit 0' : `grep -q '^build' ${log} && exit 0; exit 1`} ;;
-  "container inspect") [ -f ${dir}/proxy.label ] || exit 125; printf 'true|%s|%s\\n' "$(cat ${dir}/proxy.label)" "$(tr '\\n' ' ' < ${dir}/proxy.nets)"; exit 0 ;;
+  "container inspect") [ -f "${dir}/c-$last.label" ] || exit 125; printf 'true|%s\\n' "$(cat "${dir}/c-$last.label")"; exit 0 ;;
 esac
 case "$1" in
   run)
-    prev=""; : > ${dir}/proxy.nets
+    prev=""; name=""; label=""
     for a; do
       case "$prev" in
-        --label) echo "\${a#*=}" > ${dir}/proxy.label ;;
-        --network) echo "\${a%%:*}" >> ${dir}/proxy.nets ;;
+        --name) name=$a ;;
+        --label) label="\${a#*=}" ;;
       esac
       prev=$a
     done
+    [ -f "${dir}/c-$name.label" ] && { echo "Error: creating container storage: the container name \"$name\" is already in use" >&2; exit 125; }
+    echo "$label" > "${dir}/c-$name.label"
     exit 0 ;;
-  rm) rm -f ${dir}/proxy.label ${dir}/proxy.nets; exit 0 ;;
+  rm) rm -f "${dir}/c-$last.label"; exit 0 ;;
 esac
 exit 0
 `,
@@ -210,34 +215,39 @@ exit 0
   };
 }
 
-test('a first start creates the person\'s network and runs the proxy on it and the default network at a fixed address', async (t) => {
+test('a first start creates the person\'s network and runs their own proxy on it and the default network at a fixed address', async (t) => {
   const s = stubPodman(t);
   const r = await ensureEgress(s.cfg(), 'fleet:eli@example.com');
   assert.equal(r.ok, true, r.message);
   assert.match(String(r.network), /^agent-egress-[0-9a-f]{16}$/, 'named for the person without spelling out who they are');
   assert.equal(r.proxy, '10.89.201.2:3128');
+  const tag = ownerTag('eli@example.com');
   const calls = s.calls();
   assert.ok(calls.includes(`network create --internal --subnet 10.89.201.0/24 ${r.network}`), calls.join('\n'));
+  // The shared proxy from before is taken off this person's network, so their own takes the address.
+  assert.ok(calls.includes(`network disconnect -f ${r.network} ${PROXY_CONTAINER}`), calls.join('\n'));
   const run = calls.find((c) => c.startsWith('run -d'));
   assert.ok(run, 'the proxy was started');
-  assert.match(run, new RegExp(`--name ${PROXY_CONTAINER}`));
+  assert.match(run, new RegExp(`--name ${proxyContainerFor('fleet:eli@example.com')} `));
+  assert.equal(proxyContainerFor('fleet:eli@example.com'), `agent-egress-proxy-${tag}`);
   assert.ok(run.includes(`--network ${r.network}:ip=10.89.201.2 `), 'the internal side, at the address sessions are told');
   assert.match(run, /--network podman/, 'and the default network, which is the only way out');
+  assert.equal(run.match(/--network /g)?.length, 2, 'and on no other person\'s network');
   assert.match(run, /--sysctl net\.ipv4\.ip_forward=0/, 'and it forwards nothing from one network to another');
   assert.match(run, new RegExp(`--label ${CONFIG_LABEL}=[0-9a-f]{16}`));
-  assert.match(run, /tinyproxy\.conf:\/etc\/tinyproxy\/tinyproxy\.conf:ro/);
-  assert.match(run, /allow\.list:\/etc\/tinyproxy\/allow\.list:ro/);
+  assert.match(run, new RegExp(`egress/${tag}/tinyproxy\\.conf:/etc/tinyproxy/tinyproxy\\.conf:ro`));
+  assert.match(run, new RegExp(`egress/${tag}/allow\\.list:/etc/tinyproxy/allow\\.list:ro`));
   assert.ok(!run.includes('--userns'), 'the proxy is the box\'s, not a session\'s');
   assert.ok(!calls.some((c) => c.startsWith('build')), 'the image was already there');
 
-  const conf = readFileSync(path.join(s.cfg().stateDir, 'egress', 'tinyproxy.conf'), 'utf8');
-  const allow = readFileSync(path.join(s.cfg().stateDir, 'egress', 'allow.list'), 'utf8');
+  const conf = readFileSync(path.join(s.cfg().stateDir, 'egress', tag, 'tinyproxy.conf'), 'utf8');
+  const allow = readFileSync(path.join(s.cfg().stateDir, 'egress', tag, 'allow.list'), 'utf8');
   assert.match(conf, /FilterDefaultDeny Yes/);
   const literal = (/** @type {string} */ h) => h.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
   for (const h of REQUIRED_HOSTS) assert.ok(listed(allow.split('\n'), `^${literal(h)}$`), h);
 });
 
-test('two people\'s sessions go on two networks, each told a proxy on its own, and joining the second restarts nothing (G9)', async (t) => {
+test('two people\'s sessions go on two networks, each told a proxy of their own, and the second starts nothing of the first\'s (G9)', async (t) => {
   const s = stubPodman(t);
   const cfg = s.cfg();
   const eli = await ensureEgress(cfg, 'fleet:eli@example.com');
@@ -260,34 +270,55 @@ test('two people\'s sessions go on two networks, each told a proxy on its own, a
   assert.equal(proxyOf(eliLine), `${proxyAddress(eliSubnet)}:3128`);
   assert.equal(proxyOf(samLine), `${proxyAddress(samSubnet)}:3128`);
 
-  // And the proxy is on both: started on the first, joined to the second at
-  // that address, without being replaced, so the first person's tunnels stay up.
-  const calls = s.calls();
-  assert.ok(calls.find((c) => c.startsWith('run -d'))?.includes(`--network ${eliNet}:ip=${proxyAddress(eliSubnet)} `));
-  assert.ok(calls.includes(`network connect --ip ${proxyAddress(samSubnet)} ${samNet} ${PROXY_CONTAINER}`), calls.join('\n'));
-  assert.equal(calls.filter((c) => c.startsWith('run ') || c.startsWith('rm ')).length, 1, 'one start, no restart');
+  // Two proxies, each on its own person's network: nothing joined across, nothing restarted.
+  const runs = s.calls().filter((c) => c.startsWith('run -d'));
+  assert.equal(runs.length, 2);
+  assert.ok(runs[0].includes(`--name ${proxyContainerFor('eli@example.com')} `) && runs[0].includes(`--network ${eliNet}:ip=${proxyAddress(eliSubnet)} `) && !runs[0].includes(String(samNet)));
+  assert.ok(runs[1].includes(`--name ${proxyContainerFor('sam@example.com')} `) && runs[1].includes(`--network ${samNet}:ip=${proxyAddress(samSubnet)} `) && !runs[1].includes(String(eliNet)));
+  assert.ok(!s.calls().some((c) => c.startsWith('network connect') || c.startsWith('rm ')), s.calls().join('\n'));
 });
 
-test('the same person reuses their network and an unchanged proxy; a changed allowlist puts the new proxy back on every network', async (t) => {
+// PER-OWNER LISTS (protocol 25, decision 4). The regressions: an engine's
+// hosts opened to everybody's sessions on the box; replacing one person's
+// proxy for their new list dropping another person's tunnels; and a sign-in
+// that knows nothing of running sessions taking their provider off the list.
+test('the hosts an owner\'s engines reach go on their own proxy\'s list, and changing it replaces their proxy alone', async (t) => {
   const s = stubPodman(t);
+  const tag = (/** @type {string} */ who) => ownerTag(who);
+  const allow = (/** @type {string} */ who) => readFileSync(path.join(s.cfg().stateDir, 'egress', tag(who), 'allow.list'), 'utf8');
+  // The line production writes for the host (allowListText), whole: every regex character escaped.
+  const has = (/** @type {string} */ text, /** @type {string} */ host) => text.split('\n').includes(allowListText([host]).trimEnd());
   const eli = await ensureEgress(s.cfg(), 'fleet:eli@example.com');
   const sam = await ensureEgress(s.cfg(), 'fleet:sam@example.com');
   const before = s.calls().length;
 
   const again = await ensureEgress(s.cfg(), 'eli@example.com');
   assert.deepEqual([again.network, again.proxy], [eli.network, eli.proxy], 'an actor and the bare email are the same person');
-  const untouched = s.calls().slice(before);
-  assert.ok(!untouched.some((c) => /^(run|rm|network create|network connect) /.test(c)), `nothing made or restarted: ${untouched.join(' | ')}`);
+  assert.ok(!s.calls().slice(before).some((c) => /^(run|rm|network create|network connect) /.test(c)), 'nothing made or restarted');
 
-  const changed = await ensureEgress(s.cfg({ sandboxEgressAllow: ['pypi.org'] }), 'fleet:eli@example.com');
-  assert.equal(changed.ok, true, changed.message);
-  const after = s.calls().slice(before);
-  assert.ok(after.some((c) => c === `rm -f ${PROXY_CONTAINER}`), 'the old proxy goes');
-  const run = after.find((c) => c.startsWith('run -d'));
-  for (const r of [eli, sam]) {
-    assert.ok(run?.includes(`--network ${r.network}:ip=${String(r.proxy).split(':')[0]} `), `back on ${r.network} where its sessions were told: ${run}`);
+  // Eli starts a Codex session: Codex's hosts on Eli's list, and on nobody else's.
+  const codex = await ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: hostsFor([{ engine: 'codex' }]) });
+  assert.equal(codex.ok, true, codex.message);
+  for (const h of ['chatgpt.com', 'auth.openai.com']) {
+    assert.ok(has(allow('eli@example.com'), h), `${h} on Eli's list`);
+    assert.ok(!has(allow('sam@example.com'), h), `${h} on Sam's list too`);
   }
-  assert.match(readFileSync(path.join(s.cfg().stateDir, 'egress', 'allow.list'), 'utf8'), /^\^pypi\\\.org\$$/m);
+  const changed = s.calls().slice(before);
+  assert.ok(changed.includes(`rm -f ${proxyContainerFor('eli@example.com')}`), 'Eli\'s proxy is replaced');
+  assert.ok(!changed.some((c) => c.includes(proxyContainerFor('sam@example.com'))), 'Sam\'s is not touched');
+  assert.deepEqual([codex.network, codex.proxy], [eli.network, eli.proxy], 'at the same address, so running sessions still reach it');
+
+  // A sign-in for OpenCode KEEPS what Eli's list carries, and adds Copilot's host.
+  await ensureEgress(s.cfg(), 'eli@example.com', { hosts: hostsFor(['opencode']), keep: true });
+  for (const h of ['chatgpt.com', 'api.githubcopilot.com']) assert.ok(has(allow('eli@example.com'), h), h);
+  // A key provider's model reaches that provider, and not Copilot.
+  assert.deepEqual(hostsFor([{ engine: 'opencode', model: 'openrouter/model-a' }]), ['openrouter.ai']);
+
+  // The box's own list changing reaches each person's proxy as they next start.
+  const pypi = await ensureEgress(s.cfg({ sandboxEgressAllow: ['pypi.org'] }), 'fleet:sam@example.com');
+  assert.equal(pypi.ok, true, pypi.message);
+  assert.ok(has(allow('sam@example.com'), 'pypi.org'));
+  assert.deepEqual([pypi.network, pypi.proxy], [sam.network, sam.proxy]);
 });
 
 test('a box that already has the one shared network leaves it alone and counts past its subnet', async (t) => {
@@ -330,4 +361,214 @@ test('with egress open, nothing is asked of podman at all', async (t) => {
   const r = await ensureEgress(s.cfg({ sandboxEgress: 'open' }), 'fleet:eli@example.com');
   assert.deepEqual(r, { ok: true });
   assert.deepEqual(s.calls(), []);
+});
+
+// RESTORING A PERSON'S SESSIONS AT BOOT puts their proxy up once (protocol
+// 25). Worked out per session, their list grew with each one brought back,
+// so the proxy was replaced once a session and each replacement cut the
+// tunnels of the ones restored before it. Two of Eli's sessions, on two
+// engines, brought back after a reboot that asked for it: one proxy started,
+// none replaced, and both engines' hosts on it.
+test('restoring a person’s sessions at boot starts their proxy once, with every one of their engines on it', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const s = stubPodman(t);
+  const cfg = s.cfg({
+    // On the image with the engines, so both of Eli's are run here.
+    sandbox: true, sandboxHookSocket: true, sandboxHookSocketDir: path.join(s.dir, 'sockets'), claudeBin: 'claude', remoteControl: false, skipPermissions: true,
+    sandboxImage: 'ghcr.io/thetechnetwork/fleetwright-session:engines', sandboxImagePinned: false, engines: [], apiProviders: [], sandboxMemory: '1g', sandboxCpus: '1', sandboxPidsLimit: '64', sandboxExtraArgs: [], sandboxUserns: 'nomap',
+    workdir: s.dir, maxSessions: 8,
+  });
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const tag = `a2r${process.pid}`;
+  for (const [i, engines] of /** @type {const} */ ([[1, [{ engine: 'codex' }]], [2, [{ engine: 'opencode', model: 'openrouter/model-a' }]]])) {
+    registry.upsert(`${tag}-${i}`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: `00000000-0000-4000-8000-00000000000${i}`, createdBy: 'fleet:eli@example.com', engines: [...engines], engineAt: 0, createdAt: i });
+  }
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  // Room for them whatever this machine's load is now: the box measures it,
+  // and a gate run under load would otherwise restore nothing.
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  await sm.restore();
+  const runs = s.calls().filter((c) => c.startsWith('run -d') && c.includes(proxyContainerFor('eli@example.com')));
+  assert.equal(runs.length, 1, s.calls().join('\n'));
+  assert.ok(!s.calls().some((c) => c.startsWith('rm -f agent-egress-proxy-')), 'and it was not replaced');
+  const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
+  for (const host of ['chatgpt.com', 'openrouter.ai']) assert.ok(allow.split('\n').includes(allowListText([host]).trimEnd()), host);
+});
+
+// TWO FIRST STARTS FOR ONE PERSON AT ONCE: one proxy, and both told where it
+// is. They raced on `podman run --name`, and the second was refused for a
+// name in use (the stub refuses one, as podman does).
+test('two first starts for one person at once start one proxy, and both are answered', async (t) => {
+  const s = stubPodman(t);
+  const [a, b] = await Promise.all([ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: ['chatgpt.com'] }), ensureEgress(s.cfg(), 'eli@example.com', { hosts: ['chatgpt.com'] })]);
+  assert.equal(a.ok && b.ok, true, `${a.message} / ${b.message}`);
+  assert.deepEqual([b.network, b.proxy], [a.network, a.proxy]);
+  assert.equal(s.calls().filter((c) => c.startsWith('run -d')).length, 1, s.calls().join('\n'));
+});
+
+// A SIGN-IN WAITING FOR ITS CODE keeps its way out when a session of the same
+// person starts: the session's list used to be worked out from sessions
+// alone, so a Claude Code session starting while Eli's Codex code waited took
+// chatgpt.com off his proxy and the sign-in failed.
+test('a session that starts while its owner’s sign-in waits keeps that engine’s hosts on their proxy', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const s = stubPodman(t);
+  const cfg = s.cfg({
+    sandbox: true, sandboxHookSocket: false, claudeBin: 'claude', remoteControl: false, skipPermissions: true,
+    sandboxImage: 'localhost/fleetwright-session:latest', sandboxMemory: '1g', sandboxCpus: '1', sandboxPidsLimit: '64', sandboxExtraArgs: [], sandboxUserns: 'nomap',
+    workdir: s.dir, maxSessions: 8,
+  });
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  registry.upsert(`a2s${process.pid}`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000009', createdBy: 'fleet:eli@example.com', createdAt: 1 });
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  // Room for them whatever this machine's load is now: the box measures it,
+  // and a gate run under load would otherwise restore nothing.
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  sm.engineSignins = /** @type {any} */ ({ enginesSigningIn: (/** @type {string} */ o) => (ownerTag(o) === ownerTag('eli@example.com') ? ['codex'] : []) });
+  await sm.restore();
+  const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
+  assert.ok(allow.includes('^chatgpt\\.com$'), allow);
+});
+
+// A PERSON'S HOSTS ARE WORKED OUT AT THEIR TURN (protocol 25). A list made
+// before the wait in their queue left out a sign-in of theirs that began
+// while it waited, so the proxy put up after it took that engine's hosts away.
+test('the hosts a caller gives as a function are worked out at that person’s turn, not before it', async (t) => {
+  const s = stubPodman(t);
+  /** @type {string[]} */
+  let signingIn = [];
+  const first = ensureEgress(s.cfg(), 'fleet:eli@example.com');
+  const second = ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: () => hostsFor(signingIn) });
+  // A Codex sign-in begins while the second waits behind the first.
+  signingIn = ['codex'];
+  await first;
+  const r = await second;
+  assert.ok(listed(r.hosts, 'chatgpt.com'), String(r.hosts));
+});
+
+/** A session manager on the stub podman, on the engines image, with room whatever this machine's load. @param {import('node:test').TestContext} t @param {Record<string, any>} [over] */
+function engineBox(t, over = {}) {
+  const s = stubPodman(t);
+  const cfg = s.cfg({
+    sandbox: true, sandboxHookSocket: true, sandboxHookSocketDir: path.join(s.dir, 'sockets'), claudeBin: 'claude', remoteControl: false, skipPermissions: true,
+    sandboxImage: 'ghcr.io/thetechnetwork/fleetwright-session:engines', sandboxImagePinned: false, engines: [], apiProviders: [],
+    sandboxMemory: '1g', sandboxCpus: '1', sandboxPidsLimit: '64', sandboxExtraArgs: [], sandboxUserns: 'nomap', sandboxEgress: 'open',
+    workdir: s.dir, maxSessions: 8, ...over,
+  });
+  return { s, cfg };
+}
+/** The `podman run -it` a session's pane was launched with, once tmux has run it. @param {{ calls: () => string[] }} s @param {string} name */
+async function launched(s, name) {
+  // Up to thirty seconds: tmux runs it when it can, and a loaded machine is slow to.
+  for (let i = 0; i < 1200; i++) {
+    const line = s.calls().find((c) => c.startsWith('run -it') && c.includes(`--name agent-${name} `));
+    if (line) return line;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return assert.fail(`agent-${name} was never launched: ${s.calls().join(' | ')}`);
+}
+
+// RESTORED AT BOOT ON THE ENGINE IT WAS ON (protocol 25). Restore built its
+// own command with no engine, so a Codex session came back as Claude Code,
+// on nobody's engine home and past the check that the engine still runs.
+test('a session restored at boot comes back on its own engine and its owner’s own home, or not at all, and says why', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const { s, cfg } = engineBox(t);
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const name = `a2e${process.pid}`;
+  const rec = { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000011', createdBy: 'fleet:eli@example.com', engines: [{ engine: 'claude-code' }, { engine: 'codex' }], engineAt: 1, createdAt: 1 };
+  registry.upsert(name, rec);
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  // And one as a member filed under Eli's own address: the member's home, never Eli's own.
+  registry.upsert(`${name}m`, { ...rec, uuid: '00000000-0000-4000-8000-000000000013', createdBy: 'eli@example.com', member: 'eli-m', createdAt: 3 });
+  await sm.restore();
+  const line = await launched(s, name);
+  assert.match(line, / fleetwright-engine --engine codex/);
+  assert.match(line, new RegExp(`-v fw-engine-own\\.${ownerTag('eli@example.com')}:/engine-home `));
+  const asMember = await launched(s, `${name}m`);
+  assert.match(asMember, new RegExp(`-v fw-engine-person\\.${ownerTag('eli@example.com')}:/engine-home `));
+  assert.ok(!asMember.includes('fw-engine-own.'), 'a member session never mounts the own home');
+  // NOT CALLED RESUMED (C-5): Codex takes no --resume, so its conversation is a new one, and the record says so.
+  assert.equal(registry.get(name)?.detail, 'restarted on Codex; its conversation was not resumed');
+  assert.ok(!line.includes('--resume'));
+
+  // Turned off since: not restored, and the session says why.
+  writeFileSync(path.join(cfg.stateDir, 'engines-off'), 'codex\n');
+  registry.upsert(`${name}b`, { ...rec, uuid: '00000000-0000-4000-8000-000000000012', createdAt: 2 });
+  await sm.restore();
+  assert.deepEqual([registry.get(`${name}b`)?.status, registry.get(`${name}b`)?.detail],
+    ['error', `restore failed: "${name}b" runs on Codex, and this machine does not run Codex: a machine admin turned it off, and turns it back on from the machine’s page in the Fleetwright app.`]);
+  assert.ok(!s.calls().some((c) => c.includes(`--name agent-${name}b `)), 'nothing was launched in its place');
+});
+
+// A SESSION STARTED AS NOBODY'S MEMBER MOUNTS ITS OWNER'S OWN ENGINE HOME,
+// and one started as a member the member's, never the own one (protocol 25).
+test('a start with no member mounts the owner’s own engine home, and a member start the member’s', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const { s, cfg } = engineBox(t);
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  const tag = ownerTag('eli@example.com');
+  const own = `a2o${process.pid}`;
+  const member = `a2m${process.pid}`;
+  await sm.start({ name: own, actor: 'fleet:eli@example.com', engines: [{ engine: 'codex' }], task: 'look' });
+  await sm.start({ name: member, actor: 'eli@example.com', engines: [{ engine: 'codex' }], task: 'look', onRecord: { member: 'eli-m' } });
+  const mine = await launched(s, own);
+  const theirs = await launched(s, member);
+  assert.match(mine, new RegExp(`-v fw-engine-own\\.${tag}:/engine-home `));
+  assert.match(theirs, new RegExp(`-v fw-engine-person\\.${tag}:/engine-home `));
+  assert.ok(!theirs.includes('fw-engine-own.'), 'a member start never mounts the own home');
+});
+
+// A RESUME ON AN ENGINE BEHIND THE RUNNER says what it did (C-5): Codex takes
+// no --resume, so the pane is a new conversation, and the answer said
+// "Resumed" over it.
+test('resuming a Codex session says its conversation was not resumed', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const { s, cfg } = engineBox(t);
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  const name = `a2u${process.pid}`;
+  registry.upsert(name, { status: 'stopped', cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000021', createdBy: 'fleet:eli@example.com', engines: [{ engine: 'claude-code' }, { engine: 'codex' }], engineAt: 1 });
+  const r = await sm.resume({ name, actor: 'fleet:eli@example.com' });
+  assert.deepEqual([r.ok, r.message], [true, `Restarted "${name}" in ${s.dir} on Codex; its conversation was not resumed.`]);
+  assert.equal(registry.get(name)?.detail, 'restarted on Codex; its conversation was not resumed');
+  assert.ok(!(await launched(s, name)).includes('--resume'));
+});
+
+// A SESSION THAT WILL NOT BE BROUGHT BACK puts nothing on its owner's proxy:
+// Eli's OpenRouter session is refused (the provider is turned off here), so
+// openrouter.ai stays off his list while his Codex session's hosts go on.
+test('a session restore refuses adds none of its hosts to its owner’s proxy', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const { s, cfg } = engineBox(t, { sandboxEgress: 'allowlist' });
+  writeFileSync(path.join(cfg.stateDir, 'providers-off'), 'openrouter\n');
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const name = `a2x${process.pid}`;
+  registry.upsert(`${name}-1`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000031', createdBy: 'fleet:eli@example.com', engines: [{ engine: 'codex' }], engineAt: 0, createdAt: 1 });
+  registry.upsert(`${name}-2`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000032', createdBy: 'fleet:eli@example.com', engines: [{ engine: 'opencode', model: 'openrouter/model-a' }], engineAt: 0, createdAt: 2 });
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  await sm.restore();
+  assert.equal(registry.get(`${name}-2`)?.status, 'error');
+  const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
+  assert.ok(allow.includes('^chatgpt\\.com$'), allow);
+  assert.ok(!allow.includes('openrouter'), allow);
+});
+
+// A FUNCTION FOR THE HOSTS THAT THROWS is a refusal like every other here,
+// with the reason, and never a rejection a caller did not expect.
+test('hosts worked out at a person’s turn that throw are an answer with the reason, not a rejection', async (t) => {
+  const s = stubPodman(t);
+  const r = await ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: () => { throw new Error('the registry could not be read'); } });
+  assert.deepEqual(r, { ok: false, message: 'could not work out which hosts this person\'s sessions reach: the registry could not be read' });
 });

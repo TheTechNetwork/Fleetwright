@@ -3290,6 +3290,52 @@ test('a box signs an engine in for a member only for who may start a session as 
   assert.equal(await verify(through.hostKey, through.signature, signinAnswerInput({ ...signed, id, at: through.signedAt })), true);
 });
 
+// A PERSON'S OWN ENGINE (protocol 25, decision 1): every person may sign an
+// engine in for their own sessions, with no member record. Whose engine home
+// is opened is whoever the request says asked, so it is taken only from that
+// person's own signature, whatever the box's mode: this box takes unsigned
+// work, so each refusal below is the self rule's own. The regression: a
+// coordinator naming any person as the actor of an unsigned request, or a
+// request signed by somebody else in their name, and their engine home
+// opened for it.
+test('a person signs their own engine in with no member, only under their own signature, on a machine approved for their own vault', async (t) => {
+  const { m, box, stub, iphone, kid } = await signingFleet(t);
+  const pixel = await generateKeyPair();
+  assert.equal((await m.phone({ op: 'devicekey', key: pixel.publicJwk, label: 'Dana’s Pixel' }, { person: DANA })).ok, true);
+  const danaKid = await boxKeyHash({ kty: 'EC', crv: 'P-256', x: pixel.publicJwk.x, y: pixel.publicJwk.y });
+  assert.equal(await box.sidecar.intentKeys?.refresh(), true, box.sidecar.intentKeys?.problem ?? '');
+  let n = 0;
+  /** @param {{ key?: any, keyId?: string, unsigned?: boolean, params?: any }} [o] */
+  const ask = async (o = {}) => {
+    const id = `own-signin-${String(++n).padStart(4, '0')}`;
+    const issuedAt = Date.now();
+    const params = { engine: 'codex', action: 'start', ...(o.params ?? {}) };
+    const sig = await sign((o.key ?? iphone).privateJwk, intentSigningInput({ actor: ELI, id, issuedAt, params, verb: 'enginesignin' }, 'ops-box'));
+    return /** @type {any} */ (await box.sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', id, verb: 'enginesignin', params, actor: ELI, issuedAt, ...(o.unsigned ? {} : { sig, kid: o.keyId ?? kid }) }));
+  };
+  const unsigned = await ask({ unsigned: true });
+  assert.equal(unsigned.error?.code, 'signature_required');
+  assert.equal(unsigned.text, `An engine signed in for ${ELI} is what ${ELI}’s own sessions run on, so ops-box does it only when ${ELI} signed for it, or delegated it in a grant that carries engine sign-ins, and this was neither. Nothing was done.`);
+  // Signed, by somebody else's key, in Eli's name: not Eli's signature.
+  assert.equal((await ask({ key: pixel, keyId: danaKid })).error?.code, 'signature_required');
+  assert.deepEqual(stub.signins, [], 'nothing reached the hub');
+  // Signed by Eli, on a machine approved for nobody's vault, then for his own.
+  await box.sidecar.syncVault();
+  const notApproved = await ask();
+  assert.equal(notApproved.error?.code, 'not_approved');
+  assert.match(String(notApproved.text), new RegExp(`^ops-box is not approved to hold ${ELI}’s credentials, .* Approve this machine from your Credentials`));
+  const boxKey = { kty: 'EC', crv: 'P-256', x: String(box.sidecar.vaultKey?.publicJwk.x), y: String(box.sidecar.vaultKey?.publicJwk.y) };
+  assert.equal((await m.phone({ op: 'grant', hostKey: boxKey, label: 'ops-box' }, { at: Date.now() - 10_000 })).ok, true);
+  await box.sidecar.syncVault();
+  const ok = await ask();
+  assert.equal(ok.ok, true, ok.text);
+  // The hub is asked for Eli's own, by his account and no member.
+  assert.deepEqual(stub.signins.at(-1), { member: '', account: ELI, engine: 'codex', action: 'start', by: ELI, box: 'ops-box' });
+  // And the box signs its answer with `member` '' (the self vector's shape).
+  const signed = { id: ok.id, host: await boxKeyHash(ok.hostKey), member: '', engine: 'codex', url: ok.url, code: ok.code, at: ok.signedAt };
+  assert.equal(await verify(ok.hostKey, ok.signature, signinAnswerInput(signed)), true);
+});
+
 test('where a sign-in stands, why it failed and when its code runs out are inside the seal, signed by the box', async (t) => {
   // They were beside the seal, in the clear, and a phone wrote its sentence
   // from them: a second outside review answered a genuine sealed answer with

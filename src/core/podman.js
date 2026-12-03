@@ -31,7 +31,7 @@ import { readHouseRules } from './rules.js';
 import { Accounts, emailFromActor, extractOauthAccount, rowForActor, operatorAccount, normaliseEmail, HOST_ROW } from './accounts.js';
 import { readCredentialState } from './claude-credential.js';
 import { Connections } from './connectors.js';
-import { sessionImage, variantOf, pinnedByEnv } from './sandbox-variant.js';
+import { sessionImage, variantOf, pinnedByEnv, hasBrowser, hasEngines } from './sandbox-variant.js';
 import { usernsArgs } from './sandbox-userns.js';
 import { vaultClaudeSource, vaultBox } from './vault-store.js';
 
@@ -374,8 +374,12 @@ export async function ensureSandboxImage(cfg, { refresh = false } = {}) {
     // Containerfile with the conditional layer switched on. Without this a box
     // that builds rather than pulls would tag a minimal image `:web` and every
     // browser session on it would fail at `chromium: not found` — with the tag
-    // saying it should have worked.
-    ['build', '-t', image, ...(variantOf(image) === 'browser' ? ['--build-arg', 'WITH_CHROMIUM=1'] : []),
+    // saying it should have worked. The engines variants are the same again
+    // with the engines' layer on (WITH_ENGINES), for the same reason: a
+    // `:engines` built without it would have no Codex in it.
+    ['build', '-t', image,
+      ...(hasBrowser(variantOf(image)) ? ['--build-arg', 'WITH_CHROMIUM=1'] : []),
+      ...(hasEngines(variantOf(image)) ? ['--build-arg', 'WITH_ENGINES=1'] : []),
       '-f', cfg.sandboxContainerfile, context],
     { timeout: BUILD_TIMEOUT_MS },
   );

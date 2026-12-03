@@ -22,19 +22,41 @@
 // debugger, an MCP server bound to 0.0.0.0 — which the open default never
 // allowed, because there each container has a network namespace of its own.
 // Now a session joins `agent-egress-<ownerTag>`, keyed exactly as the
-// person's download cache is (accounts.js ownerTag), and the one container on
-// more than one of those networks is the proxy. Sessions of the same person
-// share theirs, which is no more than their own /work already allows.
+// person's download cache is (accounts.js ownerTag), and the only other
+// container on it is that person's own proxy (below), which also sits on the
+// default network. Sessions of the same person share theirs, which is no more
+// than their own /work already allows.
+//
+// ONE PROXY PER PERSON TOO (protocol 25, docs/security.md G entry for
+// per-owner proxies). A person who runs Codex needs chatgpt.com and
+// auth.openai.com allowed, and one who runs OpenCode on a key needs that
+// provider's host (protocol/engines.js hostsFor). One proxy for the box
+// would have opened those to everybody's sessions the moment anybody used
+// an engine. So each person has `agent-egress-proxy-<ownerTag>`, on their own
+// network and the default one, reading its own list under
+// `egress/<ownerTag>/`: the required hosts, the working set, the box's
+// FLEETWRIGHT_SANDBOX_EGRESS_ALLOW, and the hosts of the engines that
+// person's sessions here run. Replacing one person's proxy, because their
+// list changed, touches nobody else's tunnels. A proxy per person rather than
+// per session, because a session's own proxy would need a network of its own
+// too (DECISIONS.md, decision 4).
 //
 // THE PROXY DOES NOT JOIN THEM UP. A session's only route is its own subnet,
 // and it holds no CAP_NET_ADMIN to add one through the proxy; the other side
 // has no route back either. The proxy is started with forwarding off in its
 // own namespace, said explicitly because a new namespace can inherit the
-// host's setting and a podman host has it on. (A proxy started before this
-// change runs without it until it is next replaced; the route and the
-// capability above hold either way.) And its filter is hostnames, so a
-// CONNECT to another network's address is refused like any other name that
-// is not on the list.
+// host's setting and a podman host has it on. And its filter is hostnames, so
+// a CONNECT to another network's address is refused like any other name
+// that is not on the list.
+//
+// THE SHARED PROXY FROM BEFORE, `agent-egress-proxy`, sat on every person's
+// network at the address their sessions were told, which is the address a
+// person's own proxy now takes. So when a person's own proxy is first
+// started, the shared one is taken off that person's network (`podman
+// network disconnect`), which touches no other person's tunnels, and their
+// own one takes the address. Nothing here removes the shared container: once
+// it is on no person's network it carries nothing, and `podman rm -f
+// agent-egress-proxy` clears it.
 //
 // THE SUBNETS. FLEETWRIGHT_SANDBOX_EGRESS_SUBNET used to be the one network's
 // subnet. It is now the FIRST person's: each network gets a subnet that size,
@@ -50,9 +72,9 @@
 // session joins it, and nothing here removes it, because sessions started
 // before this change may still be on it. Its subnet is the default's first
 // candidate, so podman refuses that one and the first person gets the next.
-// The running proxy keeps its leg on the old network until it is next
-// replaced, so those sessions keep their way out until they restart onto
-// their own. `podman network rm agent-egress` once nothing is on it.
+// The shared proxy from before keeps its leg on the old network, so those
+// sessions keep their way out until they restart onto their own.
+// `podman network rm agent-egress` once nothing is on it.
 //
 // The proxy is tinyproxy: CONNECT only, `FilterDefaultDeny`, a filter file of
 // exact hostnames, port 443 only. A CONNECT proxy does not terminate TLS, so
@@ -80,7 +102,9 @@
 // refused by the proxy, `claude` signing in and answering. security.md
 // SEC-INJECT-2 stays marked until that has been seen. For G9 add two people's
 // sessions on one box, one listening on 0.0.0.0, and the other unable to
-// reach it while both still reach the proxy.
+// reach it while both still reach their own proxy; and for the per-person
+// lists, one person's Codex session reaching chatgpt.com while the other's
+// proxy refuses it.
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -92,8 +116,13 @@ import { podman, podmanAsync } from './podman.js';
 /** Every person's internal network is this and their ownerTag. Each is created
  * once and never removed by this code. */
 const NETWORK_PREFIX = 'agent-egress-';
-/** The proxy container, on every person's internal network and the default one. */
+/** The one shared proxy of a box from before protocol 25 (THE SHARED PROXY FROM BEFORE, above). Each person's is this, a hyphen and their tag. */
 export const PROXY_CONTAINER = 'agent-egress-proxy';
+
+/** One person's proxy: on their internal network and the default one. @param {string|null} owner */
+export function proxyContainerFor(owner) {
+  return `${PROXY_CONTAINER}-${ownerTag(owner)}`;
+}
 /** Where the proxy listens, inside the internal networks. */
 export const PROXY_PORT = 3128;
 /** The first person's subnet, and the size of everybody's: the proxy's address
@@ -187,17 +216,19 @@ function candidateSubnet(first, i) {
 }
 
 /**
- * Every host a session may reach: the required four, the working set, and
- * whatever the box added — validated as hostnames, deduplicated, sorted so the
- * config hashes the same whatever order somebody typed them in.
+ * Every host a session may reach: the required four, the working set,
+ * whatever the box added, and `more`, the hosts of the engines its owner's
+ * sessions run — validated as hostnames, deduplicated, sorted so the config
+ * hashes the same whatever order somebody typed them in.
  *
  * @param {{ sandboxEgressAllow?: string[] }} cfg
+ * @param {readonly string[]} [more]
  * @returns {{ hosts: string[], refused: string[] }}
  */
-export function allowlistFor(cfg) {
+export function allowlistFor(cfg, more = []) {
   const refused = [];
   const set = new Set([...REQUIRED_HOSTS, ...DEFAULT_HOSTS]);
-  for (const raw of cfg.sandboxEgressAllow ?? []) {
+  for (const raw of [...(cfg.sandboxEgressAllow ?? []), ...more]) {
     const host = String(raw).trim().toLowerCase();
     if (!host) continue;
     if (!HOST_RE.test(host)) {
@@ -306,29 +337,79 @@ export function egressArgs(cfg, route = null) {
 }
 
 /**
- * Make the owner's network and the proxy exist, with the current allowlist,
- * before a session is put on them, and say where that session's way out is.
+ * Make the owner's network and their proxy exist, with their list, before a
+ * session is put on them, and say where that session's way out is.
  *
- * Idempotent and cheap when nothing changed: two podman calls, the same as
- * when there was one network. An existing network is read back as it is; a
- * running proxy whose config label matches the config on disk is left
- * running, and joined to this person's network with `podman network connect`
- * if it is not on it yet, which touches no other person's tunnels. A changed
- * allowlist replaces the proxy container — which drops the live CONNECT
- * tunnels of every running session for a second, and that is the honest cost
- * of changing what a fleet may reach — and the new one is put back on every
- * person's network at the address their sessions were told.
+ * THE OWNER'S LIST is the box's (allowlistFor) and `hosts`: what the caller
+ * says that owner's sessions here run (protocol/engines.js hostsFor, over
+ * the engines of their sessions on the box and the one about to start).
+ * With `keep`, the hosts their proxy already lets through are kept as well,
+ * for a caller that knows what it needs and not what the owner's running
+ * sessions do: an engine's sign-in, which must not take a running session's
+ * provider off the list it was started with.
+ *
+ * Idempotent and cheap when nothing changed: an existing network is read
+ * back as it is, and a running proxy whose config label matches is left
+ * running. A changed list replaces that one person's proxy, which drops
+ * their live CONNECT tunnels for a second and nobody else's, and is the
+ * honest cost of changing what they may reach.
  *
  * NEVER TOUCHES A SESSION VOLUME, so it carries no --userns: the proxy is the
  * box's, not a session's, and it reads a config file the service user wrote.
  *
  * @param {import('../config.js').Config} cfg
  * @param {string|null} [owner]  whose session this is: an actor or an email
+ * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean }} [also]
+ *   `hosts` may be a function, called when this person's turn comes (ensureEgressNow)
  * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[] }>}
  */
-export async function ensureEgress(cfg, owner = null) {
+export async function ensureEgress(cfg, owner = null, also = {}) {
   if (cfg.sandboxEgress !== 'allowlist') return { ok: true };
-  const { hosts, refused } = allowlistFor(cfg);
+  // ONE AT A TIME FOR ONE PERSON. Two first starts of theirs at once both
+  // found no proxy and both ran `podman run --name` for it, and the second
+  // was refused for a name in use; two with different lists would replace
+  // each other's. Each waits for the one before it, and then finds its work
+  // done or does what is left. Other people's go on beside it.
+  const key = `${cfg.stateDir}\n${ownerTag(owner)}`;
+  const before = ensuring.get(key) ?? Promise.resolve();
+  const mine = before.catch(() => {}).then(() => ensureEgressNow(cfg, owner, also));
+  ensuring.set(key, mine);
+  try {
+    return await mine;
+  } finally {
+    if (ensuring.get(key) === mine) ensuring.delete(key);
+  }
+}
+
+/** Each person's ensureEgress under way, by state directory and tag (ensureEgress). @type {Map<string, Promise<unknown>>} */
+const ensuring = new Map();
+
+/**
+ * ensureEgress's work for one person, once nothing else is doing it for them.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {string|null} owner
+ * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean }} also
+ * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[] }>}
+ */
+async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) {
+  // WORKED OUT NOW, AT THIS PERSON'S TURN, when the caller gave a way to
+  // work it out: a list made before the wait would leave out a sign-in or a
+  // session of theirs that began while this one queued.
+  /** @type {readonly string[]} */
+  let more;
+  try {
+    more = typeof given === 'function' ? given() : given;
+  } catch (e) {
+    // Answered as every other failure here is, never thrown into the caller.
+    return { ok: false, message: `could not work out which hosts this person's sessions reach: ${/** @type {Error} */ (e).message}` };
+  }
+  const tag = ownerTag(owner);
+  const dir = path.join(cfg.stateDir, 'egress', tag);
+  const conf = path.join(dir, 'tinyproxy.conf');
+  const allow = path.join(dir, 'allow.list');
+  const kept = keep ? hostsIn(allow) : [];
+  const { hosts, refused } = allowlistFor(cfg, [...more, ...kept]);
   for (const r of refused) log.warn(`egress: ignoring "${r}" in FLEETWRIGHT_SANDBOX_EGRESS_ALLOW — not a hostname`);
 
   // This person's network, once.
@@ -336,11 +417,9 @@ export async function ensureEgress(cfg, owner = null) {
   if (!own.ok) return own;
   const leg = { network: own.network, ip: proxyAddress(own.subnet) };
   const route = { network: leg.network, proxy: `${leg.ip}:${PROXY_PORT}` };
+  const container = proxyContainerFor(owner);
 
-  // The config on disk, and its hash — the label the container carries.
-  const dir = path.join(cfg.stateDir, 'egress');
-  const conf = path.join(dir, 'tinyproxy.conf');
-  const allow = path.join(dir, 'allow.list');
+  // Their config on disk, and its hash — the label their container carries.
   const confText = proxyConfig(hosts);
   const allowText = allowListText(hosts);
   const digest = createHash('sha256').update(confText).update('\n--\n').update(allowText).digest('hex').slice(0, 16);
@@ -354,32 +433,26 @@ export async function ensureEgress(cfg, owner = null) {
     return { ok: false, message: `could not write the egress config under ${dir}: ${/** @type {Error} */ (e).message}` };
   }
 
-  // The proxy, if it is already the one this config describes: on this
-  // person's network too, or joined to it now.
-  const seen = podman(cfg, ['container', 'inspect', '--format', `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}|{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`, PROXY_CONTAINER]);
-  const [running = '', label = '', networks = ''] = seen.stdout.trim().split('|');
-  if (seen.status === 0 && running === 'true' && label === digest) {
-    if (networks.split(/\s+/).includes(leg.network)) return { ok: true, ...route, hosts };
-    const joined = podman(cfg, ['network', 'connect', '--ip', leg.ip, leg.network, PROXY_CONTAINER]);
-    // Somebody else's launch for the same person can have joined it first.
-    if (joined.status !== 0 && !/already connected/i.test(joined.stderr)) {
-      return { ok: false, message: `could not put the egress proxy on ${leg.network}: ${joined.stderr.trim().slice(0, 300)}` };
-    }
-    log.info(`egress: proxy ${PROXY_CONTAINER} joined ${leg.network} at ${leg.ip}`);
-    return { ok: true, ...route, hosts };
-  }
+  // Their proxy, if it is already the one this config describes.
+  const seen = podman(cfg, ['container', 'inspect', '--format', `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}`, container]);
+  const [running = '', label = ''] = seen.stdout.trim().split('|');
+  if (seen.status === 0 && running === 'true' && label === digest) return { ok: true, ...route, hosts };
   const image = await ensureProxyImage(cfg);
   if (!image.ok) return image;
   if (seen.status === 0) {
-    log.info(`egress: the allowlist changed (${label || 'none'} → ${digest}) — replacing the proxy`);
-    podman(cfg, ['rm', '-f', PROXY_CONTAINER]);
+    log.info(`egress: the list for ${leg.network} changed (${label || 'none'} → ${digest}) — replacing its proxy`);
+    podman(cfg, ['rm', '-f', container]);
+  } else {
+    // THE SHARED PROXY OFF THIS PERSON'S NETWORK, so their own takes the
+    // address (header). It says so when it was not on it, or is not there.
+    podman(cfg, ['network', 'disconnect', '-f', leg.network, PROXY_CONTAINER]);
   }
-  const started = podman(cfg, [
-    'run', '-d', '--name', PROXY_CONTAINER,
+  const run = () => podman(cfg, [
+    'run', '-d', '--name', container,
     '--label', `${CONFIG_LABEL}=${digest}`,
-    // Every person's internal network, each at the address their sessions
-    // were told, and the default one, which is the only way out.
-    ...everyLeg(cfg, leg).flatMap((l) => ['--network', `${l.network}:ip=${l.ip}`]),
+    // This person's internal network, at the address their sessions are
+    // told, and the default one, which is the only way out.
+    '--network', `${leg.network}:ip=${leg.ip}`,
     '--network', 'podman',
     // See "THE PROXY DOES NOT JOIN THEM UP" above.
     '--sysctl', 'net.ipv4.ip_forward=0',
@@ -388,11 +461,40 @@ export async function ensureEgress(cfg, owner = null) {
     '-v', `${allow}:/etc/tinyproxy/allow.list:ro`,
     cfg.sandboxEgressImage,
   ]);
-  if (started.status !== 0) {
-    return { ok: false, message: `could not start the egress proxy: ${started.stderr.trim().slice(0, 300)}` };
+  let started = run();
+  // THE NAME IN USE: another process for this person (another hub, or one
+  // from before this one restarted) started it first. Theirs is kept when
+  // it is the one this config describes; otherwise it goes, and this one is
+  // started in its place.
+  if (started.status !== 0 && /already in use/i.test(started.stderr)) {
+    const now = podman(cfg, ['container', 'inspect', '--format', `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}`, container]);
+    if (now.status === 0 && now.stdout.trim() === `true|${digest}`) return { ok: true, ...route, hosts };
+    podman(cfg, ['rm', '-f', container]);
+    started = run();
   }
-  log.info(`egress: proxy ${PROXY_CONTAINER} up, ${leg.network} at ${leg.ip}, ${hosts.length} hosts allowed`);
+  if (started.status !== 0) {
+    return { ok: false, message: `could not start the egress proxy for ${leg.network}: ${started.stderr.trim().slice(0, 300)}` };
+  }
+  log.info(`egress: proxy ${container} up on ${leg.network} at ${leg.ip}, ${hosts.length} hosts allowed`);
   return { ok: true, ...route, hosts };
+}
+
+/**
+ * The hosts an allow list on disk lets through, read back from the lines
+ * allowListText wrote, or none when there is no such file. Only hostnames
+ * come back: a line that does not read as one is left out.
+ *
+ * @param {string} file
+ * @returns {string[]}
+ */
+function hostsIn(file) {
+  let text = '';
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  return text.split('\n').map((l) => l.trim().replace(/^\^|\$$/g, '').replace(/\\(.)/g, '$1')).filter((h) => HOST_RE.test(h));
 }
 
 /**
@@ -451,30 +553,6 @@ function usableNetwork(network, subnet) {
   } catch {
     return { ok: false, message: `the ${network} network has no usable IPv4 subnet (${subnet || 'none'}) — remove it and it is made again` };
   }
-}
-
-/**
- * Every person's network the proxy belongs on, with its address there: this
- * one, and whatever others exist, so a replaced proxy is back where every
- * running session was told it is. A network whose subnet cannot be read is
- * left off with a warning rather than failing this person's start.
- *
- * @param {import('../config.js').Config} cfg
- * @param {{ network: string, ip: string }} leg
- */
-function everyLeg(cfg, leg) {
-  const listed = podman(cfg, ['network', 'ls', '--format', '{{.Name}}']);
-  const names = listed.status === 0 ? listed.stdout.split('\n').map((n) => n.trim()) : [];
-  const legs = [leg];
-  for (const network of new Set(names.filter((n) => n.startsWith(NETWORK_PREFIX) && n !== leg.network))) {
-    const subnet = subnetOf(cfg, network);
-    try {
-      legs.push({ network, ip: proxyAddress(String(subnet)) });
-    } catch {
-      log.warn(`egress: ${network} has no usable subnet (${subnet || 'none'}) — the proxy is not on it, so its sessions have no way out`);
-    }
-  }
-  return legs;
 }
 
 /**

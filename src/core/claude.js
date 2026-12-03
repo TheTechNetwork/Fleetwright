@@ -71,15 +71,16 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * `--` so it stays one argument whatever it begins with.
  *
  * @param {import('../config.js').Config} cfg
- * @param {{ name: string, resumeUuid?: string|null, skipPermissions?: boolean|null, remoteControl?: boolean|null, hookSocket?: boolean|null, prompt?: string|null, configDir?: string|null, runnerAuth?: RunnerAuth|null, owner?: string|null, egress?: import('./egress.js').EgressRoute|null, engine?: { engine: string, model?: string }|null }} opts
+ * @param {{ name: string, resumeUuid?: string|null, skipPermissions?: boolean|null, remoteControl?: boolean|null, hookSocket?: boolean|null, prompt?: string|null, configDir?: string|null, runnerAuth?: RunnerAuth|null, owner?: string|null, egress?: import('./egress.js').EgressRoute|null, engine?: { engine: string, model?: string }|null, ownEngines?: boolean }} opts
  *   `owner` is whose session this is (an actor or an email), for the download cache it shares
+ *   `ownEngines` is a session that runs as nobody's member, whose engine home is its owner's own (engine-home.js, ownEngineHomeVolume)
  */
-export function buildCommand(cfg, { name, resumeUuid = null, skipPermissions = null, remoteControl = null, hookSocket = null, prompt = null, configDir = null, runnerAuth = null, owner = null, egress = null, engine = null }) {
+export function buildCommand(cfg, { name, resumeUuid = null, skipPermissions = null, remoteControl = null, hookSocket = null, prompt = null, configDir = null, runnerAuth = null, owner = null, egress = null, engine = null, ownEngines = false }) {
   const rc = remoteControl === null ? cfg.remoteControl : remoteControl;
   const skip = skipPermissions === null ? cfg.skipPermissions : skipPermissions;
   const runner = Boolean(engine && engine.engine !== 'claude-code');
 
-  const argv = cfg.sandbox ? sandboxArgv(cfg, name, hookSocket === null ? cfg.sandboxHookSocket : hookSocket, owner, egress, runner) : [cfg.claudeBin];
+  const argv = cfg.sandbox ? sandboxArgv(cfg, name, hookSocket === null ? cfg.sandboxHookSocket : hookSocket, owner, egress, runner, ownEngines) : [cfg.claudeBin];
   if (runner && engine) {
     argv.push('fleetwright-engine', '--engine', engine.engine);
     if (engine.model) argv.push('--model', engine.model);
@@ -153,8 +154,9 @@ export function buildCommand(cfg, { name, resumeUuid = null, skipPermissions = n
  * @param {string|null} [owner]  whose session this is, for the download cache
  * @param {import('./egress.js').EgressRoute|null} [egress]  the owner's route out, under an allowlist
  * @param {boolean} [runner]  whether the pane is an engine behind the runner, which reads its sign-in from its owner's engine home
+ * @param {boolean} [ownEngines]  whether that home is the owner's own, for a session as nobody's member
  */
-function sandboxArgv(cfg, name, hookSocket, owner = null, egress = null, runner = false) {
+function sandboxArgv(cfg, name, hookSocket, owner = null, egress = null, runner = false, ownEngines = false) {
   const argv = [
     cfg.podmanBin, 'run', '-it',
     '--name', `agent-${name}`,
@@ -196,7 +198,11 @@ function sandboxArgv(cfg, name, hookSocket, owner = null, egress = null, runner 
   // a session with no use for the member's other sign-ins is not handed
   // them. A session that moves to another engine is launched again, and gets
   // the mount then.
-  if (runner) argv.push(...engineHomeArgs(owner));
+  //
+  // A SESSION AS NOBODY'S MEMBER mounts its owner's OWN home (protocol 25),
+  // never the home of a member filed under the same address: that one is
+  // open to whoever may start a session as the member.
+  if (runner) argv.push(...engineHomeArgs(owner, { own: ownEngines }));
 
   // The per-session hook socket, bind-mounted into this container and no other,
   // so the session can report its conversation uuid without being able to name

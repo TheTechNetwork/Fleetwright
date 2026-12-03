@@ -31,13 +31,14 @@ import { Profiles } from './profiles.js';
 import { boxSecretsFor } from './secret-store.js';
 import { readSessionLogs } from './logs.js';
 import { phaseFor, advancePhases } from './activity.js';
-import { ENGINES, DEFAULT_ENGINE, HANDS_ON, API_PROVIDERS, enginesOn, providerOf, turnFromHook, turnWords } from '../fleet/protocol/engines.js';
-import { boxEngines, boxApiProviders, nextEngine, handoffNote, continuationMessage, HANDOFF_FILE, HANDOFF_TAIL } from './engine-box.js';
+import { ENGINES, DEFAULT_ENGINE, HANDS_ON, API_PROVIDERS, enginesOn, hostsFor, providerOf, turnFromHook, turnWords } from '../fleet/protocol/engines.js';
+import { signinOwnerOf } from './engine-signin.js';
+import { boxEngines, boxApiProviders, whyNotRun, nextEngine, handoffNote, continuationMessage, HANDOFF_FILE, HANDOFF_TAIL } from './engine-box.js';
 import { writeFile, checkoutFacts, commitHandoff } from './files.js';
 import { SOCKET_FILE } from './hook-socket.js';
 import { ContextReader, cleanTranscriptPath } from './context-usage.js';
 import { SpentReader } from './spent.js';
-import { emailFromActor, normaliseEmail } from './accounts.js';
+import { emailFromActor, normaliseEmail, ownerTag } from './accounts.js';
 import { capacity, WARMUP_MS } from './capacity.js';
 import { boxAvailableBytes } from './box-memory.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
@@ -57,6 +58,11 @@ import { log } from '../log.js';
  *   that names a remedy the reader cannot reach is the failure this field
  *   removes.
  */
+
+/** What a session's record says when an engine behind the runner is brought back: a new conversation, never "resumed". @param {string} engine  its name in words */
+function notResumed(engine) {
+  return `restarted on ${engine}; its conversation was not resumed`;
+}
 
 export class SessionManager {
   /**
@@ -111,8 +117,9 @@ export class SessionManager {
     this.turnsWaiting = new Map();
     // The sign-ins made on this box, so that one a session finds ended stops
     // being reported as signed in (engine-signin.js, ended). Set by whoever
-    // wires the hub; null is a box that keeps none.
-    /** @type {{ ended: (member: unknown, engine: unknown) => boolean }|null} */
+    // wires the hub; null is a box that keeps none. And which engines are
+    // being signed in for whom, whose hosts an owner's proxy keeps (#engineHosts).
+    /** @type {{ ended: (member: unknown, engine: unknown) => boolean, enginesSigningIn?: (owner: unknown) => string[] }|null} */
     this.engineSignins = null;
     // How full an UNSANDBOXED session's window is, read off the transcript the
     // SessionStart hook named, when the file has changed since the last ask. A
@@ -634,6 +641,51 @@ export class SessionManager {
   }
 
   /**
+   * Why a session's engine is not run on this box now, as a sentence, or
+   * null when it is (or the session is Claude Code's). The one check a
+   * launch, a resume, a hand-on and a restore at boot all make, so none of
+   * them runs an engine the box has turned off, or runs Claude Code in its
+   * place without saying so.
+   *
+   * @param {string} name @param {{ engine: string, model?: string }|null} engine
+   * @returns {string|null}
+   */
+  #notRun(name, engine) {
+    if (!engine || engine.engine === DEFAULT_ENGINE) return null;
+    const off = whyNotRun(this.cfg, engine.engine);
+    const says = ENGINES[/** @type {keyof typeof ENGINES} */ (engine.engine)]?.says ?? engine.engine;
+    if (off !== null) return `"${name}" runs on ${says}, and this machine does not run ${says}${off}.`;
+    const provider = providerOf(engine);
+    if (provider && !boxApiProviders(this.cfg).includes(provider)) {
+      const p = API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].says;
+      return `"${name}" runs on ${says} on its ${p} API key, and this machine does not offer ${p} now.`;
+    }
+    return null;
+  }
+
+  /**
+   * The hosts one owner's engines reach (protocol/engines.js hostsFor): those
+   * of every session of theirs running on this box, and `also`, the one
+   * being started or resumed. What their proxy's list carries beside
+   * the box's own (egress.js, ensureEgress), so starting a Claude Code
+   * session does not take chatgpt.com away from their Codex session, nor
+   * from a Codex sign-in of theirs that is waiting for its code.
+   *
+   * @param {string|null} owner @param {Array<{ engine: string, model?: string }>|null} also
+   * @returns {string[]}
+   */
+  #engineHosts(owner, also) {
+    const tag = ownerTag(owner);
+    const theirs = this.registry.list()
+      .filter((r) => r.status === 'running' && ownerTag(r.createdBy ?? null) === tag)
+      .flatMap((r) => r.engines ?? []);
+    // AND A SIGN-IN OF THEIRS THAT IS OUT: a code waiting at OpenAI must not
+    // lose its way out because a session started meanwhile (engine-signin.js).
+    const signingIn = this.engineSignins?.enginesSigningIn?.(owner) ?? [];
+    return hostsFor([...theirs, ...(also ?? []), ...signingIn]);
+  }
+
+  /**
    * @param {{ name: string, cwd: string, actor: string|null, resumeUuid: string|null, verb: string, choice?: 'summary'|'full'|null, skipPermissions?: boolean|null , title?: string|null, brief?: string|null, prompt?: string|null, profile?: string|null, secret?: string|null, tasked?: boolean, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, engineAt?: number, handedOn?: boolean, onRecord?: Record<string, string|null>|null }} opts
    *   `engines` and `engineAt` are the member's engines and which one this pane runs (docs/engines.md);
    *   `handedOn` is a launch that takes over from an engine that stopped;
@@ -647,6 +699,13 @@ export class SessionManager {
     const listed = engines ?? this.registry.get(name)?.engines ?? null;
     const at = engines ? engineAt : (this.registry.get(name)?.engineAt ?? 0);
     const engine = listed?.[at] ?? null;
+    // AN ENGINE THIS BOX NO LONGER RUNS IS NOT RELAUNCHED. Its admins turned
+    // it off, or a provider, or the image changed under it since the session
+    // began (engine-box.js): a resume or a hand-on would run it all the same,
+    // on a sign-in or a paid key the box now says it does not use. A start
+    // was refused before this (start); a resume is refused here, in words.
+    const refused = this.#notRun(name, engine);
+    if (refused) return { ok: false, message: `${refused} Nothing was ${verb}.` };
     const runsClaude = !engine || engine.engine === DEFAULT_ENGINE;
     // What the session was first asked, kept in memory for as long as a
     // later engine might have to be told it. Never on the record.
@@ -694,7 +753,11 @@ export class SessionManager {
       // session put on its owner's internal network before the proxy is on it
       // has no route anywhere and sits at a sign-in that cannot complete.
       // No-op when egress is open.
-      const way = await ensureEgress(this.cfg, owner);
+      //
+      // WITH THE HOSTS ITS ENGINES REACH (protocol 25): what this owner's
+      // sessions here run, this one among them, on their own proxy's list.
+      // Worked out at its turn in the owner's queue (egress.js), not before it.
+      const way = await ensureEgress(this.cfg, owner, { hosts: () => this.#engineHosts(owner, engines) });
       if (!way.ok) {
         this.registry.upsert(name, { status: 'error', detail: way.message ?? 'egress setup failed', cwd, ...creator });
         return { ok: false, message: `Could not prepare the egress proxy for "${name}": ${way.message}` };
@@ -756,6 +819,9 @@ export class SessionManager {
         runnerAuth,
         remoteControl: noLink ? false : null,
         engine,
+        // A session as nobody's member runs on its owner's own engine home
+        // (engine-home.js, ownEngineHomeVolume), never a member's.
+        ownEngines: !(onRecord?.member ?? this.registry.get(name)?.member),
         // Whose download cache this session shares (claude.js cacheVolumeFor).
         owner,
         // And which network it joins: its owner's, nobody else's (G9).
@@ -831,8 +897,9 @@ export class SessionManager {
       });
 
       // A resumed session may stop at the "resume from summary or in full?"
-      // dialog; a fresh one never does. Only wait when it can actually happen.
-      if (resumeUuid) {
+      // dialog; a fresh one never does. Only wait when it can actually happen,
+      // which is never for an engine behind the runner (below).
+      if (resumeUuid && runsClaude) {
         const dialog = await waitForResumeDialog(this.cfg, name);
         if (dialog) {
           const decided = choice || (this.cfg.resumeChoice === 'ask' ? null : this.cfg.resumeChoice);
@@ -851,6 +918,16 @@ export class SessionManager {
         }
       }
 
+      // AN ENGINE BEHIND THE RUNNER STARTS A NEW CONVERSATION. Only Claude
+      // Code takes `--resume`, and the uuid on the record is Claude Code's,
+      // so a Codex or OpenCode pane brought back is a fresh one: said so,
+      // and never "resumed" (C-5).
+      if (resumeUuid && !runsClaude) {
+        const on = ENGINES[/** @type {keyof typeof ENGINES} */ (/** @type {any} */ (engine).engine)]?.says ?? /** @type {any} */ (engine).engine;
+        this.registry.upsert(name, { detail: notResumed(on) });
+        log.info(`${name} restarted in ${cwd} on ${/** @type {any} */ (engine).engine}; its conversation was not resumed`);
+        return { ok: true, message: `Restarted "${name}" in ${cwd} on ${on}; its conversation was not resumed.`, session: this.registry.get(name) ?? rec };
+      }
       if (!this.cfg.remoteControl) {
         log.info(`${verb} ${name} in ${cwd}`);
         return { ok: true, message: `${cap(verb)} "${name}" in ${cwd}.`, session: rec };
@@ -1454,8 +1531,11 @@ export class SessionManager {
         // of for this member has ended, and is written down as that, so the
         // box stops saying it is signed in (docs/engines.md, "What a machine
         // reports"). Not for an engine on a key, which has no sign-in.
-        if (ended.reason === 'auth' && rec.member && providerOf(rec.engines?.[rec.engineAt ?? 0] ?? { engine: on }) === null) {
-          this.engineSignins?.ended(rec.member, ended.engine);
+        // A session of a person's own (v25) ends their own sign-in, kept
+        // under their tag (engine-signin.js, signinOwnerOf).
+        const owner = signinOwnerOf(rec);
+        if (ended.reason === 'auth' && owner && providerOf(rec.engines?.[rec.engineAt ?? 0] ?? { engine: on }) === null) {
+          this.engineSignins?.ended(owner, ended.engine);
         }
         if (HANDS_ON.includes(ended.reason)) void this.handOn(name, ended).catch((e) => log.warn(`engines: ${name} could not be handed on`, e));
       }
@@ -1698,7 +1778,27 @@ export class SessionManager {
       try {
         // Its owner's way out first, as a launch does: after an upgrade from
         // one shared network, that person's network may not exist yet.
-        const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null) : null;
+        //
+        // ITS LIST FROM EVERY SESSION OF THEIRS BEING BROUGHT BACK, not only
+        // the ones already back: worked out per session, it grew with each
+        // one restored, so their proxy was replaced once a session and each
+        // replacement cut the tunnels of the ones restored before it.
+        // Less the ones that will not be brought back, for want of a
+        // conversation or an engine this box still runs.
+        const theirs = candidates
+          .filter((c) => c.uuid && ownerTag(c.createdBy ?? null) === ownerTag(rec.createdBy ?? null) && !this.#notRun(c.name, c.engines?.[c.engineAt ?? 0] ?? null))
+          .flatMap((c) => c.engines ?? []);
+        // THE ENGINE IT WAS ON, as a resume would launch it: never Claude Code
+        // in its place without a word, and not at all when this box no
+        // longer runs it, which is said on the session as a failed restore is.
+        const engine = rec.engines?.[rec.engineAt ?? 0] ?? null;
+        const refused = this.#notRun(rec.name, engine);
+        if (refused) {
+          this.registry.upsert(rec.name, { status: 'error', resumeOnBoot: false, detail: `restore failed: ${refused}` });
+          skipped.push({ name: rec.name, why: refused });
+          continue;
+        }
+        const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null, { hosts: () => this.#engineHosts(rec.createdBy ?? null, theirs) }) : null;
         if (way && !way.ok) {
           this.registry.upsert(rec.name, { status: 'error', resumeOnBoot: false, detail: `restore failed: ${way.message}` });
           skipped.push({ name: rec.name, why: way.message ?? 'egress setup failed' });
@@ -1714,6 +1814,9 @@ export class SessionManager {
           hookSocket: await this.#ensureHookSocket(rec.name),
           owner: rec.createdBy ?? null,
           egress: way,
+          engine,
+          // A session as nobody's member on its owner's own engine home, as a launch puts it.
+          ownEngines: !rec.member,
           remoteControl: onRunner(this.cfg) || this.noRemoteControl.has(rec.name) ? false : null,
         });
         this.#newLife(rec.name);
@@ -1725,13 +1828,16 @@ export class SessionManager {
           skipped.push({ name: rec.name, why });
           continue;
         }
+        // Said as what happened: Claude Code takes its conversation back,
+        // and an engine behind the runner starts a new one (#launch).
+        const fresh = engine && engine.engine !== DEFAULT_ENGINE ? (ENGINES[/** @type {keyof typeof ENGINES} */ (engine.engine)]?.says ?? engine.engine) : null;
         this.registry.upsert(rec.name, {
           status: 'running',
           resumeOnBoot: false,
-          detail: `restored (--resume ${rec.uuid})`,
+          detail: fresh ? notResumed(fresh) : `restored (--resume ${rec.uuid})`,
         });
         restored.push(rec.name);
-        log.info(`restored ${rec.name} (--resume ${rec.uuid}) in ${rec.cwd}`);
+        log.info(fresh ? `restored ${rec.name} in ${rec.cwd} on ${fresh}; its conversation was not resumed` : `restored ${rec.name} (--resume ${rec.uuid}) in ${rec.cwd}`);
       } finally {
         this.inFlight.delete(rec.name);
       }

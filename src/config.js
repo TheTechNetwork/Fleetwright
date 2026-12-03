@@ -379,13 +379,14 @@ export function loadConfig(env = process.env) {
     // Bind-mount the per-session hook socket, so a container can report its
     // conversation uuid without being able to name another session.
     sandboxHookSocket: bool('FLEETWRIGHT_SANDBOX_HOOK_SOCKET', true),
-    // The engines beside Claude Code that this box's session image carries
-    // (docs/engines.md, "What a machine reports"): `codex`, `opencode`. The
-    // operator's word, because nothing here can see into the image cheaply.
-    // Empty, which is the default, runs Claude Code and nothing else.
+    // The engines beside Claude Code that this box runs (docs/engines.md,
+    // "What a machine reports"): `codex`, `opencode`. On a published image
+    // the image decides and this NARROWS it, empty narrowing nothing; on an
+    // image of the operator's own, which nothing here can see into, it is
+    // the whole of what the image carries (core/engine-box.js).
     engines: list('FLEETWRIGHT_ENGINES'),
     // The metered API providers an engine here may bill to (docs/api-engines.md).
-    // Empty is none: a key is asked of no vault and handed to no session.
+    // Every one wherever OpenCode runs; this narrows them, empty narrowing nothing.
     apiProviders: list('FLEETWRIGHT_API_PROVIDERS'),
     // A download cache per person, shared by their sessions on this box and
     // mounted at /root/.cache: npm, pip, uv, go and pnpm keep what they fetched,

@@ -5,7 +5,7 @@
 // every one of them is somebody having remembered to type it into an env file
 // at install time. The facts that never change and are never wrong — what
 // operating system this is, what architecture, whether its sandbox image has a
-// browser in it — were the ones most likely to be missing, because they are the
+// browser in it, which engines it runs — were the ones most likely to be missing, because they are the
 // ones nobody thinks to write down.
 //
 // A fleet where `tag: arm64` finds nothing, on a fleet of arm64 boxes, teaches
@@ -22,7 +22,9 @@
 // operator naming something this file also derives is not a conflict.
 import { readFileSync } from 'node:fs';
 import os from 'node:os';
-import { sessionImage, variantOf } from '../../core/sandbox-variant.js';
+import { sessionImage, variantOf, hasBrowser } from '../../core/sandbox-variant.js';
+import { boxEngines } from '../../core/engine-box.js';
+import { DEFAULT_ENGINE } from '../protocol/engines.js';
 
 /**
  * The operating system, in the words somebody would type.
@@ -94,7 +96,17 @@ export function autoLabels(cfg = {}, io = {}) {
   // it ran something else — and routing by that label is precisely how a
   // session asks for a browser, so it would send browser work to a box with no
   // browser and the tag would say it was fine.
-  if (variantOf(sessionImage(cfg)) === 'browser') out.add('browser');
+  //
+  // `:web-engines` has Chromium too, so it carries the label as `:web` does.
+  if (hasBrowser(variantOf(sessionImage(cfg)))) out.add('browser');
+
+  // WHICH ENGINES A SESSION HERE CAN RUN BESIDE CLAUDE CODE (protocol 25),
+  // as `codex` and `opencode`, for the same reason and from the same answer
+  // the box reports (engine-box.js): the image, less what its own settings
+  // turn off. So `tag: codex` finds a box that runs Codex now, and stops
+  // finding one whose admins turned it off. A box that cannot tell runs
+  // Claude Code alone and is labelled with neither.
+  for (const engine of boxEngines(/** @type {any} */ (cfg))) if (engine !== DEFAULT_ENGINE) out.add(engine);
 
   return [...out].sort();
 }

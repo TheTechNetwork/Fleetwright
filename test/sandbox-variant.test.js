@@ -37,6 +37,26 @@ test('the repository is preserved, so a fork stays on its own registry', () => {
   assert.equal(writeVariant(cfg, 'browser').image, 'ghcr.io/someone-else/fleetwright-session:web');
 });
 
+// FOUR VARIANTS, protocol 25: the engines and both. Each is its own tag on
+// the box's own repository and reads back as itself, so a box switched to the
+// engines image from a phone runs it, and the label and the build agree.
+test('the engines variants are their own tags, and each reads back as itself', () => {
+  const tags = { minimal: 'latest', browser: 'web', engines: 'engines', 'browser-engines': 'web-engines' };
+  assert.deepEqual([...VARIANTS], Object.keys(tags));
+  for (const [variant, tag] of Object.entries(tags)) {
+    const cfg = box();
+    const r = writeVariant(cfg, variant);
+    assert.equal(r.ok, true, variant);
+    assert.equal(r.image, `ghcr.io/thetechnetwork/fleetwright-session:${tag}`);
+    assert.equal(readVariant(cfg), variant);
+    assert.equal(variantOf(`localhost/fleetwright-session:${tag}`), variant, 'a local build of it is that variant too');
+  }
+  assert.equal(writeVariant(box(), 'engines').message,
+    'New sessions on this box run in ghcr.io/thetechnetwork/fleetwright-session:engines, which has Codex and OpenCode beside Claude Code, and no browser. Running sessions keep the image they started in.');
+  assert.equal(writeVariant(box(), 'browser-engines').message,
+    'New sessions on this box run in ghcr.io/thetechnetwork/fleetwright-session:web-engines, which has Chromium, and Codex and OpenCode beside Claude Code. Running sessions keep the image they started in.');
+});
+
 test('a registry port is not mistaken for a tag', () => {
   // `localhost:5000/img` has a colon that is a PORT. Splitting on the last
   // colon without checking for a following slash would rewrite the registry
@@ -139,7 +159,7 @@ test('webhooks-runner is not a browser', () => {
 test('a value that is not a variant is refused and lists what is', () => {
   const r = writeVariant(box(), 'chrome');
   assert.equal(r.ok, false);
-  assert.match(r.message, /minimal, browser/);
+  assert.match(r.message, /minimal, browser, engines, browser-engines/);
 });
 
 test('a half-written file cannot be left behind by a power cut', () => {
@@ -161,12 +181,9 @@ test('a stored word that is not a variant is ignored, not trusted', () => {
 
 test('VARIANTS and the verb agree, because the app renders one from the other', async () => {
   const { VERBS } = await import('../src/fleet/protocol/intents.js');
-  // THE TWO IMAGES WITH ENGINES (protocol 25) ARE NAMED BY THE VERB FIRST.
-  // The protocol layer lands before the box's, so for that one step the verb
-  // names two images VARIANTS does not have yet. Written out, not loosened:
-  // when the box's layer adds them to VARIANTS this fails, and the line goes
-  // back to `[...VARIANTS]`.
-  assert.deepEqual(VERBS.sandbox.params.to.values, [...VARIANTS, 'engines', 'browser-engines']);
+  // EXACTLY, the two images with engines (protocol 25) included: the verb
+  // names the four the box can be put on, and no fifth either side.
+  assert.deepEqual(VERBS.sandbox.params.to.values, [...VARIANTS]);
 });
 
 // THE TRIPWIRE. Every place that runs, builds, pulls or inspects the session

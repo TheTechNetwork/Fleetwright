@@ -118,7 +118,8 @@
  *   `/upgrade --held` refused because it changed, so a phone can ask again
  */
 
-import { DEFAULT_ENGINE, decodeEngines } from '../fleet/protocol/engines.js';
+import { DEFAULT_ENGINE, ENGINES, API_PROVIDERS, decodeEngines } from '../fleet/protocol/engines.js';
+import { engineReport, writeOffLists } from '../core/engine-box.js';
 import { roomOf } from '../core/capacity.js';
 import { describe } from '../core/login.js';
 import { seal, SEAL_KEY_RE, SETUP_TOKEN_AAD } from '../fleet/seal.js';
@@ -1214,12 +1215,13 @@ export const COMMANDS = {
   },
 
   sandbox: {
-    usage: '/sandbox [minimal|browser]',
+    usage: '/sandbox [minimal|browser|engines|browser-engines]',
     short: 'Which image new sessions run in',
     help:
       'Ask with no argument to see which image this box runs sessions in. `minimal` has no browser and ' +
-      'is the default; `browser` is the same image with Chromium in it, about 400MB larger. Running ' +
-      'sessions keep the image they started in — this decides what the next one gets.',
+      'is the default; `browser` is the same image with Chromium in it, about 400MB larger; `engines` ' +
+      'has Codex and OpenCode beside Claude Code, and `browser-engines` has both. Running sessions keep ' +
+      'the image they started in — this decides what the next one gets.',
     run: (ctx, args) => {
       const [wanted] = args;
       // A MAC RUNS NO SESSION CONTAINER (src/core/platform.js), so there is
@@ -1248,11 +1250,15 @@ export const COMMANDS = {
               ? 'That image has Chromium in it.'
               : now.variant === 'minimal'
                 ? 'That image has no browser. Switch to `browser` if a session needs one.'
-                // NEITHER OF OURS, SAID AS ITS OWN ANSWER rather than rounded to
-                // the default. A box pointed at its own image is not "minimal",
-                // and telling somebody it is would be a screen reporting a state
-                // it does not know.
-                : 'That is not one of the two published variants, so this box is on an image somebody chose.') +
+                : now.variant === 'engines'
+                  ? 'That image has Codex and OpenCode beside Claude Code, and no browser.'
+                  : now.variant === 'browser-engines'
+                    ? 'That image has Chromium, and Codex and OpenCode beside Claude Code.'
+                    // NONE OF OURS, SAID AS ITS OWN ANSWER rather than rounded to
+                    // the default. A box pointed at its own image is not "minimal",
+                    // and telling somebody it is would be a screen reporting a state
+                    // it does not know.
+                    : 'That is not one of the published variants, so this box is on an image somebody chose.') +
             (now.pinned ? '\n\nFLEETWRIGHT_SANDBOX_IMAGE names it outright and it is not one of the published variants, so there is nothing to switch between from here.' : ''),
           sandbox: now,
         };
@@ -1268,6 +1274,75 @@ export const COMMANDS = {
         // waiting belongs and where there is already a message about it.
         text: r.ok ? `${r.message}\nThe image is fetched when the next session needs it, which takes a few minutes the first time.` : r.message,
         sandbox: describe(),
+      };
+    },
+  },
+
+  // WHICH ENGINES THIS BOX'S ADMINS TURNED OFF (v25, docs/engines.md). The
+  // image decides what can run; this narrows it. Who may change it is the
+  // coordinator's to check, from who administers the box, as for `sandbox`.
+  boxengines: {
+    usage: '/boxengines [--engines=codex,opencode] [--providers=openrouter,ai-gateway]',
+    short: 'Which engines and API providers this box turns off',
+    help:
+      'Ask with no argument to see what is turned off. `--engines=` with a comma list of codex and opencode ' +
+      'replaces the engines turned off, and `--providers=` with openrouter and ai-gateway the API providers; ' +
+      'either with nothing after the = turns none off. A list left out is left as it was. What a box can run ' +
+      'at all is its image’s (`/sandbox`).',
+    run: (ctx, args, _flags, values) => {
+      // `--engines=codex` arrives as a value; `--engines=`, which turns none
+      // off, has nothing after the = for parse() to call a value and arrives
+      // as an argument, read here.
+      /** @type {{ engines?: string, providers?: string }} */
+      const lists = {};
+      for (const key of /** @type {const} */ (['engines', 'providers'])) if (values?.has(key)) lists[key] = String(values.get(key));
+      for (const arg of args) {
+        const m = /^--(engines|providers)=$/.exec(String(arg));
+        if (!m) return { ok: false, text: `"${String(arg).slice(0, 40)}" is not --engines= or --providers=. Nothing was changed.` };
+        lists[/** @type {'engines'|'providers'} */ (m[1])] = '';
+      }
+      // NOT THE ENGINES OF AN IMAGE OF THE OPERATOR'S OWN: those are the
+      // operator's setting alone (engine-box.js), so a list written here
+      // would answer ok, change nothing, and take effect unasked the day the
+      // box moved to a published image. Refused, and nothing written; its
+      // API providers are still turned off and on here.
+      //
+      // AND NOT WHILE IT CANNOT TELL WHICH IMAGE IT IS ON, which reads the
+      // same in the report (no image engines) and is said as what it is.
+      if (lists.engines !== undefined && engineReport(ctx.cfg).enginesImage === null) {
+        const now = engineReport(ctx.cfg);
+        let known = true;
+        try {
+          readVariant(ctx.cfg);
+        } catch {
+          known = false;
+        }
+        return {
+          ok: false,
+          text: known
+            ? 'This box runs sessions in an image of its operator’s own, whose engines come from its operator’s setting on the box, so they are not turned off or on from here. Nothing was changed.'
+            : 'This box cannot tell which image it runs sessions in right now, so it changes no engine. Nothing was changed.',
+          enginesOff: now.enginesOff ?? [], apiProvidersOff: now.apiProvidersOff ?? [],
+        };
+      }
+      const asked = lists.engines !== undefined || lists.providers !== undefined;
+      const wrote = asked ? writeOffLists(ctx.cfg, lists) : /** @type {{ ok: true }} */ ({ ok: true });
+      const r = engineReport(ctx.cfg);
+      const off = { enginesOff: r.enginesOff ?? [], apiProvidersOff: r.apiProvidersOff ?? [] };
+      if (wrote.ok === false) return { ok: false, text: `${wrote.message} Nothing was changed.`, ...off };
+      // CANNOT TELL IS SAID, never "nothing is off".
+      if (r.enginesOff === null || r.apiProvidersOff === null) {
+        return { ok: false, text: 'This box cannot read what its admins turned off, so it runs Claude Code alone until it can. Its operator looks at engines-off and providers-off in its state directory.', ...off };
+      }
+      const names = (/** @type {string[]} */ ids) => ids.map((id) => ENGINES[/** @type {keyof typeof ENGINES} */ (id)]?.says ?? API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (id)]?.says ?? id).join(' and ');
+      const runs = (r.engines ?? []).map((id) => ENGINES[/** @type {keyof typeof ENGINES} */ (id)]?.says ?? id).join(', ');
+      return {
+        ok: true,
+        text:
+          `${off.enginesOff.length ? `Turned off here: ${names(off.enginesOff)}.` : 'No engine is turned off here.'} ` +
+          `${off.apiProvidersOff.length ? `API providers turned off: ${names(off.apiProvidersOff)}.` : 'No API provider is turned off.'}\n` +
+          `New sessions here run ${runs}. Running sessions keep what they started with.`,
+        ...off,
       };
     },
   },

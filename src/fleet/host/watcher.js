@@ -933,6 +933,12 @@ export class SessionWatcher {
     const first = !this.signinsSeen;
     this.signinsSeen = true;
     for (const e of list.slice(0, 400)) {
+      // A PERSON'S OWN SIGN-IN (v25, `owner: 'person.<tag>'`) IS NOT SAID AS
+      // AN EVENT YET: the coordinator places `engine.signin` by its member,
+      // and an event for a person needs a shape of its own, which waits for
+      // a later round. That person sees how it ended in the health frame's
+      // `engineSignins`, which carries their entry. Left out here by having
+      // no member.
       if (!e || typeof e.member !== 'string' || !MEMBER_ID_RE.test(e.member) || !SIGNIN_ENGINES.includes(e.engine)) continue;
       if (!SIGNIN_OUTCOMES.includes(e.state) || !Number.isFinite(e.at)) continue;
       const key = `${e.member}/${e.engine}`;

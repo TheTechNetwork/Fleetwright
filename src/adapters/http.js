@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 
 import { cleanText, TITLE_MAX, BRIEF_MAX, TASK_MAX } from '../core/text.js';
-import { boxEngines, boxApiProviders } from '../core/engine-box.js';
+import { engineReport } from '../core/engine-box.js';
 import { ENGINES_PARAM_RE } from '../fleet/protocol/engines.js';
 import { MAX_WRITE_BYTES } from '../core/files.js';
 import { dispatch, parse, canonicalCommand } from './commands.js';
@@ -325,10 +325,13 @@ export class HttpAdapter {
         host: this.cfg.hostname,
         workdir: this.cfg.workdir,
         // The engines this box runs, Claude Code first (engine-box.js): what
-        // the coordinator cuts a member's list to before it sends a start.
-        engines: boxEngines(this.cfg),
-        // And the metered API providers one of them may bill to (docs/api-engines.md).
-        apiProviders: boxApiProviders(this.cfg),
+        // the coordinator cuts a member's list to before it sends a start, or
+        // null when it cannot tell. Beside it what the image can run
+        // (`enginesImage`, null for an image of the operator's own), what the
+        // box's admins turned off (`enginesOff`, `apiProvidersOff`), and the
+        // metered API providers an engine may bill to (`apiProviders`,
+        // docs/api-engines.md). One reading, so the five agree.
+        ...engineReport(this.cfg),
         // The engine sign-ins made on this box: how the last attempt for each
         // member and engine ended, and since when it is signed in. Ids, states
         // and times, and nothing an engine said (engine-signin.js, report).

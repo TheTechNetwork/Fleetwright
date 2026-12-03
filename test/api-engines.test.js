@@ -85,9 +85,12 @@ test('a machine is sent an engine on an API key only when it reports that provid
 
 const BOX = { sandbox: true, sandboxHookSocket: true, engines: ['opencode'], apiProviders: ['openrouter'] };
 
-test('a box bills to an API provider only when its operator named it, on a box that runs OpenCode', () => {
+test('a box bills to the API providers its operator’s list leaves in, and only on a box that runs OpenCode', () => {
   assert.deepEqual(boxApiProviders(BOX), ['openrouter']);
   assert.deepEqual(boxApiProviders({ ...BOX, apiProviders: [' OpenRouter ', 'acme', 'ai-gateway', 'openrouter'] }), ['openrouter', 'ai-gateway']);
+  // On an image of the operator's own (this one names none of ours), naming
+  // no provider is none, as before protocol 25; a published image is
+  // test/engines.test.js's.
   assert.deepEqual(boxApiProviders({ ...BOX, apiProviders: [] }), []);
   assert.deepEqual(boxApiProviders({ ...BOX, engines: ['codex'] }), [], 'the engine that speaks to them is not here');
   assert.deepEqual(boxApiProviders({ ...BOX, sandboxHookSocket: false }), [], 'no socket, no other engines, no keys');
@@ -113,7 +116,7 @@ test('a session is handed a key only for a provider its member’s engines name 
   // A provider the member names and this box's operator has not turned on, whatever the vault left here.
   // Said with the provider's name and what turns it on, under a code of its
   // own: it read "that API provider", and nothing in it said what to do.
-  const off = /** @type {any} */ (answerEngineCredential({ ...cfg, apiProviders: [] }, rec, 'apikey:openrouter'));
+  const off = /** @type {any} */ (answerEngineCredential({ ...cfg, apiProviders: ['ai-gateway'] }, rec, 'apikey:openrouter'));
   assert.deepEqual([off.error, off.message], ['provider_off', 'The operator of this machine has not turned OpenRouter on, so no session here runs on its API key. It is turned on in FLEETWRIGHT_API_PROVIDERS on this machine.']);
   // A MEMBER WITH NO KEY KEPT HERE is told so as a person would say it: a
   // key, by its provider's name, and where one is kept. It was "this machine

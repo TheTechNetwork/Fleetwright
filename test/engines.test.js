@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,7 +15,7 @@ import {
   checkEngines, encodeEngines, decodeEngines, enginesOn, isPlainDefault, enginesWords, cleanTurn, turnFromHook, turnWords,
 } from '../src/fleet/protocol/engines.js';
 import * as runner from '../sandbox/engine.mjs';
-import { boxEngines, nextEngine, answerEngineCredential, handoffNote, continuationMessage, HANDOFF_FILE } from '../src/core/engine-box.js';
+import { boxEngines, boxApiProviders, engineReport, nextEngine, answerEngineCredential, handoffNote, continuationMessage, HANDOFF_FILE } from '../src/core/engine-box.js';
 import { applyVault, vaultEngineItem, keepEngineItem } from '../src/core/vault-store.js';
 import { CHECKOUT_FACTS_SCRIPT, COMMIT_HANDOFF_SCRIPT, readCheckoutFacts } from '../src/core/files.js';
 import { checkMember, toMarkdown, fromMarkdown } from '../src/fleet/protocol/members.js';
@@ -131,6 +131,78 @@ test('a box runs Claude Code, and another engine only where its operator says so
   assert.deepEqual(boxEngines({ sandbox: false, sandboxHookSocket: true, engines: ['codex'] }), ['claude-code']);
 });
 
+// THE IMAGE DECIDES, AND THE BOX'S OWN SETTINGS NARROW (protocol 25,
+// docs/engines.md). Every row is a box as an operator could leave one: which
+// image, what FLEETWRIGHT_ENGINES and FLEETWRIGHT_API_PROVIDERS say, and what
+// its admins turned off from a phone. The regression each guards: a box on
+// `:engines` naming no variable running Claude Code alone (main's rule), a
+// variable widening an image past what it carries, a switch turned off and
+// still run, and a record that cannot be read reported as "only Claude Code".
+test('the image decides which engines a box runs, its operator’s list and its admins’ switches narrow it, and an image of its own is what its operator names', (t) => {
+  const GHCR = 'ghcr.io/thetechnetwork/fleetwright-session';
+  const box = (/** @type {Record<string, any>} */ over = {}, /** @type {{ engines?: string, providers?: string }} */ off = {}) => {
+    const stateDir = mkdtempSync(path.join(os.tmpdir(), 'engines-box-'));
+    t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+    if (off.engines !== undefined) writeFileSync(path.join(stateDir, 'engines-off'), off.engines);
+    if (off.providers !== undefined) writeFileSync(path.join(stateDir, 'providers-off'), off.providers);
+    return { stateDir, sandbox: true, sandboxHookSocket: true, sandboxImage: `${GHCR}:latest`, sandboxImagePinned: false, engines: [], apiProviders: [], ...over };
+  };
+  const both = ['claude-code', 'codex', 'opencode'];
+  const all = ['openrouter', 'ai-gateway'];
+  /** @type {Array<[string, any, any]>} */
+  const rows = [
+    ['the default image runs Claude Code alone, whatever is named', box({ engines: ['codex'] }),
+      { engines: ['claude-code'], enginesImage: ['claude-code'], enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
+    ['the engines image, nothing named: both engines and every provider', box({ sandboxImage: `${GHCR}:engines` }),
+      { engines: both, enginesImage: both, enginesOff: [], apiProviders: all, apiProvidersOff: [] }],
+    ['the browser and engines image is the same', box({ sandboxImage: `${GHCR}:web-engines` }),
+      { engines: both, enginesImage: both, enginesOff: [], apiProviders: all, apiProvidersOff: [] }],
+    ['the operator’s list narrows the image, and cannot add to it', box({ sandboxImage: `${GHCR}:engines`, engines: ['codex', 'gemini'], apiProviders: ['ai-gateway'] }),
+      { engines: ['claude-code', 'codex'], enginesImage: both, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
+    ['the admins’ switches narrow it again, and narrowing wins', box({ sandboxImage: `${GHCR}:engines`, apiProviders: ['ai-gateway', 'openrouter'] }, { engines: 'codex\n', providers: 'openrouter,acme' }),
+      { engines: ['claude-code', 'opencode'], enginesImage: both, enginesOff: ['codex'], apiProviders: ['ai-gateway'], apiProvidersOff: ['openrouter'] }],
+    ['a box switched to the engines image from a phone runs them', (() => {
+      const cfg = box();
+      writeFileSync(path.join(cfg.stateDir, 'sandbox-variant'), 'engines\n');
+      return cfg;
+    })(), { engines: both, enginesImage: both, enginesOff: [], apiProviders: all, apiProvidersOff: [] }],
+    ['an image of the operator’s own is what the operator names, less what is off', box({ sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['opencode'], apiProviders: ['openrouter', 'ai-gateway'] }, { providers: 'ai-gateway' }),
+      { engines: ['claude-code', 'opencode'], enginesImage: null, enginesOff: [], apiProviders: ['openrouter'], apiProvidersOff: ['ai-gateway'] }],
+    // A BOX SET UP BEFORE PROTOCOL 25, as the docs then said: the engines
+    // image named, FLEETWRIGHT_ENGINES set, no provider named. That meant no
+    // key, and still does, on the published tag and on a local build of it:
+    // the image deciding must not ask the vault for everybody's keys there.
+    ['a box set up before 25 on the published engines tag, naming engines and no provider, bills to none', box({ sandboxImage: `${GHCR}:engines`, engines: ['opencode'] }),
+      { engines: ['claude-code', 'opencode'], enginesImage: both, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
+    ['the same on a local build of it', box({ sandboxImage: 'localhost/fleetwright-session:engines', sandboxImagePinned: true, engines: ['opencode'] }),
+      { engines: ['claude-code', 'opencode'], enginesImage: both, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
+    ['and with the provider it named, that one', box({ sandboxImage: `${GHCR}:engines`, engines: ['opencode'], apiProviders: ['openrouter'] }),
+      { engines: ['claude-code', 'opencode'], enginesImage: both, enginesOff: [], apiProviders: ['openrouter'], apiProvidersOff: [] }],
+    // There the operator's word is the whole of its engines: a list of
+    // engines turned off does not narrow it, and none is reported off.
+    ['an image of the operator’s own ignores engines turned off', box({ sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['codex', 'opencode'] }, { engines: 'codex' }),
+      { engines: ['claude-code', 'codex', 'opencode'], enginesImage: null, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
+    // There, a provider the operator names none of is none: an image of their
+    // own is not one whose keys this release turns on by itself.
+    ['an image of the operator’s own with no providers named bills to none', box({ sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['opencode'] }),
+      { engines: ['claude-code', 'opencode'], enginesImage: null, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
+    ['sessions out of a container run Claude Code alone, whatever the image', box({ sandboxImage: `${GHCR}:engines`, sandbox: false }),
+      { engines: ['claude-code'], enginesImage: both, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
+  ];
+  for (const [why, cfg, want] of rows) {
+    assert.deepEqual(engineReport(cfg), want, why);
+    assert.deepEqual(boxEngines(cfg), want.engines, why);
+    assert.deepEqual(boxApiProviders(cfg), want.apiProviders, why);
+  }
+  // A RECORD OF WHAT IS OFF THAT CANNOT BE READ IS CANNOT TELL: reported as
+  // null, never as Claude Code alone, and run as Claude Code alone, because
+  // an engine its admins may have turned off is not started on a guess.
+  const blind = box({ sandboxImage: `${GHCR}:engines` });
+  mkdirSync(path.join(blind.stateDir, 'engines-off'));
+  assert.deepEqual(engineReport(blind), { engines: null, enginesImage: both, enginesOff: null, apiProviders: [], apiProvidersOff: [] });
+  assert.deepEqual(boxEngines(blind), ['claude-code']);
+});
+
 test('the next engine is the first after this one that the box runs, and only for a limit, a sign-in or the wrong model', () => {
   const rec = { engines: three, engineAt: 0 };
   const all = ['claude-code', 'codex', 'opencode'];
@@ -165,7 +237,9 @@ test('the image with the engines in it is built, published and run where the bro
 function boxHolding(/** @type {import('node:test').TestContext} */ t, /** @type {any[]} */ items) {
   const stateDir = mkdtempSync(path.join(os.tmpdir(), 'engines-'));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
-  const cfg = { stateDir };
+  // A box that runs both engines: one that does not is handed nothing for
+  // them (the test of an engine turned off, below).
+  const cfg = { stateDir, sandbox: true, sandboxHookSocket: true, engines: ['codex', 'opencode'] };
   const apply = (/** @type {any[]} */ now) => applyVault(cfg, { accounts: [{ principal: 'member:debbie', member: 'debbie', login: '', items: now, problems: [] }] });
   assert.equal(apply(items).ok, true);
   return { cfg, apply };
@@ -374,4 +448,75 @@ test('a session that names no engines is Claude Code’s as it always was: its t
   assert.equal(registry.get('job')?.turn?.reason, 'limit');
   assert.equal(registry.get('job')?.status, 'running');
   assert.deepEqual(handed, []);
+});
+
+// `boxengines` ON THE BOX (protocol 25): what reaches the command line, and
+// what the command keeps. The regressions: "" (turn nothing off) dropped on
+// the way, so a box could never turn an engine back on; a list left out of a
+// write cleared; and a reply without the lists a switch is drawn from.
+test('boxengines reads, replaces one list and leaves the other, and "" turns everything back on', async (t) => {
+  const { toCommandLine } = await import('../src/fleet/host/sidecar.js');
+  const { dispatch } = await import('../src/adapters/commands.js');
+  const line = (/** @type {Record<string, string>} */ params) => toCommandLine({ verb: 'boxengines', params, actor: 'eli@example.com' });
+  assert.equal(line({}), '/boxengines');
+  assert.equal(line({ engines: 'codex' }), '/boxengines --engines=codex');
+  assert.equal(line({ engines: '', providers: 'openrouter,ai-gateway' }), '/boxengines --engines= --providers=openrouter,ai-gateway');
+
+  const stateDir = mkdtempSync(path.join(os.tmpdir(), 'boxengines-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const cfg = { stateDir, sandbox: true, sandboxHookSocket: true, sandboxImage: 'ghcr.io/thetechnetwork/fleetwright-session:engines', sandboxImagePinned: false, engines: [], apiProviders: [], loginEnabled: false };
+  const run = async (/** @type {string} */ l) => /** @type {any} */ (await dispatch(/** @type {any} */ ({ cfg }), l));
+  const read = await run('/boxengines');
+  assert.deepEqual([read.ok, read.enginesOff, read.apiProvidersOff], [true, [], []]);
+  assert.equal(read.text, 'No engine is turned off here. No API provider is turned off.\nNew sessions here run Claude Code, Codex, OpenCode. Running sessions keep what they started with.');
+  const off = await run(line({ engines: 'codex', providers: 'openrouter' }));
+  assert.deepEqual([off.ok, off.enginesOff, off.apiProvidersOff], [true, ['codex'], ['openrouter']]);
+  assert.deepEqual(boxEngines(cfg), ['claude-code', 'opencode']);
+  assert.equal(readFileSync(path.join(stateDir, 'engines-off'), 'utf8'), 'codex\n');
+  // Only engines given: the providers stay off.
+  const back = await run(line({ engines: '' }));
+  assert.deepEqual([back.enginesOff, back.apiProvidersOff], [[], ['openrouter']]);
+  assert.deepEqual(boxEngines(cfg), ['claude-code', 'codex', 'opencode']);
+  // Held to the names there are, from any surface that types the command.
+  const bad = await run('/boxengines --engines=claude-code');
+  assert.deepEqual([bad.ok, bad.enginesOff], [false, []]);
+
+  // ON AN IMAGE OF THE OPERATOR'S OWN, an engines write is refused and
+  // nothing is written: there the engines are the operator's setting, and a
+  // file written now would take effect unasked on a later image. Providers
+  // are still turned off there.
+  const custom = { ...cfg, sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['opencode'], apiProviders: ['openrouter'] };
+  rmSync(path.join(stateDir, 'engines-off'), { force: true });
+  const mine = /** @type {any} */ (await dispatch(/** @type {any} */ ({ cfg: custom }), '/boxengines --engines=opencode'));
+  assert.deepEqual([mine.ok, mine.text], [false, 'This box runs sessions in an image of its operator’s own, whose engines come from its operator’s setting on the box, so they are not turned off or on from here. Nothing was changed.']);
+  assert.equal(existsSync(path.join(stateDir, 'engines-off')), false);
+  const keys = /** @type {any} */ (await dispatch(/** @type {any} */ ({ cfg: custom }), '/boxengines --providers=openrouter'));
+  assert.deepEqual([keys.ok, keys.apiProvidersOff], [true, ['openrouter']]);
+  // A BOX THAT CANNOT TELL WHICH IMAGE IT IS ON reports no image engines too,
+  // and is not called one on an image of its own.
+  const blind = /** @type {any} */ ({ ...cfg, get stateDir() { throw new Error('EACCES: permission denied'); } });
+  const unknown = /** @type {any} */ (await dispatch(/** @type {any} */ ({ cfg: blind }), '/boxengines --engines=codex'));
+  assert.deepEqual([unknown.ok, unknown.text], [false, 'This box cannot tell which image it runs sessions in right now, so it changes no engine. Nothing was changed.']);
+});
+
+// AN ENGINE TURNED OFF STOPS WHERE IT IS ALREADY IN USE (protocol 25): a
+// resume does not relaunch a session on it, and a session that began on it
+// is handed nothing it runs on. The regression: an admin turns Codex off,
+// and every session that started on Codex goes on running it.
+test('an engine turned off is neither relaunched on a resume nor handed its sign-in', async (t) => {
+  const { sm, registry } = manager(t);
+  const cfg = /** @type {any} */ (sm.cfg);
+  // The image these sessions run in carries Codex, and the box's admins turn it off.
+  Object.assign(cfg, { sandboxImage: 'ghcr.io/thetechnetwork/fleetwright-session:engines', sandboxImagePinned: false, engines: [] });
+  registry.upsert('job', { status: 'stopped', uuid: '11111111-2222-4333-8444-555555555555', engineAt: 1, createdBy: 'eli@example.com' });
+  writeFileSync(path.join(cfg.stateDir, 'engines-off'), 'codex\n');
+  const r = await sm.resume({ name: 'job', actor: 'eli@example.com' });
+  assert.deepEqual([r.ok, r.message], [false, '"job" runs on Codex, and this machine does not run Codex: a machine admin turned it off, and turns it back on from the machine’s page in the Fleetwright app. Nothing was resumed.']);
+  const asked = /** @type {any} */ (answerEngineCredential(cfg, registry.get('job'), 'codex'));
+  assert.deepEqual([asked.ok, asked.error, asked.message], [false, 'engine_off', 'This machine does not run Codex now, so no session here is handed what it runs on.']);
+  // An API provider turned off: said with the provider's name, and no article to get wrong.
+  registry.upsert('job', { engines: [{ engine: 'claude-code' }, { engine: 'opencode', model: 'openrouter/model-a' }] });
+  writeFileSync(path.join(cfg.stateDir, 'providers-off'), 'openrouter\n');
+  const key = await sm.resume({ name: 'job', actor: 'eli@example.com' });
+  assert.deepEqual([key.ok, key.message], [false, '"job" runs on OpenCode on its OpenRouter API key, and this machine does not offer OpenRouter now. Nothing was resumed.']);
 });

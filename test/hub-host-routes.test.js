@@ -194,6 +194,9 @@ test('a reader that fails leaves a null, not a default', async (t) => {
   assert.equal(s.houseRules, null);
   // Nor "nobody is signed in to an engine here", about a record it could not read.
   assert.equal(s.engineSignins, null);
+  // Nor "Claude Code alone", about a box that cannot tell which image it runs
+  // or what its admins turned off (engine-box.js, engineReport).
+  assert.deepEqual([s.engines, s.enginesImage, s.enginesOff], [null, null, null]);
   // readChannel's own contract is that an unreadable file means stable — it
   // catches its read inside — so this one is the reader's answer, not the
   // route's. Pinned so a change to either shows up here.

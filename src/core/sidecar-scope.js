@@ -24,7 +24,7 @@
 
 /** Canonical command names (as src/adapters/commands.js resolves them) the sidecar builds. */
 export const SIDECAR_COMMANDS = Object.freeze([
-  'list', 'status', 'new', 'profiles', 'secrets', 'updates', 'channel', 'sandbox', 'labels',
+  'list', 'status', 'new', 'profiles', 'secrets', 'updates', 'channel', 'sandbox', 'boxengines', 'labels',
   'files', 'readfile', 'writefile', 'copyfile', 'deletefile',
   'resume', 'stop', 'forget', 'restore', 'purge', 'answer', 'logs',
   'update', 'upgrade', 'reboot',
