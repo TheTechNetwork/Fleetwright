@@ -1767,7 +1767,11 @@ export class SessionManager {
         // the ones already back: worked out per session, it grew with each
         // one restored, so their proxy was replaced once a session and each
         // replacement cut the tunnels of the ones restored before it.
-        const theirs = candidates.filter((c) => ownerTag(c.createdBy ?? null) === ownerTag(rec.createdBy ?? null)).flatMap((c) => c.engines ?? []);
+        // Less the ones that will not be brought back, for want of a
+        // conversation or an engine this box still runs.
+        const theirs = candidates
+          .filter((c) => c.uuid && ownerTag(c.createdBy ?? null) === ownerTag(rec.createdBy ?? null) && !this.#notRun(c.name, c.engines?.[c.engineAt ?? 0] ?? null))
+          .flatMap((c) => c.engines ?? []);
         // THE ENGINE IT WAS ON, as a resume would launch it: never Claude Code
         // in its place without a word, and not at all when this box no
         // longer runs it, which is said on the session as a failed restore is.

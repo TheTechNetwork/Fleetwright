@@ -523,3 +523,24 @@ test('hosts worked out at a person’s turn that throw are an answer with the re
   const r = await ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: () => { throw new Error('the registry could not be read'); } });
   assert.deepEqual(r, { ok: false, message: 'could not work out which hosts this person\'s sessions reach: the registry could not be read' });
 });
+
+// A SESSION THAT WILL NOT BE BROUGHT BACK puts nothing on its owner's proxy:
+// Eli's OpenRouter session is refused (the provider is turned off here), so
+// openrouter.ai stays off his list while his Codex session's hosts go on.
+test('a session restore refuses adds none of its hosts to its owner’s proxy', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const { s, cfg } = engineBox(t, { sandboxEgress: 'allowlist' });
+  writeFileSync(path.join(cfg.stateDir, 'providers-off'), 'openrouter\n');
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const name = `a2x${process.pid}`;
+  registry.upsert(`${name}-1`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000031', createdBy: 'fleet:eli@example.com', engines: [{ engine: 'codex' }], engineAt: 0, createdAt: 1 });
+  registry.upsert(`${name}-2`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000032', createdBy: 'fleet:eli@example.com', engines: [{ engine: 'opencode', model: 'openrouter/model-a' }], engineAt: 0, createdAt: 2 });
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  await sm.restore();
+  assert.equal(registry.get(`${name}-2`)?.status, 'error');
+  const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
+  assert.ok(allow.includes('^chatgpt\\.com$'), allow);
+  assert.ok(!allow.includes('openrouter'), allow);
+});
