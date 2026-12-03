@@ -63,6 +63,37 @@ when that version is cut.
   until the installer next runs on it, as `--repair` does. A line already
   joined stays joined, so split it in two by hand.
 
+- **Everyone can run Codex and OpenCode, on their own sign-in or key.**
+  Under You › Credentials › Engines, sign Codex or GitHub Copilot in on a
+  machine, or keep an OpenRouter or Vercel AI Gateway API key. New session
+  has an Engine row under Yourself. What you sign in or keep runs your own
+  sessions and nobody else's, and a start on your own key is not sent for
+  approval. No admin has to turn an engine on, and you no longer need a
+  member record. Machines need the new release.
+- **A machine runs the engines its session image carries.** The machine's
+  page has Session image with four choices, No browser, Browser, Engines,
+  and Browser and engines, and an Engines section that says what runs
+  there. Its admins can turn an engine or an API provider off there.
+  `FLEETWRIGHT_ENGINES` and `FLEETWRIGHT_API_PROVIDERS` now narrow a
+  published image instead of turning things on, and still name the engines
+  of an image you built yourself.
+- **A box already on the `:engines` image with neither
+  `FLEETWRIGHT_ENGINES` nor `FLEETWRIGHT_API_PROVIDERS` set now offers both
+  engines and both API providers.** Before, it ran only what `FLEETWRIGHT_ENGINES` named, and
+  offered a provider only once `FLEETWRIGHT_API_PROVIDERS` named it. A box
+  that has `FLEETWRIGHT_ENGINES` set, as one set up for engines before
+  this release does, still offers no provider until
+  `FLEETWRIGHT_API_PROVIDERS` names one. A member's start on an API key
+  still waits for a manager's approval. To keep a box with neither
+  variable as it was, turn the rows off on its page.
+- **Behind an egress allowlist, an engine's hosts are added for you.** Each
+  person now has a proxy of their own on a box, and the hosts Codex,
+  Copilot, OpenRouter or Vercel AI Gateway need are added to the proxy of
+  whoever runs them there and nobody else's. Nothing has to go in
+  `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` for them any more. The box does not
+  remove the old shared proxy; once no session uses it, `podman rm -f
+  agent-egress-proxy` clears it.
+
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or
   OpenCode need the new session image.
@@ -121,8 +152,8 @@ when that version is cut.
   stops at its account's limit, the machine writes HANDOFF.md in the
   workspace and carries on with the member's next engine in the same
   session, and the session and its task say which engine it moved to and
-  why. Off until a machine's operator installs the other engines and turns
-  them on; until then every member runs on Claude Code as before.
+  why. Off until a machine's sessions run in an image that carries the
+  other engines; until then every member runs on Claude Code as before.
 - **Codex and Copilot sign-ins for a member.** A member's Credentials keeps
   a Codex sign-in and a GitHub Copilot token. A Codex sign-in is handed to
   one machine, and its row says which.
@@ -161,8 +192,9 @@ when that version is cut.
   name a model on OpenRouter or Vercel AI Gateway, and its Credentials keeps
   the key. A key bills by the token and no budget here counts it, so a
   session started as that member waits for a manager's approval first; an
-  admin can turn that off under Approvals. Off until a machine's operator
-  turns the provider on.
+  admin can turn that off under Approvals. A machine offers both providers
+  wherever it runs OpenCode, unless its admins turn one off, or its
+  operator set `FLEETWRIGHT_ENGINES` and named no provider.
 - **If you kept an E2B key on a beta, forget it and revoke it.** Machines
   rented from E2B are not in this release. A key you kept is handed to no
   machine and no new one can be kept, but it stays in your vault until you

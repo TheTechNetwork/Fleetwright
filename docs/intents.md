@@ -87,7 +87,7 @@ Coordinator → host:
 | `v` | must equal `3` (`PROTOCOL_VERSION` in `intents.js`). A mismatch is refused, never guessed at. |
 | `kind` | `"intent"`. |
 | `id` | **idempotency key**, `[A-Za-z0-9._:-]{8,128}`. Required on every intent. |
-| `verb` | one of the twenty-six below (`VERBS` in `intents.js` is the authority). Checked with `hasOwnProperty`, so `toString` is not a verb. |
+| `verb` | one of the forty-eight in `VERBS` in `intents.js`, which is the authority: the table below, the five under "The workspace", and `secrets` and `vmctl` ([credential-broker.md](./credential-broker.md), [hypervisors.md](./hypervisors.md)). Checked with `hasOwnProperty`, so `toString` is not a verb. |
 | `params` | object. **Unknown keys are refused, not ignored** — see below. |
 | `issuedAt` | epoch ms. Bounds replay when the host passes `maxSkewMs`. |
 | `actor` | optional, `[A-Za-z0-9._:@+-]{1,128}`. Becomes `fleet:<actor>` in `createdBy`. |
@@ -114,7 +114,7 @@ and "dead host" is the one it retries.
 | `status` | `name?` | | `/status [name]` |
 | `peek` | `name`, `lines?` (1–500) | | sidecar-local — `GET /api/peek` |
 | `health` | — | | sidecar-local — `GET /api/state` + `os` |
-| `start` | `name?`, `mode?` (`safe`\|`dangerous`), `title?`, `brief?` (stored, never delivered), `profile?`, `archive?` (`owner/repo`, v11, set by the coordinator), `boxSecrets?` (`yes`\|`no`, v14, set by the coordinator), `member?` (a member's id, v19: the session runs as that member, [members.md](./members.md)), `memberName?`, `memberRole?`, `memberBrief?` (v19, set by the coordinator from the member's record), `taskId?`, `taskBranch?`, `taskRepo?` (v20: the session is the assignee's work on that task, [tasks.md](./tasks.md); all three are signed with the words), `memberEngines?` (v21, set by the coordinator: the member's engines in order, cut to what the host runs, as `claude-code,codex=<model>`; a host before 21 is sent only a member who is Claude Code alone, [engines.md](./engines.md)) | ✅ | `/new [name] [--safe\|--dangerous] [--profile=<name>] [--archive=<owner/repo>] [--box-secrets=yes\|no]` |
+| `start` | `name?`, `mode?` (`safe`\|`dangerous`), `title?`, `brief?` (stored, never delivered), `profile?`, `archive?` (`owner/repo`, v11, set by the coordinator), `boxSecrets?` (`yes`\|`no`, v14, set by the coordinator), `member?` (a member's id, v19: the session runs as that member, [members.md](./members.md)), `memberName?`, `memberRole?`, `memberBrief?` (v19, set by the coordinator from the member's record), `taskId?`, `taskBranch?`, `taskRepo?` (v20: the session is the assignee's work on that task, [tasks.md](./tasks.md); all three are signed with the words), `memberEngines?` (v21, set by the coordinator: the member's engines in order, cut to what the host runs, as `claude-code,codex=<model>`; a host before 21 is sent only a member who is Claude Code alone, [engines.md](./engines.md)), `engines?` (v25, signed: a person's own engines for a start with no `member`, in the same form; refused with `member` or with no signed-in identity behind it, and a host before 25 is refused by name. A start with neither `member` nor `engines` runs Claude Code: the box drops a fleet-set `memberEngines` from it, which nobody signed. What the box leaves out of the list is in the reply, as `enginesLeftOut`, [engines.md](./engines.md), "A session of your own") | ✅ | `/new [name] [--safe\|--dangerous] [--profile=<name>] [--archive=<owner/repo>] [--box-secrets=yes\|no]` |
 | `profiles` | — | | `/profiles` |
 | `resume` | `name`, `choice?` (`summary`\|`full`), `boxSecrets?` (`yes`\|`no`, v14, set by the coordinator) | ✅ | `/resume <name> [summary\|full] [--box-secrets=yes\|no]` |
 | `stop` | `name` | ✅ | `/stop <name>` |
@@ -129,7 +129,7 @@ and "dead host" is the one it retries.
 | `pinadmin` | `email`, `op` (`add`\|`remove`) | ✅ | sidecar-local — changes `pinned-admins.json` beside the host key, and only from an admin the box already pins, signed for this request (never a delegation). Never the first pin, which is set on the box (`FLEETWRIGHT_ADMINS`, `fleetwright-sidecar pin-admin`), and never a removal that leaves nobody who can sign. Not a shell command |
 | `updates` | — | | `/updates` |
 | `channel` | `to?` (`stable`\|`rolling`) | ✅ | `/channel [stable\|rolling]` |
-| `sandbox` | `to?` (`minimal`\|`browser`) | ✅ | `/sandbox [minimal\|browser]` |
+| `sandbox` | `to?` (`minimal`\|`browser`\|`engines`\|`browser-engines`; the last two v25, and a host before 25 is refused them by name) | ✅ | `/sandbox [minimal\|browser\|engines\|browser-engines]` |
 | `labels` | `add?`, `remove?` | ✅ | `/labels [+label\|-label]` |
 | `connect` | `provider?` (`claude`\|`github`\|`cloudflare`), `scope?` (`me`\|`host`) | ✅ | `/connect` lists; with a provider only `scope: host` (the box's own, admin-only) is a command, and a person's own is refused: their credentials are kept in their vault ([vault.md](./vault.md)) |
 | `link` | `provider`, `secret`, `scope?` | ✅ | `/link <provider> <token> --host` for the box's own; a person's own is refused, as `connect` is |
@@ -149,7 +149,8 @@ and "dead host" is the one it retries.
 | `xosetup` | `phase` (`begin`\|`run`\|`status`\|`cancel`\|`policy`), `job?`, `address?`, `pin?` (certificate SHA-256), `sealed?` (secret), `trust?` (`accepted`: the person accepted a certificate that does not check out), `plain?` (`accepted`, with no `pin`: the person accepted setting it up over plain HTTP), `relay?` (v12, for `begin`: every connection of the job goes through the asking phone, as TLS the machine opens; never with `plain`); phase `deploy` takes `address` and `pin` (the hex SHA-256 of the pool master's SSH host key), and refuses `relay` | ✅ | sidecar-local — onboards a Xen Orchestra pool: a signed key for the job, the admin sign-in sealed to it, steps reported as `xosetup.progress`. A job whose sealed sign-in says `purpose: policy` changes what the fleet may use instead: the pool's inventory sealed to the phone in `status`, the person's choice sealed back in `policy`, no progress events. A job begun with `deploy`, for a pool with no Xen Orchestra, installs it first with the installer's `xo-remote-deploy.sh` (the root password and the new admin password sealed in `run`), then onboards it, reporting as `purpose: deploy`. Pinned to one machine; admin only. See `hypervisors.md` |
 | `xolook` | `address` (v13), `reply` (a P-256 public key, v13) | | sidecar-local — a pool's page for a phone away from it: the methods the person's token may call and the pool's hosts, VMs, storage and disks, cut to what the page draws and sealed to `reply` under `fleetwright-xolook/v1:<address>`. Sent only to a permanent machine that reported holding the asker's token for that address, the one that last reached it first. Owner only. See `manage.md`, "From away" |
 | `xoact` | `address` (v13), `method` (one of `XO_ACTIONS`, v13), `args` (JSON, v13) | ✅ | sidecar-local — one of the page's actions, under the person's token, `args` held to the shape that method takes by the coordinator and again by the machine. Routed as `xolook`. Owner only |
-| `enginesignin` | `member` (a member's id, v22), `engine` (`codex`\|`opencode`, v22), `action` (`start`\|`status`\|`cancel`\|`signout`, v22), `reply` (optional: a key of the asking phone's that the answer is sealed to, v22) | ✅ | sidecar-local — `POST /api/engine-signin` on the hub's loopback, once the box has checked that the asker may start a session as that member: on the list the minter signed, and signed or delegated in a grant that names the member, whatever the box's mode. `start` runs the engine's own device-code sign-in in a short container with the member's engine home mounted, and answers with the page to open and the code; `status` says where it stands; `cancel` stops it; `signout` has the engine sign out. Sent to one named machine, a permanent one that acts for the asker. See [engines.md](./engines.md), "Signing in on the machine" |
+| `enginesignin` | `member` (a member's id, v22; optional from v25, and absent is the signer's own engines, in their own engine home and against their own vault), `engine` (`codex`\|`opencode`, v22), `action` (`start`\|`status`\|`cancel`\|`signout`, v22), `reply` (optional: a key of the asking phone's that the answer is sealed to, v22) | ✅ | sidecar-local — `POST /api/engine-signin` on the hub's loopback, once the box has checked that the asker may start a session as that member: on the list the minter signed, and signed or delegated in a grant that names the member, whatever the box's mode. `start` runs the engine's own device-code sign-in in a short container with the member's engine home mounted, and answers with the page to open and the code; `status` says where it stands; `cancel` stops it; `signout` has the engine sign out. Sent to one named machine, a permanent one that acts for the asker. See [engines.md](./engines.md), "Signing in on the machine" |
+| `boxengines` | `engines?` (v25: the comma list of engines turned off on this box, of `codex` and `opencode`; `""` turns none off), `providers?` (v25: the comma list of API providers turned off, of `openrouter` and `ai-gateway`) | ✅ | `/boxengines [--engines=<list>] [--providers=<list>]`, each list held to its pattern by both ends, so it is names and commas and never a second flag. With no params it reads; a list sent replaces what is off of that kind, and a list left out is left as it was. Kept in the box's state directory, and health is pushed at once, as after `sandbox`. Answers `{ ok, text, enginesOff, apiProvidersOff }`. On a custom image an `engines` write is refused and nothing is written, and so is one while the box cannot tell which image it is on; `providers` alone still applies. A setting, so it goes to one named box or fans out over a tag, and only to a box's admins (`administers`); on a box that pins its admins a write is box-wide, taken only from a pinned admin (`isBoxWide`). Not offered by the MCP server unless an operator allows it (`DEFAULT_DENY`). See [engines.md](./engines.md), "The image, and narrowing it, on a box" |
 
 `provision` is the other odd one, and in the opposite direction: every verb
 above acts on a host that has already enrolled, and this one asks for a host to
@@ -303,6 +304,53 @@ before it asks, so an older box is refused by name, as a machine to
 update, and is never sent it. The health field and the event that come
 with it (`engineSignins`, `engine.signin`) are read only from a box that
 speaks 22.
+
+**Protocol 25: every person runs every engine** ([engines.md](./engines.md)).
+Before it, an engine was a member record's, `enginesignin` always named a
+member, and only admins and managers file members, so Codex and OpenCode
+were theirs to hand out. 25 adds one parameter, stops requiring another,
+gives a third two more values and adds one verb, and changes the meaning of
+nothing an older envelope could say:
+
+- `start.engines`, signed, is a person's own list for a start with no
+  `member`. It is in what the person signs, so the coordinator passes it on
+  whole and the box cuts it to what it runs; `memberEngines` stays the
+  coordinator's, from a member's record, and a box drops it from a start
+  that names neither, which runs Claude Code. A start with both is
+  `bad_params`.
+- `enginesignin.member` is no longer required. Absent, the sign-in is the
+  signer's own: their engine home, their vault, their own signature or a
+  delegation of theirs that carries `enginesignin`. Every envelope before
+  25 carried `member`, so every one of them still means what it meant. The
+  append-only test checks when a parameter arrived, and this one arrived
+  in 22.
+- `sandbox.to` takes `engines` and `browser-engines`, the two published
+  images with Codex and OpenCode. A box older than 25 would answer
+  `bad_params`, so the coordinator refuses those values to it as a machine
+  to update.
+- `boxengines` is new: a box's own narrowing of what its image can run, set
+  by its admins.
+
+**What a compromised coordinator gains, derived again for the two that touch
+a credential or what a box runs.** A sign-in for yourself is still the
+person's own act: the box takes it only over that person's signature or a
+delegation they made that carries the verb, never over an actor the
+coordinator names, and the answer is signed and sealed as a member's is.
+`boxengines` writes no credential and names nothing free-form: two lists,
+each a subset of a fixed set, and only from a box admin, and on a box that
+pins its admins only from a pinned one. The most it does
+is turn engines off, or on again up to what the image and the box's own
+environment allow, which narrows what sessions there can run and never
+widens it past the image. `sandbox` was already a bounded enum, and two
+more values are two more tags on the repository the box was configured
+with.
+
+25 also brings health fields (`enginesImage`, `enginesOff`,
+`apiProvidersOff`) and a second shape of entry in `engineSignins` for a
+person's own sign-in, `{ owner: "person.<tag>", engine, since }`. The
+coordinator shows such an entry only to the person whose tag it works out
+from their address, an admin not included, and only from a box that
+speaks 25; no address travels.
 
 `renew` is the odd one and is worth a sentence. Every other verb here is
 somebody asking a host to do something; this one is the coordinator **handing a
@@ -642,9 +690,12 @@ a list of machines would otherwise be a round trip per row. `null` there is
 *cannot tell*, meaning a host older than this verb, and must not be rendered as
 `stable`.
 
-**`sandbox` is `channel`'s sibling, deliberately.** It decides which of the two
+**`sandbox` is `channel`'s sibling, deliberately.** It decides which of the
 published images new sessions run in: `minimal` has no browser and is the
-default, `browser` is the same image with Chromium. Same storage, same
+default, `browser` is the same image with Chromium, and since 25 `engines`
+and `browser-engines` are each of those with Codex and OpenCode (`:engines`
+and `:web-engines`), which is how a box comes to run them
+([engines.md](./engines.md), "What a machine reports"). Same storage, same
 "travels with health so a list of machines is not a round trip per row", same
 `null` meaning *cannot tell*.
 
@@ -709,7 +760,10 @@ for the same reason.
 `browser` is an **auto label** (`src/fleet/host/auto-labels.js`), derived from
 the image the host actually resolves rather than from the one it was configured
 with — so changing the variant from a phone changes what `tag: browser` finds,
-with nobody maintaining a list.
+with nobody maintaining a list. `codex` and `opencode` are auto labels too,
+since 25, from the engines the box actually runs once its image and its own
+settings are both counted, so `tag: codex` finds a box a Codex session can
+start on.
 
 Running sessions keep the image they started in. The new image is fetched when
 the next session needs it, not inside the verb: pulling 400MB in a command meant
@@ -725,7 +779,7 @@ Three sources, and the source travels as data:
 
 | Source | Where from | Removable from an app |
 |---|---|---|
-| `auto` | the machine's own facts — os, arch, distribution, browser | no |
+| `auto` | the machine's own facts — os, arch, distribution, browser, and since 25 the engines it runs | no |
 | `env` | `FLEETWRIGHT_LABELS`, set at install | no |
 | `set` | added from an app | yes |
 
