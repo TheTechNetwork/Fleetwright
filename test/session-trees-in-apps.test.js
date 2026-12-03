@@ -36,6 +36,7 @@ import {
   SPAWN_PER_DAY_CHOICES,
   SPAWN_PROTOCOL,
   SPAWN_VERBS,
+  spawnShape,
 } from '../src/fleet/protocol/spawn.js';
 
 const IOS = iosSources();
@@ -202,11 +203,15 @@ test('both phones offer the fleet’s choices, and ask for the deepest tree it a
 });
 
 test('both phones sign the same spawn object into the grant, beside a start that carries its tree', () => {
-  // THE KEYS OF `spawn`, as the grant signs them: the tree, its limits, and
-  // since the B2 security review the fleet's engines line as the phone read
-  // it (DECISIONS, "after the B2 security review"). Canonical JSON sorts
-  // them, so the same set is the same bytes on both phones.
-  const KEYS = ['depth', 'engines', 'mode', 'perDay', 'tree'];
+  // THE KEYS OF `spawn`, as the grant signs them: the ones in the shared
+  // fixture's grant for a session's sessions, which spawnShape takes whole
+  // (it refuses a spawn with a key more or less). Canonical JSON sorts them,
+  // so the same set is the same bytes on both phones, and the phones'
+  // intent-signing tests build that fixture's bytes.
+  const fixture = JSON.parse(readFileSync('test/fixtures/parity/intent-signing.json', 'utf8'));
+  const signed = fixture.delegations.find((/** @type {any} */ d) => d.grant.spawn)?.grant.spawn;
+  assert.ok(signed && spawnShape(signed), 'the fixture has no grant for a session’s sessions that the fleet takes');
+  const KEYS = Object.keys(signed).sort();
   const iSpawn = /var spawn: \[String: Any\] \{\s*\[([^\]]*)\]/.exec(ios('SessionTrees.swift'));
   const aSpawn = /val spawn: Map<String, Any> get\(\) = mapOf\(([^\n]*)\)\n/.exec(android('SessionTrees.kt'));
   assert.ok(iSpawn && aSpawn, 'a phone builds no spawn object');
