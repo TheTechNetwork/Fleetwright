@@ -193,3 +193,37 @@ is as confined as the session is, and no more.** The session container is the
 boundary — it holds that person's credentials and has root inside — so pointing
 a browser at hostile HTML puts that page inside the same blast radius. That is
 survivable for checking your own work and is not a general-purpose safe browser.
+
+## The other engines, and both at once
+
+Two more tags, from the same Containerfile:
+
+| Tag | Built with | Has |
+|---|---|---|
+| `:latest` | nothing | Claude Code |
+| `:web` | `WITH_CHROMIUM=1` | Claude Code, Chromium and the reverse API tools |
+| `:engines` | `WITH_ENGINES=1` | Claude Code, Codex and OpenCode, and bubblewrap for Codex's own sandbox |
+| `:web-engines` | `WITH_CHROMIUM=1` and `WITH_ENGINES=1` | all of the above |
+
+`:web-engines` exists because a box had to choose: a Codex or OpenCode session
+on `:engines` had no browser to check its own web work with, which a Claude
+Code session on `:web` has. It runs the install steps `:web` and `:engines`
+run, at the same pins, in one image; nothing is installed in it that is not in
+one of the other two.
+
+```sh
+# on the box, as the variant it starts on; the app can still switch it
+FLEETWRIGHT_SANDBOX_IMAGE=ghcr.io/thetechnetwork/fleetwright-session:web-engines
+```
+
+Or `sandbox engines` and `sandbox browser-engines` from either phone or the
+MCP server, as for the browser. The image decides which engines a box can run,
+and the box's own settings can turn one off; docs/engines.md says how, and
+that an engine other than Claude Code needs sessions in a container.
+
+CI runs each before it is published (`.github/workflows/sandbox.yml`): both
+engines answer on `:engines` and on `:web-engines`, and Chromium renders a page
+on `:web` and on `:web-engines`, the last with no network at all. Signing in
+through the runner, Codex's sandbox and OpenCode's answers to a session that
+asks first are asked of `:engines` alone: `:web-engines` installs its engines
+with the same steps at the same pins, and is not asked them again.

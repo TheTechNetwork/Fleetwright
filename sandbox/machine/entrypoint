@@ -9,12 +9,14 @@
 # and the sidecar. The same file, the same sidecar and the same enrolment, so
 # a machine made this way is a temporary host like any other.
 #
-# THE TICKET COMES IN THE ENVIRONMENT, as `FLEETWRIGHT_TICKET`, beside
-# `FLEETWRIGHT_COORDINATOR`. Those are the two names a sandbox provider's
-# driver sets (src/fleet/host/sandbox-pools.js), so an image built from this
-# directory joins the same way wherever it is started. It is written to the
-# join file, mode 0600, and taken out of the environment before anything
-# else is started: a session's pane does not inherit it. The sidecar spends
+# THE TICKET CAN COME IN THE ENVIRONMENT, as `FLEETWRIGHT_TICKET`, beside
+# `FLEETWRIGHT_COORDINATOR`, so an image built from this directory joins the
+# same way wherever it is started. Nothing in this release starts one that
+# way: a box of the fleet's own writes the join file instead (below). The
+# machines rented from a sandbox provider that did are kept on the branch
+# claude/intelligent-cori-0sfasc-e2b-later. A ticket that came this way is
+# written to the join file, mode 0600, and taken out of the environment
+# before anything else is started: a session's pane does not inherit it. The sidecar spends
 # it at once and blanks it in the file whether or not that worked
 # (src/fleet/host/vm-join.js), so a restart finds no ticket and dials under
 # the name it was given. A ticket that came in the environment stays
@@ -28,7 +30,7 @@
 #
 # NO TIMER IN HERE. A VM powers itself off when its minutes are up. A
 # container is ended by whatever made it, which also knows when its time was
-# extended: the box's hub for one of ours, the provider for a rented one.
+# extended: the box's hub that started it.
 #
 # It ends when the sidecar does, with the sidecar's status, taking the hub
 # with it. tini is process 1 (the Containerfile), so what the panes leave

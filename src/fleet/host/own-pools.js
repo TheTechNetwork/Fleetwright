@@ -1,13 +1,12 @@
-// Machines on this box itself, behind the seam the hypervisors and the
-// sandbox providers share (pools.js). docs/api-engines.md, "A machine on a
-// box of your own".
+// Machines on this box itself, behind the seam the hypervisors share
+// (pools.js). docs/api-engines.md, "A machine on a box of your own".
 //
-// A FOURTH DRIVER, AND THE ONLY ONE WITH NOTHING TO HOLD. A hypervisor's
-// driver holds a token and a provider's holds an API key. This one holds
-// nothing: the machine is a container on the box it runs on, made from the
-// fleet's own image, with no third party and no key. It reports the shape
-// the others report (`kind: 'sandbox'`, marked `own`), so the coordinator
-// and both phones see one more place a machine image can be.
+// A THIRD DRIVER, AND THE ONLY ONE WITH NOTHING TO HOLD. A hypervisor's
+// driver holds a token. This one holds nothing: the machine is a container
+// on the box it runs on, made from the fleet's own image, with no third
+// party and no key. It reports the shape the others report (`kind:
+// 'sandbox'`, marked `own`), so the coordinator and both phones see one
+// more place a machine image can be.
 //
 // THE HUB DOES THE WORK. This process never touches Podman (sidecar.js says
 // why: it runs as its own user, with nobody's containers). It asks the box's
@@ -29,10 +28,12 @@
 
 import { createHash } from 'node:crypto';
 import { seal, claudeBindingFor } from '../seal.js';
-import { SANDBOX_KIND } from './sandbox-pools.js';
 
-/** The name the box's operator turns this on with, beside a provider's. */
+/** The name the box's operator turns this on with, in FLEETWRIGHT_SANDBOX_PROVIDERS. */
 export const OWN_PROVIDER = 'own';
+
+/** The kind of place this driver reports, which the coordinator and both phones read. */
+export const SANDBOX_KIND = 'sandbox';
 
 const TICKET_RE = /^fwt_([0-9a-f]{12})_[0-9a-f]{48}$/;
 const NAME_RE = /^vm-[0-9a-f]{12}$/;
@@ -84,7 +85,7 @@ export class OwnPools {
     this.handed = new Set();
   }
 
-  /** Where these machines are, as an address no pool or provider has. */
+  /** Where these machines are, as an address no pool or cluster has. */
   get address() {
     return `${OWN_PROVIDER}:${this.boxId}`;
   }
@@ -132,8 +133,8 @@ export class OwnPools {
       address: this.address,
       owner,
       kind: SANDBOX_KIND,
-      // NOT SOMEBODY ELSE'S CLOUD. The one word a screen reads to not call
-      // this rented, and the box's own name where a provider's would be.
+      // NOT SOMEBODY ELSE'S CLOUD. The word a screen reads to call this a
+      // box of the person's own, and the box's name in `provider`.
       own: true,
       provider: this.boxId,
       reachable: now.reachable,

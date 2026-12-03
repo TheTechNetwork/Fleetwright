@@ -36,7 +36,7 @@ const ANDROID = bare(androidSources());
 const WORDS = {
   sandbox: 'This Mac runs sessions without a sandbox, so only its admins can start them here.',
   notAvailable: 'Not available on macOS.',
-  addAMachine: 'Linux or macOS. On a Mac, install Homebrew first, then run it from an administrator account, not a root shell.',
+  addAMachine: 'Linux or macOS. On a Mac, run it from an administrator account, not a root shell. It installs Homebrew if the Mac has none.',
 };
 
 /** The machine's page, from its function to the next screen's. */

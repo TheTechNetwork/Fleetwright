@@ -311,7 +311,8 @@ export function loadConfig(env = process.env) {
     // built here from this release unless one is named; and at most this many
     // run at once, since they share the box's memory with its sessions. Read
     // only when the sidecar asks for one, which it does only where its
-    // operator turned that on (FLEETWRIGHT_SANDBOX_PROVIDERS names `own`).
+    // operator turned that on (FLEETWRIGHT_SANDBOX_PROVIDERS names `own`, the
+    // one name that setting reads).
     machineImage: str('FLEETWRIGHT_MACHINE_IMAGE'),
     machineMax: Math.max(0, int('FLEETWRIGHT_MACHINE_MAX', 2)),
     // Anything else to hand podman, space separated. An escape hatch for the

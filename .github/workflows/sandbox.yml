@@ -107,7 +107,7 @@ jobs:
           # away: the point there is finding out that the Containerfile is
           # broken, not publishing it.
           outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
-          # ONE CACHE PER IMAGE AND ARCHITECTURE. The three builds below
+          # ONE CACHE PER IMAGE AND ARCHITECTURE. The builds of this job
           # shared the default scope, and each export replaces that scope's
           # index, so the last build of a run (engines) was the only one whose
           # layers the next run could find: the browser image installed
@@ -146,9 +146,9 @@ jobs:
 
       # AND THE SAME IMAGE WITH THE OTHER ENGINES IN IT (docs/engines.md):
       # Codex and OpenCode, at the versions the Containerfile pins. A third
-      # tag for the reason `:web` is a second: a box that runs them is pointed
-      # at `:engines` with FLEETWRIGHT_SANDBOX_IMAGE and names them in
-      # FLEETWRIGHT_ENGINES, and every other box keeps the minimal image.
+      # tag for the reason `:web` is a second: a box on `:engines` can run
+      # them (docs/engines.md says how a box narrows that), and every other
+      # box keeps the minimal image.
       #
       # NOTHING BUILT THIS BEFORE. The Containerfile took WITH_ENGINES=1 and
       # no workflow ever passed it, so the one layer that installs the
@@ -174,6 +174,38 @@ jobs:
           cache-from: type=gha,scope=session-engines-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=session-engines-${{ matrix.arch }}
 
+      # AND BOTH AT ONCE: the browser and the engines, as a fourth tag. A box
+      # had to choose between them, so a Codex session could not check its
+      # own web work the way a Claude Code one on `:web` can. Two arguments
+      # to the same file, for the reason there is one file: the browser and
+      # the engines here are installed by the steps `:web` and `:engines`
+      # run, at the same pins, and cannot drift from them.
+      #
+      # Its own cache: the engine layers here sit above Chromium, and
+      # WITH_CHROMIUM is in the environment of every RUN after it, so they
+      # are not the layers `:engines` cached.
+      - id: meta-web-engines
+        uses: docker/metadata-action@v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/fleetwright-session
+          tags: |
+            type=raw,value=web-engines,enable={{is_default_branch}}
+            type=sha,format=long,suffix=-web-engines
+
+      - id: build-web-engines
+        uses: docker/build-push-action@v7.4.0
+        with:
+          context: sandbox
+          file: sandbox/Containerfile
+          platforms: linux/${{ matrix.arch }}
+          build-args: |
+            WITH_CHROMIUM=1
+            WITH_ENGINES=1
+          labels: ${{ steps.meta-web-engines.outputs.labels }}
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          cache-from: type=gha,scope=session-web-engines-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=session-web-engines-${{ matrix.arch }}
+
       # WHAT WAS PUSHED, for the job that names it: each variant's digest on
       # this architecture, and the tags it gets, in a directory of its own.
       - name: Record each variant's digest and tags
@@ -182,9 +214,11 @@ jobs:
           MINIMAL: ${{ steps.build-minimal.outputs.digest }}
           WEB: ${{ steps.build-web.outputs.digest }}
           ENGINES: ${{ steps.build-engines.outputs.digest }}
+          WEB_ENGINES: ${{ steps.build-web-engines.outputs.digest }}
           MINIMAL_TAGS: ${{ steps.meta.outputs.tags }}
           WEB_TAGS: ${{ steps.meta-web.outputs.tags }}
           ENGINES_TAGS: ${{ steps.meta-engines.outputs.tags }}
+          WEB_ENGINES_TAGS: ${{ steps.meta-web-engines.outputs.tags }}
         run: |
           set -eu
           record() {
@@ -196,6 +230,7 @@ jobs:
           record minimal "$MINIMAL" "$MINIMAL_TAGS"
           record web "$WEB" "$WEB_TAGS"
           record engines "$ENGINES" "$ENGINES_TAGS"
+          record web-engines "$WEB_ENGINES" "$WEB_ENGINES_TAGS"
           find "$RUNNER_TEMP/digests" -type f | sort
 
       - uses: actions/upload-artifact@v7.0.2
@@ -235,11 +270,11 @@ jobs:
           halves() {
             find "$RUNNER_TEMP/digests/$1" -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | grep -E '^[0-9a-f]{64}$' | sort || true
           }
-          for variant in minimal web engines; do
+          for variant in minimal web engines web-engines; do
             count=$(halves "$variant" | grep -c . || true)
             test "$count" = 2 || { echo "$variant has $count architectures built, not 2: nothing is published"; exit 1; }
           done
-          for variant in minimal web engines; do
+          for variant in minimal web engines web-engines; do
             tags=()
             while IFS= read -r tag; do [ -n "$tag" ] && tags+=(-t "$tag"); done < "$RUNNER_TEMP/digests/$variant/tags"
             sources=()
@@ -552,6 +587,38 @@ jobs:
           timeout 420 podman run --rm --network none \
             -v "$PWD/scripts/opencode-safe-check.mjs:/opencode-safe-check.mjs:ro" \
             --entrypoint node "$image" /opencode-safe-check.mjs
+
+      # THE BROWSER AND ENGINES VARIANT, RUN, as each half was above: both
+      # engines answer, the browser and the reverse API tools a session on
+      # `:web` is given are there, and Chromium renders a page when started by
+      # name through the entrypoint. The two halves were each started on an
+      # image that had only that half; this is the one place they share a
+      # container.
+      #
+      # WITH NO NETWORK, both times: nothing here may fetch anything, and a
+      # step that passed by downloading would hide an image that is short of
+      # what it says it has. The sign-in, Codex's sandbox and OpenCode's
+      # answers are not asked again: this image installs its engines with
+      # the steps `:engines` runs, at the same pins.
+      - name: The browser and engines variant has both engines and a browser, with no network
+        timeout-minutes: 15
+        run: |
+          set -eu
+          docker build --build-arg WITH_CHROMIUM=1 --build-arg WITH_ENGINES=1 -t fleetwright-session:web-engines -f sandbox/Containerfile sandbox/
+          docker run --rm --network none --entrypoint sh fleetwright-session:web-engines -euc '
+            for tool in fleetwright-engine codex opencode bwrap chromium reverse-api-engineer fleetwright-reverse-api-mcp; do
+              command -v "$tool" >/dev/null || { echo "MISSING: $tool"; exit 1; }
+            done
+            codex --version
+            opencode --version
+            chromium --version
+            echo "--- both engines answer, and the browser is there ---"
+          '
+          docker run --rm --network none fleetwright-session:web-engines sh -euc '
+            chromium --headless --disable-gpu --dump-dom "data:text/html,<h1>fleetwright</h1>" 2>/dev/null | grep -q fleetwright \
+              || { echo "chromium started by name, through the entrypoint, beside the engines, did not render a page"; exit 1; }
+            echo "--- chromium started by name renders beside the engines ---"
+          '
 
       # THE BUG THIS WHOLE JOB EXISTS FOR, and the shim is what makes it
       # testable without a credential. `gh` on PATH is /usr/local/bin/gh, the

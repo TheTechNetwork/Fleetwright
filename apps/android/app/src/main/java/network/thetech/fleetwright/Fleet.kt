@@ -3276,17 +3276,16 @@ class Fleet(
         /**
          * Which hypervisor it is on: `proxmox`, or `xo`; null from a
          * coordinator older than Proxmox, which is Xen Orchestra. `sandbox`
-         * is a template at a sandbox provider, and then [provider] is whose
-         * cloud it is on, as the fleet names it ("E2B").
+         * is a place that is no hypervisor, and [provider] is its name.
          */
         val kind: String? = null,
         val provider: String? = null,
         /**
-         * A `sandbox` image that is not a provider's at all: one of your own
-         * machines makes a machine from it out of a container, and then
-         * [provider] is that machine's name (docs/api-engines.md, "A machine
-         * on a box of your own"). Null from a coordinator older than those,
-         * and null is a provider's, as every sandbox image was.
+         * A `sandbox` image on one of your own machines, which makes a
+         * machine from it out of a container, and then [provider] is that
+         * machine's name (docs/api-engines.md, "A machine on a box of your
+         * own"). Null from a coordinator older than those; a `sandbox` image
+         * without a `true` here is not read at all ([vmImages]).
          */
         val own: Boolean? = null,
     ) {
@@ -3306,29 +3305,26 @@ class Fleet(
         /** On Proxmox VE, where a machine is behind the cluster's firewall and a lab is a network on the cluster, not on an edge router. */
         val onProxmox: Boolean get() = kind == "proxmox"
 
-        /** A template at a sandbox provider (docs/api-engines.md): a rented machine on the provider's cloud, with no network of yours to go on. */
+        /** At a sandbox place, which is no hypervisor of yours: no network of yours to go on. */
         val onSandbox: Boolean get() = kind == "sandbox"
 
-        /** On one of your own machines, and so not rented, on nobody's cloud and read by nobody else. Only a `true` the fleet sent makes it so. */
+        /** On one of your own machines. Only a `true` the fleet sent makes it so. */
         val onOwnBox: Boolean get() = onSandbox && own == true
 
         /**
          * Where a machine from it goes, in a word, exactly as the fleet says
-         * it (core.js, imageWhere): the provider by name for a sandbox
-         * template, because whose cloud it is on is the thing to know about
-         * a rented machine, and the kind of hypervisor otherwise. One of
-         * your own machines is named the same way, by its own name.
+         * it (core.js, imageWhere): one of your own machines by its own
+         * name, and the kind of hypervisor otherwise.
          */
         val whereWord: String
-            get() = if (onOwnBox) provider ?: SandboxWords.OWN_UNNAMED else if (onSandbox) provider ?: "a sandbox provider" else if (onProxmox) "Proxmox" else "XCP-ng"
+            get() = if (onOwnBox) provider ?: SandboxWords.OWN_UNNAMED else if (onProxmox) "Proxmox" else "XCP-ng"
 
         /**
-         * "New machine from base on E2B", for a sandbox template in a
-         * picker, and "New machine from Linux on deb132" for an image on one
-         * of your own machines; null for an image on a hypervisor, which
+         * "New machine from Linux on deb132" for an image on one of your own
+         * machines in a picker; null for an image on a hypervisor, which
          * [label] says.
          */
-        val sandboxLabel: String? get() = if (onSandbox) "New machine from $name on $whereWord" else null
+        val sandboxLabel: String? get() = if (onOwnBox) "New machine from $name on $whereWord" else null
     }
 
     /**
@@ -3369,9 +3365,8 @@ class Fleet(
     data class Hypervisor(
         val address: String,
         /**
-         * `proxmox`, or `xo` for Xen Orchestra. `sandbox` is a sandbox
-         * provider a machine of yours is given the key of
-         * (docs/api-engines.md), and then [provider] is its name.
+         * `proxmox`, or `xo` for Xen Orchestra. `sandbox` is a place that
+         * is no hypervisor, and then [provider] is its name.
          */
         val kind: String,
         val boxes: List<HypervisorBox>,
@@ -3390,24 +3385,24 @@ class Fleet(
         /**
          * A `sandbox` place that is one of your own machines, making
          * machines out of its own containers, and then [provider] is that
-         * machine's name. Null from an older coordinator, and null is a
-         * provider's.
+         * machine's name (docs/api-engines.md, "A machine on a box of your
+         * own"). Null from an older coordinator; a `sandbox` place without a
+         * `true` here is not read at all ([hypervisors]).
          */
         val own: Boolean? = null,
     ) {
         val onProxmox: Boolean get() = kind == "proxmox"
 
         /**
-         * Not a hypervisor of yours at all: a provider machines are rented
-         * from. It has templates and machines, and no pools, no version, no
-         * edge router and no machine of its own.
+         * Not a hypervisor of yours at all: it has images and machines, and
+         * no pools, no version, no edge router and no machine of its own.
          */
         val onSandbox: Boolean get() = kind == "sandbox"
 
         /**
-         * One of your own machines, which is a place of this kind and no
-         * provider: no key was kept for it, it has an image where a provider
-         * has templates, and its operator turns it on there.
+         * One of your own machines, which is a place of this kind: no key
+         * was kept for it, and its operator turns it on there. Only a `true`
+         * the fleet sent makes it so.
          */
         val onOwnBox: Boolean get() = onSandbox && own == true
     }
@@ -3427,7 +3422,16 @@ class Fleet(
      */
     data class HypervisorBox(val hostId: String, val reachable: Boolean?, val problem: String?)
 
-    /** Your hypervisors. Null from a coordinator too old to send the field: cannot tell, not none. */
+    /**
+     * Your hypervisors. Null from a coordinator too old to send the field:
+     * cannot tell, not none.
+     *
+     * A `sandbox` place that is not one of your own machines is left out.
+     * This release makes machines at no other, so the phone cannot tell what
+     * one would be and draws nothing for it (C-5), as the fleet does
+     * (core.js). The same for an image ([vmImages]) and a machine
+     * ([vmMachines]).
+     */
     suspend fun hypervisors(): Result<List<Hypervisor>?> = withContext(Dispatchers.IO) {
         runCatching {
             val list = get("/api/hosts").optJSONArray("hypervisors") ?: return@runCatching null
@@ -3449,7 +3453,7 @@ class Fleet(
                         else -> "xo"
                     },
                     provider = text(o, "provider"),
-                    // Absent is null, and null is a provider's.
+                    // Absent is null, and then the place is left out below.
                     own = flag(o, "own"),
                     boxes = if (boxes == null) emptyList() else (0 until boxes.length()).mapNotNull { j ->
                         val b = boxes.optJSONObject(j) ?: return@mapNotNull null
@@ -3476,7 +3480,7 @@ class Fleet(
                         }
                     },
                 )
-            }
+            }.filter { !it.onSandbox || it.onOwnBox }
         }
     }
 
@@ -3488,14 +3492,12 @@ class Fleet(
                 val template = o.optString("template").takeIf { it.isNotBlank() } ?: return@mapNotNull null
                 val hosts = o.optJSONArray("hosts")
                 val kind = o.optString("kind").takeIf { it.isNotBlank() && it != "null" }
-                // A SANDBOX TEMPLATE IS OFFERED WITH NO NETWORK, GROUP OR
-                // LAB, whatever was sent: a rented machine is on its
-                // provider's network and none of yours, so there is no such
-                // choice to draw for it (C-2). Nor for an image on one of
-                // your own machines: a container there is on that machine's
-                // network, and a network, a group and a lab need a
-                // hypervisor.
-                val rented = kind == "sandbox"
+                // AN IMAGE ON ONE OF YOUR OWN MACHINES IS OFFERED WITH NO
+                // NETWORK, GROUP OR LAB, whatever was sent: a container there
+                // is on that machine's network, and a network, a group and a
+                // lab need a hypervisor, so there is no such choice to draw
+                // for it (C-2).
+                val boxed = kind == "sandbox"
                 VmImage(
                     template = template,
                     name = o.optString("name").ifBlank { "Machine image" },
@@ -3503,15 +3505,15 @@ class Fleet(
                     poolName = o.optString("poolName").takeIf { it.isNotBlank() && it != "null" },
                     address = o.optString("address"),
                     hosts = if (hosts == null) emptyList() else (0 until hosts.length()).map { hosts.optString(it) },
-                    networks = if (rented) null else networksOf(o.optJSONArray("networks")),
-                    groups = if (rented) null else networksOf(o.optJSONArray("groups")),
-                    labs = if (rented) null else labsOf(o.optJSONArray("labs")),
+                    networks = if (boxed) null else networksOf(o.optJSONArray("networks")),
+                    groups = if (boxed) null else networksOf(o.optJSONArray("groups")),
+                    labs = if (boxed) null else labsOf(o.optJSONArray("labs")),
                     kind = kind,
                     provider = o.optString("provider").takeIf { it.isNotBlank() && it != "null" },
-                    // Absent is null, and null is a provider's.
+                    // Absent is null, and then the image is left out below.
                     own = if (o.has("own") && !o.isNull("own")) o.optBoolean("own") else null,
                 )
-            }
+            }.filter { !it.onSandbox || it.onOwnBox }
         }
     }
 
@@ -3555,12 +3557,13 @@ class Fleet(
         /** On Proxmox VE, the node and number its own console is opened by. */
         val node: String? = null,
         val vmid: Int? = null,
-        /** For a machine rented from a sandbox provider (`kind` is `sandbox`), whose cloud it is on. */
+        /** For a machine at a place that is no hypervisor (`kind` is `sandbox`), that place's name. */
         val provider: String? = null,
         /**
          * A `sandbox` machine that is a container on one of your own
          * machines, and then [provider] is that machine's name. Null from an
-         * older coordinator, and null is a rented one.
+         * older coordinator; a `sandbox` machine without a `true` here is
+         * not read at all ([vmMachines]).
          */
         val own: Boolean? = null,
     ) {
@@ -3569,16 +3572,20 @@ class Fleet(
         val onProxmox: Boolean get() = kind == "proxmox"
 
         /**
-         * Rented from a sandbox provider (docs/api-engines.md): it has a
+         * At a sandbox place, which is no hypervisor of yours: it has a
          * state and a timer, and no console, address, restart or size.
          */
         val onSandbox: Boolean get() = kind == "sandbox"
 
-        /** A container on one of your own machines: the same short page, and none of what is said of a rented one. */
+        /**
+         * A container on one of your own machines (docs/api-engines.md, "A
+         * machine on a box of your own"): the short page, in its own words.
+         * Only a `true` the fleet sent makes it so.
+         */
         val onOwnBox: Boolean get() = onSandbox && own == true
 
-        /** Whose cloud a rented machine is on, as the fleet names it, or which of your own machines a container is on. */
-        val providerName: String get() = provider ?: if (onOwnBox) SandboxWords.OWN_UNNAMED else "a sandbox provider"
+        /** Which of your own machines a container is on, by the name the fleet sent. */
+        val providerName: String get() = provider ?: SandboxWords.OWN_UNNAMED
 
         /** The hypervisor's own name for itself, which is where its console opens and where you sign in. */
         val hypervisorName: String get() = if (onProxmox) "Proxmox VE" else "Xen Orchestra"
@@ -3773,10 +3780,10 @@ class Fleet(
                     node = o.str("node"),
                     vmid = o.num("vmid")?.toInt(),
                     provider = o.str("provider"),
-                    // Absent is null, and null is a rented one.
+                    // Absent is null, and then the machine is left out below.
                     own = if (o.has("own") && !o.isNull("own")) o.optBoolean("own") else null,
                 )
-            }
+            }.filter { !it.onSandbox || it.onOwnBox }
         }
     }
 
@@ -4039,16 +4046,27 @@ class Fleet(
      * @param readmit additionally permits bringing back a host that was
      *   revoked, so undoing a removal is a decision somebody makes rather than
      *   a side effect of holding a pin.
+     * @param runAs the local account a NEW machine runs as, named under Add a
+     *   machine. The coordinator stores it with the pin and its install line
+     *   carries it as FLEETWRIGHT_USER; the installer checks it again on the
+     *   machine, which is the only check that knows whether the account
+     *   exists. Trimmed here, and left out of the request when blank, because
+     *   blank means what it always did: whoever runs the line.
      */
     suspend fun mintHostPin(
         ephemeral: Boolean = false,
         hostId: String? = null,
         readmit: Boolean = false,
+        runAs: String? = null,
     ): MintedPin = withContext(Dispatchers.IO) {
         val body = JSONObject().put("kind", "host").put("ephemeral", ephemeral)
         // OMITTED WHEN ABSENT rather than sent as null: a null hostId binds the
         // pin to nothing and reads, on the wire, as somebody having meant to.
         if (!hostId.isNullOrBlank()) body.put("hostId", hostId).put("readmit", readmit)
+        // The same for the account: an empty one sent is an account somebody
+        // meant, which the coordinator would then have to read as none.
+        if (!runAs.isNullOrBlank()) body.put("runAs", runAs.trim())
+        val sent = if (runAs.isNullOrBlank()) null else runAs.trim()
         val json = post("/api/enroll", body)
         val code = json.optString("code").ifBlank {
             throw IllegalStateException(json.optString("text").ifBlank { "Could not mint a pin." })
@@ -4056,7 +4074,15 @@ class Fleet(
         // `isNull` first: org.json's optString renders a JSON null as the
         // string "null", which would be shown as a command to paste.
         val install = if (json.isNull("install")) null else json.optString("install").ifBlank { null }
-        MintedPin(code, install)
+        // AN OLDER COORDINATOR IS TOLD BY ITS ECHO. A new one always answers
+        // `runAs` (null when there is none) and echoes a name exactly or
+        // refuses it. An older one never heard of the field: it mints the pin
+        // anyway and answers without it, which `isNull` reads as null. A name
+        // sent and not echoed was dropped, and the install line beside it
+        // would run the machine as whoever pastes it, so the screen does not
+        // show that line.
+        val echoed = if (json.isNull("runAs")) null else json.optString("runAs").ifBlank { null }
+        MintedPin(code, install, echoed, accountDropped = sent != null && echoed != sent)
     }
 
     /**
@@ -4065,8 +4091,13 @@ class Fleet(
      * on a coordinator that does not (its /install answers 404, so the line
      * would too) and on an older coordinator that omits the field; the screen
      * then shows the two-step form and nothing that would fail. C-5.
+     *
+     * `runAs` is the account the coordinator says the pin carries, null for
+     * none. `accountDropped` is an account asked for and not carried, which
+     * only a coordinator older than the field does: the screen then shows the
+     * pin and the enrol command, never `install`, and says why.
      */
-    data class MintedPin(val code: String, val install: String?)
+    data class MintedPin(val code: String, val install: String?, val runAs: String?, val accountDropped: Boolean)
 
     /** Remove a machine from the fleet. It is disconnected as well as revoked. */
     suspend fun revokeHost(hostId: String): Reply = withContext(Dispatchers.IO) {

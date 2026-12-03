@@ -80,7 +80,6 @@
 // NEVER THROWS. Every refusal is a code and a sentence.
 
 import { API_PROVIDERS, API_KEY_ITEMS, ENGINES, ENGINE_IDS, DEFAULT_ENGINE } from '../protocol/engines.js';
-import { SANDBOX_PROVIDER_NAMES, sandboxProviderOf, sandboxDepositProblem } from '../protocol/sandboxes.js';
 import { SEAL_KEY_RE, VAULT_REQUEST_AAD, VAULT_REPLY_AAD, VAULT_BOX_AAD, atRestAad, vaultAtRestAad, seal, open } from '../seal.js';
 import { verify, sign, signingInput } from '../crypto.js';
 import { vaultBoxAnswerInput } from '../protocol/vault-answer.js';
@@ -260,7 +259,6 @@ export const CLAUDE_CHECK_MIN_MS = 10 * 60_000;
  * @property {boolean} [takesEngines]  set per box request: whether that box said it takes the sign-ins an engine runs on (answerVaultBox)
  * @property {string[]|null} [boxEngines]  set per box request: the engines that box said it runs, or null from a box that says only that it takes engines
  * @property {boolean} [takesApiKeys]  set per box request: whether that box said it takes metered API keys (docs/api-engines.md)
- * @property {boolean} [takesSandboxes]  set per box request: whether that box said it takes a sandbox provider's record
  * @property {() => number} [now]
  */
 
@@ -271,7 +269,7 @@ const refuse = (code, text) => ({ ok: false, error: { code }, text });
  * What a vault item is, from its name. Null for a name a vault does not keep.
  *
  * @param {string} name
- * @returns {'claude'|'oauth'|'secret'|'sandbox'|'hypervisor'|'engine'|null}
+ * @returns {'claude'|'oauth'|'secret'|'hypervisor'|'engine'|null}
  */
 export function itemKind(name) {
   if (name === 'claude') return 'claude';
@@ -279,11 +277,22 @@ export function itemKind(name) {
   if (Object.hasOwn(OAUTH_PROVIDERS, name)) return 'oauth';
   if (name.startsWith(SECRET_PREFIX) && SECRET_NAME_RE.test(name.slice(SECRET_PREFIX.length))) return 'secret';
   if (splitHypervisorItem(name)) return 'hypervisor';
-  // A sandbox provider's record (docs/api-engines.md): its key and the
-  // templates the person offers, for a provider this fleet has a driver for.
-  if (sandboxProviderOf(name)) return 'sandbox';
   return null;
 }
+
+/**
+ * The prefix a sandbox provider's key and templates were kept under,
+ * `sandbox:<provider>`, before this release. It makes no machines at a
+ * sandbox provider (that is parked on the branch
+ * claude/intelligent-cori-0sfasc-e2b-later), so a vault no longer keeps
+ * one, and it is no kind of item (itemKind): never given to a box, whatever
+ * the box asks for, and never accepted again. One a person kept before is
+ * still theirs: it is listed, and they can forget it. Nothing removes it on
+ * their behalf.
+ */
+const RETIRED_SANDBOX_PREFIX = 'sandbox:';
+/** What a person is told when they try to keep one. */
+const SANDBOX_NOT_KEPT = 'This release of Fleetwright makes no machines at a sandbox provider, so a vault no longer keeps a key for one. Nothing was kept. One you kept before can still be forgotten.';
 
 /**
  * Is this the record onboarding hands a phone, for the address it is kept
@@ -893,10 +902,18 @@ async function runDeviceOp(inside, config, key, who, email, at, acting = null) {
       const kept = await putClaude(store, key, who, owner, at, what, config.fetchImpl);
       return kept.ok ? { ...kept, did: 'claude' } : kept;
     }
-    if (inside.op === 'put' && kind !== 'secret' && kind !== 'hypervisor' && kind !== 'engine' && kind !== 'sandbox') {
+    // A SANDBOX PROVIDER'S, KEPT BEFORE THIS RELEASE: refused as a deposit,
+    // in words that say why, and forgotten when its person asks. Asked
+    // before the kind, which it no longer has, so the "not something a
+    // vault keeps" below does not stand between a person and their own
+    // key. Only one that is there: forgetting a name never kept would file
+    // a tombstone for nothing.
+    const retired = !kind && name.startsWith(RETIRED_SANDBOX_PREFIX);
+    if (retired && inside.op === 'put') return refuse('bad_name', SANDBOX_NOT_KEPT);
+    if (inside.op === 'put' && kind !== 'secret' && kind !== 'hypervisor' && kind !== 'engine') {
       return refuse('bad_name', 'A value put in a vault is a named secret (secret:NAME), a hypervisor’s token or a Claude token. GitHub and Cloudflare are kept by signing in.');
     }
-    if (!kind) return refuse('bad_name', `${name.slice(0, 80) || 'That'} is not something a vault keeps.`);
+    if (!kind && !(retired && row.items[name])) return refuse('bad_name', `${name.slice(0, 80) || 'That'} is not something a vault keeps.`);
     const prior = row.items[name];
     if (prior && Number(prior.at) >= at) return refuse('stale', `${name} has a newer change than this one, so this could be a replay. Nothing was changed.`);
     if (inside.op === 'forget') {
@@ -904,7 +921,7 @@ async function runDeviceOp(inside, config, key, who, email, at, acting = null) {
       // request inside its ten minutes cannot bring the item back.
       row.items[name] = { at, forgotten: true };
       await save();
-      return { ok: true, did: name, text: `Forgot ${label(name)}. Boxes stop being given it when they next ask.` };
+      return { ok: true, did: name, text: retired ? `Forgot ${label(name)}. No machine was given it in this release.` : `Forgot ${label(name)}. Boxes stop being given it when they next ask.` };
     }
     const value = String(inside.value ?? '');
     if (!value || value.length > MAX_SECRET) {
@@ -919,12 +936,6 @@ async function runDeviceOp(inside, config, key, who, email, at, acting = null) {
     }
     if (name === 'copilot' && !COPILOT_TOKEN_RE.test(value.trim())) {
       return refuse('bad_value', 'That is not a GitHub Copilot token: one is a single run of letters, digits, hyphens and underscores.');
-    }
-    if (kind === 'sandbox') {
-      // WHAT IS KEPT IS WHAT WAS SENT, or it is refused saying which part is
-      // not right. A box reads a record leniently; a deposit is not.
-      const problem = sandboxDepositProblem(name, value);
-      if (problem) return refuse('bad_value', problem);
     }
     if (kind === 'hypervisor' && !isHypervisorRecord(name, value)) {
       return refuse('bad_value', 'That is not the token record a hypervisor’s setup hands back, for that address.');
@@ -947,9 +958,7 @@ async function runDeviceOp(inside, config, key, who, email, at, acting = null) {
     return {
       ok: true,
       did: name,
-      text: kind === 'sandbox'
-        ? `Kept ${label(name)}. Approved machines whose operator turned that provider on can make machines there, and hold its key in memory only. The key is that whole account: what it may spend is set at the provider.`
-        : kind === 'hypervisor'
+      text: kind === 'hypervisor'
         ? `Kept ${label(name)}. The boxes you approved can make machines on it, and hold its token in memory only.`
         : `Kept ${label(name)}. Sessions you start on a box you approved can be given it by name.`,
     };
@@ -1184,8 +1193,7 @@ function label(name) {
   if (name === 'codex') return 'the Codex sign-in';
   if (name === 'copilot') return 'the GitHub Copilot token';
   for (const p of Object.values(API_PROVIDERS)) if (p.item === name) return `the ${p.says} API key`;
-  const sandbox = sandboxProviderOf(name);
-  if (sandbox) return `your ${SANDBOX_PROVIDER_NAMES[/** @type {keyof typeof SANDBOX_PROVIDER_NAMES} */ (sandbox)]} account’s key and templates`;
+  if (name.startsWith(RETIRED_SANDBOX_PREFIX)) return `the sandbox provider’s key kept as ${name.slice(0, 80)}`;
   if (Object.hasOwn(OAUTH_PROVIDERS, name)) return OAUTH_PROVIDERS[/** @type {keyof typeof OAUTH_PROVIDERS} */ (name)].label;
   const hypervisor = splitHypervisorItem(name);
   if (hypervisor) return hypervisor.box ? `the hypervisor at ${hypervisor.address}, as ${hypervisor.box}` : `the hypervisor at ${hypervisor.address}`;
@@ -1342,7 +1350,7 @@ export async function answerVaultBox(ask, config) {
       if (!tree?.has(member)) continue;
       custodians = await mayActFor(store, tree, member);
     }
-    const one = await withLock(`row:${userId}`, () => itemsFor(userId, hash, jwk, store, key, { ...config, fetchImpl, now, takesEngines: accepts?.includes('engines') === true, boxEngines: runs.length ? runs : null, takesApiKeys: accepts?.includes('apikeys') === true, takesSandboxes: accepts?.includes('sandboxes') === true }, members, custodians));
+    const one = await withLock(`row:${userId}`, () => itemsFor(userId, hash, jwk, store, key, { ...config, fetchImpl, now, takesEngines: accepts?.includes('engines') === true, boxEngines: runs.length ? runs : null, takesApiKeys: accepts?.includes('apikeys') === true }, members, custodians));
     if (one) accounts.push(one);
   }
   const sealed = await seal({ to: String(req.reply), aad: VAULT_BOX_AAD, payload: { at: now(), accounts } });
@@ -1454,6 +1462,11 @@ async function itemsFor(userId, hash, jwk, store, key, config, members, custodia
     if (!item?.sealed || item.forgotten) continue;
     if (!hypervisorItemForGrant(name, grant, only)) continue;
     const kind = itemKind(name);
+    // NO KIND, NOTHING HANDED OUT, and not opened to find out. The one such
+    // item a vault can hold is a sandbox provider's key kept before this
+    // release (RETIRED_SANDBOX_PREFIX), which no box is given, even one from
+    // before that asks for `sandboxes`.
+    if (!kind) continue;
     /** @type {any} */
     let inside;
     try {
@@ -1493,11 +1506,7 @@ async function itemsFor(userId, hash, jwk, store, key, config, members, custodia
       items.push({ name, value: String(inside.value), expiresAt: null });
       continue;
     }
-    // A SANDBOX PROVIDER'S RECORD ONLY TO A BOX THAT ASKS FOR THEM, which
-    // it does only while its operator has a provider turned on. The record
-    // is the provider's whole account.
-    if (kind === 'sandbox' && !config.takesSandboxes) continue;
-    if (kind === 'secret' || kind === 'hypervisor' || kind === 'sandbox') {
+    if (kind === 'secret' || kind === 'hypervisor') {
       items.push({ name, value: String(inside.value), expiresAt: null });
       continue;
     }

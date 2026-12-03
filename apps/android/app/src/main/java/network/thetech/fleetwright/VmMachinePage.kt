@@ -60,11 +60,13 @@ import kotlinx.coroutines.launch
  * WHAT IT DID ON THE NETWORK is the hypervisor's count at its interfaces,
  * which a session on the machine cannot change: how much, not where to.
  *
- * A MACHINE RENTED FROM A SANDBOX PROVIDER (docs/api-engines.md) has a
- * shorter page: whose cloud it is on, its state, when it ends, and the two
- * things that can be done to it, more time and ending it. It has no console,
- * no address, no restart and no size: the machine that made it refuses each
- * in words, so none is drawn (C-2).
+ * A CONTAINER ON ONE OF YOUR OWN MACHINES (docs/api-engines.md, "A machine
+ * on a box of your own") has a shorter page: which machine it is on, its
+ * state, when it ends, and the two things that can be done to it, more time
+ * and ending it. It has no console, no address, no restart and no size: the
+ * machine that made it refuses each in words, so none is drawn (C-2), and
+ * one line says what it would need a hypervisor for. More time is added to
+ * its end, and each choice says how much more. The same page as iOS.
  */
 @Composable
 fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
@@ -153,11 +155,10 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
                     when (ask) {
                         "reboot" -> "Restart $name? A session running on it ends."
                         "resize" -> "Restart $name with the new size? A session running on it ends."
-                        // A rented machine has no disk of yours to speak of:
-                        // the provider removes it, and what was on it goes
-                        // with it. So does the machine a container is on,
-                        // which is named the same way.
-                        else -> if (machine?.onSandbox == true) "End $name now? ${machine?.providerName} removes it, and anything on it is lost."
+                        // A container has no disk of a hypervisor's to speak
+                        // of: the machine it is on removes it, by name, and
+                        // what was on it goes with it.
+                        else -> if (machine?.onOwnBox == true) "End $name now? ${machine?.providerName} removes it, and anything on it is lost."
                         else "End $name now? It is stopped and removed with its disk, and anything on it is lost."
                     },
                 )
@@ -185,10 +186,10 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
             // may not have looked yet, and this page cannot tell that from a
             // machine that is gone, so it says neither.
             m == null -> Hint("No report of this machine yet.")
-            // A RENTED MACHINE: what it is, and the two things that can be
-            // done to it. Nothing else is reported of one, and nothing else
-            // is drawn.
-            m.onSandbox -> {
+            // A CONTAINER ON ONE OF YOUR OWN MACHINES: what it is, and the
+            // two things that can be done to it. Nothing else is reported of
+            // one, and nothing else is drawn.
+            m.onOwnBox -> {
                 SectionHead("This machine")
                 Column(Modifier.fillMaxWidth()) {
                     Fact("On", m.providerName)
@@ -199,26 +200,21 @@ fun VmMachinePage(settings: Settings, name: String, onDismiss: () -> Unit) {
                     RowHairline()
                     Fact("Ends", m.until?.let { "${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(it))}, ${relative(it)}" } ?: "Unknown")
                 }
-                // ONE OF YOUR OWN MACHINES IS NOBODY'S CLOUD: what it is,
-                // and then, quietly, what it is not, where a machine on your
-                // hypervisor would have the controls.
-                Hint(if (m.onOwnBox) SandboxWords.ownMachineFooter(m.providerName) else SandboxWords.machineFooter(m.providerName))
-                if (m.onOwnBox) Hint(SandboxWords.OWN_NEEDS_HYPERVISOR)
+                // What it is, and then, quietly, what it is not, where a
+                // machine on your hypervisor would have the controls.
+                Hint(SandboxWords.ownMachineFooter(m.providerName))
+                Hint(SandboxWords.OWN_NEEDS_HYPERVISOR)
 
                 SectionHead("Work it")
-                // MORE TIME AND END, and nothing else. The provider counts a
-                // new time from now, so each choice says when it would end
-                // and not how much is added, and the hint says who is
-                // counting. One of your own machines adds the minutes to the
-                // end a container already had, so there each choice says how
-                // much more.
+                // MORE TIME AND END, and nothing else. The machine a
+                // container is on adds the minutes to the end it already
+                // had, so each choice says how much more, and the hint says
+                // so.
                 Text("More time", style = Design.Style.bodyStrong, color = Design.Palette.ink.now)
-                val choices = if (m.onOwnBox) listOf(30 to "30 more minutes", 60 to "1 more hour", 120 to "2 more hours")
-                else listOf(30 to "30 minutes from now", 60 to "1 hour from now", 120 to "2 hours from now")
-                choices.forEach { (minutes, label) ->
+                listOf(30 to "30 more minutes", 60 to "1 more hour", 120 to "2 more hours").forEach { (minutes, label) ->
                     QuietButton(label, onClick = { act("extend", minutes) }, enabled = !busy)
                 }
-                Hint(if (m.onOwnBox) SandboxWords.OWN_TIME_FOOTER else SandboxWords.timeFooter(m.providerName))
+                Hint(SandboxWords.OWN_TIME_FOOTER)
                 QuietButton("End it now", onClick = { asking = "stop" }, enabled = !busy, destructive = true)
                 if (message.isNotBlank()) Hint(message, if (failed) Design.Palette.bad.now else Design.Palette.ink.now)
             }

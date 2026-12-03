@@ -21,6 +21,7 @@
 
 import { PROTOCOL_VERSION, PROTOCOL_MIN } from '../protocol/intents.js';
 import { HOLDER_ID_RE } from '../protocol/holder-join.js';
+import { ENGINE_IDS, API_PROVIDER_IDS } from '../protocol/engines.js';
 import { believedCreator } from './hosts.js';
 import { LABEL_RE, oneLine } from '../../core/text.js';
 
@@ -229,6 +230,7 @@ export function poolMachineReason(host) {
  *
  * AND WHAT THE MACHINE UNDER IT IS (`platform`), for the same reason: each
  * field the box sent as one of its words, the rest left out (platformShape).
+ * And which engines it runs, can run and turned off (engineFacts).
  *
  * @param {{ actsFor?: string|null }} host
  * @param {HostHealth} health
@@ -254,13 +256,48 @@ export function attributed(host, health) {
     ...('capacityBound' in health ? { capacityBound: health.capacityBound == null ? null : reason(health.capacityBound) } : {}),
     ...('sandboxedAlso' in health ? { sandboxedAlso: reasons(health.sandboxedAlso) } : {}),
     ...('browse' in health ? { browse: browseShape(/** @type {any} */ (health).browse) } : {}),
+    ...engineFacts(/** @type {Record<string, unknown>} */ (health)),
   };
+  for (const [field, value] of Object.entries(held)) {
+    if (value === undefined) delete /** @type {Record<string, unknown>} */ (held)[field];
+  }
   if ('platform' in held) {
     const platform = platformShape(held.platform);
     if (platform) held.platform = platform;
     else delete held.platform;
   }
   return held;
+}
+
+/**
+ * What a box says it runs (docs/engines.md, "What a machine reports"), each
+ * list held to the names this fleet knows, because the phones decode them,
+ * draw a row for each and send a start from them. A name nobody knows is
+ * dropped from its list, and the list is kept in the box's order.
+ *
+ * NULL IS CANNOT TELL AND STAYS NULL (C-5): `engines` from a box that could
+ * not work out what it runs, and `enginesImage` from one on a custom image,
+ * whose engines are its operator's word and not an image's. A field that is
+ * neither a list nor null is left out, as an older box leaves it out, and
+ * absent is cannot tell as well. Nothing is added: the box's word or nothing.
+ *
+ * `engines`, `enginesImage` and `enginesOff` are engines' ids;
+ * `apiProviders` and `apiProvidersOff` are API providers' (engines.js).
+ *
+ * @param {Record<string, unknown>} health
+ */
+function engineFacts(health) {
+  /** @type {Record<string, string[]|null|undefined>} */
+  const out = {};
+  for (const [field, known] of /** @type {Array<[string, readonly string[]]>} */ ([
+    ['engines', ENGINE_IDS], ['enginesImage', ENGINE_IDS], ['enginesOff', ENGINE_IDS],
+    ['apiProviders', API_PROVIDER_IDS], ['apiProvidersOff', API_PROVIDER_IDS],
+  ])) {
+    if (!(field in health)) continue;
+    const said = health[field];
+    out[field] = said === null ? null : Array.isArray(said) ? [...new Set(said.filter((v) => typeof v === 'string' && known.includes(v)))] : undefined;
+  }
+  return out;
 }
 
 /**

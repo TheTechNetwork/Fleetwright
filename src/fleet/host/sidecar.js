@@ -67,7 +67,6 @@ import { ConsoleTunnels } from './console-tunnel.js';
 import { BrowseCarrier, parseBrowseHosts } from './browse.js';
 import { XoPools } from './xo-pools.js';
 import { PvePools } from './pve-pools.js';
-import { SandboxPools } from './sandbox-pools.js';
 import { OwnPools, OWN_PROVIDER } from './own-pools.js';
 import { Pools } from './pools.js';
 import { EdgeWatch } from './edge-watch.js';
@@ -497,7 +496,9 @@ export class Sidecar {
     xoPools = null,
     edgeWatch = null,
     holderFor = '',
-    // The sandbox providers this box's operator turned on (docs/api-engines.md). None unless said.
+    // FLEETWRIGHT_SANDBOX_PROVIDERS as this box's operator wrote it
+    // (docs/api-engines.md). `own` is the one name read: machines out of
+    // this box's own containers. None unless said.
     sandboxProviders = [],
     // THIS BOX AS A MACHINE FROM SOMEBODY'S HYPERVISOR: whose it is and the
     // Claude login it runs on, from the file it was booted with
@@ -573,6 +574,14 @@ export class Sidecar {
     /** @type {'off'|'signers'|'all'} */
     this.requireSigned = requireSigned === true || requireSigned === 'all' ? 'all' : requireSigned === 'signers' ? 'signers' : 'off';
     this.log = logger;
+    const sandboxNames = sandboxProviders.map((p) => String(p).trim().toLowerCase());
+    // A BOX SET UP FOR E2B, which this release does not include (machines
+    // rented from a sandbox provider; the work is kept on the branch
+    // claude/intelligent-cori-0sfasc-e2b-later). Said once here, so an
+    // operator who named it reads why no template of theirs is offered,
+    // instead of finding nothing and no reason. Any other name it does not
+    // know is passed over as it always was.
+    if (sandboxNames.includes('e2b')) this.log.warn("sidecar: FLEETWRIGHT_SANDBOX_PROVIDERS names e2b, which this release does not include, so it is ignored. The one name it reads is own, for machines out of this box's own containers.");
     this.healthIntervalMs = healthIntervalMs;
     /** @type {any} */
     this.healthTimer = null;
@@ -690,7 +699,7 @@ export class Sidecar {
     // (xo-holder.js): its health says so, and the coordinator asks it first.
     // AND PROXMOX'S CLUSTERS beside Xen Orchestra's pools, behind one face
     // (pools.js, docs/proxmox.md).
-    this.pools = xoPools ?? (vaultKey ? new Pools({ xo: new XoPools({ log: this.log, holderFor, boxId: this.hostId }), pve: new PvePools({ log: this.log, holderFor }), sandbox: new SandboxPools({ providers: sandboxProviders, log: this.log }), own: new OwnPools({ enabled: sandboxProviders.map((p) => String(p).trim().toLowerCase()).includes(OWN_PROVIDER), hub: this.hub, boxId: this.hostId, log: this.log }) }) : null);
+    this.pools = xoPools ?? (vaultKey ? new Pools({ xo: new XoPools({ log: this.log, holderFor, boxId: this.hostId }), pve: new PvePools({ log: this.log, holderFor }), own: new OwnPools({ enabled: sandboxNames.includes(OWN_PROVIDER), hub: this.hub, boxId: this.hostId, log: this.log }) }) : null);
     /**
      * THE POOLS' EDGE ROUTERS, read with the key the person's vault keeps
      * beside a pool's token (edge-watch.js), for the pools that have one.
@@ -2866,8 +2875,8 @@ export class Sidecar {
 
   /**
    * Whether this box holds anything a machine can be made from. The seam
-   * (pools.js) counts a sandbox provider's key; a bare hypervisor driver,
-   * which a test may hand in, counts its own.
+   * (pools.js) counts this box's own containers too; a bare hypervisor
+   * driver, which a test may hand in, counts its own.
    */
   #holdsAny() {
     const p = /** @type {any} */ (this.pools);
@@ -2965,13 +2974,13 @@ export class Sidecar {
     // ORDER, because the minter checks the signature over the list sorted.
     // And `apikeys`, only while this box's operator has an API provider
     // turned on: a box that bills nobody is handed no key (docs/api-engines.md).
-    // And `sandboxes`, only while it has a sandbox provider turned on: the
-    // record is a provider's whole account, held here in memory and nowhere else.
+    // Never `sandboxes`, which asked for a sandbox provider's key: this
+    // release has no driver to hold one, and a box does not ask for a key
+    // it cannot use.
     this.askedForKeys = this.apiProviders.length > 0;
     this.askedForEngines = this.engines.join(',');
     const accepts = [
       ...(this.apiProviders.length ? ['apikeys'] : []), ...(this.engines.length ? ['engines', ...this.engines] : []), 'members',
-      ...(/** @type {any} */ (this.pools)?.sandbox?.takes ? ['sandboxes'] : []),
     ].sort();
     const request = { v: 1, hostKey: { kty: 'EC', crv: 'P-256', x: key.publicJwk.x, y: key.publicJwk.y }, at: Date.now(), reply: publicKey, accepts };
     let signature;

@@ -50,18 +50,14 @@ import kotlinx.coroutines.withContext
  * old for the fleet, is not a row: it is a card with the attention ring, above
  * the rows, because it is asking for something.
  *
- * A SANDBOX PROVIDER IS LISTED HERE TOO (docs/api-engines.md), because this
- * is the page of places a machine can be made. Its row is the same shape and
- * says what it is: the provider's name where a hypervisor has its address,
- * and "Sandbox provider" where one says its kind. Adding one is a row of its
- * own under Add a hypervisor: it is a key and a list of templates, and
- * nothing is found at an address.
- *
- * SO IS ONE OF YOUR OWN MACHINES THAT MAKES MACHINES (docs/api-engines.md,
- * "A machine on a box of your own"), by its own name and as "One of your
- * machines". Nothing here adds one or takes one away: its operator turns it
- * on, on that machine. While it has no image to offer, its row says why in
- * the machine's own sentence, where another row has its one status.
+ * ONE OF YOUR OWN MACHINES THAT MAKES MACHINES IS LISTED HERE TOO
+ * (docs/api-engines.md, "A machine on a box of your own"), because this is
+ * the page of places a machine can be made. Its row is the same shape and
+ * says what it is: the machine's own name where a hypervisor has its
+ * address, and "One of your machines" where one says its kind. Nothing here
+ * adds one or takes one away: its operator turns it on, on that machine.
+ * While it has no image to offer, its row says why in the machine's own
+ * sentence, where another row has its one status.
  */
 @Composable
 internal fun HypervisorsScreen(
@@ -86,8 +82,6 @@ internal fun HypervisorsScreen(
     var failed by remember { mutableStateOf(false) }
     var open by remember { mutableStateOf<HypervisorRow?>(null) }
     var choosing by remember { mutableStateOf(false) }
-    // The sandbox provider's own page, open: its key and templates.
-    var renting by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf("") }
     var finding by remember { mutableStateOf(false) }
     // Nothing answered as either: said above the two rows.
@@ -158,10 +152,6 @@ internal fun HypervisorsScreen(
             onMakeEdge = { again, blocks, pair -> open = null; onMakeEdge(HypervisorAddress.node(row.address), again, blocks, pair) },
             onDismiss = { open = null },
         )
-        return
-    }
-    if (renting) {
-        SandboxProviderScreen(settings, onDismiss = { renting = false })
         return
     }
     if (choosing) {
@@ -276,14 +266,10 @@ internal fun HypervisorsScreen(
                 }
             }
         }
-        // ONE WAY TO ADD, after the list, which is read every time; AND A
-        // SANDBOX PROVIDER, which is a key and its templates rather than an
-        // address to look at. The same row opens the kept one, to replace or
-        // forget it. Two rows that open something, a hairline between.
+        // ONE WAY TO ADD, after the list, which is read every time: a row
+        // that opens the setup.
         Column(Modifier.fillMaxWidth().padding(top = Design.Space.insideTight)) {
             OpenRow("Add a hypervisor") { choosing = true }
-            RowHairline()
-            OpenRow("Add a sandbox provider") { renting = true }
         }
     }
 }
@@ -298,20 +284,17 @@ private fun lookedLine(settings: Settings, row: HypervisorRow): String? =
 
 /** One row: the fleet's word on a hypervisor, and whether this phone holds its pool. */
 internal data class HypervisorRow(val address: String, val proxmox: Boolean, val fleet: Fleet.Hypervisor?, val onPhone: Boolean) {
-    /** A sandbox provider, which only the fleet reports: a phone holds no pool of one. */
-    val sandbox: Boolean get() = fleet?.onSandbox == true
-
-    /** One of your own machines that makes machines, which the fleet lists as a place of the same kind and which is no provider. */
+    /** One of your own machines that makes machines, which only the fleet reports (a phone holds no pool of one) and lists as a place of the kind `sandbox`. */
     val ownBox: Boolean get() = fleet?.onOwnBox == true
 
-    /** Xen Orchestra pools first, then clusters, then providers. */
-    val order: Int get() = if (sandbox) 2 else if (proxmox) 1 else 0
+    /** Xen Orchestra pools first, then clusters, then your own machines. */
+    val order: Int get() = if (ownBox) 2 else if (proxmox) 1 else 0
 
-    /** What the row is called: a hypervisor by its address, a provider by its name, since "e2b" is nobody's address. */
-    val title: String get() = if (sandbox) fleet?.provider ?: address else address
+    /** What the row is called: a hypervisor by its address, one of your own machines by its name, which is how you know it. */
+    val title: String get() = if (ownBox) fleet?.provider ?: address else address
 
     /** Which kind it is, in the words a person knows it by. */
-    val kindName: String get() = if (ownBox) SandboxWords.OWN_KIND else if (sandbox) SandboxWords.KIND else if (proxmox) "Proxmox VE" else "Xen Orchestra"
+    val kindName: String get() = if (ownBox) SandboxWords.OWN_KIND else if (proxmox) "Proxmox VE" else "Xen Orchestra"
 
     /**
      * WHY ONE OF YOUR OWN MACHINES HAS NO IMAGE TO OFFER, in that machine's
@@ -330,10 +313,10 @@ internal fun hypervisorRows(fleet: List<Fleet.Hypervisor>?, held: List<XoHandoff
         HypervisorRow(h.address, h.onProxmox, h, !h.onProxmox && held.any { it.address == h.address })
     }.toMutableList()
     for (pool in held) if (all.none { !it.proxmox && it.address == pool.address }) all.add(HypervisorRow(pool.address, false, null, true))
-    // A SANDBOX PROVIDER IS NEVER A POOL OF THIS PHONE'S, whatever its
+    // ONE OF YOUR OWN MACHINES IS NEVER A POOL OF THIS PHONE'S, whatever its
     // address reads as, so it joins the list after the pools are matched:
     // its page is what the fleet saw and nothing else.
-    for (h in fleet ?: emptyList()) if (h.onSandbox) all.add(HypervisorRow(h.address, false, h, false))
+    for (h in fleet ?: emptyList()) if (h.onOwnBox) all.add(HypervisorRow(h.address, false, h, false))
     return all.sortedWith(compareBy({ it.order }, { it.address }))
 }
 
@@ -361,16 +344,12 @@ private fun ChoiceRow(title: String, line: String, onClick: () -> Unit) {
  *
  * MOTION: the router words crossfade on the card, which is all that moves.
  *
- * A SANDBOX PROVIDER'S PAGE IS THE SAME ONE WITH LESS ON IT: the sentence,
- * how many templates and machines, and each machine of yours that was given
- * its key with whether it reached the provider. It has no pools, no version,
- * no edge router and no machine of its own, and nothing here sets one up: its
- * key is replaced where it was added.
- *
- * ONE OF YOUR OWN MACHINES HAS THAT SHORT PAGE TOO, with images where a
- * provider has templates and one line saying whose switch it is. It offers
- * nothing: there is no key to replace or forget, and this app cannot turn it
- * on or off.
+ * ONE OF YOUR OWN MACHINES THAT MAKES MACHINES HAS THE SAME PAGE WITH LESS
+ * ON IT: the sentence, how many images and machines, each machine of yours
+ * that looked with whether it reached the place, and one line saying whose
+ * switch it is. It has no pools, no version, no edge router and no machine of
+ * its own, and it offers nothing: there is no key to replace or forget, and
+ * this app cannot turn it on or off.
  */
 @Composable
 private fun HypervisorPage(settings: Settings, row: HypervisorRow, onSetUpAgain: () -> Unit, onTurnOnFirewall: () -> Unit, onMakeOwn: (Boolean) -> Unit, onMakeEdge: (Boolean, Boolean, Boolean) -> Unit, onDismiss: () -> Unit) {
@@ -380,8 +359,9 @@ private fun HypervisorPage(settings: Settings, row: HypervisorRow, onSetUpAgain:
     // pool's card shows, found by the address. A cluster that says it has
     // none is not asked. Same as iOS.
     val edge = row.fleet?.edge
-    // A provider has no edge router to read, so none is asked after.
-    val asks = !row.sandbox && !(row.proxmox && edge != null && !edge.there)
+    // One of your own machines has no edge router to read, so none is
+    // asked after.
+    val asks = !row.ownBox && !(row.proxmox && edge != null && !edge.there)
     var edges by remember { mutableStateOf<Fleet.VmEdges?>(null) }
     var edgesAsked by remember { mutableStateOf(false) }
     var edgesFailed by remember { mutableStateOf(false) }
@@ -430,7 +410,7 @@ private fun HypervisorPage(settings: Settings, row: HypervisorRow, onSetUpAgain:
             // WHOSE SWITCH IT IS, for one of your own machines: no screen
             // here turns it on or off, so the page says who does and where.
             if (row.ownBox) Text(SandboxWords.ownSwitch(row.fleet?.provider), style = Design.Style.label, color = Design.Palette.inkDim.now)
-            if (!row.proxmox && !row.sandbox && !row.onPhone) Text(HypervisorWords.XO_ELSEWHERE, style = Design.Style.label, color = Design.Palette.inkDim.now)
+            if (!row.proxmox && !row.ownBox && !row.onPhone) Text(HypervisorWords.XO_ELSEWHERE, style = Design.Style.label, color = Design.Palette.inkDim.now)
         }
         // THE EDGE ROUTERS, on a pool's card. A cluster says whether it has
         // routers and how they run, so its card is drawn from that, reading
@@ -669,10 +649,9 @@ object HypervisorWords {
                 null -> {}
             }
         }
-        // A provider has templates where a hypervisor has images, and so
-        // has one of your own machines: what it makes a machine from is an
-        // image it built, and nobody's template.
-        h.images?.let { lines.add(if (h.onSandbox && !h.onOwnBox) SandboxWords.templates(it) else if (it == 1) "1 image" else "$it images") }
+        // One of your own machines has images as a hypervisor does: what it
+        // makes a machine from is an image it built.
+        h.images?.let { lines.add(if (it == 1) "1 image" else "$it images") }
         h.machines?.let { lines.add(if (it == 1) "1 machine made on it" else "$it machines made on it") }
         return lines
     }

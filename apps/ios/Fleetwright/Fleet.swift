@@ -2424,8 +2424,14 @@ struct Fleet {
     /// - Parameter readmit: additionally permits bringing back a host that was
     ///   revoked, so that undoing a removal is a decision somebody makes rather
     ///   than a side effect of holding a pin.
-    func mintHostPin(ephemeral: Bool = false, hostId: String? = nil, readmit: Bool = false) async throws -> MintedPin {
-        /// A dictionary rather than a struct because the two optional keys are
+    /// - Parameter runAs: the local account the machine is to run as (RunAs).
+    ///   Trimmed here, and left out of the request when blank: an absent key
+    ///   is today's behaviour, whoever runs the line. The coordinator checks
+    ///   the name again, and its refusal (400, or 409 where it has no install
+    ///   command to carry it) arrives with no code and its own sentence, which
+    ///   is what this throws.
+    func mintHostPin(ephemeral: Bool = false, hostId: String? = nil, readmit: Bool = false, runAs: String? = nil) async throws -> MintedPin {
+        /// A dictionary rather than a struct because the optional keys are
         /// omitted entirely when absent — sending `hostId: null` would bind the
         /// pin to nothing and read, on the wire, as somebody having meant to.
         var body: [String: Any] = ["kind": "host", "ephemeral": ephemeral]
@@ -2433,11 +2439,18 @@ struct Fleet {
             body["hostId"] = hostId
             body["readmit"] = readmit
         }
+        let account = RunAs.trimmed(runAs ?? "")
+        if !account.isEmpty { body["runAs"] = account }
         let data = try await post("/api/enroll", body: body)
-        struct Reply: Codable { let ok: Bool?; let code: String?; let text: String?; let install: String? }
+        struct Reply: Codable { let ok: Bool?; let code: String?; let text: String?; let install: String?; let runAs: String? }
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         guard let code = reply.code else { throw FleetError.message(reply.text ?? "Could not mint a pin.") }
-        return MintedPin(code: code, install: reply.install)
+        return MintedPin(
+            code: code,
+            install: reply.install,
+            runAs: reply.runAs,
+            accountDropped: RunAs.dropped(sent: account.isEmpty ? nil : account, echoed: reply.runAs)
+        )
     }
 
     /// A pin, and — when the coordinator publishes an installer — the one line
@@ -2445,9 +2458,16 @@ struct Fleet {
     /// on a coordinator that does not (its /install answers 404, so the line
     /// would too) and on an older coordinator that omits the field; the screen
     /// then shows the two-step form and nothing that would fail. C-5.
+    ///
+    /// `runAs` is the account the reply says the code carries, nil for none.
+    /// `accountDropped` is true when one was sent and the reply did not echo
+    /// it: an older coordinator, whose install line would run as whoever
+    /// pastes it, so the screen shows no install line (RunAs.dropped).
     struct MintedPin {
         let code: String
         let install: String?
+        let runAs: String?
+        let accountDropped: Bool
     }
 
     /// Remove a machine from the fleet. It is disconnected as well as revoked —
@@ -2568,53 +2588,47 @@ struct Fleet {
         var labs: [Lab]? = nil
         /// Which hypervisor it is on: `proxmox`, or `xo` for Xen Orchestra;
         /// nil from a coordinator older than Proxmox, which is Xen Orchestra.
-        /// `sandbox` is a template at a sandbox provider, and then
-        /// `provider` is whose cloud it is on, as the fleet names it ("E2B").
+        /// `sandbox` is a place that is no hypervisor, and `provider` is
+        /// its name.
         var kind: String? = nil
         var provider: String? = nil
-        /// A `sandbox` image that is not a provider's at all: one of your
-        /// own machines makes a machine from it out of a container, and then
-        /// `provider` is that machine's name (docs/api-engines.md, "A
-        /// machine on a box of your own"). Nil from a coordinator older than
-        /// those, and nil is a provider's, as every sandbox image was.
+        /// A `sandbox` image on one of your own machines, which makes a
+        /// machine from it out of a container, and then `provider` is that
+        /// machine's name (docs/api-engines.md, "A machine on a box of your
+        /// own"). Nil from a coordinator older than those; a `sandbox` image
+        /// without a `true` here is not read at all (`vmImages`).
         var own: Bool? = nil
         var id: String { template }
         /// On Proxmox VE, where a machine is behind the cluster's firewall and
         /// a lab is a network on the cluster, not on an edge router.
         var onProxmox: Bool { kind == "proxmox" }
-        /// A template at a sandbox provider (docs/api-engines.md): a rented
-        /// machine on the provider's cloud, with no network of yours to go on.
+        /// At a sandbox place, which is no hypervisor of yours: no network
+        /// of yours to go on.
         var onSandbox: Bool { kind == "sandbox" }
-        /// On one of your own machines, and so not rented, on nobody's
-        /// cloud and read by nobody else. Only a `true` the fleet sent
-        /// makes it so.
+        /// On one of your own machines. Only a `true` the fleet sent makes
+        /// it so.
         var onOwnBox: Bool { onSandbox && own == true }
 
         /// Where a machine from it goes, in a word, exactly as the fleet
-        /// says it (core.js, imageWhere): the provider by name for a
-        /// sandbox template, because whose cloud it is on is the thing to
-        /// know about a rented machine, and the kind of hypervisor otherwise.
-        /// One of your own machines is named the same way, by its own name.
+        /// says it (core.js, imageWhere): one of your own machines by its
+        /// own name, and the kind of hypervisor otherwise.
         var whereWord: String {
             if onOwnBox { return provider ?? SandboxWords.ownUnnamed }
-            if onSandbox { return provider ?? "a sandbox provider" }
             return onProxmox ? "Proxmox" : "XCP-ng"
         }
 
-        /// "New machine from base on E2B", for a sandbox template in a
-        /// picker, and "New machine from Linux on deb132" for an image on
-        /// one of your own machines; nil for an image on a hypervisor, which
+        /// "New machine from Linux on deb132" for an image on one of your
+        /// own machines in a picker; nil for an image on a hypervisor, which
         /// `label` says.
         var sandboxLabel: String? {
-            onSandbox ? "New machine from \(name) on \(whereWord)" : nil
+            onOwnBox ? "New machine from \(name) on \(whereWord)" : nil
         }
 
-        /// The image as New session offers it. A SANDBOX TEMPLATE IS OFFERED
-        /// WITH NO NETWORK, GROUP OR LAB, whatever was sent: a rented machine
-        /// is on its provider's network and none of yours, so there is no
-        /// such choice to draw for it (C-2). Nor for an image on one of your
-        /// own machines: a container there is on that machine's network, and
-        /// a network, a group and a lab need a hypervisor.
+        /// The image as New session offers it. AN IMAGE ON ONE OF YOUR OWN
+        /// MACHINES IS OFFERED WITH NO NETWORK, GROUP OR LAB, whatever was
+        /// sent: a container there is on that machine's network, and a
+        /// network, a group and a lab need a hypervisor, so there is no such
+        /// choice to draw for it (C-2).
         var offered: VMImage {
             guard onSandbox else { return self }
             var out = self
@@ -2657,15 +2671,15 @@ struct Fleet {
     /// how this phone knows one exists (docs/hypervisors.md, "One page").
     struct Hypervisor: Codable, Hashable, Identifiable {
         let address: String
-        /// `proxmox`, or `xo` for Xen Orchestra. `sandbox` is a sandbox
-        /// provider a machine of yours is given the key of
-        /// (docs/api-engines.md), and then `provider` is its name.
+        /// `proxmox`, or `xo` for Xen Orchestra. `sandbox` is a place that
+        /// is no hypervisor, and then `provider` is its name.
         let kind: String
         var provider: String? = nil
         /// A `sandbox` place that is one of your own machines, making
         /// machines out of its own containers, and then `provider` is that
-        /// machine's name. Nil from an older coordinator, and nil is a
-        /// provider's.
+        /// machine's name (docs/api-engines.md, "A machine on a box of your
+        /// own"). Nil from an older coordinator; a `sandbox` place without
+        /// a `true` here is not read at all (`hypervisors`).
         var own: Bool? = nil
         let boxes: [Box]
         let pools: [String]?
@@ -2707,13 +2721,12 @@ struct Fleet {
             }
         }
         var onProxmox: Bool { kind == "proxmox" }
-        /// Not a hypervisor of yours at all: a provider machines are rented
-        /// from. It has templates and machines, and no pools, no version,
-        /// no edge router and no machine of its own.
+        /// Not a hypervisor of yours at all: it has images and machines, and
+        /// no pools, no version, no edge router and no machine of its own.
         var onSandbox: Bool { kind == "sandbox" }
-        /// One of your own machines, which is a place of this kind and no
-        /// provider: no key was kept for it, it has an image where a
-        /// provider has templates, and its operator turns it on there.
+        /// One of your own machines, which is a place of this kind: no key
+        /// was kept for it, and its operator turns it on there. Only a
+        /// `true` the fleet sent makes it so.
         var onOwnBox: Bool { onSandbox && own == true }
 
         /// `false` from a box that looked and saw none, or the machine.
@@ -2752,10 +2765,16 @@ struct Fleet {
 
     /// Your hypervisors. Nil from a coordinator too old to send the field,
     /// which is cannot tell and not none.
+    ///
+    /// A `sandbox` place that is not one of your own machines is left out.
+    /// This release makes machines at no other, so the phone cannot tell
+    /// what one would be and draws nothing for it (C-5), as the fleet does
+    /// (core.js). The same for an image (`vmImages`) and a machine
+    /// (`vmMachines`).
     func hypervisors() async throws -> [Hypervisor]? {
         let data = try await get("/api/hosts")
         struct Reply: Codable { let hypervisors: [Hypervisor]? }
-        return try JSONDecoder().decode(Reply.self, from: data).hypervisors
+        return try JSONDecoder().decode(Reply.self, from: data).hypervisors?.filter { !$0.onSandbox || $0.onOwnBox }
     }
 
     /// The machine images you can start a machine from: the `vmImages` field
@@ -2765,7 +2784,7 @@ struct Fleet {
     func vmImages() async throws -> [VMImage] {
         let data = try await get("/api/hosts")
         struct Reply: Codable { let vmImages: [VMImage]? }
-        return (try JSONDecoder().decode(Reply.self, from: data).vmImages ?? []).map(\.offered)
+        return (try JSONDecoder().decode(Reply.self, from: data).vmImages ?? []).filter { !$0.onSandbox || $0.onOwnBox }.map(\.offered)
     }
 
     /// A machine made on one of your pools, as the box holding the pool last
@@ -2864,28 +2883,30 @@ struct Fleet {
         /// `proxmox`, or `xo` for Xen Orchestra; nil from a coordinator older
         /// than Proxmox VE, which is Xen Orchestra. On Proxmox VE, the node
         /// and number its own console is opened by. `sandbox` is a machine
-        /// rented from a sandbox provider, and then `provider` is whose
-        /// cloud it is on.
+        /// at a place that is no hypervisor, and then `provider` is that
+        /// place's name.
         var kind: String? = nil
         var provider: String? = nil
         /// A `sandbox` machine that is a container on one of your own
         /// machines, and then `provider` is that machine's name. Nil from
-        /// an older coordinator, and nil is a rented one.
+        /// an older coordinator; a `sandbox` machine without a `true` here
+        /// is not read at all (`vmMachines`).
         var own: Bool? = nil
         var node: String? = nil
         var vmid: Int? = nil
         var id: String { name }
 
         var onProxmox: Bool { kind == "proxmox" }
-        /// Rented from a sandbox provider (docs/api-engines.md): it has a
+        /// At a sandbox place, which is no hypervisor of yours: it has a
         /// state and a timer, and no console, address, restart or size.
         var onSandbox: Bool { kind == "sandbox" }
-        /// A container on one of your own machines: the same short page,
-        /// and none of what is said of a rented one.
+        /// A container on one of your own machines (docs/api-engines.md, "A
+        /// machine on a box of your own"): the short page, in its own words.
+        /// Only a `true` the fleet sent makes it so.
         var onOwnBox: Bool { onSandbox && own == true }
-        /// Whose cloud a rented machine is on, as the fleet names it, or
-        /// which of your own machines a container is on.
-        var providerName: String { provider ?? (onOwnBox ? SandboxWords.ownUnnamed : "a sandbox provider") }
+        /// Which of your own machines a container is on, by the name the
+        /// fleet sent.
+        var providerName: String { provider ?? SandboxWords.ownUnnamed }
 
         /// The hypervisor's own name for itself, which is where its console
         /// opens and where you sign in.
@@ -3078,7 +3099,7 @@ struct Fleet {
     func vmMachines() async throws -> [VMMachine] {
         let data = try await get("/api/hosts")
         struct Reply: Codable { let vmMachines: [VMMachine]? }
-        return try JSONDecoder().decode(Reply.self, from: data).vmMachines ?? []
+        return (try JSONDecoder().decode(Reply.self, from: data).vmMachines ?? []).filter { !$0.onSandbox || $0.onOwnBox }
     }
 
     /// Work a machine on your pool: `reboot`, `extend` by `minutes`,

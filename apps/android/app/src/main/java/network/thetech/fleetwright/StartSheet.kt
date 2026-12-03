@@ -564,11 +564,10 @@ fun StartSheet(
                 // machines: up in a minute or two, and billed to
                 // nobody. Asked for: "Still can't run sessions on it".
                 //
-                // A TEMPLATE AT A SANDBOX PROVIDER is among them, said
-                // by whose cloud it is on (`sandboxLabel`): none is
+                // AN IMAGE ON ONE OF YOUR OWN MACHINES is among them,
+                // said by that machine's name (`sandboxLabel`): none is
                 // ever kept ready, so only the others can say "ready
-                // now". An image on one of your own machines is said
-                // the same way, by that machine's name.
+                // now".
                 (if (chosenMember.isEmpty()) images else emptyList()).forEach { image ->
                     AssistChip(
                         onClick = {
@@ -699,9 +698,9 @@ fun StartSheet(
                         )
                     }
                 }
-                // The template chosen, when it is one at a sandbox
-                // provider: a rented machine, which is said as one.
-                val rented = images.firstOrNull { it.template == template }?.takeIf { platform == "vm" && it.onSandbox }
+                // The image chosen, when it is one on one of your own
+                // machines: a container there, which is said as one.
+                val own = images.firstOrNull { it.template == template }?.takeIf { platform == "vm" && it.onOwnBox }
                 if (platform.isNotEmpty()) {
                     // Five-minute steps between the protocol's bounds,
                     // the same as iOS: a stepper cannot ask for 4 or 351.
@@ -726,13 +725,11 @@ fun StartSheet(
                             else "Alone on its own network. Reaches only Fleetwright and Claude.",
                             style = MaterialTheme.typography.bodySmall,
                         )
-                    } else if (rented != null) {
-                        // A RENTED MACHINE, said as one before it is
-                        // made: whose cloud it is on, and that it ends.
-                        // A CONTAINER ON ONE OF YOUR OWN MACHINES is
-                        // not rented and is on nobody's cloud, and
-                        // says so.
-                        Text(if (rented.onOwnBox) SandboxWords.ownMachine(rented.whereWord) else SandboxWords.rented(rented.whereWord), style = MaterialTheme.typography.bodySmall)
+                    } else if (own != null) {
+                        // A CONTAINER ON ONE OF YOUR OWN MACHINES, said
+                        // as one before it is made: which machine, and
+                        // that it ends with everything on it.
+                        Text(SandboxWords.ownMachine(own.whereWord), style = MaterialTheme.typography.bodySmall)
                     } else if (platform == "vm") {
                         Text("Ready in about 2 minutes. Deleted with its files when time runs out.", style = MaterialTheme.typography.bodySmall)
                     } else {
@@ -788,30 +785,23 @@ fun StartSheet(
         // ASKED WHERE IT MATTERS: a runner fetches its owner's Claude
         // login when it joins, and nothing said so until after it had.
         //
-        // NOT FOR A RENTED MACHINE (docs/api-engines.md): one at a
-        // sandbox provider is handed no sign-in after it is made and
-        // runs on what its template was given, so a Claude login kept
-        // here would not reach it, and "can't start" would be a claim
-        // this page cannot make.
-        //
-        // ASKED FOR A MACHINE ON ONE OF YOUR OWN, which is handed your
-        // sign-in when it joins as a VM on your hypervisor is: with
-        // none kept its session can't start, and this says so.
-        if (images.none { it.template == template && platform == "vm" && it.onSandbox && !it.onOwnBox }) {
-            if (platform.isNotEmpty() && (claude == ClaudeKept.Missing || claude == ClaudeKept.NeedsGitHub)) {
-                SectionHead("Claude")
-                // "May not" for a runner, which can fall back on the runner
-                // repository's API key; "can't" for a machine from your
-                // hypervisor, which has nothing to fall back on. The
-                // fallback itself is Set up Claude's to explain.
-                Text(
-                    if (platform == "vm") "Set up Claude first, or this session can't start."
-                    else "Set up Claude first, or this session may not start.",
-                    style = Design.Style.bodySmall,
-                    color = Design.Palette.attention.now,
-                )
-                ClaudeSetup(settings, onKept = { claude = ClaudeKept.Kept })
-            }
+        // ASKED FOR EVERY NEW MACHINE, one on one of your own machines
+        // included: it is handed your sign-in when it joins, as a VM on
+        // your hypervisor is, so with none kept its session can't start,
+        // and this says so.
+        if (platform.isNotEmpty() && (claude == ClaudeKept.Missing || claude == ClaudeKept.NeedsGitHub)) {
+            SectionHead("Claude")
+            // "May not" for a runner, which can fall back on the runner
+            // repository's API key; "can't" for a machine from an image,
+            // which has nothing to fall back on. The fallback itself is Set
+            // up Claude's to explain.
+            Text(
+                if (platform == "vm") "Set up Claude first, or this session can't start."
+                else "Set up Claude first, or this session may not start.",
+                style = Design.Style.bodySmall,
+                color = Design.Palette.attention.now,
+            )
+            ClaudeSetup(settings, onKept = { claude = ClaudeKept.Kept })
         }
         if (error.isNotBlank()) {
             Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)

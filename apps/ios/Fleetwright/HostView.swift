@@ -90,11 +90,11 @@ struct HostView: View {
     /// cluster's setup run again over SSH, which needs no token on this phone,
     /// so it is offered where the Xen Orchestra one is not.
     @State private var holdsProxmox = false
-    /// What the row to this machine's own page says, when it is one from a
-    /// sandbox provider or a container on one of your own machines
-    /// (docs/api-engines.md): read for a `vm-` machine, and nil until the
-    /// fleet has said and for a machine on your own hypervisor.
-    @State private var rentedLink: String?
+    /// What the row to this machine's own page says, when it is a container
+    /// on one of your own machines (docs/api-engines.md): read for a `vm-`
+    /// machine, and nil until the fleet has said and for a machine on your
+    /// own hypervisor.
+    @State private var ownLink: String?
     @State private var busy = false
     @State private var result = ""
     @State private var channel: String?
@@ -925,16 +925,15 @@ struct HostView: View {
                 NavigationLink {
                     VMMachineView(settings: settings, name: hostId)
                 } label: {
-                    // A RENTED MACHINE HAS NO CONSOLE, ADDRESS OR SIZE, so
-                    // the row does not promise them (C-2). Neither has a
-                    // container on one of your own machines, which is "on"
-                    // that machine and not "at" anybody.
-                    Text(rentedLink ?? "On your hypervisor: console, SSH, size and end")
+                    // A CONTAINER ON ONE OF YOUR OWN MACHINES HAS NO CONSOLE,
+                    // ADDRESS OR SIZE, so the row does not promise them
+                    // (C-2): it names the machine it is on instead.
+                    Text(ownLink ?? "On your hypervisor: console, SSH, size and end")
                         .frame(minHeight: 44)
                 }
                 .task {
-                    rentedLink = (try? await fleet.vmMachines())?.first { $0.name == hostId && $0.onSandbox }
-                        .map { $0.onOwnBox ? SandboxWords.ownHostLink($0.providerName) : SandboxWords.hostLink($0.providerName) }
+                    ownLink = (try? await fleet.vmMachines())?.first { $0.name == hostId && $0.onOwnBox }
+                        .map { SandboxWords.ownHostLink($0.providerName) }
                 }
             }
             // YOUR OWN RUNNER ENDS HERE, before its minutes run out: GitHub

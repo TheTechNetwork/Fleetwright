@@ -122,6 +122,13 @@ test('the identity screen has something to show', () => {
   const minted = /** @type {any} */ (call('/api/enroll', 'POST', { kind: 'host' }));
   assert.match(minted.code, /^\d{6}$/);
   assert.match(minted.text, /demo/i, 'and it says it is not a real pin');
+  assert.equal(minted.runAs, null, 'a reply without runAs reads as an older fleet that drops the account');
+  // The demo has no install command, so an account gets a real fleet's
+  // answer to that, not a pin that quietly dropped it.
+  const named = /** @type {any} */ (call('/api/enroll', 'POST', { kind: 'host', runAs: 'fleetbox' }));
+  assert.equal(named.ok, false);
+  assert.equal(named.error.code, 'no_installer');
+  assert.match(named.text, /^There is no install command on this fleet to carry the account\./);
 
   assert.equal(/** @type {any} */ (call('/api/hosts/demo-attic', 'DELETE')).ok, true);
 });

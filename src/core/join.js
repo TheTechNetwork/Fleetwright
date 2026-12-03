@@ -116,7 +116,7 @@ export function rootRefusal(uid, typed, hasPin) {
     // box that runs as one is installed by an administrator naming it.
     return 'joining writes the system\u2019s files, so it needs root. On a Mac that is the install line the app shows ' +
       '(Add a machine), run from an administrator account: it carries the pin and fetches and checks the release itself. ' +
-      'To run the box as a separate standard account, name it after sudo: FLEETWRIGHT_USER=<account>.';
+      'To run the box as a separate standard account, name it after sudo: FLEETWRIGHT_USER=<account>, or name it under Add a machine.';
   }
   return `joining writes /etc and the service units, so it needs root:\n      sudo fleetwright join ${typed}${hasPin ? ' --pin …' : ''}`;
 }

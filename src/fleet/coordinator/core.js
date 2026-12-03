@@ -48,7 +48,8 @@ import { manages } from '../protocol/members.js';
 import { modeFor, decide as decideRoute, candidatesFor, routeWords, routeQuestion, readRouteAnswer, MAX_MODEL_CHOICES } from '../protocol/routing.js';
 import { GATE_PATTERNS } from '../../core/mask-pane.js';
 import { TASK_ID_RE, TASK_STATES, MAX_RESULT, lockTask, startFor, wordsFor, composeTaskMessage, firstBytes } from '../protocol/tasks.js';
-import { ENGINES, API_PROVIDERS, SIGNIN_ENGINES, SIGNIN_OUTCOMES, providerOf, anyPaid, cleanTurn, encodeEngines, enginesOn, enginesWords, isPlainDefault, turnWords } from '../protocol/engines.js';
+import { ENGINES, API_PROVIDERS, SIGNIN_ENGINES, SIGNIN_OUTCOMES, providerOf, anyPaid, cleanTurn, decodeEngines, encodeEngines, enginesOn, enginesWords, isPlainDefault, turnWords } from '../protocol/engines.js';
+import { personOwner } from './owner-tag.js';
 import { runnersCheck } from '../../core/linked-repo-check.js';
 import { VmStandby, MAX_READY, PENDING_MS } from './vm-standby.js';
 import { RUNNER_WORKFLOWS, DEFAULT_MINUTES as DEFAULT_RUNNER_MINUTES } from '../../core/runners.js';
@@ -183,6 +184,15 @@ const END_RUNNER_PROTOCOL = 23;
  * answers with what is waiting and upgrades nothing.
  */
 const HELD_UPGRADE_PROTOCOL = 24;
+/**
+ * The protocol a box must speak for a person's own engines (intents.js,
+ * v25): a start carrying `engines`, an engine signed in with no member, the
+ * images with engines in them, and `boxengines`. An older one would drop the
+ * list and run Claude Code, refuse the rest as `bad_params`, or answer
+ * `unknown_verb`; and only from one that speaks it is a person's own
+ * sign-in in its health believed.
+ */
+const OWN_ENGINES_PROTOCOL = 25;
 /**
  * What somebody is told who names a runner they cannot end: somebody else's,
  * a name that is not a runner, and one that has gone, in the same words, so
@@ -392,12 +402,20 @@ export const EDGE_REPORT = Object.freeze({
  * member's own box was sent nothing. A box the person could not have given
  * the token to is not asked to use it.
  *
+ * A `sandbox` entry is believed only when it is a box of the person's own
+ * (placeOwn). A box from before this release could report one made at a
+ * sandbox provider, which this release does not make: listed, a phone would
+ * draw it as a place it can no longer ask for, and placement would send that
+ * box a ticket for a machine nothing here supports. So it is left out of
+ * every list and every choice that reads a box's places through here. That
+ * provider is parked on the branch claude/intelligent-cori-0sfasc-e2b-later.
+ *
  * @param {any} host @param {string} email
  * @returns {NonNullable<import('./registry.js').HostHealth['xo']>}
  */
 function xoFor(host, email) {
   if (!Array.isArray(host?.health?.xo) || !mayActFor(host, email)) return [];
-  return host.health.xo.filter((/** @type {any} */ e) => String(e?.owner || '').toLowerCase() === email);
+  return host.health.xo.filter((/** @type {any} */ e) => String(e?.owner || '').toLowerCase() === email && (placeKind(e) !== 'sandbox' || placeOwn(e)));
 }
 
 /**
@@ -1015,9 +1033,9 @@ export class CoordinatorCore {
    * last seen is kept in memory as the boxes report (vmSeenOn), and the
    * box's word is taken only for a pool it may speak for.
    *
-   * A sandbox provider has no pools to show, and its list of this fleet's
-   * machines is the whole answer once it has answered at all, so its entry
-   * is believed without one (docs/api-engines.md).
+   * A box of the person's own has no pools to show, and its list of the
+   * containers it runs is the whole answer once it has looked at all, so its
+   * entry is believed without one (docs/api-engines.md).
    *
    * Run on each box's report, for every machine, and on a machine's drop,
    * against every box's last report.
@@ -4357,7 +4375,7 @@ export class CoordinatorCore {
 
   /**
    * Route one intent and return the reply.
-   * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null, startAfter?: Record<string, any>|null, memberEngines?: Array<{ engine: string, model?: string }>|null, memberSays?: string, approvalId?: string, internal?: boolean, setupRouted?: boolean, device?: string|null,
+   * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null, startAfter?: Record<string, any>|null, memberEngines?: Array<{ engine: string, model?: string }>|null, ownEngines?: Array<{ engine: string, model?: string }>, memberSays?: string, approvalId?: string, internal?: boolean, setupRouted?: boolean, device?: string|null,
    *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown> }, delegation?: unknown, fromApp?: boolean }} spec
    *   `delegation`, what the asking person signed for a request that will reach
    *   a box unsigned (a placed one, or a start held for a runner): kept, and
@@ -4392,16 +4410,16 @@ export class CoordinatorCore {
     // CHECKED HERE RATHER THAN IN `send` because the placement decision reads
     // `params.name`: a bad params object should be refused before a scheduler
     // makes any decision on the strength of it.
-    // WHOSE ENGINE, asked for in words where it is missing. The protocol's
-    // own refusal is `enginesignin requires "member"`, which says what is
-    // wrong with the request and not what a person does about it: engines
-    // are a member's, and somebody signing their own in names their own
-    // record (docs/engines.md, "Signing in on the machine").
-    if (spec.verb === 'enginesignin' && (spec.params?.member === undefined || spec.params?.member === null || spec.params?.member === '')) {
+    // AN ENGINE OF ONE'S OWN (v25) is signed in by somebody, and kept for
+    // them: with no member named it is the signer's, in their own engine
+    // home (docs/engines.md, "Signing in on the machine"). The break-glass
+    // token names nobody, so there is nobody for it to be kept for. A member
+    // named goes on to #mayActAs below, which says the same of it.
+    if (spec.verb === 'enginesignin' && spec.params?.member === undefined && !spec.requester?.email) {
       return {
         ok: false,
-        error: { code: 'bad_params' },
-        text: 'Say whose engine this is: an engine is signed in for a member, by its id. To sign in your own, name your own member record. fleet_members lists them.',
+        error: { code: 'not_signed_in' },
+        text: 'Signing in an engine of your own needs a signed-in identity: it is kept for the person who signs it in. Name a member to sign one in for it.',
       };
     }
     const shaped = checkParams(spec.verb, spec.params || {});
@@ -4501,7 +4519,7 @@ export class CoordinatorCore {
           // WHICH RUNNER, for an ending: the name as asked, and never a run
           // or a repository, which are the coordinator's to fill in.
           `${spec.verb === 'endrunner' && typeof shaped.params.runner === 'string' ? ` ${shaped.params.runner}` : ''}` +
-          `${spec.verb === 'enginesignin' ? ` ${shaped.params.action} of ${shaped.params.engine} for ${shaped.params.member}` : ''}`,
+          `${spec.verb === 'enginesignin' ? ` ${shaped.params.action} of ${shaped.params.engine} for ${shaped.params.member ?? 'themselves'}` : ''}`,
       });
     }
 
@@ -4589,6 +4607,35 @@ export class CoordinatorCore {
       delete params.memberRole;
       delete params.memberBrief;
       delete params.memberEngines;
+      // A PERSON'S OWN ENGINES (v25, docs/engines.md) are for a start as
+      // themselves. A member runs on its record's list, so a start naming
+      // both says two things about what runs it, and neither is dropped
+      // quietly: the list is signed, and the member is who it runs as.
+      if (params.member !== undefined && params.engines !== undefined) {
+        return {
+          ok: false,
+          error: { code: 'bad_params' },
+          text: 'A start names a member or engines of your own, not both: a member runs on the engines its record names. Leave out the engines, or start without the member.',
+        };
+      }
+      if (params.engines !== undefined) {
+        // RUN ON THE STARTER'S OWN SIGN-INS, so there must be a starter. The
+        // break-glass token names nobody, and nobody's engine home is empty.
+        if (!spec.requester?.email) {
+          return {
+            ok: false,
+            error: { code: 'not_signed_in' },
+            text: 'Running engines of your own needs a signed-in identity: a session runs on the sign-ins of the person who starts it.',
+          };
+        }
+        // CHECKED, NEVER CUT. The list is signed, so whatever this sends
+        // must be what the person signed: a list the box would refuse is
+        // refused here in the same words, and what a machine does not run
+        // is left for the box to leave out and say so (#ownEnginesOn).
+        const own = decodeEngines(params.engines);
+        if (!own.ok) return { ok: false, error: { code: 'bad_params' }, text: own.text };
+        spec = { ...spec, ownEngines: own.engines };
+      }
       if (params.member !== undefined) {
         // NOT PUSHED TO THE STARTER'S ARCHIVE: that push is made with the
         // starter's own GitHub sign-in on the box (archive.js), and a box
@@ -4637,10 +4684,14 @@ export class CoordinatorCore {
     // Refused here first, in the person's words and before a machine is
     // chosen, where this coordinator can see it is wrong: no such member, or
     // somebody who may not act for it. The box makes the check that counts.
+    // One with no member is the signer's own, which nobody else's custody
+    // decides; that there is a signer was asked above.
     if (spec.verb === 'enginesignin') {
-      const as = this.#mayActAs(spec.requester, shaped.params.member, 'signin');
-      if (!as.ok) return as;
-      spec = { ...spec, memberSays: as.member.name };
+      if (shaped.params.member !== undefined) {
+        const as = this.#mayActAs(spec.requester, shaped.params.member, 'signin');
+        if (!as.ok) return as;
+        spec = { ...spec, memberSays: as.member.name };
+      }
       // THE SAME ID AGAIN WHILE THE FIRST IS STILL AT THE MACHINE. A start
       // waits up to 45 seconds for the engine's code, which is longer than a
       // caller's patience, and its retry was answered `host_timeout`, "an
@@ -4785,9 +4836,15 @@ export class CoordinatorCore {
       // And ...r BEFORE hostId: a reply carries the hostId the responding
       // host was resolved under, and spreading it after the attribution let
       // it overwrite the one fact the comment below says must never be lost.
+      // A SETTING FANNED OUT BY TAG reaches boxes of every age, and one too
+      // old for this image or this verb is answered for here, by name, as it
+      // would be were it the one box named (#cannotCarry); the others are
+      // asked.
+      const tooOld = (/** @type {any} */ h) => (spec.verb === 'sandbox' || spec.verb === 'boxengines' ? this.#cannotCarry(h, spec) : null);
       const results = await Promise.all(
-        (placement.hosts || []).map((h) =>
-          this.send(h, { ...spec, id: this.newId() }, FANOUT_TIMEOUT_MS)
+        (placement.hosts || []).map((h) => tooOld(h)
+          ? Promise.resolve({ ...tooOld(h), hostId: h.hostId })
+          : this.send(h, { ...spec, id: this.newId() }, FANOUT_TIMEOUT_MS)
             .then((r) => ({ ...r, hostId: h.hostId }))
             .catch((e) => ({ hostId: h.hostId, ok: false, text: e.message, error: { code: 'host_timeout' } })),
         ),
@@ -4987,6 +5044,13 @@ export class CoordinatorCore {
     }
     const outdated = placement.host ? this.#cannotCarry(placement.host, spec) : null;
     if (outdated) return outdated;
+    // A PERSON'S OWN ENGINES, NONE OF WHICH THIS MACHINE RUNS, are not sent
+    // to it: the box would leave every one out and refuse, and it can be said
+    // here, with what the machine does run.
+    if (spec.verb === 'start' && Array.isArray(spec.ownEngines) && placement.host) {
+      const none = this.#ownEnginesOn(spec.ownEngines, placement.host);
+      if (none) return none;
+    }
     // A MACHINE THAT SAYS WHICH ENGINES IT RUNS, AND NOT THIS ONE, is not
     // asked to sign it in: said here, with what it does run, so a screen that
     // draws the action from a machine's `engines` is never answered by a
@@ -7173,6 +7237,34 @@ export class CoordinatorCore {
   }
 
   /**
+   * A person's own engines on one machine, or null when it runs at least one
+   * of them: the refusal, naming both lists, when it runs none.
+   *
+   * NOTHING IS CUT. The list is the person's, signed, and a box that runs
+   * some of it leaves the rest out itself and says which (docs/engines.md).
+   * A machine that has not said what it runs (`engines` null) is asked, and
+   * answers for itself: cannot tell is not a no.
+   *
+   * @param {Array<{ engine: string, model?: string }>} engines
+   * @param {any} host
+   * @returns {{ ok: false, error: { code: string }, text: string }|null}
+   */
+  #ownEnginesOn(engines, host) {
+    if (!Array.isArray(host?.health?.engines)) return null;
+    const { kept, runs, providers } = enginesOn(engines, host.health.engines, host.health.apiProviders);
+    if (kept.length) return null;
+    const says = (/** @type {string} */ e) => ENGINES[/** @type {keyof typeof ENGINES} */ (e)]?.says ?? e;
+    return {
+      ok: false,
+      error: { code: 'no_engine' },
+      text:
+        `You named ${enginesWords(engines)}, and ${host.hostId} runs ${runs.map(says).join(', ')}` +
+        `${providers.length ? `, billing to ${providers.map((p) => API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (p)].says).join(', ')}` : ''}. ` +
+        'Start it on a machine that runs one of them, or name one this machine runs.',
+    };
+  }
+
+  /**
    * End the locks no box stands behind any more: a session its box no longer
    * lists, and a start whose box never answered and, asked since, lists no
    * session for it. A box that cannot be asked ends nothing.
@@ -7761,6 +7853,53 @@ export class CoordinatorCore {
             `session was for, or send its result back. Update it, or pick another machine.`,
         };
       }
+    }
+    // A PERSON'S OWN ENGINES (v25). Dropped, the list would leave the
+    // session on Claude Code whatever the person named, and the reply would
+    // say it started; and the box checks the person's signature over the
+    // params it was sent, which would no longer be the ones they signed.
+    if (spec.verb === 'start' && spec.params?.engines !== undefined) {
+      const speaks = Number(host?.health?.protocol);
+      if (!(Number.isInteger(speaks) && speaks >= OWN_ENGINES_PROTOCOL)) {
+        return {
+          ok: false,
+          error: { code: 'host_outdated' },
+          text:
+            `${host?.hostId} is too old to run engines of your own — it speaks protocol ` +
+            `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${OWN_ENGINES_PROTOCOL}. It would run the session on ` +
+            `Claude Code whatever you named. Update it, or pick another machine.`,
+        };
+      }
+    }
+    // AN ENGINE OF ONE'S OWN SIGNED IN, with no member named, which such a
+    // box refuses as a request missing its `member`.
+    if (spec.verb === 'enginesignin' && spec.params?.member === undefined) {
+      const speaks = Number(host?.health?.protocol);
+      if (!(Number.isInteger(speaks) && speaks >= OWN_ENGINES_PROTOCOL)) {
+        return {
+          ok: false,
+          error: { code: 'host_outdated' },
+          text:
+            `${host?.hostId} is too old to sign in an engine of your own. It speaks protocol ` +
+            `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${OWN_ENGINES_PROTOCOL}. ` +
+            `Update fleetwright on ${host?.hostId}, or pick another machine.`,
+        };
+      }
+    }
+    // THE IMAGES WITH ENGINES IN THEM, which such a box refuses as a value
+    // its `sandbox` does not know, and the engines a box turns off, a verb
+    // it has never heard of.
+    if ((spec.verb === 'sandbox' && (spec.params?.to === 'engines' || spec.params?.to === 'browser-engines')) || spec.verb === 'boxengines') {
+      const speaks = Number(host?.health?.protocol);
+      if (Number.isInteger(speaks) && speaks >= OWN_ENGINES_PROTOCOL) return null;
+      return {
+        ok: false,
+        error: { code: 'host_outdated' },
+        text:
+          `${host?.hostId} is too old to ${spec.verb === 'sandbox' ? 'run the image with engines' : 'turn engines off'}. It speaks protocol ` +
+          `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${OWN_ENGINES_PROTOCOL}. ` +
+          `Update fleetwright on ${host?.hostId} first.`,
+      };
     }
     // SIGNING AN ENGINE IN, which an older box would answer `unknown_verb`
     // to: true, and said here as which machine and what to do about it. All
@@ -9429,11 +9568,10 @@ export class CoordinatorCore {
             // console is opened by (`?console=kvm&vmid=&node=`): the phone
             // linked Xen Orchestra's page for a Proxmox machine without them.
             kind: placeKind(e),
-            // WHOSE CLOUD, for a machine from a sandbox provider: its page
-            // says so, and offers neither a console nor a restart.
+            // WHICH BOX, for a container on a box of the person's own
+            // (docs/api-engines.md), named in `provider`: its page says it is
+            // on that box, and offers neither a console nor a restart.
             provider: placeProvider(e),
-            // OR A BOX OF THE PERSON'S OWN (docs/api-engines.md, part
-            // three), named in `provider`: its page must not call it rented.
             own: placeOwn(e),
             node: /** @type {any} */ (e).kind === 'proxmox' && typeof m.node === 'string' && /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(m.node) ? m.node : null,
             vmid: /** @type {any} */ (e).kind === 'proxmox' && Number.isInteger(m.vmid) && m.vmid >= 100 && m.vmid <= 999_999_999 ? m.vmid : null,
@@ -11002,13 +11140,21 @@ export function adminsSeenBy(admins, requester) {
  * A box's word on which members are signed in to which engine there (health
  * `engineSignins`, docs/engines.md "What a machine reports"), as one person
  * may see it: a member's id, an engine and since when, for the members that
- * person may act for.
+ * person may act for; and from a box that speaks 25, their own sign-ins.
  *
- * WHO SEES WHAT. An admin and the break-glass token see every entry a box
- * sends. Anybody else sees the entries for members they manage or may start
- * a session as, which for a person includes their own, and only from a box
- * that may act for them: a box another member enrolled can say anything of
- * anybody, and its word about a member is shown to that one person.
+ * WHO SEES WHAT. An admin and the break-glass token see every member's entry
+ * a box sends. Anybody else sees the entries for members they manage or may
+ * start a session as, which for a person includes their own, and only from a
+ * box that may act for them: a box another member enrolled can say anything
+ * of anybody, and its word about a member is shown to that one person.
+ *
+ * A PERSON'S OWN ENTRY IS SHOWN TO THAT PERSON ALONE, the admin included,
+ * and only from a box that may act for them. A box names it `person.` and the
+ * person's tag (owner-tag.js), never an address, so the coordinator matches
+ * the tag it works out from the address it verified, and a phone can take
+ * every such entry it is shown as its own. The break-glass token names
+ * nobody, so it is shown none. Its shape is the box's: `{ owner, engine,
+ * since }`.
  *
  * ABSENT IS CANNOT TELL, and stays absent: a box older than the verb, a
  * frame with no list, or a list that is not one. An empty list is an answer:
@@ -11021,22 +11167,32 @@ export function adminsSeenBy(admins, requester) {
  * @param {{ email?: string|null, admin?: boolean }|null} requester
  * @param {{ actsFor?: string|null }|null|undefined} entry  the box's registry entry
  * @param {string[]} members
- * @returns {Array<{ member: string, engine: string, since: number }>|undefined}
+ * @returns {Array<{ member: string, engine: string, since: number } | { owner: string, engine: string, since: number }>|undefined}
  */
 export function signinsSeenBy(list, protocol, requester, entry, members) {
   if (!Array.isArray(list) || list.length > MAX_ENGINE_SIGNINS) return undefined;
   if (!(Number.isInteger(protocol) && Number(protocol) >= ENGINE_SIGNIN_PROTOCOL)) return undefined;
   const all = !requester || Boolean(requester.admin);
-  if (!all && (!entry || !mayActFor(entry, requester?.email))) return [];
+  const fromTheirs = Boolean(entry) && mayActFor(entry, requester?.email);
+  if (!all && !fromTheirs) return [];
+  const mine = fromTheirs && Number(protocol) >= OWN_ENGINES_PROTOCOL ? personOwner(requester?.email) : null;
+  /** @param {any} e */
+  const signedIn = (e) => SIGNIN_ENGINES.includes(e.engine) && Number.isFinite(e.since) && e.since > 0;
   return list
-    .filter((e) => e && typeof e === 'object' && typeof e.member === 'string' && MEMBER_ID_RE.test(e.member)
-      && SIGNIN_ENGINES.includes(e.engine) && Number.isFinite(e.since) && e.since > 0
-      && (all || members.includes(e.member)))
-    .map((e) => ({ member: e.member, engine: e.engine, since: Math.round(e.since) }));
+    .filter((e) => e && typeof e === 'object' && signedIn(e) && (
+      typeof e.member === 'string'
+        ? MEMBER_ID_RE.test(e.member) && (all || members.includes(e.member))
+        : mine !== null && e.owner === mine))
+    .map((e) => (typeof e.member === 'string'
+      ? { member: e.member, engine: e.engine, since: Math.round(e.since) }
+      : { owner: e.owner, engine: e.engine, since: Math.round(e.since) }));
 }
 
-/** How many engine sign-ins one box's frame may carry: every member there is, on both engines. */
-const MAX_ENGINE_SIGNINS = 400;
+/**
+ * How many engine sign-ins one box's frame may carry: every member there is,
+ * on both engines, and from 25 every person signed in there on their own.
+ */
+const MAX_ENGINE_SIGNINS = 800;
 
 /**
  * One host, with everything private to somebody else removed.
@@ -11436,19 +11592,21 @@ const DEPLOY_TITLES = Object.freeze({ running: 'Installing Xen Orchestra', done:
  * @param {string|null|undefined} kind @param {string|null} [provider]
  */
 export function imageWhere(kind, provider = null) {
-  // A SANDBOX PROVIDER IS NAMED, because "on a sandbox provider" would not
-  // say whose cloud the machine is on, and that is the thing to know about
-  // a rented machine (docs/api-engines.md). A box of the person's own is
-  // named the same way, by its own name, which is where the machine is.
+  // A BOX OF THE PERSON'S OWN IS NAMED, by its own name, which is where the
+  // machine is (docs/api-engines.md). Every one this coordinator lists says
+  // its name (xoFor, placeOwn); the words for one that did not are the
+  // phones' own for that case, and are held equal to them
+  // (test/api-engines-in-apps.test.js), so they change with the phones.
   if (kind === 'sandbox') return provider || 'a sandbox provider';
   return kind === 'proxmox' ? 'Proxmox' : 'XCP-ng';
 }
 
 /**
  * WHICH KIND OF PLACE an entry in a box's report is, in the box's own word
- * and one of three: a Proxmox VE cluster, a sandbox provider
- * (src/fleet/host/sandbox-pools.js), or Xen Orchestra, which is what an entry
- * that says nothing is, as every entry was before the other two.
+ * and one of three: a Proxmox VE cluster, a place that is not a hypervisor
+ * (`sandbox`, which this coordinator believes only as a box of the person's
+ * own, placeOwn and xoFor), or Xen Orchestra, which is what an entry that
+ * says nothing is, as every entry was before the other two.
  *
  * @param {any} e
  * @returns {'xo'|'proxmox'|'sandbox'}
@@ -11458,7 +11616,7 @@ export function placeKind(e) {
 }
 
 /**
- * The sandbox provider an entry names, as its box says it ("E2B"), bounded.
+ * Which box a `sandbox` entry is on, as that box names itself, bounded.
  * Null for a hypervisor's entry and for one that did not say.
  *
  * @param {any} e
@@ -11469,13 +11627,12 @@ export function placeProvider(e) {
 }
 
 /**
- * Whether a sandbox entry is a box of the person's own and not a provider's
- * cloud (src/fleet/host/own-pools.js; docs/api-engines.md, "A machine on a
- * box of your own"). The same seam and the same kind, so that everything a
- * sandbox place already does holds for it; this one word is what stops a
- * phone calling a container on the person's own box rented, or saying
- * somebody else can read it. Only `true` is true: an entry that says
- * nothing is a provider's, as every sandbox entry was before this.
+ * Whether a sandbox entry is a box of the person's own
+ * (src/fleet/host/own-pools.js; docs/api-engines.md, "A machine on a box of
+ * your own"). Only `true` is true, and an entry that is not one is not
+ * listed at all (xoFor): what a box from before this release reported under
+ * `sandbox` without it was a machine rented at a sandbox provider, which
+ * this release does not make.
  *
  * @param {any} e
  * @returns {boolean}

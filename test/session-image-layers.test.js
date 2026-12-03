@@ -61,6 +61,6 @@ test('each session image variant keeps its own build cache in CI, per architectu
   // which build on separate machines into the same cache.
   const wf = read('.github/workflows/sandbox.yml');
   const to = [...wf.matchAll(/cache-to: type=gha,mode=max,scope=(.+)$/gm)].map((m) => m[1]);
-  assert.deepEqual(to.sort(), ['engines', 'minimal', 'web'].map((v) => `session-${v}-\${{ matrix.arch }}`));
+  assert.deepEqual(to.sort(), ['engines', 'minimal', 'web', 'web-engines'].map((v) => `session-${v}-\${{ matrix.arch }}`));
   assert.ok(!/cache-(from|to): type=gha(,mode=max)?\n/.test(wf), 'no build reads or writes the shared default scope');
 });

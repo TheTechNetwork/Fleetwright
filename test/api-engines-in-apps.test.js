@@ -1,5 +1,5 @@
-// API keys, rented machines and machines on a box of your own, on the two
-// phones and the signing page (docs/api-engines.md): what a person sees, and
+// API keys and machines on a box of your own, on the two phones and the
+// signing page (docs/api-engines.md): what a person sees, and
 // what each client sends.
 //
 //   node --test test/api-engines-in-apps.test.js
@@ -13,23 +13,22 @@
 //      called, how a model on one is written and which vault item its key is
 //      kept under are written four times: by the fleet (`API_PROVIDERS`), by
 //      each phone and by the page. This imports the fleet's and holds the
-//      other three to it, and does the same for the sandbox providers.
-//   2. WHAT IS SENT IS WHAT THE FLEET TAKES. A sandbox provider's record is
-//      built on each client and read by the vault (`sandboxRecord`); the
-//      paid-key switch is one field in a request of its own
-//      (`checkBudgetSettings`). Each is built here as the client builds it
-//      and handed to the code that reads it.
+//      other three to it.
+//   2. WHAT IS SENT IS WHAT THE FLEET TAKES. The paid-key switch is one
+//      field in a request of its own (`checkBudgetSettings`): it is built
+//      here as each phone builds it and handed to the code that reads it.
 //   3. NOTHING IS OFFERED THAT IS REFUSED (C-2), and nothing is drawn that
 //      nobody sent (C-5): a key's row only for a provider an engine is on,
 //      a switch only for a fleet that sent it, no restart on a machine that
 //      has none, no network for a machine that is on nobody's network.
 //   4. THE THREE SAY IT IN THE SAME WORDS.
-//   5. A BOX OF YOUR OWN IS NOT A PROVIDER. A place, an image and a machine
-//      there come through the provider's seam marked `own`, and nothing a
-//      phone says of a provider's is true of them: not rented, nobody's
-//      cloud, read by nobody else, no key, no template. Each of those
-//      sentences is held to the side of a choice an `own` row does not take,
-//      and a row that says nothing is a provider's, as it always was.
+//   5. A BOX OF YOUR OWN IS THE ONE SANDBOX PLACE A PHONE DRAWS. A place,
+//      an image and a machine there come through the sandbox seam marked
+//      `own`, and each phone says them in the same words, none of which says
+//      rented, a cloud, a provider or a template. A sandbox row the fleet did
+//      not mark `own` is not drawn at all: this release makes machines at no
+//      other sandbox place (E2B is parked on its own branch), so a phone
+//      cannot tell what one would be.
 //
 // Identifiers are matched as `\w+` wherever the rule does not depend on one,
 // and a control is found by the words beside it and the block it sits in, so
@@ -37,7 +36,7 @@
 //
 // What a vault, a machine and the coordinator do with any of it is their own
 // tests' business (test/vault.test.js, test/api-engines*.test.js,
-// test/sandbox-*.test.js). That an engine item is kept by `put` under a name
+// test/own-*.test.js). That an engine item is kept by `put` under a name
 // the vault knows, emptied afterwards and never offered a Test is
 // test/engines-in-apps.test.js, which this does not repeat.
 
@@ -48,7 +47,6 @@ import { readFileSync } from 'node:fs';
 import { iosSources } from './helpers/ios-sources.js';
 import { androidSources } from './helpers/android-sources.js';
 import { API_PROVIDERS, API_KEY_ITEMS, ENGINES, checkEngines, credentialOf, providerOf } from '../src/fleet/protocol/engines.js';
-import { MAX_SANDBOX_TEMPLATES, SANDBOX_PROVIDER_NAMES, sandboxRecord } from '../src/fleet/protocol/sandboxes.js';
 import { approvalNeeded, checkBudgetSettings } from '../src/fleet/protocol/budgets.js';
 import { imageWhere, placeKind } from '../src/fleet/coordinator/core.js';
 import { signerRoutes } from '../src/fleet/minter/sign-page.js';
@@ -149,10 +147,10 @@ const sentences = (src) => [...src.matchAll(/"((?:[^"\\\n]|\\.)*)"/g)].map((m) =
 /** A sentence with `{}` where something is put into it, as a pattern for it written in Swift or in Kotlin. @param {string} s */
 const written = (s) => lit(s).replace(/\\\{\\\}/g, () => '(?:\\\\\\(\\w+\\)|\\$\\{\\w+\\}|\\$\\w+)');
 
-const SANDBOX_ANCHOR = 'Nothing kept is shown. Enter the key and every template again.';
+const SANDBOX_ANCHOR = 'The time is added to when it would have ended.';
 /**
- * The one place each phone keeps its words about a sandbox place, found by
- * a sentence that is in it.
+ * The one place each phone keeps its words about a machine on a box of its
+ * own, found by a sentence that is in it.
  * @param {string} name @param {string} src
  */
 const sandboxWords = (name, src) => block(src, src.lastIndexOf(name === 'iOS' ? '\nenum ' : '\nobject ', only(src, `"${SANDBOX_ANCHOR}"`, name)) + 1);
@@ -215,24 +213,23 @@ const ownRow = (name, src, own) => found(
 );
 
 /**
- * The page of a machine at a sandbox place, in its two parts: what it is,
- * and what can be done to it. A rented machine and a container on a box of
- * the person's own get the same two.
+ * The page of a container on a box of the person's own, in its two parts:
+ * what it is, and what can be done to it.
  * @param {string} name @param {string} s
  */
-function rentedPage(name, s) {
+function ownPage(name, s) {
   if (name === 'iOS') {
     // By where the page chooses between it and a machine on a hypervisor.
-    const [facts, work] = caught(s, /if (?:\w+)\.\w+ \{\s*(\w+)\(\w+\)\s*(\w+)\(\w+\)\s*\} else \{\s*facts\(\w+\)\s*traffic\(\w+\)\s*reach\(\w+\)\s*work\(\w+\)\s*\}/, 'iOS draws a rented machine as one on your hypervisor');
+    const [facts, work] = caught(s, /if (?:\w+)\.\w+ \{\s*(\w+)\(\w+\)\s*(\w+)\(\w+\)\s*\} else \{\s*facts\(\w+\)\s*traffic\(\w+\)\s*reach\(\w+\)\s*work\(\w+\)\s*\}/, 'iOS draws a container on a box of your own as a machine on your hypervisor');
     return { facts: block(s, s.indexOf(`private func ${facts}(`)), work: block(s, s.indexOf(`private func ${work}(`)) };
   }
   // The branch of the page it gets, which opens by saying where it is, cut
   // where what can be done to it begins.
   const at = s.search(/\n\s*\w+\.\w+ -> \{\n\s*SectionHead\("This machine"\)\n[^\n]*\n\s*Fact\("On", \w+\.\w+\)/);
-  assert.ok(at > 0, 'Android draws a rented machine as one on your hypervisor');
+  assert.ok(at > 0, 'Android draws a container on a box of your own as a machine on your hypervisor');
   const whole = block(s, at + 1);
   const cut = whole.indexOf('SectionHead("Work it")');
-  assert.ok(cut > 0, 'Android’s rented machine has nothing that can be done to it');
+  assert.ok(cut > 0, 'Android’s container on a box of your own has nothing that can be done to it');
   return { facts: whole.slice(0, cut), work: whole.slice(cut) };
 }
 
@@ -339,7 +336,7 @@ test('a key’s row is named for its provider, pasted into a field that hides it
   const iosTestable = found(IOS, /static func isTestable\(_ name: String\) -> Bool \{\s*\[([^\]\n]*)\]\.contains\(name\)/, 'iOS no longer says which kept items can be tested');
   const androidTestable = found(ANDROID, /fun isTestable\(name: String\): Boolean = name in setOf\(([^)\n]*)\)/, 'Android no longer says which kept items can be tested');
   for (const [name, list] of [['iOS', iosTestable], ['Android', androidTestable]]) {
-    for (const item of [...API_KEY_ITEMS, 'sandbox:e2b']) assert.ok(!list.includes(`"${item}"`), `${name} offers Test for ${item}, which the vault does not try`);
+    for (const item of API_KEY_ITEMS) assert.ok(!list.includes(`"${item}"`), `${name} offers Test for ${item}, which the vault does not try`);
   }
 });
 
@@ -469,375 +466,8 @@ test('a start that waits because of a paid key says the fleet’s sentence, and 
 });
 
 // ---------------------------------------------------------------------------
-// A sandbox provider in a person's own vault
-// ---------------------------------------------------------------------------
-
-test('the sandbox providers are the fleet’s, by id and by name, on both phones and the page', async () => {
-  const fleet = Object.entries(SANDBOX_PROVIDER_NAMES).map(([id, says]) => ({ id, says }));
-  for (const [name, src, sep] of /** @type {const} */ ([['iOS', IOS, ': '], ['Android', ANDROID, ' = ']])) {
-    has(src, new RegExp(`\\[?\\(?${fleet.map((p) => `\\w+\\(\\w+${sep}"${lit(p.id)}", \\w+${sep}"${lit(p.says)}"\\)`).join(',\\s*')}[\\])]`), `${name} does not hold the fleet’s sandbox providers`);
-  }
-  const S = await pageHelpers();
-  assert.deepEqual(here(S.SANDBOX_PROVIDERS), fleet);
-  // The kept one is named for its provider, the same on all three.
-  has(IOS, /if let (\w+) = \w+\(item: name\) \{ return "\\\(\1\), sandbox provider" \}/, 'iOS does not name a kept sandbox provider');
-  has(ANDROID, /(\w+\(name\)) != null -> "\$\{\1\}, sandbox provider"/, 'Android does not name a kept sandbox provider');
-  for (const p of fleet) assert.equal(S.itemLabel(`sandbox:${p.id}`), `${p.says}, sandbox provider`);
-});
-
-test('the sandbox form sends `put sandbox:<provider>` with a record the vault reads, and nothing at all with no template', async () => {
-  const sample = [{ id: 'base', name: 'Base image' }, { id: 'node.22-ci_x', name: 'node.22-ci_x' }];
-  const reads = (/** @type {string|null} */ value) => sandboxRecord('sandbox:e2b', value);
-
-  // THE PAGE, run: the record it builds is one the vault reads back whole.
-  const S = await pageHelpers();
-  assert.deepEqual(reads(S.sandboxValue(`  ${KEY}\n`, sample)), { provider: 'e2b', key: KEY, templates: sample }, 'the vault does not read the record the signing page builds');
-  assert.equal(S.sandboxValue(KEY, []), null, 'the signing page builds a record with no template');
-  assert.equal(S.sandboxValue('   ', sample), null, 'the signing page builds a record with no key');
-  // It refuses to send with no template before it reads the key, sends to
-  // the person's own vault whatever is showing, and empties the field.
-  has(PAGE, /if \(!templates\.length\) \{ note\(r, 'Add at least one template\. A machine is made from one\.', true\); return; \}\s*var (\w+) = (\w+)\.value;\s*\2\.value = '';\s*var (\w+) = S\.sandboxValue\(\1, templates\);\s*if \(!\3\) \{[^\n]*return; \}\s*(?:\/\/[^\n]*\n\s*)*change\(r, 'Keeping it\.', function \(\) \{ return vaultAsk\('put', \{ name: (\w+), value: \3, 'for': null \}\)/, 'the signing page sends a sandbox provider with no template, to a member’s vault, or leaves its key in the field');
-  has(PAGE, /function sandboxForm\(r, (\w+), \w+\) \{[\s\S]{0,200}?var name = 'sandbox:' \+ \1\.id;/, 'the signing page keeps a sandbox provider under some other name');
-  has(PAGE, /if \(!view\) box\.appendChild\(sandboxRow\(\)\);/, 'the signing page offers a sandbox provider in a member’s vault');
-
-  // THE PHONES: the record as each writes it, built here from the field
-  // names in its source and handed to the vault's own reader.
-  const ios = caught(IOS, /\["(\w+)": (?:\w+), "(\w+)": \w+\.map \{ \["(\w+)": \$0\.(\w+), "(\w+)": \$0\.(\w+)\] \}\]/, 'iOS does not build a sandbox provider’s record');
-  // No record, so nothing to send, with no key or no template; and the key
-  // is sent without the space a paste leaves around it, which the vault
-  // would refuse.
-  const built = caught(ANDROID, /val (\w+) = \w+\.trim\(\)\s*if \(\1\.isEmpty\(\) \|\| \w+\.isEmpty\(\)\) return null\s*val (\w+) = JSONArray\(\)\s*for \((\w+) in \w+\) \2\.put\(JSONObject\(\)\.put\("(\w+)", \3\.(\w+)\)\.put\("(\w+)", \3\.(\w+)\)\)\s*return JSONObject\(\)\.put\("(\w+)", \1\)\.put\("(\w+)", \2\)\.toString\(\)/, 'Android builds a record with no key or no template, sends the key as it was pasted, or builds none');
-  const android = [built[7], built[8], built[3], built[4], built[5], built[6]];
-  for (const [name, [key, templates, a, aOf, b, bOf]] of /** @type {const} */ ([['iOS', ios], ['Android', android]])) {
-    const record = { [key]: KEY, [templates]: sample.map((/** @type {Record<string, string>} */ t) => ({ [a]: t[aOf], [b]: t[bOf] })) };
-    assert.deepEqual(reads(JSON.stringify(record)), { provider: 'e2b', key: KEY, templates: sample }, `the vault does not read the record ${name} builds`);
-  }
-  has(IOS, /let (\w+) = \w+\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\s*guard !\1\.isEmpty, !\w+\.isEmpty else \{ return nil \}\s*let \w+: \[String: Any\] = \["\w+": \1,/, 'iOS builds a record with no key or no template, or sends the key as it was pasted');
-  // The put: under the provider's name, in the person's own vault and no member's.
-  const iosKeep = caught(IOS, /func (\w+)\(_ fleet: Fleet, (?:\w+): String, (?:\w+): String, (?:\w+): \[\w+\]\) async throws -> String \{\s*guard !(?:\w+)\.isEmpty else \{ throw [^\n]*\n\s*guard let (\w+) = \w+\(\w+: \w+, \w+: \w+\) else \{ throw [^\n]*\n\s*return try await ask\(fleet, op: "put", extra: \["name": "sandbox:\\\(\w+\)", "value": \2\]\)\.text/, 'iOS does not keep a sandbox provider with put, under its own name, in the person’s own vault');
-  const androidKeep = caught(ANDROID, /fun (\w+)\(fleet: Fleet, (?:\w+): String, (?:\w+): String, (?:\w+): List<\w+>\): Result<String> = runCatching \{\s*require\((?:\w+)\.isNotEmpty\(\)\) [^\n]*\n\s*val (\w+) = requireNotNull\(\w+\(\w+, \w+\)\) [^\n]*\n\s*ask\(fleet, "put", JSONObject\(\)\.put\("name", "sandbox:\$\w+"\)\.put\("value", \2\)\)\.first/, 'Android does not keep a sandbox provider with put, under its own name, in the person’s own vault');
-
-  // KEEP IS NOT OFFERED WITHOUT A KEY OR WITHOUT A TEMPLATE, it sends the
-  // key in the field and the list on the screen, and the key is typed into
-  // a field that hides it and is emptied once it was taken and when the
-  // screen is left.
-  const [iosKey, iosList] = caught(IOS, new RegExp(`\\.${iosKeep[0]}\\(fleet, \\w+: \\w+\\.\\w+, \\w+: (\\w+), \\w+: (\\w+)\\)`), 'iOS does not keep the key and the templates on the screen');
-  has(IOS, new RegExp(`Button\\(\\w+ \\? "Keeping…" : "Keep in your vault"\\) \\{[^\\n]*\\}\\s*\\.disabled\\(\\w+ \\|\\| ${iosKey}\\.isBlank \\|\\| ${iosList}\\.isEmpty\\)`), 'iOS offers Keep for a sandbox provider with no key or no template');
-  has(IOS, new RegExp(`SecureField\\("[^"\\n]*", text: \\$${iosKey}\\)`), 'iOS shows a sandbox provider’s key as it is typed');
-  has(IOS, new RegExp(`\\.${iosKeep[0]}\\([^\\n]*\\n\\s*\\w+ = false\\n\\s*${iosKey} = ""\\n`), 'iOS leaves a sandbox provider’s key in the field after it was kept');
-  has(IOS, new RegExp(`\\.onDisappear \\{ ${iosKey} = "" \\}`), 'iOS leaves a sandbox provider’s key in the field when the screen is left');
-  has(IOS, new RegExp(`ForEach\\(${iosList}\\) \\{`), 'iOS draws one list of templates and sends another');
-  const [androidKey, androidList] = caught(ANDROID, new RegExp(`\\.${androidKeep[0]}\\(Fleet\\(settings\\), \\w+\\.\\w+, (\\w+), (\\w+)\\)`), 'Android does not keep the key and the templates on the screen');
-  has(ANDROID, new RegExp(`Button\\(\\s*if \\(busy\\) "Keeping…" else "Keep in your vault",\\s*enabled = !busy && ${androidKey}\\.isNotBlank\\(\\) && ${androidList}\\.isNotEmpty\\(\\),`), 'Android offers Keep for a sandbox provider with no key or no template');
-  has(ANDROID, new RegExp(`value = ${androidKey},\\s*onValueChange = \\{ ${androidKey} = it\\.trim\\(\\) \\},[\\s\\S]{0,160}?visualTransformation = PasswordVisualTransformation\\(\\),`), 'Android shows a sandbox provider’s key as it is typed');
-  has(ANDROID, new RegExp(`var ${androidKey} by remember \\{ mutableStateOf\\(""\\) \\}`), 'Android may write a sandbox provider’s key into the screen’s saved state');
-  has(ANDROID, new RegExp(`if \\(\\w+\\.isSuccess\\) \\{\\s*${androidKey} = ""\\n`), 'Android leaves a sandbox provider’s key in the field after it was kept');
-  has(ANDROID, new RegExp(`DisposableEffect\\(Unit\\) \\{ onDispose \\{ ${androidKey} = "" \\} \\}`), 'Android leaves a sandbox provider’s key in the field when the screen is left');
-  has(ANDROID, new RegExp(`\\b${androidList}\\.forEach(?:Indexed)? \\{ (?:\\w+, )?\\w+ ->`), 'Android draws one list of templates and sends another');
-
-  // WHAT THE VAULT SAID IS THE LINE, a refusal's sentence included.
-  has(IOS, new RegExp(`(\\w+) = try await \\w+\\.${iosKeep[0]}\\([\\s\\S]{0,200}?\\} catch \\{\\s*\\1 = error\\.localizedDescription`), 'iOS does not show what the vault said of a sandbox provider it refused');
-  has(ANDROID, new RegExp(`val (\\w+) = \\w+\\.${androidKeep[0]}\\([^\\n]*\\n\\s*\\w+ = \\1\\.isFailure\\n\\s*\\w+ = \\1\\.getOrElse \\{ it\\.message \\?: `), 'Android does not show what the vault said of a sandbox provider it refused');
-});
-
-test('a template’s id is checked as the vault reads one, since the vault drops one it cannot read without a word, and the limits are the vault’s', async () => {
-  // What the vault keeps of one template: the template, or nothing.
-  const keeps = (/** @type {string} */ id, name = '') => sandboxRecord('sandbox:e2b', JSON.stringify({ key: KEY, templates: [{ id, name }] }))?.templates ?? [];
-  const ids = ['base', 'A', '0', 'node.22-ci_x', 'a'.repeat(64), 'a'.repeat(65), '', '.hidden', '-dash', '_under', 'two words', 'tab\tbed', 'slash/id', 'ünï', 'semi;colon', 'a b'];
-  // THE DROP THIS GUARDS AGAINST: a list of two with one bad id is kept as one.
-  assert.equal(sandboxRecord('sandbox:e2b', JSON.stringify({ key: KEY, templates: [{ id: 'base' }, { id: 'two words' }] }))?.templates.length, 1, 'the vault now refuses a template it cannot read; the phones’ own check may no longer be needed');
-
-  const S = await pageHelpers();
-  for (const id of ids) {
-    assert.equal(S.sandboxTemplate(id, '', []).ok, keeps(id).length === 1, `the signing page and the vault disagree about the template id ${JSON.stringify(id)}`);
-  }
-  // A name is the vault's: the id when there is none, cut where the vault cuts.
-  for (const name of ['', '  Base  ', 'n'.repeat(61)]) {
-    assert.deepEqual(here(S.sandboxTemplate('base', name, []).template), keeps('base', name)[0], 'the signing page lists a template under another name than the vault keeps');
-  }
-  assert.equal(S.sandboxTemplate('base', '', [{ id: 'base', name: 'base' }]).ok, false, 'the signing page lists one template twice');
-  assert.equal(S.SANDBOX_TEMPLATE_LIMIT, MAX_SANDBOX_TEMPLATES);
-
-  // What a refused id is answered with, the same on all three.
-  const refusal = S.sandboxTemplate('two words', '', []).text;
-  for (const [name, src, add, check, cut] of /** @type {const} */ ([
-    ['iOS', IOS, (/** @type {string} */ b) => new RegExp(`guard (\\w+)\\((\\w+)\\) else \\{\\s*\\w+ = \\w+\\.${b}\\s*return\\s*\\}[\\s\\S]{0,700}?\\.append\\(\\w+\\(\\w+: \\2,`), (/** @type {string} */ f) => new RegExp(`func ${f}\\(_ (\\w+): String\\) -> Bool \\{\\s*\\1\\.range\\(of: (\\w+), options: \\.regularExpression\\) != nil\\s*\\}`), /String\(\w+\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.prefix\(([A-Za-z]\w*)\)\)\n/],
-    ['Android', ANDROID, (/** @type {string} */ b) => new RegExp(`!(\\w+)\\((\\w+)\\) -> \\w+ = \\w+\\.${b}\\n[\\s\\S]{0,700}?\\+ \\w+\\(\\2,`), (/** @type {string} */ f) => new RegExp(`fun ${f}\\((\\w+): String\\): Boolean = Regex\\((\\w+)\\)\\.matches\\(\\1\\)\\n`), /= \w+\.trim\(\)\.take\(([A-Za-z]\w*)\)\n/],
-  ])) {
-    // Adding one asks the rule first, and a refused id is answered with the
-    // sentence and not put on the list.
-    const bad = found(src, new RegExp(`(?:static let|const val) (\\w+) = "${lit(refusal)}"\\n`), `${name} lost: ${refusal}`);
-    const fn = found(src, add(bad), `${name} lists a template whose id the vault would drop`);
-    // The phone's own pattern, run here against the vault's reader.
-    const pattern = caught(src, check(fn), `${name} does not check a template’s id with a rule`)[1];
-    const re = new RegExp(found(src, new RegExp(`(?:let|const val) ${pattern} = "([^"\\n]+)"\\n`), `${name} has no rule for a template’s id`));
-    for (const id of ids) assert.equal(re.test(id), keeps(id).length === 1, `${name} and the vault disagree about the template id ${JSON.stringify(id)}`);
-    // At most as many as the vault keeps, and no way to add one past that.
-    const named = caught(src, /The name is what New session calls it\. At most (?:\\\((\w+)\)|\$(\w+))\."/, `${name} does not say how many templates there may be`).find(Boolean) ?? '';
-    assert.equal(Number(found(src, new RegExp(`(?:let|const val) ${named} = (\\d+)\\n`), `${name} has no limit on templates`)), MAX_SANDBOX_TEMPLATES);
-    const adding = only(src, '"Add the template"', name);
-    assert.ok(headers(src, adding).some((h) => new RegExp(`^if \\(?\\w+\\.(?:count|size) < ${named}\\)? \\{$`).test(h)), `${name} offers to add a template past the vault’s limit`);
-    // A name is cut where the vault cuts it, where it can be seen.
-    const most = Number(found(src, new RegExp(`(?:let|const val) ${found(src, cut, `${name} does not cut a template’s name`)} = (\\d+)\\n`), `${name} has no limit on a template’s name`));
-    assert.equal(keeps('base', 'n'.repeat(most + 1))[0].name.length, most, `${name} cuts a template’s name at ${most} characters and the vault somewhere else`);
-  }
-});
-
-test('what a sandbox provider costs is said before Keep, in the same five lines on both phones and the page', async () => {
-  const S = await pageHelpers();
-  const page = here(S.sandboxBefore('{}'));
-  // Each phone's list, read whole from where it is written.
-  const iosAt = /static func (\w+)\(_ \w+: String\) -> \[String\] \{\n/.exec(IOS);
-  const androidAt = /fun (\w+)\(\w+: String\): List<String> = listOf\(\n/.exec(ANDROID);
-  assert.ok(iosAt && androidAt, 'a phone has no list of what to know before a sandbox provider is kept');
-  const ios = [iosAt[1], block(IOS, iosAt.index)];
-  const android = [androidAt[1], block(ANDROID, androidAt.index)];
-  assert.deepEqual(sentences(ios[1]), page, 'iOS and the signing page say different things before a sandbox provider is kept');
-  assert.deepEqual(sentences(android[1]), page, 'Android and the signing page say different things before a sandbox provider is kept');
-  // The five things: the key is the whole account, whose cloud and who can
-  // read it, that it ends, what a template must do, and whose switch it is.
-  for (const [n, words] of /** @type {const} */ ([[0, /whole \{\} account/], [1, /\{\} can read what runs on it/], [2, /ends on a timer/], [3, /template has to be built to join your fleet/], [4, /operator turned \{\} on/]])) {
-    assert.match(page[n], words, 'the lines before Keep no longer say what a sandbox provider costs');
-  }
-  assert.equal(page.length, 5);
-  // BEFORE THE BUTTON, not in a footer under it.
-  has(IOS, new RegExp(`ForEach\\(\\w+\\.${ios[0]}\\(\\w+\\.\\w+\\), id: \\\\\\.self\\) \\{ (\\w+) in\\s*Text\\(\\1\\)[\\s\\S]{0,300}?\\}\\s*Button\\(\\w+ \\? "Keeping…" : "Keep in your vault"\\)`), 'iOS says what a sandbox provider costs somewhere other than before Keep');
-  has(ANDROID, new RegExp(`\\w+\\.${android[0]}\\(\\w+\\.\\w+\\)\\.forEach \\{ (\\w+) ->\\s*Text\\(\\1,[^\\n]*\\n\\s*\\}\\s*PrimaryButton\\(\\s*if \\(busy\\) "Keeping…" else "Keep in your vault",\\s*enabled = !busy && \\w+\\.isNotBlank\\(\\) && \\w+\\.isNotEmpty\\(\\),`), 'Android says what a sandbox provider costs somewhere other than before Keep');
-  const form = found(PAGE, /function sandboxForm\(r, \w+, \w+\) \{([\s\S]*?)\n {2}\}\n/, 'the signing page has no form for a sandbox provider');
-  assert.ok(form.indexOf('S.sandboxBefore(') > 0 && form.indexOf('S.sandboxBefore(') < form.indexOf("go.type = 'submit'"), 'the signing page says what a sandbox provider costs somewhere other than before Keep');
-});
-
-test('a kept sandbox provider is a row with Replace and Forget, and Replace says nothing kept is shown', async () => {
-  const words = 'Nothing kept is shown. Enter the key and every template again.';
-  for (const [name, src, kept, gate] of /** @type {const} */ ([
-    ['iOS', IOS, /\n\s*(\w+) = \w+ != nil\n\s*\w+ = \w+\?\.at\n/, (/** @type {string} */ k) => new RegExp(`^if ${k} \\{(?: \\w+ \\})?$`)],
-    ['Android', ANDROID, /\n\s*(\w+) = \w+ != null\n\s*\w+ = \w+\?\.at\n/, (/** @type {string} */ k) => new RegExp(`^if \\(${k}\\)(?: \\{)?$`)],
-  ])) {
-    // Whether one is kept is the vault's own list, and nothing else.
-    const k = found(src, kept, `${name} does not learn whether a sandbox provider is kept from the vault’s list`);
-    // Replace and Forget are drawn for a kept one only, each said with what
-    // it does it to.
-    for (const verb of ['Replace', 'Forget']) {
-      const said = name === 'iOS' ? new RegExp(`\\.accessibilityLabel\\("${verb} \\\\\\(\\w+\\)"\\)`, 'g') : new RegExp(`contentDescription = "${verb} \\$\\w+" \\},`, 'g');
-      const at = [...src.matchAll(said)].map((m) => /** @type {number} */ (m.index)).filter((p) => gated(src, p, gate(k)));
-      assert.equal(at.length, 1, `${name} does not offer ${verb} on a kept sandbox provider, and on that alone`);
-    }
-    // Replace is the form again, empty, and says so, only then.
-    const line = found(src, new RegExp(`(?:static let|const val) (\\w+) = "${lit(words)}"\\n`), `${name} lost: ${words}`);
-    const drawn = [...src.matchAll(new RegExp(`(?:Text|Hint)\\(\\w+\\.${line}\\)`, 'g'))].map((m) => /** @type {number} */ (m.index));
-    assert.equal(drawn.length, 1, `${name} does not say once that nothing kept is shown`);
-    const first = src.slice(src.lastIndexOf('\n', drawn[0]) + 1, drawn[0]).trim();
-    assert.ok(gate(k).test(first) || headers(src, drawn[0]).some((h) => gate(k).test(h)), `${name} says nothing kept is shown when nothing is kept`);
-    // The form is drawn when none is kept, or after Replace.
-    has(src, name === 'iOS' ? new RegExp(`if !${k} \\|\\| \\w+ \\{`) : new RegExp(`if \\(!${k} \\|\\| \\w+\\) \\{`), `${name} draws the form over a kept sandbox provider, or never draws it`);
-  }
-  // Forget asks first, with what it costs, as every item's does.
-  const asks = found(IOS, /Button\("Forget", role: \.destructive\) \{ (\w+) = true \}/, 'iOS forgets a sandbox provider without asking');
-  has(IOS, new RegExp(`\\.confirmationDialog\\("Forget \\\\\\(\\w+\\)\\?", isPresented: \\$${asks},`), 'iOS forgets a sandbox provider without asking');
-  has(ANDROID, /if \((\w+)\) \{\s*AlertDialog\(\s*onDismissRequest = \{ \1 = false \},\s*title = \{ Text\("Forget \$\w+\?"\) \},/, 'Android forgets a sandbox provider without asking');
-  // The page: the same row, the same words, from its own source.
-  assert.ok(PAGE.includes(`'${words}'`), `the signing page lost: ${words}`);
-  has(PAGE, /button\(r\.actions, x \? 'Replace' : 'Add a sandbox provider', null, function \(\) \{ sandboxForm\(r, \w+, Boolean\(x\)\); \}\);\s*if \(x\) forgetButton\(r, name\);/, 'the signing page does not offer Replace and Forget on a kept sandbox provider, and on that alone');
-  has(PAGE, /if \(replacing\) form\.appendChild\(el\('p', null, 'Nothing kept is shown\./, 'the signing page says nothing kept is shown when nothing is kept');
-});
-
-test('Add a sandbox provider is on the page that lists hypervisors, and opens the form', () => {
-  // iOS: a row under the list, to the screen that holds the form.
-  const iosView = found(IOS, /NavigationLink \{\s*(\w+)\(settings: settings\)\s*\} label: \{\s*Label\("Add a sandbox provider", systemImage: "plus"\)/, 'iOS has no way to add a sandbox provider');
-  const iosForm = block(IOS, IOS.indexOf(`struct ${iosView}: View {`));
-  assert.ok(iosForm.includes('"Keep in your vault"') && iosForm.includes('"Add the template"'), 'iOS’s Add a sandbox provider opens something other than the form');
-  const iosPage = block(IOS, IOS.lastIndexOf('\nstruct ', only(IOS, '.navigationTitle("Hypervisors")', 'iOS')) + 1);
-  assert.ok(iosPage.includes('Label("Add a sandbox provider"'), 'iOS offers Add a sandbox provider somewhere other than the page that lists hypervisors');
-  // Android: the same row, opening the same form over the list.
-  const flag = found(ANDROID, /OpenRow\("Add a sandbox provider"\) \{ (\w+) = true \}/, 'Android has no way to add a sandbox provider');
-  const screen = found(ANDROID, new RegExp(`if \\(${flag}\\) \\{\\s*(\\w+)\\(settings, onDismiss = \\{ ${flag} = false \\}\\)\\s*return\\s*\\}`), 'Android’s Add a sandbox provider opens nothing');
-  const androidForm = block(ANDROID, ANDROID.indexOf(`internal fun ${screen}(`));
-  assert.ok(androidForm.includes('"Keep in your vault"') && androidForm.includes('"Add the template"'), 'Android’s Add a sandbox provider opens something other than the form');
-  const androidPage = block(ANDROID, ANDROID.lastIndexOf('\ninternal fun ', only(ANDROID, 'FullScreen(title = "Hypervisors"', 'Android')) + 1);
-  assert.ok(androidPage.includes('OpenRow("Add a sandbox provider")'), 'Android offers Add a sandbox provider somewhere other than the page that lists hypervisors');
-});
-
-// ---------------------------------------------------------------------------
-// A sandbox provider among the places a machine is made
-// ---------------------------------------------------------------------------
-
-test('both phones say where a sandbox template goes as the fleet does, and the other two kinds as before', () => {
-  // The fleet's own words, so this reads what it holds the phones to.
-  assert.equal(imageWhere('sandbox', 'E2B'), 'E2B');
-  assert.equal(placeKind({ kind: 'sandbox' }), 'sandbox');
-  for (const [name, src, flag, where] of /** @type {const} */ ([
-    ['iOS', IOS, /var (\w+): Bool \{ kind == "sandbox" \}/, (/** @type {string} */ f) => new RegExp(`var (\\w+): String \\{\\s*if (\\w+) \\{ return (\\w+) \\?\\? \\w+\\.(\\w+) \\}\\s*if ${f} \\{ return \\3 \\?\\? "([^"\\n]+)" \\}\\s*return \\w+ \\? "([^"\\n]+)" : "([^"\\n]+)"\\s*\\}`)],
-    ['Android', ANDROID, /val (\w+): Boolean get\(\) = kind == "sandbox"/, (/** @type {string} */ f) => new RegExp(`val (\\w+): String\\s*get\\(\\) = if \\((\\w+)\\) (\\w+) \\?: \\w+\\.(\\w+) else if \\(${f}\\) \\3 \\?: "([^"\\n]+)" else if \\(\\w+\\) "([^"\\n]+)" else "([^"\\n]+)"`)],
-  ])) {
-    // A sandbox template is known by the fleet's own word for its kind.
-    const f = found(src, flag, `${name} does not know a sandbox template by the fleet’s word for it`);
-    const [word, own, provider, ownUnnamed, unnamed, proxmox, xo] = caught(src, where(f), `${name} does not say where a machine from an image goes`);
-    // A BOX OF YOUR OWN IS ASKED FIRST, and named the same way, by its own
-    // name, so the picker reads "New machine from Linux on deb132". With no
-    // name sent it is one of your machines, and never "a sandbox provider".
-    assert.ok(ownFlag(name, src).flags.includes(own), `${name} asks something other than \`own\` before it names where an image on a box of your own goes`);
-    has(src, new RegExp(`(?:static let|const val) ${ownUnnamed} = "one of your machines"\\n`), `${name} calls an unnamed box of your own something other than one of your machines`);
-    // The provider as the fleet sent it, which is the wire's `provider`: on
-    // iOS the property the answer is decoded into by its name, on Android
-    // the one read off the image by hand. And the fleet's own words otherwise.
-    if (name === 'iOS') assert.equal(provider, 'provider', 'iOS says a sandbox template is on something other than the provider the fleet named');
-    else has(src, new RegExp(`\\b${provider} = \\w+\\.optString\\("provider"\\)\\.takeIf \\{ it\\.isNotBlank\\(\\) && it != "null" \\},`), 'Android says a sandbox template is on something other than the provider the fleet named');
-    assert.equal(unnamed, imageWhere('sandbox', null), `${name} says a sandbox template with no provider named differently from the fleet`);
-    assert.equal(proxmox, imageWhere('proxmox'));
-    assert.equal(xo, imageWhere('xo'));
-    // And the picker says it: "New machine from base on E2B".
-    const label = found(src, name === 'iOS' ? new RegExp(`var (\\w+): String\\? \\{\\s*${f} \\? "New machine from \\\\\\(name\\) on \\\\\\(${word}\\)" : nil\\s*\\}`) : new RegExp(`val (\\w+): String\\? get\\(\\) = if \\(${f}\\) "New machine from \\$name on \\$${word}" else null`), `${name} does not say a sandbox template as a machine on its provider`);
-    has(src, name === 'iOS' ? new RegExp(`\\? "\\\\\\(image\\.label\\), ready now" : image\\.${label} \\?\\? image\\.label\\)`) : new RegExp(`else image\\.${label} \\?: image\\.label\\n`), `${name} offers a sandbox template as a machine on a hypervisor`);
-  }
-});
-
-test('a sandbox template is offered as a rented machine that ends on a timer, with no network, group or lab to choose', () => {
-  // THE ONE LINE, the same on both phones, drawn for a sandbox template only.
-  const iosWords = caught(IOS, /static func (\w+)\(_ \w+: String\) -> String \{\s*"(A rented machine on [^"\n]+)"\s*\}/, 'iOS has no line for a rented machine');
-  const androidWords = caught(ANDROID, /fun (\w+)\(\w+: String\): String =\s*"(A rented machine on [^"\n]+)"/, 'Android has no line for a rented machine');
-  assert.equal(plain(androidWords[1]), plain(iosWords[1]), 'the phones say a rented machine differently');
-  assert.match(plain(iosWords[1]), /^A rented machine on \{\}’s cloud\. It ends when its time runs out/, 'the line no longer says a sandbox template is a rented machine that ends');
-  // (The other side of that choice is an image on a box of your own, which
-  // is not rented: the tests under "A machine on a box of your own".)
-  has(IOS, new RegExp(`\\} else if let (\\w+) = chosenImage, \\1\\.\\w+ \\{\\s*(?:\\/\\/[^\\n]*\\n\\s*)*Text\\(\\1\\.\\w+ \\? \\w+\\.\\w+\\(\\1\\.\\w+\\) : \\w+\\.${iosWords[0]}\\(\\1\\.\\w+\\)\\)`), 'iOS does not say a chosen sandbox template is a rented machine');
-  const rented = found(ANDROID, /val (\w+) = images\.firstOrNull \{ it\.template == template \}\?\.takeIf \{ platform == "vm" && it\.\w+ \}/, 'Android does not know when the image chosen is a sandbox template');
-  has(ANDROID, new RegExp(`\\} else if \\(${rented} != null\\) \\{\\s*(?:\\/\\/[^\\n]*\\n\\s*)*Text\\(if \\(${rented}\\.\\w+\\) \\w+\\.\\w+\\(${rented}\\.\\w+\\) else \\w+\\.${androidWords[0]}\\(${rented}\\.\\w+\\),`), 'Android does not say a chosen sandbox template is a rented machine');
-
-  // NO NETWORK, GROUP OR LAB, whatever was sent: New session draws each of
-  // those pickers from the image's own lists, and a sandbox template is
-  // handed to it with none.
-  const iosFlag = found(IOS, /var (\w+): Bool \{ kind == "sandbox" \}/, 'iOS does not know a sandbox template');
-  const offered = found(IOS, new RegExp(`var (\\w+): \\w+ \\{\\s*guard ${iosFlag} else \\{ return self \\}\\s*var (\\w+) = self\\s*\\2\\.networks = nil\\s*\\2\\.groups = nil\\s*\\2\\.labs = nil\\s*return \\2\\s*\\}`), 'iOS offers a network, a group or a lab for a sandbox template');
-  has(IOS, new RegExp(`\\.vmImages \\?\\? \\[\\]\\)\\.map\\(\\\\\\.${offered}\\)`), 'iOS hands New session a sandbox template with whatever networks were sent');
-  const androidRented = found(ANDROID, /val (\w+) = \w+ == "sandbox"\n/, 'Android does not know a sandbox template as it reads one');
-  has(ANDROID, new RegExp(`networks = if \\(${androidRented}\\) null else \\w+\\([^\\n]*\\n\\s*groups = if \\(${androidRented}\\) null else \\w+\\([^\\n]*\\n\\s*labs = if \\(${androidRented}\\) null else \\w+\\(`), 'Android offers a network, a group or a lab for a sandbox template');
-  // Which is what those pickers are drawn from.
-  has(IOS, /if vmLab\.isEmpty, let networks = chosenImage\?\.networks, !networks\.isEmpty \{/, 'iOS draws the network picker from something other than the image’s own list');
-  has(ANDROID, /val networks = images\.firstOrNull \{ it\.template == template \}\?\.networks\.takeIf \{/, 'Android draws the network picker from something other than the image’s own list');
-});
-
-test('the Hypervisors page draws a sandbox provider as what it is: its name, “Sandbox provider”, its templates, and nothing a hypervisor has', () => {
-  const kind = 'Sandbox provider';
-  for (const [name, src, flag, title, kindName, elsewhere, edges, facts] of /** @type {const} */ ([
-    ['iOS', IOS,
-      /var (\w+): Bool \{ fleet\?\.\w+ == true \}/,
-      (/** @type {string} */ f) => new RegExp(`var (\\w+): String \\{ ${f} \\? \\(fleet\\?\\.provider \\?\\? address\\) : address \\}`),
-      (/** @type {string} */ f) => new RegExp(`var (\\w+): String \\{ (?:\\w+ \\? \\w+\\.\\w+ : )?${f} \\? \\w+\\.(\\w+) : proxmox \\? "Proxmox VE" : "Xen Orchestra" \\}`),
-      (/** @type {string} */ f) => new RegExp(`if !row\\.proxmox && !row\\.${f} && !row\\.onPhone \\{\\s*Text\\(HypervisorWords\\.xoElsewhere\\)`),
-      (/** @type {string} */ f) => new RegExp(`if row\\.${f} \\{ return false \\}`),
-      /if let (\w+) = \w+\.images \{ \w+\.append\(\w+\.\w+ (?:&& !\w+\.\w+ )?\? \w+\.(\w+)\(\1\) : \1 == 1 \? "1 image" : /],
-    ['Android', ANDROID,
-      /val (\w+): Boolean get\(\) = fleet\?\.\w+ == true/,
-      (/** @type {string} */ f) => new RegExp(`val (\\w+): String get\\(\\) = if \\(${f}\\) fleet\\?\\.provider \\?: address else address`),
-      (/** @type {string} */ f) => new RegExp(`val (\\w+): String get\\(\\) = (?:if \\(\\w+\\) \\w+\\.\\w+ else )?if \\(${f}\\) \\w+\\.(\\w+) else if \\(proxmox\\) "Proxmox VE" else "Xen Orchestra"`),
-      (/** @type {string} */ f) => new RegExp(`if \\(!row\\.proxmox && !row\\.${f} && !row\\.onPhone\\) Text\\(HypervisorWords\\.XO_ELSEWHERE,`),
-      (/** @type {string} */ f) => new RegExp(`val \\w+ = !row\\.${f} && !\\(row\\.proxmox && `),
-      /\w+\.images\?\.let \{ \w+\.add\(if \(\w+\.\w+(?: && !\w+\.\w+)?\) \w+\.(\w+)\(it\) else if \(it == 1\) "1 image" else /],
-  ])) {
-    const f = found(src, flag, `${name}’s Hypervisors page does not know a sandbox provider`);
-    // Its row: the provider's name where a hypervisor has its address, and
-    // what it is where a hypervisor says its kind. (A box of the person's
-    // own is asked after first, and what it is called and counted in is
-    // held under "A machine on a box of your own".)
-    const t = found(src, title(f), `${name} calls a sandbox provider by its address, which is nobody’s address`);
-    const [k, word] = caught(src, kindName(f), `${name} does not say a sandbox provider is one`);
-    has(src, new RegExp(`(?:static let|const val) ${word} = "${kind}"\\n`), `${name} calls a sandbox provider something other than “${kind}”`);
-    has(src, new RegExp(`Text\\(row\\.${t}[,)]`), `${name}’s row is not titled with the provider’s name`);
-    has(src, new RegExp(`Text\\(row\\.${k}[,)]`), `${name}’s row does not say what kind of place it is`);
-    // Nothing a hypervisor has: not "its page opens on the phone that set it
-    // up", and no edge router asked after. Its own machine and every setup
-    // action are drawn for a Proxmox VE cluster alone, as they were.
-    has(src, elsewhere(f), `${name} says a sandbox provider’s page opens on another phone`);
-    has(src, edges(f), `${name} asks after a sandbox provider’s edge router`);
-    // Templates, where a hypervisor has images, in the same words on both.
-    const many = caught(src, facts, `${name} counts a sandbox provider’s templates as images`).at(-1);
-    has(src, name === 'iOS' ? new RegExp(`static func ${many}\\(_ (\\w+): Int\\) -> String \\{\\s*\\1 == 1 \\? "1 template" : "\\\\\\(\\1\\) templates"\\s*\\}`) : new RegExp(`fun ${many}\\((\\w+): Int\\): String = if \\(\\1 == 1\\) "1 template" else "\\$\\1 templates"`), `${name} does not say how many templates a provider has`);
-  }
-  // A phone holds no pool of one, so its page is what the fleet saw: it is
-  // put on the list apart from the pools, never matched against them.
-  has(IOS, /\.filter\(\\\.\w+\)\.map \{ (\w+) in \w+\(address: \1\.address, proxmox: false, fleet: \1, onPhone: false\) \}/, 'iOS can take a sandbox provider for a pool this phone holds');
-  has(ANDROID, /if \((\w+)\.\w+\) \w+\.add\(\w+\(\1\.address, false, \1, false\)\)/, 'Android can take a sandbox provider for a pool this phone holds');
-  // Android reads the kind by hand, and keeps the fleet's third word for it.
-  has(ANDROID, /kind = when \(\w+\.optString\("kind"\)\) \{\s*"proxmox" -> "proxmox"\s*"sandbox" -> "sandbox"\s*else -> "xo"\s*\},\s*provider = \w+\(\w+, "provider"\),/, 'Android reads a sandbox provider as a Xen Orchestra pool');
-});
-
-test('a rented machine’s page says whose cloud it is on, its state and when it ends, and offers More time and End and nothing a rented machine has not got', () => {
-  for (const [name, src] of BOTH) {
-    const { facts, work } = rentedPage(name, src);
-    // WHAT IT IS: on whose cloud, its state, when it ends.
-    for (const fact of ['"On"', '"State"', '"Ends"']) assert.ok(facts.includes(`(${fact},`), `${name}’s rented machine does not say ${fact}`);
-    for (const [what, re] of /** @type {const} */ ([['an SSH address', /ssh/i], ['a console', /console/i], ['a network', /"Network"|\.network\b/], ['a size', /"Size"|cpus|memory/], ['an address of its own', /\.address\b|\.ip\b/]])) {
-      assert.ok(!re.test(facts), `${name}’s rented machine shows ${what}, which a rented machine has not got`);
-    }
-    // WHAT CAN BE DONE: more time, and ending it, which asks first.
-    assert.ok(work.includes('"More time"'), `${name}’s rented machine has no More time`);
-    has(work, /act\("extend", (?:minutes: )?\w+\)/, `${name}’s More time does not ask for more time`);
-    assert.ok(work.includes('"End it now"'), `${name}’s rented machine cannot be ended`);
-    has(work, name === 'iOS' ? /Button\("End it now", role: \.destructive\) \{ asking = \.end \}/ : /QuietButton\("End it now", onClick = \{ asking = "stop" \}, enabled = !busy, destructive = true\)/, `${name} ends a rented machine without asking`);
-    // AND NOTHING THE MACHINE THAT MADE IT REFUSES (C-2): no restart, no
-    // new size, no console, no terminal, no sign-in handed to it.
-    for (const [what, re] of /** @type {const} */ ([
-      ['Restart', /"Restart|"reboot"|\.restart\b/],
-      ['a new size', /"resize"|\.resize\b|Stepper\(|Counter\(|vCPU|GiB/],
-      ['a console', /console/i],
-      ['a terminal or SSH', /ssh|terminal/i],
-      ['a Claude sign-in to hand it', /Claude|sign-in|login/i],
-      ['a way to another page', /NavigationLink|OpenRow\(|Link\(/],
-    ])) {
-      assert.ok(!re.test(work) && !re.test(facts), `${name}’s rented machine offers ${what}, which the machine that made it refuses`);
-    }
-  }
-  // The times are counted from now, and the choices and the line say so,
-  // the same on both phones.
-  for (const words of ['"30 minutes from now"', '"1 hour from now"', '"2 hours from now"']) {
-    for (const [name, src] of BOTH) assert.ok(src.includes(words), `${name} lost: ${words}`);
-  }
-  const iosFooter = found(IOS, /static func \w+\(_ \w+: String\) -> String \{\s*"(The time is counted from now, [^"\n]+)"\s*\}/, 'iOS does not say a rented machine’s time is counted from now');
-  const androidFooter = found(ANDROID, /fun \w+\(\w+: String\): String = "(The time is counted from now, [^"\n]+)"/, 'Android does not say a rented machine’s time is counted from now');
-  assert.equal(plain(androidFooter), plain(iosFooter));
-});
-
-test('a rented machine is listed under its own heading, and its own page does not promise a console, SSH or a size', () => {
-  for (const [name, src, heading, link] of /** @type {const} */ ([
-    ['iOS', IOS, /static let (\w+) = "At a sandbox provider"\n/, /Text\((\w+) \?\? "On your hypervisor: console, SSH, size and end"\)/],
-    ['Android', ANDROID, /const val (\w+) = "At a sandbox provider"\n/, /OpenRow\((\w+) \?: "On your hypervisor: console, SSH, size and end"\)/],
-  ])) {
-    // Under their own heading in the list, only when there are any.
-    const h = found(src, heading, `${name} has no heading for rented machines`);
-    const at = [...src.matchAll(new RegExp(`\\(\\w+\\.${h}\\)`, 'g'))].map((m) => /** @type {number} */ (m.index));
-    assert.equal(at.length, 1, `${name} does not draw the heading for rented machines once`);
-    assert.ok(headers(src, at[0]).some((line) => /^if \(?!?\w+\.(?:isEmpty|isNotEmpty\(\))\)? \{$/.test(line)), `${name} draws the heading for rented machines over none`);
-    // "On your hypervisor" is over the others only.
-    has(src, name === 'iOS' ? /let (\w+) = \w+\.filter \{ !\$0\.\w+ \}\s*if !\1\.isEmpty \{\s*\w+\("On your hypervisor"\)/ : /val (\w+) = \w+\.filter \{ !it\.\w+ \}[\s\S]{0,200}?if \(\1\.isNotEmpty\(\)\) \{\s*SectionHead\("On your hypervisor"\)/, `${name} lists a rented machine as on your hypervisor`);
-    // On the machine's own page, the row to its page says what a rented
-    // machine has, once the fleet has said it is one: the words are chosen
-    // from the fleet's own row for the machine, and from nothing else.
-    const from = found(src, link, `${name} promises a console, SSH and a size on a rented machine’s page`);
-    const words = found(src, name === 'iOS'
-      ? new RegExp(`${from} = \\(try\\? await \\w+\\.vmMachines\\(\\)\\)\\?\\.first \\{ \\$0\\.name == hostId && \\$0\\.\\w+ \\}\\s*\\.map \\{ \\$0\\.\\w+ \\? \\w+\\.\\w+\\(\\$0\\.\\w+\\) : \\w+\\.(\\w+)\\(\\$0\\.\\w+\\) \\}`)
-      : new RegExp(`${from} = Fleet\\(settings\\)\\.vmMachines\\(\\)\\.getOrNull\\(\\)\\?\\.firstOrNull \\{ it\\.name == hostId && it\\.\\w+ \\}\\s*\\?\\.let \\{ if \\(it\\.\\w+\\) \\w+\\.\\w+\\(it\\.\\w+\\) else \\w+\\.(\\w+)\\(it\\.\\w+\\) \\}`), `${name} decides a machine is rented from something other than the fleet’s word`);
-    has(src, name === 'iOS' ? new RegExp(`static func ${words}\\(_ \\w+: String\\) -> String \\{\\s*"At \\\\\\(\\w+\\): more time and end"\\s*\\}`) : new RegExp(`fun ${words}\\(\\w+: String\\): String = "At \\$\\w+: more time and end"`), `${name} does not say what a rented machine’s page offers`);
-  }
-});
-
-test('the words about a sandbox provider are the same on both phones', () => {
-  // Every sentence in the one place each phone keeps them, found by a
-  // sentence that is in it and compared as a set: what is put into a
-  // sentence is written differently in Swift and in Kotlin, and marked the
-  // same here.
-  const ios = sandboxWords('iOS', IOS);
-  const android = sandboxWords('Android', ANDROID);
-  const said = (/** @type {string} */ src) => [...new Set(sentences(src))].sort();
-  assert.ok(said(ios).length >= 16, `this found ${said(ios).length} sentences about a sandbox provider on iOS; the search for them is broken`);
-  assert.deepEqual(said(android), said(ios));
-  // And the words on the form itself.
-  for (const words of ['"Add a sandbox provider"', '"Replace it"', '"Templates"', '"No templates yet."', '"Add the template"', '"Before you keep it"', '"Keep in your vault"', '"Asking your vault…"', '"Could not load your saved credentials."', '"Provider"', '"Template id"']) {
-    for (const [name, src] of BOTH) assert.ok(src.includes(words), `${name} lost: ${words}`);
-  }
-});
-
-// ---------------------------------------------------------------------------
-// A machine on a box of your own (docs/api-engines.md, part three)
+// A machine on a box of your own (docs/api-engines.md, "A machine on a box
+// of your own")
 // ---------------------------------------------------------------------------
 
 // The sentences, as asked for. `{}` is the box's name, which is the row's
@@ -855,30 +485,35 @@ const OWN_SAID = [
   '{}’s operator turned this on, on that machine, and turns it off there.',
   'Its operator turned this on, on that machine, and turns it off there.',
 ];
-// More time there is added to the end it had, where a provider's is counted
-// from now, and each choice says which.
-const OWN_TIMES = /** @type {const} */ ([['30 more minutes', '30 minutes from now'], ['1 more hour', '1 hour from now'], ['2 more hours', '2 hours from now']]);
+// More time there is added to the end it had, and each choice says how much.
+const OWN_TIMES = /** @type {const} */ ([[30, '30 more minutes'], [60, '1 more hour'], [120, '2 more hours']]);
+// How a provider's machine counted its time, which is not how a box does.
+const FROM_NOW = ['30 minutes from now', '1 hour from now', '2 hours from now'];
 
 test('what is said of a machine on a box of your own is the same on both phones, sentence for sentence, and none of it says rented, a cloud, a provider or a template', () => {
+  // Every sentence in the one place each phone keeps them, compared as a
+  // set: what is put into a sentence is written differently in Swift and in
+  // Kotlin, and marked the same here. Exactly the sentences asked for, so a
+  // sentence nobody asked for cannot sit in that place unread.
+  const said = (/** @type {string} */ name, /** @type {string} */ src) => [...new Set(sentences(sandboxWords(name, src)))].sort();
   for (const [name, src] of BOTH) {
-    const said = new Set(sentences(sandboxWords(name, src)));
-    for (const words of OWN_SAID) assert.ok(said.has(words), `${name} does not say: ${words}`);
-    for (const [mine] of OWN_TIMES) assert.ok(src.includes(`"${mine}"`), `${name} lost: ${mine}`);
+    assert.deepEqual(said(name, src), [...OWN_SAID].sort(), `${name} says something other than what is asked of a machine on a box of your own`);
+    for (const [, mine] of OWN_TIMES) assert.ok(src.includes(`"${mine}"`), `${name} lost: ${mine}`);
   }
-  // That the two phones' words are one set is the last test's; this is that
-  // these are in it, and that none of them borrows a word that is true of a
-  // provider's and false of a box you enrolled.
-  for (const words of [...OWN_SAID, ...OWN_TIMES.map(([mine]) => mine)]) {
-    assert.ok(!/rented|cloud|sandbox|provider|template|can read/i.test(words), `“${words}” says of a box of your own what is true of a provider’s`);
+  // None of them borrows a word that is true of a provider's rented machine
+  // and false of a box you enrolled.
+  for (const words of [...OWN_SAID, ...OWN_TIMES.map(([, mine]) => mine)]) {
+    assert.ok(!/rented|cloud|sandbox|provider|template|can read/i.test(words), `“${words}” says of a box of your own what was true of a provider’s`);
   }
 });
 
-test('a place, an image and a machine are on a box of your own only when the fleet said `own: true`: one that says nothing is a provider’s, as from an older coordinator', () => {
+test('a place, an image and a machine are on a box of your own only when the fleet said `own: true`, and a sandbox one that does not say so is not drawn at all', () => {
   for (const [name, src] of BOTH) {
-    const { kept, flags } = ownFlag(name, src);
+    const ios = name === 'iOS';
+    const { sandbox, kept, flags } = ownFlag(name, src);
     // All three rows ask it, each of itself: the place, the image, the machine.
     assert.equal(flags.length, 3, `${name} asks whether a row is on a box of your own of ${flags.length} kinds of row; a place, an image and a machine each need it`);
-    if (name === 'iOS') {
+    if (ios) {
       // Decoded by the field's name, and nothing when the field is not there.
       assert.equal(count(src, `var ${kept}: Bool? = nil\n`), 3, 'iOS reads an `own` nobody sent as something');
     } else {
@@ -891,101 +526,145 @@ test('a place, an image and a machine are on a box of your own only when the fle
     }
     // And no line turns nothing into yes: only `true` is true (ownFlag).
     assert.ok(!new RegExp(`\\b${kept} (?:\\?\\?|\\?:) true\\b|\\b${kept} != false\\b`).test(src), `${name} reads an \`own\` nobody sent as true`);
+
+    // A SANDBOX ROW THAT DOES NOT SAY `own: true` IS LEFT OUT as each of the
+    // three lists is read off the wire, so no screen can draw it. This
+    // release makes machines at no other sandbox place, and a phone that
+    // drew one would have to call it something it cannot know (C-5).
+    const left = ios ? `\\.filter \\{ !\\$0\\.${sandbox} \\|\\| \\$0\\.${flags[0]} \\}` : `\\.filter \\{ !it\\.${sandbox} \\|\\| it\\.${flags[0]} \\}`;
+    for (const field of ['hypervisors', 'vmImages', 'vmMachines']) {
+      const at = ios ? src.indexOf(`struct Reply: Codable { let ${field}: [`) : src.indexOf(`.optJSONArray("${field}") ?: return@runCatching`);
+      assert.ok(at > 0, `this did not find where ${name} reads \`${field}\``);
+      const reader = src.slice(at, src.indexOf('\n    }\n', at));
+      has(reader, new RegExp(left), `${name} keeps a sandbox row of \`${field}\` that the fleet did not say is on a box of your own`);
+    }
   }
 });
 
-test('a place, an image and a machine on a box of your own are never called rented, a provider’s or readable by somebody else: each of the provider’s sentences is the side of a choice an `own` row does not take', () => {
-  for (const [name, src] of BOTH) {
+test('an image on a box of your own is offered as a machine on that box, by its name, with no network, group or lab to choose; an image on a hypervisor is said as before', () => {
+  // The fleet's own words, so this reads what it holds the phones to.
+  assert.equal(imageWhere('sandbox', 'deb132'), 'deb132', 'the fleet no longer says an image on a box of your own goes to that box, by name');
+  for (const [name, src, where] of /** @type {const} */ ([
+    ['iOS', IOS, (/** @type {string} */ o) => new RegExp(`var (\\w+): String \\{\\s*if ${o} \\{ return (\\w+) \\?\\? \\w+\\.(\\w+) \\}\\s*return \\w+ \\? "([^"\\n]+)" : "([^"\\n]+)"\\s*\\}`)],
+    ['Android', ANDROID, (/** @type {string} */ o) => new RegExp(`val (\\w+): String\\s*get\\(\\) = if \\(${o}\\) (\\w+) \\?: \\w+\\.(\\w+) else if \\(\\w+\\) "([^"\\n]+)" else "([^"\\n]+)"`)],
+  ])) {
     const ios = name === 'iOS';
     const { sandbox, flags: [own] } = ownFlag(name, src);
+    // A BOX OF YOUR OWN IS NAMED by its own name, so the picker reads "New
+    // machine from Linux on deb132", and with no name sent it is one of your
+    // machines. Every other image is on a hypervisor, as the fleet says it:
+    // there is no third word for a sandbox place that is not your own.
+    const [word, provider, unnamed, proxmox, xo] = caught(src, where(own), `${name} does not say where a machine from an image goes, or still has words for a sandbox place that is not a box of your own`);
+    has(src, new RegExp(`(?:static let|const val) ${unnamed} = "one of your machines"\\n`), `${name} calls an unnamed box of your own something other than one of your machines`);
+    // The box as the fleet sent it, which is the wire's `provider`: on iOS
+    // the property the answer is decoded into by its name, on Android the
+    // one read off the image by hand.
+    if (ios) assert.equal(provider, 'provider', 'iOS names a box of your own by something other than what the fleet sent');
+    else has(src, new RegExp(`\\b${provider} = \\w+\\.optString\\("provider"\\)\\.takeIf \\{ it\\.isNotBlank\\(\\) && it != "null" \\},`), 'Android names a box of your own by something other than what the fleet sent');
+    assert.equal(proxmox, imageWhere('proxmox'));
+    assert.equal(xo, imageWhere('xo'));
+    const label = found(src, ios ? new RegExp(`var (\\w+): String\\? \\{\\s*${own} \\? "New machine from \\\\\\(name\\) on \\\\\\(${word}\\)" : nil\\s*\\}`) : new RegExp(`val (\\w+): String\\? get\\(\\) = if \\(${own}\\) "New machine from \\$name on \\$${word}" else null`), `${name} does not offer an image on a box of your own as a machine on that box`);
+    has(src, ios ? new RegExp(`\\? "\\\\\\(image\\.label\\), ready now" : image\\.${label} \\?\\? image\\.label\\)`) : new RegExp(`else image\\.${label} \\?: image\\.label\\n`), `${name} offers an image on a box of your own as a machine on a hypervisor`);
 
-    // THE FOUR SENTENCES WITH A TWIN: under New session › Where, under what
-    // a machine is, under More time, and on the row that opens its page.
-    // Wherever the provider's is drawn, the row was asked first whether it
-    // is on a box of your own, and that one gets its own sentence instead.
-    for (const [theirs, ours] of [
-      ['A rented machine on {}’s cloud. It ends when its time runs out, with everything on it.', 'A container on {}, one of your own machines. It ends when its time runs out, with everything on it.'],
-      ['Rented from {}, on its cloud. {} can read what runs on it.', 'A container on {}, one of your own machines.'],
-      ['The time is counted from now, as {} counts it.', 'The time is added to when it would have ended.'],
-      ['At {}: more time and end', 'On {}: more time and end'],
-    ]) {
-      const [t, o] = [named(name, src, theirs), named(name, src, ours)];
-      const drawn = uses(name, src, t);
-      assert.ok(drawn > 0, `${name} never says: ${theirs}`);
-      const chosen = src.match(new RegExp(ios
-        ? `(?:\\$0|\\w+)\\.${own} \\? \\w+\\.${o}(?:\\([^()\\n]*\\))? : \\w+\\.${t}\\(`
-        : `if \\(\\w+\\.${own}\\) \\w+\\.${o}(?:\\([^()\\n]*\\))? else \\w+\\.${t}\\(`, 'g')) ?? [];
-      assert.equal(chosen.length, drawn, `${name} can say “${theirs}” of a row on a box of your own, or never says “${ours}” of one`);
-    }
-
-    // MORE TIME: "from now" is how a provider counts. A box adds.
+    // NO NETWORK, GROUP OR LAB, whatever was sent: New session draws each
+    // of those pickers from the image's own lists, and an image at a sandbox
+    // place is handed to it with none. A container is on its box's network.
     if (ios) {
-      for (const [mine, theirs] of OWN_TIMES) has(src, new RegExp(`Button\\(\\w+\\.${own} \\? "${mine}" : "${theirs}"\\)`), `iOS offers a machine on a box of your own “${theirs}”, which is not how its time is counted`);
+      const offered = found(src, new RegExp(`var (\\w+): \\w+ \\{\\s*guard ${sandbox} else \\{ return self \\}\\s*var (\\w+) = self\\s*\\2\\.networks = nil\\s*\\2\\.groups = nil\\s*\\2\\.labs = nil\\s*return \\2\\s*\\}`), 'iOS offers a network, a group or a lab for an image on a box of your own');
+      has(src, new RegExp(`\\.vmImages \\?\\? \\[\\]\\)(?:\\.filter \\{[^}\\n]*\\})?\\.map\\(\\\\\\.${offered}\\)`), 'iOS hands New session an image on a box of your own with whatever networks were sent');
+      has(src, /if vmLab\.isEmpty, let networks = chosenImage\?\.networks, !networks\.isEmpty \{/, 'iOS draws the network picker from something other than the image’s own list');
     } else {
-      has(src, new RegExp(`if \\(\\w+\\.${own}\\) listOf\\(${OWN_TIMES.map(([mine], i) => `${[30, 60, 120][i]} to "${mine}"`).join(', ')}\\)\\s*else listOf\\(${OWN_TIMES.map(([, theirs], i) => `${[30, 60, 120][i]} to "${theirs}"`).join(', ')}\\)`), 'Android offers a machine on a box of your own time “from now”, which is not how its time is counted');
+      const boxed = found(src, /val (\w+) = \w+ == "sandbox"\n/, 'Android does not know an image at a sandbox place as it reads one');
+      has(src, new RegExp(`networks = if \\(${boxed}\\) null else \\w+\\([^\\n]*\\n\\s*groups = if \\(${boxed}\\) null else \\w+\\([^\\n]*\\n\\s*labs = if \\(${boxed}\\) null else \\w+\\(`), 'Android offers a network, a group or a lab for an image on a box of your own');
+      has(src, /val networks = images\.firstOrNull \{ it\.template == template \}\?\.networks\.takeIf \{/, 'Android draws the network picker from something other than the image’s own list');
     }
-    for (const [, theirs] of OWN_TIMES) assert.equal(count(src, `"${theirs}"`), 1, `${name} says “${theirs}” somewhere this did not read`);
-
-    // WITH NO NAME SENT it is never "a sandbox provider": that is said in
-    // two places, where an image goes (the test of that, above) and where a
-    // machine is, and each asks first.
-    assert.equal(count(src, '"a sandbox provider"'), 2, `${name} calls an unnamed place a sandbox provider somewhere this did not read`);
-    has(src, ios ? new RegExp(`\\?\\? \\(${own} \\? \\w+\\.\\w+ : "a sandbox provider"\\)`) : new RegExp(`\\?: if \\(${own}\\) \\w+\\.\\w+ else "a sandbox provider"`), `${name} calls an unnamed box of your own a sandbox provider, on its machine`);
-
-    // ON HYPERVISORS: "One of your machines" where a provider's row says
-    // "Sandbox provider", and images where a provider has templates.
-    const rowOwn = ownRow(name, src, own);
-    const [mine, theirs] = [named(name, src, 'One of your machines'), named(name, src, 'Sandbox provider')];
-    has(src, ios
-      ? new RegExp(`var \\w+: String \\{ ${rowOwn} \\? \\w+\\.${mine} : \\w+ \\? \\w+\\.${theirs} : `)
-      : new RegExp(`val \\w+: String get\\(\\) = if \\(${rowOwn}\\) \\w+\\.${mine} else if \\(\\w+\\) \\w+\\.${theirs} else `), `${name} calls a box of your own a sandbox provider on its row`);
-    // Its one other use is the title of the provider's own form, which no
-    // row on a box of your own opens (the test of the place's page, below).
-    const titled = (src.match(new RegExp(ios ? `\\.navigationTitle\\(\\w+\\.${theirs}\\)` : `FullScreen\\(title = \\w+\\.${theirs},`, 'g')) ?? []).length;
-    assert.equal(uses(name, src, theirs) - titled, 1, `${name} says “Sandbox provider” somewhere this did not read`);
-    has(src, ios
-      ? new RegExp(`\\w+\\.${sandbox} && !\\w+\\.${own} \\? \\w+\\.\\w+\\((\\w+)\\) : \\1 == 1 \\? "1 image" : "\\\\\\(\\1\\) images"`)
-      : new RegExp(`if \\(\\w+\\.${sandbox} && !\\w+\\.${own}\\) \\w+\\.\\w+\\(it\\) else if \\(it == 1\\) "1 image" else "\\$it images"`), `${name} counts what a box of your own makes a machine from as a provider’s templates`);
   }
 });
 
-test('machines are listed under three headings, each drawn only over machines of its kind: on your hypervisor, at a sandbox provider, on one of your machines', () => {
+test('a machine on a box of your own is said in its own words wherever one is drawn, each where the row was asked whether it is one, and nothing a provider’s machine was called is left', () => {
+  for (const [name, src] of BOTH) {
+    const ios = name === 'iOS';
+    const { flags: [own] } = ownFlag(name, src);
+    const word = (/** @type {string} */ sentence) => named(name, src, sentence);
+
+    // UNDER NEW SESSION › WHERE, for the image chosen, once it was asked
+    // whether that image is on a box of your own.
+    const machine = word('A container on {}, one of your own machines. It ends when its time runs out, with everything on it.');
+    if (ios) {
+      has(src, new RegExp(`\\} else if let (\\w+) = chosenImage, \\1\\.${own} \\{\\s*(?:\\/\\/[^\\n]*\\n\\s*)*Text\\(\\w+\\.${machine}\\(\\1\\.\\w+\\)\\)`), 'iOS says what a machine on a box of your own is of some other image, or not at all');
+    } else {
+      const chosen = found(src, new RegExp(`val (\\w+) = images\\.firstOrNull \\{ it\\.template == template \\}\\?\\.takeIf \\{ platform == "vm" && it\\.${own} \\}`), 'Android does not know when the image chosen is on a box of your own');
+      has(src, new RegExp(`\\} else if \\(${chosen} != null\\) \\{\\s*(?:\\/\\/[^\\n]*\\n\\s*)*Text\\(\\w+\\.${machine}\\(${chosen}\\.\\w+\\),`), 'Android says what a machine on a box of your own is of some other image, or not at all');
+    }
+    assert.equal(uses(name, src, machine), 1, `${name} says what a machine on a box of your own is somewhere this did not read`);
+
+    // ON A MACHINE'S OWN PAGE, the row to its page there: chosen from the
+    // fleet's row for that machine, and from nothing else.
+    const link = word('On {}: more time and end');
+    has(src, ios
+      ? new RegExp(`= \\(try\\? await \\w+\\.vmMachines\\(\\)\\)\\?\\.first \\{ \\$0\\.name == hostId && \\$0\\.${own} \\}\\s*\\.map \\{ \\w+\\.${link}\\(\\$0\\.\\w+\\) \\}`)
+      : new RegExp(`= Fleet\\(settings\\)\\.vmMachines\\(\\)\\.getOrNull\\(\\)\\?\\.firstOrNull \\{ it\\.name == hostId && it\\.${own} \\}\\s*\\?\\.let \\{ \\w+\\.${link}\\(it\\.\\w+\\) \\}`), `${name} decides a machine is on a box of your own from something other than the fleet’s word`);
+    assert.equal(uses(name, src, link), 1, `${name} says “On {}: more time and end” somewhere this did not read`);
+    // Every other `vm-` machine keeps the row it had.
+    has(src, ios ? /Text\(\w+ \?\? "On your hypervisor: console, SSH, size and end"\)/ : /OpenRow\(\w+ \?: "On your hypervisor: console, SSH, size and end"\)/, `${name} promises a console, SSH and a size on a machine’s page whatever it is`);
+
+    // ON HYPERVISORS: "One of your machines" where a hypervisor says its
+    // kind, and images counted as a hypervisor's are.
+    const rowOwn = ownRow(name, src, own);
+    const kind = word('One of your machines');
+    has(src, ios
+      ? new RegExp(`var \\w+: String \\{ ${rowOwn} \\? \\w+\\.${kind} : proxmox \\? "Proxmox VE" : "Xen Orchestra" \\}`)
+      : new RegExp(`val \\w+: String get\\(\\) = if \\(${rowOwn}\\) \\w+\\.${kind} else if \\(proxmox\\) "Proxmox VE" else "Xen Orchestra"`), `${name} calls a place something other than a hypervisor or one of your machines`);
+    assert.equal(uses(name, src, kind), 1, `${name} says “One of your machines” somewhere this did not read`);
+    has(src, ios
+      ? /if let (\w+) = \w+\.images \{ \w+\.append\(\1 == 1 \? "1 image" : "\\\(\1\) images"\) \}/
+      : /\w+\.images\?\.let \{ \w+\.add\(if \(it == 1\) "1 image" else "\$it images"\) \}/, `${name} counts what a place makes a machine from as something other than images`);
+
+    // NOTHING A PROVIDER'S MACHINE WAS CALLED IS LEFT to fall back on: an
+    // unnamed place is one of your machines (the test above), never "a
+    // sandbox provider".
+    assert.equal(count(src, '"a sandbox provider"'), 0, `${name} can still call a place “a sandbox provider”`);
+  }
+});
+
+test('machines are listed under two headings, each drawn only over machines of its kind: on your hypervisor, and on one of your machines', () => {
   for (const [name, src] of BOTH) {
     const ios = name === 'iOS';
     const { sandbox, flags: [own] } = ownFlag(name, src);
-    for (const [heading, list, what] of /** @type {const} */ ([
-      // A provider's heading is over the machines that are a provider's:
-      // a sandbox place, and not a box of your own.
-      ['At a sandbox provider', ios ? `let (\\w+) = \\w+\\.filter \\{ \\$0\\.${sandbox} && !\\$0\\.${own} \\}` : `val (\\w+) = \\w+\\.filter \\{ it\\.${sandbox} && !it\\.${own} \\}`, 'lists a machine on a box of your own as at a sandbox provider'],
-      ['On one of your machines', ios ? `let (\\w+) = \\w+\\.filter\\(\\\\\\.${own}\\)` : `val (\\w+) = \\w+\\.filter \\{ it\\.${own} \\}`, 'has no list of the machines on a box of your own'],
-    ])) {
-      const l = found(src, new RegExp(list), `${name} ${what}`);
-      const h = named(name, src, heading);
-      // Drawn once, only when there are any, and over that list.
-      has(src, ios
-        // iOS draws the heading as SectionHead, placed as a List row.
-        ? new RegExp(`if !${l}\\.isEmpty \\{\\s*SectionHead\\(\\w+\\.${h}\\)(?:\\s*\\.\\w+\\([^\\n]*\\))*\\s*\\w+\\(${l}\\)\\s*\\}`)
-        // Android draws the list under its heading as rows (PoolMachineRows).
-        : new RegExp(`if \\(${l}\\.isNotEmpty\\(\\)\\) \\{\\s*SectionHead\\(\\w+\\.${h}\\)\\s*PoolMachineRows\\(${l},`), `${name} draws “${heading}” over other machines, or over none`);
-      assert.equal(uses(name, src, h), 1, `${name} draws “${heading}” somewhere this did not read`);
-    }
+    // "On your hypervisor" over the machines at no sandbox place.
+    has(src, ios
+      ? new RegExp(`let (\\w+) = \\w+\\.filter \\{ !\\$0\\.${sandbox} \\}\\s*if !\\1\\.isEmpty \\{\\s*SectionHead\\("On your hypervisor"\\)`)
+      : new RegExp(`val (\\w+) = \\w+\\.filter \\{ !it\\.${sandbox} \\}[\\s\\S]{0,200}?if \\(\\1\\.isNotEmpty\\(\\)\\) \\{\\s*SectionHead\\("On your hypervisor"\\)`), `${name} lists a container on a box of your own as on your hypervisor`);
+    // Its own heading over the machines on a box of your own: once, only
+    // when there are any, and over that list.
+    const l = found(src, new RegExp(ios ? `let (\\w+) = \\w+\\.filter\\(\\\\\\.${own}\\)` : `val (\\w+) = \\w+\\.filter \\{ it\\.${own} \\}`), `${name} has no list of the machines on a box of your own`);
+    const h = named(name, src, 'On one of your machines');
+    has(src, ios
+      // iOS draws the heading as SectionHead, placed as a List row.
+      ? new RegExp(`if !${l}\\.isEmpty \\{\\s*SectionHead\\(\\w+\\.${h}\\)(?:\\s*\\.\\w+\\([^\\n]*\\))*\\s*\\w+\\(${l}\\)\\s*\\}`)
+      // Android draws the list under its heading as rows (PoolMachineRows).
+      : new RegExp(`if \\(${l}\\.isNotEmpty\\(\\)\\) \\{\\s*SectionHead\\(\\w+\\.${h}\\)\\s*PoolMachineRows\\(${l},`), `${name} draws “On one of your machines” over other machines, or over none`);
+    assert.equal(uses(name, src, h), 1, `${name} draws “On one of your machines” somewhere this did not read`);
+    // AND NO THIRD: the block that draws the two has two headings.
+    const at = src.indexOf('SectionHead("On your hypervisor")');
+    // The block they are both in: the first around it that is not an `if`.
+    const opens = /** @type {string} */ (headers(src, at).find((h) => !/^if\b/.test(h)));
+    const list = block(src, src.lastIndexOf(opens, at));
+    assert.equal(count(list, 'SectionHead('), 2, `${name} lists machines under ${count(list, 'SectionHead(')} headings; there are two places a machine of yours can be`);
   }
 });
 
-test('New session does not skip the Claude sign-in for an image on a box of your own: a machine there is handed it like a VM, so with none kept the session can’t start and the page says so', () => {
+test('New session asks for the Claude sign-in for every new machine, one on a box of your own included: a machine there is handed it like a VM, so with none kept the session can’t start and the page says so', () => {
   const words = 'Set up Claude first, or this session can\'t start.';
   for (const [name, src] of BOTH) {
     const ios = name === 'iOS';
     const { sandbox, flags: [own] } = ownFlag(name, src);
-    // THE ONE THING THAT SKIPS IT is a provider's image, which is handed no
-    // sign-in: a sandbox place that is NOT a box of your own.
-    const gate = ios
-      ? new RegExp(`^if chosenImage\\?\\.${sandbox} != true \\|\\| chosenImage\\?\\.${own} == true \\{$`)
-      : new RegExp(`^if \\(images\\.none \\{ it\\.template == template && platform == "vm" && it\\.${sandbox} && !it\\.${own} \\}\\) \\{$`);
+    // NOTHING SKIPS IT FOR AN IMAGE: no block the words sit in asks what
+    // kind of place the image is on. It is asked for when no sign-in is kept.
     const at = only(src, `"${words}"`, name);
-    const asked = headers(src, at).filter((h) => new RegExp(`\\b${sandbox}\\b`).test(h));
-    assert.equal(asked.length, 1, `${name} asks ${asked.length} times whether the image is a sandbox one before the Claude sign-in; this reads the one`);
-    assert.ok(gate.test(asked[0]), `${name} skips the Claude sign-in for an image on a box of your own\n  found ${asked[0]}\n  looked for ${gate}`);
+    const asked = headers(src, at).filter((h) => new RegExp(`\\b(?:${sandbox}|${own})\\b`).test(h));
+    assert.deepEqual(asked, [], `${name} skips the Claude sign-in for some image`);
+    assert.ok(headers(src, at).some((h) => /\bclaude == (?:\.missing|ClaudeKept\.Missing)\b/.test(h)), `${name} asks for the Claude sign-in by some other rule than that none is kept`);
     // And an image says "can't", not "may not": a machine made from one has
     // nothing to fall back on, on a hypervisor or on a box.
     has(src, ios ? new RegExp(`Text\\(chosenImage != nil\\s*\\? "${lit(words)}"`) : new RegExp(`if \\(platform == "vm"\\) "${lit(words)}"`), `${name} tells somebody choosing an image that the session may start with no Claude sign-in`);
@@ -995,18 +674,34 @@ test('New session does not skip the Claude sign-in for an image on a box of your
 test('a machine on a box of your own has the short page: More time and End and nothing a hypervisor has, which one line says; and its place’s page says whose switch it is and edits no key', () => {
   for (const [name, src] of BOTH) {
     const ios = name === 'iOS';
-    const { sandbox, flags: [own] } = ownFlag(name, src);
+    const { flags: [own] } = ownFlag(name, src);
 
-    // THE SAME BRANCH OF THE PAGE AS A RENTED MACHINE, chosen by the kind
-    // alone, which a box of your own shares. So everything the test of a
-    // rented machine's page holds it to (no restart, no size, no console,
-    // no terminal, no sign-in, no way to another page) holds here.
+    // ITS OWN BRANCH OF THE PAGE, chosen by the fleet's word that it is on a
+    // box of your own.
     has(src, ios
-      ? new RegExp(`if (\\w+)\\.${sandbox} \\{\\s*\\w+\\(\\1\\)\\s*\\w+\\(\\1\\)\\s*\\} else \\{\\s*facts\\(\\1\\)`)
-      : new RegExp(`\\n\\s*\\w+\\.${sandbox} -> \\{\\n\\s*SectionHead\\("This machine"\\)`), `${name} draws a machine on a box of your own as one on your hypervisor, with a console, a restart and a size it has not got`);
-    const { facts, work } = rentedPage(name, src);
-    // WHAT CAN BE PRESSED: three lengths of more time, and End. Nothing in
-    // what it is, and nothing else in what can be done.
+      ? new RegExp(`if (\\w+)\\.${own} \\{\\s*\\w+\\(\\1\\)\\s*\\w+\\(\\1\\)\\s*\\} else \\{\\s*facts\\(\\1\\)`)
+      : new RegExp(`\\n\\s*\\w+\\.${own} -> \\{\\n\\s*SectionHead\\("This machine"\\)`), `${name} draws a machine on a box of your own as one on your hypervisor, with a console, a restart and a size it has not got`);
+    const { facts, work } = ownPage(name, src);
+
+    // WHAT IT IS: which machine it is on, its state, when it ends, and
+    // nothing it has not got.
+    for (const fact of ['"On"', '"State"', '"Ends"']) assert.ok(facts.includes(`(${fact},`), `${name}’s machine on a box of your own does not say ${fact}`);
+    for (const [what, re] of /** @type {const} */ ([['an SSH address', /ssh/i], ['a console', /console/i], ['a network', /"Network"|\.network\b/], ['a size', /"Size"|cpus|memory/], ['an address of its own', /\.address\b|\.ip\b/]])) {
+      assert.ok(!re.test(facts), `${name}’s machine on a box of your own shows ${what}, which it has not got`);
+    }
+    // Under it, which box, and then what it would need a hypervisor for,
+    // each once.
+    const footer = named(name, src, 'A container on {}, one of your own machines.');
+    const note = named(name, src, 'A network, a lab, a restart, a resize and a console need a hypervisor.');
+    has(facts, new RegExp(`(?:Text|Hint)\\(\\w+\\.${footer}\\(\\w+\\.\\w+\\)\\)`), `${name} does not say which box a machine on a box of your own is on`);
+    has(facts, new RegExp(`(?:Text|Hint)\\(\\w+\\.${note}\\)`), `${name} does not say what a machine on a box of your own would need a hypervisor for`);
+    for (const said of [footer, note]) assert.equal(uses(name, src, said), 1, `${name} says ${said} somewhere this did not read`);
+
+    // WHAT CAN BE PRESSED: three lengths of more time, and End, which asks
+    // first. Nothing in what it is, and nothing else in what can be done.
+    assert.ok(work.includes('"More time"'), `${name}’s machine on a box of your own has no More time`);
+    has(work, /act\("extend", (?:minutes: )?\w+\)/, `${name}’s More time does not ask for more time`);
+    has(work, ios ? /Button\("End it now", role: \.destructive\) \{ asking = \.end \}/ : /QuietButton\("End it now", onClick = \{ asking = "stop" \}, enabled = !busy, destructive = true\)/, `${name} ends a machine on a box of your own without asking`);
     if (ios) {
       assert.equal(count(work, 'Menu("More time")'), 1, 'iOS has no More time');
       assert.equal(count(work, 'Button('), 4, 'iOS offers something other than three lengths of more time and End');
@@ -1016,11 +711,27 @@ test('a machine on a box of your own has the short page: More time and End and n
       assert.ok(!/TextButton\(|PrimaryButton\(|\bButton\(|clickable|toggleable|Switch\(|Slider\(/.test(work), 'Android offers something other than more time and End');
       assert.ok(!/Button\(|clickable|toggleable|Switch\(/.test(facts), 'Android offers something to press in what a machine is');
     }
-    // WHAT IT HAS NOT GOT IS SAID, once, as a line of text under what it
-    // is, and only of a machine on a box of your own.
-    const note = named(name, src, 'A network, a lab, a restart, a resize and a console need a hypervisor.');
-    has(facts, ios ? new RegExp(`if \\w+\\.${own} \\{\\s*Text\\(\\w+\\.${note}\\)\\s*\\}`) : new RegExp(`if \\(\\w+\\.${own}\\) Hint\\(\\w+\\.${note}\\)`), `${name} does not say what a machine on a box of your own would need a hypervisor for, or says it of a rented one`);
-    assert.equal(uses(name, src, note), 1, `${name} says what needs a hypervisor somewhere this did not read`);
+    // AND NOTHING THE MACHINE THAT MADE IT REFUSES (C-2).
+    for (const [what, re] of /** @type {const} */ ([
+      ['Restart', /"Restart|"reboot"|\.restart\b/],
+      ['a new size', /"resize"|\.resize\b|Stepper\(|Counter\(|vCPU|GiB/],
+      ['a console', /console/i],
+      ['a terminal or SSH', /ssh|terminal/i],
+      ['a Claude sign-in to hand it', /Claude|sign-in|login/i],
+      ['a way to another page', /NavigationLink|OpenRow\(|Link\(/],
+    ])) {
+      assert.ok(!re.test(work) && !re.test(facts), `${name}’s machine on a box of your own offers ${what}, which the machine that made it refuses`);
+    }
+    // MORE TIME IS ADDED to the end it had: each choice says how much more,
+    // the line under them says so, and nothing is counted from now.
+    if (ios) {
+      for (const [minutes, mine] of OWN_TIMES) has(work, new RegExp(`Button\\("${mine}"\\) \\{ Task \\{ await act\\("extend", minutes: ${minutes}\\) \\} \\}`), `iOS does not offer “${mine}”`);
+    } else {
+      has(work, new RegExp(`listOf\\(${OWN_TIMES.map(([minutes, mine]) => `${minutes} to "${mine}"`).join(', ')}\\)\\.forEach`), 'Android does not offer the three lengths of more time, each saying how much more');
+    }
+    const time = named(name, src, 'The time is added to when it would have ended.');
+    has(work, new RegExp(`(?:Text|Hint)\\(\\w+\\.${time}\\)`), `${name} does not say under More time that it is added`);
+    for (const theirs of FROM_NOW) assert.equal(count(src, `"${theirs}"`), 0, `${name} offers “${theirs}”, which is not how a box counts its time`);
 
     // THE PLACE'S PAGE. Whose switch it is, for a box of your own alone:
     // no screen here turns it on or off, so the page says who does.
@@ -1031,17 +742,13 @@ test('a machine on a box of your own has the short page: More time and End and n
     const at = only(src, `.${whose}(`, name);
     has(src, ios
       ? new RegExp(`if row\\.${rowOwn} \\{\\s*Text\\(\\w+\\.${whose}\\(row\\.fleet\\?\\.provider\\)\\)`)
-      : new RegExp(`if \\(row\\.${rowOwn}\\) Text\\(\\w+\\.${whose}\\(row\\.fleet\\?\\.provider\\),`), `${name} says whose switch it is of a provider or a hypervisor, or by something other than the box’s name as the fleet sent it`);
+      : new RegExp(`if \\(row\\.${rowOwn}\\) Text\\(\\w+\\.${whose}\\(row\\.fleet\\?\\.provider\\),`), `${name} says whose switch it is of a hypervisor, or by something other than the box’s name as the fleet sent it`);
 
-    // AND NOTHING THAT EDITS A KEY (C-2): there is none. The page that says
-    // it never opens the provider's form, and names neither of its verbs.
+    // AND NOTHING THAT EDITS A KEY (C-2): there is none, so the page offers
+    // to replace, forget or keep nothing.
     const pageAt = Math.max(...(ios ? ['\nstruct '] : ['\nprivate fun ', '\ninternal fun ', '\nfun ']).map((open) => src.lastIndexOf(open, at))) + 1;
     const page = block(src, pageAt);
-    const form = ios
-      ? found(src, /NavigationLink \{\s*(\w+)\(settings: settings\)\s*\} label: \{\s*Label\("Add a sandbox provider"/, 'iOS has no way to add a sandbox provider')
-      : found(src, /if \(\w+\) \{\s*(\w+)\(settings, onDismiss = \{ \w+ = false \}\)\s*return\s*\}/, 'Android has no way to add a sandbox provider');
     assert.ok(page.includes(ios ? '.navigationTitle(row.title)' : 'FullScreen(title = row.title'), `this did not find ${name}’s page for one place`);
-    assert.ok(!page.includes(`${form}(`), `${name}’s page for a place opens the sandbox provider’s form, which a box of your own has no key for`);
     assert.ok(!/"(?:Replace|Forget|Keep in your vault|Add a sandbox provider)/.test(page), `${name}’s page for a place offers to replace, forget or keep a key`);
     // Everything that page can do is a Proxmox VE cluster's setup, as it
     // was: each thing it offers sits in the block that asks for one.
@@ -1080,6 +787,40 @@ test('a box of your own that has no image to offer says why on its row and on it
   }
 });
 
+// ---------------------------------------------------------------------------
+// A sandbox provider's key kept before this release
+// ---------------------------------------------------------------------------
+
+test('a sandbox provider’s key kept before this release is still listed under the person’s saved credentials, named for what it was, and forgetting it does not promise it back, the same on both phones', () => {
+  // The vault keeps no new one and gives a kept one to no box, and its
+  // person can still forget it (src/fleet/minter/vault.js); the CHANGELOG
+  // tells them to, on this list. What it says must not be the sentence
+  // every other item has: "getting it back means typing it in again" is
+  // not so of a key no vault will take.
+  const words = 'No machine is given it in this release. Once forgotten it cannot be added again.';
+  for (const [name, src] of BOTH) {
+    const ios = name === 'iOS';
+    // STILL LISTED: the list of what is kept leaves out only the items an
+    // engine runs on, which have rows of their own, and a `sandbox:` item is
+    // none of those. Every row on that list offers Forget, asking first
+    // (test/vault-test-in-apps.test.js).
+    const left = found(src, ios ? /ForEach\(kept\.items\.filter \{ !(\w+)\.contains\(\$0\.name\) \}/ : /val \w+ = kept\.items\.filter \{ it\.name !in (\w+) \}/, `${name} no longer lists what a person keeps`);
+    const engineItems = found(src, new RegExp(ios ? `\\nlet ${left} = \\[([^\\]\\n]*)\\]\\n` : `\\nval ${left} = listOf\\(([^)\\n]*)\\)\\n`), `${name} does not say which items an engine runs on`);
+    assert.ok(!engineItems.includes('"sandbox:'), `${name} leaves a sandbox provider’s key off the list of what is kept, so it cannot be forgotten`);
+    // The prefix it was kept under, as the vault names it.
+    const prefix = found(src, ios ? /\nlet (\w+) = "sandbox:"\n/ : /\ninternal const val (\w+) = "sandbox:"\n/, `${name} does not know the name a sandbox provider’s key was kept under`);
+    // Named as what it was, and which one.
+    has(src, ios
+      ? new RegExp(`if (\\w+)\\.hasPrefix\\(${prefix}\\) \\{ return "Sandbox provider key \\(\\\\\\(\\1\\.dropFirst\\(${prefix}\\.count\\)\\)\\)" \\}`)
+      : new RegExp(`(\\w+)\\.startsWith\\(${prefix}\\) -> "Sandbox provider key \\(\\$\\{\\1\\.removePrefix\\(${prefix}\\)\\}\\)"`), `${name} does not name a sandbox provider’s key kept before this release`);
+    // What forgetting it costs, said before it is done.
+    has(src, ios
+      ? new RegExp(`if \\w+\\.hasPrefix\\(${prefix}\\) \\{\\s*return "${lit(words)}"\\s*\\}`)
+      : new RegExp(`\\w+\\.startsWith\\(${prefix}\\) ->\\s*"${lit(words)}"`), `${name} promises a sandbox provider’s key back, or says nothing of what forgetting it costs`);
+    assert.equal(count(src, `"${words}"`), 1, `${name} says what forgetting it costs somewhere this did not read`);
+  }
+});
+
 test('Android’s keyboard is told that each field taking a key, a token or a sign-in file is a password', () => {
   // DOTS ON THE SCREEN TELL THE KEYBOARD NOTHING. With the default text
   // keyboard it may suggest from what was typed and learn it. A password
@@ -1089,7 +830,7 @@ test('Android’s keyboard is told that each field taking a key, a token or a si
   const names = new Set([...ANDROID.matchAll(password)].map((m) => m[1]));
   assert.ok(names.size > 0, 'Android has no password keyboard for a credential’s field');
   const fields = [...ANDROID.matchAll(/label = \{ Text\("(\$\{\w+\.\w+\} API key|GitHub Copilot token|auth\.json)"\) \},[\s\S]{0,260}?keyboardOptions = (\w+),/g)];
-  // An engine's key, a sandbox provider's key, the Copilot token, the Codex file.
-  assert.equal(fields.length, 4, 'a credential’s field moved, and this no longer reads all four');
+  // An engine's API key, the Copilot token, the Codex file.
+  assert.equal(fields.length, 3, 'a credential’s field moved, and this no longer reads all three');
   for (const [, label, options] of fields) assert.ok(names.has(options), `Android’s keyboard is not told that "${label}" is a password`);
 });

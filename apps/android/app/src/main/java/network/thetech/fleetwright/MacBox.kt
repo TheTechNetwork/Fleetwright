@@ -68,7 +68,16 @@ object MacWords {
      * Linux and not on a Mac, where a box installed from a root shell runs as
      * root. It asks for sudo, so a standard account cannot run it: an
      * administrator does, and a box meant to run as a standard account is
-     * named in FLEETWRIGHT_USER, which the docs say.
+     * named under "Account on the machine" on the same page, which the line
+     * then carries as FLEETWRIGHT_USER.
+     *
+     * HOMEBREW IS NO LONGER A STEP FIRST. On a Mac without it, with somebody
+     * at the keyboard, the installer offers to install it, from a copy of
+     * Homebrew's installer pinned and checked against a digest, run as the
+     * administrator and never as root (install.sh, offer_homebrew). The
+     * sentence says what happens, not the mechanism. It is true only once the
+     * installer that bootstrap fetches has the offer, which is why the host's
+     * pull request merges and is released before this one.
      */
-    const val ADD_A_MACHINE = "Linux or macOS. On a Mac, install Homebrew first, then run it from an administrator account, not a root shell."
+    const val ADD_A_MACHINE = "Linux or macOS. On a Mac, run it from an administrator account, not a root shell. It installs Homebrew if the Mac has none."
 }
