@@ -401,9 +401,10 @@ function describeHealth(h) {
     const runs = h.engines.filter((/** @type {unknown} */ e) => typeof e === 'string' && Object.hasOwn(ENGINES, e));
     if (runs.length) lines.push(`engines: ${runs.join(', ')}`);
   }
-  // THE API PROVIDERS ITS OPERATOR TURNED ON (docs/api-engines.md): an
-  // engine that bills a member's API key goes only to a machine that names
-  // its provider here. One that says nothing has none on, and prints nothing.
+  // THE API PROVIDERS IT RUNS (docs/api-engines.md): from protocol 25 every
+  // one wherever OpenCode runs, less what the machine turned off. An engine
+  // that bills an API key goes only to a machine that names its provider
+  // here. One that says nothing has none on, and prints nothing.
   if (Array.isArray(h.apiProviders)) {
     const on = h.apiProviders.filter((/** @type {unknown} */ p) => typeof p === 'string' && Object.hasOwn(API_PROVIDERS, p)).map((/** @type {string} */ p) => API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (p)].says);
     if (on.length) lines.push(`API providers: ${on.join(', ')}`);

@@ -74,6 +74,9 @@ const PINNED = new Set([
 /** Verbs answered by asking every host and merging. */
 const FANOUT = new Set(['list', 'profiles', 'secrets']);
 
+/** The protocol a box speaks to be sent a person's own engines (intents.js, v25; core.js says the same). */
+const OWN_ENGINES_PROTOCOL = 25;
+
 /**
  * Why no machine may take an admin's hypervisor probe or setup: the result,
  * with the fact that makes it so, in the person's nouns (docs/design-system.md,
@@ -633,7 +636,10 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
   //
   // Mutating fan-out is not new here — `link` and `unlink` already do it, and
   // core.js mints per-host idempotency ids for exactly this.
-  const setting = verb === 'channel' || verb === 'sandbox' || verb === 'labels';
+  //
+  // `boxengines` (v25) is the fourth: which engines a box turns off is a
+  // setting on one box, read and changed as its image is.
+  const setting = verb === 'channel' || verb === 'sandbox' || verb === 'labels' || verb === 'boxengines';
   if (
     setting ||
     verb === 'logs' ||
@@ -661,7 +667,8 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
     // what it changes is everybody's work on the box. A reboot's first step
     // names every running session on it, whoever's, and its second ends them,
     // which is the stop this file refuses a member on anybody else's session;
-    // `sandbox` changes the image everybody's next session runs in, `channel`
+    // `sandbox` changes the image everybody's next session runs in, and
+    // `boxengines` which engines it may run there, `channel`
     // and `update` what code runs everybody's work, `upgrade` the system under
     // it, `labels` where other people's tag-placed work lands, and `pinadmin`
     // who the box itself takes the reboots and updates from. Each went to
@@ -1092,10 +1099,24 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
     };
   }
 
+  // A PERSON'S OWN ENGINES GO WHERE THE FIRST OF THEM RUNS (v25,
+  // docs/engines.md): the list is signed and is never cut, so the box runs
+  // what it can of it, and the first is the one they asked for first. Only
+  // boxes that speak 25, the protocol a box needs to be sent the list at all
+  // (core.js #cannotCarry), while there is one. Only a preference: with none
+  // that runs it the start goes where it would have, and is refused there in
+  // words if that box runs none of the list or is too old for it.
+  const own = verb === 'start' && intent.params?.member === undefined && typeof intent.params?.engines === 'string';
+  const first = own ? String(intent.params?.engines).split(',')[0].split('=')[0] : '';
+  const speaks = withRoom.filter((h) => Number(h.health?.protocol) >= OWN_ENGINES_PROTOCOL);
+  const able = own && speaks.length ? speaks : withRoom;
+  const runsFirst = able.filter((h) => Array.isArray(/** @type {any} */ (h.health)?.engines) && /** @type {any} */ (h.health).engines.includes(first));
+  const pool = own && runsFirst.length ? runsFirst : able;
+
   // Most free slots first; then lowest 1-minute load, because two boxes with
   // the same free count are not equally able to take work; then round robin so
   // a genuine tie does not always land on whichever sorted first.
-  const ranked = [...withRoom].sort((a, b) => {
+  const ranked = [...pool].sort((a, b) => {
     const free = (b.health?.free ?? 0) - (a.health?.free ?? 0);
     if (free !== 0) return free;
     return (a.health?.loadavg?.[0] ?? 0) - (b.health?.loadavg?.[0] ?? 0);

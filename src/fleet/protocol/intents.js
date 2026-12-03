@@ -57,7 +57,7 @@ import { SEAL_KEY_RE } from '../seal.js';
 import { delegationShape } from './intent-signature.js';
 import { MEMBER_ID_RE, MAX_INSTRUCTIONS } from './members.js';
 import { TASK_ID_RE, TASK_BRANCH_RE, TASK_REPO_RE } from './tasks.js';
-import { ENGINES_PARAM_RE } from './engines.js';
+import { ENGINES_PARAM_RE, ENGINES_OFF_RE, PROVIDERS_OFF_RE } from './engines.js';
 
 /** A device's P-256 signature over an intent as WebCrypto makes one: r || s, 64 bytes, base64url (intent-signature.js). */
 export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
@@ -577,8 +577,33 @@ export const PVESETUP_STEPS = Object.freeze([
 // `held` dropped, it would answer with what is waiting and do nothing, which
 // reads as the upgrade having been asked for and quietly not happening, so
 // the coordinator refuses rather than send it.
+//
+// v25, 3 Dec 2026: EVERY PERSON RUNS EVERY ENGINE, ON THEIR OWN SIGN-IN.
+// Engines belonged to a member's record, and only whoever files members
+// could give anybody Codex or OpenCode; the owner's word is that anybody may
+// run any engine they bring a sign-in or a key for (docs/engines.md). Four
+// changes, each additive. `start` takes `engines`: a person's own list, in
+// the form a member's travels in, for a start that names no member, and
+// SIGNED, because it says what the person's own sign-ins run; a start naming
+// both is refused. `enginesignin` may leave `member` out, and then signs the
+// engine in for whoever signed the request, in their own engine home and on
+// their own vault. That is the one param whose `required` changed, and it
+// changed toward accepting more: every envelope before 25 carried `member`,
+// and it means what it meant. `sandbox.to` gains `engines` and
+// `browser-engines`, the images with the engines in them (engines.js
+// IMAGE_ENGINES): the image decides what a box can run. And `boxengines`
+// reads, or for a box's own admins sets, which engines and API providers the
+// box turns off, which narrows what its image carries. A host under 25 would
+// drop `engines` and run Claude Code, refuse the new `to` values and an
+// absent `member` as `bad_params`, and answer `unknown_verb` to the verb, so
+// the coordinator refuses each by name, as a machine to update, before
+// anything is sent. With 25 a box's health says what its image can run
+// (`enginesImage`), what it turned off (`enginesOff`, `apiProvidersOff`), and
+// a person's own sign-ins among `engineSignins`, under `person.` and their
+// tag and never their address; the coordinator reads those only from a box
+// that speaks 25, and shows a person's entry to that person alone.
 /** @type {number} */
-export const PROTOCOL_VERSION = 24;
+export const PROTOCOL_VERSION = 25;
 
 /**
  * The GitHub images each runner platform may run on, newest first, and the
@@ -795,7 +820,8 @@ export const PIN_SENTENCES = Object.freeze({
  * @property {RegExp} [pattern]   for 'text': the WHOLE value must match, after
  *   cleaning. For a value that becomes part of a URL or a command line and has
  *   exactly one correct shape — an `owner/repo` — so a malformed one is refused
- *   by whichever end reads it first rather than only by the host that uses it
+ *   by whichever end reads it first rather than only by the host that uses it.
+ *   For 'raw', the same, on the value as it came: a list that may be empty
  * @property {string} [describe]  the parameter's own words, carried into the
  *   generated MCP schema. Without it a caller sees a type and a bound and has
  *   to guess the meaning, which is how `brief` came to be read as the task.
@@ -1107,6 +1133,22 @@ export const VERBS = Object.freeze({
         shapeName: 'engines, in order, like claude-code,codex=gpt-5.1-codex',
         describe: 'Set by the fleet from the member’s engines and what the machine runs; anything sent here is replaced.',
       },
+      // A PERSON'S OWN ENGINES (v25, docs/engines.md): the list for a start
+      // that names no member, in the form `memberEngines` travels in.
+      // SIGNED, and never the fleet's to write or cut: it says what the
+      // person's own sign-ins run, and the box runs it on their own vault,
+      // leaving out what it does not run and saying so. The coordinator only
+      // chooses a machine that runs the first. A start that names a member as
+      // well is refused: a member's engines are its record's.
+      engines: {
+        type: 'text', required: false, max: 300, pattern: ENGINES_PARAM_RE, since: 25,
+        shapeName: 'engines, in order, like claude-code,codex=gpt-5.1-codex',
+        describe:
+          'The engines this session runs, in the order to try them, on your own sign-ins and keys: claude-code, codex ' +
+          '(optionally codex=<model>) and opencode=<provider>/<model>, joined by commas. The first is started, and at ' +
+          'a limit the session moves to the next. Only for a session that names no `member`: a member’s engines are ' +
+          'on its record. Without it the session runs Claude Code.',
+      },
       // WHICH TASK THIS SESSION IS WORK ON (v20, docs/tasks.md). SIGNED, all
       // three, with the words in `task` and the assignee in `member`: the
       // person who starts a task's session signs the brief their device
@@ -1211,16 +1253,63 @@ export const VERBS = Object.freeze({
   // would let a coordinator point this box at any registry on the internet and
   // run a person's credentials inside whatever came back. The fixed verb set
   // only bounds anything if the verbs are specific.
+  //
+  // TWO MORE FROM 25, `engines` and `browser-engines`: the same two images
+  // with Codex and OpenCode in them, which is what lets a box run them
+  // (engines.js IMAGE_ENGINES, whose keys these are). Values added to an
+  // enum, not a param, so `since` cannot say it: a host under 25 refuses
+  // either as `bad_params`, and the coordinator refuses them for such a host
+  // by name instead of sending them (core.js #cannotCarry).
   sandbox: {
     params: {
-      to: { type: 'enum', required: false, values: ['minimal', 'browser'] },
+      to: { type: 'enum', required: false, values: ['minimal', 'browser', 'engines', 'browser-engines'] },
     },
     mutating: true,
     summary:
       'Which image new sessions on a host run in. `minimal` has no browser and is the default; `browser` ' +
-      'is the same image with Chromium, for a session that has to look at a page it built. Ask with no ' +
-      '`to` to find out which one a host is on. Running sessions keep the image they started in, and a ' +
+      'is the same image with Chromium, for a session that has to look at a page it built. `engines` and ' +
+      '`browser-engines` are those two with Codex and OpenCode as well, which a host needs to run either. Ask ' +
+      'with no `to` to find out which one a host is on. Running sessions keep the image they started in, and a ' +
       'host whose image is named in its own environment refuses rather than pretending.',
+  },
+  // WHICH ENGINES A BOX TURNS OFF, from a phone (v25, docs/engines.md). The
+  // image decides what a box can run; this is the box's own narrowing of it,
+  // and the narrowing wins. A sibling of `sandbox` for the same reasons: a
+  // new verb is free, and its values are bounded lists of names this table
+  // knows, never a setting's name and a value.
+  //
+  // WHAT IS TURNED OFF, NOT WHAT IS ON, so a box with nothing set runs what
+  // its image carries, and an image that later carries more is not quietly
+  // narrowed by a list written before it. `""` turns nothing off. With no
+  // params it is a read, answered with both lists; a list left out of a write
+  // is left as it was. Only a box's own admins (hosts.js administers), as
+  // with its image: what a box runs is what everybody's next session there
+  // may run.
+  //
+  // `raw`, not `text`, because `""` is a value and cleanText refuses an empty
+  // one. The pattern holds it to names and commas all the same.
+  boxengines: {
+    params: {
+      engines: {
+        type: 'raw', required: false, max: 64, pattern: ENGINES_OFF_RE, since: 25,
+        shapeName: 'engines to turn off, like codex or codex,opencode, or nothing for none',
+        describe:
+          'The engines to turn off on this machine, as a comma list of codex and opencode, or an empty string to turn ' +
+          'none off. Claude Code cannot be turned off. Replaces the list the machine had.',
+      },
+      providers: {
+        type: 'raw', required: false, max: 64, pattern: PROVIDERS_OFF_RE, since: 25,
+        shapeName: 'API providers to turn off, like openrouter or openrouter,ai-gateway, or nothing for none',
+        describe:
+          'The API providers to turn off on this machine, as a comma list of openrouter and ai-gateway, or an empty ' +
+          'string to turn none off. Replaces the list the machine had.',
+      },
+    },
+    mutating: true,
+    summary:
+      'Which engines and API providers a host turns off. The image a host runs decides which engines it can run ' +
+      '(`sandbox`); this narrows that, for every session on it. Ask with no parameters to find out what is off; ' +
+      'send `engines` or `providers`, or both, to replace those lists. Only the host’s own admins may change them.',
   },
   // HOW WORK IS AIMED, changed from a phone. Third sibling of `channel` and
   // `sandbox`, same storage and the same refuse-rather-than-lie rule.
@@ -2547,9 +2636,14 @@ export const VERBS = Object.freeze({
   // the box's mode (sidecar.js). The coordinator can ask none of the four
   // actions by itself, `status` included, whose answer carries the code.
   //
-  // ALWAYS A MEMBER. Engines are a member's (`start.memberEngines`), so a
-  // person signs their own in by naming their own record, and there is no
-  // second way to say whose.
+  // OR NOBODY NAMED, FROM 25: the signer's own. Until 25 an engine was a
+  // member's (`start.memberEngines`), and a person signed their own in by
+  // naming their own record, which only whoever files members could make.
+  // Now a person runs their own engines (`start.engines`), and `member` left
+  // out signs the engine in for whoever signed the request, in their own
+  // engine home on that box, held to their own signature as a member's is
+  // held to a custodian's. Every envelope before 25 named a member, so
+  // making it optional changes the meaning of none of them.
   //
   // `engine` IS AN ENUM OF TWO, not every engine there is: Claude Code is
   // signed in through the vault (docs/vault.md), and an engine on an API
@@ -2566,14 +2660,15 @@ export const VERBS = Object.freeze({
     params: {
       member: {
         type: 'text',
-        required: true,
+        required: false,
         max: 40,
         pattern: MEMBER_ID_RE,
         shapeName: 'a member’s id',
         since: 22,
         describe:
           'The member whose engine this is, by id (fleet_members lists them). You must be that person, or one of the ' +
-          'member’s custodians, and the request must be signed by you or sent under a grant that names this member.',
+          'member’s custodians, and the request must be signed by you or sent under a grant that names this member. ' +
+          'Leave it out to sign in your own engine, for the sessions you start without a member.',
       },
       engine: {
         type: 'enum',
@@ -2614,9 +2709,10 @@ export const VERBS = Object.freeze({
     },
     mutating: true,
     summary:
-      'Sign Codex or OpenCode in for one member on the machine it runs on, with the engine’s own device code. ' +
-      'The sign-in is made and kept on that machine; no token is sent or returned. ' +
-      'Only who may start a session as the member may, on a permanent machine that runs the engine.',
+      'Sign Codex or OpenCode in for one member, or for yourself, on the machine it runs on, with the engine’s own ' +
+      'device code. The sign-in is made and kept on that machine; no token is sent or returned. ' +
+      'For a member, only who may start a session as the member may; for yourself, only you. On a permanent machine ' +
+      'that runs the engine.',
   },
 });
 
@@ -2857,6 +2953,9 @@ function checkParam(verb, key, ps, value) {
       return bad(`${verb}.${key} is larger than ${Math.round((ps.max ?? 262144) / 1024)}KB`);
     }
     if (value.includes('\0')) return bad(`${verb}.${key} contains a null byte`);
+    // A list that may be empty, which `text` cannot be (boxengines): held to
+    // its one shape as a `text` is, and kept as it came.
+    if (ps.pattern && !ps.pattern.test(value)) return bad(`${verb}.${key} is not in the form ${ps.shapeName || 'expected'}`);
     return { ok: true, value };
   }
   if (ps.type === 'secret') {

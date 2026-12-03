@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CoordinatorCore } from '../src/fleet/coordinator/core.js';
+import { createHash } from 'node:crypto';
 import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
 
 const eli = { email: 'eli@example.com', admin: true };
@@ -67,9 +68,6 @@ test('no such member, somebody who may not act for it, and a fleet that cannot t
   assert.equal((await signin('ops-box', { member: 'eli' }, dana)).text, 'Only Eli, and managers Eli has let manage their credentials, can sign an engine in for them.');
   const ghost = await signin('ops-box', { member: 'ghost' });
   assert.deepEqual([ghost.error?.code, ghost.text], ['no_member', 'There is no member called ghost. fleet_members lists them.']);
-  // No member at all is nobody's engine, and the refusal says what to name.
-  const whose = await core.dispatch({ verb: 'enginesignin', params: { engine: 'codex', action: 'start' }, actor: eli.email, requester: eli, preferHost: 'ops-box' });
-  assert.deepEqual([whose.error?.code, whose.text], ['bad_params', 'Say whose engine this is: an engine is signed in for a member, by its id. To sign in your own, name your own member record. fleet_members lists them.']);
   // The break-glass token names nobody, and a sign-in is made by somebody.
   assert.equal((await core.dispatch({ verb: 'enginesignin', params: { member: 'debbie', engine: 'codex', action: 'start' }, preferHost: 'ops-box' })).error?.code, 'not_signed_in');
   assert.deepEqual(sent, []);
@@ -250,4 +248,51 @@ test('when an attempt ends the member’s custodians are told by name on their o
   // AND NOT THE FEED: nothing was written where every phone reads, and no code or page anywhere.
   assert.equal(core.recentEvents(null).length, before);
   assert.doesNotMatch(JSON.stringify(sends), /ABCD-EFGH|auth\.openai\.com|someone@example\.com|whatever the box wrote/);
+});
+
+test('an engine of one’s own is signed in with no member, for whoever asks, on a machine new enough, and the break-glass token names nobody', async () => {
+  const { core, sent, signin } = fleet([['ops-box', PROTOCOL_VERSION, ['claude-code', 'codex']], ['box-24', 24, ['claude-code', 'codex']]]);
+  const mine = (/** @type {string} */ host) => core.dispatch({ verb: 'enginesignin', params: { engine: 'codex', action: 'start' }, actor: dana.email, requester: dana, preferHost: host });
+  // Somebody with no member record, and custody that does not list them: neither decides a sign-in of their own.
+  core.memberCustody = new Map([['debbie', [eli.email]]]);
+  const own = await mine('ops-box');
+  assert.equal(own.ok, true, own.text);
+  assert.deepEqual(sent, [{ hostId: 'ops-box', verb: 'enginesignin', params: { engine: 'codex', action: 'start' } }]);
+  assert.equal(core.recentEvents(null).find((/** @type {any} */ e) => e.verb === 'enginesignin')?.text, 'dana@example.com asked for enginesignin start of codex for themselves');
+  // A box under 25 would refuse it as a request missing its member: said by name, and not sent.
+  const old = await mine('box-24');
+  assert.deepEqual([old.error?.code, old.text], ['host_outdated', 'box-24 is too old to sign in an engine of your own. It speaks protocol 24, and this needs 25. Update fleetwright on box-24, or pick another machine.']);
+  // A member's is still taken there, as it was.
+  assert.equal((await signin('box-24')).ok, true);
+  const nobody = await core.dispatch({ verb: 'enginesignin', params: { engine: 'codex', action: 'start' }, preferHost: 'ops-box' });
+  assert.deepEqual([nobody.error?.code, nobody.text], ['not_signed_in', 'Signing in an engine of your own needs a signed-in identity: it is kept for the person who signs it in. Name a member to sign one in for it.']);
+  assert.deepEqual(sent.map((s) => s.hostId), ['ops-box', 'box-24']);
+});
+
+test('a person’s own sign-in is shown to that person alone, the admin included, from a box that speaks 25 and may act for them', () => {
+  const { core } = fleet([['ops-box', PROTOCOL_VERSION, ['claude-code', 'codex']], ['box-24', 24, ['claude-code', 'codex']]]);
+  core.registry.connect('elis-box', () => {}, { actsFor: eli.email });
+  const at = Date.UTC(2026, 11, 3, 9);
+  // What a box writes for a person: `person.` and the first sixteen hex digits of the SHA-256 of their address.
+  const tagOf = (/** @type {string} */ email) => `person.${createHash('sha256').update(email).digest('hex').slice(0, 16)}`;
+  const said = [
+    { member: 'debbie', engine: 'codex', since: at },
+    { owner: tagOf(dana.email), engine: 'codex', since: at + 1 },
+    { owner: tagOf(eli.email), engine: 'opencode', since: at + 2, who: { email: eli.email } },
+    { owner: tagOf(dana.email), engine: 'claude-code', since: at },
+  ];
+  const health = (/** @type {number} */ protocol) => ({ hub: { reachable: true }, protocol, maxSessions: 5, running: 0, free: 5, labels: [], sandboxed: true, sessions: [], engines: ['claude-code', 'codex'], engineSignins: said });
+  for (const id of ['ops-box', 'box-24', 'elis-box']) core.registry.recordHealth(id, health(id === 'box-24' ? 24 : PROTOCOL_VERSION));
+  core.memberCustody = new Map([['debbie', [eli.email]]]);
+  const seenBy = (/** @type {any} */ who) => Object.fromEntries(core.snapshot(who).hosts.map((/** @type {any} */ h) => [h.hostId, h.health?.engineSignins]));
+  // The admin: every member's, and only their own of the people's, shaped as the box shaped it.
+  assert.deepEqual(seenBy(eli), {
+    'ops-box': [{ member: 'debbie', engine: 'codex', since: at }, { owner: tagOf(eli.email), engine: 'opencode', since: at + 2 }],
+    'box-24': [{ member: 'debbie', engine: 'codex', since: at }],
+    'elis-box': [{ member: 'debbie', engine: 'codex', since: at }, { owner: tagOf(eli.email), engine: 'opencode', since: at + 2 }],
+  });
+  // Dana: her own, from the box that acts for her, and nothing from a box older than 25 or one Eli enrolled.
+  assert.deepEqual(seenBy(dana), { 'ops-box': [{ owner: tagOf(dana.email), engine: 'codex', since: at + 1 }], 'box-24': [], 'elis-box': [] });
+  // The break-glass token names nobody, and is shown no person's.
+  assert.deepEqual(seenBy(null)['ops-box'], [{ member: 'debbie', engine: 'codex', since: at }]);
 });

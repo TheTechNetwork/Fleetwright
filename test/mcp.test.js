@@ -900,10 +900,12 @@ test('a box’s labels reach fleet_health as tags or not at all', async () => {
   assert.equal(text.includes('FLEET NOTICE'), false, text);
 });
 
-test('fleet_health names the API providers a machine’s operator turned on, and prints no line for a machine that named none', async () => {
-  // docs/api-engines.md, "Off until an operator says so, per provider": an
-  // engine that bills an API key goes only to a machine that names its
-  // provider, so an agent choosing a machine has to be able to read which.
+test('fleet_health names the API providers a machine runs, and prints no line for a machine that named none', async () => {
+  // docs/api-engines.md, "On wherever OpenCode runs, and narrowed per
+  // provider": an engine that bills an API key goes only to a machine that
+  // names its provider, which is every one running OpenCode less what that
+  // machine turned off, so an agent choosing a machine has to be able to
+  // read which.
   const frame = (/** @type {unknown[]|undefined} */ apiProviders) => ({ ok: true, text: 'ok', health: { hub: { reachable: true }, maxSessions: 5, running: 0, free: 5, claudeAccounts: 1, labels: [], sessions: [], engines: ['claude-code', 'opencode'], ...(apiProviders ? { apiProviders } : {}) } });
   const said = async (/** @type {unknown[]|undefined} */ apiProviders) => {
     const { server, written } = serverWith(frame(apiProviders));
