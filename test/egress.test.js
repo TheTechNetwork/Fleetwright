@@ -286,7 +286,8 @@ test('the hosts an owner\'s engines reach go on their own proxy\'s list, and cha
   const s = stubPodman(t);
   const tag = (/** @type {string} */ who) => ownerTag(who);
   const allow = (/** @type {string} */ who) => readFileSync(path.join(s.cfg().stateDir, 'egress', tag(who), 'allow.list'), 'utf8');
-  const has = (/** @type {string} */ text, /** @type {string} */ host) => text.split('\n').includes(`^${host.replace(/\./g, '\\.')}$`);
+  // The line production writes for the host (allowListText), whole: every regex character escaped.
+  const has = (/** @type {string} */ text, /** @type {string} */ host) => text.split('\n').includes(allowListText([host]).trimEnd());
   const eli = await ensureEgress(s.cfg(), 'fleet:eli@example.com');
   const sam = await ensureEgress(s.cfg(), 'fleet:sam@example.com');
   const before = s.calls().length;
@@ -392,7 +393,7 @@ test('restoring a person’s sessions at boot starts their proxy once, with ever
   assert.equal(runs.length, 1, s.calls().join('\n'));
   assert.ok(!s.calls().some((c) => c.startsWith('rm -f agent-egress-proxy-')), 'and it was not replaced');
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
-  for (const host of ['chatgpt.com', 'openrouter.ai']) assert.ok(allow.includes(`^${host.replace(/\./g, '\\.')}$`), host);
+  for (const host of ['chatgpt.com', 'openrouter.ai']) assert.ok(allow.split('\n').includes(allowListText([host]).trimEnd()), host);
 });
 
 // TWO FIRST STARTS FOR ONE PERSON AT ONCE: one proxy, and both told where it
@@ -444,7 +445,7 @@ test('the hosts a caller gives as a function are worked out at that person’s t
   signingIn = ['codex'];
   await first;
   const r = await second;
-  assert.ok(r.hosts?.includes('chatgpt.com'), String(r.hosts));
+  assert.ok(listed(r.hosts, 'chatgpt.com'), String(r.hosts));
 });
 
 /** A session manager on the stub podman, on the engines image, with room whatever this machine's load. @param {import('node:test').TestContext} t @param {Record<string, any>} [over] */
