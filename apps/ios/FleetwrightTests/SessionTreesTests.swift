@@ -30,7 +30,7 @@ final class SessionTreesTests: XCTestCase {
                        "Sessions it starts run on what admins set for them now, and keep to it if that changes: Codex (house-model).")
         XCTAssertEqual(SessionTrees.signedRunsOn(""),
                        "Sessions it starts run on what admins set for them now, and keep to it if that changes: Claude Code with the model it picks.")
-        XCTAssertEqual(SessionTrees.fleetSays("claude-code"), "Sessions started by sessions run on Claude Code.")
+        XCTAssertEqual(SessionTrees.fleetSays("claude-code"), "Sessions started by sessions run on Claude Code. A change applies to leave given after it.")
         XCTAssertEqual(SessionTrees.fleetSays(nil),
                        "No admin has set this, so sessions started by sessions run on Claude Code with the model it picks.")
     }
@@ -75,7 +75,7 @@ final class SessionTreesTests: XCTestCase {
             SessionTrees.machineSays(try JSONDecoder().decode(Fleet.HostHealth.self, from: Data(json.utf8)).spawnEngines)
         }
         XCTAssertEqual(try says(#"{"protocol":26,"startsSessions":true,"spawnEngines":"codex=house-model"}"#),
-                       "Sessions started by sessions that land on this machine run on Codex (house-model), as its admins set.")
+                       "Sessions started by sessions that land on this machine run only on Codex (house-model), as its admins set.")
         XCTAssertEqual(try says(#"{"protocol":26,"startsSessions":true,"spawnEngines":""}"#),
                        "Not set on this machine, so the fleet’s setting applies.")
         XCTAssertEqual(try says(#"{"protocol":26,"startsSessions":true,"spawnEngines":null}"#),

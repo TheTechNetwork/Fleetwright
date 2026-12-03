@@ -3260,10 +3260,10 @@ struct Fleet {
         let engines: String?
         let updatedBy: String?
         let updatedAt: Double?
+        /// The fleet's sentence for it. The page says its own (SessionTrees.fleetSays),
+        /// which adds that a change reaches only leave given after it; a
+        /// refusal's sentence is read from here.
         let text: String?
-
-        /// The fleet's own sentence, or the same one made here when it sent none.
-        var sentence: String { text.flatMap { $0.isBlank ? nil : $0 } ?? SessionTrees.fleetSays(engines) }
     }
 
     /// The fleet's setting, or nil when the fleet did not answer it: a fleet
