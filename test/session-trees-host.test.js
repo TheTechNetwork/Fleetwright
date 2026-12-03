@@ -225,13 +225,13 @@ test('a count file that cannot be read refuses every child rather than starting 
 });
 
 test('a child carries its place in the tree to the record, and the box’s own setting decides what it runs', async (t) => {
-  const { sidecar, stub, nina } = await box(t, { facts: { startsSessions: true, spawnEngines: 'claude-code=opus' } });
+  const { sidecar, stub, nina } = await box(t, { facts: { startsSessions: true, spawnEngines: 'claude-code=house-model' } });
   // The coordinator sent other engines: the box's admins' word wins.
   const r = await sidecar.handle(intent(child({ engines: 'codex' }), { delegation: await delegation(nina, spawnGrant()) }));
   assert.equal(r.ok, true, r.text);
   const sent = stub.bodies[0];
   assert.deepEqual([sent.tree, sent.treeDepth, sent.treeParent], [TREE, 1, ROOT]);
-  assert.equal(sent.memberEngines, 'claude-code=opus');
+  assert.equal(sent.memberEngines, 'claude-code=house-model');
 });
 
 test('a box that cannot read what its admins set starts no child, and its health says cannot tell', async (t) => {
@@ -283,16 +283,16 @@ test('/boxengines --spawn-engines= sets, reads back after a restart, and clears 
   const stateDir = tempDir(t);
   const cfg = /** @type {any} */ ({ stateDir, sandbox: true, sandboxHookSocket: true, sandboxImage: 'ghcr.io/example/fleetwright-session:engines', sandboxImagePinned: false, engines: [], apiProviders: [] });
   const run = (/** @type {string} */ line) => dispatch(/** @type {any} */ ({ cfg, sessions: {}, login: {}, actor: 'web' }), line);
-  const set = await run('/boxengines --spawn-engines=claude-code=opus,codex');
+  const set = await run('/boxengines --spawn-engines=claude-code=house-model,codex');
   assert.equal(set.ok, true, set.text);
-  assert.equal(/** @type {any} */ (set).spawnEngines, 'claude-code=opus,codex');
+  assert.equal(/** @type {any} */ (set).spawnEngines, 'claude-code=house-model,codex');
   assert.equal(statSync(path.join(stateDir, 'spawn-engines')).mode & 0o777, 0o644);
   // Read again by a fresh command, as after the hub restarts.
-  assert.equal(/** @type {any} */ (await run('/boxengines')).spawnEngines, 'claude-code=opus,codex');
+  assert.equal(/** @type {any} */ (await run('/boxengines')).spawnEngines, 'claude-code=house-model,codex');
   const bad = await run('/boxengines --spawn-engines=nonsense');
   assert.equal(bad.ok, false);
   assert.match(bad.text, /Nothing was changed\.$/);
-  assert.equal(/** @type {any} */ (bad).spawnEngines, 'claude-code=opus,codex', 'a bad line changed nothing');
+  assert.equal(/** @type {any} */ (bad).spawnEngines, 'claude-code=house-model,codex', 'a bad line changed nothing');
   const cleared = await run('/boxengines --spawn-engines=');
   assert.equal(/** @type {any} */ (cleared).spawnEngines, '');
   // Unreadable is null, never "not set".
