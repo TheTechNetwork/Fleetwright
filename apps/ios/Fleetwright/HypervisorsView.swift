@@ -22,18 +22,14 @@ import SwiftUI
 /// row (ListRow) on the page's ground with a hairline between. It was a card
 /// of one shape for every hypervisor, the usable as heavy as the broken.
 ///
-/// A SANDBOX PROVIDER IS LISTED HERE TOO (docs/api-engines.md), because this
-/// is the page of places a machine can be made. Its row is the same shape
-/// and says what it is: the provider's name where a hypervisor has its
-/// address, and "Sandbox provider" where one says its kind. Adding one is a
-/// row of its own under Add a hypervisor: it is a key and a list of
-/// templates, and nothing is found at an address.
-///
-/// SO IS ONE OF YOUR OWN MACHINES THAT MAKES MACHINES (docs/api-engines.md,
-/// "A machine on a box of your own"), by its own name and as "One of your
-/// machines". Nothing here adds one or takes one away: its operator turns
-/// it on, on that machine. While it has no image to offer, its row says why
-/// in the machine's own sentence, where another row has its one status.
+/// ONE OF YOUR OWN MACHINES THAT MAKES MACHINES IS LISTED HERE TOO
+/// (docs/api-engines.md, "A machine on a box of your own"), because this is
+/// the page of places a machine can be made. Its row is the same shape and
+/// says what it is: the machine's own name where a hypervisor has its
+/// address, and "One of your machines" where one says its kind. Nothing here
+/// adds one or takes one away: its operator turns it on, on that machine.
+/// While it has no image to offer, its row says why in the machine's own
+/// sentence, where another row has its one status.
 struct HypervisorsView: View {
     let settings: Settings
 
@@ -56,10 +52,10 @@ struct HypervisorsView: View {
         for pool in held where !all.contains(where: { !$0.proxmox && $0.address == pool.address }) {
             all.append(Row(address: pool.address, proxmox: false, fleet: nil, onPhone: true))
         }
-        // A SANDBOX PROVIDER IS NEVER A POOL OF THIS PHONE'S, whatever its
-        // address reads as, so it joins the list after the pools are
+        // ONE OF YOUR OWN MACHINES IS NEVER A POOL OF THIS PHONE'S, whatever
+        // its address reads as, so it joins the list after the pools are
         // matched: its page is what the fleet saw and nothing else.
-        all += (fleet ?? []).filter(\.onSandbox).map { h in Row(address: h.address, proxmox: false, fleet: h, onPhone: false) }
+        all += (fleet ?? []).filter(\.onOwnBox).map { h in Row(address: h.address, proxmox: false, fleet: h, onPhone: false) }
         return all.sorted { ($0.order, $0.address) < ($1.order, $1.address) }
     }
 
@@ -68,21 +64,19 @@ struct HypervisorsView: View {
         let proxmox: Bool
         let fleet: Fleet.Hypervisor?
         let onPhone: Bool
-        var id: String { "\(sandbox ? "sandbox" : proxmox ? "proxmox" : "xo") \(address)" }
+        var id: String { "\(ownBox ? "sandbox" : proxmox ? "proxmox" : "xo") \(address)" }
 
-        /// A sandbox provider, which only the fleet reports: a phone holds
-        /// no pool of one.
-        var sandbox: Bool { fleet?.onSandbox == true }
-        /// One of your own machines that makes machines, which the fleet
-        /// lists as a place of the same kind and which is no provider.
+        /// One of your own machines that makes machines, which only the
+        /// fleet reports (a phone holds no pool of one) and lists as a
+        /// place of the kind `sandbox`.
         var ownBox: Bool { fleet?.onOwnBox == true }
-        /// Xen Orchestra pools first, then clusters, then providers.
-        var order: Int { sandbox ? 2 : proxmox ? 1 : 0 }
-        /// What the row is called: a hypervisor by its address, a provider
-        /// by its name, since "e2b" is nobody's address.
-        var title: String { sandbox ? (fleet?.provider ?? address) : address }
+        /// Xen Orchestra pools first, then clusters, then your own machines.
+        var order: Int { ownBox ? 2 : proxmox ? 1 : 0 }
+        /// What the row is called: a hypervisor by its address, one of your
+        /// own machines by its name, which is how you know it.
+        var title: String { ownBox ? (fleet?.provider ?? address) : address }
         /// Which kind it is, in the words a person knows it by.
-        var kindName: String { ownBox ? SandboxWords.ownKind : sandbox ? SandboxWords.kind : proxmox ? "Proxmox VE" : "Xen Orchestra" }
+        var kindName: String { ownBox ? SandboxWords.ownKind : proxmox ? "Proxmox VE" : "Xen Orchestra" }
         /// WHY ONE OF YOUR OWN MACHINES HAS NO IMAGE TO OFFER, in that
         /// machine's words: it is building one, the build failed, or its hub
         /// did not answer. It says so while it is reached as well, so this
@@ -148,18 +142,6 @@ struct HypervisorsView: View {
                 AddHypervisorChoiceView(settings: settings)
             } label: {
                 Label("Add a hypervisor", systemImage: "plus")
-                    .fleetType(.body)
-                    .foregroundStyle(Design.Palette.accent)
-                    .frame(minHeight: 44)
-            }
-            .fleetRow()
-            // AND A SANDBOX PROVIDER, which is a key and its templates
-            // rather than an address to look at. The same row opens the
-            // kept one, to replace or forget it.
-            NavigationLink {
-                SandboxProviderView(settings: settings)
-            } label: {
-                Label("Add a sandbox provider", systemImage: "plus")
                     .fleetType(.body)
                     .foregroundStyle(Design.Palette.accent)
                     .frame(minHeight: 44)
@@ -306,16 +288,12 @@ struct HypervisorsView: View {
 ///
 /// MOTION: the router words and the verdict crossfade, which is all that moves.
 ///
-/// A SANDBOX PROVIDER'S PAGE IS THE SAME ONE WITH LESS ON IT: the sentence,
-/// how many templates and machines, and each machine of yours that was
-/// given its key with whether it reached the provider. It has no pools, no
-/// version, no edge router and no machine of its own, and nothing here sets
-/// one up: its key is replaced where it was added.
-///
-/// ONE OF YOUR OWN MACHINES HAS THAT SHORT PAGE TOO, with images where a
-/// provider has templates and one line saying whose switch it is. It offers
-/// nothing: there is no key to replace or forget, and this app cannot turn
-/// it on or off.
+/// ONE OF YOUR OWN MACHINES THAT MAKES MACHINES HAS THE SAME PAGE WITH LESS
+/// ON IT: the sentence, how many images and machines, each machine of yours
+/// that looked with whether it reached the place, and one line saying whose
+/// switch it is. It has no pools, no version, no edge router and no machine
+/// of its own, and it offers nothing: there is no key to replace or forget,
+/// and this app cannot turn it on or off.
 struct HypervisorPageView: View {
     let settings: Settings
     let row: HypervisorsView.Row
@@ -404,7 +382,7 @@ struct HypervisorPageView: View {
                     .fleetType(.label)
                     .foregroundStyle(Design.Palette.inkDim)
             }
-            if !row.proxmox && !row.sandbox && !row.onPhone {
+            if !row.proxmox && !row.ownBox && !row.onPhone {
                 Text(HypervisorWords.xoElsewhere)
                     .fleetType(.label)
                     .foregroundStyle(Design.Palette.inkDim)
@@ -439,8 +417,9 @@ struct HypervisorPageView: View {
     }
 
     private var asksEdges: Bool {
-        // A provider has no edge router to read, so none is asked after.
-        if row.sandbox { return false }
+        // One of your own machines has no edge router to read, so none is
+        // asked after.
+        if row.ownBox { return false }
         if row.proxmox, case .none? = row.fleet?.edge { return false }
         return true
     }
@@ -949,10 +928,9 @@ enum HypervisorWords {
             case nil: break
             }
         }
-        // A provider has templates where a hypervisor has images, and so
-        // has one of your own machines: what it makes a machine from is an
-        // image it built, and nobody's template.
-        if let n = h.images { lines.append(h.onSandbox && !h.onOwnBox ? SandboxWords.templates(n) : n == 1 ? "1 image" : "\(n) images") }
+        // One of your own machines has images as a hypervisor does: what it
+        // makes a machine from is an image it built.
+        if let n = h.images { lines.append(n == 1 ? "1 image" : "\(n) images") }
         if let n = h.machines { lines.append(n == 1 ? "1 machine made on it" : "\(n) machines made on it") }
         return lines
     }

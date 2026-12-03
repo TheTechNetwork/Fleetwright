@@ -25,16 +25,13 @@ import SwiftUI
 /// WHAT IT DID ON THE NETWORK is the hypervisor's count at its interfaces,
 /// which a session on the machine cannot change: how much, not where to.
 ///
-/// A MACHINE RENTED FROM A SANDBOX PROVIDER (docs/api-engines.md) has a
-/// shorter page: whose cloud it is on, its state, when it ends, and the two
-/// things that can be done to it, more time and ending it. It has no
-/// console, no address, no restart and no size: the machine that made it
-/// refuses each in words, so none is drawn (C-2).
-///
-/// A CONTAINER ON ONE OF YOUR OWN MACHINES (the same document, part three)
-/// has that shorter page with other words: it is not rented and nobody else
-/// can read it, more time is added to its end and not counted from now, and
-/// one line says what it would need a hypervisor for.
+/// A CONTAINER ON ONE OF YOUR OWN MACHINES (docs/api-engines.md, "A machine
+/// on a box of your own") has a shorter page: which machine it is on, its
+/// state, when it ends, and the two things that can be done to it, more
+/// time and ending it. It has no console, no address, no restart and no
+/// size: the machine that made it refuses each in words, so none is drawn
+/// (C-2), and one line says what it would need a hypervisor for. More time
+/// is added to its end, and each choice says how much more.
 struct VMMachineView: View {
     let settings: Settings
     let name: String
@@ -64,9 +61,9 @@ struct VMMachineView: View {
     var body: some View {
         Form {
             if let machine {
-                if machine.onSandbox {
-                    rentedFacts(machine)
-                    rentedWork(machine)
+                if machine.onOwnBox {
+                    ownFacts(machine)
+                    ownWork(machine)
                 } else {
                     facts(machine)
                     traffic(machine)
@@ -108,10 +105,10 @@ struct VMMachineView: View {
         case .restart?: return "Restart \(name)? A session running on it ends."
         case .resize?: return "Restart \(name) with the new size? A session running on it ends."
         case .end?:
-            // A rented machine has no disk of yours to speak of: the
-            // provider removes it, and what was on it goes with it. So does
-            // the machine a container is on, which is named the same way.
-            if let machine, machine.onSandbox { return "End \(name) now? \(machine.providerName) removes it, and anything on it is lost." }
+            // A container has no disk of a hypervisor's to speak of: the
+            // machine it is on removes it, by name, and what was on it goes
+            // with it.
+            if let machine, machine.onOwnBox { return "End \(name) now? \(machine.providerName) removes it, and anything on it is lost." }
             return "End \(name) now? It is stopped and removed with its disk, and anything on it is lost."
         case nil: return ""
         }
@@ -143,13 +140,13 @@ struct VMMachineView: View {
         }
     }
 
-    // MARK: A rented machine
+    // MARK: A container on one of your own machines
 
-    /// What a rented machine is: whose cloud it is on, the template it was
-    /// made from, its state and when it ends. Nothing else is reported of
-    /// one, and nothing else is drawn.
+    /// What a container is: which of your machines it is on, the image it
+    /// was made from, its state and when it ends. Nothing else is reported
+    /// of one, and nothing else is drawn.
     @ViewBuilder
-    private func rentedFacts(_ m: Fleet.VMMachine) -> some View {
+    private func ownFacts(_ m: Fleet.VMMachine) -> some View {
         Section {
             fact("On", m.providerName)
             fact("State", vmStateWords(m.state), tone: m.state == "Running" ? Design.Palette.ok : Design.Palette.attention)
@@ -158,30 +155,25 @@ struct VMMachineView: View {
         } header: {
             SectionHead("This machine")
         } footer: {
-            // ONE OF YOUR OWN MACHINES IS NOBODY'S CLOUD: what it is, and
-            // then, quietly, what it is not, where a machine on your
-            // hypervisor would have the controls.
+            // What it is, and then, quietly, what it is not, where a
+            // machine on your hypervisor would have the controls.
             VStack(alignment: .leading, spacing: Design.Space.hair) {
-                Text(m.onOwnBox ? SandboxWords.ownMachineFooter(m.providerName) : SandboxWords.machineFooter(m.providerName))
-                if m.onOwnBox {
-                    Text(SandboxWords.ownNeedsHypervisor)
-                }
+                Text(SandboxWords.ownMachineFooter(m.providerName))
+                Text(SandboxWords.ownNeedsHypervisor)
             }
         }
     }
 
-    /// More time and End, and nothing else. The provider counts a new time
-    /// from now, so each choice says when it would end and not how much is
-    /// added, and the footer says who is counting. One of your own machines
-    /// adds the minutes to the end a container already had, so there each
-    /// choice says how much more.
+    /// More time and End, and nothing else. The machine a container is on
+    /// adds the minutes to the end it already had, so each choice says how
+    /// much more, and the footer says so.
     @ViewBuilder
-    private func rentedWork(_ m: Fleet.VMMachine) -> some View {
+    private func ownWork(_ m: Fleet.VMMachine) -> some View {
         Section {
             Menu("More time") {
-                Button(m.onOwnBox ? "30 more minutes" : "30 minutes from now") { Task { await act("extend", minutes: 30) } }
-                Button(m.onOwnBox ? "1 more hour" : "1 hour from now") { Task { await act("extend", minutes: 60) } }
-                Button(m.onOwnBox ? "2 more hours" : "2 hours from now") { Task { await act("extend", minutes: 120) } }
+                Button("30 more minutes") { Task { await act("extend", minutes: 30) } }
+                Button("1 more hour") { Task { await act("extend", minutes: 60) } }
+                Button("2 more hours") { Task { await act("extend", minutes: 120) } }
             }
             .disabled(busy)
             .frame(minHeight: 44)
@@ -198,7 +190,7 @@ struct VMMachineView: View {
         } header: {
             SectionHead("Work it")
         } footer: {
-            Text(m.onOwnBox ? SandboxWords.ownTimeFooter : SandboxWords.timeFooter(m.providerName))
+            Text(SandboxWords.ownTimeFooter)
         }
     }
 

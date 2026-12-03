@@ -564,12 +564,10 @@ struct StartSheet: View {
                                 // machines: up in a minute or two, and billed to
                                 // nobody. Asked for: "Still can't run sessions on it".
                                 //
-                                // A TEMPLATE AT A SANDBOX PROVIDER is among
-                                // them, said by whose cloud it is on
+                                // AN IMAGE ON ONE OF YOUR OWN MACHINES is
+                                // among them, said by that machine's name
                                 // (`sandboxLabel`): none is ever kept ready,
                                 // so only the others can say "ready now".
-                                // An image on one of your own machines is
-                                // said the same way, by that machine's name.
                                 ForEach(images) { image in
                                     Text(standby?.template == image.template && (standby?.ready ?? 0) > 0 ? "\(image.label), ready now" : image.sandboxLabel ?? image.label)
                                         .tag(vmImageTag + image.template)
@@ -666,12 +664,11 @@ struct StartSheet: View {
                             Text(Self.labFooter(open: vmLab == "open"))
                                 .fleetType(.label)
                                 .foregroundStyle(Design.Palette.inkDim)
-                        } else if let rented = chosenImage, rented.onSandbox {
-                            // A RENTED MACHINE, said as one before it is
-                            // made: whose cloud it is on, and that it ends.
-                            // A CONTAINER ON ONE OF YOUR OWN MACHINES is not
-                            // rented and is on nobody's cloud, and says so.
-                            Text(rented.onOwnBox ? SandboxWords.ownMachine(rented.whereWord) : SandboxWords.rented(rented.whereWord))
+                        } else if let own = chosenImage, own.onOwnBox {
+                            // A CONTAINER ON ONE OF YOUR OWN MACHINES, said
+                            // as one before it is made: which machine, and
+                            // that it ends with everything on it.
+                            Text(SandboxWords.ownMachine(own.whereWord))
                                 .fleetType(.label)
                                 .foregroundStyle(Design.Palette.inkDim)
                         } else if chosenPlatform == "vm" {
@@ -732,32 +729,25 @@ struct StartSheet: View {
                 // runner repository's API key, and with neither it refuses the
                 // session. Nothing said so until after the machine had booted.
                 //
-                // NOT FOR A RENTED MACHINE (docs/api-engines.md): one at a
-                // sandbox provider is handed no sign-in after it is made and
-                // runs on what its template was given, so a Claude login
-                // kept here would not reach it, and "can't start" would be a
-                // claim this page cannot make.
-                //
-                // ASKED FOR A MACHINE ON ONE OF YOUR OWN, which is handed
-                // your sign-in when it joins as a VM on your hypervisor is:
-                // with none kept its session can't start, and this says so.
-                if chosenImage?.onSandbox != true || chosenImage?.onOwnBox == true {
-                    if chosenPlatform != nil, claude == .missing || claude == .needsGitHub {
-                        Section {
-                            // "May not" for a runner, which can fall back on the
-                            // runner repository's API key; "can't" for a machine
-                            // from your hypervisor, which has nothing to fall back
-                            // on. The fallback itself is Set up Claude's to explain.
-                            Text(chosenImage != nil
-                                 ? "Set up Claude first, or this session can't start."
-                                 : "Set up Claude first, or this session may not start.")
-                                .fleetType(.bodySmall)
-                                .foregroundStyle(Design.Palette.attention)
-                            // Quiet here: Start is this page's one filled button.
-                            ClaudeSetup(settings: settings, primary: false) { claude = .kept }
-                        } header: {
-                            SectionHead("Claude")
-                        }
+                // ASKED FOR EVERY NEW MACHINE, one on one of your own machines
+                // included: it is handed your sign-in when it joins, as a VM
+                // on your hypervisor is, so with none kept its session can't
+                // start, and this says so.
+                if chosenPlatform != nil, claude == .missing || claude == .needsGitHub {
+                    Section {
+                        // "May not" for a runner, which can fall back on the
+                        // runner repository's API key; "can't" for a machine
+                        // from an image, which has nothing to fall back on.
+                        // The fallback itself is Set up Claude's to explain.
+                        Text(chosenImage != nil
+                             ? "Set up Claude first, or this session can't start."
+                             : "Set up Claude first, or this session may not start.")
+                            .fleetType(.bodySmall)
+                            .foregroundStyle(Design.Palette.attention)
+                        // Quiet here: Start is this page's one filled button.
+                        ClaudeSetup(settings: settings, primary: false) { claude = .kept }
+                    } header: {
+                        SectionHead("Claude")
                     }
                 }
 
