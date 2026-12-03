@@ -74,7 +74,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { log } from '../log.js';
-import { ENGINES, SIGNIN_ENGINES } from '../fleet/protocol/engines.js';
+import { ENGINES, SIGNIN_ENGINES, hostsFor } from '../fleet/protocol/engines.js';
 import { MEMBER_ID_RE, accountOfMember, memberOfAccount } from '../fleet/protocol/members.js';
 import { emailFromActor, normaliseEmail, ownerTag } from './accounts.js';
 import { whyNotRun } from './engine-box.js';
@@ -811,7 +811,11 @@ export class EngineSignins {
     if (!sandboxImageExists(this.cfg)) {
       return refuse('no_image', `${box} has not fetched its session image yet, so there is nothing to run the sign-in in. Start a session there first, then ask again.`);
     }
-    const way = await ensureEgress(this.cfg, a.account);
+    // With the hosts this engine's sign-in reaches (protocol/engines.js
+    // hostsFor), KEEPING what the owner's proxy already lets through: this
+    // knows nothing of their running sessions, and must not take one's
+    // provider off the list it was started with.
+    const way = await ensureEgress(this.cfg, a.account, { hosts: hostsFor([a.engine]), keep: true });
     if (!way.ok) return refuse('no_egress', `${box} could not prepare ${whose(a.member)} way out to the provider: ${inside(oneLine(way.message) ?? 'no reason given')}.`);
     return { ok: /** @type {const} */ (true), route: way };
   }

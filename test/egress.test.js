@@ -1,5 +1,5 @@
-// The egress allowlist: an internal network per person, one proxy, and the
-// hosts it lets through.
+// The egress allowlist: an internal network per person, a proxy per person,
+// and the hosts each lets through.
 //
 //   node --test test/
 //
@@ -7,9 +7,9 @@
 // that would prove the routing does not run in CI, and src/core/egress.js
 // says so. What is pinned here is what a box on the allowlist ASKS podman
 // for — an internal network for each person with a subnet of its own, a
-// proxy on every one of them and on the default network, each session put on
-// its owner's network and told that proxy and nothing else — and that the
-// four hosts the CLI cannot work without are on every list.
+// proxy of their own on it and on the default network, with their own list,
+// each session put on its owner's network and told that proxy and nothing
+// else — and that the four hosts the CLI cannot work without are on every list.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,8 +26,11 @@ import {
   ensureEgress,
   REQUIRED_HOSTS,
   PROXY_CONTAINER,
+  proxyContainerFor,
   CONFIG_LABEL,
 } from '../src/core/egress.js';
+import { ownerTag } from '../src/core/accounts.js';
+import { hostsFor } from '../src/fleet/protocol/engines.js';
 import { buildCommand } from '../src/core/claude.js';
 
 /** Is this exact name on the list? Whole-string membership, never a substring:
@@ -166,22 +169,23 @@ case "$1 $2" in
     if cat ${net}/* | grep -qxF "$subnet "; then echo "Error: subnet $subnet is already used on the host or by another config" >&2; exit 125; fi
     echo "$subnet " > "${net}/$last"; exit 0 ;;
   "network ls") ls ${net}; exit 0 ;;
-  "network connect") echo "$5" >> ${dir}/proxy.nets; exit 0 ;;
+  "network disconnect") exit 0 ;;
   "image inspect") ${imageExists ? 'exit 0' : `grep -q '^build' ${log} && exit 0; exit 1`} ;;
-  "container inspect") [ -f ${dir}/proxy.label ] || exit 125; printf 'true|%s|%s\\n' "$(cat ${dir}/proxy.label)" "$(tr '\\n' ' ' < ${dir}/proxy.nets)"; exit 0 ;;
+  "container inspect") [ -f "${dir}/c-$last.label" ] || exit 125; printf 'true|%s\\n' "$(cat "${dir}/c-$last.label")"; exit 0 ;;
 esac
 case "$1" in
   run)
-    prev=""; : > ${dir}/proxy.nets
+    prev=""; name=""; label=""
     for a; do
       case "$prev" in
-        --label) echo "\${a#*=}" > ${dir}/proxy.label ;;
-        --network) echo "\${a%%:*}" >> ${dir}/proxy.nets ;;
+        --name) name=$a ;;
+        --label) label="\${a#*=}" ;;
       esac
       prev=$a
     done
+    echo "$label" > "${dir}/c-$name.label"
     exit 0 ;;
-  rm) rm -f ${dir}/proxy.label ${dir}/proxy.nets; exit 0 ;;
+  rm) rm -f "${dir}/c-$last.label"; exit 0 ;;
 esac
 exit 0
 `,
@@ -210,34 +214,39 @@ exit 0
   };
 }
 
-test('a first start creates the person\'s network and runs the proxy on it and the default network at a fixed address', async (t) => {
+test('a first start creates the person\'s network and runs their own proxy on it and the default network at a fixed address', async (t) => {
   const s = stubPodman(t);
   const r = await ensureEgress(s.cfg(), 'fleet:eli@example.com');
   assert.equal(r.ok, true, r.message);
   assert.match(String(r.network), /^agent-egress-[0-9a-f]{16}$/, 'named for the person without spelling out who they are');
   assert.equal(r.proxy, '10.89.201.2:3128');
+  const tag = ownerTag('eli@example.com');
   const calls = s.calls();
   assert.ok(calls.includes(`network create --internal --subnet 10.89.201.0/24 ${r.network}`), calls.join('\n'));
+  // The shared proxy from before is taken off this person's network, so their own takes the address.
+  assert.ok(calls.includes(`network disconnect -f ${r.network} ${PROXY_CONTAINER}`), calls.join('\n'));
   const run = calls.find((c) => c.startsWith('run -d'));
   assert.ok(run, 'the proxy was started');
-  assert.match(run, new RegExp(`--name ${PROXY_CONTAINER}`));
+  assert.match(run, new RegExp(`--name ${proxyContainerFor('fleet:eli@example.com')} `));
+  assert.equal(proxyContainerFor('fleet:eli@example.com'), `agent-egress-proxy-${tag}`);
   assert.ok(run.includes(`--network ${r.network}:ip=10.89.201.2 `), 'the internal side, at the address sessions are told');
   assert.match(run, /--network podman/, 'and the default network, which is the only way out');
+  assert.equal(run.match(/--network /g)?.length, 2, 'and on no other person\'s network');
   assert.match(run, /--sysctl net\.ipv4\.ip_forward=0/, 'and it forwards nothing from one network to another');
   assert.match(run, new RegExp(`--label ${CONFIG_LABEL}=[0-9a-f]{16}`));
-  assert.match(run, /tinyproxy\.conf:\/etc\/tinyproxy\/tinyproxy\.conf:ro/);
-  assert.match(run, /allow\.list:\/etc\/tinyproxy\/allow\.list:ro/);
+  assert.match(run, new RegExp(`egress/${tag}/tinyproxy\\.conf:/etc/tinyproxy/tinyproxy\\.conf:ro`));
+  assert.match(run, new RegExp(`egress/${tag}/allow\\.list:/etc/tinyproxy/allow\\.list:ro`));
   assert.ok(!run.includes('--userns'), 'the proxy is the box\'s, not a session\'s');
   assert.ok(!calls.some((c) => c.startsWith('build')), 'the image was already there');
 
-  const conf = readFileSync(path.join(s.cfg().stateDir, 'egress', 'tinyproxy.conf'), 'utf8');
-  const allow = readFileSync(path.join(s.cfg().stateDir, 'egress', 'allow.list'), 'utf8');
+  const conf = readFileSync(path.join(s.cfg().stateDir, 'egress', tag, 'tinyproxy.conf'), 'utf8');
+  const allow = readFileSync(path.join(s.cfg().stateDir, 'egress', tag, 'allow.list'), 'utf8');
   assert.match(conf, /FilterDefaultDeny Yes/);
   const literal = (/** @type {string} */ h) => h.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
   for (const h of REQUIRED_HOSTS) assert.ok(listed(allow.split('\n'), `^${literal(h)}$`), h);
 });
 
-test('two people\'s sessions go on two networks, each told a proxy on its own, and joining the second restarts nothing (G9)', async (t) => {
+test('two people\'s sessions go on two networks, each told a proxy of their own, and the second starts nothing of the first\'s (G9)', async (t) => {
   const s = stubPodman(t);
   const cfg = s.cfg();
   const eli = await ensureEgress(cfg, 'fleet:eli@example.com');
@@ -260,34 +269,54 @@ test('two people\'s sessions go on two networks, each told a proxy on its own, a
   assert.equal(proxyOf(eliLine), `${proxyAddress(eliSubnet)}:3128`);
   assert.equal(proxyOf(samLine), `${proxyAddress(samSubnet)}:3128`);
 
-  // And the proxy is on both: started on the first, joined to the second at
-  // that address, without being replaced, so the first person's tunnels stay up.
-  const calls = s.calls();
-  assert.ok(calls.find((c) => c.startsWith('run -d'))?.includes(`--network ${eliNet}:ip=${proxyAddress(eliSubnet)} `));
-  assert.ok(calls.includes(`network connect --ip ${proxyAddress(samSubnet)} ${samNet} ${PROXY_CONTAINER}`), calls.join('\n'));
-  assert.equal(calls.filter((c) => c.startsWith('run ') || c.startsWith('rm ')).length, 1, 'one start, no restart');
+  // Two proxies, each on its own person's network: nothing joined across, nothing restarted.
+  const runs = s.calls().filter((c) => c.startsWith('run -d'));
+  assert.equal(runs.length, 2);
+  assert.ok(runs[0].includes(`--name ${proxyContainerFor('eli@example.com')} `) && runs[0].includes(`--network ${eliNet}:ip=${proxyAddress(eliSubnet)} `) && !runs[0].includes(String(samNet)));
+  assert.ok(runs[1].includes(`--name ${proxyContainerFor('sam@example.com')} `) && runs[1].includes(`--network ${samNet}:ip=${proxyAddress(samSubnet)} `) && !runs[1].includes(String(eliNet)));
+  assert.ok(!s.calls().some((c) => c.startsWith('network connect') || c.startsWith('rm ')), s.calls().join('\n'));
 });
 
-test('the same person reuses their network and an unchanged proxy; a changed allowlist puts the new proxy back on every network', async (t) => {
+// PER-OWNER LISTS (protocol 25, decision 4). The regressions: an engine's
+// hosts opened to everybody's sessions on the box; replacing one person's
+// proxy for their new list dropping another person's tunnels; and a sign-in
+// that knows nothing of running sessions taking their provider off the list.
+test('the hosts an owner\'s engines reach go on their own proxy\'s list, and changing it replaces their proxy alone', async (t) => {
   const s = stubPodman(t);
+  const tag = (/** @type {string} */ who) => ownerTag(who);
+  const allow = (/** @type {string} */ who) => readFileSync(path.join(s.cfg().stateDir, 'egress', tag(who), 'allow.list'), 'utf8');
+  const has = (/** @type {string} */ text, /** @type {string} */ host) => text.split('\n').includes(`^${host.replace(/\./g, '\\.')}$`);
   const eli = await ensureEgress(s.cfg(), 'fleet:eli@example.com');
   const sam = await ensureEgress(s.cfg(), 'fleet:sam@example.com');
   const before = s.calls().length;
 
   const again = await ensureEgress(s.cfg(), 'eli@example.com');
   assert.deepEqual([again.network, again.proxy], [eli.network, eli.proxy], 'an actor and the bare email are the same person');
-  const untouched = s.calls().slice(before);
-  assert.ok(!untouched.some((c) => /^(run|rm|network create|network connect) /.test(c)), `nothing made or restarted: ${untouched.join(' | ')}`);
+  assert.ok(!s.calls().slice(before).some((c) => /^(run|rm|network create|network connect) /.test(c)), 'nothing made or restarted');
 
-  const changed = await ensureEgress(s.cfg({ sandboxEgressAllow: ['pypi.org'] }), 'fleet:eli@example.com');
-  assert.equal(changed.ok, true, changed.message);
-  const after = s.calls().slice(before);
-  assert.ok(after.some((c) => c === `rm -f ${PROXY_CONTAINER}`), 'the old proxy goes');
-  const run = after.find((c) => c.startsWith('run -d'));
-  for (const r of [eli, sam]) {
-    assert.ok(run?.includes(`--network ${r.network}:ip=${String(r.proxy).split(':')[0]} `), `back on ${r.network} where its sessions were told: ${run}`);
+  // Eli starts a Codex session: Codex's hosts on Eli's list, and on nobody else's.
+  const codex = await ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: hostsFor([{ engine: 'codex' }]) });
+  assert.equal(codex.ok, true, codex.message);
+  for (const h of ['chatgpt.com', 'auth.openai.com']) {
+    assert.ok(has(allow('eli@example.com'), h), `${h} on Eli's list`);
+    assert.ok(!has(allow('sam@example.com'), h), `${h} on Sam's list too`);
   }
-  assert.match(readFileSync(path.join(s.cfg().stateDir, 'egress', 'allow.list'), 'utf8'), /^\^pypi\\\.org\$$/m);
+  const changed = s.calls().slice(before);
+  assert.ok(changed.includes(`rm -f ${proxyContainerFor('eli@example.com')}`), 'Eli\'s proxy is replaced');
+  assert.ok(!changed.some((c) => c.includes(proxyContainerFor('sam@example.com'))), 'Sam\'s is not touched');
+  assert.deepEqual([codex.network, codex.proxy], [eli.network, eli.proxy], 'at the same address, so running sessions still reach it');
+
+  // A sign-in for OpenCode KEEPS what Eli's list carries, and adds Copilot's host.
+  await ensureEgress(s.cfg(), 'eli@example.com', { hosts: hostsFor(['opencode']), keep: true });
+  for (const h of ['chatgpt.com', 'api.githubcopilot.com']) assert.ok(has(allow('eli@example.com'), h), h);
+  // A key provider's model reaches that provider, and not Copilot.
+  assert.deepEqual(hostsFor([{ engine: 'opencode', model: 'openrouter/model-a' }]), ['openrouter.ai']);
+
+  // The box's own list changing reaches each person's proxy as they next start.
+  const pypi = await ensureEgress(s.cfg({ sandboxEgressAllow: ['pypi.org'] }), 'fleet:sam@example.com');
+  assert.equal(pypi.ok, true, pypi.message);
+  assert.ok(has(allow('sam@example.com'), 'pypi.org'));
+  assert.deepEqual([pypi.network, pypi.proxy], [sam.network, sam.proxy]);
 });
 
 test('a box that already has the one shared network leaves it alone and counts past its subnet', async (t) => {

@@ -31,14 +31,14 @@ import { Profiles } from './profiles.js';
 import { boxSecretsFor } from './secret-store.js';
 import { readSessionLogs } from './logs.js';
 import { phaseFor, advancePhases } from './activity.js';
-import { ENGINES, DEFAULT_ENGINE, HANDS_ON, API_PROVIDERS, enginesOn, providerOf, turnFromHook, turnWords } from '../fleet/protocol/engines.js';
+import { ENGINES, DEFAULT_ENGINE, HANDS_ON, API_PROVIDERS, enginesOn, hostsFor, providerOf, turnFromHook, turnWords } from '../fleet/protocol/engines.js';
 import { signinOwnerOf } from './engine-signin.js';
 import { boxEngines, boxApiProviders, nextEngine, handoffNote, continuationMessage, HANDOFF_FILE, HANDOFF_TAIL } from './engine-box.js';
 import { writeFile, checkoutFacts, commitHandoff } from './files.js';
 import { SOCKET_FILE } from './hook-socket.js';
 import { ContextReader, cleanTranscriptPath } from './context-usage.js';
 import { SpentReader } from './spent.js';
-import { emailFromActor, normaliseEmail } from './accounts.js';
+import { emailFromActor, normaliseEmail, ownerTag } from './accounts.js';
 import { capacity, WARMUP_MS } from './capacity.js';
 import { boxAvailableBytes } from './box-memory.js';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
@@ -635,6 +635,24 @@ export class SessionManager {
   }
 
   /**
+   * The hosts one owner's engines reach (protocol/engines.js hostsFor): those
+   * of every session of theirs running on this box, and `also`, the one
+   * being started or resumed. What their proxy's list carries beside
+   * the box's own (egress.js, ensureEgress), so starting a Claude Code
+   * session does not take chatgpt.com away from their Codex session.
+   *
+   * @param {string|null} owner @param {Array<{ engine: string, model?: string }>|null} also
+   * @returns {string[]}
+   */
+  #engineHosts(owner, also) {
+    const tag = ownerTag(owner);
+    const theirs = this.registry.list()
+      .filter((r) => r.status === 'running' && ownerTag(r.createdBy ?? null) === tag)
+      .flatMap((r) => r.engines ?? []);
+    return hostsFor([...theirs, ...(also ?? [])]);
+  }
+
+  /**
    * @param {{ name: string, cwd: string, actor: string|null, resumeUuid: string|null, verb: string, choice?: 'summary'|'full'|null, skipPermissions?: boolean|null , title?: string|null, brief?: string|null, prompt?: string|null, profile?: string|null, secret?: string|null, tasked?: boolean, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, engineAt?: number, handedOn?: boolean, onRecord?: Record<string, string|null>|null }} opts
    *   `engines` and `engineAt` are the member's engines and which one this pane runs (docs/engines.md);
    *   `handedOn` is a launch that takes over from an engine that stopped;
@@ -695,7 +713,10 @@ export class SessionManager {
       // session put on its owner's internal network before the proxy is on it
       // has no route anywhere and sits at a sign-in that cannot complete.
       // No-op when egress is open.
-      const way = await ensureEgress(this.cfg, owner);
+      //
+      // WITH THE HOSTS ITS ENGINES REACH (protocol 25): what this owner's
+      // sessions here run, this one among them, on their own proxy's list.
+      const way = await ensureEgress(this.cfg, owner, { hosts: this.#engineHosts(owner, engines) });
       if (!way.ok) {
         this.registry.upsert(name, { status: 'error', detail: way.message ?? 'egress setup failed', cwd, ...creator });
         return { ok: false, message: `Could not prepare the egress proxy for "${name}": ${way.message}` };
@@ -1702,7 +1723,7 @@ export class SessionManager {
       try {
         // Its owner's way out first, as a launch does: after an upgrade from
         // one shared network, that person's network may not exist yet.
-        const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null) : null;
+        const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null, { hosts: this.#engineHosts(rec.createdBy ?? null, rec.engines ?? null) }) : null;
         if (way && !way.ok) {
           this.registry.upsert(rec.name, { status: 'error', resumeOnBoot: false, detail: `restore failed: ${way.message}` });
           skipped.push({ name: rec.name, why: way.message ?? 'egress setup failed' });
