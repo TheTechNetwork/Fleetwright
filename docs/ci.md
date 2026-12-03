@@ -12,7 +12,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `ci.yml` — `gate` (`CI passed`) | every push, PR and merge-queue run | none |
 | `ci.yml` — `checks` | the same, and `scripts/claude-dialog-check.mjs`: the Claude Code release the macOS hosts and the session image pin, read for the dialogs the fleet watches for; see [below](#the-pinned-claude-codes-dialogs) | none |
 | `ci.yml` — `checks`, unlisted dialogs | the same; advisory, never red: dialogs of the pinned Claude Code that `DIALOGS` does not list, read by the decision model; see [below](#unlisted-dialogs-read-by-a-model) | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_AI_TOKEN`; skips with a notice without them |
-| `ios.yml` — `build` | PRs touching `apps/ios` | **none** |
+| `ios.yml` — `build` | PRs touching `apps/ios`, the parity table, `ios.yml` or the scripts its jobs run; a PR or push that changes only the parity table runs only the Swift classes that read it, on a plain iPhone ([below](#app-store-connect--testflight)) | **none** |
 | `android.yml` — `debug` | PRs touching `apps/android` | none |
 | `worker.yml` — `check` | PRs touching the bundle (`worker/`, `src/fleet/`, `src/core/`) | none |
 | `worker.yml` — `container` | the same PRs, plus `scripts/container-smoke.sh` — builds `worker/Containerfile` under docker and drives it: pin, a real host enrolling, a restart, the state surviving it | none |
@@ -22,7 +22,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `image-size.yml` | every PR, measuring only the images its diff goes into (`scripts/image-size.mjs`, `imagesTouched`): builds each at the merge base and at the head, for linux/amd64, and writes what changed to one comment on the pull request, edited on every later push. The number is the image's file system unpacked (a tar of the built image), not the compressed download; a side that did not build is "cannot tell", never a size. Nothing is pushed or run, and it gates nothing. The machine image is measured when its Containerfile, entrypoint, `bin/`, the packager or the dependencies change, not for every source edit | none |
 | `worker.yml` — `deploy` | push to `main` | Cloudflare |
 | `android.yml` — `release` | published release | Android keystore |
-| `ios.yml` — `testflight` | published release | App Store Connect |
+| `ios.yml` — `testflight` | a push to `main` that changes the app since the last run that passed (`changes`, below), a published release, or by hand | App Store Connect |
 | `ios.yml` — `release-app-store` | **full** release (not a prerelease) | App Store Connect |
 | `ios-profile.yml` | manual (`workflow_dispatch`) | App Store Connect API key (`ASC_*`) |
 | `codeql.yml` | every push and PR, plus weekly | none |
@@ -87,8 +87,10 @@ exact shape a merge queue is for.
 **Do not require the app builds.** `ios.yml` filters at the trigger, so on a
 change outside `apps/ios` it reports *nothing* rather than *skipped* — a
 required check would wait on it forever. Making them requireable means the same
-`changes`-job treatment `worker.yml` got; until then they report on the pull
-request and a human reads them.
+`changes`-job treatment `worker.yml` got, with the trigger filter gone and a
+gate job; `ios.yml` has a `changes` job now, but it only narrows what a run
+does and the filter stays. Until then they report on the pull request and a
+human reads them.
 
 ## The tests only root can run
 
@@ -825,7 +827,34 @@ a build setting cannot override a value already baked into the plist. The
 symptom is quiet: TestFlight showed `1.0 (7)` while the project said 0.1.0 and
 the archive was passing 48 on the command line.
 
-**Internal TestFlight goes out on every commit to `main` that touches `apps/ios/**`.** The build number is
+**Internal TestFlight goes out on every commit to `main` that changes the app.**
+The path filter runs the workflow for more than the app — the parity table
+(`test/fixtures/parity/**`), `ios.yml` itself and the scripts its jobs run —
+because each of those has to run the build and the unit tests. None of them is
+in the binary. The `changes` job, first in the workflow, says what a run
+touched, and its summary on the run says what was skipped and why:
+
+| what changed | tests | TestFlight on a push to `main` |
+|---|---|---|
+| a file under `apps/ios` other than markdown | all of them, on the iPhone Duo when the image has one | uploads |
+| `ios.yml` or a script its jobs run | all of them | skipped |
+| only `test/fixtures/parity/**` | only the classes that read it (`PARITY_TESTS` in the workflow), on a plain iPhone, with no separate build step | skipped |
+
+The narrowed run saves the Duo's four-to-six-minute boot and one of the two
+builds; the tests are hosted in the app, so the app is still built once.
+`test/parity-fixtures.test.js` fails when a Swift test reads the table and its
+class is not on the list.
+
+A pull request is compared with its merge base. A push is compared with the
+last commit on `main` this workflow passed on — not with the push's `before`,
+because a pending run on `main` is dropped when a newer one arrives, and its
+app change must still reach testers and a full test run. Anything uncertain
+runs everything and uploads: no run has passed yet, the last one is not in this
+commit's history after a force push, the API or git did not answer, or
+`changes` failed. A release and a manual run always do everything; run the
+workflow by hand to upload a build `changes` skipped.
+
+The build number is
 `github.run_number`, because App Store Connect refuses a build number it has
 already seen for a version — `project.yml`'s `CURRENT_PROJECT_VERSION: "1"`
 would have allowed exactly one upload, ever. The *version* still comes from
@@ -843,7 +872,7 @@ are notified by App Store Connect as usual.
 
 | audience | when | what happens |
 |---|---|---|
-| **internal** | every commit to `main` touching `apps/ios/**` | assigned to the internal group, available immediately |
+| **internal** | every commit to `main` that changes the app (above) | assigned to the internal group, available immediately |
 | **external** | any **published GitHub release**, prereleases included | assigned to the external group, then submitted for Beta App Review |
 | **the App Store** | only a **full release** (prerelease box clear) | App Store version created, build attached, submitted for App Review |
 

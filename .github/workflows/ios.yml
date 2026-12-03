@@ -5,6 +5,12 @@ on:
   # filter stays: a commit touching only the coordinator or the docs produces
   # a byte-identical binary, so uploading it spends a macOS build and a build
   # number to give testers the same app twice.
+  #
+  # THE FILTER DECIDES WHETHER THE TESTS RUN, NOT WHETHER TESTERS GET A BUILD.
+  # It names paths outside apps/ios on purpose (the parity table, this file,
+  # the scripts), and every one of them has to run the build and the unit
+  # tests; none of them is in the binary. Whether a push uploads, and how
+  # much of the tests a change needs, is the `changes` job's answer, below.
   push:
     branches: [main]
     # Negative patterns after the positive ones, which is how GitHub resolves
@@ -74,12 +80,143 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Neither job touches the GitHub API — the build uploads nothing and TestFlight
-# uploads to App Store Connect with its own API key. Read is all either needs.
+# No job writes to GitHub — the build uploads nothing and TestFlight uploads to
+# App Store Connect with its own API key. Read is all any of them needs, and
+# `changes` alone adds `actions: read`, to find the last run that passed.
 permissions:
   contents: read
 
 jobs:
+  # WHAT THIS CHANGE TOUCHES, asked once, and two decisions come of it.
+  #
+  # THE PUSH FILTER ABOVE DECIDES THAT THE WORKFLOW RUNS, NOT WHAT IT DOES. It
+  # has to name the parity table, this file and the scripts the jobs run, or a
+  # change to them is never built (#367, #1485). None of them is in the
+  # binary, and before this job a push of only those archived, signed and
+  # uploaded an app byte-identical to the last one, spent a build number on
+  # it, and ran every test on the iPhone Duo for a table eight test classes
+  # read. Asked for in so many words: "run tests but skip TestFlight".
+  #
+  #   app     a file under apps/ios other than markdown changed: the binary
+  #           is a different one. testflight uploads on a push to main only
+  #           when this is not "false".
+  #   parity  test/fixtures/parity changed.
+  #   tests   "parity" when the table changed and nothing that is built or
+  #           runs the build did (the app, this file, the scripts below):
+  #           build then runs only the classes that read the table, on a
+  #           plain iPhone. "all" otherwise, which is everything, as before.
+  #
+  # Files outside all three (docs, the coordinator) are ignored: they reach
+  # neither the app nor its tests, and a push's diff (below) can carry many.
+  #
+  # A PULL REQUEST is compared with its merge base, as worker.yml does.
+  #
+  # A PUSH is compared with THE LAST COMMIT ON MAIN THIS WORKFLOW PASSED ON,
+  # not with `github.event.before`. The concurrency group below drops a
+  # PENDING run on main when a newer one arrives, so a push that changed the
+  # app can be replaced by one that changed only the table, and against
+  # `before` the second push sees no app change and the first one's change
+  # never reaches a tester or a full test run. A run that failed (an upload
+  # Apple refused, a red test) is not a base for the same reason.
+  #
+  # EVERY DOUBT RUNS EVERYTHING AND UPLOADS, as every push did before this:
+  # a release or a manual run, no green run yet, a base that is not in this
+  # commit's history (a force push, a first push), the API or git not
+  # answering, or this job failing outright, whose outputs are then empty.
+  # Only an explicit "false" or "parity" narrows anything; see build's steps
+  # and testflight's `if:`.
+  #
+  # test/ios-changes.test.js runs this step's script, as it is written here,
+  # against a throwaway repository.
+  changes:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    # Job-level permissions replace the workflow's, so `contents` is restated;
+    # `actions: read` is the run list a push is compared against.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      app: ${{ steps.what.outputs.app }}
+      parity: ${{ steps.what.outputs.parity }}
+      tests: ${{ steps.what.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The base can be any number of commits back.
+          fetch-depth: 0
+      - name: What this change touches
+        id: what
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          say() {
+            echo "$1"
+            printf '%s\n\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          everything() {
+            { echo app=true; echo parity=true; echo tests=all; } >> "$GITHUB_OUTPUT"
+            say "Every test runs: $1"
+            [ "$EVENT" != push ] || say "TestFlight uploads: nothing says testers already have this app."
+            exit 0
+          }
+          case "$EVENT" in
+            pull_request)
+              git fetch -q --no-tags origin "$BASE_REF" || everything "the base branch could not be fetched."
+              base=$(git merge-base "origin/$BASE_REF" "$HEAD_SHA") || everything "there is no merge base."
+              since="the base of this pull request" ;;
+            push)
+              # This workflow's file name, from the ref GitHub sets on every
+              # run, so a rename cannot leave the query asking about a
+              # workflow that no longer exists.
+              wf=${GITHUB_WORKFLOW_REF%@*}
+              wf=${wf##*/}
+              base=$(gh api "repos/$REPO/actions/workflows/$wf/runs?branch=main&event=push&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null) || base=''
+              [ -n "$base" ] || everything "no earlier push to main passed this workflow."
+              git merge-base --is-ancestor "$base" "$HEAD_SHA" 2>/dev/null \
+                || everything "$base, the last commit this workflow passed on, is not in this commit's history."
+              since="$base, the last commit on main this workflow passed on" ;;
+            *) everything "a $EVENT is not compared with anything." ;;
+          esac
+          files=$(git diff --no-renames --name-only "$base" "$HEAD_SHA") \
+            || everything "git could not say what changed since $since."
+          echo "changed since $since:"
+          echo "$files" | sed 's/^/  /'
+          # The push filter's own rule for the app: apps/ios, less its
+          # markdown. A file deleted or moved out counts (--no-renames lists
+          # both sides of a move). The scripts are the ones the jobs run,
+          # which test/ios-changes.test.js holds to the run: lines. Plain
+          # word-splitting, as in codeql.yml: no filename here has a space.
+          app=false parity=false ci=false
+          for f in $files; do
+            case "$f" in
+              apps/ios/*.md) ;;
+              apps/ios/*) app=true ;;
+              test/fixtures/parity/*) parity=true ;;
+              .github/workflows/ios.yml|scripts/select-xcode.sh|scripts/ios-duo-look.sh|scripts/ios-screenshots.sh) ci=true ;;
+            esac
+          done
+          if [ "$app" = false ] && [ "$ci" = false ] && [ "$parity" = true ]; then tests=parity; else tests=all; fi
+          { echo "app=$app"; echo "parity=$parity"; echo "tests=$tests"; } >> "$GITHUB_OUTPUT"
+          if [ "$tests" = parity ]; then
+            say "Only the tests that read the parity table run, on a plain iPhone: nothing else that is built or runs the build changed since $since."
+          else
+            say "Every test runs: app=$app, parity=$parity, workflow or scripts=$ci since $since."
+          fi
+          if [ "$EVENT" = push ]; then
+            if [ "$app" = true ]; then
+              say "TestFlight uploads: a file under apps/ios changed since $since."
+            else
+              echo "::notice title=TestFlight skipped::nothing in the app changed since the last run that passed"
+              say "TestFlight skipped: nothing under apps/ios that goes into the app changed since $since, so testers already have this binary. To upload anyway, run this workflow by hand."
+            fi
+          fi
+
   # THE IMPORTANT ONE. design.md §9 says the iOS app cannot be built in the
   # environment it was written in — no macOS, no Xcode — so until now it has
   # been reviewed code rather than verified code. This compiles it.
@@ -89,6 +226,11 @@ jobs:
   # provisioning profile. Signing problems are a separate class of failure and
   # should not be able to hide a syntax error.
   build:
+    # After `changes`, which says how much of this to run. `!cancelled()` so
+    # a `changes` that failed does not skip the build: its outputs are then
+    # empty, and empty runs everything.
+    needs: changes
+    if: ${{ !cancelled() }}
     # GitHub's Xcode 27 image: macos-latest carries Xcode 26 only, and the
     # Duo needs the 27 SDK. scripts/select-xcode.sh picks 27.2 on it.
     runs-on: xcode-27
@@ -143,7 +285,12 @@ jobs:
       # project.yml), so the Lock Screen and the notification service are
       # type-checked here as well, and CODE_SIGNING_ALLOWED=NO covers every
       # bundle: an unsigned simulator build needs no profile for any of them.
+      #
+      # NOT WHEN ONLY THE PARITY TABLE CHANGED. The test step below builds
+      # the same app (the tests are hosted in it, project.yml), so this one
+      # proves nothing more about a change that did not touch the code.
       - name: Build
+        if: needs.changes.outputs.tests != 'parity'
         working-directory: apps/ios
         run: |
           set -o pipefail
@@ -178,17 +325,37 @@ jobs:
       # THE DUO FIRST, when the image has one: it is the iPhone whose layout
       # changed last, so it is the one most worth running the tests on. Any
       # iPhone otherwise.
+      #
+      # ONLY THE TABLE'S READERS, ON A PLAIN IPHONE, when only the parity
+      # table changed (`changes`, tests=parity). These are the classes that
+      # read test/fixtures/parity; a change to the table can fail nothing
+      # else, and the Duo takes four to six minutes to boot for a run that
+      # needs no layout. test/parity-fixtures.test.js fails when a test file
+      # reads the table and its class is not in this list. The Duo still
+      # runs every test on every change to the app.
       - name: Unit tests
         working-directory: apps/ios
+        env:
+          TESTS: ${{ needs.changes.outputs.tests }}
+          PARITY_TESTS: >-
+            EggsTests EngineSignInTests HolderJoinTests IntentSigningTests
+            ManageParityTests PushCryptoTests ReassuranceParityTests SealTests
         run: |
           set -euo pipefail
-          device=$(xcrun simctl list devices available --json | jq -r '
+          only=''
+          duo=true
+          if [ "$TESTS" = parity ]; then
+            for c in $PARITY_TESTS; do only="$only -only-testing:FleetwrightTests/$c"; done
+            duo=false
+            echo "only the parity table changed: running$only"
+          fi
+          device=$(xcrun simctl list devices available --json | jq -r --argjson duo "$duo" '
             [ .devices
               | to_entries[]
               | select(.key | test("iOS"))
               | .value[]
               | select(.name | startswith("iPhone"))
-            ] | (map(select(.name == "iPhone Duo")) + .) | first | .udid // empty')
+            ] | (map(select((.name == "iPhone Duo") == $duo)) + .) | first | .udid // empty')
           if [ -z "$device" ]; then
             echo "::error::no iOS iPhone simulator is available on this runner"
             xcrun simctl list devices available
@@ -205,6 +372,7 @@ jobs:
             -destination "id=$device" \
             -configuration Debug \
             CODE_SIGNING_ALLOWED=NO \
+            $only \
             | tee /tmp/xcodebuild-test.log \
             | xcbeautify
 
@@ -219,21 +387,29 @@ jobs:
           fi
           grep -E 'Executed [0-9]+ test' /tmp/xcodebuild-test.log | tail -3
 
-  # TestFlight. Runs on a published release, and skips itself rather than
-  # failing when the App Store Connect credentials are not set up yet.
+  # TestFlight. Skips itself rather than failing when the App Store Connect
+  # credentials are not set up yet.
   testflight:
-    # Every merge to main goes to TestFlight internal. The previous condition
-    # was release-or-manual, and since no release has ever been published and
-    # nobody has dispatched it by hand, this job had never run once — the app
-    # was building on every PR and reaching nobody.
+    # Every merge to main THAT CHANGES THE APP goes to TestFlight internal. The
+    # previous condition was release-or-manual, and since no release has ever
+    # been published and nobody has dispatched it by hand, this job had never
+    # run once — the app was building on every PR and reaching nobody.
     #
     # Internal testers do not need review, so this costs a build and nothing
     # else. External testing still wants a release, which is the right place
     # for a decision.
+    #
+    # `!= 'false'`, NOT `== 'true'`: a `changes` that failed says nothing,
+    # and that uploads, as every push did before it. Only its explicit answer
+    # that the app is unchanged skips this, and its summary says so.
+    # `!cancelled()` is what lets this run when `changes` failed, so the
+    # build has to be required by name.
     if: >-
-      github.event_name == 'release' || github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    needs: build
+      !cancelled() && needs.build.result == 'success'
+      && (github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+          || (github.event_name == 'push' && github.ref == 'refs/heads/main'
+              && needs.changes.outputs.app != 'false'))
+    needs: [build, changes]
     # GitHub's Xcode 27 image: macos-latest carries Xcode 26 only, and the
     # Duo needs the 27 SDK. scripts/select-xcode.sh picks 27.2 on it.
     runs-on: xcode-27
