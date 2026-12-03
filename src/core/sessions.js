@@ -59,6 +59,11 @@ import { log } from '../log.js';
  *   removes.
  */
 
+/** What a session's record says when an engine behind the runner is brought back: a new conversation, never "resumed". @param {string} engine  its name in words */
+function notResumed(engine) {
+  return `restarted on ${engine}; its conversation was not resumed`;
+}
+
 export class SessionManager {
   /**
    * @param {import('../config.js').Config} cfg
@@ -892,8 +897,9 @@ export class SessionManager {
       });
 
       // A resumed session may stop at the "resume from summary or in full?"
-      // dialog; a fresh one never does. Only wait when it can actually happen.
-      if (resumeUuid) {
+      // dialog; a fresh one never does. Only wait when it can actually happen,
+      // which is never for an engine behind the runner (below).
+      if (resumeUuid && runsClaude) {
         const dialog = await waitForResumeDialog(this.cfg, name);
         if (dialog) {
           const decided = choice || (this.cfg.resumeChoice === 'ask' ? null : this.cfg.resumeChoice);
@@ -912,6 +918,16 @@ export class SessionManager {
         }
       }
 
+      // AN ENGINE BEHIND THE RUNNER STARTS A NEW CONVERSATION. Only Claude
+      // Code takes `--resume`, and the uuid on the record is Claude Code's,
+      // so a Codex or OpenCode pane brought back is a fresh one: said so,
+      // and never "resumed" (C-5).
+      if (resumeUuid && !runsClaude) {
+        const on = ENGINES[/** @type {keyof typeof ENGINES} */ (/** @type {any} */ (engine).engine)]?.says ?? /** @type {any} */ (engine).engine;
+        this.registry.upsert(name, { detail: notResumed(on) });
+        log.info(`${name} restarted in ${cwd} on ${/** @type {any} */ (engine).engine}; its conversation was not resumed`);
+        return { ok: true, message: `Restarted "${name}" in ${cwd} on ${on}; its conversation was not resumed.`, session: this.registry.get(name) ?? rec };
+      }
       if (!this.cfg.remoteControl) {
         log.info(`${verb} ${name} in ${cwd}`);
         return { ok: true, message: `${cap(verb)} "${name}" in ${cwd}.`, session: rec };
@@ -1812,13 +1828,16 @@ export class SessionManager {
           skipped.push({ name: rec.name, why });
           continue;
         }
+        // Said as what happened: Claude Code takes its conversation back,
+        // and an engine behind the runner starts a new one (#launch).
+        const fresh = engine && engine.engine !== DEFAULT_ENGINE ? (ENGINES[/** @type {keyof typeof ENGINES} */ (engine.engine)]?.says ?? engine.engine) : null;
         this.registry.upsert(rec.name, {
           status: 'running',
           resumeOnBoot: false,
-          detail: `restored (--resume ${rec.uuid})`,
+          detail: fresh ? notResumed(fresh) : `restored (--resume ${rec.uuid})`,
         });
         restored.push(rec.name);
-        log.info(`restored ${rec.name} (--resume ${rec.uuid}) in ${rec.cwd}`);
+        log.info(fresh ? `restored ${rec.name} in ${rec.cwd} on ${fresh}; its conversation was not resumed` : `restored ${rec.name} (--resume ${rec.uuid}) in ${rec.cwd}`);
       } finally {
         this.inFlight.delete(rec.name);
       }

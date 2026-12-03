@@ -460,7 +460,8 @@ function engineBox(t, over = {}) {
 }
 /** The `podman run -it` a session's pane was launched with, once tmux has run it. @param {{ calls: () => string[] }} s @param {string} name */
 async function launched(s, name) {
-  for (let i = 0; i < 200; i++) {
+  // Up to thirty seconds: tmux runs it when it can, and a loaded machine is slow to.
+  for (let i = 0; i < 1200; i++) {
     const line = s.calls().find((c) => c.startsWith('run -it') && c.includes(`--name agent-${name} `));
     if (line) return line;
     await new Promise((r) => setTimeout(r, 25));
@@ -485,6 +486,9 @@ test('a session restored at boot comes back on its own engine and its owner’s 
   const line = await launched(s, name);
   assert.match(line, / fleetwright-engine --engine codex/);
   assert.match(line, new RegExp(`-v fw-engine-own\\.${ownerTag('eli@example.com')}:/engine-home `));
+  // NOT CALLED RESUMED (C-5): Codex takes no --resume, so its conversation is a new one, and the record says so.
+  assert.equal(registry.get(name)?.detail, 'restarted on Codex; its conversation was not resumed');
+  assert.ok(!line.includes('--resume'));
 
   // Turned off since: not restored, and the session says why.
   writeFileSync(path.join(cfg.stateDir, 'engines-off'), 'codex\n');
@@ -516,12 +520,22 @@ test('a start with no member mounts the owner’s own engine home, and a member 
   assert.ok(!theirs.includes('fw-engine-own.'), 'a member start never mounts the own home');
 });
 
-// A FUNCTION FOR THE HOSTS THAT THROWS is a refusal like every other here,
-// with the reason, and never a rejection a caller did not expect.
-test('hosts worked out at a person’s turn that throw are an answer with the reason, not a rejection', async (t) => {
-  const s = stubPodman(t);
-  const r = await ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: () => { throw new Error('the registry could not be read'); } });
-  assert.deepEqual(r, { ok: false, message: 'could not work out which hosts this person\'s sessions reach: the registry could not be read' });
+// A RESUME ON AN ENGINE BEHIND THE RUNNER says what it did (C-5): Codex takes
+// no --resume, so the pane is a new conversation, and the answer said
+// "Resumed" over it.
+test('resuming a Codex session says its conversation was not resumed', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const { s, cfg } = engineBox(t);
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  const name = `a2u${process.pid}`;
+  registry.upsert(name, { status: 'stopped', cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000021', createdBy: 'fleet:eli@example.com', engines: [{ engine: 'claude-code' }, { engine: 'codex' }], engineAt: 1 });
+  const r = await sm.resume({ name, actor: 'fleet:eli@example.com' });
+  assert.deepEqual([r.ok, r.message], [true, `Restarted "${name}" in ${s.dir} on Codex; its conversation was not resumed.`]);
+  assert.equal(registry.get(name)?.detail, 'restarted on Codex; its conversation was not resumed');
+  assert.ok(!(await launched(s, name)).includes('--resume'));
 });
 
 // A SESSION THAT WILL NOT BE BROUGHT BACK puts nothing on its owner's proxy:
@@ -543,4 +557,12 @@ test('a session restore refuses adds none of its hosts to its owner’s proxy', 
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
   assert.ok(allow.includes('^chatgpt\\.com$'), allow);
   assert.ok(!allow.includes('openrouter'), allow);
+});
+
+// A FUNCTION FOR THE HOSTS THAT THROWS is a refusal like every other here,
+// with the reason, and never a rejection a caller did not expect.
+test('hosts worked out at a person’s turn that throw are an answer with the reason, not a rejection', async (t) => {
+  const s = stubPodman(t);
+  const r = await ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: () => { throw new Error('the registry could not be read'); } });
+  assert.deepEqual(r, { ok: false, message: 'could not work out which hosts this person\'s sessions reach: the registry could not be read' });
 });
