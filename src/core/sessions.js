@@ -33,7 +33,7 @@ import { readSessionLogs } from './logs.js';
 import { phaseFor, advancePhases } from './activity.js';
 import { ENGINES, DEFAULT_ENGINE, HANDS_ON, API_PROVIDERS, enginesOn, hostsFor, providerOf, turnFromHook, turnWords } from '../fleet/protocol/engines.js';
 import { signinOwnerOf } from './engine-signin.js';
-import { boxEngines, boxApiProviders, nextEngine, handoffNote, continuationMessage, HANDOFF_FILE, HANDOFF_TAIL } from './engine-box.js';
+import { boxEngines, boxApiProviders, whyNotRun, nextEngine, handoffNote, continuationMessage, HANDOFF_FILE, HANDOFF_TAIL } from './engine-box.js';
 import { writeFile, checkoutFacts, commitHandoff } from './files.js';
 import { SOCKET_FILE } from './hook-socket.js';
 import { ContextReader, cleanTranscriptPath } from './context-usage.js';
@@ -666,6 +666,21 @@ export class SessionManager {
     const listed = engines ?? this.registry.get(name)?.engines ?? null;
     const at = engines ? engineAt : (this.registry.get(name)?.engineAt ?? 0);
     const engine = listed?.[at] ?? null;
+    // AN ENGINE THIS BOX NO LONGER RUNS IS NOT RELAUNCHED. Its admins turned
+    // it off, or a provider, or the image changed under it since the session
+    // began (engine-box.js): a resume or a hand-on would run it all the same,
+    // on a sign-in or a paid key the box now says it does not use. A start
+    // was refused before this (start); a resume is refused here, in words.
+    if (engine && engine.engine !== DEFAULT_ENGINE) {
+      const off = whyNotRun(this.cfg, engine.engine);
+      const provider = providerOf(engine);
+      const says = ENGINES[/** @type {keyof typeof ENGINES} */ (engine.engine)]?.says ?? engine.engine;
+      if (off !== null) return { ok: false, message: `"${name}" runs on ${says}, and this machine does not run ${says}${off}. Nothing was ${verb}.` };
+      if (provider && !boxApiProviders(this.cfg).includes(provider)) {
+        const p = API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].says;
+        return { ok: false, message: `"${name}" runs on ${says} with a ${p} API key, and this machine does not offer ${p} now. Nothing was ${verb}.` };
+      }
+    }
     const runsClaude = !engine || engine.engine === DEFAULT_ENGINE;
     // What the session was first asked, kept in memory for as long as a
     // later engine might have to be told it. Never on the record.

@@ -279,6 +279,16 @@ export function answerEngineCredential(cfg, rec, kind, value = null) {
   if (!ENGINE_ITEMS.includes(kind) || !granted.includes(kind)) {
     return { ok: false, error: 'not_granted', message: 'This session’s member names no engine that runs on that sign-in.' };
   }
+  // ONLY FOR AN ENGINE THIS BOX STILL RUNS. One its admins turned off, or
+  // that its image no longer carries, is handed nothing, so a session that
+  // began on it stops being able to use it. In plain characters, under 200:
+  // the runner keeps nothing more of a turn's detail.
+  const runs = boxEngines(cfg);
+  if (!(rec.engines ?? []).some((e) => credentialOf(e) === kind && runs.includes(e.engine))) {
+    const engine = (rec.engines ?? []).find((e) => credentialOf(e) === kind)?.engine ?? '';
+    const says = ENGINES[/** @type {keyof typeof ENGINES} */ (engine)]?.says ?? 'That engine';
+    return { ok: false, error: 'engine_off', message: `This machine does not run ${says} now, so no session here is handed what it runs on.` };
+  }
   // A KEY, only for a provider this box's operator turned on. A box that was
   // told to stop billing a provider stops handing its key out, whatever the
   // vault left here before.

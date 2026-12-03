@@ -227,7 +227,9 @@ test('the image with the engines in it is built, published and run where the bro
 function boxHolding(/** @type {import('node:test').TestContext} */ t, /** @type {any[]} */ items) {
   const stateDir = mkdtempSync(path.join(os.tmpdir(), 'engines-'));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
-  const cfg = { stateDir };
+  // A box that runs both engines: one that does not is handed nothing for
+  // them (the test of an engine turned off, below).
+  const cfg = { stateDir, sandbox: true, sandboxHookSocket: true, engines: ['codex', 'opencode'] };
   const apply = (/** @type {any[]} */ now) => applyVault(cfg, { accounts: [{ principal: 'member:debbie', member: 'debbie', login: '', items: now, problems: [] }] });
   assert.equal(apply(items).ok, true);
   return { cfg, apply };
@@ -468,4 +470,21 @@ test('boxengines reads, replaces one list and leaves the other, and "" turns eve
   // Held to the names there are, from any surface that types the command.
   const bad = await run('/boxengines --engines=claude-code');
   assert.deepEqual([bad.ok, bad.enginesOff], [false, []]);
+});
+
+// AN ENGINE TURNED OFF STOPS WHERE IT IS ALREADY IN USE (protocol 25): a
+// resume does not relaunch a session on it, and a session that began on it
+// is handed nothing it runs on. The regression: an admin turns Codex off,
+// and every session that started on Codex goes on running it.
+test('an engine turned off is neither relaunched on a resume nor handed its sign-in', async (t) => {
+  const { sm, registry } = manager(t);
+  const cfg = /** @type {any} */ (sm.cfg);
+  // The image these sessions run in carries Codex, and the box's admins turn it off.
+  Object.assign(cfg, { sandboxImage: 'ghcr.io/thetechnetwork/fleetwright-session:engines', sandboxImagePinned: false, engines: [] });
+  registry.upsert('job', { status: 'stopped', uuid: '11111111-2222-4333-8444-555555555555', engineAt: 1, createdBy: 'eli@example.com' });
+  writeFileSync(path.join(cfg.stateDir, 'engines-off'), 'codex\n');
+  const r = await sm.resume({ name: 'job', actor: 'eli@example.com' });
+  assert.deepEqual([r.ok, r.message], [false, '"job" runs on Codex, and this machine does not run Codex: a machine admin turned it off, and turns it back on from the machine’s page in the Fleetwright app. Nothing was resumed.']);
+  const asked = /** @type {any} */ (answerEngineCredential(cfg, registry.get('job'), 'codex'));
+  assert.deepEqual([asked.ok, asked.error, asked.message], [false, 'engine_off', 'This machine does not run Codex now, so no session here is handed what it runs on.']);
 });
