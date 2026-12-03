@@ -66,9 +66,6 @@ enum EngineFirstUseWay: Equatable {
 }
 
 enum EngineFirstUse {
-    /// The Keychain service the marks are kept under.
-    static let service = "network.thetech.fleetwright.engine-first-use"
-
     static let goOn = "Continue"
     static let notNow = "Not now"
 
@@ -164,35 +161,79 @@ enum EngineFirstUse {
         return said
     }
 
-    // THE MARK.
+}
 
-    private static func query(_ engine: String) -> [String: Any] {
+/// Where the marks are kept: whether one is there, and keeping one.
+/// Production keeps them in the Keychain (`EngineFirstUseKeychain`); what the
+/// sheet does with them is `EngineFirstUseMarks`, which goes through this.
+protocol EngineFirstUseStore {
+    func holds(_ engine: String) -> Bool
+    /// Keep the mark for `engine`. True when it was written.
+    func keep(_ engine: String) -> Bool
+}
+
+/// The marks in this phone's Keychain: a generic password under its own
+/// service, one account per engine, this device only (the header says why).
+///
+/// NOT WRITTEN BY THE UNIT TESTS. They run hosted in the app, which CI
+/// builds with CODE_SIGNING_ALLOWED=NO and so with no entitlements, and a
+/// test that wrote a mark here could not read it back in CI. As for every
+/// other Keychain item in this app (XOSavedTests says the same of its own),
+/// the tests run `EngineFirstUseMarks` over another store, and
+/// test/engine-first-use-in-apps.test.js holds what this one is kept as.
+struct EngineFirstUseKeychain: EngineFirstUseStore {
+    /// The Keychain service the marks are kept under.
+    static let service = "network.thetech.fleetwright.engine-first-use"
+
+    private func query(_ engine: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: Self.service,
             kSecAttrAccount as String: engine,
         ]
     }
 
-    /// Whether this phone has been through the sheet for this engine.
-    static func seen(_ engine: String) -> Bool {
+    func holds(_ engine: String) -> Bool {
         var item = query(engine)
         item[kSecMatchLimit as String] = kSecMatchLimitOne
         return SecItemCopyMatching(item as CFDictionary, nil) == errSecSuccess
     }
 
-    /// What a button on the sheet does to the mark, and whether to go on to
-    /// what was pressed: Continue marks it and goes on, Not now does neither.
-    @discardableResult
-    static func answered(goOn: Bool, engine: String) -> Bool {
-        guard goOn else { return false }
+    func keep(_ engine: String) -> Bool {
         SecItemDelete(query(engine) as CFDictionary)
         var item = query(engine)
         item[kSecValueData as String] = Data("seen".utf8)
         // ThisDeviceOnly: never in a backup and never on another phone, as
         // Keychain.set keeps the device's own token.
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(item as CFDictionary, nil)
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+}
+
+/// What the sheet reads and writes: whether this phone has been through it
+/// for an engine, and what each of its buttons does to that.
+struct EngineFirstUseMarks {
+    let store: any EngineFirstUseStore
+
+    /// This phone's marks, the ones every screen reads.
+    static var thisPhone: EngineFirstUseMarks { EngineFirstUseMarks(store: EngineFirstUseKeychain()) }
+
+    /// Whether this phone has been through the sheet for this engine.
+    func seen(_ engine: String) -> Bool {
+        store.holds(engine)
+    }
+
+    /// What a button on the sheet does to the mark, and whether to go on to
+    /// what was pressed: Continue marks it and goes on, Not now does neither.
+    ///
+    /// CONTINUE GOES ON WHETHER OR NOT THE MARK WAS WRITTEN. The person
+    /// read the sheet and said go on, so that is done; a mark that could not
+    /// be written leaves the engine unseen, and the sheet comes again next
+    /// time, which is the side to fail on.
+    @discardableResult
+    func answered(goOn: Bool, engine: String) -> Bool {
+        guard goOn else { return false }
+        _ = store.keep(engine)
         return true
     }
 }
@@ -207,6 +248,8 @@ struct EngineFirstUseSheet: View {
     let engine: String
     let whose: EngineFirstUseWhose
     let way: EngineFirstUseWay
+    /// Where its answer is kept: this phone's, from every screen.
+    let marks: EngineFirstUseMarks
     /// What was pressed, done once Continue is.
     let onContinue: () -> Void
 
@@ -229,11 +272,11 @@ struct EngineFirstUseSheet: View {
                 VStack(spacing: Design.Space.insideTight) {
                     Button(EngineFirstUse.goOn) {
                         dismiss()
-                        if EngineFirstUse.answered(goOn: true, engine: engine) { onContinue() }
+                        if marks.answered(goOn: true, engine: engine) { onContinue() }
                     }
                     .buttonStyle(.fleetPrimary)
                     Button(EngineFirstUse.notNow) {
-                        EngineFirstUse.answered(goOn: false, engine: engine)
+                        marks.answered(goOn: false, engine: engine)
                         dismiss()
                     }
                     .buttonStyle(.fleetQuiet)

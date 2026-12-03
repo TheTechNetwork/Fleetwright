@@ -1,37 +1,44 @@
-import Security
 import XCTest
 
 @testable import Fleetwright
 
-/// EngineFirstUse: which engine a Credentials item asks about, the mark the
-/// sheet leaves in this phone's Keychain, and which sentences it says.
+/// EngineFirstUse: which engine a Credentials item asks about, what the
+/// sheet's buttons do to this phone's marks, and which sentences it says.
 /// `EngineFirstUseTest.kt` does the same on Android. The words themselves,
-/// and that the mark is this device's only, are held across both phones by
-/// test/engine-first-use-in-apps.test.js.
+/// and that the Keychain mark is this device's only, are held across both
+/// phones by test/engine-first-use-in-apps.test.js.
 ///
 /// WHAT IS PINNED is "once on each phone for each engine": Continue on one
 /// engine leaves the other still to be asked, and Not now leaves its own
 /// still to be asked. A mark that went to the wrong engine, or one Not now
 /// wrote, would let somebody keep a key they were never told about.
+///
+/// THE MARKS ARE `EngineFirstUseMarks`, the type every screen reads, over a
+/// store of the test's own. The Keychain is not written here: these tests
+/// run in the app as CI builds it, unsigned and with no entitlements, where
+/// a mark written to the Keychain could not be read back
+/// (`EngineFirstUseKeychain` says more).
 final class EngineFirstUseTests: XCTestCase {
 
-    /// Each test starts and ends with no mark for either engine, so neither
-    /// depends on what an earlier run or the app left behind.
-    private func clear() {
-        SecItemDelete([
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: EngineFirstUse.service,
-        ] as CFDictionary)
+    /// Marks kept in memory, and, when `writes` is false, never kept: what a
+    /// Keychain that refuses the item does.
+    private final class Shelf: EngineFirstUseStore {
+        var kept: Set<String> = []
+        var writes = true
+        func holds(_ engine: String) -> Bool { kept.contains(engine) }
+        func keep(_ engine: String) -> Bool {
+            guard writes else { return false }
+            kept.insert(engine)
+            return true
+        }
     }
+
+    private var shelf = Shelf()
+    private var marks: EngineFirstUseMarks { EngineFirstUseMarks(store: shelf) }
 
     override func setUp() {
         super.setUp()
-        clear()
-    }
-
-    override func tearDown() {
-        clear()
-        super.tearDown()
+        shelf = Shelf()
     }
 
     func testEveryEngineItemAsksAboutItsOwnEngine() {
@@ -45,15 +52,23 @@ final class EngineFirstUseTests: XCTestCase {
     }
 
     func testContinueOnCodexLeavesOpenCodeUnseen() {
-        XCTAssertFalse(EngineFirstUse.seen("codex"))
-        XCTAssertTrue(EngineFirstUse.answered(goOn: true, engine: "codex"))
-        XCTAssertTrue(EngineFirstUse.seen("codex"))
-        XCTAssertFalse(EngineFirstUse.seen("opencode"))
+        XCTAssertFalse(marks.seen("codex"))
+        XCTAssertTrue(marks.answered(goOn: true, engine: "codex"))
+        XCTAssertTrue(marks.seen("codex"))
+        XCTAssertFalse(marks.seen("opencode"))
     }
 
     func testNotNowLeavesItUnseen() {
-        XCTAssertFalse(EngineFirstUse.answered(goOn: false, engine: "opencode"))
-        XCTAssertFalse(EngineFirstUse.seen("opencode"))
+        XCTAssertFalse(marks.answered(goOn: false, engine: "opencode"))
+        XCTAssertFalse(marks.seen("opencode"))
+    }
+
+    /// Continue still goes on when the mark could not be written, and the
+    /// engine stays unseen, so the sheet comes again next time.
+    func testAMarkThatCannotBeWrittenStillGoesOnAndStaysUnseen() {
+        shelf.writes = false
+        XCTAssertTrue(marks.answered(goOn: true, engine: "codex"))
+        XCTAssertFalse(marks.seen("codex"))
     }
 
     /// Each sentence only where it is true: the machine's own for a sign-in
