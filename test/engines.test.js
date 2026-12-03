@@ -487,4 +487,9 @@ test('an engine turned off is neither relaunched on a resume nor handed its sign
   assert.deepEqual([r.ok, r.message], [false, '"job" runs on Codex, and this machine does not run Codex: a machine admin turned it off, and turns it back on from the machine’s page in the Fleetwright app. Nothing was resumed.']);
   const asked = /** @type {any} */ (answerEngineCredential(cfg, registry.get('job'), 'codex'));
   assert.deepEqual([asked.ok, asked.error, asked.message], [false, 'engine_off', 'This machine does not run Codex now, so no session here is handed what it runs on.']);
+  // An API provider turned off: said with the provider's name, and no article to get wrong.
+  registry.upsert('job', { engines: [{ engine: 'claude-code' }, { engine: 'opencode', model: 'openrouter/model-a' }] });
+  writeFileSync(path.join(cfg.stateDir, 'providers-off'), 'openrouter\n');
+  const key = await sm.resume({ name: 'job', actor: 'eli@example.com' });
+  assert.deepEqual([key.ok, key.message], [false, '"job" runs on OpenCode on its OpenRouter API key, and this machine does not offer OpenRouter now. Nothing was resumed.']);
 });

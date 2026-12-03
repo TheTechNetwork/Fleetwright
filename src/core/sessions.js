@@ -683,7 +683,7 @@ export class SessionManager {
       if (off !== null) return { ok: false, message: `"${name}" runs on ${says}, and this machine does not run ${says}${off}. Nothing was ${verb}.` };
       if (provider && !boxApiProviders(this.cfg).includes(provider)) {
         const p = API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].says;
-        return { ok: false, message: `"${name}" runs on ${says} with a ${p} API key, and this machine does not offer ${p} now. Nothing was ${verb}.` };
+        return { ok: false, message: `"${name}" runs on ${says} on its ${p} API key, and this machine does not offer ${p} now. Nothing was ${verb}.` };
       }
     }
     const runsClaude = !engine || engine.engine === DEFAULT_ENGINE;
