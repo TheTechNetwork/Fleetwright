@@ -482,10 +482,15 @@ test('a session restored at boot comes back on its own engine and its owner’s 
   registry.upsert(name, rec);
   const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
   sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  // And one as a member filed under Eli's own address: the member's home, never Eli's own.
+  registry.upsert(`${name}m`, { ...rec, uuid: '00000000-0000-4000-8000-000000000013', createdBy: 'eli@example.com', member: 'eli-m', createdAt: 3 });
   await sm.restore();
   const line = await launched(s, name);
   assert.match(line, / fleetwright-engine --engine codex/);
   assert.match(line, new RegExp(`-v fw-engine-own\\.${ownerTag('eli@example.com')}:/engine-home `));
+  const asMember = await launched(s, `${name}m`);
+  assert.match(asMember, new RegExp(`-v fw-engine-person\\.${ownerTag('eli@example.com')}:/engine-home `));
+  assert.ok(!asMember.includes('fw-engine-own.'), 'a member session never mounts the own home');
   // NOT CALLED RESUMED (C-5): Codex takes no --resume, so its conversation is a new one, and the record says so.
   assert.equal(registry.get(name)?.detail, 'restarted on Codex; its conversation was not resumed');
   assert.ok(!line.includes('--resume'));
