@@ -81,11 +81,6 @@ const NOT_A_CLIENT_ROUTE = {
   '/api/host/challenge': 'host enrolment, key exchange. Between a box and the coordinator.',
   '/api/host/verify': 'the other half of that exchange.',
   '/apple/notifications': 'APNs calls this. Apple is the client.',
-  // FOR NOW: the phones read and set it from You › Organization (U13-U17,
-  // ENGINES-BC 2.7), and that lands in their own layers. iOS takes this entry
-  // out once it calls the route; Android's parity test then holds it to it.
-  '/api/spawning':
-    'what sessions started by sessions run on, read and set by an admin. Both phones call it from You › Organization once their layers land, and this entry goes then.',
   '/healthz': 'infrastructure liveness. Read by a load balancer, not by a person.',
   '/oauth/github/callback': "a browser redirect target — GitHub sends somebody's browser here.",
   '/oauth/github/relayed': "the same redirect target by way of the OAuth relay — the relay sends somebody's browser here with the token sealed to this coordinator.",
@@ -110,6 +105,11 @@ const NOT_A_CLIENT_ROUTE = {
  * sentence that hides a feature shipped to one phone.
  */
 const ONE_PHONE_ROUTE = {
+  // FOR ONE COMMIT: iOS calls it (SessionTrees.swift, New session and You ›
+  // Organization) and Android's layer is the next branch in the same stack,
+  // which takes this entry out when it calls it too.
+  '/api/spawning':
+    'what sessions started by sessions run on. iOS reads it for New session and You › Organization; Android lands in the stacked branch after this one, which removes this entry.',
   '/api/xosetup/activity':
     'a Live Activity exists only on iOS, and this registers its push token. Android shows the same progress as an ' +
     'ongoing notification the coordinator already sends to every registered device, which needs no registration.',

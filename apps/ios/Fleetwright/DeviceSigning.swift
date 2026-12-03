@@ -212,6 +212,14 @@ struct DeviceSigning {
         UserDefaults.standard.string(forKey: Self.listedKey) == Self.listedDigest(kid: key.kid, email: email)
     }
 
+    /// Whether this phone signs now: its key is listed for the account it
+    /// is signed in as. New session asks before offering a grant it would
+    /// have to sign.
+    var signs: Bool {
+        guard !email.isEmpty, let key = try? DeviceKey.load() else { return false }
+        return isListed(key)
+    }
+
     /// The signature for an intent to `host`, when this phone's key is listed
     /// for the account it is signed in as. Nil otherwise, and the intent goes
     /// as it always has.
@@ -235,18 +243,42 @@ struct DeviceSigning {
     /// WITH NONE THE KEY IS LEFT OUT, never sent empty: the grant is then
     /// byte for byte what it was before the field, and a box from before it
     /// still takes it.
+    ///
+    /// `spawn`, FOR A SESSION THAT MAY START SESSIONS (protocol 26), is the
+    /// tree and its limits (SessionTrees.Ask.spawn), signed with the rest.
+    /// Left out when nil, so every other grant is the bytes it always was.
     func delegation(verbs: [String], hosts: [String], match: [String: Any], lifetime: TimeInterval,
-                    members: [String] = []) -> [String: Any]? {
+                    members: [String] = [], spawn: [String: Any]? = nil) -> [String: Any]? {
         guard !email.isEmpty, let key = try? DeviceKey.load(), isListed(key) else { return nil }
         let now = Int(Date().timeIntervalSince1970 * 1000)
-        var grant: [String: Any] = [
-            "v": 1, "id": Self.delegationId(), "actor": email, "verbs": verbs, "hosts": hosts, "match": match,
-            "issuedAt": now, "expires": now + Int(lifetime * 1000),
-        ]
+        var grant = Self.grant(id: Self.delegationId(), actor: email, verbs: verbs, hosts: hosts, match: match,
+                               issuedAt: now, expires: now + Int(lifetime * 1000), spawn: spawn)
         let named = Array(Set(members)).sorted()
         if !named.isEmpty { grant["members"] = named }
         guard let sig = try? key.sign(IntentSigning.delegationInput(grant)) else { return nil }
         return ["grant": grant, "sig": sig, "kid": key.kid]
+    }
+
+    /// The grant New session signs for a tree's sessions: start, read and
+    /// stop them, wherever the fleet places them, with no parameter signed
+    /// (the tree and the limits bind it), as the one member they run as or
+    /// as nobody, for a day or a week (SessionTrees.Ask).
+    func delegation(_ ask: SessionTrees.Ask) -> [String: Any]? {
+        delegation(verbs: SessionTrees.verbs, hosts: ["*"], match: [:], lifetime: ask.lifetime,
+                   members: ask.members, spawn: ask.spawn)
+    }
+
+    /// A grant's fields as they are signed and sent, but for its members,
+    /// which `delegation` adds. `spawn` IS LEFT OUT WHEN THERE IS NONE,
+    /// never sent empty, so a box from before it rebuilds the same bytes.
+    static func grant(id: String, actor: String, verbs: [String], hosts: [String], match: [String: Any],
+                      issuedAt: Int, expires: Int, spawn: [String: Any]?) -> [String: Any] {
+        var grant: [String: Any] = [
+            "v": 1, "id": id, "actor": actor, "verbs": verbs, "hosts": hosts, "match": match,
+            "issuedAt": issuedAt, "expires": expires,
+        ]
+        if let spawn { grant["spawn"] = spawn }
+        return grant
     }
 
     /// A delegation's id: what it is revoked by, so never reused.

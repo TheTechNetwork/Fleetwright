@@ -705,6 +705,7 @@ struct FleetView: View {
                     profile: request.profile,
                     secret: request.secret,
                     task: request.task,
+                    spawn: request.spawn,
                     engines: request.engines,
                     member: request.member
                 )
