@@ -140,7 +140,9 @@ struct PhoneGitHubSignIn: View {
 /// of its own under the kept ones: the Codex sign-in, the GitHub Copilot
 /// token, and an API key for each provider, each offered only when an engine
 /// of whoever this vault belongs to runs on it, or when it is already kept
-/// and can be forgotten (EngineSignInRow).
+/// and can be forgotten (EngineSignInRow). A PERSON WITH NO MEMBER may run
+/// every engine on a sign-in or key of their own (protocol 25), and is
+/// offered all four, and Sign in on a machine as themselves.
 ///
 /// CODEX AND COPILOT ARE SIGNED IN ON A MACHINE FIRST (EngineMachineSignIn,
 /// above each one's row), and pasting is the way round that. Which machines
@@ -163,8 +165,9 @@ struct YourVault: View {
     /// The item a Forget is waiting on, until the dialog is answered.
     @State private var forgetting: String?
     /// For this person's own vault, the engines their own member names, as
-    /// the organization lists them. Empty until that is known, and for
-    /// somebody with no member, and then only a kept sign-in has a row.
+    /// the organization lists them. Empty until that is known, and then
+    /// only a kept sign-in has a row. Somebody with no member is offered
+    /// every row (`noMember`).
     @State private var ownEngines: [EngineChoice] = []
     /// What every machine reports of itself: which engines it runs, and
     /// whether it is new enough to sign one in. Empty until that is known,
@@ -175,13 +178,24 @@ struct YourVault: View {
     private var fleet: Fleet { Fleet(settings: settings) }
     /// The member every request here is for, by id, or nil for this person's own vault.
     private var whose: String? { member?.id }
+    /// This person's own vault, and the vault says they have no member of
+    /// their own. Not while the vault has not said (an older one sends no
+    /// custody), which is not known to be no member (C-5).
+    private var noMember: Bool { member == nil && contents?.custody != nil && contents?.custody?.member == nil }
     /// The engines of whoever this vault belongs to: the member it is
-    /// pointed at, or this person's own member.
-    private var whoseEngines: [EngineChoice] { member?.engineChoices ?? ownEngines }
+    /// pointed at, or this person's own member. NIL FOR SOMEBODY WITH NO
+    /// MEMBER, who may run every engine on a sign-in or key of their own
+    /// (protocol 25), so every engine's row is theirs (engineItemsOffered).
+    private var whoseEngines: [EngineChoice]? {
+        if noMember { return nil }
+        return member?.engineChoices ?? ownEngines
+    }
     /// The member an engine is signed in for, by id: the one this vault is
-    /// pointed at, or this person's own member as the vault names it. Nil
-    /// for somebody with no member, who has nobody to sign an engine in as.
-    private var signsInAs: String? { member?.id ?? contents?.custody?.member }
+    /// pointed at, or this person's own member as the vault names it. EMPTY
+    /// FOR SOMEBODY WITH NO MEMBER, who signs in as themselves, on a machine
+    /// that speaks 25 (EngineMachineSignIn). Nil while the vault has not
+    /// said, and then no sign-in on a machine is offered.
+    private var signsInAs: String? { member?.id ?? contents?.custody?.member ?? (noMember ? "" : nil) }
 
     /// The fingerprints of boxes still in this fleet, worked out here from
     /// their keys, never the ones the fleet lists beside them.
@@ -285,7 +299,8 @@ struct YourVault: View {
             }
             ForEach(engineItemsOffered(engines: whoseEngines, kept: kept.items.map(\.name)), id: \.self) { name in
                 // SIGNED IN ON A MACHINE, for the two an engine signs in
-                // itself, and only for a member there is an id to ask as.
+                // itself, and only for a member there is an id to ask as,
+                // or as yourself where the vault says you have none.
                 if let engine = EngineSignin.engine(ofItem: name), let asMember = signsInAs {
                     EngineMachineSignIn(
                         settings: settings,

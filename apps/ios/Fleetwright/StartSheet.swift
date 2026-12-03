@@ -62,6 +62,10 @@ struct StartRequest {
     /// session is not sent to a temporary machine, which holds its owner's
     /// sign-in only.
     var member: String? = nil
+    /// THE ENGINE A SESSION OF YOUR OWN RUNS ON (protocol 25), as the line
+    /// a start carries in `engines` (OwnEngine.line), or nil for Claude
+    /// Code. Never with `member`: a member's session runs on its own list.
+    var engines: String? = nil
 }
 
 /// The machines the New session sheet can ask for, by the operating system a
@@ -138,6 +142,10 @@ struct StartSheet: View {
     @State private var startAs: [Fleet.Member] = []
     /// The member chosen under As, by id; empty is the person themselves.
     @State private var member = ""
+    /// The engine a session of your own runs on, by id, and the model typed
+    /// beside it (OwnEngine). Claude Code until somebody picks another.
+    @State private var ownEngine = engineDefault
+    @State private var ownModel = ""
     @State private var brief = ""
     @State private var task = ""
     @State private var title = ""
@@ -293,6 +301,31 @@ struct StartSheet: View {
         return host.isEmpty ? offeredHosts : offeredHosts.filter { $0.hostId == host }
     }
 
+    /// Whether New session asks which engine: a session of your own, on a
+    /// machine the fleet already has (OwnEngine). A member's session runs on
+    /// the member's list, and a new machine has said nothing yet.
+    private var asksEngine: Bool {
+        chosenMember.isEmpty && chosenPlatform == nil && !offeredHosts.isEmpty
+    }
+
+    /// What the Engine row offers toward the machine chosen, or wherever fits.
+    private var ownOffer: OwnEngine.Offer {
+        OwnEngine.offer(engine: ownEngine, chosen: host.isEmpty ? nil : host, hosts: offeredHosts)
+    }
+
+    /// The engine the start goes with: the one picked while it is offered,
+    /// and Claude Code where the row is not asked or it is not offered.
+    private var ownEngineSent: String { asksEngine ? ownOffer.sent : engineDefault }
+
+    /// What keeps it from going as it stands: OpenCode with no model, or a
+    /// model that would not read as one.
+    private var ownProblem: String? { OwnEngine.problem(engine: ownEngineSent, model: ownModel) }
+
+    /// Whether Start can be pressed: not for an engine that cannot be sent
+    /// as it stands. Toward a machine that does not run it, Start is not
+    /// drawn at all (`ownOffer.notRun`).
+    private var ownStartable: Bool { !asksEngine || ownProblem == nil }
+
     /// What the box default is, when every machine this could land on says
     /// the same thing: "asks" or "bypassed". Nil otherwise, and then nothing
     /// on this sheet says which way the default goes (C-5).
@@ -353,6 +386,65 @@ struct StartSheet: View {
     }
 
     private var taskIsEmpty: Bool { task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// The Engine row: Claude Code, Codex with a model if one is named, or
+    /// OpenCode with the model it needs, signed into the start as `engines`.
+    /// Where no machine it could land on has said what it runs, Claude Code
+    /// alone, and the sentence that says why (C-5). Under OpenCode's model,
+    /// whose account each way of writing it runs on; then what keeps it from
+    /// going as it stands, and a machine chosen that does not run it, in the
+    /// attention tone because Start is held back for them. As on Android.
+    @ViewBuilder private var engineSection: some View {
+        let offer = ownOffer
+        let sent = ownEngineSent
+        Section {
+            if offer.unsaid {
+                LabeledContent(OwnEngine.heading) {
+                    Text(engineName(engineDefault)).fleetType(.label)
+                }
+            } else {
+                Picker(OwnEngine.heading, selection: $ownEngine) {
+                    ForEach(offer.engines, id: \.self) { id in Text(engineName(id)).tag(id) }
+                }
+                if sent != engineDefault {
+                    // OpenCode's model also says whose account pays, so it is
+                    // required and the field shows the shape it takes.
+                    LabeledContent("Model") {
+                        TextField(sent == "opencode" ? "provider/<model>" : "Optional", text: $ownModel)
+                            .multilineTextAlignment(.trailing)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityLabel("Model for \(engineName(sent))")
+                    }
+                }
+            }
+        } header: {
+            SectionHead(OwnEngine.heading)
+        } footer: {
+            VStack(alignment: .leading, spacing: Design.Space.hair) {
+                if offer.unsaid {
+                    Text(OwnEngine.notSaid)
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.inkDim)
+                }
+                if sent == "opencode" {
+                    Text(OwnEngine.openCodeModel)
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.inkDim)
+                }
+                ForEach([ownProblem, offer.notRun].compactMap { $0 }, id: \.self) { says in
+                    Text(says)
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.attention)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        // A CHANGE OF STATE MOVES: the model field arriving, and the lines
+        // under the row saying something new.
+        .animation(Design.Motion.change, value: sent)
+        .animation(Design.Motion.change, value: offer)
+    }
 
     var body: some View {
         NavigationStack {
@@ -694,6 +786,11 @@ struct StartSheet: View {
                     }
                 }
 
+                // WHICH ENGINE, for a session of your own, after Where
+                // because what is offered depends on it (OwnEngine).
+                // Drawn when there is a choice, or a reason there is none.
+                if asksEngine && ownOffer.drawn { engineSection }
+
                 // HOW IT RUNS, after Where because the answer depends on it.
                 // The machine's own setting comes first and is selected: it
                 // sends no mode, so the operator's setting decides, and it is
@@ -834,15 +931,22 @@ struct StartSheet: View {
                 //
                 // No busy state, because there is nothing to be busy for:
                 // this closes on tap and the work happens behind it.
-                Button { start() } label: { Label("Start", systemImage: "play.fill") }
-                    .buttonStyle(.fleetPrimary)
-                    .disabled(!settings.configured)
-                    .padding(.horizontal, Design.Space.groupTight)
-                    .padding(.vertical, Design.Space.inside)
-                    .background(Design.Palette.bg)
-                    // The edge between the form and the button: the list's
-                    // hairline, not a card's border.
-                    .overlay(alignment: .top) { RowHairline() }
+                //
+                // NOT DRAWN TOWARD A MACHINE THAT DOES NOT RUN THE ENGINE
+                // PICKED, which would refuse it, and not pressable for one
+                // that cannot be sent as it stands (ownStartable): the Engine
+                // row says which, in the sentence under it. As on Android.
+                if !asksEngine || ownOffer.notRun == nil {
+                    Button { start() } label: { Label("Start", systemImage: "play.fill") }
+                        .buttonStyle(.fleetPrimary)
+                        .disabled(!settings.configured || !ownStartable)
+                        .padding(.horizontal, Design.Space.groupTight)
+                        .padding(.vertical, Design.Space.inside)
+                        .background(Design.Palette.bg)
+                        // The edge between the form and the button: the list's
+                        // hairline, not a card's border.
+                        .overlay(alignment: .top) { RowHairline() }
+                }
             }
         }
     }
@@ -926,7 +1030,10 @@ struct StartSheet: View {
                 : !vmLab.isEmpty ? chosenImage?.freeLab(open: vmLab == "open")?.id
                 : vmNetwork.isEmpty ? nil : vmNetwork,
             group: chosenImage == nil || vmGroup.isEmpty || !vmLab.isEmpty ? nil : vmGroup,
-            member: chosenMember.isEmpty ? nil : chosenMember
+            member: chosenMember.isEmpty ? nil : chosenMember,
+            // YOUR OWN SESSION'S ENGINE, and only when the row was asked:
+            // never with a member and never toward a new machine.
+            engines: asksEngine ? OwnEngine.line(engine: ownEngineSent, model: ownModel) : nil
         ))
         dismiss()
     }

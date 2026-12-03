@@ -403,8 +403,10 @@ test('a machine’s page says what it runs, and a machine that reported nothing 
   // "Runs: Claude Code, Codex", and no line at all with no report.
   has(IOS, /guard let (\w+) else \{ return nil \}\s*return "Runs: " \+ \w+\(\1\.engines\)\.map\(\w+\)\.joined\(separator: ", "\)/, 'iOS says what a machine runs without a report from it');
   has(ANDROID, /val (\w+) = host\.engines \?: return null\s*return "Runs: " \+ \w+\(\1\)\.joinToString\(", "\) \{ \w+\(it\) \}/, 'Android says what a machine runs without a report from it');
-  // On Android the list is null only when the machine reported nothing: a
-  // report with no list in it is the empty list, which is Claude Code alone.
+  // On Android the list is null when the machine reported nothing, and, from
+  // protocol 25, when it sent `engines: null`, which is unknown and drawn as
+  // Unknown on its page (test/engines-ios-in-apps.test.js). A report with no
+  // list in it at all is the empty list, which is Claude Code alone.
   has(ANDROID, /engines = health\?\.let \{ (\w+) ->\s*\1\.optJSONArray\("engines"\)\?\.let \{[\s\S]{0,200}?\} \?: emptyList\(\)\s*\},/, 'Android cannot tell a machine from before engines from one that reported nothing');
   has(IOS, /var engines: \[String\]\? = nil\n/, 'iOS does not read what a machine runs');
   // And the page draws it.

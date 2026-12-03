@@ -236,8 +236,12 @@ func engineStartNote(member: Fleet.Member, host: Fleet.FleetHost) -> String? {
 /// always be forgotten. A Codex row for a member with no Codex engine, or an
 /// OpenRouter key's for one with no model on OpenRouter, would be a button
 /// for nothing (C-2).
-func engineItemsOffered(engines: [EngineChoice], kept: [String]) -> [String] {
-    engineVaultItems.filter { item in
+///
+/// NIL ENGINES IS A PERSON WITH NO MEMBER, who may run every engine on a
+/// sign-in or key of their own (protocol 25), so all four rows are theirs.
+func engineItemsOffered(engines: [EngineChoice]?, kept: [String]) -> [String] {
+    guard let engines else { return engineVaultItems }
+    return engineVaultItems.filter { item in
         kept.contains(item) || engines.contains { engineVaultItem(for: $0) == item }
     }
 }
