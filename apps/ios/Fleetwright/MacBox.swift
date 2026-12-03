@@ -31,11 +31,19 @@ enum MacWords {
     static let notOnMacOS = "Not available on macOS."
 
     /// Add a machine: which machines can be added, said before the pairing
-    /// code is made. THE ACCOUNT, not only Homebrew: the install shown below
-    /// says "as root", which is right on Linux and wrong on a Mac, where
-    /// pasted into a root shell it makes the machine's service run as root.
-    /// An ADMINISTRATOR account, because a standard one cannot sudo: a Mac
-    /// meant to run as a separate standard account is installed by an
-    /// administrator naming it (FLEETWRIGHT_USER), which the docs say.
-    static let addMachine = "Linux or macOS. On a Mac, install Homebrew first, then run it from an administrator account, not a root shell."
+    /// code is made. THE ACCOUNT: the install shown below says "as root",
+    /// which is right on Linux and wrong on a Mac, where pasted into a root
+    /// shell it makes the machine's service run as root. An ADMINISTRATOR
+    /// account, because a standard one cannot sudo: a Mac meant to run as a
+    /// separate standard account is installed by an administrator naming it,
+    /// in Account on the machine below (RunAs), which the line then carries
+    /// as FLEETWRIGHT_USER.
+    ///
+    /// HOMEBREW IS NO LONGER A STEP FIRST. The installer offers to install it
+    /// on a Mac that has none, with a person at the keyboard, as the
+    /// administrator and never as root, from a copy pinned and checked
+    /// against its digest (install.sh, offer_homebrew). That is only true
+    /// once the installer that offers it is in a release, which is why the
+    /// sentence changes in the same round as the installer.
+    static let addMachine = "Linux or macOS. On a Mac, run it from an administrator account, not a root shell. It installs Homebrew if the Mac has none."
 }

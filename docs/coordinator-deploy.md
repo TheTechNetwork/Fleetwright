@@ -246,7 +246,22 @@ curl -sX POST https://your-coordinator/api/enroll \
 # {"ok":true,"code":"123456","install":"curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh",…}
 ```
 
-The reply carries the same one line the app would show.
+The reply carries the same one line the app would show. To have the box run
+as an account that already exists on it, rather than as whoever runs the
+line, name it as Add a machine's "Account on the machine" does:
+
+```sh
+curl -sX POST https://your-coordinator/api/enroll \
+     -H "authorization: Bearer $FLEETWRIGHT_API_TOKEN" \
+     -H 'content-type: application/json' -d '{"kind":"host","runAs":"fleetbox"}'
+# {"ok":true,"code":"123456","install":"curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=123456 /bin/sh","runAs":"fleetbox",…}
+```
+
+An account that is not a plain name, or is `root`, `toor` or
+`fleetwright-sidecar`, is refused with 400 and no pin; a coordinator with no
+`FLEETWRIGHT_INSTALL_URL` refuses any account with 409 `no_installer`, since
+it has no line to carry one. What the installer checks on the machine is in
+[`deployment.md`](./deployment.md#which-account-runs-the-line).
 
 Optionally, for push:
 

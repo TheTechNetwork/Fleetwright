@@ -336,7 +336,7 @@ test('a key’s row is named for its provider, pasted into a field that hides it
   const iosTestable = found(IOS, /static func isTestable\(_ name: String\) -> Bool \{\s*\[([^\]\n]*)\]\.contains\(name\)/, 'iOS no longer says which kept items can be tested');
   const androidTestable = found(ANDROID, /fun isTestable\(name: String\): Boolean = name in setOf\(([^)\n]*)\)/, 'Android no longer says which kept items can be tested');
   for (const [name, list] of [['iOS', iosTestable], ['Android', androidTestable]]) {
-    for (const item of [...API_KEY_ITEMS, 'sandbox:e2b']) assert.ok(!list.includes(`"${item}"`), `${name} offers Test for ${item}, which the vault does not try`);
+    for (const item of API_KEY_ITEMS) assert.ok(!list.includes(`"${item}"`), `${name} offers Test for ${item}, which the vault does not try`);
   }
 });
 

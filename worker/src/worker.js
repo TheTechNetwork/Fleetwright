@@ -1447,6 +1447,12 @@ const OPENAPI = JSON.stringify({
                   "ephemeral": {
                     "type": "boolean",
                     "description": "Admit a host that is expected to vanish: a disconnect retires the entry and revokes its key, and the scheduler will not place ordinary work on it. Decided here rather than claimed by the host \u2014 see docs/ephemeral-hosts.md."
+                  },
+                  "runAs": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_.-]{0,31}$",
+                    "maxLength": 32,
+                    "description": "The local account the box will run as, for a host pin. It rides in the install command as FLEETWRIGHT_USER, unquoted, so the pattern allows nothing a shell reads. Not root, toor or fleetwright-sidecar, in any case. Absent, null or empty is no account: the box runs as whoever runs the line. Not trimmed. Refused on a device pin, and refused with 409 by a coordinator that offers no install command to carry it. The installer checks the account again on the box."
                   }
                 }
               }
@@ -1483,15 +1489,28 @@ const OPENAPI = JSON.stringify({
                         "string",
                         "null"
                       ],
-                      "description": "The one line that installs a fresh box and joins it with this pin \u2014 `curl -fsSL <origin>/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh`, with the shell named by its path so sudo never finds another `sh` on the caller's PATH. Null when this coordinator publishes no installer, or for a device pin; an older coordinator omits it. The pin rides as an environment variable, never in the URL."
+                      "description": "The one line that installs a fresh box and joins it with this pin \u2014 `curl -fsSL <origin>/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh`, with the shell named by its path so sudo never finds another `sh` on the caller's PATH. With an account it is named first: `curl -fsSL <origin>/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=123456 /bin/sh`. Null when this coordinator publishes no installer, or for a device pin; an older coordinator omits it. The pin rides as an environment variable, never in the URL."
+                    },
+                    "runAs": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The account the pin was minted with, exactly as sent, or null for none. Always present: a coordinator that omits it is older and dropped the account unread, so a client that sent one and does not get it back must not show the install command."
                     }
                   }
                 }
               }
             }
           },
+          "400": {
+            "description": "runAs is not an account name, names root, toor or fleetwright-sidecar, or came with a device pin. No pin is minted; `text` says which."
+          },
           "401": {
             "description": "no credential"
+          },
+          "409": {
+            "description": "runAs was named and this coordinator offers no install command to carry it (`no_installer`). No pin is minted; leave the account blank and name it after sudo when installing."
           }
         }
       },
@@ -1790,7 +1809,7 @@ const OPENAPI = JSON.stringify({
                               "proxmox",
                               "sandbox"
                             ],
-                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a place that is not a hypervisor (a sandbox provider\u2019s cloud, or with `own` a box of your own). Absent from an older coordinator, which means `xo`."
+                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a box of your own (`own`), which is a place and not a hypervisor. Absent from an older coordinator, which means `xo`."
                           },
                           "hosts": {
                             "type": "array",
@@ -1857,11 +1876,11 @@ const OPENAPI = JSON.stringify({
                               "string",
                               "null"
                             ],
-                            "description": "for `sandbox`, whose it is, as the box says it: a provider\u2019s name (`E2B`), or with `own` the name of the box the machine is on. Null on a hypervisor."
+                            "description": "for `sandbox`, the name of the box the machine is on, as that box says it. Null on a hypervisor."
                           },
                           "own": {
                             "type": "boolean",
-                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False for a provider\u2019s and for a hypervisor. Absent from an older coordinator, which means false."
+                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
                           }
                         }
                       }
@@ -2254,18 +2273,18 @@ const OPENAPI = JSON.stringify({
                               "proxmox",
                               "sandbox"
                             ],
-                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a place that is not a hypervisor (a sandbox provider\u2019s cloud, or with `own` a box of your own). Absent from an older coordinator, which means `xo`."
+                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a box of your own (`own`), which is a place and not a hypervisor. Absent from an older coordinator, which means `xo`."
                           },
                           "provider": {
                             "type": [
                               "string",
                               "null"
                             ],
-                            "description": "for `sandbox`, whose it is, as the box says it: a provider\u2019s name (`E2B`), or with `own` the name of the box the machine is on. Null on a hypervisor."
+                            "description": "for `sandbox`, the name of the box the machine is on, as that box says it. Null on a hypervisor."
                           },
                           "own": {
                             "type": "boolean",
-                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False for a provider\u2019s and for a hypervisor. Absent from an older coordinator, which means false."
+                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
                           }
                         }
                       }
@@ -2291,7 +2310,7 @@ const OPENAPI = JSON.stringify({
                               "proxmox",
                               "sandbox"
                             ],
-                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a place that is not a hypervisor (a sandbox provider\u2019s cloud, or with `own` a box of your own). Absent from an older coordinator, which means `xo`."
+                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a box of your own (`own`), which is a place and not a hypervisor. Absent from an older coordinator, which means `xo`."
                           },
                           "boxes": {
                             "type": "array",
@@ -2375,11 +2394,11 @@ const OPENAPI = JSON.stringify({
                               "string",
                               "null"
                             ],
-                            "description": "for `sandbox`, whose it is, as the box says it: a provider\u2019s name (`E2B`), or with `own` the name of the box the machine is on. Null on a hypervisor."
+                            "description": "for `sandbox`, the name of the box the machine is on, as that box says it. Null on a hypervisor."
                           },
                           "own": {
                             "type": "boolean",
-                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False for a provider\u2019s and for a hypervisor. Absent from an older coordinator, which means false."
+                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
                           }
                         }
                       }

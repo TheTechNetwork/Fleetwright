@@ -237,6 +237,20 @@
       ]
     },
     {
+      "description": "Homebrew's installer follows Homebrew/install's main by commit, and git-refs gives no dates, so it is proposed at once and its soak is kept by scripts/pin-homebrew-install.mjs, which refuses a commit younger than three days. Its pull request needs that script run.",
+      "matchDatasources": [
+        "git-refs"
+      ],
+      "matchDepNames": [
+        "homebrew-install"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "prBodyNotes": [
+        "**The digest is pinned on this branch by the Renovate pin workflow**, which runs `node scripts/pin-homebrew-install.mjs` and commits what it writes: the SHA-256 of install.sh at the commit Renovate moved to, on the line that names that commit. CI is red until that commit is here. The script refuses a commit younger than three days, and the workflow tries again each morning. Read what changed upstream before merging: this script runs with the admin's sudo during a root install, on any Mac that takes the installer's offer of Homebrew, and no workflow reads it for you.",
+        "**What changed upstream:** [{{{currentDigestShort}}}…{{{newDigestShort}}}](https://github.com/Homebrew/install/compare/{{{currentDigest}}}...{{{newDigest}}})."
+      ]
+    },
+    {
       "description": "The sandbox's Node major: whole LTS lines only, the even majors, read from the node-version datasource as a major alone.",
       "matchDepNames": [
         "node-major"
@@ -503,6 +517,22 @@
       ],
       "matchStrings": [
         "// renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+commit: '(?<currentDigest>[0-9a-f]{40})'"
+      ]
+    },
+    {
+      "description": [
+        "Homebrew's own installer, HOMEBREW_INSTALL_COMMIT in install/install.sh, following Homebrew/install's main by commit: what a Mac with no Homebrew runs when the person at it says yes (offer_homebrew), as the administrator, during a root install.",
+        "",
+        "Renovate moves the commit and nothing else. The installer checks the file against HOMEBREW_INSTALL_SHA256 before it runs a byte of it, and that follows from the commit, so scripts/pin-homebrew-install.mjs writes it, on a line that names the commit it hashed. Until it has run the two name different commits and test/pin-homebrew-install.test.js is red.",
+        "",
+        "Named `homebrew-install`, with the git URL as packageName, for the same reason as `xo-installer`: the name goes into Renovate's commit subject, which commitlint stops at 80."
+      ],
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^install/install\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+HOMEBREW_INSTALL_COMMIT=(?<currentDigest>[0-9a-f]{40})"
       ]
     },
     {

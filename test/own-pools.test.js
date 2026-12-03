@@ -1,5 +1,6 @@
 // Machines on a box of your own, from the sidecar's side
-// (src/fleet/host/own-pools.js; docs/api-engines.md, part three).
+// (src/fleet/host/own-pools.js; docs/api-engines.md, "A machine on a box of
+// your own").
 //
 // The driver asks the box's hub and holds nothing, so it is run here against
 // THE REAL HUB ROUTES (src/adapters/http.js, src/core/machines.js) with the
@@ -16,7 +17,7 @@ import { OwnPools, OWN_PROVIDER, ownImageId } from '../src/fleet/host/own-pools.
 import { Pools } from '../src/fleet/host/pools.js';
 import { XoPools } from '../src/fleet/host/xo-pools.js';
 import { PvePools } from '../src/fleet/host/pve-pools.js';
-import { SandboxPools } from '../src/fleet/host/sandbox-pools.js';
+import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
 import { HttpAdapter } from '../src/adapters/http.js';
 import { ensureApiToken } from '../src/core/api-token.js';
@@ -203,7 +204,7 @@ test('behind the one seam: its image is made here, and a machine by name is aske
     control: async () => { askedOf.push(`${who} control`); return { ok: false, unreachable: true, text: 'Your pools could not be reached from here: xo.lan (no answer)' }; },
     handLogin: async () => { askedOf.push(`${who} handLogin`); return { ok: false, notHere: true, text: 'not on your pools' }; },
   });
-  const pools = new Pools({ xo: down('xo'), pve: new PvePools({}), sandbox: new SandboxPools({}), own });
+  const pools = new Pools({ xo: down('xo'), pve: new PvePools({}), own });
   assert.equal(pools.holdsAny, true);
   assert.equal(pools.kindOf(`${ELI} own`), 'sandbox');
   assert.deepEqual(pools.report().map((e) => [e.kind, /** @type {any} */ (e).own]), [['sandbox', true], ['sandbox', true]]);
@@ -217,7 +218,7 @@ test('behind the one seam: its image is made here, and a machine by name is aske
   assert.equal((await pools.handLogin({ owner: ELI, name: 'vm-000000000000', key: 'k' })).text, 'not on your pools');
   assert.deepEqual(askedOf, ['xo control', 'xo handLogin']);
   // WITH NOTHING ELSE TO ASK, this box's own answer stands.
-  const alone = new Pools({ xo: new XoPools({}), pve: new PvePools({}), sandbox: new SandboxPools({}), own });
+  const alone = new Pools({ xo: new XoPools({}), pve: new PvePools({}), own });
   assert.equal((await alone.control({ owner: ELI, name: 'vm-000000000000', action: 'stop' })).text, 'vm-000000000000 is not a machine of yours on this machine.');
 });
 
@@ -247,4 +248,29 @@ test('a sidecar told `own` reports the box in its health frame, with why it offe
   const quiet = make([]);
   /** @type {Pools} */ (quiet.pools).adopt(accounts());
   assert.equal('xo' in /** @type {any} */ (await quiet.health()), false);
+});
+
+test('a box still told `e2b` says once that this release has none, asks the vault for no provider’s key, and makes its own machines as told', async () => {
+  const { Sidecar } = await import('../src/fleet/host/sidecar.js');
+  const keys = await generateKeyPair();
+  const start = (/** @type {string[]} */ sandboxProviders) => {
+    /** @type {string[]} */
+    const warned = [];
+    /** @type {string[][]} */
+    const asked = [];
+    const sidecar = new Sidecar({
+      hub: /** @type {any} */ ({ state: async () => ({ sessions: [] }) }),
+      transport: /** @type {any} */ ({ origin: FLEET, on() {}, start() {}, stop() {}, close() {}, send: (/** @type {any} */ f) => { if (f.kind === 'vault') asked.push(f.request.accepts); return false; } }),
+      hostId: BOX, labels: [], healthIntervalMs: 0, watch: false, logger: { debug() {}, info() {}, warn: (/** @type {string} */ m) => warned.push(m), error() {} },
+      vaultKey: { publicJwk: keys.publicJwk, sign: (/** @type {string} */ m) => sign(keys.privateJwk, m) }, sandboxProviders,
+    });
+    return { sidecar, warned, asked };
+  };
+  const told = start(['own', ' E2B ']);
+  assert.deepEqual(told.warned, ["sidecar: FLEETWRIGHT_SANDBOX_PROVIDERS names e2b, which this release does not include, so it is ignored. The one name it reads is own, for machines out of this box's own containers."]);
+  assert.equal(/** @type {Pools} */ (told.sidecar.pools).own.enabled, true, '`own` beside it is still read');
+  await told.sidecar.syncVault();
+  assert.deepEqual(told.asked, [['members']], 'no `sandboxes`: a box does not ask for a key it has nothing to hold with');
+  // A NAME IT DOES NOT KNOW AT ALL is passed over without a word, as it always was.
+  assert.deepEqual(start(['own', 'nimbus']).warned, []);
 });

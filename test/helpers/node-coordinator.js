@@ -56,7 +56,7 @@ import { resource } from '../../src/core/resources.js';
 import { identify } from '../../src/fleet/coordinator/identity.js';
 import { mcpRoutes, isMcpPath } from '../../src/mcp/routes.js';
 import { memberRoutes, isMemberPath, signInClients } from '../../src/fleet/coordinator/member-page.js';
-import { emailOf, installCommand, PINS_FULL } from '../../src/fleet/coordinator/enrollment.js';
+import { emailOf, installCommand, canInstall, runAsRefusal, PINS_FULL, RUN_AS_DEVICE, RUN_AS_NO_INSTALLER } from '../../src/fleet/coordinator/enrollment.js';
 
 /** How long to wait for a host's reply before giving up on it. */
 const DEFAULT_INTENT_TIMEOUT_MS = 320_000;
@@ -1526,6 +1526,21 @@ export class Coordinator {
         }
       }
 
+      // The account the box will run as, refused in the Worker's order and
+      // before a pin exists (fleet-do.js says why that order). This
+      // coordinator publishes no installer, so a valid account always ends
+      // in 409: it has no line to carry it, and dropping it would install a
+      // box that runs as somebody the person did not name.
+      const named = body?.runAs !== undefined && body?.runAs !== null && body?.runAs !== '';
+      if (kind === 'device' && named) {
+        return json(res, 400, { ok: false, error: { code: 'bad_params' }, text: RUN_AS_DEVICE });
+      }
+      const account = runAsRefusal(body?.runAs);
+      if (!('runAs' in account)) return json(res, account.status, { ok: false, error: { code: account.code }, text: account.text });
+      if (account.runAs !== null && !canInstall({ origin: this.selfOrigin, installUrl: null })) {
+        return json(res, 409, { ok: false, error: { code: 'no_installer' }, text: RUN_AS_NO_INSTALLER });
+      }
+
       // Six digits is small enough to read down a phone and small enough to
       // guess, so the guessing is what has to be bounded — see enrollment.js.
       const issued = this.core.enrollment.mint({
@@ -1542,14 +1557,16 @@ export class Coordinator {
         // survived the job that created it. One corpse per build, and the
         // retirement code that exists to prevent exactly that never ran.
         ephemeral: Boolean(body?.ephemeral),
+        runAs: account.runAs,
       });
       if (!issued) return json(res, 507, { ok: false, error: { code: 'pins_full' }, text: PINS_FULL });
       this.saveState();
       // No install command: this coordinator publishes no installer (the
       // Worker's /install is the one that does), so the line would 404. Null
       // rather than absent, so a client can tell "not offered" from "older
-      // coordinator" — see the OpenAPI document.
-      return json(res, 200, { ok: true, ...issued, install: installCommand({ origin: this.selfOrigin, installUrl: null, code: issued.code }) });
+      // coordinator" — see the OpenAPI document. runAs is echoed (always
+      // null here, given the 409 above) for the same reason.
+      return json(res, 200, { ok: true, ...issued, install: installCommand({ origin: this.selfOrigin, installUrl: null, code: issued.code, runAs: issued.runAs }) });
     }
 
     // Push registration. The Worker has had these since push was built; the

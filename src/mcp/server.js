@@ -249,6 +249,11 @@ function describeVmImages(images) {
   if (!Array.isArray(images)) {
     return 'VM images: could not ask the coordinator which images you can start a VM from.';
   }
+  // A `sandbox` IMAGE THAT IS NOT ON A BOX OF THE PERSON'S OWN is not one
+  // this release makes: an older coordinator could list a sandbox provider's,
+  // and this one leaves them out (core.js, xoFor). Not said as anything,
+  // because every way of saying it here would be wrong about where it runs.
+  images = images.filter((/** @type {any} */ i) => !(i?.kind === 'sandbox' && i.own !== true));
   if (!images.length) {
     return (
       'VM images: none. No connected box holds a hypervisor token of yours that offers one, ' +
@@ -258,17 +263,13 @@ function describeVmImages(images) {
   const lines = ['VM images (fleet_provision platform `vm`, `template` = the id):'];
   for (const i of images) {
     if (!i || typeof i.template !== 'string') continue;
-    // A SANDBOX PROVIDER'S TEMPLATE IS SAID AS ONE, with whose cloud it is:
-    // a machine from it is rented, ends on the provider's timer, and is on
-    // no network of the person's (docs/api-engines.md).
-    // ONE ON A BOX OF THE PERSON'S OWN IS NOT RENTED and is said apart: a
-    // container on that box, with no network, restart or resize of its own.
+    // ONE ON A BOX OF THE PERSON'S OWN is said apart from a hypervisor's
+    // (docs/api-engines.md): a container on that box, with no network,
+    // restart or resize of its own.
     const kind =
-      i.kind === 'sandbox' && i.own === true
+      i.kind === 'sandbox'
         ? `on ${oneLine(String(i.provider || 'one of your machines'), 24)}, one of your own machines: a container there that ends on a timer`
-        : i.kind === 'sandbox'
-          ? `sandbox provider ${oneLine(String(i.provider || 'not named'), 24)}, a rented machine that ends on a timer`
-          : i.kind === 'proxmox'
+        : i.kind === 'proxmox'
           ? 'Proxmox VE'
           : i.kind === 'xo'
             ? 'Xen Orchestra'
@@ -913,11 +914,10 @@ export class McpServer {
       'the same on GitHub\u2019s larger machine, billed by the minute; it is refused unless the person allowed',
       'larger machines for their runner repository, and the refusal says how.',
       'A machine from the person\u2019s own hypervisor is platform `vm`: fleet_status with no name lists the',
-      'VM images they can start one from, each with the id `template` takes. A template from a sandbox',
-      'provider is listed there too and made the same way: a rented machine on the provider\u2019s cloud,',
-      'which ends on a timer and is on no network of the person\u2019s. So is one on a box of the person\u2019s',
-      'own, where its operator turned that on: a container on that box, with no key and nobody else\u2019s cloud.',
-      'Neither has a network, a lab, a restart or a resize: those need a hypervisor.',
+      'VM images they can start one from, each with the id `template` takes. A template on a box of the',
+      'person\u2019s own, where its operator turned that on, is listed there too and made the same way: a',
+      'container on that box, which ends on a timer, with no key and nobody else\u2019s cloud. It has no',
+      'network, lab, restart or resize: those need a hypervisor.',
       '',
       'Watching one that is actually working:',
       '  1. fleet_start with a `task` (or a `profile`), naming a host or a tag for a kind of machine',

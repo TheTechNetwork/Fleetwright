@@ -11,12 +11,26 @@
 // a secret, which test/worker-routes.test.js forbids. As an environment
 // variable on the command line, it reaches the installer through the shell
 // that runs it and nothing else.
+//
+// THE ACCOUNT RIDES THE SAME WAY. Add a machine can name the account the box
+// runs as, and it reaches the box as FLEETWRIGHT_USER in this line and by no
+// other road, so a coordinator with no line refuses it rather than drop it.
+// The refusals' exact words are held in test/enroll-run-as.test.js; here is
+// whether each coordinator gives them, in order, before any pin exists.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { installCommand } from '../src/fleet/coordinator/enrollment.js';
+import {
+  installCommand,
+  RUN_AS_BAD,
+  RUN_AS_DEVICE,
+  RUN_AS_NO_INSTALLER,
+  RUN_AS_NOT_TEXT,
+  RUN_AS_ROOT,
+  RUN_AS_SIDECAR,
+} from '../src/fleet/coordinator/enrollment.js';
 import { Coordinator } from './helpers/node-coordinator.js';
 import { Fleet } from '../worker/src/fleet-do.js';
 import worker from '../worker/src/worker.js';
@@ -51,29 +65,59 @@ test('no command when it would not work: no installer published, no address, or 
   assert.equal(installCommand({ origin: 'https://fleet.example', installUrl: 'x', code: '12345a' }), null);
 });
 
-/** The Worker over a Durable Object with an in-memory storage stub. */
-function workerFleet(/** @type {Record<string, string>} */ extraEnv = {}) {
-  const storage = new Map();
+test('an account named at Add a machine rides in the line, before the pin, and nothing unsafe ever does', () => {
+  const at = (/** @type {any} */ runAs) => installCommand({ origin: 'https://fleet.example', installUrl: 'x', code: '123456', runAs });
+  // Same order as docs/deployment.md writes it by hand, so the line a phone
+  // shows and the line the docs teach are one line.
+  assert.equal(at('fleetbox'), 'curl -fsSL https://fleet.example/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=123456 /bin/sh');
+  // No account is today's line, exactly.
+  for (const none of [undefined, null, '']) {
+    assert.equal(at(none), 'curl -fsSL https://fleet.example/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh', `${JSON.stringify(none)} is no account`);
+  }
+  // The name is pasted unquoted into a root shell. A value the coordinator
+  // would refuse is never written into a line: no command, so the phone shows
+  // the two-step form instead of something that runs as root.
+  for (const bad of ['root', 'fleetwright-sidecar', 'a;b', '$USER', 'a b', 'fleetbox\n', '-x', 'a'.repeat(33), 42]) {
+    assert.equal(at(bad), null, `${JSON.stringify(bad)} made a line`);
+  }
+});
+
+/**
+ * The Worker over a Durable Object with an in-memory storage stub. Called
+ * with a body it mints; `.list()` is GET /api/enroll. Hand the same `storage`
+ * to a second one and it is the same fleet after an eviction.
+ */
+function workerFleet(/** @type {Record<string, string>} */ extraEnv = {}, storage = new Map()) {
+  /** @type {any} */
+  let restored;
   const state = {
     storage: {
       get: async (/** @type {string} */ k) => storage.get(k),
       put: async (/** @type {string} */ k, /** @type {any} */ v) => storage.set(k, JSON.parse(JSON.stringify(v))),
     },
-    blockConcurrencyWhile: (/** @type {() => any} */ fn) => fn(),
+    // Kept and awaited before each request, as the real one holds requests
+    // until the restore from storage is done.
+    blockConcurrencyWhile: (/** @type {() => any} */ fn) => (restored = fn()),
     getWebSockets: () => [],
     setAlarm: () => {},
   };
   const env = { FLEETWRIGHT_API_TOKEN: ADMIN, ...extraEnv };
   const fleet = new Fleet(/** @type {any} */ (state), env);
-  return (/** @type {any} */ body) =>
-    worker.fetch(
+  const call = async (/** @type {string} */ method, /** @type {any} */ body) => {
+    await restored;
+    return worker.fetch(
       new Request('https://fleet.example/api/enroll', {
-        method: 'POST',
+        method,
         headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
-        body: JSON.stringify(body),
+        body: method === 'GET' ? undefined : JSON.stringify(body),
       }),
       /** @type {any} */ ({ FLEET: { idFromName: () => 'id', get: () => fleet }, ...env }),
     );
+  };
+  const mint = (/** @type {any} */ body) => call('POST', body);
+  /** @returns {Promise<any[]>} */
+  mint.list = async () => /** @type {any} */ (await (await call('GET')).json()).codes;
+  return mint;
 }
 
 test('the Worker offers the line when it publishes an installer, and names its configured origin', async () => {
@@ -95,17 +139,98 @@ test('the Worker offers none for a device pin, and none when it publishes no ins
   assert.equal(host.install, null, 'its /install answers 404, so the line would too');
 });
 
+const INSTALLS = { FLEETWRIGHT_INSTALL_URL: 'https://raw.example/bootstrap.sh', FLEETWRIGHT_PUBLIC_ORIGIN: 'https://fleet.thetech.network' };
+
+test('the Worker keeps the account a host pin names: echoed, in the line, listed, and still there after an eviction', async () => {
+  const storage = new Map();
+  const mint = workerFleet(INSTALLS, storage);
+  const reply = /** @type {any} */ (await (await mint({ kind: 'host', runAs: 'fleetbox' })).json());
+  assert.equal(reply.ok, true);
+  // The echo is how a phone tells this coordinator from an older one that
+  // dropped the field unread: same value back, or it does not show the line.
+  assert.equal(reply.runAs, 'fleetbox');
+  assert.equal(reply.install, `curl -fsSL https://fleet.thetech.network/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=${reply.code} /bin/sh`);
+  // Listed with the pin, so whoever minted it can see what it installs as.
+  assert.deepEqual((await mint.list()).map((p) => p.runAs), ['fleetbox']);
+
+  // A Durable Object is evicted between minting and pasting as a matter of
+  // course. The account comes back with the pin, and a pin saved before pins
+  // could name one comes back naming none, as null rather than a missing key.
+  const saved = storage.get('enrollment');
+  const { runAs, ...older } = saved[0];
+  assert.equal(runAs, 'fleetbox', 'the account was not saved with the pin');
+  storage.set('enrollment', [...saved, { ...older, code: older.code === '111111' ? '222222' : '111111', id: 'older-pin' }]);
+  const after = await workerFleet(INSTALLS, storage).list();
+  assert.deepEqual(after.map((p) => [p.id === 'older-pin', p.runAs]).sort(), [[false, 'fleetbox'], [true, null]]);
+});
+
+test('the Worker mints today\'s pin when no account is named', async () => {
+  const mint = workerFleet(INSTALLS);
+  for (const runAs of [undefined, null, '']) {
+    const reply = /** @type {any} */ (await (await mint({ kind: 'host', runAs })).json());
+    assert.equal(reply.ok, true);
+    // null, never absent: absent is what an older coordinator sends.
+    assert.equal(reply.runAs, null, `${JSON.stringify(runAs)} is no account`);
+    assert.equal(reply.install, `curl -fsSL https://fleet.thetech.network/install | sudo FLEETWRIGHT_ENROL_PIN=${reply.code} /bin/sh`);
+  }
+});
+
+test('the Worker refuses an account before a pin exists, with the sentence that says why', async () => {
+  const mint = workerFleet(INSTALLS);
+  /** @type {[any, number, string, string][]} */
+  const cases = [
+    [{ kind: 'host', runAs: 'root' }, 400, 'bad_params', RUN_AS_ROOT],
+    [{ kind: 'host', runAs: 'fleetwright-sidecar' }, 400, 'bad_params', RUN_AS_SIDECAR],
+    [{ kind: 'host', runAs: 'a;b' }, 400, 'bad_params', RUN_AS_BAD],
+    [{ kind: 'host', runAs: 42 }, 400, 'bad_params', RUN_AS_NOT_TEXT],
+    // A device pin is spent by a phone, which runs as nobody: refused for
+    // being there at all, before what is wrong with the value is asked.
+    [{ kind: 'device', runAs: 'fleetbox' }, 400, 'bad_params', RUN_AS_DEVICE],
+    [{ kind: 'device', runAs: 'root' }, 400, 'bad_params', RUN_AS_DEVICE],
+  ];
+  for (const [body, status, code, text] of cases) {
+    const res = await mint(body);
+    const reply = /** @type {any} */ (await res.json());
+    assert.equal(res.status, status, JSON.stringify(body));
+    assert.equal(reply.ok, false);
+    assert.equal(reply.error.code, code);
+    assert.equal(reply.text, text);
+  }
+  // A refused request leaves nothing to spend.
+  assert.deepEqual(await mint.list(), []);
+
+  // With no install command to carry the account, it is refused too, rather
+  // than minting a pin that installs a box running as somebody else.
+  const without = workerFleet();
+  const res = await without({ kind: 'host', runAs: 'fleetbox' });
+  const reply = /** @type {any} */ (await res.json());
+  assert.equal(res.status, 409);
+  assert.equal(reply.error.code, 'no_installer');
+  assert.equal(reply.text, RUN_AS_NO_INSTALLER);
+  assert.deepEqual(await without.list(), []);
+});
+
 test('the Node coordinator answers null: it publishes no installer', async (t) => {
   const c = new Coordinator({ apiToken: ADMIN, logger: { info() {}, warn() {}, error() {}, debug() {} } });
   const port = await c.listen(0, '127.0.0.1');
   t.after(() => c.close());
-  const reply = /** @type {any} */ (await (await fetch(`http://127.0.0.1:${port}/api/enroll`, {
+  const post = (/** @type {any} */ body) => fetch(`http://127.0.0.1:${port}/api/enroll`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
-    body: JSON.stringify({ kind: 'host' }),
-  })).json());
+    body: JSON.stringify(body),
+  });
+  const reply = /** @type {any} */ (await (await post({ kind: 'host' })).json());
   assert.equal(reply.ok, true);
   assert.equal(reply.install, null);
+  assert.equal(reply.runAs, null);
+  // And so it has no line to carry an account, and says so the Worker's way
+  // instead of minting a pin that quietly dropped it.
+  const res = await post({ kind: 'host', runAs: 'fleetbox' });
+  const refused = /** @type {any} */ (await res.json());
+  assert.equal(res.status, 409);
+  assert.equal(refused.error.code, 'no_installer');
+  assert.equal(refused.text, RUN_AS_NO_INSTALLER);
+  assert.equal(c.core.enrollment.outstanding().length, 1, 'the refused request minted a pin');
 });
 
 test('the installer spends a pin that arrived with the command, and only asks when none did', () => {
@@ -130,10 +255,13 @@ test('the iOS app reads the line off the reply and shows it beside the pin, and 
   // fresh box it is the whole join.
   assert.match(IOS_CLIENT, /let install: String\?/, 'the reply\'s install field is not decoded');
   assert.match(IOS_CLIENT, /struct MintedPin \{\n\s+let code: String\n\s+let install: String\?/);
-  assert.match(IOS_VIEW, /pinInstall = minted\.install/);
+  // A code minted without the account it was sent for shows no line at all
+  // (test/run-as-ios-in-apps.test.js owns why).
+  assert.match(IOS_VIEW, /pinInstall = minted\.accountDropped \? nil : minted\.install/);
   // Shown only when the coordinator offered one — an older coordinator or one
   // with no installer gets the two-step form, never a line that would 404.
-  assert.match(IOS_VIEW, /if let install = pinInstall \{[\s\S]{0,600}?Text\(install\)[\s\S]{0,200}?\.textSelection\(\.enabled\)/);
+  // The window holds the "Runs as" line above the command as well.
+  assert.match(IOS_VIEW, /if let install = pinInstall \{[\s\S]{0,800}?Text\(install\)[\s\S]{0,200}?\.textSelection\(\.enabled\)/);
   assert.match(IOS_VIEW, /\} else \{\n\s+Text\("On that machine: fleetwright-sidecar enrol \\\(pin\)"\)/);
   // A bound pin re-keys a box that exists, on that box's page; no install line
   // for it, only the code.
@@ -142,11 +270,13 @@ test('the iOS app reads the line off the reply and shows it beside the pin, and 
 });
 
 test('the Android app reads the line off the reply and shows it beside the pin, and only when there is one', () => {
-  assert.match(DROID_CLIENT, /data class MintedPin\(val code: String, val install: String\?\)/);
+  assert.match(DROID_CLIENT, /data class MintedPin\(val code: String, val install: String\?, val runAs: String\?, val accountDropped: Boolean\)/);
   // org.json renders a JSON null as the string "null"; a command to paste must
   // never be the word null.
   assert.match(DROID_CLIENT, /if \(json\.isNull\("install"\)\) null else json\.optString\("install"\)\.ifBlank \{ null \}/);
-  assert.match(DROID_VIEW, /\.onSuccess \{ pinInstall = it\.install \?: "" \}/);
+  // The line as the reply gives it, except for an account an older
+  // coordinator dropped: then no line at all (test/run-as-android-in-apps.test.js).
+  assert.match(DROID_VIEW, /pinInstall = \(if \(it\.accountDropped\) null else it\.install\) \?: ""/);
   assert.match(DROID_VIEW, /if \(pinInstall\.isNotBlank\(\)\) \{[\s\S]{0,700}?SelectionContainer \{\n\s+Text\(pinInstall/);
   assert.match(DROID_VIEW, /\} else \{\n\s+Text\(\n\s+"On that machine: fleetwright-sidecar enrol \$pin/);
   // A bound pin re-keys a box that exists; no install line for it.

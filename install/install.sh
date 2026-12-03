@@ -52,6 +52,21 @@ fi
 # tokens and allowlist survive every upgrade.
 set -euo pipefail
 
+# HOMEBREW'S OWN INSTALLER, BY COMMIT AND BY DIGEST, for the one place this
+# script runs somebody else's code: a Mac with no Homebrew, a person at the
+# keyboard saying yes (offer_homebrew, below). Never HEAD. That script runs
+# with the administrator's sudo in the middle of a root install, so what runs
+# is the file this release was checked against, or nothing.
+#
+# Renovate moves the commit along Homebrew/install's main (renovate.json,
+# git-refs); the digest follows from the commit and no datasource gives it,
+# so scripts/pin-homebrew-install.mjs writes that line, naming the commit it
+# hashed. Until it has run the two disagree and
+# test/pin-homebrew-install.test.js is red.
+# renovate: datasource=git-refs depName=homebrew-install packageName=https://github.com/Homebrew/install branch=main
+HOMEBREW_INSTALL_COMMIT=e09ddecb4d4f4a3e776c00c62e010276133d1eed
+HOMEBREW_INSTALL_SHA256=34090c61925f5d5c4caca7f1f7089efac33056b1603b4d62b4671d8d22f28fb3 # install.sh at e09ddecb4d4f4a3e776c00c62e010276133d1eed
+
 # WHERE THE PAYLOAD IS — beside this script, unless told otherwise.
 #
 # FLEETWRIGHT_PAYLOAD EXISTS TO BREAK ONE DEPENDENCY, and it is the reason this
@@ -628,6 +643,87 @@ unit_user() {
   fi
   return 1
 }
+
+# THE ACCOUNT THE INSTALL LINE NAMES, CHECKED BEFORE ANYTHING IS LAID OUT.
+#
+# FLEETWRIGHT_USER used to be a thing a person typed after sudo, on their own
+# machine, about an account they had just made. Add a machine now puts it in
+# the line itself: the phone names the account, the coordinator records it
+# with the pairing code, and the line the phone shows carries it. So the name
+# arrives from somewhere else, and whoever pastes the line is the only one who
+# can see whether it fits the machine. The coordinator holds it to the same
+# alphabet; this asks the questions only the machine can answer, and each
+# refusal comes before the first file is written, so a wrong name costs a
+# re-run and nothing else.
+#
+# Empty is today's behaviour, and says nothing: the unit, then whoever ran
+# sudo (RUN_USER, below).
+check_named_user() {
+  local v="${FLEETWRIGHT_USER:-}" existing home
+  [ -n "$v" ] || return 0
+  # THE ALPHABET IN ASCII, whatever the locale. A Mac's /bin/bash is 3.2, whose
+  # ranges follow the locale's collation, where [A-Za-z] can take an accented
+  # letter the coordinator refused; C makes the pattern mean what it says.
+  local LC_ALL=C
+  # A NAME, AND ONLY A NAME. It goes into a unit's User=, a plist, sudo -u and
+  # every message below, and the coordinator's pattern is the same one: a
+  # letter or _ first (never a dash, which sudo and id read as an option, nor
+  # a digit, which they read as a uid), then letters, digits, . - and _.
+  local named=1
+  case "$v" in -*|.*|[0-9]*|*[!A-Za-z0-9._-]*) named=0 ;; esac
+  [ "${#v}" -le 32 ] || named=0
+  [ "$named" = 1 ] \
+    || die "FLEETWRIGHT_USER=\"$v\" is not an account name this installer takes: letters, digits, . - and _, starting with a letter or _, at most 32. Nothing was installed."
+  # AN ACCOUNT THAT IS THERE. This installer makes none for the sessions:
+  # which account a person's work runs as on their machine is theirs to make,
+  # with its password and its groups, and a typo would otherwise be a unit
+  # naming nobody, failing at every start.
+  id "$v" >/dev/null 2>&1 \
+    || die "there is no account named $v on this machine, and the box would run as it. Nothing was installed.
+       Make the account first, then run the line again, or run it without FLEETWRIGHT_USER to use your own."
+  # NOT ROOT UNDER ANY NAME. The coordinator refuses root and toor by name;
+  # this asks the uid, which is the thing that matters, on both platforms.
+  # The Mac's root-shell stop further down is a different case: no name at all.
+  [ "$(id -u "$v" 2>/dev/null)" != 0 ] \
+    || die "$v is root (uid 0), and the box would run every session as root. Nothing was installed.
+       Name an ordinary account in FLEETWRIGHT_USER, or leave it out."
+  # NOT THE SIDECAR'S OWN ACCOUNT, WHERE IT HAS ONE. On Linux the sidecar runs
+  # as an account of its own so a session cannot read this box's key (#270);
+  # sessions run as that account would undo it. The name is the one
+  # SIDECAR_USER takes on Linux, asked here rather than read from it: on a
+  # Mac SIDECAR_USER is $RUN_USER by design, so "not SIDECAR_USER" there
+  # would refuse every named account. Compared exactly, as the system
+  # resolves account names.
+  if [ "$PLATFORM" = linux ] && [ "$v" = "${FLEETWRIGHT_SIDECAR_USER:-fleetwright-sidecar}" ]; then
+    die "$v is the account this box's link to the fleet runs as, kept apart from sessions. Nothing was installed. Name another account, or leave FLEETWRIGHT_USER out."
+  fi
+  # A HOME, because that is where the sessions' work goes (fleetwright-runs),
+  # where Claude keeps its sign-in, and where the hook is written.
+  home="$(user_home "$v")"
+  [ -n "$home" ] && [ -d "$home" ] \
+    || die "$v has no home directory, and the box keeps its sessions' work there. Give it one, or name another account. Nothing was installed."
+  # A PAIRING CODE IS A NEW MEMBER'S LINE, NOT A MOVE. Run on a box that
+  # already runs as somebody else, it would re-point the units and chown the
+  # tree to the account the phone named: a re-run quietly changing whose
+  # service this is, the failure RUN_USER's comment describes. Without a pin
+  # the documented move (FLEETWRIGHT_USER wins over the unit) still stands;
+  # with one, the two have to agree.
+  existing="$(unit_user || true)"
+  if [ -n "${FLEETWRIGHT_ENROL_PIN:-}" ] && [ -n "$existing" ] && [ "$existing" != "$v" ]; then
+    die "this box already runs as $existing, and the line names $v. Nothing was installed.
+       To keep $existing, run the line without FLEETWRIGHT_USER=$v, or make a new pairing code with the account blank.
+       To move the box to $v on purpose, run the installer with FLEETWRIGHT_USER=$v and no pin (docs/deployment.md)."
+  fi
+  # AN ADMINISTRATOR, SAID AND ALLOWED. The point of naming an account is
+  # usually a standard one, so a session that gets out of hand cannot sudo;
+  # an administrator named on purpose is a person's call. The one running the
+  # line is an administrator by necessity on a Mac, and is not told so.
+  if [ "$PLATFORM" = macos ] && [ "$v" != "${SUDO_USER:-}" ] \
+     && /usr/sbin/dseditgroup -o checkmember -m "$v" admin >/dev/null 2>&1; then
+    warn "$v is an administrator on this Mac. A Mac other members use is better run as a standard account made for it."
+  fi
+  ok "runs as $v, as the install command names (FLEETWRIGHT_USER)"
+}
 RUN_USER="${FLEETWRIGHT_USER:-$(unit_user || printf '%s' "${SUDO_USER:-$(id -un)}")}"
 
 # WHO THE SIDECAR RUNS AS — ITS OWN ACCOUNT. The sidecar holds this box's
@@ -702,6 +798,10 @@ user_home() {
   fi
   printf '%s' "$home"
 }
+# HERE, ONCE: user_home exists, and nothing has acted on the named account
+# yet. The first thing that does is the move of agent-runs just below, a mv
+# in its home.
+check_named_user
 USER_HOME="$(user_home "$RUN_USER")"
 
 # THE WORKSPACES, which are the one legacy path in somebody's home. Moved like
@@ -849,6 +949,36 @@ else ASK_IN=""; fi
 # question takes its default or the answer it was handed.
 [ "${FLEETWRIGHT_ASK_NONE:-0}" = "1" ] && ASK_IN=""
 
+# --- asking things ----------------------------------------------------------
+#
+# UP HERE, THE MOMENT THERE IS SOMEWHERE TO ASK. They lived with the wizard,
+# and the first question a Mac can be asked, whether to install Homebrew,
+# comes before it (offer_homebrew).
+
+ask() { # ask VAR "prompt" [default]
+  __var="$1"; __prompt="$2"; __default="${3:-}"
+  if [ -z "$ASK_IN" ]; then printf -v "$__var" '%s' "${3:-}"; return 0; fi
+  if [ -n "$__default" ]; then printf '  %s [%s]: ' "$__prompt" "$__default"
+  else printf '  %s: ' "$__prompt"; fi
+  IFS= read -r __reply <"$ASK_IN" || __reply=""
+  [ -z "$__reply" ] && __reply="$__default"
+  printf -v "$__var" '%s' "$__reply"
+}
+
+confirm() { # confirm "prompt" [Y|N]  → 0 for yes
+  __default="${2:-Y}"
+  case "$__default" in
+    Y|y) __hint="[Y/n]" ;;
+    *)   __hint="[y/N]" ;;
+  esac
+  if [ -z "$ASK_IN" ]; then __reply="$__default"; else
+  printf '  %s %s: ' "$1" "$__hint"
+  IFS= read -r __reply <"$ASK_IN" || __reply=""
+  fi
+  [ -z "$__reply" ] && __reply="$__default"
+  case "$__reply" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
 REPAIR="${REPAIR:-0}"
 [ "${FLEETWRIGHT_REPAIR:-0}" = "1" ] && { REPAIR=1; UPGRADE=1; WIZARD=no; }
 FROM_SOURCE="${FROM_SOURCE:-0}"
@@ -890,20 +1020,88 @@ fi
 # without Homebrew pkg_install returned 1 and said nothing, so the first sign
 # was "node is not installed and could not be installed automatically" well
 # into the run, after the release had been laid out. Both are a person's
-# decision about how their Mac gets software, and both put up a dialog of
-# their own, so this installer does not run either; it stops here, before
-# anything is written, and prints the one line that installs each.
+# decision about how their Mac gets software, so neither happens without one:
+# everything here comes before anything is written.
 #
 #   THE COMMAND LINE TOOLS are git and the compilers. Without them /usr/bin/git
 #   is a stub that opens an install dialog nobody is in front of, and every
 #   session's first git command waits on it. Homebrew's installer brings them,
 #   so a Mac with Homebrew usually has them; asked anyway, of the tool that
-#   knows.
-#   HOMEBREW is where node and tmux come from (the phones say so: "A Mac needs
-#   Homebrew first"). FLEETWRIGHT_NO_INSTALL_DEPS=1 is a Mac whose software is
-#   somebody else's job, and it is not asked for there.
+#   knows. They put up Apple's own dialog, so this stops and names the line.
+#   HOMEBREW is where node and tmux come from. With a person at the keyboard
+#   it is offered (offer_homebrew); with nobody, this stops and names the
+#   line, as it always did. FLEETWRIGHT_NO_INSTALL_DEPS=1 is a Mac whose
+#   software is somebody else's job, and it is neither offered nor asked for
+#   there.
 #
 # NOT for --grant, which changes one answer and installs nothing.
+
+# HOMEBREW, OFFERED, AND RUN AS THE ADMINISTRATOR WHO RAN THE LINE.
+#
+# The stop that named Homebrew's line was right and was still a wall: the
+# person read it, opened another window, pasted a second line and came back
+# to paste the first again. Asked here, it is one yes. Everything about how
+# is chosen for the one thing that could go wrong, which is running code that
+# is not what it claims to be with an administrator's sudo:
+#
+#   ONLY WITH A PERSON THERE. Homebrew's installer asks for the account's
+#   password and for Return, so a run with nobody to answer (ASK_IN empty:
+#   cron, a deb's postinst, CI, mac-host.yml's FLEETWRIGHT_ASK_NONE) gets
+#   today's stop. Not WIZARD, which mac-host.yml forces on with nobody there.
+#   Not for --check, which changes nothing, nor --upgrade, which asks nothing.
+#   AS SUDO_USER, NEVER ROOT. Homebrew refuses root, and is right to: it is
+#   the administrator's, owned by them, under their name. A root shell has no
+#   SUDO_USER and gets today's stop, as does a SUDO_USER that is uid 0.
+#   PINNED AND CHECKED. The installer is fetched at HOMEBREW_INSTALL_COMMIT,
+#   never HEAD, by root into a directory only root can reach, and its sha256
+#   is compared with the one this release carries before a byte of it runs.
+#   What runs is the text root checked, passed as an argument: nothing reads
+#   the file again after the check.
+#   WITH APPLE'S CURL, AND ITS OWN SETTINGS ONLY. /usr/bin/curl by its path
+#   (the top of this file), -q so no .curlrc is read whatever HOME says, and
+#   https alone, so a redirect cannot step down to plain http.
+#
+# What Homebrew's installer then fetches (brew itself, from Homebrew's git) is
+# upstream's and unpinned, as it is for everybody who runs that line; it runs
+# as the administrator, not as root.
+offer_homebrew() {
+  local d got rc=0 c
+  if [ -n "$ASK_IN" ] && [ "$CHECK_ONLY" != 1 ] && [ "$UPGRADE" != 1 ] \
+     && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] \
+     && [ "$(id -u "$SUDO_USER" 2>/dev/null)" != 0 ]; then
+    printf '\n  %s\n' "This Mac has no Homebrew, which is where node and tmux come from."
+    if confirm "Install Homebrew now, as $SUDO_USER?" Y; then
+      ok "Homebrew's own installer runs next, as $SUDO_USER. It may ask for $SUDO_USER's password and to press Return, and takes a few minutes."
+      d="$(mktemp -d /tmp/fleetwright-brew.XXXXXX)" \
+        || die "could not make a directory to fetch Homebrew's installer into. Nothing was changed."
+      # Expanded now, on purpose: $d is fixed, and a die below still clears it.
+      trap "rm -rf '$d'" EXIT
+      /usr/bin/curl -q -fsSL --proto '=https' --tlsv1.2 "https://raw.githubusercontent.com/Homebrew/install/$HOMEBREW_INSTALL_COMMIT/install.sh" -o "$d/install.sh" \
+        || die "could not fetch Homebrew's installer from raw.githubusercontent.com. Nothing was changed. Install Homebrew from brew.sh, then run this again."
+      got="$(/usr/bin/shasum -a 256 "$d/install.sh" 2>/dev/null || true)"
+      got="${got%% *}"
+      [ "$got" = "$HOMEBREW_INSTALL_SHA256" ] \
+        || die "Homebrew's installer did not match the copy this release was checked against (expected $HOMEBREW_INSTALL_SHA256, got ${got:-nothing}). Nothing was changed. Install Homebrew from brew.sh, then run this again."
+      # Its stdin is the person's terminal: it asks, and it reads the answer
+      # there. NONINTERACTIVE and CI are not set, and sudo's env_reset drops
+      # them if the caller had them, so it asks rather than assumes.
+      run_as "$SUDO_USER" /bin/bash -c "$(cat "$d/install.sh")" <"$ASK_IN" || rc=$?
+      rm -rf "$d"
+      trap - EXIT
+      [ "$rc" = 0 ] \
+        || die "Homebrew's installer stopped (exit $rc), so this stops too. Nothing of Fleetwright's was changed. Finish Homebrew from brew.sh, then run this again."
+      for c in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$c" ] && { BREW="$c"; break; }; done
+      [ -n "$BREW" ] \
+        || die "Homebrew's installer finished, and no brew is at /opt/homebrew/bin/brew or /usr/local/bin/brew. Nothing of Fleetwright's was changed."
+      ok "Homebrew installed at $BREW"
+      return 0
+    fi
+  fi
+  die "this Mac has no Homebrew, which is where node and tmux come from. Nothing was changed.
+       Install it, then run this again:
+           /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
+}
+
 BREW=""
 if [ "$PLATFORM" = macos ] && [ "$GRANT_ONLY" != 1 ]; then
   if ! xcode-select -p >/dev/null 2>&1; then
@@ -916,9 +1114,7 @@ if [ "$PLATFORM" = macos ] && [ "$GRANT_ONLY" != 1 ]; then
   for c in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$c" ] && { BREW="$c"; break; }; done
   [ -n "$BREW" ] || BREW="$(command -v brew 2>/dev/null || true)"
   if [ -z "$BREW" ] && [ "${FLEETWRIGHT_NO_INSTALL_DEPS:-0}" != 1 ]; then
-    die "this Mac has no Homebrew, which is where node and tmux come from. Nothing was changed.
-       Install it, then run this again:
-           /bin/bash -c \"\$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
+    offer_homebrew
   fi
   # NOT added to PATH, at either end: everything Homebrew installs is the
   # Homebrew user's, and root reaches what it needs from there by absolute
@@ -929,7 +1125,9 @@ if [ "$PLATFORM" = macos ] && [ "$GRANT_ONLY" != 1 ]; then
   # and with the line pasted into a root shell (or after `sudo -s`) there is
   # no SUDO_USER and no plist yet, so that account was root: the hub, every
   # session and every credential on the box, as root. Said before anything
-  # is written, with the account to use. FLEETWRIGHT_USER=root is the same.
+  # is written, with the account to use. FLEETWRIGHT_USER=root no longer
+  # reaches here: check_named_user refuses a named account with uid 0 on both
+  # platforms, earlier. This is for the case with no name at all.
   #
   # AN ADMINISTRATOR'S, because only an administrator can sudo on a Mac: a
   # standard account cannot run the line at all. A box meant to run as a
@@ -938,7 +1136,7 @@ if [ "$PLATFORM" = macos ] && [ "$GRANT_ONLY" != 1 ]; then
   if [ "$RUN_USER" = root ]; then
     die "this would run the box as root, because the install line was run from root's own shell. Nothing was changed.
        Run the line in an administrator account's own Terminal, with sudo as the line has it.
-       To run the box as a separate standard account, name it after sudo: FLEETWRIGHT_USER=<account>"
+       To run the box as a separate standard account, name it after sudo: FLEETWRIGHT_USER=<account>, or name it under Add a machine"
   fi
 fi
 
@@ -1038,32 +1236,6 @@ fi
 #
 # FLEETWRIGHT_NO_INSTALL_DEPS=1 turns it off for a box where package management is
 # somebody else's job.
-# --- asking things ----------------------------------------------------------
-
-
-ask() { # ask VAR "prompt" [default]
-  __var="$1"; __prompt="$2"; __default="${3:-}"
-  if [ -z "$ASK_IN" ]; then printf -v "$__var" '%s' "${3:-}"; return 0; fi
-  if [ -n "$__default" ]; then printf '  %s [%s]: ' "$__prompt" "$__default"
-  else printf '  %s: ' "$__prompt"; fi
-  IFS= read -r __reply <"$ASK_IN" || __reply=""
-  [ -z "$__reply" ] && __reply="$__default"
-  printf -v "$__var" '%s' "$__reply"
-}
-
-confirm() { # confirm "prompt" [Y|N]  → 0 for yes
-  __default="${2:-Y}"
-  case "$__default" in
-    Y|y) __hint="[Y/n]" ;;
-    *)   __hint="[y/N]" ;;
-  esac
-  if [ -z "$ASK_IN" ]; then __reply="$__default"; else
-  printf '  %s %s: ' "$1" "$__hint"
-  IFS= read -r __reply <"$ASK_IN" || __reply=""
-  fi
-  [ -z "$__reply" ] && __reply="$__default"
-  case "$__reply" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
-}
 
 # A secret nobody has to think about. Every one of these is a value with no
 # decision content — leaving them blank for an operator to generate and paste
