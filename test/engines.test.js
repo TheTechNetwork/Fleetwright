@@ -492,6 +492,11 @@ test('boxengines reads, replaces one list and leaves the other, and "" turns eve
   assert.equal(existsSync(path.join(stateDir, 'engines-off')), false);
   const keys = /** @type {any} */ (await dispatch(/** @type {any} */ ({ cfg: custom }), '/boxengines --providers=openrouter'));
   assert.deepEqual([keys.ok, keys.apiProvidersOff], [true, ['openrouter']]);
+  // A BOX THAT CANNOT TELL WHICH IMAGE IT IS ON reports no image engines too,
+  // and is not called one on an image of its own.
+  const blind = /** @type {any} */ ({ ...cfg, get stateDir() { throw new Error('EACCES: permission denied'); } });
+  const unknown = /** @type {any} */ (await dispatch(/** @type {any} */ ({ cfg: blind }), '/boxengines --engines=codex'));
+  assert.deepEqual([unknown.ok, unknown.text], [false, 'This box cannot tell which image it runs sessions in right now, so it changes no engine. Nothing was changed.']);
 });
 
 // AN ENGINE TURNED OFF STOPS WHERE IT IS ALREADY IN USE (protocol 25): a

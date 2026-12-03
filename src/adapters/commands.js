@@ -1306,11 +1306,22 @@ export const COMMANDS = {
       // would answer ok, change nothing, and take effect unasked the day the
       // box moved to a published image. Refused, and nothing written; its
       // API providers are still turned off and on here.
+      //
+      // AND NOT WHILE IT CANNOT TELL WHICH IMAGE IT IS ON, which reads the
+      // same in the report (no image engines) and is said as what it is.
       if (lists.engines !== undefined && engineReport(ctx.cfg).enginesImage === null) {
         const now = engineReport(ctx.cfg);
+        let known = true;
+        try {
+          readVariant(ctx.cfg);
+        } catch {
+          known = false;
+        }
         return {
           ok: false,
-          text: 'This box runs sessions in an image of its operator’s own, whose engines come from its operator’s setting on the box, so they are not turned off or on from here. Nothing was changed.',
+          text: known
+            ? 'This box runs sessions in an image of its operator’s own, whose engines come from its operator’s setting on the box, so they are not turned off or on from here. Nothing was changed.'
+            : 'This box cannot tell which image it runs sessions in right now, so it changes no engine. Nothing was changed.',
           enginesOff: now.enginesOff ?? [], apiProvidersOff: now.apiProvidersOff ?? [],
         };
       }
