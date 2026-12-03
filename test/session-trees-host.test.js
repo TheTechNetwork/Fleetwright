@@ -23,10 +23,10 @@ import path from 'node:path';
 import { Sidecar } from '../src/fleet/host/sidecar.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
 import { IntentKeys } from '../src/fleet/host/intent-keys.js';
-import { SPAWN_COUNT_FILE } from '../src/fleet/host/spawn-count.js';
+import { SPAWN_COUNT_FILE, SPAWN_COUNT_MAX_IDS } from '../src/fleet/host/spawn-count.js';
 import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
 import { delegationSigningInput, intentSigningInput, keyId } from '../src/fleet/protocol/intent-signature.js';
-import { SPAWN_GRANT_MAX_MS } from '../src/fleet/protocol/spawn.js';
+import { SPAWN_GRANT_MAX_MS, utcDay } from '../src/fleet/protocol/spawn.js';
 import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { HookSocketServer, FleetAsks, FLEET_PATH } from '../src/core/hook-socket.js';
 import { HttpAdapter } from '../src/adapters/http.js';
@@ -164,6 +164,41 @@ test('a grant that ran out, was revoked, is for another tree, another member or 
   assert.deepEqual(stub.commands, []);
 });
 
+test('a child runs as exactly the member its grant names, or as nobody’s member when it names none', async (t) => {
+  // Security review, finding 1a: a child naming no member under a grant for
+  // Debbie's tree ran as Nina, on Nina's own sign-ins, which she never signed for.
+  const { sidecar, stub, nina } = await box(t);
+  const forDebbie = await delegation(nina, spawnGrant({ members: ['debbie'] }));
+  const asNina = await sidecar.handle(intent(child(), { delegation: forDebbie }));
+  assert.deepEqual([asNina.ok, asNina.error?.code, asNina.text], [false, 'signature_required',
+    'box-b takes only requests a person signed, and what nina@example.test delegated does not cover this start here, now: it starts sessions only as debbie. Nothing was done.']);
+  // And a member under a grant for her own tree.
+  const own = await sidecar.handle(intent(child({ member: 'debbie' }), { delegation: await delegation(nina, spawnGrant()) }));
+  assert.equal(own.ok, false);
+  assert.deepEqual(stub.commands, []);
+});
+
+test('a child runs on the engines its grant signed, narrowed by the box’s admins, and never on engines the coordinator wrote', async (t) => {
+  // Security review, finding 1b: with nothing set on the box, a child ran on
+  // whatever engines the coordinator wrote, on the person's own sign-ins.
+  const open = await box(t, { facts: { startsSessions: true, spawnEngines: '', engines: ['claude-code', 'codex'] } });
+  const plain = await open.sidecar.handle(intent(child({ engines: 'codex' }), { delegation: await delegation(open.nina, spawnGrant()) }));
+  assert.equal(plain.ok, true, plain.text);
+  assert.equal(open.stub.bodies[0].memberEngines, 'claude-code', 'a grant that signs no engines is Claude Code alone');
+  // A box whose admins allow none of what the grant signed starts nothing.
+  const narrow = await box(t, { facts: { startsSessions: true, spawnEngines: 'codex', engines: ['claude-code', 'codex'] } });
+  const none = await narrow.sidecar.handle(intent(child({ engines: 'codex' }), { delegation: await delegation(narrow.nina, spawnGrant()) }));
+  assert.deepEqual([none.ok, none.error?.code, none.text], [false, 'no_engine', 'nina@example.test’s engines and the ones box-b’s admins set for sessions started by sessions have none in common, so nothing was started.']);
+  assert.deepEqual(narrow.stub.commands, []);
+});
+
+test('two children at once under a grant of one a day: exactly one is taken', async (t) => {
+  const { sidecar, nina } = await box(t);
+  const grant = await delegation(nina, spawnGrant({ spawn: { tree: TREE, depth: 3, perDay: 1, mode: 'safe' } }));
+  const rs = await Promise.all([1, 2, 3].map(() => sidecar.handle(intent(child(), { delegation: grant }))));
+  assert.equal(rs.filter((r) => r.ok).length, 1);
+});
+
 test('a grant raised after it was signed, or signed by somebody else for Nina, is a forgery', async (t) => {
   const { sidecar, stub, nina, mallory } = await box(t);
   const real = await delegation(nina, spawnGrant({ spawn: { tree: TREE, depth: 1, perDay: 2, mode: 'safe' } }));
@@ -214,6 +249,24 @@ test('the box’s own count of a grant’s children holds past perDay, across a 
   assert.equal(restarted.stub.commands.length, 1);
 });
 
+test('a day that already counts as many grants as the box keeps takes no new one, says so truthfully, and still counts the ones it holds', async (t) => {
+  // The table is bounded so a coordinator cannot grow the file without end;
+  // past it, a new grant's child is refused in words that say why, which is
+  // not that grant's count spent.
+  const dir = tempDir(t);
+  /** @type {Record<string, number>} */
+  const counts = {};
+  for (let i = 0; i < SPAWN_COUNT_MAX_IDS - 1; i++) counts[`someone${i}@example.test\ngrant-${i}`] = 1;
+  counts[`${NINA}\nspawn-grant-0001-aaaa`] = 1;
+  writeFileSync(path.join(dir, SPAWN_COUNT_FILE), JSON.stringify({ day: utcDay(Date.now()), counts }), { mode: 0o600 });
+  const { sidecar, stub, nina } = await box(t, { dir });
+  const fresh = await sidecar.handle(intent(child(), { delegation: await delegation(nina, spawnGrant({ id: 'spawn-grant-0002-bbbb' })) }));
+  assert.deepEqual([fresh.ok, fresh.error?.code, fresh.text], [false, 'count_full', 'box-b is keeping count of as many grants today as it can, so it starts no more under a new one until midnight UTC. Nothing was started.']);
+  assert.deepEqual(stub.commands, []);
+  // A grant the day already counts goes on to its own limit.
+  assert.equal((await sidecar.handle(intent(child(), { delegation: await delegation(nina, spawnGrant()) }))).ok, true);
+});
+
 test('a count file that cannot be read refuses every child rather than starting the day again', async (t) => {
   const dir = tempDir(t);
   writeFileSync(path.join(dir, SPAWN_COUNT_FILE), '{ not json');
@@ -247,10 +300,12 @@ test('reading or stopping under a tree’s grant reaches only a session of that 
     sessionRecord('kid-1', { status: 'running', createdBy: `fleet:${NINA}`, tree: TREE, treeDepth: 1, treeParent: ROOT }),
     sessionRecord('elsewhere', { status: 'running', createdBy: `fleet:${NINA}`, tree: OTHER_TREE, treeDepth: 1, treeParent: 'box-a/other' }),
     sessionRecord('plain', { status: 'running', createdBy: `fleet:${NINA}` }),
+    // The person's own session heading the tree (security review, finding 3).
+    sessionRecord('root-1', { status: 'running', createdBy: `fleet:${NINA}`, tree: TREE }),
   ];
   const { sidecar, stub, nina } = await box(t, { sessions });
   const grant = await delegation(nina, spawnGrant());
-  for (const name of ['elsewhere', 'plain']) {
+  for (const name of ['elsewhere', 'plain', 'root-1']) {
     const r = await sidecar.handle(intent({ name }, { verb: 'stop', delegation: grant }));
     assert.deepEqual([r.ok, r.error?.code, r.text], [false, 'not_in_tree', `${name} on box-b is not among the sessions this grant covers, so it was not stopped.`]);
   }
@@ -355,7 +410,8 @@ async function chain(t, { connected = true } = {}) {
   const sessions = /** @type {any} */ ({ list: () => [], running: () => [], binned: () => [], fleetAsks });
   const login = /** @type {any} */ ({ status: () => ({ loggedIn: true }), isPending: () => false, pending: null });
   const token = ensureApiToken(cfg);
-  const adapter = new HttpAdapter(cfg, { sessions, login, token });
+  const sidecarToken = 'sidecar-token-of-its-own-0123456789';
+  const adapter = new HttpAdapter(cfg, { sessions, login, token, sidecarToken });
   await adapter.start();
   t.after(() => new Promise((r) => { adapter.server?.closeAllConnections(); adapter.server?.close(() => r(null)); }));
   const port = /** @type {any} */ (adapter.server).address().port;
@@ -364,7 +420,7 @@ async function chain(t, { connected = true } = {}) {
   /** @type {(msg: unknown) => Promise<unknown>} */
   let deliver = async () => undefined;
   const sidecar = new Sidecar({
-    hub: new HubClient({ baseUrl: `http://127.0.0.1:${port}`, token, readTimeoutMs: 2000 }),
+    hub: new HubClient({ baseUrl: `http://127.0.0.1:${port}`, token: sidecarToken, readTimeoutMs: 2000 }),
     transport: /** @type {any} */ ({ origin: 'https://coord.example.workers.dev', onMessage: (/** @type {any} */ h) => { deliver = h; }, send: (/** @type {any} */ m) => { if (!connected) return false; frames.push(m); return true; }, start: async () => true, stop: async () => true }),
     hostId: 'box-b', healthIntervalMs: 0, watch: false, xoStateDir: stateDir, askPollMs: 200,
     logger: { debug() {}, info() {}, warn() {}, error() {} },
@@ -373,7 +429,7 @@ async function chain(t, { connected = true } = {}) {
   t.after(() => sidecar.stop());
   // Health is what tells it this hub's sessions may start sessions.
   assert.equal((await sidecar.health()).startsSessions, true);
-  return { hooks, frames, deliver: (/** @type {unknown} */ m) => deliver(m), socket: async (/** @type {string} */ n) => hooks.open(n) };
+  return { hooks, frames, fleetAsks, port, token, sidecarToken, deliver: (/** @type {unknown} */ m) => deliver(m), socket: async (/** @type {string} */ n) => hooks.open(n) };
 }
 
 /** @param {() => boolean} ready */
@@ -411,6 +467,58 @@ test('a session has at most four asks out, and a box that is not connected says 
   const off = await chain(t, { connected: false });
   const r = /** @type {any} */ (await askOn(await off.socket('kid-1'), { op: 'list', params: {} }));
   assert.deepEqual([r.ok, r.text], [false, 'This machine is not connected to the fleet right now, so nothing was sent.']);
+});
+
+test('one session asks the fleet at most six times a minute, so it cannot spend the whole box’s allowance', async (t) => {
+  // Security review, finding 2: the coordinator takes 30 a minute from a box,
+  // and one session could take all of them.
+  const fleetAsks = new FleetAsks({ record: () => ({ tree: TREE, treeDepth: 1 }) });
+  const pump = (async () => {
+    for (let answered = 0; answered < 6;) for (const a of await fleetAsks.collect(50)) { fleetAsks.answer(a.id, { ok: true, text: 'none' }); answered++; }
+  })();
+  for (let i = 0; i < 6; i++) assert.equal((await fleetAsks.ask('kid-1', { op: 'list', params: {} })).ok, true, `ask ${i + 1}`);
+  await pump;
+  const seventh = await fleetAsks.ask('kid-1', { op: 'list', params: {} });
+  assert.deepEqual([seventh.ok, seventh.error?.code, seventh.text], [false, 'busy', 'This session has asked the fleet 6 times this minute, as often as it may. Ask again in a minute.']);
+  assert.deepEqual(await fleetAsks.collect(0), []);
+});
+
+test('a session’s asks are collected with the sidecar’s own token alone, and never by a browser', async (t) => {
+  // Security review, finding 4: a page on another port of this box carried
+  // the operator's cookie and drained a session's ask.
+  const c = await chain(t);
+  c.fleetAsks.ask('kid-1', { op: 'start', params: { task: 'deploy' } });
+  const get = (/** @type {Record<string, string>} */ headers) => new Promise((resolve, reject) => {
+    const req = httpRequest({ host: '127.0.0.1', port: c.port, method: 'GET', path: '/api/session-asks?wait=0', headers }, (r) => {
+      let b = '';
+      r.on('data', (x) => { b += x; });
+      r.on('end', () => resolve({ status: r.statusCode, body: b }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  for (const headers of [
+    { cookie: `fleetwright_token=${encodeURIComponent(c.token)}`, 'sec-fetch-site': 'same-site', origin: 'http://127.0.0.1:3000' },
+    { authorization: `Bearer ${c.token}` },
+    { authorization: `Bearer ${c.sidecarToken}`, 'sec-fetch-site': 'same-site' },
+    { authorization: `Bearer ${c.sidecarToken}`, origin: 'http://127.0.0.1:3000' },
+  ]) {
+    const r = /** @type {any} */ (await get(headers));
+    assert.equal(r.status, 403, JSON.stringify(Object.keys(headers)));
+    assert.doesNotMatch(r.body, /deploy/);
+  }
+});
+
+test('a session is put in a tree through the sidecar alone, never by the operator’s token', async (t) => {
+  // Security review, finding 5: the operator's token, which a browser on this
+  // box can carry, made a session that may ask the fleet for more.
+  const c = await chain(t);
+  const r = await fetch(`http://127.0.0.1:${c.port}/api/command`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${c.token}` },
+    body: JSON.stringify({ command: '/new kid-9', tree: TREE }),
+  });
+  assert.equal(r.status, 403);
+  assert.match((await r.json()).text, /set by the fleet, through this box’s sidecar/);
 });
 
 test('the tool a session runs asks on its socket and answers with the box’s words', async (t) => {

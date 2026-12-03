@@ -1360,11 +1360,15 @@ export class Sidecar {
     if (spawnCounted) {
       const taken = this.spawnCount.admit(spawnCounted.person, spawnCounted.grantId, spawnCounted.perDay);
       if (!taken.ok) {
-        const text = taken.why === 'unkept'
-          ? `${this.hostId} cannot keep count of the sessions it starts under a session’s grant (${taken.message}), so it starts none until it can. Nothing was started.`
-          : `${this.hostId} has started ${taken.why === 'cap' ? taken.n : this.spawnCount.count(spawnCounted.person, spawnCounted.grantId)} sessions under this grant today, as many as it allows, so nothing was started.`;
+        // Each said as what it is. A day's table that names as many grants
+        // as it may is not this grant's count spent, and is not said as one.
+        const [code, text] = taken.why === 'unkept'
+          ? ['cannot_tell', `${this.hostId} cannot keep count of the sessions it starts under a session’s grant (${taken.message}), so it starts none until it can. Nothing was started.`]
+          : taken.why === 'full'
+            ? ['count_full', `${this.hostId} is keeping count of as many grants today as it can, so it starts no more under a new one until midnight UTC. Nothing was started.`]
+            : ['daily_cap', `${this.hostId} has started ${taken.n} sessions under this grant today, as many as it allows, so nothing was started.`];
         this.log.warn(`sidecar: refused start ${intent.id} in a tree from ${intent.actor ?? 'nobody'}: ${text}`);
-        return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: taken.why === 'unkept' ? 'cannot_tell' : 'daily_cap' }, text };
+        return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code }, text };
       }
     }
     const leftOut = /** @type {any} */ (intent).enginesLeftOut;
@@ -1544,8 +1548,10 @@ export class Sidecar {
    *  - That signature or grant holding, here and now: a grant for a tree's
    *    sessions covers a child only in its tree, mode, depth and member, for
    *    seven days at most (delegationGap). H2, with what it does not cover.
-   *  - For a child, what it runs on where this box's admins set it (2.10),
-   *    whatever the start carried, which no grant signs. H10, H11.
+   *  - For a child, exactly the grant's one member, or none when it names
+   *    none; and what it runs on, the grant's own signed engines narrowed by
+   *    this box's admins' setting (2.10), never the engines the start
+   *    carried, which no grant signs. H10, H11.
    *
    * @param {any} intent @param {string|null} verdict @param {string|undefined} gap
    * @param {'taken'|'failed'|'held'|undefined} askedAgain
@@ -1578,31 +1584,44 @@ export class Sidecar {
       return { ok: false, code: 'signature_required', text: `${this.hostId} takes only requests a person signed, and ${why}${verdict === 'not-covered' && gap ? `: ${gap}` : ''}. Nothing was done.` };
     }
     if (!child) return { ok: true, intent, counted: null };
-    const spawn = /** @type {import('../protocol/spawn.js').Spawn} */ (/** @type {any} */ (spawnGrant).spawn);
-    const counted = { person: String(actorEmail(/** @type {any} */ (spawnGrant).actor)), grantId: String(/** @type {any} */ (spawnGrant).id), perDay: spawn.perDay };
-    // WHAT IT RUNS ON, where this box's admins said: their word, over
-    // whatever the start carried (spawn.js childEngines, the one rule the
-    // coordinator ran before it sent). Not set here, the start's as sent.
+    const signed = /** @type {any} */ (spawnGrant);
+    const spawn = /** @type {import('../protocol/spawn.js').Spawn & { engines?: string }} */ (signed.spawn);
+    const person = String(actorEmail(signed.actor));
+    const counted = { person, grantId: String(signed.id), perDay: spawn.perDay };
+    // AS THE ROOT RUNS, AND NO OTHER WAY: the one member the grant names, or
+    // nobody's member when it names none. A child that names no member under
+    // a grant for a member's tree would run as the person, on their own
+    // sign-ins, which they did not sign for; one that names a member under a
+    // grant for their own tree, as somebody they did not name.
+    const asMember = Array.isArray(signed.members) && signed.members.length ? String(signed.members[0]) : null;
+    if ((p.member === undefined ? null : String(p.member)) !== asMember) {
+      return {
+        ok: false, code: 'signature_required',
+        text: `${this.hostId} takes only requests a person signed, and what ${intent.actor} delegated does not cover this start here, now: it starts sessions only as ${asMember ?? `${person}, as nobody’s member`}. Nothing was done.`,
+      };
+    }
+    // WHAT IT RUNS ON IS WHAT WAS SIGNED, narrowed by this box's admins. The
+    // grant's own engines line (`spawn.engines`, "" for Claude Code alone, as
+    // is a grant from before the key) is the person's word; this box's
+    // setting, where its admins made one, keeps only what it also names, with
+    // its models (spawn.js childEngines). Whatever engines the start carried
+    // are the coordinator's placement hint and are not run: no grant signs them.
     const line = typeof state.spawnEngines === 'string' ? state.spawnEngines : null;
     if (line === null) {
       return { ok: false, code: 'cannot_tell', text: `${this.hostId} cannot read what its admins set for sessions started by sessions, so it starts none until it can. Nothing was started.` };
     }
-    if (!line) return { ok: true, intent, counted };
+    const granted = typeof spawn.engines === 'string' && spawn.engines ? decodeEngines(spawn.engines) : { ok: /** @type {const} */ (true), engines: [{ engine: DEFAULT_ENGINE }] };
+    if (granted.ok === false) return { ok: false, code: 'bad_params', text: `The engines the grant for this session’s tree names do not read: ${granted.text} Nothing was started.` };
+    const run = line ? childEngines({ memberEngines: granted.engines, setting: line }) : { ok: true, engines: granted.engines };
+    if (!run.ok || !run.engines?.length) {
+      const who = asMember ? (typeof p.memberName === 'string' && p.memberName ? p.memberName : asMember) : person;
+      return { ok: false, code: 'no_engine', text: `${who}’s engines and the ones ${this.hostId}’s admins set for sessions started by sessions have none in common, so nothing was started.` };
+    }
     const params = { ...p };
-    if (p.member !== undefined) {
-      const theirs = typeof p.memberEngines === 'string' ? decodeEngines(p.memberEngines) : null;
-      const run = childEngines({ memberEngines: theirs?.ok ? theirs.engines : [{ engine: DEFAULT_ENGINE }], setting: line });
-      if (!run.ok || !run.engines) {
-        const who = typeof p.memberName === 'string' && p.memberName ? p.memberName : String(p.member);
-        return { ok: false, code: 'no_engine', text: `${who}’s engines and the ones ${this.hostId}’s admins set for sessions started by sessions have none in common, so nothing was started.` };
-      }
+    if (asMember) {
       params.memberEngines = encodeEngines(run.engines);
       delete params.engines;
     } else {
-      const run = childEngines({ memberEngines: null, setting: line });
-      if (!run.ok || !run.engines) {
-        return { ok: false, code: 'cannot_tell', text: `${this.hostId} cannot read what its admins set for sessions started by sessions, so it starts none until it can. Nothing was started.` };
-      }
       params.engines = encodeEngines(run.engines);
       delete params.memberEngines;
     }
@@ -1633,7 +1652,9 @@ export class Sidecar {
       return { code: 'cannot_tell', text: `${this.hostId} could not read from its own session manager which tree ${name} is in, so it was not ${done}. Try again in a moment.` };
     }
     const row = state.sessions.find((/** @type {any} */ r) => r && r.name === name);
-    if (row && row.tree === tree) return null;
+    // A CHILD, never the root: the person's own session heads the tree and
+    // is theirs to read and stop, not the grant's.
+    if (row && row.tree === tree && Number.isSafeInteger(row.treeDepth) && row.treeDepth >= 1) return null;
     return { code: 'not_in_tree', text: `${name} on ${this.hostId} is not among the sessions this grant covers, so it was not ${done}.` };
   }
 

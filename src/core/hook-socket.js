@@ -584,6 +584,12 @@ export class HookSocketServer {
 export const FLEET_OPS = Object.freeze(['start', 'list', 'peek', 'stop']);
 /** Asks one session may have out at once (H7). */
 export const FLEET_IN_FLIGHT = 4;
+/**
+ * Asks one session may make in a minute. The coordinator takes 30 a minute
+ * from a whole box (C10), so without this one session could spend all of it
+ * and leave every other session here in a tree unable to ask.
+ */
+export const FLEET_PER_MINUTE = 6;
 /** How long the hub holds a session's ask for an answer: past the sidecar's 120 s wait, so the sidecar's words win. */
 export const FLEET_HOLD_MS = 130_000;
 /** How long an ask may wait for the sidecar to collect it before it is said nothing was sent (H9). */
@@ -593,6 +599,7 @@ export const FLEET_COLLECT_MS = 20_000;
 export const FLEET_WORDS = Object.freeze({
   notInTree: 'This session was not started with leave to start sessions. Its person gives that in the Fleetwright app, when they start a session.',
   tooMany: `This session already has ${FLEET_IN_FLIGHT} requests out to the fleet. Wait for one to answer.`,
+  tooOften: `This session has asked the fleet ${FLEET_PER_MINUTE} times this minute, as often as it may. Ask again in a minute.`,
   noAnswer: 'The fleet did not answer in time, so it is not known whether that was done. fleet_session_list shows what this session has started.',
   notConnected: 'This machine is not connected to the fleet right now, so nothing was sent.',
   badOp: `A session asks the fleet to ${FLEET_OPS.join(', ')}, and nothing else.`,
@@ -636,6 +643,8 @@ export class FleetAsks {
     this.outBy = new Map();
     /** A collector waiting for the next ask. @type {Array<(asks: FleetAsk[]) => void>} */
     this.collectors = [];
+    /** When each session asked, this minute. @type {Map<string, number[]>} */
+    this.askedAt = new Map();
   }
 
   /**
@@ -652,6 +661,13 @@ export class FleetAsks {
     if (!op) return Promise.resolve({ ok: false, error: { code: 'bad_params' }, text: FLEET_WORDS.badOp });
     const out = this.outBy.get(session) ?? 0;
     if (out >= FLEET_IN_FLIGHT) return Promise.resolve({ ok: false, error: { code: 'busy' }, text: FLEET_WORDS.tooMany });
+    // AND AT MOST FLEET_PER_MINUTE A MINUTE, counted as they are taken. Kept
+    // for the sessions that asked this minute and no others.
+    const t = Date.now();
+    for (const [who, times] of this.askedAt) if (times.every((at) => t - at >= 60_000)) this.askedAt.delete(who);
+    const recent = (this.askedAt.get(session) ?? []).filter((at) => t - at < 60_000);
+    if (recent.length >= FLEET_PER_MINUTE) return Promise.resolve({ ok: false, error: { code: 'busy' }, text: FLEET_WORDS.tooOften });
+    this.askedAt.set(session, [...recent, t]);
     const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
     /** @type {FleetAsk} */
     const ask = {
