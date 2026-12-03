@@ -436,14 +436,16 @@ test('the release channel and the session image are the pinned admins’, and as
 // a write too. Reading is nobody's to refuse.
 test('turning engines and API providers off or on is the pinned admins’, and asking is not', async (t) => {
   const { sidecar, stub } = await box(t, { record: { admins: [ADA] } });
-  for (const params of [{ engines: '' }, { providers: 'openrouter' }, { engines: 'codex', providers: '' }]) {
+  // And what sessions started by sessions run on here (v26), set or cleared.
+  for (const params of [{ engines: '' }, { providers: 'openrouter' }, { engines: 'codex', providers: '' }, { spawnEngines: 'claude-code' }, { spawnEngines: '' }]) {
     const r = await sidecar.handle(intent('boxengines', params, BEA));
     assert.equal(r.ok, false, JSON.stringify(params));
     assert.match(r.text, /bea@example.com is not a pinned admin on this machine/);
   }
   assert.equal((await sidecar.handle(intent('boxengines', {}, BEA))).ok, true, 'asking');
   assert.equal((await sidecar.handle(intent('boxengines', { engines: '' }, ADA))).ok, true);
-  assert.deepEqual(stub.commands, ['/boxengines', '/boxengines --engines=']);
+  assert.equal((await sidecar.handle(intent('boxengines', { spawnEngines: 'claude-code' }, ADA))).ok, true);
+  assert.deepEqual(stub.commands, ['/boxengines', '/boxengines --engines=', '/boxengines --spawn-engines=claude-code']);
 });
 
 test('on a box that pins nobody, forgetting somebody needs no lock and no write', async (t) => {

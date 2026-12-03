@@ -36,6 +36,9 @@ import { log } from '../log.js';
  * @property {string|null} [startedBy]   who asked for a member's session, as `fleet:<address>`
  * @property {string|null} [taskId]      the fleet's task this session is work on, when it is (docs/tasks.md)
  * @property {string|null} [taskBranch]  the branch that task's sessions are told
+ * @property {string|null} [tree]        the tree it is in, when its person let it start sessions (docs/session-trees.md): what its asks to the fleet are held to
+ * @property {number|null} [treeDepth]   how far below its person's own session it is; null for that session itself
+ * @property {string|null} [treeParent]  the session that started it, as `<machine>/<name>`
  * @property {Array<{ engine: string, model?: string }>|null} [engines]  the member's engines, in order, when the start named them (docs/engines.md)
  * @property {number} [engineAt]  which of them this session's pane is on
  * @property {Array<{ at: number, from: string, to: string, reason: string }>} [engineLog]  each time one engine handed on to the next, the last eight
@@ -60,8 +63,14 @@ import { log } from '../log.js';
  */
 
 const VERSION = 1;
-/** What a start from the fleet says about a session, which its record carries from its first write (upsert). */
-const FROM_THE_FLEET = Object.freeze(['member', 'memberName', 'memberRole', 'startedBy', 'taskId', 'taskBranch']);
+/**
+ * What a start from the fleet says about a session, which its record carries
+ * from its first write (upsert). And its place in a tree
+ * (docs/session-trees.md), which decides whether the session may ask the
+ * fleet for sessions of its own and in which tree: on the record from its
+ * first write, so its first ask finds it.
+ */
+const FROM_THE_FLEET = Object.freeze(['member', 'memberName', 'memberRole', 'startedBy', 'taskId', 'taskBranch', 'tree', 'treeDepth', 'treeParent']);
 
 export class Registry {
   /** @param {{ stateFile: string, spoolFile: string }} opts */

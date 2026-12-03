@@ -61,6 +61,9 @@
  * @property {string} [taskId]      the fleet's task a start is work on, when it is (docs/tasks.md)
  * @property {string} [taskBranch]  and the branch that task's sessions are told
  * @property {string} [memberEngines]  the member's engines, in order, as the one line a start carries (docs/engines.md)
+ * @property {string} [tree]        the tree a session is in, when its person let it start sessions (docs/session-trees.md)
+ * @property {number} [treeDepth]   how far below its person's own session it is, for one started by a session
+ * @property {string} [treeParent]  and the session that started it, as `<machine>/<name>`
  * @property {string} [ticket]     a coordinator-minted dispatch ticket, for
  *   `/provision`. A credential, so it travels as a field rather than on the
  *   command line — see src/core/redact.js for why that distinction exists
@@ -118,8 +121,8 @@
  *   `/upgrade --held` refused because it changed, so a phone can ask again
  */
 
-import { DEFAULT_ENGINE, ENGINES, API_PROVIDERS, decodeEngines } from '../fleet/protocol/engines.js';
-import { engineReport, writeOffLists } from '../core/engine-box.js';
+import { DEFAULT_ENGINE, ENGINES, API_PROVIDERS, decodeEngines, enginesWords } from '../fleet/protocol/engines.js';
+import { engineReport, writeOffLists, spawnEnginesSetting, writeSpawnEngines } from '../core/engine-box.js';
 import { roomOf } from '../core/capacity.js';
 import { describe } from '../core/login.js';
 import { seal, SEAL_KEY_RE, SETUP_TOKEN_AAD } from '../fleet/seal.js';
@@ -1019,6 +1022,15 @@ export const COMMANDS = {
           // lets the watcher say which task a session coming back to its
           // prompt was work on, and read the result it wrote.
           ...(typeof ctx.taskId === 'string' ? { taskId: ctx.taskId, taskBranch: ctx.taskBranch ?? null } : {}),
+          // IN A TREE (docs/session-trees.md): which one, how deep and who
+          // started it, which the sidecar checked against what the person
+          // signed before it sent the start. The record is what the hub
+          // later reads to say whether this session may ask the fleet for
+          // sessions of its own, and which tree its asks are in: from here,
+          // never from anything the session says.
+          ...(typeof ctx.tree === 'string'
+            ? { tree: ctx.tree, treeDepth: typeof ctx.treeDepth === 'number' ? ctx.treeDepth : null, treeParent: ctx.treeParent ?? null }
+            : {}),
         },
       });
       let text = r.message;
@@ -1282,13 +1294,14 @@ export const COMMANDS = {
   // image decides what can run; this narrows it. Who may change it is the
   // coordinator's to check, from who administers the box, as for `sandbox`.
   boxengines: {
-    usage: '/boxengines [--engines=codex,opencode] [--providers=openrouter,ai-gateway]',
+    usage: '/boxengines [--engines=codex,opencode] [--providers=openrouter,ai-gateway] [--spawn-engines=claude-code,codex=<model>]',
     short: 'Which engines and API providers this box turns off',
     help:
       'Ask with no argument to see what is turned off. `--engines=` with a comma list of codex and opencode ' +
       'replaces the engines turned off, and `--providers=` with openrouter and ai-gateway the API providers; ' +
       'either with nothing after the = turns none off. A list left out is left as it was. What a box can run ' +
-      'at all is its image’s (`/sandbox`).',
+      'at all is its image’s (`/sandbox`). `--spawn-engines=` sets what sessions started by sessions run on when ' +
+      'they land here, as an engines line like a member’s, and with nothing after the = leaves it to the fleet.',
     run: (ctx, args, _flags, values) => {
       // `--engines=codex` arrives as a value; `--engines=`, which turns none
       // off, has nothing after the = for parse() to call a value and arrives
@@ -1296,10 +1309,28 @@ export const COMMANDS = {
       /** @type {{ engines?: string, providers?: string }} */
       const lists = {};
       for (const key of /** @type {const} */ (['engines', 'providers'])) if (values?.has(key)) lists[key] = String(values.get(key));
+      // WHAT SESSIONS STARTED BY SESSIONS RUN ON HERE (v26,
+      // docs/session-trees.md): the admins' own word, which wins over the
+      // fleet's setting for a child that lands on this box. `""` leaves it
+      // to the fleet. A line of engines, read here like a member's.
+      /** @type {string|undefined} */
+      let spawnEngines = values?.has('spawn-engines') ? String(values.get('spawn-engines')) : undefined;
       for (const arg of args) {
-        const m = /^--(engines|providers)=$/.exec(String(arg));
-        if (!m) return { ok: false, text: `"${String(arg).slice(0, 40)}" is not --engines= or --providers=. Nothing was changed.` };
-        lists[/** @type {'engines'|'providers'} */ (m[1])] = '';
+        const m = /^--(engines|providers|spawn-engines)=$/.exec(String(arg));
+        if (!m) return { ok: false, text: `"${String(arg).slice(0, 40)}" is not --engines=, --providers= or --spawn-engines=. Nothing was changed.` };
+        if (m[1] === 'spawn-engines') spawnEngines = '';
+        else lists[/** @type {'engines'|'providers'} */ (m[1])] = '';
+      }
+      // Read before anything is written, so a line that is not engines
+      // changes nothing at all: checkEngines' own sentence.
+      const unread = spawnEngines ? decodeEngines(spawnEngines) : null;
+      if (unread && !unread.ok) {
+        const now = engineReport(ctx.cfg);
+        return {
+          ok: false,
+          text: `${unread.text} Nothing was changed.`,
+          enginesOff: now.enginesOff ?? [], apiProvidersOff: now.apiProvidersOff ?? [], spawnEngines: spawnEnginesSetting(ctx.cfg),
+        };
       }
       // NOT THE ENGINES OF AN IMAGE OF THE OPERATOR'S OWN: those are the
       // operator's setting alone (engine-box.js), so a list written here
@@ -1322,13 +1353,16 @@ export const COMMANDS = {
           text: known
             ? 'This box runs sessions in an image of its operator’s own, whose engines come from its operator’s setting on the box, so they are not turned off or on from here. Nothing was changed.'
             : 'This box cannot tell which image it runs sessions in right now, so it changes no engine. Nothing was changed.',
-          enginesOff: now.enginesOff ?? [], apiProvidersOff: now.apiProvidersOff ?? [],
+          enginesOff: now.enginesOff ?? [], apiProvidersOff: now.apiProvidersOff ?? [], spawnEngines: spawnEnginesSetting(ctx.cfg),
         };
       }
       const asked = lists.engines !== undefined || lists.providers !== undefined;
-      const wrote = asked ? writeOffLists(ctx.cfg, lists) : /** @type {{ ok: true }} */ ({ ok: true });
+      /** @type {{ ok: true } | { ok: false, message: string }} */
+      let wrote = asked ? writeOffLists(ctx.cfg, lists) : { ok: true };
+      if (wrote.ok && spawnEngines !== undefined) wrote = writeSpawnEngines(ctx.cfg, spawnEngines);
       const r = engineReport(ctx.cfg);
-      const off = { enginesOff: r.enginesOff ?? [], apiProvidersOff: r.apiProvidersOff ?? [] };
+      // `spawnEngines` beside them: `""` not set here, null cannot tell.
+      const off = { enginesOff: r.enginesOff ?? [], apiProvidersOff: r.apiProvidersOff ?? [], spawnEngines: spawnEnginesSetting(ctx.cfg) };
       if (wrote.ok === false) return { ok: false, text: `${wrote.message} Nothing was changed.`, ...off };
       // CANNOT TELL IS SAID, never "nothing is off".
       if (r.enginesOff === null || r.apiProvidersOff === null) {
@@ -1341,7 +1375,10 @@ export const COMMANDS = {
         text:
           `${off.enginesOff.length ? `Turned off here: ${names(off.enginesOff)}.` : 'No engine is turned off here.'} ` +
           `${off.apiProvidersOff.length ? `API providers turned off: ${names(off.apiProvidersOff)}.` : 'No API provider is turned off.'}\n` +
-          `New sessions here run ${runs}. Running sessions keep what they started with.`,
+          `New sessions here run ${runs}. Running sessions keep what they started with.` +
+          `${off.spawnEngines === null ? '\nThis box cannot read what its admins set for sessions started by sessions, so it starts none until it can.'
+            : off.spawnEngines ? `\nSessions started by sessions that land here run on ${enginesWords(/** @type {any} */ (decodeEngines(off.spawnEngines)).engines)}.`
+              : ''}`,
         ...off,
       };
     },

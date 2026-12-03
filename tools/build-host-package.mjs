@@ -24,7 +24,10 @@
 //   <root>/openapi.json
 //   <root>/src/web/…
 //   <root>/install/…             so a release can reinstall and migrate itself
-//   <root>/sandbox/…             the image build context
+//   <root>/sandbox/…             the image build context, and the tool a
+//                                session that may start sessions asks with
+//                                (session-fleet-mcp.mjs), which a box mounts
+//                                from here into that session's container
 //   <root>/lib/fleetwright.mjs     the bundle
 //   <root>/lib/fleetwright-sidecar.mjs
 //   <root>/bin/…                 thin shims, so PATH entries do not change

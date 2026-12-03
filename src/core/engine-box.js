@@ -9,7 +9,7 @@
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { ENGINES, ENGINE_IDS, DEFAULT_ENGINE, HANDS_ON, IMAGE_ENGINES, ENGINES_OFF_RE, PROVIDERS_OFF_RE, API_PROVIDER_IDS, API_KEY_ITEMS, API_PROVIDERS, providerOf, credentialOf, turnWords } from '../fleet/protocol/engines.js';
+import { ENGINES, ENGINE_IDS, DEFAULT_ENGINE, HANDS_ON, IMAGE_ENGINES, ENGINES_OFF_RE, PROVIDERS_OFF_RE, ENGINES_PARAM_RE, API_PROVIDER_IDS, API_KEY_ITEMS, API_PROVIDERS, providerOf, credentialOf, decodeEngines, turnWords } from '../fleet/protocol/engines.js';
 import { ENGINE_ITEMS, vaultEngineItem, keepEngineItem } from './vault-store.js';
 import { emailFromActor } from './accounts.js';
 import { RESULT_FILE } from '../fleet/protocol/tasks.js';
@@ -212,6 +212,67 @@ export function writeOffLists(cfg, lists) {
       try { unlinkSync(tmp); } catch { /* nothing to clean up */ }
       return { ok: false, message: `could not write ${at}: ${/** @type {Error} */ (e).message}` };
     }
+  }
+  return { ok: true };
+}
+
+/**
+ * Where a box's own admins keep what sessions started by sessions run on when
+ * they land here (`boxengines.spawnEngines`, protocol 26), beside the two
+ * lists above and written the same way.
+ */
+export const SPAWN_ENGINES_FILE = 'spawn-engines';
+
+/**
+ * What this box's admins set for sessions started by sessions
+ * (docs/session-trees.md): an engines line in a member's form, `""` when
+ * they set nothing here and the fleet's setting applies, and NULL WHEN IT
+ * CANNOT BE READ. A child is never run on a guess at what the admins meant
+ * (C-5): a file that cannot be read, or holds a line that does not read as
+ * engines, is null, and the box starts no child until it can tell (H10), as
+ * the coordinator places none here while health says null.
+ *
+ * @param {{ stateDir?: string }} cfg
+ * @returns {string|null}
+ */
+export function spawnEnginesSetting(cfg) {
+  let text;
+  try {
+    if (!cfg.stateDir) return null;
+    text = readFileSync(path.join(cfg.stateDir, SPAWN_ENGINES_FILE), 'utf8');
+  } catch (e) {
+    return /** @type {any} */ (e)?.code === 'ENOENT' ? '' : null;
+  }
+  const line = String(text).trim();
+  if (!line) return '';
+  return ENGINES_PARAM_RE.test(line) && decodeEngines(line).ok ? line : null;
+}
+
+/**
+ * Set what sessions started by sessions run on here, or clear it with `""`
+ * (`/boxengines --spawn-engines=`). Held to checkEngines before anything is
+ * written, because the command line is reachable from more than the
+ * sidecar; written 0644 and renamed into place, like the lists above.
+ *
+ * @param {{ stateDir?: string }} cfg @param {string} line
+ * @returns {{ ok: true } | { ok: false, message: string, bad?: boolean }}
+ *   `bad`, for a line that is not engines: the message is checkEngines' own sentence
+ */
+export function writeSpawnEngines(cfg, line) {
+  if (line !== '') {
+    const read = decodeEngines(line);
+    if (!read.ok) return { ok: false, bad: true, message: read.text };
+    if (!ENGINES_PARAM_RE.test(line)) return { ok: false, bad: true, message: 'That is longer than an engines line may be.' };
+  }
+  if (!cfg.stateDir) return { ok: false, message: 'this machine has no state directory to keep the setting in.' };
+  const at = path.join(cfg.stateDir, SPAWN_ENGINES_FILE);
+  const tmp = `${at}.tmp`;
+  try {
+    writeFileSync(tmp, line ? `${line}\n` : '', { mode: 0o644 });
+    renameSync(tmp, at);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* nothing to clean up */ }
+    return { ok: false, message: `could not write ${at}: ${/** @type {Error} */ (e).message}` };
   }
   return { ok: true };
 }

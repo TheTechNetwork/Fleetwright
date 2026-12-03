@@ -34,6 +34,7 @@ test('the release carries every file the code reaches for at runtime', () => {
     'install/install.sh',  // so a release can install and migrate itself
     'install/fleetwright-net', // put on every pool machine's cloud-init drive (xo-pools.js)
     'sandbox/entrypoint.sh',
+    'sandbox/session-fleet-mcp.mjs', // mounted into a session that may start sessions (claude.js)
     'lib/fleetwright.mjs',
     'lib/fleetwright-sidecar.mjs',
     'lib/fleetwright-mcp.mjs',

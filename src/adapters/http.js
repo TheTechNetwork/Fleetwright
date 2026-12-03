@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url';
 import { timingSafeEqual } from 'node:crypto';
 
 import { cleanText, TITLE_MAX, BRIEF_MAX, TASK_MAX } from '../core/text.js';
-import { engineReport } from '../core/engine-box.js';
+import { engineReport, spawnEnginesSetting } from '../core/engine-box.js';
+import { TREE_ID_RE, TREE_PARENT_RE, SPAWN_MAX_DEPTH } from '../fleet/protocol/spawn.js';
 import { ENGINES_PARAM_RE } from '../fleet/protocol/engines.js';
 import { MAX_WRITE_BYTES } from '../core/files.js';
 import { dispatch, parse, canonicalCommand } from './commands.js';
@@ -105,6 +106,19 @@ function uncontained(cfg) {
     if (blocked.has('docker')) why.push('userns_docker');
   }
   return why;
+}
+
+/**
+ * Whether a session on this box may start sessions of its own
+ * (docs/session-trees.md): its sessions run in a container that contains
+ * them, each with its own hook socket. The socket is the only way such a
+ * session asks the fleet, and the only thing that says which session asked;
+ * containment is what keeps one session's socket out of another's reach.
+ *
+ * @param {import('../config.js').Config} cfg
+ */
+export function startsSessions(cfg) {
+  return cfg.sandbox === true && cfg.sandboxHookSocket === true && uncontained(cfg).length === 0;
 }
 
 export class HttpAdapter {
@@ -332,6 +346,16 @@ export class HttpAdapter {
         // metered API providers an engine may bill to (`apiProviders`,
         // docs/api-engines.md). One reading, so the five agree.
         ...engineReport(this.cfg),
+        // WHETHER A SESSION HERE MAY START SESSIONS OF ITS OWN (protocol 26,
+        // docs/session-trees.md): only where sessions run in a container,
+        // contained, with their own hook socket, which is the one way such a
+        // session asks and the one thing that says which session asked.
+        // Read from configuration that cannot fail, so never null.
+        startsSessions: startsSessions(this.cfg),
+        // AND WHAT ITS ADMINS SET FOR THOSE THAT LAND HERE: a line, `""` for
+        // nothing set here, NULL WHEN IT CANNOT BE READ, which the fleet
+        // reads as cannot tell and places no child here (C-5).
+        spawnEngines: spawnEnginesSetting(this.cfg),
         // The engine sign-ins made on this box: how the last attempt for each
         // member and engine ended, and since when it is signed in. Ids, states
         // and times, and nothing an engine said (engine-signin.js, report).
@@ -589,6 +613,24 @@ export class HttpAdapter {
       return json(res, 200, await this.engineSignins.keepMembers((await readJson(req))?.members));
     }
 
+    // A SESSION ASKING THE FLEET (docs/session-trees.md), collected by the
+    // sidecar, which is the process holding the fleet's socket. The session
+    // asked on its own hook socket (hook-socket.js, FleetAsks); this is where
+    // the sidecar takes what is waiting, waiting up to `wait` ms for
+    // something to be, and where it hands each answer back. On the loopback
+    // the sidecar already holds a token for, so neither process opens a port.
+    if (p === '/api/session-asks' && !this.sessions.fleetAsks) return json(res, 404, { ok: false, text: 'This hub takes no asks from its sessions.' });
+    if (p === '/api/session-asks' && method === 'GET') {
+      const wait = Number(url.searchParams.get('wait') ?? 0);
+      const asks = await this.sessions.fleetAsks.collect(Number.isFinite(wait) ? wait : 0);
+      return json(res, 200, { ok: true, asks });
+    }
+    if (p === '/api/session-asks' && method === 'POST') {
+      const body = await readJson(req);
+      const taken = typeof body.id === 'string' && this.sessions.fleetAsks.answer(body.id, body.answer);
+      return json(res, 200, { ok: taken });
+    }
+
     // One command endpoint rather than a REST verb per action: the web UI and
     // the chat adapters then genuinely share a code path, so a command can
     // never work in one surface and be missing from the other.
@@ -722,6 +764,12 @@ export class HttpAdapter {
         // start carries. Read into a list, and each choice checked, where it
         // is used (commands.js).
         ['memberEngines', ENGINES_PARAM_RE],
+        // IN A TREE (docs/session-trees.md): which one, and the session that
+        // started this one, as the sidecar checked them against what the
+        // person signed. The record keeps them, and a session's ask to the
+        // fleet is judged by them.
+        ['tree', TREE_ID_RE],
+        ['treeParent', TREE_PARENT_RE],
       ])) {
         if (body[field] === undefined || body[field] === null) continue;
         if (typeof body[field] !== 'string' || !re.test(body[field])) {
@@ -730,6 +778,18 @@ export class HttpAdapter {
           return json(res, 400, { ok: false, text: `${field} is not in the form this accepts` });
         }
         meta[field] = body[field];
+      }
+
+      // AND HOW DEEP, a number, from one to the deepest a tree goes.
+      if (body.treeDepth !== undefined && body.treeDepth !== null) {
+        const depth = Number.isSafeInteger(body.treeDepth) ? Number(body.treeDepth) : 0;
+        if (depth < 1 || depth > SPAWN_MAX_DEPTH) {
+          return json(res, 400, { ok: false, text: 'treeDepth is not in the form this accepts' });
+        }
+        /** @type {any} */ (meta).treeDepth = body.treeDepth;
+      }
+      if ((meta.treeDepth !== undefined || meta.treeParent !== undefined) && meta.tree === undefined) {
+        return json(res, 400, { ok: false, text: 'a session’s place in a tree comes with the tree' });
       }
 
       // WHO ASKED, when the caller can say.
