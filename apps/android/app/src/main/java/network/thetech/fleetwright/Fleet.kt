@@ -156,6 +156,16 @@ class Fleet(
         val engineAt: Int? = null,
         val engineLog: List<EngineMove> = emptyList(),
         val turn: Turn? = null,
+        /**
+         * ITS PLACE AMONG SESSIONS THAT START SESSIONS (protocol 26,
+         * docs/session-trees.md): the tree it is in, how far below its
+         * person's own session it is, and the session that started it, as
+         * `<machine>/<name>`. All null for a session in no tree and from a
+         * machine older than 26, and then nothing is drawn.
+         */
+        val tree: String? = null,
+        val treeDepth: Int? = null,
+        val treeParent: String? = null,
     ) {
         /** One move from an engine to the member's next. [reason] is why the first one stopped: `limit`, `auth` or `model`. */
         data class EngineMove(val at: Long?, val from: String?, val to: String?, val reason: String?)
@@ -913,6 +923,21 @@ class Fleet(
          * checked answer ([EngineSignin.verified]).
          */
         val engineSignins: List<EngineSignedInThere>? = null,
+        /**
+         * Whether a session here may start sessions of its own (protocol 26,
+         * docs/session-trees.md): true only on a machine that runs them in a
+         * container. NULL IS CANNOT TELL (C-5), a machine older than 26 or
+         * one that has not said, and nothing is offered there.
+         */
+        val startsSessions: Boolean? = null,
+        /**
+         * What sessions started by sessions run on when they land here, as its
+         * admins set it (protocol 26): `""` not set here, so the fleet's
+         * setting applies; an engines line when set, which narrows there.
+         * NULL IS CANNOT TELL, never "not set" (C-5): a machine older than 26,
+         * or one that cannot read its own setting.
+         */
+        val spawnEngines: String? = null,
     ) {
         /**
          * The row's word for why it is not healthy ([ReasonWords.host]), or
@@ -1317,6 +1342,13 @@ class Fleet(
          */
         val enginesOff: List<String>? = null,
         val apiProvidersOff: List<String>? = null,
+        /**
+         * And what sessions started by sessions run on there (protocol 26):
+         * `""` not set on the machine, a line when set. Null on every other
+         * reply, and from a machine that cannot read its own setting, whose
+         * text then says so.
+         */
+        val spawnEngines: String? = null,
         /**
          * What a check found, as DATA. The host computes `{ app, system }`
          * precisely so a row can render a state instead of parsing a sentence,
@@ -1754,6 +1786,7 @@ class Fleet(
         secret: String? = null,
         task: String? = null,
         engines: String? = null,
+        spawn: SessionTrees.Ask? = null,
         member: String? = null,
     ): Reply = intent(
         "start",
@@ -1789,11 +1822,18 @@ class Fleet(
             // the broker, so nothing here carries a credential. An unknown name
             // is refused by the host, like a profile. See docs/trust.md.
             if (!secret.isNullOrBlank()) put("secret", secret)
+            // A SESSION THAT MAY START SESSIONS (protocol 26,
+            // docs/session-trees.md): the tree it heads, signed with the
+            // rest, and beside the start the grant for that tree's sessions,
+            // which `intent` signs. Never one without the other: the fleet
+            // refuses a tree with no grant for it.
+            if (spawn != null) put("tree", spawn.tree)
         },
         // A placement PREFERENCE, beside the intent and never inside it —
         // `start` declares no host parameter, and a host receiving one would
         // refuse the whole intent. The coordinator refuses a bad pick by name.
         host = host,
+        spawn = spawn,
     )
 
     // THE SESSION'S VERBS NAME ITS BOX: `host` here is the one this phone's
@@ -4058,6 +4098,16 @@ class Fleet(
         )
 
     /**
+     * What sessions started by sessions run on when they land on that
+     * machine (`boxengines` with `spawnEngines`, protocol 26): an engines
+     * line, or "" to leave it to the fleet's setting. Sent alone: a list left
+     * out of `boxengines` is left as it was. Its admins' alone, as the page
+     * draws the field.
+     */
+    suspend fun boxEngines(host: String, spawnEngines: String): Reply =
+        intent("boxengines", mapOf("spawnEngines" to spawnEngines), host = host)
+
+    /**
      * A pool's page, read by one of your machines that holds its token, for
      * this phone away from the pool's network: sealed to [reply], a key made
      * for this one look (PoolWatch). Never held: an old page is no page.
@@ -4337,7 +4387,20 @@ class Fleet(
         val expires: Long,
         /** The members a start under it may name, by id. Empty when the grant names none, and from a fleet older than the field. */
         val members: List<String> = emptyList(),
-    )
+        /**
+         * FOR A SESSION THAT MAY START SESSIONS (protocol 26): the tree, how
+         * deep, how many a day and the mode, as signed. Null on every other
+         * grant and from a fleet older than 26.
+         */
+        val spawn: Spawn? = null,
+        /**
+         * Beside a grant with [spawn] only, and not signed: the session it was
+         * made with, as the fleet recorded it, by name. Null when not known.
+         */
+        val sessionName: String? = null,
+    ) {
+        data class Spawn(val depth: Int, val mode: String, val perDay: Int, val tree: String)
+    }
 
     suspend fun delegations(): Result<List<Delegation>> = withContext(Dispatchers.IO) {
         runCatching {
@@ -4345,7 +4408,19 @@ class Fleet(
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
                 val strings = { key: String -> o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList() }
-                Delegation(o.optString("id"), strings("verbs"), strings("hosts"), o.optLong("issuedAt"), o.optLong("expires"), strings("members"))
+                // `has` first: optInt would read a missing limit as 0.
+                val spawn = o.optJSONObject("spawn")?.let { sp ->
+                    if (sp.has("depth") && sp.has("perDay")) {
+                        Delegation.Spawn(sp.optInt("depth"), sp.optString("mode"), sp.optInt("perDay"), sp.optString("tree"))
+                    } else {
+                        null
+                    }
+                }
+                Delegation(
+                    o.optString("id"), strings("verbs"), strings("hosts"), o.optLong("issuedAt"), o.optLong("expires"), strings("members"),
+                    spawn = spawn,
+                    sessionName = o.optJSONObject("session")?.optString("name")?.takeIf { it.isNotBlank() && it != "null" },
+                )
             }
         }
     }
@@ -4362,6 +4437,40 @@ class Fleet(
             val json = post("/api/delegations", JSONObject().put("delegation", d))
             Reply(json.optBoolean("ok", false), json.optString("text"), emptyList())
         }.getOrElse { Reply(false, it.message ?: "could not reach your fleet", emptyList()) }
+    }
+
+    /**
+     * What sessions started by sessions run on, as the fleet's admins set it
+     * (protocol 26, `GET /api/spawning`): an engines line, or null for none
+     * set, and [text], the fleet's sentence for it. The page says its own
+     * ([SessionTreesWords.fleetSays]), which adds that a change reaches only
+     * leave given after it; a refusal's sentence is read from [text].
+     */
+    data class Spawning(val ok: Boolean, val engines: String?, val updatedBy: String?, val text: String?)
+
+    private fun parseSpawning(json: JSONObject) = Spawning(
+        ok = json.optBoolean("ok", false),
+        engines = json.takeIf { it.has("engines") && !it.isNull("engines") }?.optString("engines"),
+        updatedBy = json.optString("updatedBy").takeIf { it.isNotBlank() && it != "null" },
+        text = json.optString("text").takeIf { it.isNotBlank() && it != "null" },
+    )
+
+    /**
+     * The fleet's setting, or null when the fleet did not answer it: a fleet
+     * older than 26, which cannot start a session from a session, and then
+     * nothing about it is drawn (C-2). A failure to reach it is a failure.
+     */
+    suspend fun spawning(): Result<Spawning?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (status, text) = exchange("GET", "/api/spawning", null)
+            val json = if (status == 200) runCatching { JSONObject(text) }.getOrNull() else null
+            json?.let { parseSpawning(it) }?.takeIf { it.ok }
+        }
+    }
+
+    /** Change it, as a fleet admin: an engines line, or null for the default. A refusal comes back with `ok` false and the fleet's sentence. */
+    suspend fun setSpawning(engines: String?): Result<Spawning> = withContext(Dispatchers.IO) {
+        runCatching { parseSpawning(send("PUT", "/api/spawning", JSONObject().put("engines", engines ?: JSONObject.NULL))) }
     }
 
     /**
@@ -4502,8 +4611,19 @@ class Fleet(
         numeric: Map<String, Int> = emptyMap(),
         idempotencyKey: String? = null,
         extra: Map<String, Any> = emptyMap(),
+        spawn: SessionTrees.Ask? = null,
     ): Reply =
         withContext(Dispatchers.IO) {
+            // THE GRANT FOR A TREE'S SESSIONS, signed before anything is
+            // sent: a start that names a tree without it is refused, so one
+            // this phone cannot sign is not sent at all, and says why.
+            val spawnGrant = spawn?.let { ask ->
+                val signing = DeviceSigning(settings)
+                signing.delegation(ask) ?: run {
+                    signing.listIfNeeded(this@Fleet)
+                    signing.delegation(ask)
+                } ?: return@withContext Reply(false, SessionTreesWords.NOT_LISTED, emptyList())
+            }
             val id = idempotencyKey ?: ("app-" + java.util.UUID.randomUUID().toString())
             val body = JSONObject()
                 .put("verb", verb)
@@ -4546,6 +4666,8 @@ class Fleet(
                 if (signed != null) {
                     body.put("sig", signed.sig).put("kid", signed.kid).put("issuedAt", signed.issuedAt)
                 }
+                // The grant for the tree's sessions rides beside the signed start.
+                if (spawnGrant != null) body.put("delegation", JSONArray().put(spawnGrant))
             } else if (verb !in IntentSigning.unsignedVerbs) {
                 // PLACED BY THE FLEET, so no box to sign for: a delegation
                 // instead, for exactly this verb with exactly these parameters,
@@ -4571,6 +4693,9 @@ class Fleet(
                         .mapNotNull { k -> start.optString(k).takeIf { it.isNotEmpty() && start.has(k) }?.let { k to it } }.toMap()
                     signing.delegation(listOf("start"), listOf("*"), kept, 3_600_000L)?.let { delegations.put(it) }
                 }
+                // AND THE GRANT FOR A TREE'S SESSIONS beside the placed one:
+                // the fleet keeps two a request carries, and these are the two.
+                if (spawnGrant != null) delegations.put(spawnGrant)
                 if (delegations.length() > 0) body.put("delegation", delegations)
             }
             extra.forEach { (k, v) -> body.put(k, v) }
@@ -4631,6 +4756,9 @@ class Fleet(
                     apiProvidersOff = json.optJSONArray("apiProvidersOff")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() && it != "null" } }
                     },
+                    // `""` IS AN ANSWER (not set there), so it is kept; absent
+                    // and null both stay null.
+                    spawnEngines = json.takeIf { it.has("spawnEngines") && !it.isNull("spawnEngines") }?.optString("spawnEngines"),
                     waiting = json.optJSONObject("waiting")?.let { w ->
                         val a = w.optJSONObject("app")
                         val sy = w.optJSONObject("system")
@@ -4795,9 +4923,11 @@ class Fleet(
                 // isDeliveryFailure.
                 // NOT HELD WHEN IT CARRIES MORE THAN PARAMS: the outbox
                 // replays verb, params and host, and a replay that dropped a
-                // session request would start a machine nobody is waiting on.
+                // session request would start a machine nobody is waiting on,
+                // and one that dropped a tree's grant would be refused for the
+                // tree it kept.
                 val entry =
-                    if (idempotencyKey == null && extra.isEmpty() && isDeliveryFailure(e)) outbox?.hold(verb, params, host) else null
+                    if (idempotencyKey == null && extra.isEmpty() && isDeliveryFailure(e) && spawnGrant == null) outbox?.hold(verb, params, host) else null
                 if (entry != null) {
                     Reply(
                         ok = true,
@@ -4985,6 +5115,10 @@ class Fleet(
                     // `has` first: optInt reads a missing number as 0, and a
                     // machine that did not say is not one that said zero.
                     protocol = health?.takeIf { it.has("protocol") && !it.isNull("protocol") }?.optInt("protocol"),
+                    // `has` first, and `""` kept: it is an answer (not set
+                    // there), where absent and null are cannot tell.
+                    startsSessions = health?.takeIf { it.has("startsSessions") && !it.isNull("startsSessions") }?.optBoolean("startsSessions"),
+                    spawnEngines = health?.takeIf { it.has("spawnEngines") && !it.isNull("spawnEngines") }?.optString("spawnEngines"),
                     // ABSENT STAYS NULL: cannot tell, never "signed out".
                     engineSignins = health?.optJSONArray("engineSignins")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i ->
@@ -5185,6 +5319,10 @@ class Fleet(
                         resetsAt = longOrNull(t, "resetsAt")?.takeIf { it > 0 },
                     )
                 },
+                tree = o.optString("tree").takeIf { it.isNotBlank() && it != "null" },
+                // `has` first: optInt would read a missing depth as 0.
+                treeDepth = if (o.has("treeDepth") && !o.isNull("treeDepth")) o.optInt("treeDepth", 0).takeIf { it > 0 } else null,
+                treeParent = o.optString("treeParent").takeIf { it.isNotBlank() && it != "null" },
             )
         }
     }

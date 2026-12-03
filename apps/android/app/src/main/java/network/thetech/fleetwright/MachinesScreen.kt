@@ -792,6 +792,8 @@ private fun MachinePage(
                 // What the machine turned off, as `boxengines` answered it.
                 r.enginesOff?.let { now -> host = host?.let { it.copy(enginesOff = now) } }
                 r.apiProvidersOff?.let { now -> host = host?.let { it.copy(apiProvidersOff = now) } }
+                // And what its sessions' sessions run on, for the same reason.
+                r.spawnEngines?.let { now -> host = host?.let { it.copy(spawnEngines = now) } }
                 r.waiting?.let { w ->
                     host = host?.let { withWaiting(it, w) }
                     // A Check answers these afresh, null included.
@@ -1288,6 +1290,20 @@ private fun MachinePage(
                 setProvidersOff = { line -> run { it.boxEngines(hostId, providers = line) } },
                 useImage = { to -> run { it.sandbox(hostId, to = to) } },
             )
+
+            // WHAT SESSIONS STARTED BY SESSIONS RUN ON HERE, after Engines,
+            // on a machine that says its sessions may start others (C-2):
+            // elsewhere the setting could change nothing. The field is for
+            // whoever may act on the machine, which is who it takes
+            // `boxengines` from (SessionTrees.kt). Same words as iOS.
+            if (h.startsSessions == true) {
+                SessionTreesMachineSection(
+                    spawnEngines = h.spawnEngines,
+                    mayAct = actsOnBox,
+                    busy = busy,
+                    set = { line -> run { it.boxEngines(hostId, spawnEngines = line) } },
+                )
+            }
 
             SectionHead("Labels")
             if (labels.isEmpty()) Hint("No labels")
