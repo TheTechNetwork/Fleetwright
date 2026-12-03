@@ -1,11 +1,13 @@
-// The sandbox providers a machine can be made at, and the record a vault
+// The sandbox providers a machine could be made at, and the record a vault
 // keeps for one (docs/api-engines.md, "A machine from a sandbox provider").
 //
-// HERE, AND NOT IN THE DRIVER, because two places read it that share no
-// other code: the box's driver (src/fleet/host/sandbox-pools.js), which
-// calls the provider, and the minter's vault, which keeps the record and
-// must refuse one that does not read before it is sealed. No imports, so
-// both Worker bundles take this file.
+// NO BOX READS THIS ANY MORE. Machines rented from a sandbox provider are
+// not in this release: the box's driver that called the provider is gone,
+// and is kept with the rest of that work on the branch
+// claude/intelligent-cori-0sfasc-e2b-later. This file stays only while the
+// minter's vault (src/fleet/minter/vault.js) and the apps' test of the
+// signing page import it; it goes when the last of them stops. No imports,
+// so both Worker bundles take it.
 
 /** The prefix a sandbox provider's record is kept under in a vault. */
 export const SANDBOX_ITEM = 'sandbox:';
