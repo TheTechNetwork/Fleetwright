@@ -38,7 +38,7 @@ class SessionTreesTest {
             "Sessions it starts run on what admins set for them now, and keep to it if that changes: Claude Code with the model it picks.",
             SessionTreesWords.signedRunsOn(""),
         )
-        assertEquals("Sessions started by sessions run on Claude Code.", SessionTreesWords.fleetSays("claude-code"))
+        assertEquals("Sessions started by sessions run on Claude Code. A change applies to leave given after it.", SessionTreesWords.fleetSays("claude-code"))
         assertEquals(
             "No admin has set this, so sessions started by sessions run on Claude Code with the model it picks.",
             SessionTreesWords.fleetSays(null),
@@ -84,7 +84,7 @@ class SessionTreesTest {
     @Test
     fun aMachineSaysItsOwnSettingAndCannotTellIsNeverNotSet() {
         assertEquals(
-            "Sessions started by sessions that land on this machine run on Codex (house-model), as its admins set.",
+            "Sessions started by sessions that land on this machine run only on Codex (house-model), as its admins set.",
             SessionTreesWords.machineSays("codex=house-model"),
         )
         assertEquals("Not set on this machine, so the fleet’s setting applies.", SessionTreesWords.machineSays(""))

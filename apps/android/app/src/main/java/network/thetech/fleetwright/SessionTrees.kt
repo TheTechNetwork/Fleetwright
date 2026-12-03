@@ -219,11 +219,16 @@ object SessionTreesWords {
 
     /** U13 and M1: the row, the page and the machine's section. */
     const val TITLE = "Sessions started by sessions"
-    /** U14: the fleet's setting as a sentence. The fleet's own `text` says the same and is what the page shows. */
+    /**
+     * U14: the fleet's setting as a sentence. A set line says that a change
+     * reaches only leave given after it, since each grant signs the line it
+     * was given with (`spawn.engines`); the fleet's own `text` from before
+     * that said less, so the page says this one.
+     */
     fun fleetSays(line: String?): String {
         val words = SessionTrees.words(line)
             ?: return "No admin has set this, so sessions started by sessions run on Claude Code with the model it picks."
-        return "Sessions started by sessions run on $words."
+        return "Sessions started by sessions run on $words. A change applies to leave given after it."
     }
     /** U14b. */
     const val MACHINES_WIN = "A machine’s admins may set their own on the machine’s page, and it wins on that machine."
@@ -244,7 +249,7 @@ object SessionTreesWords {
     fun machineSays(spawnEngines: String?): String = when {
         spawnEngines == null -> "This machine has not said what sessions started by sessions run on here."
         spawnEngines.isEmpty() -> "Not set on this machine, so the fleet’s setting applies."
-        else -> "Sessions started by sessions that land on this machine run on ${SessionTrees.words(spawnEngines) ?: spawnEngines}, as its admins set."
+        else -> "Sessions started by sessions that land on this machine run only on ${SessionTrees.words(spawnEngines) ?: spawnEngines}, as its admins set."
     }
     /** M5. */
     const val USE_FLEETS = "Use the fleet’s setting"
@@ -390,7 +395,7 @@ internal fun SessionTreesOrgScreen(settings: Settings, isAdmin: Boolean, onDismi
             }
             current == null -> Hint("Loading…")
             else -> {
-                Text(current.sentence, style = Design.Style.body, color = Design.Palette.ink.now)
+                Text(SessionTreesWords.fleetSays(current.engines), style = Design.Style.body, color = Design.Palette.ink.now)
                 Hint(SessionTreesWords.MACHINES_WIN)
                 if (!isAdmin) Hint(SessionTreesWords.ADMIN_SETS)
                 // AN ADMIN'S CONTROLS, and nobody else's (C-2): the line, Save,

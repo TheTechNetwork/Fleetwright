@@ -4442,12 +4442,11 @@ class Fleet(
     /**
      * What sessions started by sessions run on, as the fleet's admins set it
      * (protocol 26, `GET /api/spawning`): an engines line, or null for none
-     * set, and [text], the sentence to show for it.
+     * set, and [text], the fleet's sentence for it. The page says its own
+     * ([SessionTreesWords.fleetSays]), which adds that a change reaches only
+     * leave given after it; a refusal's sentence is read from [text].
      */
-    data class Spawning(val ok: Boolean, val engines: String?, val updatedBy: String?, val text: String?) {
-        /** The fleet's own sentence, or the same one made here when it sent none. */
-        val sentence: String get() = text?.takeIf { it.isNotBlank() } ?: SessionTreesWords.fleetSays(engines)
-    }
+    data class Spawning(val ok: Boolean, val engines: String?, val updatedBy: String?, val text: String?)
 
     private fun parseSpawning(json: JSONObject) = Spawning(
         ok = json.optBoolean("ok", false),

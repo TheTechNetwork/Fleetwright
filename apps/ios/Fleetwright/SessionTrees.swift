@@ -123,13 +123,15 @@ enum SessionTrees {
 
     /// U13 and M1: the row, the page and the machine's section.
     static let title = "Sessions started by sessions"
-    /// U14: the fleet's setting as a sentence. The fleet's own `text` says
-    /// the same and is what the page shows; this is for when it sent none.
+    /// U14: the fleet's setting as a sentence. A set line says that a change
+    /// reaches only leave given after it, since each grant signs the line it
+    /// was given with (`spawn.engines`); the fleet's own `text` from before
+    /// that said less, so the page says this one.
     static func fleetSays(_ line: String?) -> String {
         guard let words = words(line) else {
             return "No admin has set this, so sessions started by sessions run on Claude Code with the model it picks."
         }
-        return "Sessions started by sessions run on \(words)."
+        return "Sessions started by sessions run on \(words). A change applies to leave given after it."
     }
     /// U14b.
     static let machinesWin = "A machine’s admins may set their own on the machine’s page, and it wins on that machine."
@@ -146,7 +148,7 @@ enum SessionTrees {
     static func machineSays(_ spawnEngines: String?) -> String {
         guard let spawnEngines else { return "This machine has not said what sessions started by sessions run on here." }
         guard !spawnEngines.isEmpty else { return "Not set on this machine, so the fleet’s setting applies." }
-        return "Sessions started by sessions that land on this machine run on \(words(spawnEngines) ?? spawnEngines), as its admins set."
+        return "Sessions started by sessions that land on this machine run only on \(words(spawnEngines) ?? spawnEngines), as its admins set."
     }
     /// M5.
     static let useFleets = "Use the fleet’s setting"
@@ -377,7 +379,7 @@ struct SessionTreesOrgView: View {
                 }
             case .answered:
                 Section {
-                    Text(now?.sentence ?? SessionTrees.fleetSays(nil))
+                    Text(SessionTrees.fleetSays(now?.engines))
                         .fleetType(.body)
                         .foregroundStyle(Design.Palette.ink)
                         .fixedSize(horizontal: false, vertical: true)

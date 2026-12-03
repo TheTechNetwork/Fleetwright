@@ -134,7 +134,7 @@ const WORDS = [
   'Started by {} on {}.',
   // U13/M1, U14, U14b, U15 and its helper, U16, U17.
   'Sessions started by sessions',
-  'Sessions started by sessions run on {}.',
+  'Sessions started by sessions run on {}. A change applies to leave given after it.',
   'No admin has set this, so sessions started by sessions run on Claude Code with the model it picks.',
   'A machine’s admins may set their own on the machine’s page, and it wins on that machine.',
   'Engines, in order',
@@ -144,7 +144,7 @@ const WORDS = [
   'An admin sets this.',
   'Your fleet did not answer. It may need an update.',
   // M2-M5.
-  'Sessions started by sessions that land on this machine run on {}, as its admins set.',
+  'Sessions started by sessions that land on this machine run only on {}, as its admins set.',
   'Not set on this machine, so the fleet’s setting applies.',
   'This machine has not said what sessions started by sessions run on here.',
   'Use the fleet’s setting',
@@ -154,6 +154,10 @@ const WORDS = [
 // longer true: an admin's later change does not reach a grant already signed,
 // and a machine with its own setting runs only what both allow.
 const RETIRED = [
+  // And, ruled after the signed engines: the fleet's sentence now says when
+  // a change applies, and a machine's that it narrows.
+  'Sessions started by sessions run on {}.',
+  'Sessions started by sessions that land on this machine run on {}, as its admins set.',
   'They run on {}, as an admin set.',
   'They run on Claude Code with the model it picks, until an admin sets otherwise.',
   'On {} they run on {}, as its admins set; on other machines, as the fleet sets.',
