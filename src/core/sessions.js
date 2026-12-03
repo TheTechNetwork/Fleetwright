@@ -32,6 +32,7 @@ import { boxSecretsFor } from './secret-store.js';
 import { readSessionLogs } from './logs.js';
 import { phaseFor, advancePhases } from './activity.js';
 import { ENGINES, DEFAULT_ENGINE, HANDS_ON, API_PROVIDERS, enginesOn, providerOf, turnFromHook, turnWords } from '../fleet/protocol/engines.js';
+import { signinOwnerOf } from './engine-signin.js';
 import { boxEngines, boxApiProviders, nextEngine, handoffNote, continuationMessage, HANDOFF_FILE, HANDOFF_TAIL } from './engine-box.js';
 import { writeFile, checkoutFacts, commitHandoff } from './files.js';
 import { SOCKET_FILE } from './hook-socket.js';
@@ -1454,8 +1455,11 @@ export class SessionManager {
         // of for this member has ended, and is written down as that, so the
         // box stops saying it is signed in (docs/engines.md, "What a machine
         // reports"). Not for an engine on a key, which has no sign-in.
-        if (ended.reason === 'auth' && rec.member && providerOf(rec.engines?.[rec.engineAt ?? 0] ?? { engine: on }) === null) {
-          this.engineSignins?.ended(rec.member, ended.engine);
+        // A session of a person's own (v25) ends their own sign-in, kept
+        // under their tag (engine-signin.js, signinOwnerOf).
+        const owner = signinOwnerOf(rec);
+        if (ended.reason === 'auth' && owner && providerOf(rec.engines?.[rec.engineAt ?? 0] ?? { engine: on }) === null) {
+          this.engineSignins?.ended(owner, ended.engine);
         }
         if (HANDS_ON.includes(ended.reason)) void this.handOn(name, ended).catch((e) => log.warn(`engines: ${name} could not be handed on`, e));
       }

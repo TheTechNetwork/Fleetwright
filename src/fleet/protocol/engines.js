@@ -1,5 +1,6 @@
-// What runs a member: the engines a member may name, the list a start
-// carries, and the one way every engine ends a turn (docs/engines.md).
+// What runs a session: the engines a member, or a person for themselves, may
+// name, the list a start carries, which image runs which, the hosts each
+// reaches, and the one way every engine ends a turn (docs/engines.md).
 //
 // WHY IT IS HERE AND NOT ON THE BOX. The coordinator checks a member's list
 // when it is written and cuts it to what a machine runs; the box runs it;
@@ -60,6 +61,11 @@ const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,79}$/;
  * under; `item` is the member's vault item; `env` is the variable
  * OpenCode's documentation names for the key, where it names one.
  *
+ * `hosts` are where a session on that provider's key reaches it, for a box
+ * behind an egress allowlist (ENGINE_HOSTS, below), from OpenCode's
+ * documentation rather than measured (docs/engines.md says which rows are
+ * which). The runner has no use for them and its copy leaves them out.
+ *
  * Mirrored in sandbox/engine.mjs, which a session's image carries alone;
  * test/api-engines.test.js says if the two stop agreeing.
  */
@@ -72,40 +78,47 @@ export const API_PROVIDER_IDS = /** @type {readonly string[]} */ (Object.freeze(
 export const API_KEY_ITEMS = /** @type {readonly string[]} */ (Object.freeze(Object.values(API_PROVIDERS).map((p) => p.item)));
 
 /**
- * The engines each published session image carries (v25, docs/engines.md,
- * "Which engines a machine runs"), by the variant a box can be put on
- * (src/core/sandbox-variant.js). THE IMAGE DECIDES what a box can run: a box
- * on one of these runs what it carries, less what its own settings turn off.
- * Claude Code is in every image and is not listed. A custom image is in none
- * of them, and its engines are what its operator names.
+ * What each published session image can run (protocol 25, docs/engines.md):
+ * the engines it carries, by the variant a box is put on with `sandbox`.
+ * THE IMAGE DECIDES, and a box's own settings may turn some off
+ * (`boxengines`), which wins. Claude Code is in every image and is not
+ * listed. A custom image is none of these: its engines are the ones its
+ * operator names on the box.
+ *
+ * Its keys are the variants `sandbox.to` takes (intents.js), which the box
+ * resolves to an image by the same names (src/core/sandbox-variant.js).
  */
 export const IMAGE_ENGINES = Object.freeze({
-  minimal: Object.freeze([]),
-  browser: Object.freeze([]),
+  minimal: Object.freeze(/** @type {string[]} */ ([])),
+  browser: Object.freeze(/** @type {string[]} */ ([])),
   engines: Object.freeze(['codex', 'opencode']),
   'browser-engines': Object.freeze(['codex', 'opencode']),
 });
 
+/** The engines a box can turn off: the ones an image adds. Claude Code is never one. */
+const OPTIONAL_ENGINES = Object.freeze([...new Set(Object.values(IMAGE_ENGINES).flat())]);
+
 /**
- * The hosts an engine reaches its provider at, for a box behind an egress
- * allowlist (docs/engines.md, the measured table under "On a box behind an
- * egress allowlist"). OpenCode's row is GitHub Copilot's: on an API key it
- * reaches that provider's `hosts` instead (API_PROVIDERS). Claude Code's are
- * the allowlist's own required hosts and are not repeated here.
+ * Where each engine reaches its provider, for a box behind an egress
+ * allowlist: what an owner's list there gains for a session running it
+ * (docs/engines.md, the measured table under "On a box behind an egress
+ * allowlist"). OpenCode's are GitHub Copilot's; on an API key it reaches
+ * that provider's `hosts` instead (API_PROVIDERS). Claude Code's are in
+ * every allowlist already, and are not repeated here.
  */
 export const ENGINE_HOSTS = Object.freeze({
-  'claude-code': Object.freeze([]),
+  'claude-code': Object.freeze(/** @type {string[]} */ ([])),
   codex: Object.freeze(['auth.openai.com', 'chatgpt.com']),
   opencode: Object.freeze(['api.githubcopilot.com']),
 });
 
 /**
- * Every host a list of engines reaches, sorted and once each: an engine by
- * its id, or a choice (`{ engine, model }`), whose model may name an API
- * provider and then reaches that provider's hosts and not Copilot's.
- * Anything that is not an engine adds nothing.
+ * Every host a list of engines reaches, once each and sorted: the union of
+ * what each needs. An item is an engine's id or a choice (`{ engine, model }`);
+ * a choice whose model names an API provider reaches that provider, and not
+ * Copilot. Anything that is not an engine adds nothing.
  *
- * @param {ReadonlyArray<string|{ engine: string, model?: string }>|null|undefined} engineList
+ * @param {ReadonlyArray<string|EngineChoice>|null|undefined} engineList
  * @returns {string[]}
  */
 export function hostsFor(engineList) {
@@ -113,13 +126,29 @@ export function hostsFor(engineList) {
   const out = new Set();
   for (const item of Array.isArray(engineList) ? engineList : []) {
     const choice = typeof item === 'string' ? { engine: item } : item;
-    if (!choice || typeof choice.engine !== 'string' || !Object.hasOwn(ENGINE_HOSTS, choice.engine)) continue;
+    if (!choice || typeof choice !== 'object' || !Object.hasOwn(ENGINE_HOSTS, String(choice.engine))) continue;
     const provider = providerOf(choice);
-    const hosts = provider ? API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].hosts : ENGINE_HOSTS[/** @type {keyof typeof ENGINE_HOSTS} */ (choice.engine)];
+    const hosts = provider
+      ? API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].hosts
+      : ENGINE_HOSTS[/** @type {keyof typeof ENGINE_HOSTS} */ (choice.engine)];
     for (const h of hosts) out.add(h);
   }
   return [...out].sort();
 }
+
+/** A comma list of words out of `words`, at most one of each in length, or nothing at all. */
+const offListRe = (/** @type {readonly string[]} */ words) => {
+  const one = words.join('|');
+  return new RegExp(`^(?:(?:${one})(?:,(?:${one})){0,${words.length - 1}})?$`);
+};
+/**
+ * What `boxengines.engines` may be (intents.js): the engines turned off on a
+ * box, as a comma list, or "" for none. Claude Code is not one: every
+ * machine runs it.
+ */
+export const ENGINES_OFF_RE = offListRe(OPTIONAL_ENGINES);
+/** What `boxengines.providers` may be: the API providers turned off on a box, or "" for none. */
+export const PROVIDERS_OFF_RE = offListRe(API_PROVIDER_IDS);
 
 /**
  * An OpenCode model, `provider/model`. GitHub Copilot's is one name. An API

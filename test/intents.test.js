@@ -41,6 +41,10 @@ test('the verb set is exactly what is documented', () => {
   // not.
   assert.deepEqual(Object.keys(VERBS).sort(), [
     'answer',
+    // Which engines and API providers a box turns off, read and set from the
+    // app by the box's own admins (v25, docs/engines.md). A new verb,
+    // versioned as enginesignin is, so an older box is refused by name.
+    'boxengines',
     // Which releases this box installs, asked and set from the app — the point
     // being that changing an update channel was the last thing that still
     // needed somebody to SSH in and edit a file.
@@ -305,8 +309,10 @@ test('only state-changing verbs are marked mutating', () => {
     // is what stops a retried start beginning a second attempt.
     // endrunner cancels a runner's run; a retry must not come back as "the run
     // had already ended" for the one it just cancelled.
+    // boxengines is sandbox's sibling: it writes which engines the next
+    // session on the box may run, and with no params it reads.
     // files/readfile are reads and are deliberately absent.
-    ['answer', 'channel', 'connect', 'copyfile', 'deletefile', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
+    ['answer', 'boxengines', 'channel', 'connect', 'copyfile', 'deletefile', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
   );
   for (const readOnly of ['list', 'status', 'peek', 'health', 'files', 'readfile']) {
     assert.equal(isMutating(readOnly), false, `${readOnly} must not be mutating`);

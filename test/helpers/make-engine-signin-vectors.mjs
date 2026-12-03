@@ -14,7 +14,7 @@
 // EVERY RUN MAKES A NEW KEY FOR THE MACHINE, so the fixture's vectors are not
 // all under one: the first five were printed by one run, and
 // `next-signed-in` and `next-failed-quoted` by a later one, taken from the
-// end of what it printed. Each carries its own key and that key's id, and a
+// end of what it printed, and `self-signed-in` by a third, the same way. Each carries its own key and that key's id, and a
 // test takes both from the vector it picked, so that changes nothing.
 //
 // AS A BOX MAKES ONE (src/fleet/host/sidecar.js, where an enginesignin
@@ -93,4 +93,10 @@ console.log(JSON.stringify([
   await make('next-failed-quoted', 'the next shape, a reason with a quote, a backslash and a slash in it, each signed as the box writes it', 'next',
     { id: 'app-0b6f2c1e-51a7-4d0e-9c3b-7a1d2e3f4a57', member: 'debbie', engine: 'codex', at: at + 6000, state: 'failed',
       detail: 'the provider said "no" for C:\\Users\\debbie at /codex/device', signedIn: null }),
+  // A PERSON'S OWN SIGN-IN (protocol 25): the request named no member, so
+  // `member` is the empty string inside what is signed, never left out. A
+  // phone that dropped the field, or wrote null, would build other bytes.
+  await make('self-signed-in', 'the next shape, a person’s own Codex sign-in: no member was named, and `member` is signed as the empty string', 'next',
+    { id: 'app-0b6f2c1e-51a7-4d0e-9c3b-7a1d2e3f4a58', member: '', engine: 'codex', at: at + 7000, state: 'signed_in', detail: null,
+      signedIn: { since: at - 180_000, who: { email: 'eli@example.com', plan: 'plus' } } }),
 ], null, 2));

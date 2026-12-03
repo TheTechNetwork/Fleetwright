@@ -95,15 +95,15 @@ test('the sealed vector opens with the key a phone kept, to what a box signed: t
 });
 
 test('each further sealed answer opens with its own key, to bytes a box builds and a signature that holds over them', async () => {
-  // SEVEN MORE, under `more`, made by test/helpers/make-engine-signin-vectors.mjs
+  // EIGHT MORE, under `more`, made by test/helpers/make-engine-signin-vectors.mjs
   // (which says how) and carried by both phones' tests. Three are the shape a
   // box sends on main: their bytes are `signinAnswerInput`'s, the function a
-  // box signs with. Four are the next shape, with `state`, `detail` and
+  // box signs with. Five are the next shape, with `state`, `detail` and
   // `expiresAt` inside what is signed: their bytes are every opened field
   // but the key and the signature, in the same canonical form, which is what
   // a phone checks whatever the fields are.
   const names = VECTOR.more.map((/** @type {any} */ m) => m.name);
-  assert.deepEqual(names, ['opencode-signed-in', 'none', 'next-waiting', 'next-failed', 'foreign-page', 'next-signed-in', 'next-failed-quoted']);
+  assert.deepEqual(names, ['opencode-signed-in', 'none', 'next-waiting', 'next-failed', 'foreign-page', 'next-signed-in', 'next-failed-quoted', 'self-signed-in']);
   for (const m of VECTOR.more) {
     const mine = await importDepositKey(JSON.stringify({ kty: 'EC', crv: 'P-256', d: m.recipient.d, x: m.recipient.x, y: m.recipient.y }));
     assert.equal(mine.publicKey, m.recipient.publicKey, m.name);
@@ -134,6 +134,11 @@ test('each further sealed answer opens with its own key, to bytes a box builds a
   // A reason with a quote, a backslash and a slash: the first two are
   // signed with a backslash before them and the slash as itself, which is
   // the one spelling a phone has to write to check it.
+  // A PERSON'S OWN (protocol 25): no member was named, and `member` is
+  // signed as the empty string, the bytes a box signs it with (sidecar.js).
+  const self = VECTOR.more.find((/** @type {any} */ m) => m.name === 'self-signed-in');
+  assert.equal(self.opened.member, '');
+  assert.ok(self.signingInput.includes('"member":"",'), self.signingInput);
   const quoted = VECTOR.more.find((/** @type {any} */ m) => m.name === 'next-failed-quoted');
   for (const mark of ['"', '\\', '/']) assert.ok(quoted.opened.detail.includes(mark), `the reason has no ${mark}`);
   assert.ok(quoted.signingInput.includes(String.raw`"detail":"the provider said \"no\" for C:\\Users\\debbie at /codex/device"`), quoted.signingInput);

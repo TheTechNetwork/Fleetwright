@@ -1013,3 +1013,27 @@ test('a member the vault no longer lists is no longer reported, its attempt is s
   // A member filed again under an id that went starts with nothing of the last one's.
   assert.deepEqual([(await signins.ask({ ...JASON, engine: 'codex', action: 'status' })).state, (await signins.ask({ ...JASON, engine: 'codex', action: 'status' })).signedIn], ['none', null]);
 });
+
+// A PERSON'S OWN SIGN-IN (protocol 25): no member, the account the sidecar
+// took from who signed. Kept in that person's own engine home, the one their
+// own sessions mount (engine-home.js), under their tag and never their
+// address, and reported as `owner` so the coordinator can show it to them
+// alone. The regression: a self sign-in written into some member's home, or
+// a report that spells out who uses the box.
+test('a person’s own sign-in is made in their own engine home, answered with no member, and reported under their tag', async (t) => {
+  const b = box(t);
+  const tag = ownerTag('eli@example.com');
+  const own = { member: '', account: 'eli@example.com', by: 'eli@example.com' };
+  const started = await b.ask('start', own);
+  assert.deepEqual([started.ok, started.state, started.member], [true, 'waiting', '']);
+  assert.equal(started.text, 'Open https://auth.openai.com/codex/device and enter ABCD-EFGH to sign Codex in for you on ops-box. The code lasts about 15 more minutes.');
+  assert.match(b.runs()[0], new RegExp(`^run --rm --name fw-signin-codex-person\\.${tag} -v fw-engine-person\\.${tag}:${ENGINE_HOME} `));
+  assert.equal(engineHomeVolume('fleet:eli@example.com'), `fw-engine-person.${tag}`, 'the home their own sessions mount');
+  b.provider('approved');
+  await until(async () => (await b.ask('status', own)).state === 'signed_in', 'signed in');
+  const since = (await b.ask('status', own)).signedIn.since;
+  assert.deepEqual(b.signins.report(), [{ owner: `person.${tag}`, engine: 'codex', state: 'signed_in', at: since, since }]);
+  assert.ok(!JSON.stringify(b.signins.report()).includes('eli@'), 'no address in what the box reports');
+  // An agent's account has no sign-in of its own apart from its member record.
+  assert.equal((await b.ask('status', { member: '', account: 'debbie@members.invalid' })).error?.code, 'bad_params');
+});

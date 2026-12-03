@@ -75,7 +75,7 @@ import { IntentKeys, MINTER_KEY_FILE } from './intent-keys.js';
 import { decideBoxWide, decidePin, forgetPinned, isBoxWide, ownerOf, pinReport, readPins, updatePins } from './pinned-admins.js';
 import { actorEmail, needsSignature, keyId, signinAnswerInput, delegationShape, SESSION_VERBS } from '../protocol/intent-signature.js';
 import { accountOfMember, memberOfAccount, composeFirstMessage, MEMBER_ID_RE } from '../protocol/members.js';
-import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES, API_PROVIDER_IDS } from '../protocol/engines.js';
+import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES, API_PROVIDER_IDS, decodeEngines, encodeEngines, enginesOn, enginesWords } from '../protocol/engines.js';
 import { composeTaskMessage, TASK_BRANCH_RE } from '../protocol/tasks.js';
 import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, mintRepoToken } from '../../core/repo-tokens.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
@@ -184,24 +184,33 @@ const SIGNINS_MAX = 400;
 /** The protocol a coordinator speaks once it shows each person only the sign-ins they may see (core.js, signinsSeenBy). */
 const ENGINE_SIGNINS_SINCE = 22;
 
+/** A person's own sign-ins (v25) are kept under `person.` and the tag their engine home is named by. */
+const PERSON_OWNER_RE = /^person\.[0-9a-f]{16}$/;
+
 /**
  * Which members are signed in to which engine on this box, out of what its
  * hub says of every sign-in it knows: only the ones signed in now, each as
  * a member's id, an engine and since when, shape-checked.
+ *
+ * AND WHICH PEOPLE ON THEIR OWN SIGN-INS (v25), as `owner: 'person.<tag>'`
+ * and no address: the coordinator, which knows each person's address, shows
+ * such an entry to that person alone.
  *
  * An entry that does not read is left out, which here is the safe side: a
  * sign-in the frame does not carry is one nobody is told of, never one
  * somebody is wrongly told of (C-5).
  *
  * @param {unknown[]} list
- * @returns {Array<{ member: string, engine: string, since: number }>}
+ * @returns {Array<{ member?: string, owner?: string, engine: string, since: number }>}
  */
 function signedInOn(list) {
+  const whose = (/** @type {any} */ e) => (typeof e.member === 'string' && MEMBER_ID_RE.test(e.member) ? { member: e.member }
+    : typeof e.owner === 'string' && PERSON_OWNER_RE.test(e.owner) ? { owner: e.owner } : null);
   return list
-    .filter((/** @type {any} */ e) => e && typeof e === 'object' && typeof e.member === 'string' && MEMBER_ID_RE.test(e.member)
+    .filter((/** @type {any} */ e) => e && typeof e === 'object' && whose(e) !== null
       && SIGNIN_ENGINES.includes(e.engine) && Number.isFinite(e.since) && e.since > 0)
     .slice(0, SIGNINS_MAX)
-    .map((/** @type {any} */ e) => ({ member: e.member, engine: e.engine, since: Math.round(e.since) }));
+    .map((/** @type {any} */ e) => ({ ...whose(e), engine: e.engine, since: Math.round(e.since) }));
 }
 
 /**
@@ -1169,6 +1178,19 @@ export class Sidecar {
       }
     }
 
+    // A PERSON'S OWN ENGINES (v25, docs/engines.md): a start that names no
+    // member, with the list its signer signed. Cut here to what this box
+    // runs, because the coordinator may not cut a signed list (#ownEngines).
+    // Before the member checks, so a start naming both is refused for that.
+    if (intent.verb === 'start' && intent.params?.engines !== undefined) {
+      const own = await this.#ownEngines(intent);
+      if (!own.ok) {
+        this.log.warn(`sidecar: refused start ${intent.id} from ${intent.actor ?? 'nobody'}: ${own.text}`);
+        return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: own.code }, text: own.text };
+      }
+      intent = own.intent;
+    }
+
     // AS A MEMBER (docs/members.md, "Starting as a member"): checked here,
     // against the list the minter signed, whatever this box's mode. From
     // here on the intent is the member's own start, with who asked beside it.
@@ -1197,7 +1219,7 @@ export class Sidecar {
     if (intent.verb === 'enginesignin') {
       const as = this.#signInAs(intent, verdict);
       if (!as.ok) {
-        this.log.warn(`sidecar: refused enginesignin ${intent.id} for ${String(intent.params.member)} from ${intent.actor ?? 'nobody'}: ${as.text}`);
+        this.log.warn(`sidecar: refused enginesignin ${intent.id} for ${intent.params.member === undefined ? 'its signer' : String(intent.params.member)} from ${intent.actor ?? 'nobody'}: ${as.text}`);
         return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: as.code }, text: as.text };
       }
       intent = as.intent;
@@ -1546,6 +1568,53 @@ export class Sidecar {
   }
 
   /**
+   * A start on a person's own engines (v25, `start.engines`), as the start
+   * this box's hub takes: the list, cut to what this box runs now, as
+   * `memberEngines`, which is where the hub reads a session's engines from.
+   *
+   * THE LIST IS SIGNED, so the coordinator passes it whole and this box cuts
+   * it: an engine this box does not run, or an API key for a provider it does
+   * not offer, is left out and the rest runs. ONLY WHEN NOTHING IS LEFT is the
+   * start refused, saying what was left out, so a person who asked for Codex
+   * on a box without it is told so rather than handed Claude Code instead.
+   *
+   * WHAT THIS BOX RUNS IS ASKED OF ITS HUB NOW, and not taken from the last
+   * health frame: a box switched to the engines image a moment ago runs them.
+   * A hub that does not answer, or cannot tell (`engines: null`), runs
+   * Claude Code alone, as it would at its own start.
+   *
+   * With a member as well it is refused: a member's engines are on its record.
+   *
+   * @param {any} intent
+   * @returns {Promise<{ ok: true, intent: any } | { ok: false, code: string, text: string }>}
+   */
+  async #ownEngines(intent) {
+    if (intent.params.member !== undefined) {
+      return { ok: false, code: 'bad_params', text: 'A session as a member runs on the member’s engines, and this start names engines of its own as well. Nothing was started.' };
+    }
+    const asked = decodeEngines(intent.params.engines);
+    if (!asked.ok) return { ok: false, code: 'bad_params', text: `${asked.text} Nothing was started.` };
+    /** @type {any} */
+    let state = null;
+    try {
+      state = await this.hub.state();
+    } catch {
+      state = null;
+    }
+    const on = enginesOn(asked.engines, Array.isArray(state?.engines) ? state.engines : [DEFAULT_ENGINE], state?.apiProviders);
+    if (!on.kept.length) {
+      return {
+        ok: false, code: 'no_engine',
+        text: `${this.hostId} does not run ${enginesWords(on.dropped).replace(/, then /g, ' or ')}, which is every engine this start names. It runs ${enginesWords(on.runs.map((engine) => ({ engine })))}. Nothing was started.`,
+      };
+    }
+    if (on.dropped.length) this.log.info(`sidecar: start ${intent.id} runs without ${on.dropped.map((e) => e.engine).join(', ')}, which this box does not run`);
+    const params = { ...intent.params, memberEngines: encodeEngines(on.kept) };
+    delete params.engines;
+    return { ok: true, intent: { ...intent, params } };
+  }
+
+  /**
    * May this engine sign-in be made for the member it names?
    *
    * EXACTLY WHO MAY START A SESSION AS THAT MEMBER (#actingAs), because what
@@ -1563,6 +1632,7 @@ export class Sidecar {
   #signInAs(intent, verdict) {
     /** @param {string} code @param {string} text */
     const refuse = (code, text) => /** @type {const} */ ({ ok: false, code, text: `${text} Nothing was done.` });
+    if (intent.params.member === undefined) return this.#signInSelf(intent, verdict, refuse);
     const as = this.#actingAs(intent, verdict);
     const { id, name, asker } = as;
     if (!as.ok) {
@@ -1605,6 +1675,52 @@ export class Sidecar {
       }
     }
     return { ok: true, intent: { ...intent, signInAs: { account: as.account, by: asker } } };
+  }
+
+  /**
+   * An engine sign-in that names no member (v25): the signer's own engine,
+   * in their own engine home, for their own sessions here.
+   *
+   * THE SIGNER'S OWN WORD, WHATEVER THIS BOX'S MODE. Whose home is opened is
+   * whoever the request says asked, so that word is taken only from a
+   * signature by a key the minter's list names for them, or a delegation of
+   * theirs that carries `enginesignin`: a box set to take unsigned work
+   * would otherwise let the coordinator name anybody and sign an engine in
+   * on their behalf. A request signed by one person in another's name does
+   * not hold as a signature, and is refused here with the unsigned.
+   *
+   * ONLY ON A MACHINE APPROVED FOR THEIR VAULT, for a start, by the same
+   * reasoning as a member's (#signInAs): the phone checks the answer's
+   * signature against the machines it approved.
+   *
+   * @param {any} intent @param {string|null} verdict
+   * @param {(code: string, text: string) => { ok: false, code: string, text: string }} refuse
+   * @returns {{ ok: true, intent: any } | { ok: false, code: string, text: string }}
+   */
+  #signInSelf(intent, verdict, refuse) {
+    const who = actorEmail(intent.actor);
+    if (!who) return refuse('signature_required', 'An engine signed in for nobody named is nobody’s.');
+    if (verdict !== 'signed' && verdict !== 'delegated') {
+      return refuse('signature_required', `An engine signed in for ${who} is what ${who}’s own sessions run on, so ${this.hostId} does it only when ${who} signed for it, or delegated it in a grant that carries engine sign-ins, and this was neither.`);
+    }
+    if (intent.params.action === 'start') {
+      const held = this.approvedFor;
+      if (!held && this.vaultUnchecked) {
+        return refuse('approval_unknown', `${this.hostId} cannot tell whether it is approved to hold ${who}’s credentials, because ${this.vaultUnchecked.why}. ${this.vaultUnchecked.todo}`);
+      }
+      if (!held) {
+        const asks = this.vaultKey && this.vaultIntervalMs > 0 && !this.jobToken;
+        return refuse('approval_unknown',
+          `${this.hostId} has not heard from the vault whose credentials it is approved to hold, so it cannot tell whether it is approved for ${who}’s. ` +
+          (asks ? `It asks every ${Math.round(this.vaultIntervalMs / 60_000)} minutes: try again in a few minutes.` : 'It does not ask the vault by itself, so the sign-in is made on a machine that does.'));
+      }
+      if (!held.people.has(who)) {
+        return refuse('not_approved',
+          `${this.hostId} is not approved to hold ${who}’s credentials, and an engine signed in here would be one of them. ` +
+          'Approve this machine from your Credentials in the Fleetwright app first, then sign in. If it was approved a moment ago, ask again shortly.');
+      }
+    }
+    return { ok: true, intent: { ...intent, signInAs: { account: who, by: who, self: true } } };
   }
 
   /**
@@ -1680,7 +1796,8 @@ export class Sidecar {
       const detail = typeof said.detail === 'string' ? plain(said.detail).replace(/[^\x20-\x7e]/g, '').slice(0, 200) : null;
       const expiresAt = coded && said.expiresAt !== null && Number.isFinite(Number(said.expiresAt)) ? Math.round(Number(said.expiresAt)) : null;
       const signed = {
-        id: intent.id, host: await keyId(hostKey), member: String(intent.params.member), engine: String(intent.params.engine),
+        // `member` is '' for a person's own sign-in (v25): the request named none.
+        id: intent.id, host: await keyId(hostKey), member: typeof intent.params.member === 'string' ? intent.params.member : '', engine: String(intent.params.engine),
         ...(coded ? { url: said.url, code: said.code } : {}), at,
         ...(sealTo ? { signedIn: said.signedIn ? { since: Number(said.signedIn.since), who } : null, state, detail, ...(expiresAt === null ? {} : { expiresAt }) } : {}),
       };
@@ -1841,8 +1958,10 @@ export class Sidecar {
             text: 'enginesignin.reply is not a key an answer can be sealed to. It is the public half of a P-256 key the asking phone makes for this one request, as for a vault request. Nothing was done.',
           });
         }
+        // A PERSON'S OWN (#signInSelf) names no member: the hub keys it by
+        // their account, which this process checked and the request did not choose.
         return reply(await this.#signAnswer(intent, await this.hub.engineSignin({
-          member: String(intent.params.member), account: as.account, engine: String(intent.params.engine), action: String(intent.params.action),
+          member: as.self ? '' : String(intent.params.member), account: as.account, engine: String(intent.params.engine), action: String(intent.params.action),
           by: String(as.by ?? ''), box: this.hostId, ...(sealTo ? { sealed: true } : {}),
         })));
       }

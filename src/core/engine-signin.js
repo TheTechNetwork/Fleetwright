@@ -76,7 +76,7 @@ import path from 'node:path';
 import { log } from '../log.js';
 import { ENGINES, SIGNIN_ENGINES } from '../fleet/protocol/engines.js';
 import { MEMBER_ID_RE, accountOfMember, memberOfAccount } from '../fleet/protocol/members.js';
-import { normaliseEmail } from './accounts.js';
+import { emailFromActor, normaliseEmail, ownerTag } from './accounts.js';
 import { whyNotRun } from './engine-box.js';
 import { ENGINE_HOME, engineHomeVolume, memberOfEngineHome } from './engine-home.js';
 import { ensureEgress, egressArgs } from './egress.js';
@@ -131,6 +131,18 @@ export const SIGNIN_PAGES = Object.freeze({
 });
 
 const says = (/** @type {string} */ engine) => ENGINES[/** @type {keyof typeof ENGINES} */ (engine)]?.says ?? engine;
+/**
+ * What a person's own sign-ins are kept under here (v25): `person.` and the
+ * tag their engine home and egress network are named by (accounts.js
+ * ownerTag), where a member's are under its id. A member's id cannot hold a
+ * full stop, so the two never meet.
+ */
+const PERSON_PREFIX = 'person.';
+const PERSON_RE = /^person\.[0-9a-f]{16}$/;
+/** Whom a sentence names: a member by its id, and a person's own sign-in as "you", since only they may ask after it. */
+const shown = (/** @type {string} */ owner) => (owner.startsWith(PERSON_PREFIX) ? 'you' : owner);
+/** Whose, in a sentence: "debbie’s", or "your". */
+const whose = (/** @type {string} */ owner) => (owner.startsWith(PERSON_PREFIX) ? 'your' : `${owner}’s`);
 /** One printable line, bounded: the runner's `detail` is the engine's own words. */
 const oneLine = (/** @type {unknown} */ v, max = 200) => (typeof v === 'string' ? v.split('\n')[0].replace(/[^\x20-\x7e]/g, '').trim().slice(0, max) : '') || null;
 const when = (/** @type {number} */ at) => `${new Date(at).toISOString().replace('T', ' ').slice(0, 16)} UTC`;
@@ -342,6 +354,9 @@ export class EngineSignins {
    */
   async ask(ask) {
     const { quietText, ...said } = await this.#answer(ask);
+    // A PERSON'S OWN is answered as the request named it, which is no member
+    // at all: the key it is kept under is this box's, and not on the wire.
+    if (typeof said.member === 'string' && said.member.startsWith(PERSON_PREFIX)) said.member = '';
     return ask?.sealed === true && typeof quietText === 'string' ? { ...said, text: quietText } : said;
   }
 
@@ -353,14 +368,19 @@ export class EngineSignins {
    * @returns {Promise<Record<string, any>>}
    */
   async #answer(ask) {
-    const member = String(ask?.member ?? '');
     const engine = String(ask?.engine ?? '');
     const action = String(ask?.action ?? '');
     const account = normaliseEmail(ask?.account);
     const box = oneLine(ask?.box, 64) ?? oneLine(this.cfg.hostname, 64) ?? 'this machine';
     const by = normaliseEmail(ask?.by);
-    if (!MEMBER_ID_RE.test(member) || !SIGNIN_ENGINES.includes(engine) || !SIGNIN_ACTIONS.includes(action) || !account) {
-      return { ok: false, error: { code: 'bad_params' }, text: 'An engine sign-in names a member, the account its sessions run as here, codex or opencode, and start, status, cancel or signout.' };
+    // NO MEMBER IS A PERSON'S OWN (v25): kept under their tag, in their own
+    // engine home, and only for a person's account, which the sidecar took
+    // from who signed the request. An agent has no sign-in of its own apart
+    // from its member record.
+    const self = ask?.member === '';
+    const member = self && account && !memberOfAccount(account) ? `${PERSON_PREFIX}${ownerTag(account)}` : String(ask?.member ?? '');
+    if (!(MEMBER_ID_RE.test(member) || (self && PERSON_RE.test(member))) || !SIGNIN_ENGINES.includes(engine) || !SIGNIN_ACTIONS.includes(action) || !account) {
+      return { ok: false, error: { code: 'bad_params' }, text: 'An engine sign-in names a member or nobody, the account its sessions run as here, codex or opencode, and start, status, cancel or signout.' };
     }
     // An agent's account says which agent it is, and it must be this one: a
     // request for one member must never open another's engine home.
@@ -428,8 +448,8 @@ export class EngineSignins {
       return {
         ok: true, state: 'waiting', member, engine, url: live.url, code: live.code,
         startedAt: live.startedAt, expiresAt: live.expiresAt, expiresInMinutes: left, signedIn, ...extra,
-        text: `Open ${live.url} and enter ${live.code} to sign ${says(engine)} in for ${member} on ${box}. The code lasts ${lasts}.${stays(named)}`,
-        quietText: `A code is out to sign ${says(engine)} in for ${member} on ${box}, and lasts ${lasts}. It and its page are sealed to whoever asked.${stays('')}`,
+        text: `Open ${live.url} and enter ${live.code} to sign ${says(engine)} in for ${shown(member)} on ${box}. The code lasts ${lasts}.${stays(named)}`,
+        quietText: `A code is out to sign ${says(engine)} in for ${shown(member)} on ${box}, and lasts ${lasts}. It and its page are sealed to whoever asked.${stays('')}`,
       };
     }
     // NOT HEARD, AND NOT YET ASKED: this box cannot say how the last attempt
@@ -439,7 +459,7 @@ export class EngineSignins {
     if (entry?.unheard) {
       const how = { lost: 'it restarted while the code was out', expired: 'its own clock ended the code', failed: 'the container stopped without saying', cancelled: 'it was stopped as it was ending' };
       const why = how[/** @type {keyof typeof how} */ (entry.last?.state ?? '')] ?? 'the container stopped without saying';
-      const text = `${box} did not hear how the last ${says(engine)} sign-in for ${member} ended (${why}), and has not been able to ask whether the code was approved first. So it cannot tell whether ${says(engine)} is signed in for ${member} there. Ask again in a moment, and it looks again.`;
+      const text = `${box} did not hear how the last ${says(engine)} sign-in for ${shown(member)} ended (${why}), and has not been able to ask whether the code was approved first. So it cannot tell whether ${says(engine)} is signed in for ${shown(member)} there. Ask again in a moment, and it looks again.`;
       return { ok: false, error: { code: 'cannot_tell' }, member, engine, ...extra, text, quietText: text };
     }
     const last = entry?.last ?? null;
@@ -448,14 +468,14 @@ export class EngineSignins {
       // A new attempt that did not complete replaces nothing: say so, where it is true.
       const still = signedIn && state !== 'signed_in' ? ` ${says(engine)} is still signed in${as} there, since ${when(signedIn.since)}.` : '';
       const words = {
-        none: `${box} knows of no ${says(engine)} sign-in for ${member}.`,
-        signed_in: `${says(engine)} is signed in for ${member} on ${box}${as}, since ${when(signedIn?.since ?? last?.at ?? 0)}.`,
-        expired: `The code ran out before anybody approved it, so ${says(engine)} was not signed in for ${member} on ${box}. Start again for a new code.`,
-        failed: `${says(engine)} was not signed in for ${member} on ${box}: ${inside(last?.detail ?? 'the engine gave no reason')}.`,
-        cancelled: `The ${says(engine)} sign-in for ${member} on ${box} was cancelled.`,
-        lost: `${box} restarted while a ${says(engine)} sign-in for ${member} was waiting, so that attempt is gone. Start again for a new code.`,
-        signed_out: `${says(engine)} is signed out for ${member} on ${box}.`,
-        ended: `${says(engine)} said its sign-in for ${member} on ${box} no longer works. Sign it in again.`,
+        none: `${box} knows of no ${says(engine)} sign-in for ${shown(member)}.`,
+        signed_in: `${says(engine)} is signed in for ${shown(member)} on ${box}${as}, since ${when(signedIn?.since ?? last?.at ?? 0)}.`,
+        expired: `The code ran out before anybody approved it, so ${says(engine)} was not signed in for ${shown(member)} on ${box}. Start again for a new code.`,
+        failed: `${says(engine)} was not signed in for ${shown(member)} on ${box}: ${inside(last?.detail ?? 'the engine gave no reason')}.`,
+        cancelled: `The ${says(engine)} sign-in for ${shown(member)} on ${box} was cancelled.`,
+        lost: `${box} restarted while a ${says(engine)} sign-in for ${shown(member)} was waiting, so that attempt is gone. Start again for a new code.`,
+        signed_out: `${says(engine)} is signed out for ${shown(member)} on ${box}.`,
+        ended: `${says(engine)} said its sign-in for ${shown(member)} on ${box} no longer works. Sign it in again.`,
       };
       return `${words[/** @type {keyof typeof words} */ (state)] ?? words.none}${still}`;
     };
@@ -792,7 +812,7 @@ export class EngineSignins {
       return refuse('no_image', `${box} has not fetched its session image yet, so there is nothing to run the sign-in in. Start a session there first, then ask again.`);
     }
     const way = await ensureEgress(this.cfg, a.account);
-    if (!way.ok) return refuse('no_egress', `${box} could not prepare ${a.member}’s way out to the provider: ${inside(oneLine(way.message) ?? 'no reason given')}.`);
+    if (!way.ok) return refuse('no_egress', `${box} could not prepare ${whose(a.member)} way out to the provider: ${inside(oneLine(way.message) ?? 'no reason given')}.`);
     return { ok: /** @type {const} */ (true), route: way };
   }
 
@@ -808,7 +828,7 @@ export class EngineSignins {
       return first.ok && this.attempts.get(a.key) === live && !live.over ? this.#view(a.key, a.box, { already: true }) : first;
     }
     if (this.signingOut.has(a.key)) {
-      return { ok: false, error: { code: 'busy' }, member: a.member, engine: a.engine, text: `${says(a.engine)} is being signed out for ${a.member} on ${a.box} right now. Ask again in a moment.` };
+      return { ok: false, error: { code: 'busy' }, member: a.member, engine: a.engine, text: `${says(a.engine)} is being signed out for ${shown(a.member)} on ${a.box} right now. Ask again in a moment.` };
     }
     const startedAt = this.now();
     /** @type {Attempt} */
@@ -922,7 +942,7 @@ export class EngineSignins {
     } catch (e) {
       neverBegan();
       log.warn(`engines: ${a.engine} sign-in for ${a.member} was not begun, because this machine could not write down that one was: ${oneLine(/** @type {Error} */ (e).message) ?? 'no reason given'}`);
-      return refusal('state_unwritable', `${a.box} could not write to its own record of engine sign-ins (${oneLine(/** @type {any} */ (e)?.code, 20) ?? 'no reason given'}), so it began no ${says(a.engine)} sign-in for ${a.member} and nothing is waiting. Whoever runs ${a.box} looks at its state directory and the room on its disk. Then start again.`);
+      return refusal('state_unwritable', `${a.box} could not write to its own record of engine sign-ins (${oneLine(/** @type {any} */ (e)?.code, 20) ?? 'no reason given'}), so it began no ${says(a.engine)} sign-in for ${shown(a.member)} and nothing is waiting. Whoever runs ${a.box} looks at its state directory and the room on its disk. Then start again.`);
     }
     // Whatever an attempt this hub lost track of left under the name.
     await this.#remove(containerFor(a.member, a.engine));
@@ -1019,7 +1039,7 @@ export class EngineSignins {
             if (url !== own.page) {
               log.warn(`engines: ${a.engine} sign-in for ${a.member}: the page it named is not ${own.at}’s own, so the attempt was ended and its code given to nobody`);
               end('failed', { detail: `its sign-in named a page that is not ${own.at}’s own, so ${a.box} stopped it and gave nobody the code` });
-              answer(refused('wrong_page', this.#view(a.key, a.box), ` Nothing is waiting. Whoever runs ${a.box} looks at what its session image runs as ${says(a.engine)} and at what is in ${a.member}’s engine home there (${a.volume}), before anybody starts again.`));
+              answer(refused('wrong_page', this.#view(a.key, a.box), ` Nothing is waiting. Whoever runs ${a.box} looks at what its session image runs as ${says(a.engine)} and at what is in ${whose(a.member)} engine home there (${a.volume}), before anybody starts again.`));
               continue;
             }
             attempt.url = url;
@@ -1067,7 +1087,7 @@ export class EngineSignins {
       // Cannot tell is its own answer, and is not improved by "none was waiting".
       if (!view.ok) return view;
       const [member, engine] = key.split('/');
-      const none = `No ${says(engine)} sign-in was waiting for ${member} on ${box}. `;
+      const none = `No ${says(engine)} sign-in was waiting for ${shown(member)} on ${box}. `;
       return { ...view, text: `${none}${view.text}`, quietText: `${none}${view.quietText}` };
     }
     await this.#stop(live);
@@ -1118,7 +1138,7 @@ export class EngineSignins {
   /** @param {{ key: string, member: string, engine: string, account: string, volume: string, by: string|null, box: string }} a */
   async #signout(a) {
     const refusal = (/** @type {string} */ code, /** @type {string} */ text) => ({ ok: false, error: { code }, member: a.member, engine: a.engine, text });
-    if (this.signingOut.has(a.key)) return refusal('busy', `${says(a.engine)} is already being signed out for ${a.member} on ${a.box}, so this asked for nothing more. Ask where it stands in a moment.`);
+    if (this.signingOut.has(a.key)) return refusal('busy', `${says(a.engine)} is already being signed out for ${shown(a.member)} on ${a.box}, so this asked for nothing more. Ask where it stands in a moment.`);
     this.signingOut.add(a.key);
     try {
       const live = this.attempts.get(a.key);
@@ -1140,7 +1160,7 @@ export class EngineSignins {
       if (said?.state !== 'signed_out') {
         // Nothing is recorded: what this box knows of the sign-in is what it knew.
         log.warn(`engines: ${a.engine} was not signed out for ${a.member}`);
-        return refusal('signout_failed', `${says(a.engine)} was not signed out for ${a.member} on ${a.box}: ${inside(oneLine(said?.detail) ?? `the container that asks it ended with no answer (exit ${ran.status})`)}. What ${a.box} knows of the sign-in is unchanged.`);
+        return refusal('signout_failed', `${says(a.engine)} was not signed out for ${shown(a.member)} on ${a.box}: ${inside(oneLine(said?.detail) ?? `the container that asks it ended with no answer (exit ${ran.status})`)}. What ${a.box} knows of the sign-in is unchanged.`);
       }
       const at = this.now();
       // The engine has signed out whether or not this can be written: kept
@@ -1194,7 +1214,11 @@ export class EngineSignins {
    * not read as a record, is not an empty one, and the frame a sidecar builds
    * from this then carries no list.
    *
-   * @returns {Array<{ member: string, engine: string, state: string|null, at: number|null, since: number|null }>|null}
+   * A PERSON'S OWN (v25) is `owner: 'person.<tag>'` in place of `member`:
+   * the tag their engine home is named by, which the coordinator works out
+   * from an address to show the entry to that person alone. No address.
+   *
+   * @returns {Array<({ member: string }|{ owner: string }) & { engine: string, state: string|null, at: number|null, since: number|null }>|null}
    */
   report() {
     this.#settle();
@@ -1203,8 +1227,11 @@ export class EngineSignins {
     // What is on disk, and what happened since that could not be put there.
     return [...new Set([...Object.keys(kept), ...this.owed.keys()])]
       .map((key) => /** @type {Entry} */ (this.#entry(key)))
-      .filter((e) => e && MEMBER_ID_RE.test(String(e.member)) && SIGNIN_ENGINES.includes(String(e.engine)))
-      .map((e) => ({ member: e.member, engine: e.engine, state: e.last?.state ?? null, at: e.last?.at ?? null, since: e.signedIn?.since ?? null }));
+      .filter((e) => e && (MEMBER_ID_RE.test(String(e.member)) || PERSON_RE.test(String(e.member))) && SIGNIN_ENGINES.includes(String(e.engine)))
+      .map((e) => ({
+        ...(PERSON_RE.test(e.member) ? { owner: e.member } : { member: e.member }),
+        engine: e.engine, state: e.last?.state ?? null, at: e.last?.at ?? null, since: e.signedIn?.since ?? null,
+      }));
   }
 
   // ── Somebody who is gone ──────────────────────────────────────────────────
@@ -1406,7 +1433,21 @@ function homeOf(entry) {
   return typeof entry.volume === 'string' && entry.volume ? entry.volume : null;
 }
 
-/** The container one member's sign-in to one engine runs in. A member's id is letters, digits and hyphens. */
+/**
+ * What a session's engine sign-ins are kept under on this box: its member's
+ * id, or for a session of a person's own (v25) `person.<tag>` of whoever it
+ * runs as, as a self sign-in keeps them. Null for a session with nobody behind it.
+ *
+ * @param {{ member?: string|null, createdBy?: string|null }|null|undefined} rec
+ * @returns {string|null}
+ */
+export function signinOwnerOf(rec) {
+  if (rec?.member) return rec.member;
+  const account = emailFromActor(rec?.createdBy ?? null) ?? normaliseEmail(rec?.createdBy);
+  return account && !memberOfAccount(account) ? `${PERSON_PREFIX}${ownerTag(account)}` : null;
+}
+
+/** The container one member's sign-in to one engine runs in. A member's id is letters, digits and hyphens; a person's own is `person.` and hex. */
 export function containerFor(/** @type {string} */ member, /** @type {string} */ engine) {
   return `fw-signin-${engine}-${member}`;
 }
