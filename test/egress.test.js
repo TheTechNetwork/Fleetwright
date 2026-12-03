@@ -383,6 +383,9 @@ test('restoring a person’s sessions at boot starts their proxy once, with ever
     registry.upsert(`${tag}-${i}`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: `00000000-0000-4000-8000-00000000000${i}`, createdBy: 'fleet:eli@example.com', engines: [...engines], engineAt: 0, createdAt: i });
   }
   const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  // Room for them whatever this machine's load is now: the box measures it,
+  // and a gate run under load would otherwise restore nothing.
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
   await sm.restore();
   const runs = s.calls().filter((c) => c.startsWith('run -d') && c.includes(proxyContainerFor('eli@example.com')));
   assert.equal(runs.length, 1, s.calls().join('\n'));
@@ -418,6 +421,9 @@ test('a session that starts while its owner’s sign-in waits keeps that engine�
   const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
   registry.upsert(`a2s${process.pid}`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000009', createdBy: 'fleet:eli@example.com', createdAt: 1 });
   const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  // Room for them whatever this machine's load is now: the box measures it,
+  // and a gate run under load would otherwise restore nothing.
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
   sm.engineSignins = /** @type {any} */ ({ enginesSigningIn: (/** @type {string} */ o) => (ownerTag(o) === ownerTag('eli@example.com') ? ['codex'] : []) });
   await sm.restore();
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
