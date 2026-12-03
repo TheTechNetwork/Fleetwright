@@ -430,6 +430,22 @@ test('the release channel and the session image are the pinned admins’, and as
   assert.equal((await open.sidecar.handle(intent('channel', { to: 'rolling' }, BEA))).ok, true);
 });
 
+// WHICH ENGINES AND PAID PROVIDERS A BOX TURNS OFF (v25) is as box-wide as
+// its image: a person the box does not pin may not turn Codex or an
+// OpenRouter key back on for everybody's next session, nor turn it off. "" is
+// a write too. Reading is nobody's to refuse.
+test('turning engines and API providers off or on is the pinned admins’, and asking is not', async (t) => {
+  const { sidecar, stub } = await box(t, { record: { admins: [ADA] } });
+  for (const params of [{ engines: '' }, { providers: 'openrouter' }, { engines: 'codex', providers: '' }]) {
+    const r = await sidecar.handle(intent('boxengines', params, BEA));
+    assert.equal(r.ok, false, JSON.stringify(params));
+    assert.match(r.text, /bea@example.com is not a pinned admin on this machine/);
+  }
+  assert.equal((await sidecar.handle(intent('boxengines', {}, BEA))).ok, true, 'asking');
+  assert.equal((await sidecar.handle(intent('boxengines', { engines: '' }, ADA))).ok, true);
+  assert.deepEqual(stub.commands, ['/boxengines', '/boxengines --engines=']);
+});
+
 test('on a box that pins nobody, forgetting somebody needs no lock and no write', async (t) => {
   // As on main: the reply is the hub's. A lock this process cannot take, held
   // by a change that died or by a directory it cannot write, must not turn a

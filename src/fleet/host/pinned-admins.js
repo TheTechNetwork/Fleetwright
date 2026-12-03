@@ -424,6 +424,8 @@ export function ownerOf(createdBy) {
  * with a `to`: the channel decides what code `update` installs, and the
  * sandbox the image every next session here runs in, so changing either is
  * as box-wide as an update, and asking which one it is reaches nobody.
+ * `boxengines` the same, with either list: what it turns on or off is what
+ * every next session here may run, a paid provider among it.
  *
  * The coordinator's own gate for these is hosts.js administers, by the same
  * names (scheduler.js); this narrows it on a box that pins its admins.
@@ -433,6 +435,10 @@ export function ownerOf(createdBy) {
 export function isBoxWide(intent) {
   if (intent.verb === 'upgrade') return intent.params?.apply === 'yes' || (typeof intent.params?.held === 'string' && intent.params.held !== '');
   if (intent.verb === 'channel' || intent.verb === 'sandbox') return typeof intent.params?.to === 'string' && intent.params.to !== '';
+  // Which engines and API providers every next session here may run (v25):
+  // a write is box-wide whatever it writes, "" (turning everything back on)
+  // included, and a read reaches nobody.
+  if (intent.verb === 'boxengines') return intent.params?.engines !== undefined || intent.params?.providers !== undefined;
   return intent.verb === 'reboot' || intent.verb === 'update' || intent.verb === 'restore';
 }
 
