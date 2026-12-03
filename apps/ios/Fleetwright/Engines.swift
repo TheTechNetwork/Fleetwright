@@ -376,7 +376,7 @@ struct EngineSignInRow: View {
     private var pasting: Bool {
         get { open }
         nonmutating set {
-            if newValue, !open, let engine = EngineFirstUse.engine(ofItem: name), !EngineFirstUse.seen(engine) {
+            if newValue, !open, let engine = EngineFirstUse.engine(ofItem: name), !EngineFirstUseMarks.thisPhone.seen(engine) {
                 confirming = true
             } else {
                 open = newValue
@@ -457,7 +457,7 @@ struct EngineSignInRow: View {
             if let engine = EngineFirstUse.engine(ofItem: name), let way = EngineFirstUse.way(ofItem: name) {
                 // Continue was pressed, so the field opens, even where the
                 // mark could not be written and the sheet will come again.
-                EngineFirstUseSheet(engine: engine, whose: whose, way: way) { open = true }
+                EngineFirstUseSheet(engine: engine, whose: whose, way: way, marks: .thisPhone) { open = true }
             }
         }
     }

@@ -853,7 +853,7 @@ struct EngineMachineSignIn: View {
         .sheet(isPresented: $confirming) {
             // What is offered when Continue is pressed, not when the sheet
             // opened: a machine may have gone or come meanwhile.
-            EngineFirstUseSheet(engine: engine, whose: whose, way: .machine) { pressed(self.places.offered) }
+            EngineFirstUseSheet(engine: engine, whose: whose, way: .machine, marks: .thisPhone) { pressed(self.places.offered) }
         }
         // LEAVING THE PAGE ENDS WHAT A BUTTON STARTED, as it ends the asking.
         // A start waiting out its second try was still sent after the page
@@ -879,7 +879,7 @@ struct EngineMachineSignIn: View {
     /// Not now starts nothing.
     @ViewBuilder private func offer(_ offered: [String]) -> some View {
         Button(busy.isEmpty ? EngineSigninWords.offer : EngineSigninWords.asking(busy)) {
-            if EngineFirstUse.seen(engine) {
+            if EngineFirstUseMarks.thisPhone.seen(engine) {
                 pressed(offered)
             } else {
                 confirming = true
