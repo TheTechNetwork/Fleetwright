@@ -168,7 +168,7 @@ test('a session’s child goes only to a 26 container box, under the tree’s gr
   // An admin sets what children run on; Nina is not one (C12).
   const set = await spawningRoute(f.core, 'PUT', '/api/spawning', null, async () => ({ engines: 'claude-code,codex=house-model' }));
   assert.equal(set.status, 200);
-  assert.equal(set.body.text, 'Sessions started by sessions run on Claude Code, then Codex (house-model).');
+  assert.equal(set.body.text, 'Sessions started by sessions run on Claude Code, then Codex (house-model). A change applies to leave given after it.');
 
   const { answer, intents } = await f.ask('box-26', { session: root.sessions[0].name, params: { task: 'a part of it', engines: 'codex=something-else', mode: 'dangerous', member: 'debbie' } });
   assert.equal(answer.ok, true, answer.text);
@@ -445,7 +445,7 @@ test('an admin’s change to what children run on is recorded as a routing chang
   const event = f.core.events.findLast((e) => e.event === 'spawning.changed');
   assert.deepEqual(
     [event?.actor, event?.text],
-    ['boss@example.test', 'boss@example.test set what sessions started by sessions run on: Sessions started by sessions run on Codex.'],
+    ['boss@example.test', 'boss@example.test set what sessions started by sessions run on: Sessions started by sessions run on Codex. A change applies to leave given after it.'],
   );
   // A refused one changes nothing and records nothing.
   await spawningRoute(f.core, 'PUT', '/api/spawning', { email: NINA, admin: false }, async () => ({ engines: null }));
