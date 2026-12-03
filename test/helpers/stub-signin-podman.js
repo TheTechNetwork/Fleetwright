@@ -192,7 +192,16 @@ exit 127
       const name = /--name (\S+)/.exec(line)?.[1];
       const pidFile = name ? path.join(dir, `ctr-${name}.pid`) : null;
       if (pidFile && existsSync(pidFile)) {
-        const pid = Number(readFileSync(pidFile, 'utf8'));
+        // A container being removed as this runs (the `rm` above) takes its
+        // pid file with it between the check and the read: gone already,
+        // nothing to kill.
+        let pid;
+        try {
+          pid = Number(readFileSync(pidFile, 'utf8'));
+        } catch (e) {
+          if (/** @type {any} */ (e)?.code === 'ENOENT') continue;
+          throw e;
+        }
         try {
           process.kill(-pid, 'SIGKILL');
           killed.push(pid);
