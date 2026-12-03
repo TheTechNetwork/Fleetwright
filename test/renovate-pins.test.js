@@ -85,11 +85,19 @@ test('every exact node-version a workflow sets up is Renovate’s to move', () =
   assert.ok(WORKFLOWS.some((f) => found(f).some((d) => d.datasource === 'node-version')), 'no workflow pin is read at all');
 });
 
-test('every java-version a workflow sets up is Renovate’s to move', () => {
+test('every java-version a workflow sets up, and the JDK mise installs, is Renovate’s to move', () => {
   for (const file of WORKFLOWS) {
     const written = [...read(file).matchAll(/java-version: '([^']+)'/g)].map((m) => m[1]);
     assert.deepEqual(found(file).filter((d) => d.datasource === 'custom.adoptium').map((d) => d.currentValue), written, file);
   }
+  // Renovate's own mise manager is off for java (it read an undated
+  // datasource and held every JDK for good), so this custom manager is the
+  // only thing that moves the line. Written any other way, it would match
+  // nothing, the soak check above would have nothing to object to, and the
+  // dev JDK would stop moving with no one told.
+  const java = /^java = "([^"]+)"$/m.exec(read('mise.toml'))?.[1];
+  assert.ok(java, 'mise.toml pins no java');
+  assert.deepEqual(found('mise.toml').map((d) => [d.datasource, d.depName, `temurin-${d.currentValue}`]), [['custom.mise-java', 'java-jdk', java]]);
 });
 
 test('an image a workflow runs is named by number, and Renovate reads it', () => {
