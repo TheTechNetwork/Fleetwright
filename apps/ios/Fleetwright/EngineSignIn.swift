@@ -10,7 +10,9 @@ import UIKit
 /// GitHub Copilot, in for a member. The engine there makes a short code,
 /// the person enters it at OpenAI or GitHub in any browser, and the engine
 /// keeps its sign-in on that machine. Nothing is pasted and nothing secret
-/// crosses the fleet.
+/// crosses the fleet. A PERSON WITH NO MEMBER signs their own in the same
+/// way, from protocol 25: the request names no member, and the machine keeps
+/// the sign-in as that person's (EngineMachineSignIn, `member` empty).
 ///
 /// THE CODE IS SHOWN ONLY AFTER THREE CHECKS, IN ORDER, and so is who is
 /// signed in. The answer comes through the fleet, so it is sealed to a key
@@ -363,6 +365,10 @@ enum EngineSigninWords {
 enum EngineSignin {
     /// The protocol a machine speaks once it can sign an engine in.
     static let protocolNeeded = 22
+    /// And once it can sign one in for a person with no member, as their
+    /// own (`enginesignin` with no `member`): one older reads that as a
+    /// request with nobody named, and refuses it.
+    static let protocolForYourself = enginesProtocol
     /// How often a waiting sign-in is asked after, in nanoseconds.
     static let pollEvery: UInt64 = 4_000_000_000
     /// How long to leave a machine that was approved a moment ago before
@@ -541,10 +547,15 @@ enum EngineSignin {
     /// WITH NOWHERE TO OFFER, ONE SENTENCE SAYS WHAT IS MISSING, and never
     /// a button that would be refused. With no machines heard from at all
     /// it says nothing: that is not known to be "none" (C-5).
+    ///
+    /// `yourOwn` IS A SIGN-IN FOR A PERSON WITH NO MEMBER, which a machine
+    /// takes from protocol 25 on (`protocolForYourself`): an older one is
+    /// said to be too old, as one too old for any sign-in is.
     static func places(engine: String, hosts: [Fleet.FleetHost], keys: [Fleet.Host], grants: [PhoneVault.Grant],
-                       member: String?) -> EngineSigninPlaces {
+                       member: String?, yourOwn: Bool = false) -> EngineSigninPlaces {
         guard !hosts.isEmpty else { return EngineSigninPlaces() }
         let name = engineName(engine)
+        let needed = yourOwn ? protocolForYourself : protocolNeeded
         let running = hosts.filter { host in
             host.takesSessions == true && host.ephemeral != true && (host.health?.engines ?? []).contains(engine)
         }
@@ -553,7 +564,7 @@ enum EngineSignin {
         var unapproved: [String] = []
         var old: [String] = []
         for host in running {
-            guard (host.health?.`protocol` ?? 0) >= protocolNeeded else {
+            guard (host.health?.`protocol` ?? 0) >= needed else {
                 old.append(host.hostId)
                 continue
             }
@@ -710,7 +721,9 @@ struct EngineMachineSignIn: View {
     /// "codex", or "opencode" for GitHub Copilot.
     let engine: String
     /// The member it is signed in for, by id: the one whose vault is on
-    /// screen, or this person's own member.
+    /// screen, or this person's own member. EMPTY IS YOUR OWN, for a person
+    /// with no member (protocol 25): the request names nobody, and the
+    /// machine signs its answer over `member: ""`, which is what is checked.
     let member: String
     /// That member's name, for a sentence, or nil for this person's own.
     let memberName: String?
@@ -745,7 +758,7 @@ struct EngineMachineSignIn: View {
     @Environment(\.openURL) private var openURL
 
     private var places: EngineSigninPlaces {
-        EngineSignin.places(engine: engine, hosts: hosts, keys: keys, grants: grants, member: memberName)
+        EngineSignin.places(engine: engine, hosts: hosts, keys: keys, grants: grants, member: memberName, yourOwn: member.isEmpty)
     }
 
     /// The machine that is asked every few seconds: one a code is out on,

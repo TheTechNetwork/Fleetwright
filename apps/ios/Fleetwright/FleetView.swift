@@ -705,6 +705,7 @@ struct FleetView: View {
                     profile: request.profile,
                     secret: request.secret,
                     task: request.task,
+                    engines: request.engines,
                     member: request.member
                 )
                 let text = reply.text ?? "Started."

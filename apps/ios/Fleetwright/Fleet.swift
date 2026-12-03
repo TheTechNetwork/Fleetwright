@@ -464,6 +464,11 @@ struct Fleet {
         /// label the machine derives is not this verb's to report, and merging
         /// the two here would let a reply put `arm64` into the removable set.
         var setLabels: [String]?
+        /// The engines and the API providers the machine's own setting turns
+        /// off, after a `boxengines` reply (protocol 25), for the switch on
+        /// the machine page to stay where it was moved. Nil on every other.
+        var enginesOff: [String]?
+        var apiProvidersOff: [String]?
         /// What a check found, as DATA. The host computes `{ app, system }`
         /// precisely so a row can render a state instead of parsing a sentence
         /// — and this reply carried it while both apps rendered the sentence
@@ -805,6 +810,7 @@ struct Fleet {
         profile: String? = nil,
         secret: String? = nil,
         task: String? = nil,
+        engines: String? = nil,
         member: String? = nil
     ) async throws -> Reply {
         var params: [String: String] = [:]
@@ -814,6 +820,11 @@ struct Fleet {
         // parameter like the others, so it is signed with them, and it is in
         // the delegation's match when no machine is named.
         if let member, !member.isEmpty { params["member"] = member }
+        // OR ON AN ENGINE OF YOUR OWN (protocol 25): your session, on your
+        // own sign-in or key for that engine, signed like the rest. NEVER
+        // BESIDE A MEMBER, which runs on that member's engines and is refused
+        // with both. Nil is Claude Code, which a machine of any age runs.
+        else if let engines, !engines.isEmpty { params["engines"] = engines }
         if let title, !title.isEmpty { params["title"] = title }
         if let brief, !brief.isEmpty { params["brief"] = brief }
         if let mode, !mode.isEmpty { params["mode"] = mode }
@@ -1935,9 +1946,28 @@ struct Fleet {
     /// NEVER HELD, as a setup-token's code is not: an id is given, which
     /// keeps a send that could not reach the fleet out of the outbox, and
     /// a sign-in asked for an hour ago is not one anybody is waiting on.
+    ///
+    /// AN EMPTY `member` IS YOUR OWN SIGN-IN (protocol 25), for a person
+    /// with no member: sent with no `member` at all, which a machine reads
+    /// as the signer's own engines, and answered over `member: ""`, which
+    /// is what EngineSignin.verified checks it against.
     func engineSignIn(member: String, engine: String, action: String, host: String, reply: String, id: String) async throws -> Reply {
-        try await intent("enginesignin", params: ["member": member, "engine": engine, "action": action, "reply": reply],
-                         host: host, idempotencyKey: id)
+        if member.isEmpty {
+            return try await intent("enginesignin", params: ["engine": engine, "action": action, "reply": reply],
+                                    host: host, idempotencyKey: id)
+        }
+        return try await intent("enginesignin", params: ["member": member, "engine": engine, "action": action, "reply": reply],
+                                host: host, idempotencyKey: id)
+    }
+
+    /// The engines and API providers one machine's own setting turns off
+    /// (`boxengines`, protocol 25), set to these two lists: what is off once
+    /// the switch on its page has moved. Empty is none off. Both are sent
+    /// every time, so one is never cleared by being left out. Its admins'
+    /// alone, as the page draws the switch.
+    func boxEngines(host: String, enginesOff: [String], providersOff: [String]) async throws -> Reply {
+        try await intent("boxengines", params: ["engines": enginesOff.joined(separator: ","), "providers": providersOff.joined(separator: ",")],
+                         host: host)
     }
 
     /// One machine's answer to "can you reach this Xen Orchestra address".
@@ -3632,8 +3662,10 @@ struct Fleet {
         /// The engines this machine runs (docs/engines.md). Nil with the
         /// rest of its health present is a machine from before engines, and
         /// it runs Claude Code alone: said as that, never as unknown
-        /// (machineRunsLine). A `var` with a default for the reason
-        /// `permissions` is one.
+        /// (machineRunsLine). FROM 25 ON, NIL IS UNKNOWN: a machine that
+        /// cannot tell which it runs sends null, and its page's Engines
+        /// section says Unknown (MachineEngines.swift). A `var` with a
+        /// default for the reason `permissions` is one.
         var engines: [String]? = nil
 
         /// The API providers this machine's operator turned on, by id
@@ -3641,6 +3673,18 @@ struct Fleet {
         /// machine is until its operator says otherwise, so there is no
         /// third state to tell apart here.
         var apiProviders: [String]? = nil
+
+        /// The engines this machine's session image can run, from 25 on
+        /// (docs/engines.md): Codex and OpenCode in an image with engines,
+        /// none in one without. Nil for a custom image, whose engines its
+        /// operator names on the machine, and from a machine older than 25.
+        var enginesImage: [String]? = nil
+
+        /// The engines, and the API providers, this machine's own setting
+        /// turned off (`boxengines`). Empty is none; nil is a machine older
+        /// than 25, which has no such setting.
+        var enginesOff: [String]? = nil
+        var apiProvidersOff: [String]? = nil
 
         /// The protocol this machine speaks. 22 or more is a machine that
         /// can sign an engine in (`enginesignin`, docs/engines.md); nil is
@@ -3926,7 +3970,9 @@ struct Fleet {
                 loggedIn: loggedIn, claudeAccounts: claudeAccounts, runnerAuth: runnerAuth, running: running,
                 maxSessions: maxSessions, bin: bin, channel: channel, channelPinned: channelPinned,
                 sandbox: sandbox, sandboxed: sandboxed, sandboxedWhy: sandboxedWhy, sandboxedAlso: sandboxedAlso, labels: labels, setLabels: setLabels, logs: logs, houseRules: houseRules, admins: admins,
-                permissions: permissions, browse: browse, engines: engines, platform: platform,
+                permissions: permissions, browse: browse, engines: engines, apiProviders: apiProviders,
+                enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
+                `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
             )
         }
 
@@ -3936,7 +3982,9 @@ struct Fleet {
                 loggedIn: loggedIn, claudeAccounts: claudeAccounts, runnerAuth: runnerAuth, running: running,
                 maxSessions: maxSessions, bin: bin, channel: channel, channelPinned: pinned,
                 sandbox: sandbox, sandboxed: sandboxed, sandboxedWhy: sandboxedWhy, sandboxedAlso: sandboxedAlso, labels: labels, setLabels: setLabels, logs: logs, houseRules: houseRules, admins: admins,
-                permissions: permissions, browse: browse, engines: engines, platform: platform,
+                permissions: permissions, browse: browse, engines: engines, apiProviders: apiProviders,
+                enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
+                `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
             )
         }
 
@@ -3950,7 +3998,9 @@ struct Fleet {
                 loggedIn: loggedIn, claudeAccounts: claudeAccounts, runnerAuth: runnerAuth, running: running,
                 maxSessions: maxSessions, bin: bin, channel: channel, channelPinned: channelPinned,
                 sandbox: sandbox, sandboxed: sandboxed, sandboxedWhy: sandboxedWhy, sandboxedAlso: sandboxedAlso, labels: labels, setLabels: setLabels, logs: logs, houseRules: houseRules, admins: admins,
-                permissions: permissions, browse: browse, engines: engines, platform: platform,
+                permissions: permissions, browse: browse, engines: engines, apiProviders: apiProviders,
+                enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
+                `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
             )
         }
 
@@ -3966,7 +4016,9 @@ struct Fleet {
                 loggedIn: loggedIn, claudeAccounts: claudeAccounts, runnerAuth: runnerAuth, running: running,
                 maxSessions: maxSessions, bin: bin, channel: channel, channelPinned: channelPinned,
                 sandbox: sandbox, sandboxed: sandboxed, sandboxedWhy: sandboxedWhy, sandboxedAlso: sandboxedAlso, labels: all, setLabels: set, logs: logs, houseRules: houseRules, admins: admins,
-                permissions: permissions, browse: browse, engines: engines, platform: platform,
+                permissions: permissions, browse: browse, engines: engines, apiProviders: apiProviders,
+                enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
+                `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
             )
         }
     }

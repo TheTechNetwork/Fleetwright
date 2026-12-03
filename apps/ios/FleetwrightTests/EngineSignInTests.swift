@@ -447,4 +447,50 @@ final class EngineSignInTests: XCTestCase {
         // No machine heard from: nothing is said, which is not "none".
         XCTAssertEqual(places(nil, grants: [grant(v)]), EngineSigninPlaces())
     }
+
+    // MARK: - your own sign-in, for a person with no member (protocol 25)
+    //
+    // WHAT IS PINNED is that an answer to a request that named nobody is
+    // checked over `member: ""`, which is what the machine signs for it, and
+    // that it cannot pass as a member's, nor a member's as it. The vector is
+    // the machine's own (`member: ''`, made by
+    // test/helpers/make-engine-signin-vectors.mjs), found by that and not by
+    // its name.
+
+    /// The sealed answer to a sign-in that named no member.
+    private func yours() throws -> Vector {
+        let all = try XCTUnwrap(try whole()["more"] as? [[String: Any]])
+        let part = try XCTUnwrap(all.first { ($0["opened"] as? [String: Any])?["member"] as? String == "" },
+                                 "no vector answers a sign-in that named no member")
+        return try made(try XCTUnwrap(part["name"] as? String))
+    }
+
+    func testYourOwnSignInIsCheckedOverNoMemberAndNeverPassesAsAMembers() throws {
+        let v = try yours()
+        XCTAssertEqual(v.member, "")
+        guard case .verified(_) = check(v, sealed: v.sealed, member: "") else {
+            return XCTFail("an answer to your own sign-in did not pass over no member")
+        }
+        // Not as a member's, and a member's not as yours.
+        XCTAssertEqual(check(v, sealed: v.sealed, member: "debbie"), .unsigned)
+        let theirs = try vector()
+        XCTAssertEqual(check(theirs, sealed: theirs.sealed, member: ""), .unsigned)
+    }
+
+    func testYourOwnSignInIsOfferedOnlyOnAMachineThatSpeaks25() throws {
+        let v = try vector()
+        let jwk = try XCTUnwrap(v.opened["hostKey"] as? [String: String])
+        let keyJSON = #"{"hostId":"ops-box","fingerprint":"0000000000000000","publicJwk":{"kty":"EC","crv":"P-256","x":""# + (jwk["x"] ?? "") + #"","y":""# + (jwk["y"] ?? "") + #""}}"#
+        let keys = [try JSONDecoder().decode(Fleet.Host.self, from: Data(keyJSON.utf8))]
+        func places(_ proto: Int, grants: [PhoneVault.Grant]) throws -> EngineSigninPlaces {
+            EngineSignin.places(engine: "codex", hosts: [try machine(#"{"protocol":"# + String(proto) + #","engines":["claude-code","codex"]}"#)],
+                                keys: keys, grants: grants, member: nil, yourOwn: true)
+        }
+        XCTAssertEqual(try places(25, grants: [grant(v)]), EngineSigninPlaces(offered: ["ops-box"]))
+        // A machine that signs a member's in, and not yours yet.
+        XCTAssertEqual(try places(24, grants: [grant(v)]),
+                       EngineSigninPlaces(missing: "ops-box runs Codex and is too old to sign it in. Update fleetwright on ops-box."))
+        XCTAssertEqual(try places(25, grants: []),
+                       EngineSigninPlaces(missing: "ops-box runs Codex and is not approved for your credentials. Approve it from its page, then sign in."))
+    }
 }

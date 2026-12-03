@@ -336,6 +336,9 @@ struct HostView: View {
                 sandboxSection
             }
 
+            // WHICH ENGINES IT RUNS, under the image that decides it.
+            enginesSection
+
             labelsSection
 
             houseRulesSection
@@ -447,19 +450,23 @@ struct HostView: View {
             // WHAT IT RUNS (docs/engines.md): "Runs: Claude Code, Codex". A
             // machine that says nothing about engines runs Claude Code
             // alone and is said to; one that has reported nothing at all
-            // gets no line.
-            if let runs = machineRunsLine(health) {
-                Text(runs).fleetType(.label).foregroundStyle(Design.Palette.inkDim)
-            }
-            // AND THE API PROVIDERS ITS OPERATOR TURNED ON
-            // (docs/api-engines.md), by name, under what it runs. A machine
-            // that names none gets no line: that is every machine until
-            // somebody with a shell on it says otherwise.
-            if let keys = machineApiProvidersLine(health?.apiProviders) {
-                Text(keys)
-                    .fleetType(.label)
-                    .foregroundStyle(Design.Palette.inkDim)
-                    .fixedSize(horizontal: false, vertical: true)
+            // gets no line. NOT ON ONE THAT SPEAKS 25: its Engines section
+            // says it row by row, and says Unknown where this line would
+            // say Claude Code for a machine that could not tell.
+            if health?.reportsEngineSettings != true {
+                if let runs = machineRunsLine(health) {
+                    Text(runs).fleetType(.label).foregroundStyle(Design.Palette.inkDim)
+                }
+                // AND THE API PROVIDERS ITS OPERATOR TURNED ON
+                // (docs/api-engines.md), by name, under what it runs. A
+                // machine that names none gets no line: that is every
+                // machine until somebody with a shell on it says otherwise.
+                if let keys = machineApiProvidersLine(health?.apiProviders) {
+                    Text(keys)
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.inkDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             if let version = health?.version?.head, !version.isEmpty {
                 Text(version).fleetType(.labelMono).foregroundStyle(Design.Palette.inkDim)
@@ -514,19 +521,20 @@ struct HostView: View {
         }
     }
 
-    /// WHICH IMAGE A SESSION HERE GETS. Two states, so a segmented control —
-    /// the same shape as the channel above it, because it is the same kind of
-    /// question and answering it differently would make two identical decisions
-    /// look like different ones.
+    /// WHICH IMAGE A SESSION HERE GETS. A segmented control, the same shape
+    /// as the channel above it, because it is the same kind of question and
+    /// answering it differently would make two identical decisions look like
+    /// different ones. Four images on a machine that speaks 25, the two
+    /// without engines on an older one, which refuses the others (C-2).
     @ViewBuilder private var sandboxSection: some View {
         Section {
             if let now = sandbox {
-                if now.pinned == true || (now.variant != "minimal" && now.variant != "browser") {
+                if now.pinned == true || sessionImageName(now.variant) == nil {
                     // AN ANSWER, NOT A CHOICE. Either the box's environment
-                    // names the image, or it is on one that is neither variant —
-                    // and in both cases a picker would have to show a third
-                    // segment for a state it cannot switch to, or silently
-                    // round the box to one of the two it is not on.
+                    // names the image, or it is on one that is none of the
+                    // published ones, and in both cases a picker would have
+                    // to show a segment for a state it cannot switch to, or
+                    // silently round the box to one it is not on.
                     LabeledContent("Image") {
                         Text(now.pinned == true ? "Fixed on this machine" : "Custom image")
                             .fleetType(.label)
@@ -539,17 +547,17 @@ struct HostView: View {
                     }
                 } else if !mayActOnBox {
                     LabeledContent("Image") {
-                        Text(now.variant == "browser" ? "Browser" : "No browser").fleetType(.label)
+                        Text(sessionImageName(now.variant) ?? "").fleetType(.label)
                     }
                 } else {
-                    Picker("Image", selection: Binding(
-                        get: { now.variant ?? "minimal" },
-                        set: { pick in run { try await fleet.sandbox(host: hostId, to: pick) } }
-                    )) {
-                        Text("No browser").tag("minimal")
-                        Text("Browser").tag("browser")
+                    // SEGMENTED WHERE THE WORDS FIT, a menu where they do not:
+                    // four segments at a large text size cut "Browser and
+                    // engines" to a few letters, and a choice nobody can read
+                    // is not one.
+                    ViewThatFits(in: .horizontal) {
+                        imagePicker(now).pickerStyle(.segmented)
+                        imagePicker(now).pickerStyle(.menu)
                     }
-                    .pickerStyle(.segmented)
                 }
             } else {
                 // NIL IS CANNOT TELL (§7). A host older than this verb sends
@@ -564,6 +572,47 @@ struct HostView: View {
             SectionHead("Session image")
         } footer: {
             Text("Browser includes Chromium. Running sessions keep the image they started in.")
+        }
+    }
+
+    /// The image picker itself, drawn as segments or as a menu by whichever
+    /// fits (sandboxSection).
+    private func imagePicker(_ now: Fleet.HostHealth.Sandbox) -> some View {
+        Picker("Image", selection: Binding(
+            get: { now.variant ?? "minimal" },
+            set: { pick in run { try await fleet.sandbox(host: hostId, to: pick) } }
+        )) {
+            ForEach(sessionImagesOffered(health)) { image in
+                Text(image.says).tag(image.variant)
+            }
+        }
+    }
+
+    /// The image with engines this person may switch this machine to, or nil
+    /// where Use the image with engines is not offered (C-2): the picker's
+    /// own rule, on a machine whose image is one of the two without engines
+    /// and not fixed on the machine.
+    private var enginesImageOffer: String? {
+        guard mayActOnBox, health?.sandboxUnavailable != true, let now = sandbox, now.pinned != true else { return nil }
+        return imageWithEngines(now.variant)
+    }
+
+    /// WHICH ENGINES IT RUNS, AND WHY NOT, on a machine that speaks 25
+    /// (MachineEngines.swift). An older machine has no section: its summary
+    /// says "Runs:" as it did. The switch is drawn for whoever may act on the
+    /// machine, which is who it takes `boxengines` from.
+    @ViewBuilder private var enginesSection: some View {
+        if let health, health.reportsEngineSettings {
+            MachineEnginesSection(
+                health: health,
+                mayAct: mayActOnBox,
+                enginesImage: enginesImageOffer,
+                busy: busy,
+                useImage: { to in run { try await fleet.sandbox(host: hostId, to: to) } },
+                turn: { engines, providers in
+                    run { try await fleet.boxEngines(host: hostId, enginesOff: engines, providersOff: providers) }
+                }
+            )
         }
     }
 
@@ -1301,6 +1350,11 @@ struct HostView: View {
                 // What it holds back, which `health` does not carry.
                 if let w = reply.waiting { takeHeld(w) }
                 if let now = reply.sandbox { sandbox = now; health = health?.withSandbox(now) }
+                // AND WHAT THE MACHINE'S OWN SETTING TURNS OFF, so a switch
+                // that moved stays moved while the page asks for the rest.
+                if reply.enginesOff != nil || reply.apiProvidersOff != nil {
+                    health = health?.withEngineSettings(enginesOff: reply.enginesOff, apiProvidersOff: reply.apiProvidersOff)
+                }
                 // BOTH LISTS MOVE TOGETHER. The reply says which labels are SET
                 // here; the full list is that plus everything the machine
                 // derives, which is what this page already has minus the ones
