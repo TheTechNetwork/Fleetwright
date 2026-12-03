@@ -961,7 +961,7 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
     opened?.let { id ->
         delegations.firstOrNull { it.id == id }?.let { d ->
             FullScreen(title = describeDelegation(d), onDismiss = { opened = null }) {
-                Hint(delegationScope(d) + delegationStartsAs(d, startable))
+                Hint(delegationLine(d) + delegationStartsAs(d, startable))
                 QuietButton(text = "Revoke", destructive = true, onClick = { confirmRevoke = d })
                 if (result.isNotBlank()) Hint(result)
             }
@@ -985,7 +985,7 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
                     tone = Design.Palette.inkDim.now,
                     name = describeDelegation(d),
                     state = delegationUntil(d),
-                    rest = delegationMachines(d) + delegationStartsAs(d, startable),
+                    rest = delegationRest(d) + delegationStartsAs(d, startable),
                     onOpen = { opened = d.id },
                 )
             }
@@ -1034,8 +1034,13 @@ private fun DelegationsSheet(settings: Settings, onDismiss: () -> Unit) {
     }
 }
 
-/** What a delegation is for, from what it covers. The same words as DelegationsView.swift. */
+/**
+ * What a delegation is for, from what it covers. The same words as
+ * DelegationsView.swift. A SESSION'S GRANT FIRST: it covers start, peek and
+ * stop, three verbs that would otherwise read as "Sent in your name".
+ */
 internal fun describeDelegation(d: Fleet.Delegation): String = when {
+    d.spawn != null -> SessionTreesWords.DELEGATION_NAME
     "exchange" in d.verbs -> "Finishing a sign-in"
     d.verbs == listOf("vmctl") -> "Ending machines kept ready"
     d.verbs == listOf("provision") && d.expires - d.issuedAt > 24L * 3600 * 1000 -> "Making machines kept ready"
@@ -1072,6 +1077,17 @@ internal fun delegationStartsAs(d: Fleet.Delegation, names: List<Fleet.Member>):
     val said = d.members.map { id -> names.firstOrNull { it.id == id }?.name ?: id }
     return " · starts and steers sessions as ${said.joinToString(", ")}"
 }
+
+/**
+ * The rest of its row: for a session's grant, the session it was made with
+ * and its limits; for any other, where it is taken.
+ */
+private fun delegationRest(d: Fleet.Delegation): String =
+    d.spawn?.let { SessionTreesWords.delegationRest(d.sessionName, it.perDay, it.depth) } ?: delegationMachines(d)
+
+/** Its page's line: what its row says, and until when. */
+private fun delegationLine(d: Fleet.Delegation): String =
+    if (d.spawn == null) delegationScope(d) else "${delegationRest(d)} · ${delegationUntil(d)}"
 
 /** Where, and until when. */
 private fun delegationScope(d: Fleet.Delegation): String = "${delegationMachines(d)} · ${delegationUntil(d)}"

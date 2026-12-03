@@ -256,6 +256,11 @@ fun SessionSheet(
                         )
                     }
                 }
+                // WHICH SESSION STARTED IT, for one a session started
+                // (protocol 26, docs/session-trees.md). Nothing for any other.
+                SessionTreesWords.startedBy(session.treeParent)?.let {
+                    Text(it, style = Design.Style.micro, color = Design.Palette.inkDim.now)
+                }
             }
             // THE TASK THIS SESSION IS WORK ON, and the way to it: the brief it
             // was given, whose it is, and what came back (docs/tasks.md). Drawn

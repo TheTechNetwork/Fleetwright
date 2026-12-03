@@ -62,6 +62,11 @@ struct StartRequest {
     /// session is not sent to a temporary machine, which holds its owner's
     /// sign-in only.
     var member: String? = nil
+    /// LEAVE TO START SESSIONS OF ITS OWN (protocol 26,
+    /// docs/session-trees.md): the tree and its limits, signed into the start
+    /// and its grant when it is sent (Fleet.start), or nil for none. Never
+    /// toward a new machine.
+    var spawn: SessionTrees.Ask? = nil
     /// THE ENGINE A SESSION OF YOUR OWN RUNS ON (protocol 25), as the line
     /// a start carries in `engines` (OwnEngine.line), or nil for Claude
     /// Code. Never with `member`: a member's session runs on its own list.
@@ -203,6 +208,19 @@ struct StartSheet: View {
     @State private var vmGroup = ""
     /// In a lab of its own: "open", "closed", or empty for none.
     @State private var vmLab = ""
+    /// What sessions started by sessions run on, as the fleet's admins set
+    /// it. Nil until the fleet answers and from one that does not, and then
+    /// Other sessions is not drawn (SessionTrees.offer).
+    @State private var spawning: Fleet.Spawning?
+    /// Asking for it failed: cannot tell, which is said, never signed as
+    /// "none set".
+    @State private var spawningUnread = false
+    /// Whether this phone's key is listed, so it can sign the grant.
+    @State private var signs = false
+    /// Let it start sessions, and for how long and how many a day.
+    @State private var spawnOn = false
+    @State private var spawnDays = SessionTrees.daysDefault
+    @State private var spawnPerDay = SessionTrees.perDayDefault
 
     /// Whom the session runs as, by id: the member this sheet was opened
     /// for, or the one chosen under As. Empty is the person themselves.
@@ -386,6 +404,36 @@ struct StartSheet: View {
     }
 
     private var taskIsEmpty: Bool { task.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    /// Whether the session runs Claude Code: a session of your own on the
+    /// engine sent, or a member's whose first engine is.
+    private var runsClaudeCode: Bool {
+        if chosenMember.isEmpty { return ownEngineSent == engineDefault }
+        let first = asChoices.first(where: { $0.id == chosenMember })?.engines?.first?.engine
+        return (first ?? engineDefault) == engineDefault
+    }
+
+    /// Whether Other sessions offers the toggle, says why not, or is not
+    /// drawn (SessionTrees.offer).
+    private var spawnOffer: SessionTrees.Offer {
+        SessionTrees.offer(answered: spawning != nil, unread: spawningUnread, claudeCode: runsClaudeCode, newMachine: chosenPlatform != nil,
+                           chosen: host.isEmpty ? nil : offeredHosts.first(where: { $0.hostId == host }),
+                           reachable: reachableHosts)
+    }
+
+    /// The permission mode the start is sent with, which its sessions take:
+    /// bypassed only when picked and allowed.
+    private var modeSent: String? {
+        permission == "safe" || (permission == "dangerous" && bypassAllowed) ? permission : nil
+    }
+
+    /// The chosen machine, when it has a setting of its own for its
+    /// sessions' sessions, which narrows the grant's there (U7b).
+    private var machineWithOwnSpawn: String? {
+        guard !host.isEmpty, let line = offeredHosts.first(where: { $0.hostId == host })?.health?.spawnEngines,
+              !line.isEmpty else { return nil }
+        return host
+    }
 
     /// The Engine row: Claude Code, Codex with a model if one is named, or
     /// OpenCode with the model it needs, signed into the start as `engines`.
@@ -821,6 +869,22 @@ struct StartSheet: View {
                         .foregroundStyle(Design.Palette.inkDim)
                 }
 
+                // OTHER SESSIONS, after Permissions because the mode chosen
+                // there is the one its sessions run in. Drawn only where it
+                // can do something; elsewhere the one sentence that says why
+                // (SessionTrees.offer).
+                SessionTreesStartSection(
+                    offer: spawnOffer,
+                    signs: signs,
+                    on: $spawnOn,
+                    days: $spawnDays,
+                    perDay: $spawnPerDay,
+                    memberName: chosenMember.isEmpty ? nil : (asChoices.first(where: { $0.id == chosenMember })?.name ?? chosenMember),
+                    dangerous: modeSent == "dangerous",
+                    fleetLine: spawning?.engines ?? "",
+                    machineWithOwn: machineWithOwnSpawn
+                )
+
                 // ASKED WHERE IT MATTERS. A runner fetches its owner's Claude
                 // login when it joins; with none kept it falls back to the
                 // runner repository's API key, and with neither it refuses the
@@ -899,6 +963,18 @@ struct StartSheet: View {
                 canStartMachine = runnersNow != nil
                 largeRunners = runnersNow?.large == true
                 images = (try? await fleet.vmImages()) ?? []
+                // WHAT SESSIONS STARTED BY SESSIONS RUN ON, which the grant
+                // signs. A fleet older than 26 answers nothing, and Other
+                // sessions is not drawn; a failure to ask is cannot tell,
+                // and says so in place of the toggle.
+                do {
+                    spawning = try await fleet.spawning()
+                    spawningUnread = false
+                } catch {
+                    spawning = nil
+                    spawningUnread = true
+                }
+                signs = DeviceSigning(settings: settings).signs
                 standby = try? await fleet.vmStandby()
                 if canStartMachine || !images.isEmpty { claude = await claudeKept(settings) }
             }
@@ -1005,7 +1081,7 @@ struct StartSheet: View {
             brief: trimmedBrief.isEmpty ? nil : trimmedBrief,
             // NO MODE FOR THE BOX DEFAULT, so the box's own setting decides,
             // and never a bypass the box would refuse.
-            mode: permission == "safe" || (permission == "dangerous" && bypassAllowed) ? permission : nil,
+            mode: modeSent,
             host: host.isEmpty || platform != nil ? nil : host,
             profile: profile.isEmpty || platform != nil || !trimmedTask.isEmpty ? nil : profile,
             task: trimmedTask.isEmpty ? nil : trimmedTask,
@@ -1021,6 +1097,17 @@ struct StartSheet: View {
                 : vmNetwork.isEmpty ? nil : vmNetwork,
             group: chosenImage == nil || vmGroup.isEmpty || !vmLab.isEmpty ? nil : vmGroup,
             member: chosenMember.isEmpty ? nil : chosenMember,
+            // LEAVE TO START SESSIONS, only while it is offered and on: a
+            // new tree, the limits chosen, the mode this session runs in when
+            // bypassing was picked, else prompts on, and the fleet's setting
+            // as it was read, which the grant signs.
+            spawn: spawnOn && signs && spawnOffer == .drawn && platform == nil
+                ? spawning.map { read in
+                    SessionTrees.Ask(tree: SessionTrees.newTree(), perDay: spawnPerDay, days: spawnDays,
+                                     mode: modeSent == "dangerous" ? "dangerous" : "safe",
+                                     member: chosenMember.isEmpty ? nil : chosenMember, engines: read.engines ?? "")
+                }
+                : nil,
             // YOUR OWN SESSION'S ENGINE, and only when the row was asked:
             // never with a member and never toward a new machine.
             engines: asksEngine ? OwnEngine.line(engine: ownEngineSent, model: ownModel) : nil

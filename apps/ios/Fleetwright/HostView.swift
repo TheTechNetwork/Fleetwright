@@ -338,6 +338,7 @@ struct HostView: View {
 
             // WHICH ENGINES IT RUNS, under the image that decides it.
             enginesSection
+            sessionTreesSection
 
             labelsSection
 
@@ -612,6 +613,21 @@ struct HostView: View {
                 turn: { engines, providers in
                     run { try await fleet.boxEngines(host: hostId, enginesOff: engines, providersOff: providers) }
                 }
+            )
+        }
+    }
+
+    /// WHAT SESSIONS STARTED BY SESSIONS RUN ON HERE, after Engines, on a
+    /// machine that says its sessions may start others (C-2): elsewhere the
+    /// setting could change nothing. The field is for whoever may act on the
+    /// machine, which is who it takes `boxengines` from (SessionTrees.swift).
+    @ViewBuilder private var sessionTreesSection: some View {
+        if let health, health.startsSessions == true {
+            SessionTreesMachineSection(
+                spawnEngines: health.spawnEngines,
+                mayAct: mayActOnBox,
+                busy: busy,
+                set: { line in run { try await fleet.boxEngines(host: hostId, spawnEngines: line) } }
             )
         }
     }
@@ -1355,6 +1371,8 @@ struct HostView: View {
                 if reply.enginesOff != nil || reply.apiProvidersOff != nil {
                     health = health?.withEngineSettings(enginesOff: reply.enginesOff, apiProvidersOff: reply.apiProvidersOff)
                 }
+                // AND WHAT ITS SESSIONS' SESSIONS RUN ON, for the same reason.
+                if let now = reply.spawnEngines { health?.spawnEngines = now }
                 // BOTH LISTS MOVE TOGETHER. The reply says which labels are SET
                 // here; the full list is that plus everything the machine
                 // derives, which is what this page already has minus the ones

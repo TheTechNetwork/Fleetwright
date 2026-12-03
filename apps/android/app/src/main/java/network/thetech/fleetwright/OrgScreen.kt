@@ -106,6 +106,12 @@ internal fun OrgScreen(
     var adding by remember { mutableStateOf(false) }
     // The fleet's routing is open, on its own page.
     var routing by remember { mutableStateOf(false) }
+    // What sessions started by sessions run on is open, on its own page, and
+    // whether the fleet answers it (protocol 26). Its row is drawn only then:
+    // an older fleet cannot start a session from a session, and says nothing
+    // about it (C-2).
+    var spawningOpen by remember { mutableStateOf(false) }
+    var spawningAnswered by remember { mutableStateOf(false) }
     // Approvals is open, and how many wait on this person, once the fleet
     // has said. Null until then, after a failure and from a fleet older
     // than approvals, and then the row says nothing beside its name:
@@ -225,6 +231,7 @@ internal fun OrgScreen(
         // answer that carries the list: anything else leaves it unknown.
         approvalsWaiting = Fleet(settings).approvals().getOrNull()
             ?.takeIf { it.ok != false }?.approvals?.count { approvalWaitsOnYou(it) }
+        spawningAnswered = Fleet(settings).spawning().getOrNull() != null
         // ASK EACH TEAM MEMBER'S VAULT whether it keeps a Claude sign-in. One
         // at a time, because each is a request this phone seals and the vault
         // answers under one lock. A vault that refuses, or cannot be asked
@@ -279,6 +286,7 @@ internal fun OrgScreen(
     // WHICH MEMBER A TASK GOES TO when nobody was given it (docs/routing.md):
     // the fleet's setting, which everybody reads and an admin sets.
     if (routing) RoutingScreen(settings, members = members, onDismiss = { routing = false })
+    if (spawningOpen) SessionTreesOrgScreen(settings, isAdmin = isAdmin, onDismiss = { spawningOpen = false })
     // THE STARTS THAT WAIT FOR A PERSON (docs/budgets.md). Closing it asks
     // again, so the count beside its row is what is waiting now.
     if (approvals) {
@@ -346,6 +354,13 @@ internal fun OrgScreen(
                     // The row is for everybody, and its page draws a control
                     // only for an admin.
                     OpenRow("Routing") { routing = true }
+                    // WHAT SESSIONS STARTED BY SESSIONS RUN ON, under Routing,
+                    // for everybody: everybody reads it, and its page draws
+                    // the field for an admin alone (SessionTrees.kt).
+                    if (spawningAnswered) {
+                        RowHairline()
+                        OpenRow(SessionTreesWords.TITLE) { spawningOpen = true }
+                    }
                 }
 
                 // CUSTODY AS THE VAULT HOLDS IT, for the whole organization

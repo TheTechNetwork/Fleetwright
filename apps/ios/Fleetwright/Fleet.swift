@@ -112,6 +112,16 @@ struct Fleet {
         let engineAt: Int?
         let engineLog: [EngineMove]?
         let turn: Turn?
+        /// ITS PLACE AMONG SESSIONS THAT START SESSIONS (protocol 26,
+        /// docs/session-trees.md): the tree it is in, how far below its
+        /// person's own session it is, and the session that started it, as
+        /// `<machine>/<name>`. All nil for a session in no tree and from a
+        /// machine older than 26, and then nothing is drawn. `var`s with a
+        /// default, so they are decoded like the rest and nothing that builds
+        /// a session has to name them.
+        var tree: String? = nil
+        var treeDepth: Int? = nil
+        var treeParent: String? = nil
 
         /// Every field optional, though a machine always sends the engine:
         /// a field the decoder insisted on would fail the whole list over
@@ -469,6 +479,11 @@ struct Fleet {
         /// the machine page to stay where it was moved. Nil on every other.
         var enginesOff: [String]?
         var apiProvidersOff: [String]?
+        /// And what sessions started by sessions run on there (protocol 26):
+        /// `""` not set on the machine, a line when set. Nil on every other
+        /// reply, and from a machine that cannot read its own setting, whose
+        /// `text` then says so.
+        var spawnEngines: String?
         /// What a check found, as DATA. The host computes `{ app, system }`
         /// precisely so a row can render a state instead of parsing a sentence
         /// — and this reply carried it while both apps rendered the sentence
@@ -810,6 +825,7 @@ struct Fleet {
         profile: String? = nil,
         secret: String? = nil,
         task: String? = nil,
+        spawn: SessionTrees.Ask? = nil,
         engines: String? = nil,
         member: String? = nil
     ) async throws -> Reply {
@@ -847,13 +863,19 @@ struct Fleet {
         // broker, so nothing here carries a credential. An unknown name is
         // refused by the host, like a profile. See docs/trust.md.
         if let secret, !secret.isEmpty { params["secret"] = secret }
+        // A SESSION THAT MAY START SESSIONS (protocol 26,
+        // docs/session-trees.md): the tree it heads, signed with the rest, and
+        // beside the start the grant for that tree's sessions, which `intent`
+        // signs. Never one without the other: the fleet refuses a tree with
+        // no grant for it.
+        if let spawn { params["tree"] = spawn.tree }
         // `host` is a placement PREFERENCE and rides beside the intent, never
         // inside it — `start` declares no host parameter, and a host receiving
         // one would refuse the whole intent. The coordinator refuses a bad
         // choice by name ("small-box is full: 5/5"), and that text must reach
         // the screen: a picker that looked healthy plus a silent failure is
         // exactly the shape of the night this feature was built after.
-        return try await intent("start", params: params, host: host)
+        return try await intent("start", params: params, host: host, spawn: spawn)
     }
     // THE SESSION'S VERBS NAME ITS BOX: `host` here is the one this phone's
     // list showed the session on. The coordinator routes them to wherever the
@@ -1968,6 +1990,15 @@ struct Fleet {
     func boxEngines(host: String, enginesOff: [String], providersOff: [String]) async throws -> Reply {
         try await intent("boxengines", params: ["engines": enginesOff.joined(separator: ","), "providers": providersOff.joined(separator: ",")],
                          host: host)
+    }
+
+    /// What sessions started by sessions run on when they land on that
+    /// machine (`boxengines` with `spawnEngines`, protocol 26): an engines
+    /// line, or `""` to leave it to the fleet's setting. Sent alone: a list
+    /// left out of `boxengines` is left as it was. Its admins' alone, as the
+    /// page draws the field.
+    func boxEngines(host: String, spawnEngines: String) async throws -> Reply {
+        try await intent("boxengines", params: ["spawnEngines": spawnEngines], host: host)
     }
 
     /// One machine's answer to "can you reach this Xen Orchestra address".
@@ -3172,6 +3203,26 @@ struct Fleet {
         /// The members a start under it may name, by id. Nil when the grant
         /// names none, and from a fleet older than the field.
         let members: [String]?
+        /// FOR A SESSION THAT MAY START SESSIONS (protocol 26): the tree,
+        /// how deep, how many a day and the mode, as signed. Nil on every
+        /// other grant and from a fleet older than 26. `var`s with a default,
+        /// so a grant from before them decodes as it did.
+        var spawn: Spawn? = nil
+        /// Beside a grant with `spawn` only, and not signed: the session it
+        /// was made with, as the fleet recorded it. Nil when not known.
+        var session: Where? = nil
+
+        struct Spawn: Codable, Hashable {
+            let depth: Int
+            let mode: String
+            let perDay: Int
+            let tree: String
+        }
+
+        struct Where: Codable, Hashable {
+            let name: String?
+            let hostId: String?
+        }
     }
 
     func delegations() async throws -> [Delegation] {
@@ -3199,6 +3250,36 @@ struct Fleet {
             return Reply(ok: false, text: "This phone signs once its key is listed, which happens after you sign in to GitHub under Runners.", sessions: nil)
         }
         return try JSONDecoder().decode(Reply.self, from: try await post("/api/delegations", body: ["delegation": d]))
+    }
+
+    /// What sessions started by sessions run on, as the fleet's admins set
+    /// it (protocol 26, `GET /api/spawning`): an engines line, or nil for
+    /// none set, and `text`, the sentence to show for it.
+    struct Spawning: Codable, Hashable {
+        let ok: Bool?
+        let engines: String?
+        let updatedBy: String?
+        let updatedAt: Double?
+        /// The fleet's sentence for it. The page says its own (SessionTrees.fleetSays),
+        /// which adds that a change reaches only leave given after it; a
+        /// refusal's sentence is read from here.
+        let text: String?
+    }
+
+    /// The fleet's setting, or nil when the fleet did not answer it: a fleet
+    /// older than 26, which cannot start a session from a session, and then
+    /// nothing about it is drawn (C-2). A failure to reach it throws.
+    func spawning() async throws -> Spawning? {
+        let got = try await exchange("GET", "/api/spawning", body: nil)
+        guard got.status == 200, let read = try? JSONDecoder().decode(Spawning.self, from: got.data), read.ok == true else { return nil }
+        return read
+    }
+
+    /// Change it, as a fleet admin: an engines line, or nil for the default.
+    /// A refusal comes back with `ok` false and the fleet's sentence.
+    func setSpawning(engines: String?) async throws -> Spawning {
+        let body: [String: Any] = ["engines": engines.map { $0 as Any } ?? NSNull()]
+        return try JSONDecoder().decode(Spawning.self, from: try await send("PUT", "/api/spawning", body: body))
     }
 
     /// Take one back: at the minter first, which is what makes boxes refuse
@@ -3723,6 +3804,19 @@ struct Fleet {
         /// carried by every rebuild below, so a Check does not forget it.
         var platform: Platform? = nil
 
+        /// Whether a session here may start sessions of its own (protocol
+        /// 26, docs/session-trees.md): true only on a machine that runs them
+        /// in a container. NIL IS CANNOT TELL (C-5), a machine older than 26
+        /// or one that has not said, and nothing is offered there.
+        var startsSessions: Bool? = nil
+
+        /// What sessions started by sessions run on when they land here, as
+        /// its admins set it (protocol 26): `""` not set here, so the fleet's
+        /// setting applies; an engines line when set, which wins here. NIL IS
+        /// CANNOT TELL, never "not set" (C-5): a machine older than 26, or one
+        /// that cannot read its own setting.
+        var spawnEngines: String? = nil
+
         struct Platform: Codable, Hashable {
             /// `linux` or `darwin`.
             let os: String?
@@ -3973,6 +4067,7 @@ struct Fleet {
                 permissions: permissions, browse: browse, engines: engines, apiProviders: apiProviders,
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
+                startsSessions: startsSessions, spawnEngines: spawnEngines,
             )
         }
 
@@ -3985,6 +4080,7 @@ struct Fleet {
                 permissions: permissions, browse: browse, engines: engines, apiProviders: apiProviders,
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
+                startsSessions: startsSessions, spawnEngines: spawnEngines,
             )
         }
 
@@ -4001,6 +4097,7 @@ struct Fleet {
                 permissions: permissions, browse: browse, engines: engines, apiProviders: apiProviders,
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
+                startsSessions: startsSessions, spawnEngines: spawnEngines,
             )
         }
 
@@ -4019,6 +4116,7 @@ struct Fleet {
                 permissions: permissions, browse: browse, engines: engines, apiProviders: apiProviders,
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
+                startsSessions: startsSessions, spawnEngines: spawnEngines,
             )
         }
     }
@@ -4227,11 +4325,25 @@ struct Fleet {
         host: String? = nil,
         numeric: Set<String> = [],
         idempotencyKey: String? = nil,
-        extra: [String: Any] = [:]
+        extra: [String: Any] = [:],
+        spawn: SessionTrees.Ask? = nil
     ) async throws -> Reply {
         var typed: [String: Any] = [:]
         for (key, value) in params {
             typed[key] = numeric.contains(key) ? (Int(value) ?? 0) : value
+        }
+        // THE GRANT FOR A TREE'S SESSIONS, signed before anything is sent:
+        // a start that names a tree without it is refused, so one this phone
+        // cannot sign is not sent at all, and says why.
+        var spawnGrant: [String: Any]?
+        if let spawn {
+            let signing = DeviceSigning(settings: settings)
+            spawnGrant = signing.delegation(spawn)
+            if spawnGrant == nil {
+                await signing.listIfNeeded(self)
+                spawnGrant = signing.delegation(spawn)
+            }
+            guard spawnGrant != nil else { return Reply(ok: false, text: SessionTrees.notListed, sessions: nil) }
         }
         let id = idempotencyKey ?? "app-\(UUID().uuidString)"
         var body: [String: Any] = [
@@ -4278,6 +4390,8 @@ struct Fleet {
                 body["kid"] = signed.kid
                 body["issuedAt"] = signed.issuedAt
             }
+            // The grant for the tree's sessions rides beside the signed start.
+            if let spawnGrant { body["delegation"] = [spawnGrant] }
         } else if !IntentSigning.unsignedVerbs.contains(verb) {
             // PLACED BY THE FLEET, so no box to sign for: a delegation instead,
             // for exactly this verb with exactly these parameters, to whichever
@@ -4298,6 +4412,9 @@ struct Fleet {
                 let kept = start.filter { ["title", "brief", "mode", "task"].contains($0.key) && !$0.value.isEmpty }
                 if let d = signing.delegation(verbs: ["start"], hosts: ["*"], match: kept, lifetime: 3600) { delegations.append(d) }
             }
+            // AND THE GRANT FOR A TREE'S SESSIONS beside the placed one: the
+            // fleet keeps two a request carries, and these are the two.
+            if let spawnGrant { delegations.append(spawnGrant) }
             if !delegations.isEmpty { body["delegation"] = delegations }
         }
         for (key, value) in extra { body[key] = value }
@@ -4310,9 +4427,11 @@ struct Fleet {
             // revoked credential retries all night. See isDeliveryFailure.
             // NOT HELD WHEN IT CARRIES MORE THAN PARAMS: the outbox replays
             // verb, params and host, and a replay that dropped a session
-            // request would start a machine nobody is waiting on.
+            // request would start a machine nobody is waiting on, and one that
+            // dropped a tree's grant would be refused for the tree it kept.
             guard idempotencyKey == nil,
                   extra.isEmpty,
+                  spawnGrant == nil,
                   isDeliveryFailure(error),
                   let outbox,
                   let entry = outbox.hold(verb: verb, params: params, numeric: numeric, host: host,
