@@ -27,9 +27,10 @@ winning on that machine.
 **New session › Other sessions › Let it start sessions**, with two choices
 under it: **For** *A day* or *A week* (a day by default), and **At most**
 *5 a day*, *20 a day* or *50 a day* (20 by default). The phone draws it only
-where it can work: the fleet answered `GET /api/spawning`, the session runs
-Claude Code, it is not toward a new machine, and the machine chosen, or with
-none chosen at least one it could land on, says `startsSessions: true`.
+where it can work: the fleet answered `GET /api/spawning`, whose engines
+line the grant signs; the session runs Claude Code; it is not toward a new
+machine; and the machine chosen, or with none chosen at least one it could
+land on, says `startsSessions: true`.
 Otherwise it says which of these is in the way, in one sentence (the phone
 words, below).
 
@@ -489,7 +490,7 @@ the existing *{message} Nothing was changed.*
 | New session, footer, as yourself | *It may start sessions of its own, and they may start more — three deep at most — only on machines that run sessions in a container. They run as you, on your sign-ins, until the grant runs out or you revoke it under You › Delegations.* |
 | New session, footer, as a member | the same, with *They run as {name}, on {name}’s sign-ins* |
 | New session, mode | *They bypass permission prompts, as this one does.* or *They ask before acting, with permission prompts on.* |
-| New session, engines | *They run on {words}, as an admin set.* or *They run on Claude Code with the model it picks, until an admin sets otherwise.*; on a machine with its own: *On {machine} they run on {words}, as its admins set; on other machines, as the fleet sets.* |
+| New session, engines | *Sessions it starts run on what admins set for them now, and keep to it if that changes: {words}.*, or with nothing set *Sessions it starts run on what admins set for them now, and keep to it if that changes: Claude Code with the model it picks.*; on a chosen machine whose admins set their own, after it, *On {machine}, only those its admins also allow.* Where the fleet's setting could not be read: *What sessions it starts would run on could not be read, so it cannot start sessions now.*, and no switch is offered, since the grant would have no engines to sign |
 | New session, why not | *{machine} runs sessions without a container, so they cannot start others.* / *{machine} is too old for its sessions to start others. Update fleetwright on it.* / *{machine} has not said whether its sessions can start others.* / *Only a Claude Code session can start other sessions.* / *No machine this could land on lets its sessions start others.* |
 | You › Delegations | *A session starting sessions*, and *{session} · {perDay} a day, {depth} deep*, without the session when it is not known |
 | A session's page | *Started by {parent name} on {machine}.* |

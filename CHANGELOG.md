@@ -99,9 +99,11 @@ when that version is cut.
   three deep at most and up to the number a day you pick, for a day or a week.
   They run as it does, and on the engines an admin sets under You ›
   Organization › Sessions started by sessions, or that a machine's admins
-  set on its page, which wins on that machine. You › Delegations lists each
-  grant with Revoke. The fleet and the machines need the new release; a
-  machine that has not updated says so and is not offered.
+  set on its page, which wins on that machine. The leave you give carries
+  the engines an admin had set when you gave it, and a later change can
+  only narrow it. You › Delegations lists each grant with Revoke. The
+  fleet and the machines need the new release; a machine that has not
+  updated says so and is not offered.
 
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or
