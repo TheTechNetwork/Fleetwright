@@ -9071,7 +9071,7 @@ export class CoordinatorCore {
       for (const h of this.registry.hosts.values()) {
         for (const s of /** @type {any[]} */ (Array.isArray(h.health?.sessions) ? h.health.sessions : [])) {
           if (s?.tree !== tree || treeOwner(s) !== person) continue;
-          sessions.push({ name: String(s.name), hostId: h.hostId, depth: Number.isSafeInteger(s.treeDepth) ? s.treeDepth : 0, title: typeof s.title === 'string' ? s.title : null, state: String(s.status ?? 'unknown') });
+          sessions.push({ name: String(s.name), hostId: h.hostId, depth: Number.isSafeInteger(s.treeDepth) ? s.treeDepth : 0, title: typeof s.title === 'string' ? s.title : null, state: treeState(s) });
         }
       }
       sessions.splice(256);
@@ -12469,6 +12469,33 @@ function treeOwner(s) {
   const by = emailOf(s?.createdBy);
   if (by && typeof s?.member === 'string' && by === `${s.member}@${MEMBER_ACCOUNT_DOMAIN}`) return emailOf(s.startedBy);
   return by;
+}
+
+/**
+ * Where a session in a tree stands, for the asking session's list and the
+ * wait built on it. The record's status says `running` the whole time a
+ * session is up, so a child that had finished its turn and sat at its prompt
+ * read as working, and a wait on it ran out the clock.
+ *
+ * SO IT IS SAID AS THE REST OF THE FLEET SAYS IT, from the same report:
+ *   awaiting  blocked on a person (`awaitingSince`, as fleet_await reads it)
+ *   ready     back at its own prompt after working: its hooks' phase is
+ *             `ready` and it has spent time working in this run (`phases`,
+ *             src/core/activity.js), which is what fleet_await's backAtPrompt
+ *             asks of a status reply, read from the health a box reports
+ *   otherwise the record's status, `running` among them. Cannot tell (no
+ *   phases from an older image) stays `running`: never `ready` on a guess.
+ *
+ * @param {any} s  a session record from a box's report
+ */
+function treeState(s) {
+  const status = String(s?.status ?? 'unknown');
+  if (status !== 'running') return status;
+  const since = s?.awaitingSince;
+  if (Number.isSafeInteger(since) && since > 0) return 'awaiting';
+  const p = s?.phases;
+  if (p && typeof p === 'object' && p.current === 'ready' && Number.isFinite(p.workingMs) && p.workingMs > 0) return 'ready';
+  return status;
 }
 
 /**
