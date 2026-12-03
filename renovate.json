@@ -249,6 +249,17 @@
       ]
     },
     {
+      "description": "The JDK in CI, from custom.adoptium: LTS lines only, and versioned as Adoptium writes them. This is what config:recommended's workarounds:javaLTSVersions did for it while it was read with java-version, and that rule matches java-version alone: the same regex, so a point release such as 25.0.5.1 (25.0.5+100000002.0.LTS) is newer than the 25.0.5+8 it follows, and LTS read from Adoptium's own suffix rather than a list of majors.",
+      "matchDatasources": [
+        "custom.adoptium"
+      ],
+      "matchDepNames": [
+        "java-jdk"
+      ],
+      "versioning": "regex:^(?<major>\\d+)?(\\.(?<minor>\\d+))?(\\.(?<patch>\\d+))?([\\._+](?<build>(\\d\\.?)+)(LTS)?)?(-(?<compatibility>.*))?$",
+      "allowedVersions": "/\\.LTS$/"
+    },
+    {
       "description": "The sandbox's Node major: whole LTS lines only, the even majors, read from the node-version datasource as a major alone.",
       "matchDepNames": [
         "node-major"
@@ -308,6 +319,18 @@
       "format": "html",
       "transformTemplates": [
         "{ \"releases\": [releases[$contains(version, /^release-\\d{8}(\\.\\d+)?\\/$/)].{ \"version\": version, \"releaseTimestamp\": $substring(version, 8, 4) & \"-\" & $substring(version, 12, 2) & \"-\" & $substring(version, 14, 2) & \"T23:59:59Z\" }] }"
+      ]
+    },
+    "adoptium": {
+      "description": [
+        "Temurin's JDK builds, as Adoptium's API lists them for the runners setup-java installs on (Linux, x64), newest first, each with the version setup-java is given and the day it was released.",
+        "",
+        "FOR THE DATE. Renovate's own java-version datasource reads Adoptium's release_versions, which has no dates, so under the required soak it never proposed a JDK at all. The assets endpoint here carries the same `semver` string and each build's `timestamp`, so the JDK soaks three days like everything else. From 25 up, the line in use: nothing older than the pin is ever offered, so the bound only has to be at or below it."
+      ],
+      "defaultRegistryUrlTemplate": "https://api.adoptium.net/v3/assets/version/%5B25%2C%29?project=jdk&release_type=ga&vendor=eclipse&jvm_impl=hotspot&heap_size=normal&image_type=jdk&os=linux&architecture=x64&page_size=20&sort_method=DATE&sort_order=DESC",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": [$.{ \"version\": version_data.semver, \"releaseTimestamp\": timestamp }] }"
       ]
     },
     "opnsense": {
@@ -551,7 +574,11 @@
       "versioningTemplate": "node"
     },
     {
-      "description": "The JDK setup-java installs, in Adoptium's own version format, which is what the java-version datasource reads.",
+      "description": [
+        "The JDK setup-java installs, in Adoptium's own version format (25.0.4+7.0.LTS), read from Adoptium by the custom.adoptium datasource above.",
+        "",
+        "Not Renovate's java-version datasource, which reads the same versions from the same API and no dates with them. With the soak required, an update with no date is held for good, so this pin sat at 25.0.4+7 while Adoptium shipped three builds after it, and nothing said so but a line under the Dependency Dashboard's pending checks."
+      ],
       "customType": "regex",
       "managerFilePatterns": [
         "/^\\.github/workflows/[^/]+\\.ya?ml$/"
@@ -559,7 +586,7 @@
       "matchStrings": [
         "java-version: '(?<currentValue>[^']+)'"
       ],
-      "datasourceTemplate": "java-version",
+      "datasourceTemplate": "custom.adoptium",
       "depNameTemplate": "java-jdk"
     },
     {

@@ -57,11 +57,21 @@ test('no update is proposed inside its three-day soak, and none is held for want
   assert.equal(config.minimumReleaseAge, '3 days');
   // And with the soak required, a datasource that dates nothing is an update
   // Renovate holds for good, listed under the Dependency Dashboard's pending
-  // checks and never proposed. git-refs and git-tags are the two Renovate's
-  // own table marks as carrying no release timestamp; a commit that follows a
-  // branch is read from github-digest instead, which dates it by the commit.
-  const undated = READ.flatMap((file) => found(file).filter((d) => ['git-refs', 'git-tags'].includes(d.datasource)).map((d) => `${file}: ${d.depName} (${d.datasource})`));
-  assert.deepEqual(undated, [], 'read from a datasource with no dates, so never proposed under the soak');
+  // checks and never proposed. So every datasource a custom manager reads is
+  // one that dates its releases, by name: those Renovate's own table
+  // (docs.renovatebot.com, key-concepts/minimum-release-age) marks as giving a
+  // release timestamp, and a custom datasource whose transform writes one.
+  // java-version is not on the list: it carries no dates, and the JDK pin sat
+  // three builds behind until it was read from custom.adoptium instead.
+  // git-refs is not either, which is why the two installers' commits are read
+  // through github-digest. A datasource goes on DATED once that table says it
+  // gives a timestamp, not before.
+  const DATED = ['docker', 'github-digest', 'github-releases', 'github-tags', 'gitlab-releases', 'node-version', 'npm', 'pypi'];
+  const dated = (/** @type {string} */ ds) => ds.startsWith('custom.')
+    ? /"releaseTimestamp":/.test((config.customDatasources[ds.slice('custom.'.length)]?.transformTemplates ?? []).join('\n'))
+    : DATED.includes(ds);
+  const undated = READ.flatMap((file) => found(file).filter((d) => !dated(d.datasource)).map((d) => `${file}: ${d.depName} (${d.datasource})`));
+  assert.deepEqual([...new Set(undated)], [], 'read from a datasource with no dates, so never proposed under the soak');
   const branches = READ.flatMap((file) => found(file).filter((d) => d.currentDigest && !/^v?\d/.test(String(d.currentValue))).map((d) => [d.depName, d.datasource]));
   assert.deepEqual(branches.sort(), [['homebrew-install', 'github-digest'], ['xo-installer', 'github-digest']]);
 });
@@ -78,7 +88,7 @@ test('every exact node-version a workflow sets up is Renovate’s to move', () =
 test('every java-version a workflow sets up is Renovate’s to move', () => {
   for (const file of WORKFLOWS) {
     const written = [...read(file).matchAll(/java-version: '([^']+)'/g)].map((m) => m[1]);
-    assert.deepEqual(found(file).filter((d) => d.datasource === 'java-version').map((d) => d.currentValue), written, file);
+    assert.deepEqual(found(file).filter((d) => d.datasource === 'custom.adoptium').map((d) => d.currentValue), written, file);
   }
 });
 
@@ -99,7 +109,7 @@ test('every `# renovate:` comment in a workflow is read by a manager', () => {
   // thirteen releases behind the image it is meant to match.
   for (const file of WORKFLOWS) {
     const comments = (read(file).match(/# renovate: /g) ?? []).length;
-    const annotated = found(file).filter((d) => d.datasource !== 'node-version' && d.datasource !== 'java-version' && d.datasource !== 'docker');
+    const annotated = found(file).filter((d) => d.datasource !== 'node-version' && d.datasource !== 'custom.adoptium' && d.datasource !== 'docker');
     assert.equal(annotated.length, comments, `${file}: ${comments} renovate comments, ${annotated.length} read`);
   }
 });

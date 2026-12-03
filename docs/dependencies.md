@@ -265,7 +265,7 @@ pins itself*).
 | Xen Orchestra installer | `INSTALLER` in `src/fleet/host/xo-deploy.js` | github-digest, the fork's master | `node scripts/pin-xo-installer.mjs`: `base` and every file's SHA-256 |
 | Homebrew's installer script, offered on a Mac with no Homebrew | `HOMEBREW_INSTALL_COMMIT` in `install/install.sh` | github-digest, `Homebrew/install`'s main | `node scripts/pin-homebrew-install.mjs`: `HOMEBREW_INSTALL_SHA256`, the script's SHA-256 at that commit. brew itself is not pinned: the script clones it from upstream |
 | Node bundled in the deb | `install/deb/node.env` | node-version, LTS lines | checked against nodejs.org's SHASUMS256.txt when the deb is built |
-| Node and the JDK in CI | `node-version:`, `java-version:` in `.github/workflows/` | node-version, java-version | none |
+| Node and the JDK in CI | `node-version:`, `java-version:` in `.github/workflows/` | node-version; Adoptium's assets API (`custom.adoptium`), LTS lines only | none |
 | Images CI runs | `docker run … debian:<n>` in workflows, `FROM` in each Containerfile | docker | none; tags by number, never codename |
 | Claude Code, nvm, Renovate itself | annotated where they are written | npm, GitHub releases | none |
 | The sandbox's Node line | `ARG NODE_MAJOR` in `sandbox/Containerfile` | node-version, even majors only | none |
@@ -290,7 +290,12 @@ one, as a second line.
 
 The installers were once read through git-refs and let through undated, which
 opened each pull request the moment upstream committed and left it red for
-three days while its script refused it (Homebrew's installer, #1944).
+three days while its script refused it (Homebrew's installer, #1944). The JDK
+was the other way round: Renovate's `java-version` datasource carries no dates
+either, and with the soak required it was held for good, so the pin stayed at
+25.0.4+7 through three later builds. It is read from Adoptium's assets API now,
+which dates each build, and `test/renovate-pins.test.js` fails any custom
+manager that reads a datasource with no dates.
 
 **What changed, where a source has no notes.** Renovate's release notes come
 from a project's releases between two versions, and these sources have none to
