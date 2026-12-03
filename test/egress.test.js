@@ -494,3 +494,24 @@ test('a session restored at boot comes back on its own engine and its owner’s 
     ['error', `restore failed: "${name}b" runs on Codex, and this machine does not run Codex: a machine admin turned it off, and turns it back on from the machine’s page in the Fleetwright app.`]);
   assert.ok(!s.calls().some((c) => c.includes(`--name agent-${name}b `)), 'nothing was launched in its place');
 });
+
+// A SESSION STARTED AS NOBODY'S MEMBER MOUNTS ITS OWNER'S OWN ENGINE HOME,
+// and one started as a member the member's, never the own one (protocol 25).
+test('a start with no member mounts the owner’s own engine home, and a member start the member’s', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const { s, cfg } = engineBox(t);
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  const tag = ownerTag('eli@example.com');
+  const own = `a2o${process.pid}`;
+  const member = `a2m${process.pid}`;
+  await sm.start({ name: own, actor: 'fleet:eli@example.com', engines: [{ engine: 'codex' }], task: 'look' });
+  await sm.start({ name: member, actor: 'eli@example.com', engines: [{ engine: 'codex' }], task: 'look', onRecord: { member: 'eli-m' } });
+  const mine = await launched(s, own);
+  const theirs = await launched(s, member);
+  assert.match(mine, new RegExp(`-v fw-engine-own\\.${tag}:/engine-home `));
+  assert.match(theirs, new RegExp(`-v fw-engine-person\\.${tag}:/engine-home `));
+  assert.ok(!theirs.includes('fw-engine-own.'), 'a member start never mounts the own home');
+});
