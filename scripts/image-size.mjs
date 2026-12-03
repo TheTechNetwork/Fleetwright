@@ -77,6 +77,13 @@ export const IMAGES = {
     args: ['WITH_ENGINES=1'],
     touches: /^sandbox\/[^/]+$/,
   },
+  'session-web-engines': {
+    label: 'Session with a browser, Codex and OpenCode (`:web-engines`)',
+    file: 'sandbox/Containerfile',
+    context: 'sandbox',
+    args: ['WITH_CHROMIUM=1', 'WITH_ENGINES=1'],
+    touches: /^sandbox\/[^/]+$/,
+  },
   egress: {
     label: 'Egress proxy',
     file: 'sandbox/egress/Containerfile',
