@@ -124,7 +124,7 @@ test('a grant to start sessions covers a child only in its tree, mode and depth,
   const tree = 'k3J9-xQ2_mZ8vR4tL7wN1pYb';
   const spawnGrant = (/** @type {Record<string, any>} */ over = {}) => ({
     v: 1, id: 'spawn-grant-0001-aaaa', actor: NINA, verbs: ['start', 'peek', 'stop'], hosts: ['*'], match: {},
-    spawn: { tree, depth: 2, perDay: 20, mode: 'safe' }, issuedAt: now - 60_000, expires: now + 86_400_000, ...over,
+    spawn: { tree, depth: 2, perDay: 20, mode: 'safe', engines: 'claude-code,codex=house-model' }, issuedAt: now - 60_000, expires: now + 86_400_000, ...over,
   });
   const child = (/** @type {Record<string, any>} */ over = {}) => ({ actor: NINA, verb: 'start', params: { task: 'tidy', mode: 'safe', tree, treeDepth: 2, treeParent: 'box-a/root', ...over } });
   const check = async (/** @type {any} */ grant, /** @type {any} */ asked) => checkDelegation({
@@ -141,6 +141,11 @@ test('a grant to start sessions covers a child only in its tree, mode and depth,
     ['a child that says no depth', spawnGrant(), child({ treeDepth: undefined }), 'it starts sessions at most 2 deep'],
     ['a child as a member it does not name', spawnGrant(), child({ member: 'debbie' }), 'it does not cover starting a session as debbie'],
     ['a verb it does not name', spawnGrant(), { actor: NINA, verb: 'writefile', params: { name: 'kid', path: 'a', content: 'b' } }, 'it does not cover writefile'],
+    ['a child on an engine its line names', spawnGrant(), child({ engines: 'codex=house-model' }), null],
+    ['a child on an engine its line does not name, a paid key', spawnGrant(), child({ engines: 'opencode=openrouter/house-model' }), 'it starts sessions only on the engines it was signed with'],
+    ['a child on another model than its line names', spawnGrant(), child({ engines: 'codex=other-model' }), 'it starts sessions only on the engines it was signed with'],
+    ['a member’s child the fleet wrote other engines for', spawnGrant({ members: ['debbie'] }), child({ member: 'debbie', memberEngines: 'opencode=openrouter/house-model' }), 'it starts sessions only on the engines it was signed with'],
+    ['a child on Claude Code under a line that leaves it out', spawnGrant({ spawn: { tree, depth: 2, perDay: 20, mode: 'safe', engines: 'codex=house-model' } }), child(), 'it starts sessions only on the engines it was signed with'],
     ['a child under a grant that is not for sessions', { ...spawnGrant(), spawn: undefined }, child(), 'it does not cover a session started by a session'],
     ['a child that says only its parent, under one that is not', { ...spawnGrant(), spawn: undefined }, child({ treeDepth: undefined }), 'it does not cover a session started by a session'],
   ];
@@ -156,12 +161,14 @@ test('a grant to start sessions holds only as it was signed: a limit raised or i
   const directory = new Map([[NINA, [{ kid: nina.kid, key: nina.key }]]]);
   const now = 1_800_000_000_000;
   const tree = 'k3J9-xQ2_mZ8vR4tL7wN1pYb';
-  const grant = { v: 1, id: 'spawn-grant-0002-aaaa', actor: NINA, verbs: ['start', 'peek', 'stop'], hosts: ['*'], match: {}, spawn: { tree, depth: 1, perDay: 5, mode: 'safe' }, issuedAt: now, expires: now + 86_400_000 };
+  const grant = { v: 1, id: 'spawn-grant-0002-aaaa', actor: NINA, verbs: ['start', 'peek', 'stop'], hosts: ['*'], match: {}, spawn: { tree, depth: 1, perDay: 5, mode: 'safe', engines: '' }, issuedAt: now, expires: now + 86_400_000 };
   const sig = await sign(nina.privateJwk, delegationSigningInput(grant));
   const asked = { actor: NINA, verb: 'start', params: { task: 'x', mode: 'dangerous', tree, treeDepth: 3, treeParent: 'box-a/root' } };
   const at = (/** @type {any} */ g) => checkDelegation({ intent: asked, delegation: { grant: g, sig, kid: nina.kid }, host: 'box-b', directory, now });
   // Its limits raised after it was signed, to cover what was asked: not a grant Nina made.
   assert.equal((await at({ ...grant, spawn: { ...grant.spawn, depth: 3, mode: 'dangerous', perDay: 50 } })).verdict, 'bad-signature');
+  // Nor its engines widened to a paid key.
+  assert.equal((await at({ ...grant, spawn: { ...grant.spawn, engines: 'claude-code,opencode=openrouter/house-model' } })).verdict, 'bad-signature');
   // Its spawn left out, which is what a box from before 26 rebuilds: badly signed too, never a wider grant.
   assert.equal((await at({ ...grant, spawn: undefined })).verdict, 'bad-signature');
   // And in no shape but a child's: any box, no parameters, one member at most, and nothing else in spawn.
@@ -175,4 +182,11 @@ test('a grant to start sessions holds only as it was signed: a limit raised or i
   assert.equal(shaped({ spawn: { ...grant.spawn, perDay: 51 } }), null);
   assert.equal(shaped({ spawn: { ...grant.spawn, also: 1 } }), null);
   assert.equal(shaped({ spawn: { ...grant.spawn, tree: 'short' } }), null);
+  // Its engines line is required, and is one: a grant without it has nothing
+  // to hold a child to, and is not read as allowing any.
+  const { engines: _gone, ...unlined } = grant.spawn;
+  assert.equal(shaped({ spawn: unlined }), null);
+  assert.equal(shaped({ spawn: { ...grant.spawn, engines: null } }), null);
+  assert.equal(shaped({ spawn: { ...grant.spawn, engines: 'opencode' } }), null);
+  assert.equal(shaped({ spawn: { ...grant.spawn, engines: 'nothing-real' } }), null);
 });

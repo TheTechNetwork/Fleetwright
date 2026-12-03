@@ -88,7 +88,7 @@ async function fleet(boxes) {
     const { spawn = {}, ...rest } = over;
     const grant = {
       v: 1, id: `spawn-grant-${String(++grants).padStart(8, '0')}`, actor: NINA, verbs: ['start', 'peek', 'stop'], hosts: ['*'], match: {},
-      spawn: { tree: TREE, depth: 3, perDay: 20, mode: 'safe', ...spawn }, issuedAt: Date.now(), expires: Date.now() + 86_400_000, ...rest,
+      spawn: { tree: TREE, depth: 3, perDay: 20, mode: 'safe', engines: 'claude-code,codex=house-model', ...spawn }, issuedAt: Date.now(), expires: Date.now() + 86_400_000, ...rest,
     };
     return { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid };
   };
@@ -166,9 +166,9 @@ test('a session’s child goes only to a 26 container box, under the tree’s gr
   const root = await f.startRoot({ tree: TREE }, grant);
   assert.equal(root.ok, true, root.text);
   // An admin sets what children run on; Nina is not one (C12).
-  const set = await spawningRoute(f.core, 'PUT', '/api/spawning', null, async () => ({ engines: 'claude-code,codex=gpt-5.1-codex' }));
+  const set = await spawningRoute(f.core, 'PUT', '/api/spawning', null, async () => ({ engines: 'claude-code,codex=house-model' }));
   assert.equal(set.status, 200);
-  assert.equal(set.body.text, 'Sessions started by sessions run on Claude Code, then Codex (gpt-5.1-codex).');
+  assert.equal(set.body.text, 'Sessions started by sessions run on Claude Code, then Codex (house-model).');
 
   const { answer, intents } = await f.ask('box-26', { session: root.sessions[0].name, params: { task: 'a part of it', engines: 'codex=something-else', mode: 'dangerous', member: 'debbie' } });
   assert.equal(answer.ok, true, answer.text);
@@ -181,7 +181,7 @@ test('a session’s child goes only to a 26 container box, under the tree’s gr
   // its task and nothing else.
   assert.deepEqual(
     { tree: child.params.tree, treeDepth: child.params.treeDepth, treeParent: child.params.treeParent, mode: child.params.mode, engines: child.params.engines, member: child.params.member },
-    { tree: TREE, treeDepth: 1, treeParent: `box-26/${root.sessions[0].name}`, mode: 'safe', engines: 'claude-code,codex=gpt-5.1-codex', member: undefined },
+    { tree: TREE, treeDepth: 1, treeParent: `box-26/${root.sessions[0].name}`, mode: 'safe', engines: 'claude-code,codex=house-model', member: undefined },
   );
   assert.deepEqual(answer.started, { name: f.sessions['box-26'].at(-1).name, hostId: 'box-26' });
   // And the tree lists it, for the session's own wait.
@@ -318,13 +318,13 @@ test('an ask counts only from a session in that tree, whose person the fleet bel
 });
 
 test('a child runs on its machine’s own setting where its admins set one, the fleet’s where they left it, and never where it cannot be told', async () => {
-  const f = await fleet({ 'box-own': { spawnEngines: 'codex=gpt-5.1-codex' }, 'box-null': { spawnEngines: null, free: 9 } });
+  const f = await fleet({ 'box-own': { spawnEngines: 'codex=house-model' }, 'box-null': { spawnEngines: null, free: 9 } });
   await f.core.setSpawning(null, { engines: 'claude-code' });
   await f.startRoot({ tree: TREE }, await f.spawnGrant(), 'box-own');
   const root = f.sessions['box-own'][0].name;
   const own = await f.ask('box-own', { session: root });
   assert.equal(own.answer.ok, true, own.answer.text);
-  assert.deepEqual(own.intents.map((i) => [i.host, i.params.engines]), [['box-own', 'codex=gpt-5.1-codex']], 'the machine’s own setting did not win there, or a box that cannot say took a child');
+  assert.deepEqual(own.intents.map((i) => [i.host, i.params.engines]), [['box-own', 'codex=house-model']], 'the machine’s own setting did not win there, or a box that cannot say took a child');
   // Its admins leave it to the fleet: the fleet's applies there.
   await f.core.onHostMessage('box-own', { v: PROTOCOL_VERSION, kind: 'health', hostId: 'box-own', health: health('box-own', { spawnEngines: '', sessions: f.sessions['box-own'] }) });
   const fleets = await f.ask('box-own', { session: root });
@@ -359,18 +359,18 @@ test('a member’s child runs as the root’s member, on its engines the setting
   const f = await fleet({ 'box-26': {} });
   const boss = { email: 'boss@example.test', admin: true };
   assert.equal(f.core.setMember(boss, 'boss', { name: 'Boss', kind: 'person', email: boss.email, role: 'owner' }).ok, true);
-  assert.equal(f.core.setMember(boss, 'debbie', { name: 'Debbie', kind: 'agent', role: 'engineer', reportsTo: 'boss', engines: [{ engine: 'claude-code' }, { engine: 'codex', model: 'gpt-5' }] }).ok, true);
+  assert.equal(f.core.setMember(boss, 'debbie', { name: 'Debbie', kind: 'agent', role: 'engineer', reportsTo: 'boss', engines: [{ engine: 'claude-code' }, { engine: 'codex', model: 'other-model' }] }).ok, true);
   f.core.memberCustody = new Map([['debbie', [NINA]]]);
   const grant = await f.spawnGrant({ members: ['debbie'] });
   const root = await f.core.dispatch({ verb: 'start', params: { member: 'debbie', task: 'lead', mode: 'safe', tree: TREE }, actor: NINA, requester: { email: NINA, admin: false }, preferHost: 'box-26', delegation: grant });
   assert.equal(root.ok, true, root.text);
   // The setting names Codex with its own model: Debbie's child keeps Codex alone, on it.
-  await f.core.setSpawning(null, { engines: 'codex=gpt-5.1-codex' });
+  await f.core.setSpawning(null, { engines: 'codex=house-model' });
   const kid = await f.ask('box-26', { session: root.sessions[0].name });
   assert.equal(kid.answer.ok, true, kid.answer.text);
-  assert.deepEqual([kid.intents[0].params.member, kid.intents[0].params.memberEngines, kid.intents[0].params.engines], ['debbie', 'codex=gpt-5.1-codex', undefined]);
+  assert.deepEqual([kid.intents[0].params.member, kid.intents[0].params.memberEngines, kid.intents[0].params.engines], ['debbie', 'codex=house-model', undefined]);
   // A setting naming none of hers: nothing is started, and C16 says why.
-  await f.core.setSpawning(null, { engines: 'opencode=github-copilot/gpt-5' });
+  await f.core.setSpawning(null, { engines: 'opencode=github-copilot/house-model' });
   const none = await f.ask('box-26', { session: root.sessions[0].name });
   assert.deepEqual(
     [none.answer.error?.code, none.answer.text, none.intents],
@@ -450,4 +450,51 @@ test('an admin’s change to what children run on is recorded as a routing chang
   // A refused one changes nothing and records nothing.
   await spawningRoute(f.core, 'PUT', '/api/spawning', { email: NINA, admin: false }, async () => ({ engines: null }));
   assert.equal(f.core.events.filter((e) => e.event === 'spawning.changed').length, 1);
+});
+
+test('a tree’s list says a child that came back to its prompt after working is ready, so a wait on it returns', async () => {
+  // Found by the box's builder: the record's status is `running` the whole
+  // time a session is up, so a child that had finished its turn read as
+  // working and fleet_session_wait ran out its clock. The list now says
+  // where each stands from the same report fleet_await reads.
+  const f = await fleet({ 'box-26': {} });
+  await f.startRoot({ tree: TREE }, await f.spawnGrant());
+  const root = f.sessions['box-26'][0].name;
+  const kids = [];
+  for (let i = 0; i < 5; i++) kids.push((await f.ask('box-26', { session: root })).answer.started.name);
+  const at = Date.now() - 60_000;
+  const row = (/** @type {string} */ name) => f.sessions['box-26'].find((s) => s.name === name);
+  Object.assign(row(kids[0]), { phases: { since: at, current: 'ready', currentSince: at + 30_000, workingMs: 30_000, awaitingMs: 0, readyMs: 0 } });
+  Object.assign(row(kids[1]), { phases: { since: at, current: 'working', currentSince: at, workingMs: 0, awaitingMs: 0, readyMs: 0 } });
+  Object.assign(row(kids[2]), { awaitingSince: at, phases: { since: at, current: 'awaiting', currentSince: at, workingMs: 5_000, awaitingMs: 0, readyMs: 0 } });
+  // At its prompt before it has worked at all: not finished, and not said to be.
+  Object.assign(row(kids[3]), { phases: { since: at, current: 'ready', currentSince: at, workingMs: 0, awaitingMs: 0, readyMs: 0 } });
+  Object.assign(row(kids[4]), { status: 'stopped' });
+  await f.report('box-26');
+  const listed = await f.ask('box-26', { session: root, op: 'list', params: {} });
+  const state = Object.fromEntries(listed.answer.sessions.map((/** @type {any} */ s) => [s.name, s.state]));
+  assert.deepEqual(kids.map((k) => state[k]), ['ready', 'running', 'awaiting', 'running', 'stopped']);
+});
+
+test('a child runs only on engines its grant was signed with, whatever a setting says after, and never on a paid key it does not name', async () => {
+  // The B2 security review's finding: nothing signed said what a child ran,
+  // so whoever held the grant chose among the person's own engines, paid API
+  // keys included. The phone now signs the line it read (`spawn.engines`),
+  // and "" is what it signs when none was set: Claude Code alone.
+  const f = await fleet({
+    'box-26': {},
+    'box-paid': { engines: ['claude-code', 'codex', 'opencode'], apiProviders: ['openrouter'], spawnEngines: 'opencode=openrouter/house-model', free: 9 },
+  });
+  await f.startRoot({ tree: TREE }, await f.spawnGrant({ spawn: { engines: '' } }));
+  const root = f.sessions['box-26'][0].name;
+  // An admin names Codex after Nina signed: nothing she signed runs it.
+  await f.core.setSpawning(null, { engines: 'codex=house-model' });
+  const codex = await f.ask('box-26', { session: root });
+  assert.deepEqual([codex.answer.error?.code, codex.intents], ['no_machine', []]);
+  // Naming Claude Code as well: the child runs on that alone, on box-26. The
+  // machine whose own setting is a paid key, with more room, takes nothing.
+  await f.core.setSpawning(null, { engines: 'claude-code,codex=house-model' });
+  const narrowed = await f.ask('box-26', { session: root });
+  assert.equal(narrowed.answer.ok, true, narrowed.answer.text);
+  assert.deepEqual(narrowed.intents.map((i) => [i.host, i.params.engines]), [['box-26', 'claude-code']]);
 });

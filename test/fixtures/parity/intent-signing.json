@@ -256,7 +256,7 @@
       "input": "agent-fleet/v1/delegation\n{\"actor\":\"nina@example.test\",\"expires\":1792645378141,\"hosts\":[\"*\"],\"id\":\"mcp-claude-desktop-0002\",\"issuedAt\":1792558978141,\"match\":{},\"members\":[\"jason\",\"debbie\"],\"v\":1,\"verbs\":[\"peek\",\"start\",\"stop\"]}"
     },
     {
-      "why": "a grant for a session to start sessions: spawn in the signed bytes, keys sorted",
+      "why": "a grant for a session to start sessions: spawn in the signed bytes, keys sorted, with the engines line it was signed for",
       "grant": {
         "v": 1,
         "id": "spawn-tree-grant-0001",
@@ -276,13 +276,14 @@
         "spawn": {
           "tree": "k3J9-xQ2_mZ8vR4tL7wN1pYb",
           "perDay": 20,
+          "engines": "claude-code,codex=house-model",
           "mode": "safe",
           "depth": 3
         },
         "issuedAt": 1792558978141,
         "expires": 1793163778141
       },
-      "input": "agent-fleet/v1/delegation\n{\"actor\":\"nina@example.test\",\"expires\":1793163778141,\"hosts\":[\"*\"],\"id\":\"spawn-tree-grant-0001\",\"issuedAt\":1792558978141,\"match\":{},\"members\":[\"debbie\"],\"spawn\":{\"depth\":3,\"mode\":\"safe\",\"perDay\":20,\"tree\":\"k3J9-xQ2_mZ8vR4tL7wN1pYb\"},\"v\":1,\"verbs\":[\"start\",\"peek\",\"stop\"]}"
+      "input": "agent-fleet/v1/delegation\n{\"actor\":\"nina@example.test\",\"expires\":1793163778141,\"hosts\":[\"*\"],\"id\":\"spawn-tree-grant-0001\",\"issuedAt\":1792558978141,\"match\":{},\"members\":[\"debbie\"],\"spawn\":{\"depth\":3,\"engines\":\"claude-code,codex=house-model\",\"mode\":\"safe\",\"perDay\":20,\"tree\":\"k3J9-xQ2_mZ8vR4tL7wN1pYb\"},\"v\":1,\"verbs\":[\"start\",\"peek\",\"stop\"]}"
     }
   ]
 }

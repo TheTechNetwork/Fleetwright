@@ -351,7 +351,9 @@ export class HttpAdapter {
         // contained, with their own hook socket, which is the one way such a
         // session asks and the one thing that says which session asked.
         // Read from configuration that cannot fail, so never null.
-        startsSessions: startsSessions(this.cfg),
+        // AND ONLY WITH A TOKEN OF THE SIDECAR'S OWN, which is the one thing
+        // that may collect those sessions' asks or put a session in a tree.
+        startsSessions: startsSessions(this.cfg) && Boolean(this.sidecarToken) && this.sidecarToken !== this.token,
         // AND WHAT ITS ADMINS SET FOR THOSE THAT LAND HERE: a line, `""` for
         // nothing set here, NULL WHEN IT CANNOT BE READ, which the fleet
         // reads as cannot tell and places no child here (C-5).
@@ -619,7 +621,17 @@ export class HttpAdapter {
     // the sidecar takes what is waiting, waiting up to `wait` ms for
     // something to be, and where it hands each answer back. On the loopback
     // the sidecar already holds a token for, so neither process opens a port.
+    //
+    // THE SIDECAR'S AND NOBODY ELSE'S. An ask can start a session, and
+    // whoever collects it decides what the session is told: the operator's
+    // token opens the web page, so a page any browser on this box opens could
+    // otherwise drain a session's ask with the cookie (security review). So
+    // the sidecar's own token, a bearer and never a cookie (#principal), and
+    // a collection that carries what only a browser sends is refused.
     if (p === '/api/session-asks' && !this.sessions.fleetAsks) return json(res, 404, { ok: false, text: 'This hub takes no asks from its sessions.' });
+    if (p === '/api/session-asks' && (principal !== 'sidecar' || req.headers['sec-fetch-site'] !== undefined || req.headers.origin !== undefined)) {
+      return json(res, 403, { ok: false, text: 'A session’s asks are collected by this box’s sidecar, with its own token, and by nothing else.' });
+    }
     if (p === '/api/session-asks' && method === 'GET') {
       const wait = Number(url.searchParams.get('wait') ?? 0);
       const asks = await this.sessions.fleetAsks.collect(Number.isFinite(wait) ? wait : 0);
@@ -787,6 +799,13 @@ export class HttpAdapter {
           return json(res, 400, { ok: false, text: 'treeDepth is not in the form this accepts' });
         }
         /** @type {any} */ (meta).treeDepth = body.treeDepth;
+      }
+      // THE SIDECAR'S TO SAY, from a start it checked against what the person
+      // signed (sidecar.js #treeStart), and nobody else's: a session in a
+      // tree may ask the fleet for more, so the operator's token, which a
+      // browser on this box can carry, does not put one there.
+      if ((meta.tree !== undefined || meta.treeDepth !== undefined || meta.treeParent !== undefined) && principal !== 'sidecar') {
+        return json(res, 403, { ok: false, text: 'A session’s place in a tree is set by the fleet, through this box’s sidecar, and by nothing else.' });
       }
       if ((meta.treeDepth !== undefined || meta.treeParent !== undefined) && meta.tree === undefined) {
         return json(res, 400, { ok: false, text: 'a session’s place in a tree comes with the tree' });

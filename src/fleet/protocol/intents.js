@@ -1356,7 +1356,7 @@ export const VERBS = Object.freeze({
       // `""` leaves it to the fleet.
       spawnEngines: {
         type: 'raw', required: false, max: 300, pattern: new RegExp(`^$|${ENGINES_PARAM_RE.source}`), since: 26,
-        shapeName: 'engines, in order, like claude-code,codex=gpt-5.1-codex, or nothing to leave it to the fleet',
+        shapeName: 'engines, in order, like claude-code,codex=house-model, or nothing to leave it to the fleet',
         describe:
           'What sessions started by sessions run on when they land on this machine, as an engines line like a ' +
           'member’s, or an empty string to leave it to the fleet’s setting. Only this machine’s admins may change it.',
