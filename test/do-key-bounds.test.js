@@ -360,7 +360,7 @@ test('a full spawn record still fits in one Durable Object value', async () => {
     for (let g = 0; g < 8 && !refused; g++) {
       const id = `g${String(i * 8 + g).padStart(15, '0')}`;
       const tree = `${String(i * 8 + g).padStart(8, '0')}${'t'.repeat(56)}`;
-      const grant = { v: 1, id, actor, verbs: ['start'], hosts: ['*'], match: {}, spawn: { tree, depth: 3, perDay: 50, mode: 'dangerous' }, issuedAt: Date.now(), expires: Date.now() + 86_400_000 };
+      const grant = { v: 1, id, actor, verbs: ['start'], hosts: ['*'], match: {}, spawn: { tree, depth: 3, perDay: 50, mode: 'dangerous', engines: '' }, issuedAt: Date.now(), expires: Date.now() + 86_400_000 };
       const kept = store.put(actor, { grant, sig: 's'.repeat(86), kid: 'a'.repeat(64) });
       if (kept.ok === false) { refused = true; break; }
       spawning.noteRoot(actor, tree, 'h'.repeat(128), 'n'.repeat(128));

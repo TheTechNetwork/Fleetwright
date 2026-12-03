@@ -9071,7 +9071,7 @@ export class CoordinatorCore {
       for (const h of this.registry.hosts.values()) {
         for (const s of /** @type {any[]} */ (Array.isArray(h.health?.sessions) ? h.health.sessions : [])) {
           if (s?.tree !== tree || treeOwner(s) !== person) continue;
-          sessions.push({ name: String(s.name), hostId: h.hostId, depth: Number.isSafeInteger(s.treeDepth) ? s.treeDepth : 0, title: typeof s.title === 'string' ? s.title : null, state: String(s.status ?? 'unknown') });
+          sessions.push({ name: String(s.name), hostId: h.hostId, depth: Number.isSafeInteger(s.treeDepth) ? s.treeDepth : 0, title: typeof s.title === 'string' ? s.title : null, state: treeState(s) });
         }
       }
       sessions.splice(256);
@@ -9138,10 +9138,12 @@ export class CoordinatorCore {
 
   /**
    * What a child runs on, on one machine: the setting that applies there
-   * (spawn.js spawnSettingFor), applied to the root's member or to nobody's
-   * (childEngines), then cut to what the machine runs. `cannot_tell` for a
-   * machine that has not said what its admins set (C-5: never placed),
-   * `none` when nothing is left.
+   * (spawn.js spawnSettingFor), applied to the root's member or to nobody's,
+   * kept inside the engines its grant was signed with (childEngines), then
+   * cut to what the machine runs. `cannot_tell` for a machine that has not
+   * said what its admins set (C-5: never placed), `none` when nothing is
+   * left. THE GRANT'S LINE BOUNDS IT: what this writes is where to place the
+   * child, and the box holds it to the same line (delegationGap).
    *
    * @param {any} spec @param {any} host
    * @returns {{ ok: true, engines: Array<{ engine: string, model?: string }>|null } | { ok: false, why: 'cannot_tell'|'none' }}
@@ -9149,9 +9151,12 @@ export class CoordinatorCore {
   #childEnginesOn(spec, host) {
     const applied = spawnSettingFor({ machine: host?.health?.spawnEngines, fleet: this.spawning.setting.engines });
     if (applied.ok === false) return { ok: false, why: 'cannot_tell' };
+    const person = actorEmail(spec.actor);
+    const grant = person ? this.delegations.listFor(person).find((g) => g.id === spec.spawnGrant) : null;
+    if (!grant?.spawn) return { ok: false, why: 'cannot_tell' };
     const asMember = spec.params?.member !== undefined;
     const memberEngines = asMember ? (Array.isArray(spec.memberEngines) && spec.memberEngines.length ? spec.memberEngines : [{ engine: DEFAULT_ENGINE }]) : null;
-    const out = childEngines({ memberEngines, setting: applied.setting });
+    const out = childEngines({ memberEngines, setting: applied.setting, grant: grant.spawn.engines });
     if (out.ok === false) return { ok: false, why: 'none' };
     if (out.engines && !enginesOn(out.engines, host?.health?.engines, host?.health?.apiProviders).kept.length) return { ok: false, why: 'none' };
     return { ok: true, engines: out.engines };
@@ -12469,6 +12474,33 @@ function treeOwner(s) {
   const by = emailOf(s?.createdBy);
   if (by && typeof s?.member === 'string' && by === `${s.member}@${MEMBER_ACCOUNT_DOMAIN}`) return emailOf(s.startedBy);
   return by;
+}
+
+/**
+ * Where a session in a tree stands, for the asking session's list and the
+ * wait built on it. The record's status says `running` the whole time a
+ * session is up, so a child that had finished its turn and sat at its prompt
+ * read as working, and a wait on it ran out the clock.
+ *
+ * SO IT IS SAID AS THE REST OF THE FLEET SAYS IT, from the same report:
+ *   awaiting  blocked on a person (`awaitingSince`, as fleet_await reads it)
+ *   ready     back at its own prompt after working: its hooks' phase is
+ *             `ready` and it has spent time working in this run (`phases`,
+ *             src/core/activity.js), which is what fleet_await's backAtPrompt
+ *             asks of a status reply, read from the health a box reports
+ *   otherwise the record's status, `running` among them. Cannot tell (no
+ *   phases from an older image) stays `running`: never `ready` on a guess.
+ *
+ * @param {any} s  a session record from a box's report
+ */
+function treeState(s) {
+  const status = String(s?.status ?? 'unknown');
+  if (status !== 'running') return status;
+  const since = s?.awaitingSince;
+  if (Number.isSafeInteger(since) && since > 0) return 'awaiting';
+  const p = s?.phases;
+  if (p && typeof p === 'object' && p.current === 'ready' && Number.isFinite(p.workingMs) && p.workingMs > 0) return 'ready';
+  return status;
 }
 
 /**
