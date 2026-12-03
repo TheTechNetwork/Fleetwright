@@ -20,8 +20,16 @@
 // MAX_DELEGATIONS_PER_PERSON live ones a person, MAX_DELEGATION_STORE_BYTES
 // in all, refused past either rather than dropping a live one to make room, and
 // a delegation that has run out is swept on every change.
+//
+// A SESSION'S GRANT TO START SESSIONS (`spawn`, protocol 26) is kept here
+// too, under rules of its own: an allowance of MAX_SPAWN_GRANTS_PER_PERSON
+// beside the other eight, never given way to make room, seven days at most,
+// and carried only with a request the fleet makes for that tree (`cover`,
+// below). Each is the person's word for one session they started, so two of
+// them are never the same cover however alike they look.
 
 import { actorEmail, delegationGap, delegationShape } from '../protocol/intent-signature.js';
+import { MAX_SPAWN_GRANTS_PER_PERSON, SPAWN_GRANT_MAX_MS } from '../protocol/spawn.js';
 
 /** Live delegations one person may keep here. */
 export const MAX_DELEGATIONS_PER_PERSON = 8;
@@ -53,9 +61,12 @@ export const SHORT_DELEGATION_MS = 60 * 60_000;
  * @param {import('../protocol/intent-signature.js').Grant} a @param {import('../protocol/intent-signature.js').Grant} b
  */
 function sameCover(a, b) {
+  // A SPAWN GRANT IS FOR ONE TREE, the session its person started with it,
+  // and a second session's grant looks exactly like the first's but for that.
+  // Renewed only by one for the same tree.
   const key = (/** @type {import('../protocol/intent-signature.js').Grant} */ g) => JSON.stringify([
     [...g.verbs].sort(), [...g.hosts].sort(), Object.entries(g.match).sort(([x], [y]) => (x < y ? -1 : 1)),
-    g.members !== undefined,
+    g.members !== undefined, g.spawn?.tree ?? null,
   ]);
   return key(a) === key(b);
 }
@@ -97,16 +108,29 @@ export class Delegations {
     }
     this.#sweep();
     if (d.grant.expires < this.now()) return { ok: false, error: { code: 'stale' }, text: 'That delegation has already run out.' };
+    // A SESSION'S GRANT RUNS A WEEK AT MOST (C14). The box refuses a longer
+    // one too (delegationGap); kept here, it would be carried and refused at
+    // every child, so it is refused once, now.
+    if (d.grant.spawn && d.grant.expires - d.grant.issuedAt > SPAWN_GRANT_MAX_MS) {
+      return { ok: false, error: { code: 'bad_params' }, text: 'A grant to start sessions lasts seven days at most.' };
+    }
     // A RENEWAL REPLACES WHAT IT RENEWS: one covering exactly the same verbs,
     // boxes and parameters as one kept already is the same permission for
     // longer, and keeping both would only fill the person's allowance. So
     // does one that names other members than the one it follows (sameCover).
     let others = (this.byPerson.get(who) ?? []).filter((x) => x.grant.id !== d.grant.id && !sameCover(x.grant, d.grant));
-    if (others.length >= MAX_DELEGATIONS_PER_PERSON) {
+    // ITS OWN ALLOWANCE, AND IT NEVER GIVES WAY (C15): a spawn grant is what
+    // a running session may start children under, and dropping one to make
+    // room would strand that session's work mid-tree.
+    if (d.grant.spawn) {
+      if (others.filter((x) => x.grant.spawn).length >= MAX_SPAWN_GRANTS_PER_PERSON) {
+        return { ok: false, error: { code: 'too_many' }, text: `You have ${MAX_SPAWN_GRANTS_PER_PERSON} sessions that may start others already. Revoke one under You › Delegations first.` };
+      }
+    } else if (others.filter((x) => !x.grant.spawn).length >= MAX_DELEGATIONS_PER_PERSON) {
       // A SHORT ONE GIVES WAY: a phone signs one for each request the fleet
       // places, for ten minutes, and the one nearest its end costs at worst a
       // request sent again. A standing one is never dropped to make room.
-      const short = others.filter((x) => x.grant.expires - x.grant.issuedAt <= SHORT_DELEGATION_MS);
+      const short = others.filter((x) => !x.grant.spawn && x.grant.expires - x.grant.issuedAt <= SHORT_DELEGATION_MS);
       if (!short.length) {
         return { ok: false, error: { code: 'too_many' }, text: `You keep ${MAX_DELEGATIONS_PER_PERSON} delegations already. Revoke one you no longer need first.` };
       }
@@ -159,6 +183,31 @@ export class Delegations {
   }
 
   /**
+   * Every live spawn grant, for the spawn record to keep its counts and roots
+   * to (org-spawning.js): what it holds of a grant that went goes with it.
+   *
+   * @returns {Array<{ id: string, tree: string }>}
+   */
+  liveSpawns() {
+    this.#sweep();
+    return [...this.byPerson.values()].flat().flatMap((d) => (d.grant.spawn ? [{ id: d.grant.id, tree: d.grant.spawn.tree }] : []));
+  }
+
+  /**
+   * This person's live grant for this tree, or null: what a session in the
+   * tree asks under (core.js, a session's ask).
+   *
+   * @param {string} email @param {string} tree
+   * @returns {Delegation|null}
+   */
+  spawnFor(email, tree) {
+    this.#sweep();
+    const who = actorEmail(email);
+    if (!who) return null;
+    return (this.byPerson.get(who) ?? []).find((d) => d.grant.spawn?.tree === tree) ?? null;
+  }
+
+  /**
    * The delegation to carry with this intent to this box, or null. The one that
    * runs out soonest, which is the narrowest a phone made for the moment
    * before a standing one.
@@ -176,16 +225,24 @@ export class Delegations {
    * refuses a grant that does not name it (docs/members.md), and a person may
    * hold one of each.
    *
+   * A SPAWN GRANT ONLY FOR ITS OWN TREE, AND THEN NOTHING ELSE (`tree`): it
+   * is a candidate only when the fleet is making a request for that tree's
+   * session, and then it is the only one. Chosen for anything else, a
+   * person's own MCP `stop` could go under it and be refused by the box as
+   * outside the tree; and a request for the tree must never go under an MCP
+   * grant, which would let it past the limits the tree is held to.
+   *
    * @param {{ actor?: string, verb: string, params?: Record<string, unknown> }} intent
    * @param {string} host
-   * @param {{ readsMembers?: boolean, asMember?: string|null }} [box]
+   * @param {{ readsMembers?: boolean, asMember?: string|null, tree?: string|null }} [box]
    * @returns {Delegation|null}
    */
-  cover(intent, host, { readsMembers = true, asMember = null } = {}) {
+  cover(intent, host, { readsMembers = true, asMember = null, tree = null } = {}) {
     const who = actorEmail(intent.actor);
     if (!who) return null;
     const t = this.now();
-    const covering = (this.byPerson.get(who) ?? []).filter((d) => delegationGap(d.grant, intent, host, t) === null && (readsMembers || d.grant.members === undefined));
+    const covering = (this.byPerson.get(who) ?? []).filter((d) => (tree ? d.grant.spawn?.tree === tree : !d.grant.spawn)
+      && delegationGap(d.grant, intent, host, t) === null && (readsMembers || d.grant.members === undefined));
     return (asMember ? covering.find((d) => (d.grant.members ?? []).includes(asMember)) : null) ?? covering[0] ?? null;
   }
 
