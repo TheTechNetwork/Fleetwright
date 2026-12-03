@@ -1260,10 +1260,15 @@ scoped to one repository and one permission is the smallest thing that can push
 a commit CI sees. Without the secret the job fails and names it; nothing is
 pushed that nothing will check.
 
-A pin script can refuse: a build still inside its three-day soak, a guest agent
-that will not run on an image here. Then the job is red with the script's own
-sentence, which for a soak says when it can run; the daily run picks it up the
-morning after.
+The three-day soak comes first, in Renovate: every name it moves here is read
+from a datasource that dates it (the two installers' commits through
+`github-digest`), and `renovate.json` requires that date, so no branch or pull
+request exists until the name is three days old. Until then the update waits
+under the Dependency Dashboard's *Pending Status Checks*, where it can also be
+forced. A pin script can still refuse: a build whose checksum file is younger
+than three days, a guest agent that will not run on an image here. Then the
+job is red with the script's own sentence, which for a soak says when it can
+run; the daily run picks it up the morning after.
 
 ## What to set up first
 

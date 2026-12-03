@@ -59,11 +59,11 @@ set -euo pipefail
 # is the file this release was checked against, or nothing.
 #
 # Renovate moves the commit along Homebrew/install's main (renovate.json,
-# git-refs); the digest follows from the commit and no datasource gives it,
-# so scripts/pin-homebrew-install.mjs writes that line, naming the commit it
-# hashed. Until it has run the two disagree and
-# test/pin-homebrew-install.test.js is red.
-# renovate: datasource=git-refs depName=homebrew-install packageName=https://github.com/Homebrew/install branch=main
+# github-digest), once that commit is three days old; the digest follows from
+# the commit and no datasource gives it, so scripts/pin-homebrew-install.mjs
+# writes that line, naming the commit it hashed. Until it has run the two
+# disagree and test/pin-homebrew-install.test.js is red.
+# renovate: datasource=github-digest depName=homebrew-install packageName=Homebrew/install branch=main
 HOMEBREW_INSTALL_COMMIT=e09ddecb4d4f4a3e776c00c62e010276133d1eed
 HOMEBREW_INSTALL_SHA256=34090c61925f5d5c4caca7f1f7089efac33056b1603b4d62b4671d8d22f28fb3 # install.sh at e09ddecb4d4f4a3e776c00c62e010276133d1eed
 
