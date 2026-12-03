@@ -28,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -707,9 +708,20 @@ internal fun EngineSignInRow(
     busy: Boolean,
     keep: suspend (String) -> Boolean,
     forget: () -> Unit,
+    whose: EngineFirstUseWhose,
 ) {
     val scope = rememberCoroutineScope()
-    var pasting by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val marks = remember(context) { EngineFirstUseMarks.on(context) }
+    // The page before this phone's first paste or key for this engine is up.
+    var confirming by remember { mutableStateOf(false) }
+    val open = remember { mutableStateOf(false) }
+    // Whether the paste field is open, OPENED THROUGH THE PAGE the first
+    // time on this phone for this engine ([FirstUseOpen]), whichever button
+    // opens it.
+    var pasting by FirstUseOpen(open, ask = { confirming = true }) {
+        EngineFirstUse.engineOfItem(name)?.let { !marks.seen(it) } ?: false
+    }
     // `remember`, never rememberSaveable: a pasted sign-in must not be
     // written into the saved state of a screen.
     var pasted by remember { mutableStateOf("") }
@@ -728,6 +740,14 @@ internal fun EngineSignInRow(
     // Whether this is one of the two sign-ins a machine makes itself, and so
     // one that is pasted only when that cannot be done.
     val madeOnAMachine = EngineSignin.engineOfItem(name) != null
+
+    val firstUseEngine = EngineFirstUse.engineOfItem(name)
+    val firstUseWay = EngineFirstUse.wayOfItem(name)
+    if (confirming && firstUseEngine != null && firstUseWay != null) {
+        // Continue was pressed, so the field opens, even where the mark could
+        // not be written and the page will come again.
+        EngineFirstUsePage(firstUseEngine, whose, firstUseWay, marks, onDismiss = { confirming = false }, onContinue = { open.value = true })
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
         Row(
