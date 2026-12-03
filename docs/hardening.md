@@ -156,12 +156,31 @@ box's account to root: the helper's first command, `uname`, came off that
   only when it is an absolute path in the plist's character set. Root runs
   what it finds only as that account.
 - **Never as root.** The installer will not make root the box's account,
-  which is what the line pasted into a root shell, or
-  `FLEETWRIGHT_USER=root`, would otherwise do. It is run from an
+  which is what the line pasted into a root shell would otherwise do. A
+  named account with uid 0, `root` or another, is refused on Linux too, as
+  are a name outside letters, digits and `._-`, and an account that does
+  not exist or has no home. It is run from an
   administrator account, since only an administrator can `sudo` on a Mac;
   a box meant to run as a separate standard account is installed by an
-  administrator naming it (`FLEETWRIGHT_USER=<account>`), and every later
-  run reads it back from the plist.
+  administrator naming it, in Add a machine's "Account on the machine" or
+  as `FLEETWRIGHT_USER=<account>` after `sudo`, and every later run, and
+  the uninstaller, reads it back from the plist. A line with a pairing code
+  that names a different account than the box already runs as is refused,
+  so a pasted line cannot move a box to another account; moving one is a
+  run with the account and no code
+  ([`deployment.md`](./deployment.md#which-account-runs-the-line)).
+- **Homebrew, when the line installs it, is fetched pinned and run as the
+  administrator.** On a Mac with none, and only when a person at its
+  Terminal says yes, the installer downloads Homebrew's installer script as
+  root with `curl -q` over HTTPS from one commit of `Homebrew/install`
+  (never `HEAD`) into a fresh `mktemp -d` directory, checks it with Apple's
+  `shasum -a 256` against the digest this release carries, and runs it as
+  the administrator who ran the line (`SUDO_USER`), never as root, with
+  that Terminal for its questions. A digest that does not match stops
+  before the script runs. Renovate moves the commit, and
+  `scripts/pin-homebrew-install.mjs` writes the digest for it and refuses a
+  commit younger than three days; the pull request links the diff between
+  the two commits, to be read before it merges.
 
 What is still true, said plainly:
 
@@ -176,6 +195,14 @@ What is still true, said plainly:
   still looks there, and on a box whose Homebrew belongs to its own account,
   anything running as that account (a session, with no sandbox to stop it)
   can put a file there. Name the full path, as the box's own lines do.
+- **The pin covers Homebrew's installer script, not Homebrew.** That
+  script clones brew itself from Homebrew's repository as it is on the
+  day, unpinned, as it does for anybody installing from brew.sh, and what
+  brew installs later is Homebrew's to serve. The script runs with the
+  administrator's rights and asks for their password when it needs
+  `sudo`. Trusting Homebrew is the price of node and tmux on a Mac either
+  way; the pin only makes sure the script that starts it is the one this
+  release was checked against.
 - **A session holds what the box's account holds**, the sidecar's key
   included, since on a Mac they are one account. Pinned admins do not hold
   against a session there, for that reason ([`security.md`](./security.md)

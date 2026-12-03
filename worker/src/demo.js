@@ -18,6 +18,7 @@
 // reading a support question is misled.
 
 import { PROTOCOL_VERSION } from '../../src/fleet/protocol/intents.js';
+import { RUN_AS_NO_INSTALLER } from '../../src/fleet/coordinator/enrollment.js';
 
 const NOW = 1787100000000;
 
@@ -160,12 +161,22 @@ export function demoReply(url, method, body) {
   // A pin that is not a pin. It cannot enrol anything, because there is no
   // coordinator behind the demo to enrol with — the point is that the screen
   // does what it says and the reviewer can see the flow.
+  //
+  // An account named at Add a machine gets what a real fleet with no
+  // installer answers, word for word: the demo has no install command to
+  // carry one, and a pin that quietly dropped it would be the one answer here
+  // a real fleet never gives. The sentence is imported rather than copied so
+  // the two cannot drift; it is a constant, and reaches nothing.
   if (p === '/api/enroll' && method === 'POST') {
+    if (body?.runAs !== undefined && body?.runAs !== null && body?.runAs !== '') {
+      return { ok: false, error: { code: 'no_installer' }, text: RUN_AS_NO_INSTALLER };
+    }
     return {
       ok: true,
       code: '000000',
       purpose: 'host',
       expiresAt: 1_754_000_600_000,
+      runAs: null,
       text: 'This is the demo fleet, so the pin is not a real one.',
     };
   }

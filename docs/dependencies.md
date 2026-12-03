@@ -263,6 +263,7 @@ pins itself*).
 | OPNsense nano image, the edge image's upstream | `OPNSENSE_IMAGE` in `edge-router.js` | OPNsense's mirror listing (`custom.opnsense`) | a person: the address, digest, sizes and the stock configuration's offset (the pull request says what), and `checked` set last; then the image is built for it by hand (`edge-image.yml`), and its release arrives as the row above |
 | Xen guest agent | `GUEST_AGENT` in `vm-image.js` | GitLab releases | `node scripts/pin-guest-agent.mjs` |
 | Xen Orchestra installer | `INSTALLER` in `src/fleet/host/xo-deploy.js` | git-refs, the fork's master | `node scripts/pin-xo-installer.mjs`: `base` and every file's SHA-256 |
+| Homebrew's installer script, offered on a Mac with no Homebrew | `HOMEBREW_INSTALL_COMMIT` in `install/install.sh` | git-refs, `Homebrew/install` | `node scripts/pin-homebrew-install.mjs`: `HOMEBREW_INSTALL_SHA256`, the script's SHA-256 at that commit. brew itself is not pinned: the script clones it from upstream |
 | Node bundled in the deb | `install/deb/node.env` | node-version, LTS lines | checked against nodejs.org's SHASUMS256.txt when the deb is built |
 | Node and the JDK in CI | `node-version:`, `java-version:` in `.github/workflows/` | node-version, java-version | none |
 | Images CI runs | `docker run … debian:<n>` in workflows, `FROM` in each Containerfile | docker | none; tags by number, never codename |
@@ -282,17 +283,20 @@ reaches a machine sooner than anything else does.
 
 **What changed, where a source has no notes.** Renovate's release notes come
 from a project's releases between two versions, and these sources have none to
-find. The installer's pull request links the diff between the two commits
-instead, which is what has to be read before a script run as root is pinned,
-and OPNsense's links that release series' notes from its own documentation. The
-cloud images publish nothing per build, so theirs links nothing.
+find. The two installers' pull requests link the diff between the two commits
+instead, which is what has to be read before a script run as root, or with an
+administrator's `sudo` during a root install, is pinned, and OPNsense's links
+that release series' notes from its own documentation. The cloud images
+publish nothing per build, so theirs links nothing.
 
 **Not pinned, on purpose.** Packages from a distribution's own repository (apt
 on the images and in the sandbox, apk in the egress proxy, Homebrew on the Mac
 runners) come signed from that distribution and are kept current by it; a pin
-would hold back its security updates. `compileSdk`, `minSdk` and the Android
-SDK platform and build-tools move by hand, for the reason the rule in
-`renovate.json` gives.
+would hold back its security updates. brew itself, where the installer offers
+Homebrew on a Mac, is the same case: the pinned script clones it from
+Homebrew's repository, and Homebrew keeps it current. `compileSdk`, `minSdk`
+and the Android SDK platform and build-tools move by hand, for the reason the
+rule in `renovate.json` gives.
 
 ## What was deliberately NOT taken
 

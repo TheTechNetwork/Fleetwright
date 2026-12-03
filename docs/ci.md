@@ -1172,9 +1172,10 @@ The floor is `contents: read`. The jobs that raise their own:
 
 Renovate moves a name and cannot write what follows from it: a cloud image's
 address, digest and sizes, the edge router image's pin from its release's
-manifest, the guest agent's file, the installer's `base` and file digests
+manifest, the guest agent's file, the Xen Orchestra installer's `base` and
+file digests, the SHA-256 of Homebrew's installer script
 ([dependencies.md](dependencies.md), *Everything else that is downloaded*).
-`renovate-pin.yml` runs the four `scripts/pin-*.mjs` on
+`renovate-pin.yml` runs the five `scripts/pin-*.mjs` on
 Renovate's branch when its pull request opens or moves, and once a day over
 every open one, and pushes what they write as `github-actions[bot]`.
 `renovate.json` names that address in `gitIgnoredAuthors`, so Renovate still

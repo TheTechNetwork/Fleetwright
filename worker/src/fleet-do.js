@@ -33,7 +33,7 @@ import { CUSTODY_PREFIX } from '../../src/fleet/coordinator/org-custody.js';
 import { callbackPage } from '../../src/fleet/coordinator/oauth.js';
 import { NOT_FRAMED } from './pages.js';
 import { identify } from '../../src/fleet/coordinator/identity.js';
-import { emailOf, installCommand, PINS_FULL } from '../../src/fleet/coordinator/enrollment.js';
+import { emailOf, installCommand, canInstall, runAsRefusal, PINS_FULL, RUN_AS_DEVICE, RUN_AS_NO_INSTALLER } from '../../src/fleet/coordinator/enrollment.js';
 import { mcpRoutes, isMcpPath } from '../../src/mcp/routes.js';
 import { HEARTBEAT_PING, HEARTBEAT_PONG } from '../../src/fleet/protocol/heartbeat.js';
 import { decideRequest, DECIDE_MODEL, DECIDE_MODEL_FIELD } from '../../src/core/decide-questions.js';
@@ -1405,6 +1405,24 @@ export class Fleet {
       // name themselves, and if they do not, the event says so — an enrolment
       // nobody is attached to is a thing worth being able to see later.
       const actor = client?.email || (body?.actor ? String(body.actor) : null);
+      // THE ACCOUNT THE BOX WILL RUN AS, when Add a machine names one. All
+      // three refusals come before a pin exists, so a refused request leaves
+      // nothing behind to spend (enrollment.js RUN_AS_PATTERN). A device pin
+      // first, whatever the value: a phone runs as nobody, so the useful
+      // answer is that the field does not belong there, not what is wrong
+      // with it. Then the name itself. Then whether there is a command to
+      // carry it, since an account reaches the box only inside the line.
+      const origin = this.env.FLEETWRIGHT_PUBLIC_ORIGIN || url.origin;
+      const installUrl = this.env.FLEETWRIGHT_INSTALL_URL;
+      const named = body?.runAs !== undefined && body?.runAs !== null && body?.runAs !== '';
+      if (kind === 'device' && named) {
+        return json({ ok: false, error: { code: 'bad_params' }, text: RUN_AS_DEVICE }, 400);
+      }
+      const account = runAsRefusal(body?.runAs);
+      if (!('runAs' in account)) return json({ ok: false, error: { code: account.code }, text: account.text }, account.status);
+      if (account.runAs !== null && !canInstall({ origin, installUrl })) {
+        return json({ ok: false, error: { code: 'no_installer' }, text: RUN_AS_NO_INSTALLER }, 409);
+      }
       const issued = this.core.enrollment.mint({
         purpose: kind,
         label: body?.label ? String(body.label) : '',
@@ -1419,6 +1437,7 @@ export class Fleet {
         // survived the job that created it. One corpse per build, and the
         // retirement code that exists to prevent exactly that never ran.
         ephemeral: Boolean(body?.ephemeral),
+        runAs: account.runAs,
       });
       // 507, as for every full store: the fleet holds as many pins as it can
       // and none of them is this person's to give up (enrollment.js).
@@ -1428,15 +1447,18 @@ export class Fleet {
       // shows a member every event with no actor and no session name, as fleet
       // topology, so a minter named only in the text was shown to everyone,
       // and kept in the ring long after the pin itself expired.
-      this.core.record({ event: 'enrol.minted', hostId: null, actor, text: `a ${kind} code was minted by ${actor || 'the admin token'}` });
+      const runsAs = issued.runAs ? ` to run as ${issued.runAs}` : '';
+      this.core.record({ event: 'enrol.minted', hostId: null, actor, text: `a ${kind} code was minted by ${actor || 'the admin token'}${runsAs}` });
       // THE ONE-LINER, when this coordinator can honour it: its /install shim
       // exists only with FLEETWRIGHT_INSTALL_URL set, and the address is the
       // configured public origin or, failing that, the one this request came
       // to. A person reads this off a phone and pastes it into a fresh box;
       // the pin rides as an environment variable, never in the URL — see
       // installCommand. Not for a device pin, which no installer spends.
+      // The reply echoes runAs, null for none: that echo is how a phone tells
+      // this coordinator from an older one that dropped the account unread.
       const install = kind === 'host'
-        ? installCommand({ origin: this.env.FLEETWRIGHT_PUBLIC_ORIGIN || url.origin, installUrl: this.env.FLEETWRIGHT_INSTALL_URL, code: issued.code })
+        ? installCommand({ origin, installUrl, code: issued.code, runAs: issued.runAs })
         : null;
       return json({ ok: true, ...issued, install });
     }

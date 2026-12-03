@@ -37,6 +37,21 @@ when that version is cut.
   or upgrades it, though updates from the app work and one that cannot
   start is put back on its own. Machines need the new release to say any
   of this.
+- **Add a machine can name the account the machine runs as.** "Account on
+  the machine" is optional, and blank is whoever runs the command, as
+  before. Name an account that already exists there and its sessions run as
+  it instead of as you: the command carries it after `sudo`, and the
+  installer refuses root, an account the machine does not have, and a
+  command whose account differs from the one an installed machine already
+  runs as. Uninstalling finds the account by itself. The fleet and the
+  install both need the new release; a fleet that has not updated says so
+  and shows the code without the command.
+- **A Mac with no Homebrew can have it installed by the command.** Run from
+  an administrator's Terminal, it asks first, then runs Homebrew's own
+  installer as that administrator, never as root. That installer is fetched
+  from one fixed version and checked before it runs; brew itself then comes
+  from Homebrew, as it does from brew.sh. Install the Command Line Tools
+  first.
 - **A setting added to the end of `/etc/fleetwright.env` takes effect.**
   Whenever the installer added a setting to the file, on Linux and macOS
   alike, it left the last line without a newline, so the next line added

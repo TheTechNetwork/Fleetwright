@@ -1121,12 +1121,16 @@ test('fleet_status lists the VM images fleet_provision takes, with their ids', a
       hosts: { status: 200, body: { ok: true, vmImages: [{ template, name: 'Fleetwright Debian 13', kind: 'proxmox', address: '10.69.10.10:8006', hosts: ['holder-1'], networks: [], groups: [], labs: [] }] } },
       expect: new RegExp(`Fleetwright Debian 13: template ${template} \\(Proxmox VE, 10\\.69\\.10\\.10:8006\\)`),
     },
-    // A sandbox provider's template is said as one, with whose cloud it is (docs/api-engines.md).
+    // A sandbox image NOT on a box of the person's own, as an older
+    // coordinator listed one at a sandbox provider, is said as nothing: this
+    // release makes none, and the line it had called it rented. Alone it is
+    // no image at all.
     {
       hosts: { status: 200, body: { ok: true, vmImages: [{ template, name: 'Linux, with the fleet', kind: 'sandbox', provider: 'E2B', address: 'e2b', hosts: ['deb132'], networks: [], groups: [], labs: [] }] } },
-      expect: new RegExp(`Linux, with the fleet: template ${template} \\(sandbox provider E2B, a rented machine that ends on a timer\\) — made by deb132`),
+      expect: /VM images: none\./,
+      absent: /E2B|rented|sandbox provider/,
     },
-    // One on a box of the person's own is not rented, and is said by the box's name.
+    // One on a box of the person's own is said by the box's name.
     {
       hosts: { status: 200, body: { ok: true, vmImages: [{ template, name: 'Linux, with the fleet', kind: 'sandbox', own: true, provider: 'deb132', address: 'own:deb132', hosts: ['deb132'], networks: [], groups: [], labs: [] }] } },
       expect: new RegExp(`Linux, with the fleet: template ${template} \\(on deb132, one of your own machines: a container there that ends on a timer\\) — made by deb132`),
@@ -1151,6 +1155,7 @@ test('fleet_status lists the VM images fleet_provision takes, with their ids', a
     const text = written[0].result.content[0].text;
     assert.match(text, /box-1 said/);
     assert.match(text, c.expect);
+    if (c.absent) assert.doesNotMatch(text, c.absent);
     // Asked beside the fan-out, not after it: the image list adds no wait of
     // its own to every fleet-wide status.
     assert.equal(asked[0], 'images');

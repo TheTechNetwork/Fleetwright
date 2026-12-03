@@ -8,7 +8,8 @@
 //
 // ASKED FOR: "Ensure anything we download is in renovate following our
 // renovate policies". The images and the installer have tests of their own:
-// test/pin-images.test.js, pin-xo-installer.test.js, pin-guest-agent.test.js.
+// test/pin-images.test.js, pin-xo-installer.test.js, pin-guest-agent.test.js,
+// pin-homebrew-install.test.js.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
