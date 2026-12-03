@@ -117,7 +117,7 @@ test('the browser is a variant, not a bigger default', () => {
   assert.match(workflow, /type=raw,value=web/);
 });
 
-test('the session image is run before it is published, under any of its three names', () => {
+test('the session image is run before it is published, under any of its four names', () => {
   // `latest`, `web` and `engines` were pushed by the job that built them, and
   // the job that runs the image came after it: on main a smoke that failed
   // left the image it had just failed under the name every box pulls.
@@ -140,10 +140,22 @@ test('the session image is run before it is published, under any of its three na
   // Every push is in the job that waits, and is by digest: a push there gives
   // nothing a name a box pulls. Names are given only by `publish`.
   const pushes = (/** @type {string} */ text) => (text.match(/push-by-digest=true,name-canonical=true,push=/g) ?? []).length;
-  assert.deepEqual([pushes(job('image')), pushes(workflow)], [3, 3]);
+  assert.deepEqual([pushes(job('image')), pushes(workflow)], [4, 4]);
   assert.doesNotMatch(workflow, /^ {10}push: /m, 'no build pushes by tag');
   const naming = (/** @type {string} */ text) => (text.match(/imagetools create/g) ?? []).length;
   assert.deepEqual([naming(job('publish')), naming(workflow)], [1, 1]);
+  // AND EVERY VARIANT PUSHED IS CHECKED FOR BOTH HALVES AND THEN NAMED. One
+  // recorded and missing from either loop is pushed by digest and never
+  // tagged, or tagged without the check: a box put on it pulls nothing, or
+  // half of an image.
+  const recorded = [...job('image').matchAll(/^ {10}record (\S+) /gm)].map((m) => m[1]);
+  assert.deepEqual(recorded, ['minimal', 'web', 'engines', 'web-engines']);
+  const loops = [...job('publish').matchAll(/^ {10}for variant in (.+); do$/gm)].map((m) => m[1].split(' '));
+  assert.deepEqual(loops, [recorded, recorded]);
+  // `:web-engines` is the browser and the engines together: the tag a box
+  // put on both pulls, built from the one file with both of its arguments.
+  assert.match(job('image'), /type=raw,value=web-engines,enable=\{\{is_default_branch\}\}/);
+  assert.match(job('image'), /build-args: \|\n {12}WITH_CHROMIUM=1\n {12}WITH_ENGINES=1\n/);
 });
 
 test('the image points the browser drivers at the browser it has', () => {
