@@ -755,10 +755,17 @@ key bills by the token, and what it may spend is set at the provider.
 
 `sandbox:<provider>` held a sandbox provider's API key and the templates a
 person wanted offered, for machines rented from E2B. Those are not in this
-release ([ROADMAP.md](../ROADMAP.md)), so the vault keeps no new one: a
-`put` of a `sandbox:` name is refused in a sentence, and no box is handed
-one, whatever its request says it accepts. One kept before stays where it
-is and is listed as any item is, and its owner can still forget it. The
-vault deletes nothing on anybody's behalf. The key is still that whole
-provider account, and forgetting it here does not revoke it: that is done
-at the provider.
+release ([ROADMAP.md](../ROADMAP.md)), so the vault keeps no new one, and
+no box is handed one, whatever its request says it accepts. A `put` of a
+`sandbox:` name is refused with *"This release of Fleetwright makes no
+machines at a sandbox provider, so a vault no longer keeps a key for one.
+Nothing was kept. One you kept before can still be forgotten."*
+
+One kept before stays where it is until its owner forgets it, and the vault
+deletes nothing on anybody's behalf. It is listed as any item is: under
+You › Credentials on both phones, and on the signing page as a row titled
+*Sandbox provider key (e2b)* whose only button is Forget. Forgetting it
+answers *"Forgot the sandbox provider's key kept as sandbox:e2b. No machine
+was given it in this release."* The key is still that whole provider
+account, and forgetting it here does not revoke it: that is done at the
+provider.
