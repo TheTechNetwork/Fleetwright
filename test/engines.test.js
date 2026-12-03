@@ -168,6 +168,16 @@ test('the image decides which engines a box runs, its operator’s list and its 
     })(), { engines: both, enginesImage: both, enginesOff: [], apiProviders: all, apiProvidersOff: [] }],
     ['an image of the operator’s own is what the operator names, less what is off', box({ sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['opencode'], apiProviders: ['openrouter', 'ai-gateway'] }, { providers: 'ai-gateway' }),
       { engines: ['claude-code', 'opencode'], enginesImage: null, enginesOff: [], apiProviders: ['openrouter'], apiProvidersOff: ['ai-gateway'] }],
+    // A BOX SET UP BEFORE PROTOCOL 25, as the docs then said: the engines
+    // image named, FLEETWRIGHT_ENGINES set, no provider named. That meant no
+    // key, and still does, on the published tag and on a local build of it:
+    // the image deciding must not ask the vault for everybody's keys there.
+    ['a box set up before 25 on the published engines tag, naming engines and no provider, bills to none', box({ sandboxImage: `${GHCR}:engines`, engines: ['opencode'] }),
+      { engines: ['claude-code', 'opencode'], enginesImage: both, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
+    ['the same on a local build of it', box({ sandboxImage: 'localhost/fleetwright-session:engines', sandboxImagePinned: true, engines: ['opencode'] }),
+      { engines: ['claude-code', 'opencode'], enginesImage: both, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
+    ['and with the provider it named, that one', box({ sandboxImage: `${GHCR}:engines`, engines: ['opencode'], apiProviders: ['openrouter'] }),
+      { engines: ['claude-code', 'opencode'], enginesImage: both, enginesOff: [], apiProviders: ['openrouter'], apiProvidersOff: [] }],
     // There the operator's word is the whole of its engines: a list of
     // engines turned off does not narrow it, and none is reported off.
     ['an image of the operator’s own ignores engines turned off', box({ sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['codex', 'opencode'] }, { engines: 'codex' }),
