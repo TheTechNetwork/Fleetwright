@@ -234,7 +234,7 @@ test('a grant starts at most its day’s count across the fleet, and a race for 
   // Counted where it is kept, so a rebuild does not give the day back.
   const rebuilt = new CoordinatorCore({ logger: QUIET });
   rebuilt.spawning.restore(JSON.parse(JSON.stringify(f.core.spawning.serialise())));
-  assert.equal(rebuilt.spawning.count(f.core.delegationsFor({ email: NINA }).find((g) => g.spawn)?.id ?? ''), 2);
+  assert.equal(rebuilt.spawning.count(NINA, f.core.delegationsFor({ email: NINA }).find((g) => g.spawn)?.id ?? ''), 2);
 });
 
 test('a session reads and stops only the sessions below it, never another tree’s or a sibling’s', async () => {
@@ -330,7 +330,7 @@ test('a child runs on its machine’s own setting where its admins set one, the 
   const fleets = await f.ask('box-own', { session: root });
   assert.deepEqual(fleets.intents.map((i) => [i.host, i.params.engines]), [['box-own', 'claude-code']]);
   // The only box left cannot say what its admins set: nothing is started.
-  await f.core.onHostMessage('box-own', { v: PROTOCOL_VERSION, kind: 'health', hostId: 'box-own', health: health('box-own', { startsSessions: false, sessions: f.sessions['box-own'] }) });
+  await f.core.onHostMessage('box-own', { v: PROTOCOL_VERSION, kind: 'health', hostId: 'box-own', health: health('box-own', { spawnEngines: null, sessions: f.sessions['box-own'] }) });
   const none = await f.ask('box-own', { session: root });
   assert.deepEqual([none.answer.error?.code, none.intents], ['no_machine', []]);
 });
@@ -376,4 +376,78 @@ test('a member’s child runs as the root’s member, on its engines the setting
     [none.answer.error?.code, none.answer.text, none.intents],
     ['no_engine', 'Debbie’s engines and the ones set for sessions started by sessions have none in common on any machine that could take it, so nothing was started.', []],
   );
+});
+
+// THE REVIEW'S FINDINGS (B1 review, low). Each is a way someone other than
+// the tree's person, or a box outside the feature, reached what is hers.
+
+const MAL = 'mal@example.test';
+const MAL_TREE = 'mmmm-mallory-tree-000000';
+
+test('only a box that says its sessions may start others takes part: another box’s session in a tree is not asked for', async () => {
+  const f = await fleet({ 'box-26': {}, 'tmux-box': { startsSessions: false, sandboxed: false } });
+  await f.startRoot({ tree: TREE }, await f.spawnGrant());
+  // A box whose sessions run without a container reports one in Nina's tree.
+  f.sessions['tmux-box'].push({ name: 'x1', status: 'running', createdBy: `fleet:${NINA}`, tree: TREE, treeDepth: null, treeParent: null });
+  await f.report('tmux-box');
+  const r = await f.ask('tmux-box', { session: 'x1' });
+  assert.deepEqual([r.answer.error?.code, r.answer.text, r.intents], ['not_in_tree', C1, []]);
+});
+
+test('a grant filed by someone else under Nina’s grant id spends nothing of her day', async () => {
+  const f = await fleet({ 'box-26': {} });
+  const ninas = await f.spawnGrant({ spawn: { perDay: 2 } });
+  await f.startRoot({ tree: TREE }, ninas);
+  const root = f.sessions['box-26'][0].name;
+  // Mallory files a grant with Nina's id for a tree of her own. Nobody here
+  // checks its signature (the box does), so it is kept, as Mallory's.
+  assert.equal(f.core.keepDelegation(MAL, { ...ninas, grant: { ...ninas.grant, actor: MAL, spawn: { ...ninas.grant.spawn, tree: MAL_TREE } } }).ok, true);
+  f.sessions['box-26'].push({ name: 'mal-root', status: 'running', createdBy: `fleet:${MAL}`, tree: MAL_TREE, treeDepth: null, treeParent: null });
+  await f.report('box-26');
+  for (let i = 0; i < 2; i++) assert.equal((await f.ask('box-26', { session: 'mal-root', tree: MAL_TREE })).answer.ok, true);
+  // Nina's two are still hers to start.
+  for (let i = 0; i < 2; i++) {
+    const r = await f.ask('box-26', { session: root });
+    assert.equal(r.answer.ok, true, `Nina's child ${i + 1}: ${r.answer.text}`);
+  }
+});
+
+test('a grant withdrawn and filed again keeps the day it had spent', async () => {
+  const f = await fleet({ 'box-26': {} });
+  const g = await f.spawnGrant({ spawn: { perDay: 1 } });
+  await f.startRoot({ tree: TREE }, g);
+  const root = f.sessions['box-26'][0].name;
+  assert.equal((await f.ask('box-26', { session: root })).answer.ok, true);
+  assert.equal(f.core.dropDelegation({ email: NINA }, g.grant.id).ok, true);
+  assert.equal(f.core.keepDelegation(NINA, g).ok, true);
+  const again = await f.ask('box-26', { session: root });
+  assert.deepEqual([again.answer.error?.code, again.intents], ['daily_cap', []], 'filing the same grant again started its day over');
+});
+
+test('someone else heading a tree under the same id does not rename the session Nina’s grant is listed by', async () => {
+  const f = await fleet({ 'box-26': {} });
+  await f.startRoot({ tree: TREE }, await f.spawnGrant());
+  const hers = f.core.delegationsFor({ email: NINA }).find((g) => g.spawn)?.session;
+  assert.deepEqual(hers, { hostId: 'box-26', name: f.sessions['box-26'][0].name });
+  const mg = await f.spawnGrant();
+  const theirs = await f.core.dispatch({
+    verb: 'start', params: { task: 't', mode: 'safe', tree: TREE }, actor: MAL, requester: { email: MAL, admin: false }, preferHost: 'box-26',
+    delegation: { ...mg, grant: { ...mg.grant, id: 'mal-grant-0000000000', actor: MAL } },
+  });
+  assert.equal(theirs.ok, true, theirs.text);
+  assert.deepEqual(f.core.delegationsFor({ email: NINA }).find((g) => g.spawn)?.session, hers);
+});
+
+test('an admin’s change to what children run on is recorded as a routing change is, by whom and to what', async () => {
+  const f = await fleet({ 'box-26': {} });
+  const set = await spawningRoute(f.core, 'PUT', '/api/spawning', { email: 'boss@example.test', admin: true }, async () => ({ engines: 'codex' }));
+  assert.equal(set.status, 200);
+  const event = f.core.events.findLast((e) => e.event === 'spawning.changed');
+  assert.deepEqual(
+    [event?.actor, event?.text],
+    ['boss@example.test', 'boss@example.test set what sessions started by sessions run on: Sessions started by sessions run on Codex.'],
+  );
+  // A refused one changes nothing and records nothing.
+  await spawningRoute(f.core, 'PUT', '/api/spawning', { email: NINA, admin: false }, async () => ({ engines: null }));
+  assert.equal(f.core.events.filter((e) => e.event === 'spawning.changed').length, 1);
 });
