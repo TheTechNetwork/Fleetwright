@@ -32,6 +32,7 @@
 import { signingInput, verify } from '../crypto.js';
 import { VERBS, SIG_RE, KID_RE } from './intents.js';
 import { MEMBER_ID_RE } from './members.js';
+import { spawnShape, SPAWN_VERBS, SPAWN_GRANT_MAX_MS } from './spawn.js';
 
 export { SIG_RE, KID_RE };
 
@@ -126,6 +127,17 @@ export function intentSigningInput(intent, host) {
 // nobody's to tell it, so that half is checked there (host/sidecar.js) and
 // not in delegationGap, which a coordinator also asks.
 //
+// AND, FOR A SESSION THAT MAY START SESSIONS, WHICH ONES (`spawn`, protocol
+// 26, spawn.js): the tree the person's session heads, how deep it may go, how
+// many a day and in which mode, signed with the rest. Such a grant covers a
+// child start only in that tree, in that mode and no deeper, for seven days
+// at most; and a grant WITHOUT it never covers a start the fleet made for a
+// session's ask, whatever else it allows, so an MCP client's grant cannot be
+// spent on a tree. Absent means none, as `members` does, so every grant made
+// before it is the same bytes. Which of a tree's sessions a `peek` or `stop`
+// may reach needs the box's own records, and is the box's check (sidecar.js),
+// not delegationGap's.
+//
 // WHAT A COORDINATOR CAN STILL DO WITH ONE is exactly that, as many times as it
 // likes inside the window: it is a standing permission, not a single request,
 // and that is the whole reason a phone keeps them short and narrow. `id` is what
@@ -151,6 +163,7 @@ const DELEGATION_HOST_RE = /^[A-Za-z0-9._:-]{1,128}$/;
  * @property {string[]} hosts  box ids, or exactly ['*']
  * @property {Record<string, string|number>} match
  * @property {string[]} [members]  member ids a start under it may name; absent is none
+ * @property {import('./spawn.js').Spawn} [spawn]  for a session that may start sessions: its tree and limits; absent is none
  * @property {number} issuedAt
  * @property {number} expires
  */
@@ -187,11 +200,25 @@ export function grantShape(raw) {
     if (!Array.isArray(members) || members.length > DELEGATION_LIMITS.members) return null;
     if (members.some((/** @type {unknown} */ m) => typeof m !== 'string' || !MEMBER_ID_RE.test(m)) || new Set(members).size !== members.length) return null;
   }
+  // `spawn`, when the grant carries it: in its one shape (spawnShape), and on
+  // a grant that is nothing else. Its verbs are a child's, its box is
+  // whichever the fleet places the child on, it signs no parameter (the tree
+  // and the limits are what bind it), and it runs as one member or as the
+  // person. A grant that says more is not one a phone makes, and is refused
+  // whole rather than read as narrower than it was signed.
+  const spawn = g.spawn === undefined ? undefined : spawnShape(g.spawn);
+  if (spawn === null) return null;
+  if (spawn) {
+    if (verbs.some((/** @type {unknown} */ v) => !SPAWN_VERBS.includes(/** @type {string} */ (v)))) return null;
+    if (!(hosts.length === 1 && hosts[0] === '*') || Object.keys(match).length) return null;
+    if (members !== undefined && members.length > 1) return null;
+  }
   if (!Number.isSafeInteger(g.issuedAt) || !Number.isSafeInteger(g.expires)) return null;
   if (g.expires <= g.issuedAt || g.expires - g.issuedAt > DELEGATION_MAX_MS) return null;
   return {
     v: 1, id: g.id, actor: String(g.actor), verbs: [...verbs], hosts: [...hosts],
     match: /** @type {Record<string, string|number>} */ ({ ...match }), ...(members !== undefined ? { members: [...members] } : {}),
+    ...(spawn ? { spawn } : {}),
     issuedAt: g.issuedAt, expires: g.expires,
   };
 }
@@ -229,12 +256,18 @@ export function delegationShape(raw) {
  * names no member leaves the key out and does not send `[]`: an empty list is
  * signed as one, and a box from before the field would not check it.
  *
+ * `spawn` THE SAME WAY (protocol 26): left out when absent, and when present
+ * the object with its four keys sorted (`depth`, `mode`, `perDay`, `tree`),
+ * between `members` and `v`. A box from before it rebuilds the bytes without
+ * it and finds the grant badly signed, which is why the coordinator never
+ * sends one there (core.js, placement of a child).
+ *
  * @param {Grant} grant
  */
 export function delegationSigningInput(grant) {
   return signingInput('delegation', {
     actor: grant.actor, expires: grant.expires, hosts: grant.hosts, id: grant.id,
-    issuedAt: grant.issuedAt, match: grant.match, members: grant.members, v: 1, verbs: grant.verbs,
+    issuedAt: grant.issuedAt, match: grant.match, members: grant.members, spawn: grant.spawn, v: 1, verbs: grant.verbs,
   });
 }
 
@@ -284,8 +317,24 @@ export function delegationMemberGap(grant, intent) {
 export function delegationGap(grant, intent, host, now) {
   if (actorEmail(intent.actor) !== actorEmail(grant.actor)) return `it was signed by ${grant.actor}, not ${intent.actor ?? 'nobody'}`;
   if (!grant.verbs.includes(intent.verb)) return `it does not cover ${intent.verb}`;
-  if (!(grant.hosts[0] === '*' || grant.hosts.includes(host))) return `it does not cover ${host}`;
   const params = intent.params ?? {};
+  // A SESSION'S GRANT, held to what it names (spawn.js). The words are the
+  // box's to quote and the coordinator's to choose by, so they are exact.
+  const spawn = grant.spawn;
+  if (spawn) {
+    if (grant.expires - grant.issuedAt > SPAWN_GRANT_MAX_MS) return 'a grant to start sessions lasts seven days at most';
+    if (intent.verb === 'start') {
+      if (params.tree !== spawn.tree) return 'it is for the sessions of another session';
+      if (params.mode !== spawn.mode) return `it starts sessions in ${spawn.mode} mode only`;
+      const depth = params.treeDepth;
+      if (typeof depth !== 'number' || !Number.isSafeInteger(depth) || depth < 1 || depth > spawn.depth) return `it starts sessions at most ${spawn.depth} deep`;
+    }
+  } else if (intent.verb === 'start' && (params.treeDepth !== undefined || params.treeParent !== undefined)) {
+    // AND NO OTHER GRANT COVERS A CHILD, however much it allows: an MCP
+    // client's grant for any start would otherwise be spent on a tree.
+    return 'it does not cover a session started by a session';
+  }
+  if (!(grant.hosts[0] === '*' || grant.hosts.includes(host))) return `it does not cover ${host}`;
   for (const [k, v] of Object.entries(grant.match)) {
     if (!Object.hasOwn(params, k) || String(params[k]) !== String(v)) return `it covers ${intent.verb} only with ${k} as signed`;
   }
