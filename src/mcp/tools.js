@@ -126,6 +126,11 @@ export const DEFAULT_DENY = ([
   // An operator who wants it says so with FLEETWRIGHT_MCP_ALLOW, like the three
   // above.
   'labels',
+  // WHICH ENGINES A BOX TURNS OFF, for the reason `labels` is here: it
+  // changes what everybody else's next session on that box may run, and a
+  // session started there on Codex then runs on whatever is left. Reading is
+  // not lost either: `health` carries what is off.
+  'boxengines',
 
 ]);
 
@@ -531,7 +536,7 @@ const OVERRIDE = {
       'The machine to sign in on, by name: a permanent one that runs this engine and is approved for the member’s credentials. ' +
       'All four actions name the same one. A temporary host is refused: a sign-in is kept on the machine it is made on.',
     description:
-      'Sign Codex or OpenCode in for one member on the machine it runs on, with the engine’s own device code. ' +
+      'Sign Codex or OpenCode in for one member, or with no `member` for yourself, on the machine it runs on, with the engine’s own device code. ' +
       '`start` answers with a page to open and a code that lasts 15 minutes: give both to the person, who enters the ' +
       'code under their own account, then ask `status` until it says how it ended. A second `start` while one waits ' +
       'answers with the one waiting. `cancel` stops an attempt and `signout` has the engine remove its sign-in there. ' +

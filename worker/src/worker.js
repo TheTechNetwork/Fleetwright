@@ -1014,26 +1014,79 @@ const OPENAPI = JSON.stringify({
             "additionalProperties": true,
             "properties": {
               "engines": {
-                "type": "array",
+                "type": [
+                  "array",
+                  "null"
+                ],
                 "items": {
                   "type": "string"
                 },
-                "description": "The engines this machine runs, `claude-code` first. Absent from a machine older than protocol 21, which runs Claude Code alone."
+                "description": "The engines this machine runs now, `claude-code` first: what its image can run, less what it turned off, and only with sessions in a container. Absent from a machine older than protocol 21, which runs Claude Code alone. From protocol 25 `null` is cannot tell, never none. A name this coordinator does not know is left out."
+              },
+              "enginesImage": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "description": "Protocol 25: the engines the machine's session image can run, besides Claude Code, which every image runs: none for `minimal` and `browser`, `codex` and `opencode` for `engines` and `browser-engines`. `null` for a custom image, whose engines are its operator's word. Absent from an older machine: cannot tell."
+              },
+              "enginesOff": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "codex",
+                    "opencode"
+                  ]
+                },
+                "description": "Protocol 25: the engines this machine's own settings turn off, which no session there runs whatever its image carries. Empty when none is. Set by its admins with `boxengines`. Absent from an older machine."
+              },
+              "apiProviders": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "openrouter",
+                    "ai-gateway"
+                  ]
+                },
+                "description": "The API providers an engine on this machine may bill a key to (docs/api-engines.md). From protocol 25 every provider when OpenCode runs here, less what its settings turn off."
+              },
+              "apiProvidersOff": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "openrouter",
+                    "ai-gateway"
+                  ]
+                },
+                "description": "Protocol 25: the API providers this machine's own settings turn off. Empty when none is. Set by its admins with `boxengines`. Absent from an older machine."
               },
               "engineSignins": {
                 "type": "array",
-                "description": "Which members are signed in to which engine on this machine, as it was told by `enginesignin` (protocol 22). Shown only for members the asker may act for (ones they manage or may start a session as, their own included; every one for an admin), and only from a machine that may act for the asker. ABSENT IS CANNOT TELL, never nobody: a machine older than protocol 22, or one that could not read its own record. An empty list is an answer. A sign-in pasted into the vault is not here: no machine was told it works.",
+                "description": "Which members are signed in to which engine on this machine, as it was told by `enginesignin` (protocol 22). Shown only for members the asker may act for (ones they manage or may start a session as, their own included; every one for an admin), and only from a machine that may act for the asker. From protocol 25 also the asker's own sign-ins, made with no member named: an entry with `owner` instead of `member`, shown to that one person alone, the admin included, and only from a machine that may act for them, so every such entry a person is shown is their own. ABSENT IS CANNOT TELL, never nobody: a machine older than protocol 22, or one that could not read its own record. An empty list is an answer. A sign-in pasted into the vault is not here: no machine was told it works.",
                 "items": {
                   "type": "object",
                   "required": [
-                    "member",
                     "engine",
                     "since"
                   ],
                   "properties": {
                     "member": {
                       "type": "string",
-                      "description": "The member's id."
+                      "description": "The member's id. Absent from a person's own entry."
+                    },
+                    "owner": {
+                      "type": "string",
+                      "pattern": "^person\\.[0-9a-f]{16}$",
+                      "description": "Protocol 25, a person's own entry: `person.` and the first sixteen hex digits of the SHA-256 of their address, lower case, as the machine names what it keeps for them. Never the address. Absent from a member's entry."
                     },
                     "engine": {
                       "type": "string",
@@ -2774,7 +2827,7 @@ const OPENAPI = JSON.stringify({
           "intents"
         ],
         "summary": "Do something to a session",
-        "description": "The fixed verb set is the security model: this API cannot express a shell string even to itself, so a compromised coordinator can start and stop sessions and can never run anything. A caller-supplied `actor` is a label; a signed-in device's verified email overrides it. `enginesignin` signs Codex or OpenCode in for one member on one machine with the engine's own device code (docs/engines.md, \"Signing in on the machine\"): `start` answers with `url` and `code`, `status` says where it stands, `cancel` stops it, `signout` has the engine sign out. It is asked by whoever may start a session as that member, and a machine takes it only signed by them or delegated in a grant that names the member. The signature travels beside the intent as `sig`, `kid` and `issuedAt`. No token is in any answer.",
+        "description": "The fixed verb set is the security model: this API cannot express a shell string even to itself, so a compromised coordinator can start and stop sessions and can never run anything. A caller-supplied `actor` is a label; a signed-in device's verified email overrides it. `enginesignin` signs Codex or OpenCode in for one member, or from protocol 25 with no member for the person asking, on one machine with the engine's own device code (docs/engines.md, \"Signing in on the machine\"): `start` answers with `url` and `code`, `status` says where it stands, `cancel` stops it, `signout` has the engine sign out. It is asked by whoever may start a session as that member, and a machine takes it only signed by them or delegated in a grant that names the member. The signature travels beside the intent as `sig`, `kid` and `issuedAt`. No token is in any answer.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2834,13 +2887,14 @@ const OPENAPI = JSON.stringify({
                       "xoact",
                       "vmlogin",
                       "enginesignin",
-                      "endrunner"
+                      "endrunner",
+                      "boxengines"
                     ]
                   },
                   "params": {
                     "type": "object",
                     "additionalProperties": true,
-                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-\u2026); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it."
+                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-\u2026); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `start` (protocol 25): `engines`, a person's own engines for a session that names no `member`, in order, as `memberEngines` is written (`claude-code,codex=<model>,opencode=<provider>/<model>`); signed with the rest and never cut by the coordinator, which places the start where the first runs. With `member` as well it is refused (`bad_params`), and a machine older than 25 is refused by name (`host_outdated`), as is one that says it runs none of them (`no_engine`). For `sandbox`: `to`, one of `minimal`, `browser`, `engines` and `browser-engines`; the last two from protocol 25, refused by name for an older machine. For `boxengines` (protocol 25, the machine's admins only): `engines` and `providers`, each a comma list of what to turn off on that machine (`codex`, `opencode`; `openrouter`, `ai-gateway`) or an empty string for nothing; with neither it is a read, and the answer is `enginesOff` and `apiProvidersOff`. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required before protocol 25 and `member` optional from it, when the engine is the signer's own, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it."
                   },
                   "actor": {
                     "type": "string"

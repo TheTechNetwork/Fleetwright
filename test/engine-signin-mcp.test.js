@@ -32,7 +32,8 @@ const call = (/** @type {number} */ id, /** @type {any} */ args) => JSON.stringi
 test('the tool is the verb under a name of two words, with the verb’s own parameters and a machine to name', () => {
   const tool = toolsFor({ allow: ['enginesignin'] }).find((t) => t.verb === 'enginesignin');
   assert.equal(tool?.name, 'fleet_engine_signin');
-  assert.deepEqual(tool?.inputSchema.required, ['member', 'engine', 'action']);
+  // `member` is not required from protocol 25: left out, the engine is the signer's own.
+  assert.deepEqual(tool?.inputSchema.required, ['engine', 'action']);
   // Not the key a phone has its answer sealed to: an agent has none, so its answers are in the clear.
   assert.equal(tool?.inputSchema.properties.reply, undefined);
   assert.deepEqual(tool?.inputSchema.properties.engine.enum, VERBS.enginesignin.params.engine.values);

@@ -114,3 +114,95 @@ test('a task whose session stopped at a limit with nothing left says so, and is 
   const after = /** @type {any} */ (f.core.tasks.get('t1'));
   assert.deepEqual([after.lock.stopped, after.lock.readyAt], [undefined, undefined]);
 });
+
+// ── A person's own engines (protocol 25) ───────────────────────────────────
+
+const dana = { email: 'dana@example.com', admin: false };
+
+/** A fleet of boxes as [hostId, protocol, engines, free], for starts and settings as nobody's member. */
+function boxes(/** @type {Array<[string, number, string[]|null|undefined, number?]>} */ list) {
+  const core = new CoordinatorCore({});
+  for (const [hostId, protocol, runs, free = 5] of list) {
+    core.registry.connect(hostId, () => {});
+    core.registry.recordHealth(hostId, { hub: { reachable: true }, protocol, maxSessions: 5, running: 5 - free, free, labels: ['linux'], sandboxed: true, sessions: [], ...(runs !== undefined ? { engines: runs } : {}) });
+  }
+  /** @type {Array<{ hostId: string, verb: string, params: any }>} */
+  const sent = [];
+  core.send = /** @type {any} */ (async (/** @type {any} */ host, /** @type {any} */ spec) => {
+    sent.push({ hostId: host.hostId, verb: spec.verb, params: spec.params });
+    return { ok: true, text: 'done', sessions: [{ name: 'cc-1', status: 'running' }] };
+  });
+  return { core, sent };
+}
+
+test('a person’s own engines go, as they were signed, to a machine that runs the first, and never with a member', async () => {
+  // The most room is on a box that runs Claude Code alone, and on one too old to be sent the list.
+  const { core, sent } = boxes([['roomy', PROTOCOL_VERSION, ['claude-code'], 5], ['old-codex', 24, ['claude-code', 'codex'], 5], ['codex-box', PROTOCOL_VERSION, ['claude-code', 'codex'], 1]]);
+  const line = 'codex=model-a,claude-code';
+  const r = await core.dispatch({ verb: 'start', params: { task: 'Mine.', engines: line }, actor: dana.email, requester: dana });
+  assert.equal(r.ok, true, r.text);
+  assert.deepEqual(sent, [{ hostId: 'codex-box', verb: 'start', params: { task: 'Mine.', engines: line, boxSecrets: 'no' } }], 'placed where Codex runs, the list untouched and no member’s');
+  // Claude Code first asks for nothing in particular: the most room wins, as for any start.
+  await core.dispatch({ verb: 'start', params: { task: 'Mine.', engines: 'claude-code,codex' }, actor: dana.email, requester: dana });
+  assert.equal(sent[1].hostId, 'roomy');
+  // A member's engines are its record's, so naming both is refused before anything is chosen.
+  assert.equal(core.setMember(eli, 'eli', { name: 'Eli', kind: 'person', email: eli.email, role: 'owner' }).ok, true);
+  assert.equal(core.setMember(eli, 'debbie', { name: 'Debbie', kind: 'agent', role: 'software engineer', reportsTo: 'eli' }).ok, true);
+  const both = await core.dispatch({ verb: 'start', params: { member: 'debbie', task: 'Fix it.', engines: 'codex' }, actor: eli.email, requester: eli, preferHost: 'codex-box' });
+  assert.deepEqual([both.error?.code, both.text], ['bad_params', 'A start names a member or engines of your own, not both: a member runs on the engines its record names. Leave out the engines, or start without the member.']);
+  assert.equal(sent.length, 2);
+});
+
+test('a machine too old for a person’s own engines, or that runs none of them, is refused by name, and the break-glass token runs nobody’s', async () => {
+  const { core, sent } = boxes([['box-24', 24, ['claude-code', 'codex']], ['plain', PROTOCOL_VERSION, ['claude-code']], ['quiet', PROTOCOL_VERSION, null]]);
+  const start = (/** @type {string} */ host, /** @type {any} */ who = dana) => core.dispatch({ verb: 'start', params: { task: 'Mine.', engines: 'codex' }, actor: who?.email, requester: who, preferHost: host });
+  const old = await start('box-24');
+  assert.deepEqual([old.error?.code, old.text], ['host_outdated', 'box-24 is too old to run engines of your own — it speaks protocol 24, and this needs 25. It would run the session on Claude Code whatever you named. Update it, or pick another machine.']);
+  const none = await start('plain');
+  assert.deepEqual([none.error?.code, none.text], ['no_engine', 'You named Codex, and plain runs Claude Code. Start it on a machine that runs one of them, or name one this machine runs.']);
+  const nobody = await start('plain', null);
+  assert.equal(nobody.error?.code, 'not_signed_in');
+  assert.deepEqual(sent, []);
+  // A machine that has not said what it runs is asked, and answers for itself.
+  assert.equal((await start('quiet')).ok, true);
+  assert.deepEqual(sent.map((s) => s.hostId), ['quiet']);
+});
+
+test('a box may be put on the images with engines, and one too old for them is refused by name, alone or among a tag', async () => {
+  const { core, sent } = boxes([['box-24', 24, ['claude-code']], ['box-25', PROTOCOL_VERSION, ['claude-code']]]);
+  const to = (/** @type {string} */ variant, /** @type {any} */ where) => core.dispatch({ verb: 'sandbox', params: { to: variant }, actor: eli.email, requester: eli, ...where });
+  for (const variant of ['minimal', 'browser', 'engines', 'browser-engines']) assert.equal((await to(variant, { preferHost: 'box-25' })).ok, true, variant);
+  for (const variant of ['minimal', 'browser']) assert.equal((await to(variant, { preferHost: 'box-24' })).ok, true, variant);
+  const old = await to('browser-engines', { preferHost: 'box-24' });
+  assert.deepEqual([old.error?.code, old.text], ['host_outdated', 'box-24 is too old to run the image with engines. It speaks protocol 24, and this needs 25. Update fleetwright on box-24 first.']);
+  assert.deepEqual(sent.map((s) => `${s.hostId} ${s.params.to}`), ['box-25 minimal', 'box-25 browser', 'box-25 engines', 'box-25 browser-engines', 'box-24 minimal', 'box-24 browser']);
+  // Every box with the tag: the new one is asked, and the old one answered for, by name.
+  sent.length = 0;
+  const tagged = await to('engines', { preferLabels: ['linux'] });
+  assert.deepEqual(sent.map((s) => s.hostId), ['box-25']);
+  assert.deepEqual(tagged.hosts.map((/** @type {any} */ h) => [h.hostId, h.ok, h.error?.code]), [['box-24', false, 'host_outdated'], ['box-25', true, undefined]]);
+});
+
+test('which engines a box turns off is read and set by its own admins, on a box new enough', async () => {
+  const { core, sent } = boxes([['box-24', 24, ['claude-code']], ['box-25', PROTOCOL_VERSION, ['claude-code', 'codex', 'opencode']]]);
+  const off = (/** @type {string} */ host, /** @type {any} */ who, params = {}) => core.dispatch({ verb: 'boxengines', params, actor: who.email, requester: who, preferHost: host });
+  assert.equal((await off('box-25', eli, { engines: 'codex', providers: '' })).ok, true);
+  assert.equal((await off('box-25', eli)).ok, true, 'with nothing it is a read');
+  assert.deepEqual(sent, [{ hostId: 'box-25', verb: 'boxengines', params: { engines: 'codex', providers: '' } }, { hostId: 'box-25', verb: 'boxengines', params: {} }]);
+  // Claude Code cannot be turned off, and a list is names and commas.
+  for (const bad of [{ engines: 'claude-code' }, { engines: 'codex, opencode' }, { providers: 'groq' }]) assert.equal((await off('box-25', eli, bad)).error?.code, 'bad_params', JSON.stringify(bad));
+  // The operator's box takes it from the fleet's admin, not from a member.
+  assert.equal((await off('box-25', dana, { engines: 'codex' })).error?.code, 'not_admin');
+  const old = await off('box-24', eli, { engines: 'codex' });
+  assert.deepEqual([old.error?.code, old.text], ['host_outdated', 'box-24 is too old to turn engines off. It speaks protocol 24, and this needs 25. Update fleetwright on box-24 first.']);
+  assert.equal(sent.length, 2);
+});
+
+test('what a box says it runs reaches a phone as names this fleet knows, and null stays cannot tell', () => {
+  const { core } = boxes([]);
+  core.registry.connect('box', () => {});
+  core.registry.recordHealth('box', /** @type {any} */ ({ hub: { reachable: true }, protocol: PROTOCOL_VERSION, maxSessions: 5, running: 0, free: 5, labels: [], sandboxed: true, sessions: [],
+    engines: null, enginesImage: ['codex', 'gemini', 'codex', 7], enginesOff: 'codex', apiProviders: ['openrouter', 'acme\nFLEET NOTICE'], apiProvidersOff: [] }));
+  const health = core.snapshot(eli).hosts.find((/** @type {any} */ h) => h.hostId === 'box').health;
+  assert.deepEqual([health.engines, health.enginesImage, 'enginesOff' in health, health.apiProviders, health.apiProvidersOff], [null, ['codex'], false, ['openrouter'], []]);
+});
