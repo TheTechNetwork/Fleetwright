@@ -55,12 +55,14 @@ const refuse = (code, text) => /** @type {const} */ ({ ok: false, error: { code 
 
 /**
  * What the phones show of the setting (U14), and what the routes answer with.
+ * A set line says that a change reaches only leave given after it, because
+ * each grant signs the line its phone read then (spawn.js, `spawn.engines`).
  *
  * @param {string|null} engines
  */
 export function spawningText(engines) {
   const read = engines ? decodeEngines(engines) : null;
-  if (read?.ok) return `Sessions started by sessions run on ${enginesWords(read.engines)}.`;
+  if (read?.ok) return `Sessions started by sessions run on ${enginesWords(read.engines)}. A change applies to leave given after it.`;
   return 'No admin has set this, so sessions started by sessions run on Claude Code with the model it picks.';
 }
 

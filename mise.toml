@@ -19,7 +19,14 @@ node = "26.14.0"
 
 # For the Android app. AGP 9 and Gradle 9.7 both run on 25, which is verified —
 # the whole stack was built on it before this line was written.
-java = "temurin-25.0.4+101.0.LTS"
+#
+# The build CI sets up, written as mise's catalog names it. For a hotfix that
+# is not Adoptium's string: this is the build the workflows' java-version
+# calls 25.0.5+100000002.0.LTS. Since mise 2026.11.12 the catalog lists only
+# this form, so the encoded 25.0.4+101.0.LTS that stood here named no build.
+# Renovate moves this line and the workflows' together, each in its own form
+# (renovate.json, custom.mise-java).
+java = "temurin-25.0.5.1+2.0.LTS"
 
 [env]
 # JDK 25 warns that Gradle's native-platform library calls a restricted method,

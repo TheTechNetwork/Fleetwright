@@ -107,6 +107,15 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
     // no member is sent, and the machine signs its answer over none
     // ([Fleet.engineSignIn]). Null only until the vault has answered.
     val signsInAs = member?.id ?: contents?.custody?.member ?: if (ownNoMember) "" else null
+    // Whose the engine rows' credentials are, for what is said before the
+    // first sign-in or key for an engine on this phone (EngineFirstUse). A
+    // person's own counts as having no member only once the vault has SAID
+    // so, by sending custody that names none, as on iOS: a vault from before
+    // custody is not known to be no member (C-5).
+    val firstUseWhose = EngineFirstUseWhose.of(
+        member?.name,
+        noMember = member == null && contents?.custody != null && contents?.custody?.member == null,
+    )
 
     suspend fun reload() {
         val fleet = Fleet(settings)
@@ -311,6 +320,7 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
                             keys = boxes,
                             grants = kept.grants,
                             pasted = kept.items.any { it.name == name },
+                            whose = firstUseWhose,
                         )
                     }
                     EngineSignInRow(
@@ -319,6 +329,7 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
                         busy = busy,
                         keep = { pasted -> keepEngine(name, pasted) },
                         forget = { forgetting = name },
+                        whose = firstUseWhose,
                     )
                 }
             }
