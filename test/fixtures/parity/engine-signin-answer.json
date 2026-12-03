@@ -136,7 +136,7 @@
    }
   ]
  },
-  "moreWhy": "Five further sealed answers, each sealed to a key of its own and all signed by one machine key, made by test/helpers/make-engine-signin-vectors.mjs, which says how. Three are in the shape a box sends on main: OpenCode signed in with no account named, nothing at all, and a code beside a page that is not the provider’s. Two are in the next shape, where how the attempt stands, the engine’s reason and when the code runs out are inside what is signed. test/engine-signin-answer.test.js holds each to the box’s own code.",
+  "moreWhy": "Five further sealed answers, each sealed to a key of its own and all signed by one machine key, made by test/helpers/make-engine-signin-vectors.mjs, which says how. Three are in the shape a box sends on main: OpenCode signed in with no account named, nothing at all, and a code beside a page that is not the provider’s. Two are in the next shape, where how the attempt stands, the engine’s reason and when the code runs out are inside what is signed. test/engine-signin-answer.test.js holds each to the box’s own code. A last, made later the same way, is a person’s own sign-in (protocol 25): no member was named, so `member` is signed as the empty string.",
   "more": [
     {
       "name": "opencode-signed-in",
@@ -404,6 +404,49 @@
       },
       "host": "4f8bed344ef953937c7b90cc8747748971587dcd0aa12a6221860feffc1f66c7",
       "signingInput": "agent-fleet/v1/engine-signin-answer\n{\"at\":1764100006000,\"detail\":\"the provider said \\\"no\\\" for C:\\\\Users\\\\debbie at /codex/device\",\"engine\":\"codex\",\"host\":\"4f8bed344ef953937c7b90cc8747748971587dcd0aa12a6221860feffc1f66c7\",\"id\":\"app-0b6f2c1e-51a7-4d0e-9c3b-7a1d2e3f4a57\",\"member\":\"debbie\",\"signedIn\":null,\"state\":\"failed\",\"v\":1}"
+    },
+    {
+      "name": "self-signed-in",
+      "why": "the next shape, a person’s own Codex sign-in: no member was named, and `member` is signed as the empty string",
+      "shape": "next",
+      "asked": "ops-box",
+      "recipient": {
+        "d": "Ndvi7AdvtC7xSBe6vzEyutoek23Wv4ICOmTAwE1Ds3s",
+        "x": "xeautqbQdAN9Wk0hfgw3PGow0Nmz_evUnvt94eSb8H4",
+        "y": "Jd6gfxsK5ssps-xYHuOKPuSahFlYBOdxDtlRAqTm9FA",
+        "publicKey": "BMXmrram0HQDfVpNIX4MNzxqMNDZs_3r1J77feHkm_B-Jd6gfxsK5ssps-xYHuOKPuSahFlYBOdxDtlRAqTm9FA"
+      },
+      "sealed": {
+        "epk": "BMnFRU8JS6QGLeLUvljCL0G1tQ-gOk_2Lz9DJam02_okPoLziXNUusUfNl_EpZTgEfz_U7zSX10tILSXFUTuvBM",
+        "iv": "s0ToEU_UzPzghXDb",
+        "ct": "Sbh7ZPk8BGUhQh4sK_1kzRFaFm_R25bll_UaWI2O2XZrp5uoUSV20IWmj_m3i3_J81RUkI5qJl2kvxs00Dh53R2LKuQkyyeCKRuUI1Cncn78HkofUbGCbIk6IPd53AhtH8RZ0piu1KEH0aDOtRyCIG7FITbCdIa5eZJLYC9r0Ux3h8SfD3FecEyv9RkGG2wDexbnjEWr4puKn9eyYrw4e62PoniDnI8bIId-0Y6rw_Y1I_w_FlQdyCaOXtxnNJaCw4iPrLrDWc7Oorqv5lPYFjyYzGNVcXMd1M63TnduHDd4Hknh9NnrTFXlfhigEbhOb9WnJnBSYwhady4PEEzbZhh-2mhz0i3zRUWSJCtY_XiaPm3JczxoUQPf3ekTQjJ1w-DQJDVsMaZLQtTX872pN7bEHl6n9PfA8gFI14Rlwj2w9zOYiYOqYlXd66CQFQCuh-GBs71JXS-l5dadVVqzxzjn2t20YHG0rGKpsnNULg6GQ0JujxOTvawW6pdO-5e-MsMkEji8SyArUrYc8J-jsuIihykFpqw38eMhfQo7NKZyQhK4mfU27LCyTNzHBFvSNUsovzdk20sMqPEMMUJMtZaAhFyYxxCshrqg_KiDoEFtCJuKuuyzXK6P9QddYfAHycV-gyJWLVxwroI_0BaA7awvtqVXPGmoqcky6FL3QtF_W86fXBfCqH955pHH9q2Y5BM5svgRAOdrrEthTPdppXVgTGo"
+      },
+      "opened": {
+        "v": 1,
+        "id": "app-0b6f2c1e-51a7-4d0e-9c3b-7a1d2e3f4a58",
+        "host": "4672a4563df0c38ba345e9e181269ce642c867eaee65b42899942d7e70dc29f6",
+        "member": "",
+        "engine": "codex",
+        "at": 1764100007000,
+        "signedIn": {
+          "since": 1764099820000,
+          "who": {
+            "email": "eli@example.com",
+            "plan": "plus"
+          }
+        },
+        "state": "signed_in",
+        "detail": null,
+        "hostKey": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "hJMocqAWVKu4BHhIpOXAxSyI81PuMftGmplCiu9bbmU",
+          "y": "jnS6IGB-PppKTYAHycswcOvKcA-w1HaGlXg0oTiKGmk"
+        },
+        "signature": "RhHOMeJGPnul6RTOTbgK834gcm8mGJvDiqO4kYH19Ri80jHeVM6sxBV5dpuNl8uzFUjqriItBOrS0fQMMDzq2g"
+      },
+      "host": "4672a4563df0c38ba345e9e181269ce642c867eaee65b42899942d7e70dc29f6",
+      "signingInput": "agent-fleet/v1/engine-signin-answer\n{\"at\":1764100007000,\"detail\":null,\"engine\":\"codex\",\"host\":\"4672a4563df0c38ba345e9e181269ce642c867eaee65b42899942d7e70dc29f6\",\"id\":\"app-0b6f2c1e-51a7-4d0e-9c3b-7a1d2e3f4a58\",\"member\":\"\",\"signedIn\":{\"since\":1764099820000,\"who\":{\"email\":\"eli@example.com\",\"plan\":\"plus\"}},\"state\":\"signed_in\",\"v\":1}"
     }
   ]
 }
