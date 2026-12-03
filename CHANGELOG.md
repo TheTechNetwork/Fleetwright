@@ -163,15 +163,16 @@ when that version is cut.
   session started as that member waits for a manager's approval first; an
   admin can turn that off under Approvals. Off until a machine's operator
   turns the provider on.
-- **Machines from a sandbox provider.** Under Machines you can keep an E2B
-  key with the templates you want offered, and those templates then appear
-  among the images you can make a machine from. The machine is rented, ends on a
-  timer, and runs on your own sign-in only. Off until a machine's operator
-  turns the provider on. A template has to be built to join the fleet, and
-  building one is not automated yet.
+- **If you kept an E2B key on a beta, forget it and revoke it.** Machines
+  rented from E2B are not in this release. A key you kept is handed to no
+  machine and no new one can be kept, but it stays in your vault until you
+  forget it under You › Credentials, and it is your whole E2B account until
+  you revoke it at E2B. A sandbox already running there ends on E2B's own
+  timer: the fleet can no longer end one, so end it at E2B if it should not
+  run that long.
 - **Machines on a machine you already have, with nobody else involved.** A
   machine's operator can have it make machines out of its own containers:
-  no hypervisor, no provider and no key. It shows under Machines as one of
+  no hypervisor and no key. It shows under Machines as one of
   your machines, and its image appears among the ones you can make a machine
   from. Such a machine ends on a timer, can be given more time or ended, and
   runs on your own sign-in. A network, a lab, a restart, a resize and a
