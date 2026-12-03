@@ -50,6 +50,7 @@ import { RunnerTickets } from '../../src/fleet/coordinator/runner-tickets.js';
 import { membersRoute } from '../../src/fleet/coordinator/org-members.js';
 import { tasksRoute } from '../../src/fleet/coordinator/org-tasks.js';
 import { routingRoute } from '../../src/fleet/coordinator/org-routing.js';
+import { spawningRoute } from '../../src/fleet/coordinator/org-spawning.js';
 import { budgetsRoute } from '../../src/fleet/coordinator/org-budgets.js';
 import { callbackPage } from '../../src/fleet/coordinator/oauth.js';
 import { resource } from '../../src/core/resources.js';
@@ -213,6 +214,7 @@ export class Coordinator {
     this.core.org.restore(state.orgMembers);
     this.core.tasks.restore(state.orgTasks?.tasks, state.orgTasks?.seq);
     this.core.routing.restore(state.routing);
+    this.core.spawning.restore(state.spawning);
     this.core.budgets.restore(state.budgets ?? {});
     this.core.custody.restore(state.custody);
     this.core.restoreRunnerStarts(state.runnerStarts);
@@ -324,6 +326,7 @@ export class Coordinator {
         // And the tasks, with the counter that numbers them (org-tasks.js).
         orgTasks: this.core.tasks.serialise(),
         routing: this.core.routing.serialise(),
+        spawning: this.core.spawning.serialise(),
         budgets: this.core.budgets.serialise(),
         // Who may start as each member, as the minter last signed it (org-custody.js).
         custody: this.core.custody.serialise(),
@@ -1323,6 +1326,18 @@ export class Coordinator {
     if (p === '/api/routing') {
       const answer = await routingRoute(this.core, req.method ?? 'GET', p, requesterFor(client), () => readJson(req));
       if (answer) return json(res, answer.status, answer.body);
+    }
+
+    // What sessions started by sessions run on — see the Worker's copy.
+    if (p === '/api/spawning') {
+      const answer = await spawningRoute(this.core, req.method ?? 'GET', p, requesterFor(client), () => readJson(req));
+      if (answer) return json(res, answer.status, answer.body);
+    }
+
+    // What a person signed for the fleet to do in their name — the Worker's
+    // listing, which a person's app reads.
+    if (p === '/api/delegations' && req.method === 'GET') {
+      return json(res, 200, { ok: true, delegations: this.core.delegationsFor(requesterFor(client)) });
     }
 
     if (p === '/api/runner-repo') {

@@ -424,3 +424,53 @@ test('a full delegation store still fits in one Durable Object value', async () 
   assert.ok(refused, 'the delegation store did not refuse');
   assert.ok(JSON.stringify(store.serialise()).length <= MAX_DELEGATION_STORE_BYTES);
 });
+
+// A SESSION'S GRANT TO START SESSIONS (protocol 26) is carried only with a
+// request the fleet makes for its own tree, and is kept beside a person's
+// other grants rather than among them. Chosen for an ordinary request, a
+// person's MCP `stop` went under it and the box refused it as outside the
+// tree; let in among the eight, a ninth standing grant pushed it out.
+test('a grant to start sessions is carried only for its own tree, and has an allowance of its own that never gives way', async () => {
+  const { Delegations, MAX_DELEGATIONS_PER_PERSON } = await import('../src/fleet/coordinator/delegations.js');
+  const { MAX_SPAWN_GRANTS_PER_PERSON, SPAWN_GRANT_MAX_MS } = await import('../src/fleet/protocol/spawn.js');
+  const store = new Delegations();
+  const { privateJwk, publicJwk } = await generateKeyPair();
+  const kid = await keyId({ kty: 'EC', crv: 'P-256', x: String(publicJwk.x), y: String(publicJwk.y) });
+  let n = 0;
+  const signed = async (/** @type {Record<string, any>} */ over) => {
+    const grant = { v: 1, id: `grant-${String(++n).padStart(12, '0')}`, actor: NINA, verbs: ['start', 'peek', 'stop'], hosts: ['*'], match: {}, issuedAt: Date.now(), expires: Date.now() + 86_400_000 + n, ...over };
+    return { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid };
+  };
+  const tree = (/** @type {number} */ i) => `tree-${String(i).padStart(16, '0')}`;
+  const spawnOf = (/** @type {number} */ i) => ({ spawn: { tree: tree(i), depth: 3, perDay: 20, mode: 'safe' } });
+  // An MCP client's grant, and a live spawn grant that runs out sooner.
+  const mcp = await signed({ expires: Date.now() + 5 * 86_400_000 });
+  const spawned = await signed(spawnOf(0));
+  assert.equal(store.put(NINA, mcp).ok, true);
+  assert.equal(store.put(NINA, spawned).ok, true);
+  const stop = { actor: NINA, verb: 'stop', params: { name: 'nightly' } };
+  assert.equal(store.cover(stop, 'box-a')?.grant.id, mcp.grant.id, 'an ordinary stop went under the spawn grant');
+  assert.equal(store.cover(stop, 'box-a', { tree: tree(0) })?.grant.id, spawned.grant.id, 'the tree’s stop did not go under its grant');
+  assert.equal(store.cover(stop, 'box-a', { tree: tree(9) }), null, 'a tree with no grant was carried under another');
+  // A child start is covered by nothing but its tree's grant.
+  const child = { actor: NINA, verb: 'start', params: { task: 'x', mode: 'safe', tree: tree(0), treeDepth: 1, treeParent: 'box-a/root' } };
+  assert.equal(store.cover(child, 'box-a'), null, 'a child start was carried under an MCP grant');
+  assert.equal(store.cover(child, 'box-a', { tree: tree(0) })?.grant.id, spawned.grant.id);
+
+  // ITS OWN ALLOWANCE: eight of them beside eight standing others, and a
+  // second session's grant is a second grant however alike the two look.
+  for (let i = 1; i < MAX_SPAWN_GRANTS_PER_PERSON; i++) assert.equal(store.put(NINA, await signed(spawnOf(i))).ok, true, `spawn grant ${i}`);
+  // Seven others, the MCP client's among them: one short of their eight.
+  for (let i = 1; i < MAX_DELEGATIONS_PER_PERSON - 1; i++) assert.equal(store.put(NINA, await signed({ verbs: ['provision'], match: { template: `t-${i}` }, expires: Date.now() + 20 * 86_400_000 })).ok, true, `standing grant ${i}`);
+  assert.equal(store.listFor(NINA).filter((g) => g.spawn).length, MAX_SPAWN_GRANTS_PER_PERSON);
+  // The ninth is refused, in the words You › Delegations is named in, and no
+  // live one gives way to it, not even to a short one for a placed request.
+  const ninth = store.put(NINA, await signed(spawnOf(99)));
+  assert.deepEqual([ninth.ok, ninth.ok === false && ninth.error.code, ninth.ok === false && ninth.text], [false, 'too_many', 'You have 8 sessions that may start others already. Revoke one under You › Delegations first.']);
+  assert.equal(store.put(NINA, await signed({ verbs: ['start'], match: { name: 'job' }, expires: Date.now() + 600_000 })).ok, true, 'the eighth other grant was refused for spawn grants it does not share an allowance with');
+  assert.equal(store.listFor(NINA).filter((g) => g.spawn).length, MAX_SPAWN_GRANTS_PER_PERSON, 'a spawn grant gave way to a short one');
+  // Seven days at most, refused here before a box would.
+  const week = await signed({ ...spawnOf(98), issuedAt: Date.now(), expires: Date.now() + SPAWN_GRANT_MAX_MS + 1 });
+  const long = store.put(NINA, week);
+  assert.deepEqual([long.ok === false && long.error.code, long.ok === false && long.text], ['bad_params', 'A grant to start sessions lasts seven days at most.']);
+});

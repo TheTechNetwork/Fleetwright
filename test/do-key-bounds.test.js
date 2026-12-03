@@ -104,6 +104,11 @@ const BOUNDED = {
   // The fleet's routing: a mode, MAX_RULES rules of two short checked
   // strings, and one day's count of asks.
   routing: 'src/fleet/protocol/routing.js',
+  // What sessions started by sessions run on, and a day's count and a root
+  // for each live spawn grant: swept to the grants the delegation store keeps,
+  // which its own byte backstop bounds, and MAX_SPAWN_ROWS of each back from
+  // storage (measured below).
+  spawning: 'src/fleet/coordinator/org-spawning.js',
   // What a budget does: one mode, a flag and MAX_RISKY_WORK_TYPES slugs.
   budgetSettings: 'src/fleet/protocol/budgets.js',
   // The number the last approval was given. One integer; the rows it
@@ -337,4 +342,34 @@ test('a full list of removals still fits in one Durable Object value', async () 
   assert.ok(kept.length < FILL_CAP, 'the list took every row it was given, so it has no ceiling');
   const bytes = new TextEncoder().encode(JSON.stringify(kept)).length;
   assert.ok(bytes < DO_VALUE_LIMIT, `a full list of removals is ${bytes} bytes, which does not fit in a DO value`);
+});
+
+test('a full spawn record still fits in one Durable Object value', async () => {
+  // AT ITS WIDEST, which is what the delegation store lets live at once: as
+  // many spawn grants as it keeps before its byte backstop refuses, each with
+  // the longest tree, a root at the longest machine and session names a
+  // parent may have, and a count. Short ids and addresses, so the most
+  // grants fit and each carries the most record for its bytes.
+  const { Delegations } = await import('../src/fleet/coordinator/delegations.js');
+  const { OrgSpawning } = await import('../src/fleet/coordinator/org-spawning.js');
+  const store = new Delegations();
+  const spawning = new OrgSpawning();
+  let refused = false;
+  for (let i = 0; i < FILL_CAP && !refused; i++) {
+    const actor = `p${i}@e.t`;
+    for (let g = 0; g < 8 && !refused; g++) {
+      const id = `g${String(i * 8 + g).padStart(15, '0')}`;
+      const tree = `${String(i * 8 + g).padStart(8, '0')}${'t'.repeat(56)}`;
+      const grant = { v: 1, id, actor, verbs: ['start'], hosts: ['*'], match: {}, spawn: { tree, depth: 3, perDay: 50, mode: 'dangerous' }, issuedAt: Date.now(), expires: Date.now() + 86_400_000 };
+      const kept = store.put(actor, { grant, sig: 's'.repeat(86), kid: 'a'.repeat(64) });
+      if (kept.ok === false) { refused = true; break; }
+      spawning.noteRoot(tree, 'h'.repeat(128), 'n'.repeat(128));
+      for (let n = 0; n < 50; n++) spawning.admit(id, 50);
+    }
+  }
+  assert.ok(refused, 'the delegation store did not refuse, so nothing bounds the spawn record');
+  spawning.sweep(store.liveSpawns());
+  assert.ok(spawning.roots.size > 100, `only ${spawning.roots.size} roots were kept, so this measured too little`);
+  const bytes = new TextEncoder().encode(JSON.stringify(spawning.serialise())).length;
+  assert.ok(bytes < DO_VALUE_LIMIT, `a full spawn record is ${bytes} bytes, which does not fit in a DO value`);
 });
