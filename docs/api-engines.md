@@ -1,31 +1,29 @@
-# Paid API models, and machines from a sandbox provider or a box of your own
+# Paid API models, and machines on a box of your own
 
-> API-key engines as vault items, and a sandbox host type: a provider's
-> cloud, or a container on a box you already have. The provider half is
-> built and tested with stand-ins only.
+> API-key engines as vault items, and a machine that is a container on a
+> box you already have. The API-key half is built and tested with stand-ins
+> only.
 
 Before this a member ran on subscriptions: a Claude sign-in, a Codex sign-in,
 a Copilot token ([engines.md](./engines.md)). A machine was one you
 enrolled, a GitHub runner, or a VM on your own hypervisor
 ([hypervisors.md](./hypervisors.md)).
 
-Now a member's engine may run on **a metered API key** kept in its vault,
-and a person may make a machine **on a sandbox provider's cloud** with a key
-of their own. Both spend money by the minute or the token, so both are
-behind switches that are off, and a guard that is on. A person may also make
-a machine **on a box of their own**, out of one of that box's containers,
-which spends nothing and involves nobody else (part three).
+Now a member's engine may run on **a metered API key** kept in its vault.
+That spends money by the token, so it is behind a switch that is off, and a
+guard that is on. A person may also make a machine **on a box of their
+own**, out of one of that box's containers, which spends nothing and
+involves nobody else ("A machine on a box of your own", below).
 
 This is step 7 of the organization work ([ROADMAP.md](../ROADMAP.md)).
 
-**What has and has not been run.** Nothing here has called OpenRouter,
-Vercel or E2B. The provider ids and the key file are from OpenCode's own
-documentation and the sandbox calls from E2B's API reference, as read on
-24 November 2026; the tests run against servers that stand in for both. No
-key was used, no machine was made and nothing was billed. The first real
-run is for somebody with a key and a reason.
+**What has and has not been run.** Nothing here has called OpenRouter or
+Vercel. The provider ids and the key file are from OpenCode's own
+documentation, as read on 24 November 2026; the tests run against servers
+that stand in for both. No key was used and nothing was billed. The first
+real run is for somebody with a key and a reason.
 
-## Part one: an engine on an API key
+## An engine on an API key
 
 ### The providers
 
@@ -88,7 +86,6 @@ notification. The runner takes any value it was handed out of everything it
 reports or prints: the turn's ending, the agent's own words in the pane,
 whole or a few characters at a time as a model streams them, and the
 engine's error output, which is where a handoff note is cut from.
-The sandbox driver does the same with a provider's answer.
 
 ### Off until an operator says so, per provider
 
@@ -123,122 +120,34 @@ whether or not that machine runs the provider: a limit on the first engine
 hands the session to the next with nobody there to ask, and the question is
 about the member, which is what a manager approves.
 
-## Part two: a machine from a sandbox provider
+## A machine on a box of your own
+
+Asked for, reading the design of a machine rented from a sandbox provider:
+*"why sandbox provider and not our sandboxes we built?"*, and then: *"our
+own with no third party I mean both are okay but I feel like allowing to be
+fully on prem plus third party is the better route"*. This makes a machine
+from what the fleet already has. The rented kind is not in this release:
+[ROADMAP.md](../ROADMAP.md) says where its code is kept and what it still
+lacks.
 
 ### What it is
 
-A third kind of place a machine can be made, behind the same seam the two
-hypervisors are (`src/fleet/host/pools.js`): a driver with the same five
-verbs. To the coordinator and both phones it is one more source of machine
-images, so making one, ending one and extending one are the screens and
-routes that already exist.
+A third place a machine can be made, beside a VM on either hypervisor:
+**a container on a box that is already in the fleet**, from the fleet's own
+machine image. No hypervisor and no key. It is behind the same seam as the
+two hypervisors, so to the coordinator and both phones it is one more
+source of a machine image.
 
-| | a VM on your hypervisor | a machine from a sandbox provider |
+| | a VM on your hypervisor | a machine on a box of your own |
 |---|---|---|
-| where | your pool or cluster | the provider's cloud |
-| the credential | a limited token the setup made | an API key from the provider's dashboard |
-| the vault item | `hypervisor:<address>` | `sandbox:<provider>` |
-| an image | a template the setup built | a template id you list in the item |
-| it enrols | from a ticket in its boot data | from a ticket in its environment |
-| its life | minutes, extended or ended | the same, as the provider's timeout |
-
-The first provider is **E2B** (`e2b`). Another is a row in the driver's
-table (`SANDBOX_PROVIDERS`, `src/fleet/host/sandbox-pools.js`): its address,
-how its key is sent, and four requests.
-
-### The item
-
-`sandbox:e2b` holds a small record: the API key, and the templates the
-person wants offered, each an id and a name. The key is the provider's whole
-account, which is why the item is handed only to boxes approved for the
-vault that ask for it (`accepts` names `sandboxes`), held there in memory
-only, and never reported. The templates are listed by the person because
-the provider's list is every template on the account and only some are
-built to enrol. A deposit is kept whole or refused saying which part is
-not right: a template id the provider could not have, more than twelve, a
-name past sixty characters, or a key that is not one.
-
-### A template that enrols
-
-A sandbox is a machine only if something in it joins the fleet. The driver
-starts the template with two variables, `FLEETWRIGHT_TICKET` and
-`FLEETWRIGHT_COORDINATOR`, and expects the template to run the fleet's own
-installer and `fleetwright-vm-join` with them at start, as a VM image does
-from its boot data. **Building that template is not automated and has not
-been done**: this step is the driver, and the doc says what a template must
-do. Until one exists the driver makes a sandbox that sits there until its
-timeout, which the phone shows as a machine that never joined.
-
-### What the driver does
-
-- **Report**: for each `sandbox:<provider>` item a box holds, whether the
-  provider answered, the templates as images, and the sandboxes this fleet
-  made there for that person (found by their own metadata), each as a
-  hypervisor's machine is reported: its state, when it was made and when it
-  ends. The coordinator passes the entry on as a third kind of place,
-  `sandbox`, with the provider's name beside it.
-- **Make**: one request, with the template, the ticket and the
-  coordinator's address in its environment, a timeout of the minutes asked,
-  and metadata naming the fleet's machine and its owner. Sent with an
-  idempotency key made from the ticket, so a retry does not make two.
-- **Extend** and **end**: the provider's timeout and delete. More time
-  sets the end to that many minutes from now, which is how the provider
-  counts it, where a hypervisor's machine has minutes added; the phones say
-  "from now". Restart and resize are refused in words: a sandbox has
-  neither. A box that also holds
-  a pool of the same person's asks the provider even while that pool is out
-  of reach, so a rented machine can always be ended.
-- **Gone when the provider says so.** A machine that enrolled and is no
-  longer among the provider's sandboxes is retired at the box's next look,
-  as a VM its pool no longer has is. A provider that did not answer says
-  nothing about any machine.
-- **Hand the Claude sign-in**: refused in words. A sandbox is given no
-  sign-in after it is made (below).
-
-### Whose sign-in runs there
-
-A machine on somebody else's cloud that runs a session holds whatever that
-session runs on. The fleet's rule for a temporary machine already covers
-it: **it holds its owner's sign-in only**, and a member is never started
-there ([members.md](./members.md), "Where"). An engine is a member's, so no
-engine other than its owner's Claude Code runs there and no API key is ever
-sent there. What it does hold, the provider can read. That is the nature of
-renting a machine, and the page that offers one says so before it is made.
-
-### Off until a person adds a key, and a box is told
-
-A box uses sandbox items only when `FLEETWRIGHT_SANDBOX_PROVIDERS` names the
-provider. With it unset the box does not ask the vault for them, holds none
-and reports none, and no screen offers one. A box needs no hypervisor to
-hold a provider: one that holds only a provider's key looks at it and
-reports it.
-
-## Part three: a machine on a box of your own
-
-Asked for, reading part two: *"why sandbox provider and not our sandboxes we
-built?"*, and then: *"our own with no third party I mean both are okay but I
-feel like allowing to be fully on prem plus third party is the better
-route"*. Part two rents a machine. This makes one from what the fleet
-already has, and neither replaces the other.
-
-### What it is
-
-A fourth place a machine can be made: **a container on a box that is
-already in the fleet**, from the fleet's own machine image. No hypervisor,
-no provider and no key. It is behind the same seam as the other three, so
-to the coordinator and both phones it is one more source of a machine
-image.
-
-| | a VM on your hypervisor | a machine from a sandbox provider | a machine on a box of your own |
-|---|---|---|---|
-| where | your pool or cluster | the provider's cloud | a box you enrolled |
-| what it is | a virtual machine | whatever the provider runs | a rootless Podman container |
-| the credential | a limited token the setup made | an API key | none |
-| the vault item | `hypervisor:<address>` | `sandbox:<provider>` | none |
-| an image | a template the setup built | a template id you list | one, which the box builds from its own release |
-| it enrols | from a ticket in its boot data | from a ticket in its environment | from a ticket in its environment |
-| its life | minutes, extended or ended | the provider's timeout | minutes, kept by the box |
-| who else can read it | nobody | the provider | nobody |
+| where | your pool or cluster | a box you enrolled |
+| what it is | a virtual machine | a rootless Podman container |
+| the credential | a limited token the setup made | none |
+| the vault item | `hypervisor:<address>` | none |
+| an image | a template the setup built | one, which the box builds from its own release |
+| it enrols | from a ticket in its boot data | from a ticket written into its own volume |
+| its life | minutes, extended or ended | minutes, kept by the box |
+| who else can read it | nobody | nobody |
 
 ### What a machine there is
 
@@ -313,22 +222,13 @@ file stands for nothing: a dependency changed there, by another installer
 or by hand, is the same tag and the image is not built again. A release has
 no `node_modules`.
 
-### The same image is the template a provider needs
-
-Part two says a provider's template has to enrol itself and that building
-one was not done. This is that image. Its entrypoint reads the two
-variables the provider driver sets, `FLEETWRIGHT_TICKET` and
-`FLEETWRIGHT_COORDINATOR`, so a template built from the same Containerfile
-at a provider joins the fleet the same way. **That has not been tried
-against a provider**, and a provider's template build is its own tooling,
-not this repository's.
-
 ### Off until the box's operator turns it on
 
-The switch is the one part two has: `FLEETWRIGHT_SANDBOX_PROVIDERS` names
-`own` (beside `e2b`, or alone). With it unset the box makes no machine,
-reports none and builds no image. It also needs Podman on the box, which a
-box that runs sandboxed sessions already has.
+The switch is `own` in `FLEETWRIGHT_SANDBOX_PROVIDERS`, the one value it
+takes in this release. `e2b` there is ignored, and the sidecar says so in a
+line when it starts. With `own` not named the box makes no machine, reports
+none and builds no image. It also needs Podman on the box, which a box that
+runs sandboxed sessions already has.
 
 A box makes these **for the people whose vault it is approved for**, and
 nobody else. Those are the people who already said this box may hold their
@@ -350,7 +250,7 @@ behind the hub's token like every route there.
   the box (`own:<box>`), its one image once that is built, and the machines
   it made for that person, each with its state, when it was made and when
   it ends. The coordinator passes it on as a `sandbox` place marked `own`,
-  which is how a phone knows not to call it rented. A hub or a Podman that
+  and passes on no `sandbox` place that is not. A hub or a Podman that
   could not be asked is reported as not reachable, with why, and never as
   "no machines": the coordinator retires a machine that a reachable place
   no longer lists.
@@ -408,8 +308,8 @@ behind the hub's token like every route there.
   at once whether a machine is its own, where a pool that is down would
   have to be waited out first.
 - **Gone when the box says so.** A machine that enrolled and is no longer
-  among the box's containers is retired at the box's next report, as a
-  provider's sandbox is.
+  among the box's containers is retired at the box's next report, as a VM
+  its pool no longer has is.
 - **Hand the Claude sign-in**: as to a VM the box made, since the box holds
   it and the machine is the box's own.
 
@@ -495,35 +395,30 @@ ticket now goes into the volume as above, which is also better than what
 was meant: it is in nothing Podman keeps of the container. The CI run
 checks that with `podman inspect`.
 
-A machine started from the same image somewhere else, with its ticket in
-its environment (a provider's template), still has it in the environment
-its first process was started with, which root inside can read. It is
-spent the moment the machine enrols and is worth nothing after; a VM's
-ticket sits in its boot data in the same way.
+The image's entrypoint still takes a ticket from its environment, as
+`FLEETWRIGHT_TICKET`, when no join file is there. A machine started from
+the same image that way, by hand or somewhere else, still has the ticket
+in the environment its first process was started with, which root inside
+can read. It is spent the moment the machine enrols and is worth nothing
+after; a VM's ticket sits in its boot data in the same way.
 
 ## Where it shows
 
 - **MCP**: `fleet_member`'s `engines` takes the new models; `fleet_health`
-  prints a machine's API providers; `fleet_status` lists sandbox templates
-  among the machine images, marked as a sandbox provider's, and a box's own
-  image marked as one of the person's own machines; `fleet_budgets` says
-  whether a paid engine needs approval.
+  prints a machine's API providers; `fleet_status` lists a box's own image
+  among the machine images, marked as one of the person's own machines;
+  `fleet_budgets` says whether a paid engine needs approval.
 - **Both phones**: API keys under a member's Credentials, offered for the
   providers its engines name; the OpenCode model field accepts the new
   prefixes and says what each bills to; Approvals' settings gain the
-  switch; Hypervisors, under Machines, offers "Add a sandbox provider" with
-  its key and templates; a sandbox template is among the images, marked as
-  a rented machine that ends on a timer; and a rented machine's page offers
-  more time and end, and nothing a sandbox does not have. A box of your
-  own is drawn apart from a provider's: *One of your machines* where a
-  provider's row says *Sandbox provider*, its machines under *On one of
-  your machines*, never called rented and never said to be readable by
-  anybody else, with why it offers no image yet while it builds one, and
-  with the line that a network, a lab, a restart, a resize and a console
-  need a hypervisor. The same line says, for an hour, that a machine of
-  yours there stopped by itself and how its log ended; neither phone
-  changed for it.
-- **The signing page**: the same two items. A box of your own has no item:
+  switch. A box of your own is a row under Machines › Hypervisors titled
+  with its name and *One of your machines*, its machines under *On one of
+  your machines*, never said to be readable by anybody else, with why it
+  offers no image yet while it builds one, and with the line that a
+  network, a lab, a restart, a resize and a console need a hypervisor. The
+  same line says, for an hour, that a machine of yours there stopped by
+  itself and how its log ended; neither phone changed for it.
+- **The signing page**: the same API keys. A box of your own has no item:
   there is nothing to keep.
 - **The API**: `GET /api/hosts` marks a place, an image and a machine with
   `own` ([openapi.json](../openapi.json)).
@@ -534,9 +429,6 @@ ticket sits in its boot data in the same way.
   what a key may spend. Set that at the provider.
 - **A budget does not see an API key's spending**, as above. The approval
   is the guard, and an approval is one start.
-- **The provider of a sandbox can read what runs in it**, as above.
-- **A sandbox template is trusted to enrol itself and nothing else.** The
-  driver cannot look inside one.
 - **A key in a vault is a copy.** Whoever pasted it still has it.
 - **A machine on a box is a container, not a second computer.** It shares
   the box's kernel. And it is made by whoever the box is approved for, on
@@ -552,14 +444,11 @@ an engine runs on, what a machine is sent), the API-key tests in
 OpenCode, and no engine started for a member with no key on the machine),
 `test/api-engines-coordinator.test.js` (a start cut to a machine's
 providers, the box from before this, the `paid-api` approval and its
-default), the key and sandbox items in `test/vault.test.js` (kept, never
-read back, only to a box that asks for them), `test/sandbox-pools.test.js`
-(the driver against a stand-in for E2B's API: report, make with its
-idempotency key, extend, end, a provider that is down, what is refused in
-words), `test/sandbox-coordinator.test.js` (a template offered as the
-provider's, making one, a member never started there, and the machine gone
-at the box's next look), the three new lines in `test/mcp.test.js` and
-`test/budgets-mcp.test.js`, and `test/api-engines-in-apps.test.js`.
+default), the key items in `test/vault.test.js` (kept, never read back,
+only to a box that asks for them; and a `sandbox:` item kept before this
+release, which can be forgotten, is not kept anew and is given to no box),
+the new lines in `test/mcp.test.js` and `test/budgets-mcp.test.js`, and
+`test/api-engines-in-apps.test.js`.
 
 For a machine on a box of your own: `test/machines.test.js` (the hub: the
 build from either shape of release, in the background and never waited
@@ -573,8 +462,8 @@ offered once built, the sign-in sealed to the machine's key and to no
 other, a stopped machine said on its owner's place and nobody else's, a
 hub that cannot be asked, and its place behind the one seam), `test/machine-image.test.js`
 (the entrypoint run for real against stand-ins for the hub and the
-sidecar), the fourth test in `test/sandbox-coordinator.test.js` (marked
-`own`, named for the box, why it has no image yet, retired at the box's
-next look and not when the box could not look), and the on-box case in
+sidecar), `test/own-coordinator.test.js` (marked `own`, named for the box,
+why it has no image yet, retired at the box's next look and not when the
+box could not look), and the on-box case in
 `test/mcp.test.js`. And `test/cgroup-memory.test.js` for the memory a hub
 under a limit may still take.
