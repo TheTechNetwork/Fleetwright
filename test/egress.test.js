@@ -183,6 +183,7 @@ case "$1" in
       esac
       prev=$a
     done
+    [ -f "${dir}/c-$name.label" ] && { echo "Error: creating container storage: the container name \"$name\" is already in use" >&2; exit 125; }
     echo "$label" > "${dir}/c-$name.label"
     exit 0 ;;
   rm) rm -f "${dir}/c-$last.label"; exit 0 ;;
@@ -359,4 +360,66 @@ test('with egress open, nothing is asked of podman at all', async (t) => {
   const r = await ensureEgress(s.cfg({ sandboxEgress: 'open' }), 'fleet:eli@example.com');
   assert.deepEqual(r, { ok: true });
   assert.deepEqual(s.calls(), []);
+});
+
+// RESTORING A PERSON'S SESSIONS AT BOOT puts their proxy up once (protocol
+// 25). Worked out per session, their list grew with each one brought back,
+// so the proxy was replaced once a session and each replacement cut the
+// tunnels of the ones restored before it. Two of Eli's sessions, on two
+// engines, brought back after a reboot that asked for it: one proxy started,
+// none replaced, and both engines' hosts on it.
+test('restoring a person’s sessions at boot starts their proxy once, with every one of their engines on it', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const s = stubPodman(t);
+  const cfg = s.cfg({
+    sandbox: true, sandboxHookSocket: false, claudeBin: 'claude', remoteControl: false, skipPermissions: true,
+    sandboxImage: 'localhost/fleetwright-session:latest', sandboxMemory: '1g', sandboxCpus: '1', sandboxPidsLimit: '64', sandboxExtraArgs: [], sandboxUserns: 'nomap',
+    workdir: s.dir, maxSessions: 8,
+  });
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const tag = `a2r${process.pid}`;
+  for (const [i, engines] of /** @type {const} */ ([[1, [{ engine: 'codex' }]], [2, [{ engine: 'opencode', model: 'openrouter/model-a' }]]])) {
+    registry.upsert(`${tag}-${i}`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: `00000000-0000-4000-8000-00000000000${i}`, createdBy: 'fleet:eli@example.com', engines: [...engines], engineAt: 0, createdAt: i });
+  }
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  await sm.restore();
+  const runs = s.calls().filter((c) => c.startsWith('run -d') && c.includes(proxyContainerFor('eli@example.com')));
+  assert.equal(runs.length, 1, s.calls().join('\n'));
+  assert.ok(!s.calls().some((c) => c.startsWith('rm -f agent-egress-proxy-')), 'and it was not replaced');
+  const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
+  for (const host of ['chatgpt.com', 'openrouter.ai']) assert.ok(allow.includes(`^${host.replace(/\./g, '\\.')}$`), host);
+});
+
+// TWO FIRST STARTS FOR ONE PERSON AT ONCE: one proxy, and both told where it
+// is. They raced on `podman run --name`, and the second was refused for a
+// name in use (the stub refuses one, as podman does).
+test('two first starts for one person at once start one proxy, and both are answered', async (t) => {
+  const s = stubPodman(t);
+  const [a, b] = await Promise.all([ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: ['chatgpt.com'] }), ensureEgress(s.cfg(), 'eli@example.com', { hosts: ['chatgpt.com'] })]);
+  assert.equal(a.ok && b.ok, true, `${a.message} / ${b.message}`);
+  assert.deepEqual([b.network, b.proxy], [a.network, a.proxy]);
+  assert.equal(s.calls().filter((c) => c.startsWith('run -d')).length, 1, s.calls().join('\n'));
+});
+
+// A SIGN-IN WAITING FOR ITS CODE keeps its way out when a session of the same
+// person starts: the session's list used to be worked out from sessions
+// alone, so a Claude Code session starting while Eli's Codex code waited took
+// chatgpt.com off his proxy and the sign-in failed.
+test('a session that starts while its owner’s sign-in waits keeps that engine’s hosts on their proxy', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const s = stubPodman(t);
+  const cfg = s.cfg({
+    sandbox: true, sandboxHookSocket: false, claudeBin: 'claude', remoteControl: false, skipPermissions: true,
+    sandboxImage: 'localhost/fleetwright-session:latest', sandboxMemory: '1g', sandboxCpus: '1', sandboxPidsLimit: '64', sandboxExtraArgs: [], sandboxUserns: 'nomap',
+    workdir: s.dir, maxSessions: 8,
+  });
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  registry.upsert(`a2s${process.pid}`, { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000009', createdBy: 'fleet:eli@example.com', createdAt: 1 });
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.engineSignins = /** @type {any} */ ({ enginesSigningIn: (/** @type {string} */ o) => (ownerTag(o) === ownerTag('eli@example.com') ? ['codex'] : []) });
+  await sm.restore();
+  const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
+  assert.ok(allow.includes('^chatgpt\\.com$'), allow);
 });

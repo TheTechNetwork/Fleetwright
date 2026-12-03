@@ -362,8 +362,36 @@ export function egressArgs(cfg, route = null) {
  * @param {{ hosts?: readonly string[], keep?: boolean }} [also]
  * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[] }>}
  */
-export async function ensureEgress(cfg, owner = null, { hosts: more = [], keep = false } = {}) {
+export async function ensureEgress(cfg, owner = null, also = {}) {
   if (cfg.sandboxEgress !== 'allowlist') return { ok: true };
+  // ONE AT A TIME FOR ONE PERSON. Two first starts of theirs at once both
+  // found no proxy and both ran `podman run --name` for it, and the second
+  // was refused for a name in use; two with different lists would replace
+  // each other's. Each waits for the one before it, and then finds its work
+  // done or does what is left. Other people's go on beside it.
+  const key = `${cfg.stateDir}\n${ownerTag(owner)}`;
+  const before = ensuring.get(key) ?? Promise.resolve();
+  const mine = before.catch(() => {}).then(() => ensureEgressNow(cfg, owner, also));
+  ensuring.set(key, mine);
+  try {
+    return await mine;
+  } finally {
+    if (ensuring.get(key) === mine) ensuring.delete(key);
+  }
+}
+
+/** Each person's ensureEgress under way, by state directory and tag (ensureEgress). @type {Map<string, Promise<unknown>>} */
+const ensuring = new Map();
+
+/**
+ * ensureEgress's work for one person, once nothing else is doing it for them.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {string|null} owner
+ * @param {{ hosts?: readonly string[], keep?: boolean }} also
+ * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[] }>}
+ */
+async function ensureEgressNow(cfg, owner, { hosts: more = [], keep = false }) {
   const tag = ownerTag(owner);
   const dir = path.join(cfg.stateDir, 'egress', tag);
   const conf = path.join(dir, 'tinyproxy.conf');
@@ -407,7 +435,7 @@ export async function ensureEgress(cfg, owner = null, { hosts: more = [], keep =
     // address (header). It says so when it was not on it, or is not there.
     podman(cfg, ['network', 'disconnect', '-f', leg.network, PROXY_CONTAINER]);
   }
-  const started = podman(cfg, [
+  const run = () => podman(cfg, [
     'run', '-d', '--name', container,
     '--label', `${CONFIG_LABEL}=${digest}`,
     // This person's internal network, at the address their sessions are
@@ -421,6 +449,17 @@ export async function ensureEgress(cfg, owner = null, { hosts: more = [], keep =
     '-v', `${allow}:/etc/tinyproxy/allow.list:ro`,
     cfg.sandboxEgressImage,
   ]);
+  let started = run();
+  // THE NAME IN USE: another process for this person (another hub, or one
+  // from before this one restarted) started it first. Theirs is kept when
+  // it is the one this config describes; otherwise it goes, and this one is
+  // started in its place.
+  if (started.status !== 0 && /already in use/i.test(started.stderr)) {
+    const now = podman(cfg, ['container', 'inspect', '--format', `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}`, container]);
+    if (now.status === 0 && now.stdout.trim() === `true|${digest}`) return { ok: true, ...route, hosts };
+    podman(cfg, ['rm', '-f', container]);
+    started = run();
+  }
   if (started.status !== 0) {
     return { ok: false, message: `could not start the egress proxy for ${leg.network}: ${started.stderr.trim().slice(0, 300)}` };
   }

@@ -177,7 +177,7 @@ function after(ms, value) {
  *   `volume` is the engine home the sign-in is in; an entry written before it was kept has none.
  *   `unheard` is an attempt, begun then, whose ending the runner did not say and the home has not yet been asked about (#ask)
  *   `word` is the attempt's own, which a sign-in it made has beside it (#ask); a mark written before attempts had one has none
- * @typedef {{ key: string, member: string, engine: string, volume: string, by: string|null, box: string, startedAt: number, expiresAt: number, word: string,
+ * @typedef {{ key: string, member: string, engine: string, volume: string, account: string, by: string|null, box: string, startedAt: number, expiresAt: number, word: string,
  *   url: string|null, code: string|null, child: any, stopped: 'cancelled'|'lost'|'removed'|null, over: boolean,
  *   first: Promise<Record<string, any>>, ended: Promise<void>, end: (state: string) => void, timers: any[] }} Attempt
  *   `end` writes down how it ended and lets go of everything it held, whatever state it is in (#run)
@@ -837,7 +837,7 @@ export class EngineSignins {
     const startedAt = this.now();
     /** @type {Attempt} */
     const attempt = {
-      key: a.key, member: a.member, engine: a.engine, volume: a.volume, by: a.by, box: a.box, startedAt, expiresAt: startedAt + this.capMs,
+      key: a.key, member: a.member, engine: a.engine, volume: a.volume, account: a.account, by: a.by, box: a.box, startedAt, expiresAt: startedAt + this.capMs,
       // THIS ATTEMPT'S OWN WORD: what a sign-in it makes will have beside
       // it, and what tells that sign-in from any other file in the home (#ask).
       word: randomBytes(16).toString('hex'),
@@ -1181,6 +1181,20 @@ export class EngineSignins {
     } finally {
       this.signingOut.delete(a.key);
     }
+  }
+
+  /**
+   * The engines whose sign-ins are out right now for whoever's sessions run
+   * as `owner` (an actor or an account): what their egress proxy must keep
+   * letting through while a code waits, whatever their sessions run
+   * (sessions.js, #engineHosts). Memory only, as the attempts are.
+   *
+   * @param {unknown} owner
+   * @returns {string[]}
+   */
+  enginesSigningIn(owner) {
+    const tag = ownerTag(owner);
+    return [...this.attempts.values()].filter((a) => !a.over && ownerTag(a.account) === tag).map((a) => a.engine);
   }
 
   // ── What the box itself notices, and what it reports ─────────────────────

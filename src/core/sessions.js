@@ -112,8 +112,9 @@ export class SessionManager {
     this.turnsWaiting = new Map();
     // The sign-ins made on this box, so that one a session finds ended stops
     // being reported as signed in (engine-signin.js, ended). Set by whoever
-    // wires the hub; null is a box that keeps none.
-    /** @type {{ ended: (member: unknown, engine: unknown) => boolean }|null} */
+    // wires the hub; null is a box that keeps none. And which engines are
+    // being signed in for whom, whose hosts an owner's proxy keeps (#engineHosts).
+    /** @type {{ ended: (member: unknown, engine: unknown) => boolean, enginesSigningIn?: (owner: unknown) => string[] }|null} */
     this.engineSignins = null;
     // How full an UNSANDBOXED session's window is, read off the transcript the
     // SessionStart hook named, when the file has changed since the last ask. A
@@ -639,7 +640,8 @@ export class SessionManager {
    * of every session of theirs running on this box, and `also`, the one
    * being started or resumed. What their proxy's list carries beside
    * the box's own (egress.js, ensureEgress), so starting a Claude Code
-   * session does not take chatgpt.com away from their Codex session.
+   * session does not take chatgpt.com away from their Codex session, nor
+   * from a Codex sign-in of theirs that is waiting for its code.
    *
    * @param {string|null} owner @param {Array<{ engine: string, model?: string }>|null} also
    * @returns {string[]}
@@ -649,7 +651,10 @@ export class SessionManager {
     const theirs = this.registry.list()
       .filter((r) => r.status === 'running' && ownerTag(r.createdBy ?? null) === tag)
       .flatMap((r) => r.engines ?? []);
-    return hostsFor([...theirs, ...(also ?? [])]);
+    // AND A SIGN-IN OF THEIRS THAT IS OUT: a code waiting at OpenAI must not
+    // lose its way out because a session started meanwhile (engine-signin.js).
+    const signingIn = this.engineSignins?.enginesSigningIn?.(owner) ?? [];
+    return hostsFor([...theirs, ...(also ?? []), ...signingIn]);
   }
 
   /**
@@ -1738,7 +1743,13 @@ export class SessionManager {
       try {
         // Its owner's way out first, as a launch does: after an upgrade from
         // one shared network, that person's network may not exist yet.
-        const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null, { hosts: this.#engineHosts(rec.createdBy ?? null, rec.engines ?? null) }) : null;
+        //
+        // ITS LIST FROM EVERY SESSION OF THEIRS BEING BROUGHT BACK, not only
+        // the ones already back: worked out per session, it grew with each
+        // one restored, so their proxy was replaced once a session and each
+        // replacement cut the tunnels of the ones restored before it.
+        const theirs = candidates.filter((c) => ownerTag(c.createdBy ?? null) === ownerTag(rec.createdBy ?? null)).flatMap((c) => c.engines ?? []);
+        const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null, { hosts: this.#engineHosts(rec.createdBy ?? null, theirs) }) : null;
         if (way && !way.ok) {
           this.registry.upsert(rec.name, { status: 'error', resumeOnBoot: false, detail: `restore failed: ${way.message}` });
           skipped.push({ name: rec.name, why: way.message ?? 'egress setup failed' });
