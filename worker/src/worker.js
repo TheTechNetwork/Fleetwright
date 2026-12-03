@@ -4601,17 +4601,22 @@ const OPENAPI = JSON.stringify({
                             "type": "object",
                             "required": [
                               "depth",
+                              "engines",
                               "mode",
                               "perDay",
                               "tree"
                             ],
                             "additionalProperties": false,
-                            "description": "Protocol 26: on a grant for a session to start sessions of its own, signed with the rest (docs/signed-intents.md): the tree, how deep its sessions may go below the person's own (at most 3), how many it may start in a UTC day (at most 50), and the mode they run in. Its verbs are `start`, `peek` and `stop`, its hosts `[\"*\"]`, its match `{}`, and it names one member at most. It lasts seven days at most.",
+                            "description": "Protocol 26: on a grant for a session to start sessions of its own, signed with the rest (docs/signed-intents.md): the tree, how deep its sessions may go below the person's own (at most 3), how many it may start in a UTC day (at most 50), the mode they run in, and the engines line the phone read from `GET /api/spawning` when it signed (`engines`, an empty string for none set, which is Claude Code alone): no session it starts runs on anything that line does not name. A grant without it is refused. Its verbs are `start`, `peek` and `stop`, its hosts `[\"*\"]`, its match `{}`, and it names one member at most. It lasts seven days at most.",
                             "properties": {
                               "depth": {
                                 "type": "integer",
                                 "minimum": 1,
                                 "maximum": 3
+                              },
+                              "engines": {
+                                "type": "string",
+                                "maxLength": 300
                               },
                               "mode": {
                                 "type": "string",

@@ -424,10 +424,10 @@ test('what sessions started by sessions run on, set by an admin, survives the Du
   // Node coordinator keeps its state in a file, and the outage this suite
   // exists for lived in exactly that gap. Last, because it restarts workerd.
   const auth = { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' };
-  const set = await fetch(`${origin}/api/spawning`, { method: 'PUT', headers: auth, body: JSON.stringify({ engines: 'claude-code,codex=gpt-5.1-codex' }) });
+  const set = await fetch(`${origin}/api/spawning`, { method: 'PUT', headers: auth, body: JSON.stringify({ engines: 'claude-code,codex=house-model' }) });
   assert.equal(set.status, 200, await set.clone().text());
   await worker.stop();
   await boot();
   const read = await fetch(`${origin}/api/spawning`, { headers: auth }).then((r) => r.json());
-  assert.deepEqual([read.ok, read.engines, read.text], [true, 'claude-code,codex=gpt-5.1-codex', 'Sessions started by sessions run on Claude Code, then Codex (gpt-5.1-codex).']);
+  assert.deepEqual([read.ok, read.engines, read.text], [true, 'claude-code,codex=house-model', 'Sessions started by sessions run on Claude Code, then Codex (house-model).']);
 });

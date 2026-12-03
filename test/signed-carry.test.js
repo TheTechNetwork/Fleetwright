@@ -442,7 +442,7 @@ test('a grant to start sessions is carried only for its own tree, and has an all
     return { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid };
   };
   const tree = (/** @type {number} */ i) => `tree-${String(i).padStart(16, '0')}`;
-  const spawnOf = (/** @type {number} */ i) => ({ spawn: { tree: tree(i), depth: 3, perDay: 20, mode: 'safe' } });
+  const spawnOf = (/** @type {number} */ i) => ({ spawn: { tree: tree(i), depth: 3, perDay: 20, mode: 'safe', engines: '' } });
   // An MCP client's grant, and a live spawn grant that runs out sooner.
   const mcp = await signed({ expires: Date.now() + 5 * 86_400_000 });
   const spawned = await signed(spawnOf(0));
