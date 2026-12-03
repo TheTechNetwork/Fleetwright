@@ -97,6 +97,17 @@ when that version is cut.
   on a phone, the phone first says what happens to it:** where it is kept, who
   it is used for, who could read it, and how to take it back. Once on each
   phone for each engine. Nothing changes on the fleet or the machines.
+- **A session can start sessions of its own, if you let it.** Turn on Let it
+  start sessions in New session, on a machine that runs sessions in a
+  container, and that session can start, read and stop sessions of its own,
+  three deep at most and up to the number a day you pick, for a day or a week.
+  They run as it does, and on the engines an admin sets under You ›
+  Organization › Sessions started by sessions, or that a machine's admins
+  set on its page, which wins on that machine. The leave you give carries
+  the engines an admin had set when you gave it, and a later change can
+  only narrow it. You › Delegations lists each grant with Revoke. The
+  fleet and the machines need the new release; a machine that has not
+  updated says so and is not offered.
 
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or

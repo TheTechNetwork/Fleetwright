@@ -415,6 +415,23 @@ Its creator is the member's account, so `startedBy` is what lets the person
 who asked see it, stop it and open its ports, and the member's id is what
 lets its managers.
 
+**A session as a member may start sessions as that member, if the person
+who started it let it** ([session-trees.md](./session-trees.md), protocol
+26). The spawn grant the phone signs with that start names the member in
+`members`, and only that one. Every session in the tree then runs as the
+member, on the member's sign-ins, and none can name another: the session
+asks with no member at all, and the fleet starts the child as the grant's
+member. The box takes a child under such a grant only as exactly that
+member, never as the person and never as another. Each child is a member
+start like any other, through every check above: the coordinator's, the
+box's against the minter's list, and the grant's own member gap. Whose it is, for the fleet, is the person who
+started the first one (`startedBy`). A member's child runs only on
+engines the grant was signed with, which is what an admin had set for
+sessions started by sessions when the phone signed, or Claude Code alone
+where nothing was set, and only on the member's own among them, narrowed
+again by a machine's own setting. A member whose engines share none of
+them gets no child.
+
 **Protocol 19.** A host older than 19 is refused a member start. It would
 ignore `member` and run the session on the requester's account, which is the
 one outcome this must never have.
