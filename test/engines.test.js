@@ -429,3 +429,35 @@ test('a session that names no engines is Claude Code’s as it always was: its t
   assert.equal(registry.get('job')?.status, 'running');
   assert.deepEqual(handed, []);
 });
+
+// `boxengines` ON THE BOX (protocol 25): what reaches the command line, and
+// what the command keeps. The regressions: "" (turn nothing off) dropped on
+// the way, so a box could never turn an engine back on; a list left out of a
+// write cleared; and a reply without the lists a switch is drawn from.
+test('boxengines reads, replaces one list and leaves the other, and "" turns everything back on', async (t) => {
+  const { toCommandLine } = await import('../src/fleet/host/sidecar.js');
+  const { dispatch } = await import('../src/adapters/commands.js');
+  const line = (/** @type {Record<string, string>} */ params) => toCommandLine({ verb: 'boxengines', params, actor: 'eli@example.com' });
+  assert.equal(line({}), '/boxengines');
+  assert.equal(line({ engines: 'codex' }), '/boxengines --engines=codex');
+  assert.equal(line({ engines: '', providers: 'openrouter,ai-gateway' }), '/boxengines --engines= --providers=openrouter,ai-gateway');
+
+  const stateDir = mkdtempSync(path.join(os.tmpdir(), 'boxengines-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const cfg = { stateDir, sandbox: true, sandboxHookSocket: true, sandboxImage: 'ghcr.io/thetechnetwork/fleetwright-session:engines', sandboxImagePinned: false, engines: [], apiProviders: [], loginEnabled: false };
+  const run = async (/** @type {string} */ l) => /** @type {any} */ (await dispatch(/** @type {any} */ ({ cfg }), l));
+  const read = await run('/boxengines');
+  assert.deepEqual([read.ok, read.enginesOff, read.apiProvidersOff], [true, [], []]);
+  assert.equal(read.text, 'No engine is turned off here. No API provider is turned off.\nNew sessions here run Claude Code, Codex, OpenCode. Running sessions keep what they started with.');
+  const off = await run(line({ engines: 'codex', providers: 'openrouter' }));
+  assert.deepEqual([off.ok, off.enginesOff, off.apiProvidersOff], [true, ['codex'], ['openrouter']]);
+  assert.deepEqual(boxEngines(cfg), ['claude-code', 'opencode']);
+  assert.equal(readFileSync(path.join(stateDir, 'engines-off'), 'utf8'), 'codex\n');
+  // Only engines given: the providers stay off.
+  const back = await run(line({ engines: '' }));
+  assert.deepEqual([back.enginesOff, back.apiProvidersOff], [[], ['openrouter']]);
+  assert.deepEqual(boxEngines(cfg), ['claude-code', 'codex', 'opencode']);
+  // Held to the names there are, from any surface that types the command.
+  const bad = await run('/boxengines --engines=claude-code');
+  assert.deepEqual([bad.ok, bad.enginesOff], [false, []]);
+});

@@ -6,10 +6,10 @@
 // coordinator asks what a box runs and believes the answer; the session
 // asks for a sign-in and is answered for its own member and nobody else.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { ENGINES, ENGINE_IDS, DEFAULT_ENGINE, HANDS_ON, IMAGE_ENGINES, API_PROVIDER_IDS, API_KEY_ITEMS, API_PROVIDERS, providerOf, credentialOf, turnWords } from '../fleet/protocol/engines.js';
+import { ENGINES, ENGINE_IDS, DEFAULT_ENGINE, HANDS_ON, IMAGE_ENGINES, ENGINES_OFF_RE, PROVIDERS_OFF_RE, API_PROVIDER_IDS, API_KEY_ITEMS, API_PROVIDERS, providerOf, credentialOf, turnWords } from '../fleet/protocol/engines.js';
 import { ENGINE_ITEMS, vaultEngineItem, keepEngineItem } from './vault-store.js';
 import { emailFromActor } from './accounts.js';
 import { RESULT_FILE } from '../fleet/protocol/tasks.js';
@@ -158,6 +158,42 @@ export function boxEngines(cfg) {
  */
 export function boxApiProviders(cfg) {
   return engineReport(cfg).apiProviders;
+}
+
+/**
+ * Turn engines and API providers off on this box, or back on (`boxengines`,
+ * v25): each list given replaces what is off of its kind, `""` turning
+ * nothing off, and a list left out (undefined) is left as it was. Written
+ * beside `sandbox-variant`, 0644, and renamed into place, so a box that loses
+ * power mid-write has the old list or the new one.
+ *
+ * Held to the protocol's own patterns (engines.js ENGINES_OFF_RE,
+ * PROVIDERS_OFF_RE) here too: the command line is reachable from more than
+ * the sidecar.
+ *
+ * @param {{ stateDir?: string }} cfg
+ * @param {{ engines?: string, providers?: string }} lists
+ * @returns {{ ok: true } | { ok: false, message: string }}
+ */
+export function writeOffLists(cfg, lists) {
+  for (const [given, re, file, kind] of /** @type {const} */ ([
+    [lists.engines, ENGINES_OFF_RE, ENGINES_OFF_FILE, 'codex and opencode'],
+    [lists.providers, PROVIDERS_OFF_RE, PROVIDERS_OFF_FILE, API_PROVIDER_IDS.join(' and ')],
+  ])) {
+    if (given === undefined) continue;
+    if (typeof given !== 'string' || !re.test(given)) return { ok: false, message: `"${String(given).slice(0, 40)}" is not a comma list of ${kind}, or nothing.` };
+    if (!cfg.stateDir) return { ok: false, message: 'this machine has no state directory to keep the setting in.' };
+    const at = path.join(cfg.stateDir, file);
+    const tmp = `${at}.tmp`;
+    try {
+      writeFileSync(tmp, given ? `${given}\n` : '', { mode: 0o644 });
+      renameSync(tmp, at);
+    } catch (e) {
+      try { unlinkSync(tmp); } catch { /* nothing to clean up */ }
+      return { ok: false, message: `could not write ${at}: ${/** @type {Error} */ (e).message}` };
+    }
+  }
+  return { ok: true };
 }
 
 /**

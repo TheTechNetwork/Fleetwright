@@ -118,7 +118,8 @@
  *   `/upgrade --held` refused because it changed, so a phone can ask again
  */
 
-import { DEFAULT_ENGINE, decodeEngines } from '../fleet/protocol/engines.js';
+import { DEFAULT_ENGINE, ENGINES, API_PROVIDERS, decodeEngines } from '../fleet/protocol/engines.js';
+import { engineReport, writeOffLists } from '../core/engine-box.js';
 import { roomOf } from '../core/capacity.js';
 import { describe } from '../core/login.js';
 import { seal, SEAL_KEY_RE, SETUP_TOKEN_AAD } from '../fleet/seal.js';
@@ -1273,6 +1274,51 @@ export const COMMANDS = {
         // waiting belongs and where there is already a message about it.
         text: r.ok ? `${r.message}\nThe image is fetched when the next session needs it, which takes a few minutes the first time.` : r.message,
         sandbox: describe(),
+      };
+    },
+  },
+
+  // WHICH ENGINES THIS BOX'S ADMINS TURNED OFF (v25, docs/engines.md). The
+  // image decides what can run; this narrows it. Who may change it is the
+  // coordinator's to check, from who administers the box, as for `sandbox`.
+  boxengines: {
+    usage: '/boxengines [--engines=codex,opencode] [--providers=openrouter,ai-gateway]',
+    short: 'Which engines and API providers this box turns off',
+    help:
+      'Ask with no argument to see what is turned off. `--engines=` with a comma list of codex and opencode ' +
+      'replaces the engines turned off, and `--providers=` with openrouter and ai-gateway the API providers; ' +
+      'either with nothing after the = turns none off. A list left out is left as it was. What a box can run ' +
+      'at all is its image’s (`/sandbox`).',
+    run: (ctx, args, _flags, values) => {
+      // `--engines=codex` arrives as a value; `--engines=`, which turns none
+      // off, has nothing after the = for parse() to call a value and arrives
+      // as an argument, read here.
+      /** @type {{ engines?: string, providers?: string }} */
+      const lists = {};
+      for (const key of /** @type {const} */ (['engines', 'providers'])) if (values?.has(key)) lists[key] = String(values.get(key));
+      for (const arg of args) {
+        const m = /^--(engines|providers)=$/.exec(String(arg));
+        if (!m) return { ok: false, text: `"${String(arg).slice(0, 40)}" is not --engines= or --providers=. Nothing was changed.` };
+        lists[/** @type {'engines'|'providers'} */ (m[1])] = '';
+      }
+      const asked = lists.engines !== undefined || lists.providers !== undefined;
+      const wrote = asked ? writeOffLists(ctx.cfg, lists) : /** @type {{ ok: true }} */ ({ ok: true });
+      const r = engineReport(ctx.cfg);
+      const off = { enginesOff: r.enginesOff ?? [], apiProvidersOff: r.apiProvidersOff ?? [] };
+      if (wrote.ok === false) return { ok: false, text: `${wrote.message} Nothing was changed.`, ...off };
+      // CANNOT TELL IS SAID, never "nothing is off".
+      if (r.enginesOff === null || r.apiProvidersOff === null) {
+        return { ok: false, text: 'This box cannot read what its admins turned off, so it runs Claude Code alone until it can. Its operator looks at engines-off and providers-off in its state directory.', ...off };
+      }
+      const names = (/** @type {string[]} */ ids) => ids.map((id) => ENGINES[/** @type {keyof typeof ENGINES} */ (id)]?.says ?? API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (id)]?.says ?? id).join(' and ');
+      const runs = (r.engines ?? []).map((id) => ENGINES[/** @type {keyof typeof ENGINES} */ (id)]?.says ?? id).join(', ');
+      return {
+        ok: true,
+        text:
+          `${off.enginesOff.length ? `Turned off here: ${names(off.enginesOff)}.` : 'No engine is turned off here.'} ` +
+          `${off.apiProvidersOff.length ? `API providers turned off: ${names(off.apiProvidersOff)}.` : 'No API provider is turned off.'}\n` +
+          `New sessions here run ${runs}. Running sessions keep what they started with.`,
+        ...off,
       };
     },
   },

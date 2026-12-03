@@ -341,6 +341,10 @@ const CAPABILITY_VERBS = new Set([
   'start',
   'resume',
   'stop',
+  // What this box runs (v25): the image decides which engines it can run,
+  // and its admins turn some off. Either changes `engines` in the next frame.
+  'sandbox',
+  'boxengines',
 ]);
 
 /**
@@ -2164,6 +2168,9 @@ export class Sidecar {
         // channel beside it: a picker built by parsing the sentence breaks the
         // first time somebody improves the wording.
         ...(r.sandbox ? { sandbox: r.sandbox } : {}),
+        // What a box's admins turned off (`boxengines`, v25), as data, for
+        // the same reason: a switch is drawn from the list, not the sentence.
+        ...(Array.isArray(r.enginesOff) && Array.isArray(r.apiProvidersOff) ? { enginesOff: r.enginesOff, apiProvidersOff: r.apiProvidersOff } : {}),
         // What a runner repository check found, as data — public, installed,
         // which platforms — so the app draws three answers rather than parsing
         // one sentence, and the coordinator saves the name GitHub spells.
@@ -4027,6 +4034,15 @@ export function toCommandLine({ verb, params, actor }) {
       return p.to ? `/channel ${p.to}` : '/channel';
     case 'sandbox':
       return p.to ? `/sandbox ${p.to}` : '/sandbox';
+    // Two lists of names and commas, each held by the protocol to a pattern
+    // of the names there are (engines.js ENGINES_OFF_RE, PROVIDERS_OFF_RE),
+    // so neither holds a space or can become a second flag. "" IS A VALUE,
+    // turning nothing off, so each goes as `--x=` with whatever it is, and a
+    // list left out of the intent is left out of the line.
+    case 'boxengines':
+      return ['/boxengines', p.engines !== undefined ? `--engines=${p.engines}` : null, p.providers !== undefined ? `--providers=${p.providers}` : null]
+        .filter(Boolean)
+        .join(' ');
     // `+gpu` / `-gpu`, so one command expresses both and a bare word never has
     // to mean one of them. Both are `name`-typed, so neither can carry a space
     // or become a second flag.
