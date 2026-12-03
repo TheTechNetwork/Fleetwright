@@ -186,11 +186,11 @@ export class Delegations {
    * Every live spawn grant, for the spawn record to keep its counts and roots
    * to (org-spawning.js): what it holds of a grant that went goes with it.
    *
-   * @returns {Array<{ id: string, tree: string }>}
+   * @returns {Array<{ person: string, id: string, tree: string }>}
    */
   liveSpawns() {
     this.#sweep();
-    return [...this.byPerson.values()].flat().flatMap((d) => (d.grant.spawn ? [{ id: d.grant.id, tree: d.grant.spawn.tree }] : []));
+    return [...this.byPerson].flatMap(([person, list]) => list.flatMap((d) => (d.grant.spawn ? [{ person, id: d.grant.id, tree: d.grant.spawn.tree }] : [])));
   }
 
   /**
