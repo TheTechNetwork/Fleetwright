@@ -383,6 +383,45 @@ Do not copy the key file to another machine. Two boxes with one identity is the
 problem this replaced — the whole point is that they are distinguishable and
 revocable one at a time.
 
+## A session asking the fleet
+
+Since protocol 26 a session its person let start sessions asks the fleet
+through its own box ([session-trees.md](./session-trees.md)), and the
+sidecar is the hop between the hub and the coordinator. It opens no port
+for it, and nor does the hub.
+
+```
+session  POST /internal/fleet { op, params }       its own hook socket; the hub holds it up to 130 s
+sidecar  GET  /api/session-asks?wait=<ms>         the hub's loopback, held at most 25 s → { ok, asks }
+sidecar  → coordinator { kind: 'sessionask', id, hostId, session, tree, depth, op, params }
+         ← coordinator { kind: 'sessionanswer', id, ok, text, error?, started?, sessions?, lines? }
+sidecar  POST /api/session-asks { id, answer }      back to the hub, for the session that asked
+```
+
+`session`, `tree` and `depth` are the hub's record of the session that
+asked, never anything in its body, and the sidecar holds each to its shape
+again before it leaves the box. It starts collecting at the first health
+read that says sessions here may start sessions, and stops when the hub
+has no such route. It waits up to 120 s for the answer, then tells the
+session it is not known whether that was done; not connected, it says
+nothing was sent. An ask the sidecar never collects is answered that way
+by the hub after 20 s. Answers are matched by id, as `minted` and
+`decided` are.
+
+**What it holds a tree to, whatever its signature mode.** A start that
+carries `tree`, `treeDepth` or `treeParent` runs only where sessions are
+contained with their own hook sockets, only over the person's own
+signature or the grant they signed for that tree, and within the box's own
+count of that grant's children today. That count is `spawn-count.json`,
+0600, in this process's state directory beside its key, keyed by the
+grant's signer and id, written before the start runs and read at boot; a
+file that cannot be read refuses every child. A `peek` or `stop` under such
+a grant reaches only a session the hub's record puts in that tree. Where
+the box's admins set what sessions started by sessions run on
+(`/boxengines --spawn-engines=`), a child runs on that, whatever the start
+carried. The coordinator checks none of the signatures, so these checks are
+the guarantee ([security.md](./security.md), §4.1).
+
 ## Still to build
 
 - **Verifying the rootless mapping.** The fleet deploys rootless podman

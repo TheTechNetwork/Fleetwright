@@ -1100,6 +1100,68 @@ all of that after every answer (`src/mcp/server.js`); a phone or a box from
 before this round, which draws or takes what the newer ones refuse; and a
 pasted item, which is a vault item like any other.
 
+**Sessions that start sessions (protocol 26), and what they add to this
+bound** ([session-trees.md](./session-trees.md); §9-G17). A person may let
+one session start sessions of its own: the phone signs the start with a
+`tree` and a **spawn grant**, a delegation whose signed `spawn` names that
+tree, a depth of at most three, a count a day of at most fifty and a mode,
+for seven days at most. The session asks its own box over its hook socket,
+and the coordinator starts each child under the grant.
+
+**Who enforces what, said plainly: the coordinator enforces depth, the
+fleet-wide daily count and the model; the box enforces seven days, mode,
+its own daily count, members and tree scope.** The coordinator checks no
+signature: it holds the request to the shape of a grant in the person's
+name for the tree, and keeps grants it never verified. So the box's checks
+are the guarantee, and a box makes them **whatever its signature mode**,
+`off` included: a start that carries a tree, a depth or a parent is taken
+only over the person's own signature, or the spawn grant for that tree
+(for a root, also a placed grant that signs `tree`), verified against the
+minter's list, holding for seven days, in its tree, mode and member, and
+no deeper than it says; only where sessions are contained with their own
+hook sockets; and within the box's own count of that grant's children
+today, kept on disk under the signer and the grant's id, so a restart is
+not a new day. A `peek` or `stop` under the grant reaches only a session
+the box's own record puts in that tree. What a child runs on is the
+machine's own admins' setting where they set one, which the box applies
+itself over whatever arrived; the fleet-wide setting is the coordinator's
+word alone, since a box cannot tell an admin's from the coordinator's.
+
+- **What a lying coordinator can do**, under a live spawn grant: start up
+  to the grant's `perDay` sessions on each box a UTC day; at any depth the
+  grant allows, because `treeDepth` and `treeParent` are its to write; with
+  any task and title, which the grant does not sign; on any engines, except
+  on a machine whose admins set their own; as the person, **or as the
+  grant's one member**, because a start that names no member is covered by
+  a grant that names one; and read or stop any session of that tree on a
+  box, because the box checks the tree and only the coordinator checks that
+  the target is below the asker. It cannot use the grant in another tree,
+  in another mode, as another member, past seven days, after the minter
+  lists it revoked, or on a box whose sessions are not contained; and it
+  cannot head a new tree, which needs the person's own signature or a
+  placed grant that signs the tree.
+- **What a lying box can do:** under-report its own session's depth, which
+  makes a deeper tree, never a bigger one, because the day's count is held
+  by the coordinator and by every other box. The coordinator takes the
+  deeper of what an ask says and what the box last reported. It believes a
+  box's session to be a person's only where that box may speak for that
+  person at all (`believedCreator`), and answers an ask only from a box
+  that speaks 26 and says its sessions are contained.
+- **A replayed ask.** The coordinator does not tell a repeated ask id from
+  the same box apart, and answers it again. Sending one needs that box's own
+  authenticated connection, and what it starts is held to the grant's day
+  and to 30 asks a minute from a box.
+- **A person's own fleet MCP connection inside a session is outside all of
+  this** (the owner's answer to Q1: left as it is, and said here and in
+  [mcp.md](./mcp.md)). Nothing puts the fleet's MCP into a session, but a
+  person can put their own credential into one, and that session can then
+  `fleet_start` and `fleet_delegate` as them, with their rights: no depth,
+  no daily count, any engines and model, and on a box that takes only what
+  a person signed, under the MCP client's grant of up to a week. The
+  coordinator cannot tell that client is inside a session. The in-session
+  tool this round adds is not that connection: it holds no credential, and
+  reaches only its own box's socket.
+
 ### 4.2 Compromised host (root on the box)
 
 **Bound:** total for that host and everyone who linked on it. Root reads every
@@ -1155,6 +1217,15 @@ lands as the host's unprivileged user **if podman is rootless** — which is the
 correct posture and **UNVERIFIED**: `design.md:§10` records that all hardware
 tests ran as root, so container-root → host-root is the state actually proven.
 See §8 and §9-G4.
+
+**A session its person let start sessions** can also start them, for as
+long as its grant lives: up to the grant's count a day, with tasks of its
+own choosing, as its person or their member, three deep at most, in its
+own mode, and read or stop the sessions below it
+([session-trees.md](./session-trees.md)). That is what the person turned
+on, and each child holds the same bound as its parent. A session nobody
+let start sessions is answered that it was not, by its hook socket, which
+judges by the session's record and not by anything it says.
 
 ### 4.5 Stolen phone
 
@@ -2199,6 +2270,23 @@ there reaches the hosts of any engine one of their sessions runs. A list
 per session would need a network per session; the owner's decision was per
 owner. Open egress, the default, is unchanged.
 
+**G17 — A session's leave to start sessions is held by the box, not by the
+coordinator that carries it.** *Would have violated SEC-COORD-2 for
+protocol 26 if the box had trusted the coordinator for it.* Protocol 26
+lets a session start sessions under a grant its person signed
+([session-trees.md](./session-trees.md)). The coordinator keeps that grant,
+counts its day, places each child and writes its depth and parent, and it
+checks no signature. Had the box taken a tree on the coordinator's word,
+as a box set to `off` takes everything else, a compromised coordinator
+could have started sessions in a person's name without limit. **Correct,
+and built:** a box takes a tree, a child or a read or stop under a spawn
+grant only as §4.1 says, whatever its signature mode, and keeps its own
+count of each grant's children on disk. **What stays:** the bound §4.1
+states for a lying coordinator and a lying box; the fleet-wide setting
+for what children run on is the coordinator's word; and a person's own
+fleet MCP connection put into a session is outside every limit, by the
+owner's decision (Q1).
+
 ### Status
 
 | gap | state |
@@ -2219,6 +2307,7 @@ owner. Open egress, the default, is unchanged.
 | **G14** | **fixed, rotated on upgrade; and a user per box, turned on from the policy screen.** The edge pair's CARP password and the routers' key, kept in their `xenStoreData` where `xo.getAllObjects` shows them to every signed-in user (measured on 5.211.0), are kept in the preferences of the `fleetwright-edge-keys` user, which only an admin reads back (measured); the routers carry a hash of the password and the certificate's pin. The next policy job clears the old fields from every router and rebuilds the edge on the way out's pool with a new password and key, asked or not. The old values stay valid until that rebuild. A session machine's cloud-init drive is readable through Xen Orchestra by any box holding the fleet's token until boot destroys it (measured at Xen Orchestra's check), so it no longer carries the Claude login: the machine asks once enrolled and the box that made it hands it over sealed (`vmlogin`); its ticket lives fifteen minutes, and spent twice it is refused, recorded as `vm.ticket-reused` and the host it let in revoked. Not closed: the ticket itself stays on the drive and cannot be bound to the machine, and the machine's own disk, where the login lands, passes the same check for its life (measured at Xen Orchestra's check, the export not measured). Both reach only boxes the pool's owner approved for it, and a user per box now narrows them to the box that made the machine: a policy apply that names the boxes (`boxes`, sent by both phones where the machine says `box-users`) mints `fleetwright-box-<id>` for each and seals the tokens back; the vault hands `hypervisor:<address>+<box>` to that box alone; a box makes, sweeps and works its own machines and the shared token the ones with no box; a gone box's machines are handed to the first named box or removed by the sweep's own rule before its user goes, a busy one holding that user; and the next apply, once every box has its own item, sets `retireShared`, which hands machines still on the shared user to the first named box and has the phone forget the shared item, the user itself staying for the phone's own sign-in. `test/edge-router.test.js`, `test/xo-setup.test.js`, `test/edge-credentials.test.js`, `test/xo-pools.test.js`, `test/xo-box-users.test.js`, `test/pool-vms-coordinator.test.js`, `test/vm-claude-login.test.js`, `test/vault.test.js`, `test/xo-box-cutover-in-apps.test.js`. |
 | **G15** | **open: bounded and written, the refusal on the phone not built.** §4.10 here; `relay-terms.md` "What the relay can originate" and "A device token is not bound to a fleet"; `push-encryption.md` "What it hides, and what it cannot" and its table. The other two asks in #350 were met when the relay was built: observability is off in `worker/wrangler.relay.toml` and the relay has no Sentry DSN, held by `test/relay.test.js`; and the payload `relay-terms.md` describes (`promptId`, `answers`, the category) is the one `#notify` sends. |
 | **G16** | **built against a recording stand-in for Podman; not measured on a box.** One proxy per owner, `agent-egress-proxy-<tag>` with its settings under `egress/<tag>/`, its list the owner's own, and the hosts an engine reaches added for that owner while one of their running sessions or a sign-in on the box uses it. `test/egress.test.js`: a first start runs the person's own proxy on their network and the default one at a fixed address; two people's sessions go on two networks, each told a proxy of their own, and the second starts nothing of the first's; the hosts an owner's engines reach go on their own proxy's list, and changing it replaces their proxy alone; a session started while its owner's sign-in waits keeps that engine's hosts; two first starts for one person at once start one proxy; a restore at boot starts each person's proxy once, with every one of their engines on it; the hosts given as a function are worked out at the person's turn, and when that throws the answer is a refusal with the reason; and a session the restore refuses adds none of its hosts. No real tinyproxy has run two side by side. |
+| **G17** | **built and tested against stand-ins; not run on a box.** The box holds every start in a tree to what its person signed in every signature mode, refuses without containment, checks the grant's seven days, tree, mode, depth and member, keeps its own day's count in `spawn-count.json` (0600, read at boot, refusing when it cannot be read), applies its own admins' setting for what children run on, and scopes a read or stop to its own record of the tree. `test/session-trees-host.test.js`, `test/session-trees-coordinator.test.js`, `test/intent-signature.test.js`, `test/signed-carry.test.js`. No session has started another on a real box. |
 
 ---
 
@@ -2359,6 +2448,7 @@ a `secret`-typed param appears in `SECRET_FROM`.
 | SEC-LOG-1 | One redaction table; new secret commands added to it |
 | SEC-BUILD-1 | Security-relevant dependencies pinned |
 | SEC-RELAY-1 | The relay can deny and originate, never read; a phone with a key refuses an unsealed notification (G15, not built) |
+| SEC-TREE-1 | A session starts sessions only under its person's spawn grant, which the box checks in every signature mode; the coordinator holds depth, the fleet's day and the model, the box seven days, mode, its own day, members and tree scope (G17) |
 
 ---
 

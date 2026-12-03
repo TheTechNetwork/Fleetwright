@@ -285,6 +285,19 @@ start is (members.md, "Starting as a member"). A member's own session
 delegates onward only where that session has the fleet's MCP connected, and
 then with that person's rights.
 
+**A session can also start sessions of its own, if its person let it**
+([session-trees.md](./session-trees.md), protocol 26). That is not
+`fleet_delegate`: it makes no task record, and the session's box gives it
+`fleet_session_start`, `fleet_session_list`, `fleet_session_read`,
+`fleet_session_stop` and `fleet_session_wait`, and each new session runs as
+the first one runs, under the grant its person signed in New session:
+three deep at most, a number a day, for a day or a week. The two differ in
+whose rights they use. `fleet_delegate` is a person's MCP connection, with
+all of that person's rights and none of a tree's limits, which is why a
+session has it only where somebody put their own connection inside it
+([mcp.md](./mcp.md), "A fleet MCP connection inside a session"). The tree's
+tools carry no credential and reach no further than the grant.
+
 ## Where it shows
 
 ```

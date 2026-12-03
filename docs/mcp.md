@@ -137,6 +137,41 @@ person looks, so the answer is given in the app. A `fleet_start` that needs
 approval comes back refused, with the approval's id and who can give it, and
 goes through when sent again after it is given.
 
+## A fleet MCP connection inside a session
+
+**The tools a session gets for starting sessions are not this server.**
+Since protocol 26 a person may let a session start sessions of its own
+([session-trees.md](./session-trees.md)), and its box gives that session
+five tools of its own, `fleet_session_start`, `fleet_session_list`,
+`fleet_session_read`, `fleet_session_stop` and `fleet_session_wait`, from a
+small server mounted read-only into its container. That server holds no
+fleet credential. It reaches only the session's own hook socket, the box
+says which session asked and in which tree, and the fleet starts children
+under the grant the person signed for that tree: three deep at most, up to
+the number a day the person chose, for a day or a week, on what an admin
+set for sessions started by sessions.
+
+**A person's own connection to this server, put inside a session, has none
+of those limits, and that is left as it is on purpose.** Nothing puts this
+server into a session: the session image registers no fleet server, and the
+box mounts only the tool above. But a person can put their own fleet credential into a
+session, and that session is then an MCP client like any other, acting as
+them with their rights. It can call `fleet_start` and `fleet_delegate` with
+no depth, no daily count and any engines and model, and on a box that
+takes only what a person signed, under the grant they made for an MCP
+client, which lasts a day or a week. The coordinator cannot tell that the
+client is inside a session. The owner was asked whether to close this, for
+instance by leaving `start` out of the phones' MCP grant, and decided to
+leave it and say so here and in [security.md](./security.md). So: do not
+put your fleet credential in a session unless you mean that session to
+act as you, without limit, for as long as the credential and its grant
+last.
+
+`fleet_start` offers `tree`, `treeDepth` and `treeParent` because its
+parameters are made from the verb table. `tree` from an MCP client is
+refused (a session heads a tree only under the grant a phone signs with its
+start), and the other two are the fleet's to write and are removed.
+
 ## What is not exposed, and why that is a policy rather than a lock
 
 ```

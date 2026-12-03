@@ -93,6 +93,15 @@ when that version is cut.
   `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` for them any more. The box does not
   remove the old shared proxy; once no session uses it, `podman rm -f
   agent-egress-proxy` clears it.
+- **A session can start sessions of its own, if you let it.** Turn on Let it
+  start sessions in New session, on a machine that runs sessions in a
+  container, and that session can start, read and stop sessions of its own,
+  three deep at most and up to the number a day you pick, for a day or a week.
+  They run as it does, and on the engines an admin sets under You ›
+  Organization › Sessions started by sessions, or that a machine's admins
+  set on its page, which wins on that machine. You › Delegations lists each
+  grant with Revoke. The fleet and the machines need the new release; a
+  machine that has not updated says so and is not offered.
 
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or

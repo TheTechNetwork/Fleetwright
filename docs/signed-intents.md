@@ -561,7 +561,7 @@ something in their name later, when they are not there to sign it
 
 ```
 agent-fleet/v1/delegation
-<canonical JSON of { actor, expires, hosts, id, issuedAt, match, members?, v: 1, verbs }>
+<canonical JSON of { actor, expires, hosts, id, issuedAt, match, members?, spawn?, v: 1, verbs }>
 ```
 
 - **What it names, all of it signed:** the person, the verbs, the boxes (or
@@ -588,6 +588,24 @@ agent-fleet/v1/delegation
   as the grant carries it, in that order, sorted between `match` and `v` like
   any other key. A phone that names nobody leaves the key out and does not
   send an empty list, which a box from before the field would not check.
+- **And, for a session that may start sessions, which ones** (`spawn`,
+  protocol 26, [session-trees.md](./session-trees.md)):
+  `{ depth, mode, perDay, tree }`, the tree the person's session heads, how
+  deep its sessions may go (1 to 3), how many it may start in a UTC day (1
+  to 50) and in which mode. Signed the way `members` is: left out when
+  absent, so every grant before it is the same bytes, and when present the
+  object with its four keys sorted, between `members` and `v`. A grant that
+  carries it is held to one shape or refused whole: its verbs among
+  `start`, `peek` and `stop`, its boxes exactly `["*"]`, no `match`, at
+  most one member. It covers a `start` only in its tree and mode and no
+  deeper than it says, for seven days at most, and the gap the box quotes
+  says which of those it is not. And a grant **without** `spawn` never
+  covers a start the fleet made for a session's ask (one carrying
+  `treeDepth` or `treeParent`), whatever else it allows, so an MCP client's
+  grant is never spent on a tree. Which of a tree's sessions a `peek` or
+  `stop` may reach is the box's check, by its own record of the session. A
+  box from before 26 rebuilds the bytes without `spawn` and finds the grant
+  badly signed, which is why the coordinator never sends it one.
 - **How a box checks it:** against the same key list it checks a signature with,
   and then whether it covers this intent, to this box, now. A box takes a
   delegation only on an intent with no signature, because what the person
@@ -608,6 +626,14 @@ older one covers replaces it, and a short one (an hour or less) gives way when a
 person's allowance is full. A standing one is never dropped to make room. `send`
 carries, with an intent that would go unsigned, the delegation that covers it
 and runs out soonest, and nothing when none does.
+
+**A spawn grant has an allowance of its own**: eight live ones a person,
+beside the eight others, and it never gives way to make room, because a
+session in its tree would be stranded mid-work. One over seven days is
+refused before it is kept. It is carried only with a request the fleet
+makes for its own tree, and then it is the only grant carried: never with
+anything else a person asks, and a request for the tree never under an MCP
+client's grant ([session-trees.md](./session-trees.md), "The grant").
 
 **Whether a grant names members is part of what it covers; which ones is
 not.** A grant that names members and one that names nobody are two grants,
@@ -647,6 +673,7 @@ they sign intents with, and only once it is listed:
 | Keeping machines ready: making them | `provision` | any | `platform: vm` and the image | a month, signed again daily while kept |
 | Keeping machines ready: ending them | `vmctl` | any | `action: stop` | a month, the same |
 | An MCP client, chosen under You → Delegations | what the MCP tools offer, less `exchange` and `update` | any | nothing, and the members picked when it is made | a day or a week |
+| A session that may start sessions | `start`, `peek`, `stop` | any | nothing; `spawn` names the tree, depth, a day's count and mode | a day or a week |
 
 The phones list every delegation under You → Delegations, with Revoke.
 
