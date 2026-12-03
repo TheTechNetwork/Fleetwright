@@ -166,8 +166,12 @@ test('the image decides which engines a box runs, its operator’s list and its 
       writeFileSync(path.join(cfg.stateDir, 'sandbox-variant'), 'engines\n');
       return cfg;
     })(), { engines: both, enginesImage: both, enginesOff: [], apiProviders: all, apiProvidersOff: [] }],
-    ['an image of the operator’s own is what the operator names, less what is off', box({ sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['opencode'] }, { providers: 'ai-gateway' }),
+    ['an image of the operator’s own is what the operator names, less what is off', box({ sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['opencode'], apiProviders: ['openrouter', 'ai-gateway'] }, { providers: 'ai-gateway' }),
       { engines: ['claude-code', 'opencode'], enginesImage: null, enginesOff: [], apiProviders: ['openrouter'], apiProvidersOff: ['ai-gateway'] }],
+    // There, a provider the operator names none of is none: an image of their
+    // own is not one whose keys this release turns on by itself.
+    ['an image of the operator’s own with no providers named bills to none', box({ sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['opencode'] }),
+      { engines: ['claude-code', 'opencode'], enginesImage: null, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
     ['sessions out of a container run Claude Code alone, whatever the image', box({ sandboxImage: `${GHCR}:engines`, sandbox: false }),
       { engines: ['claude-code'], enginesImage: both, enginesOff: [], apiProviders: [], apiProvidersOff: [] }],
   ];

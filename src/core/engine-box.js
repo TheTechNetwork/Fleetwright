@@ -91,9 +91,11 @@ const named = (list, known) => [...new Set((Array.isArray(list) ? list : []).map
  * for a sign-in, so a Mac, or a box with sessions out of a container, runs
  * Claude Code alone, whatever its image.
  *
- * The API providers an engine may bill to (docs/api-engines.md) are every
- * one there is wherever OpenCode runs, cut to `FLEETWRIGHT_API_PROVIDERS`
- * where named, less what is turned off.
+ * The API providers an engine may bill to (docs/api-engines.md) are, on a
+ * published image, every one there is wherever OpenCode runs, cut to
+ * `FLEETWRIGHT_API_PROVIDERS` where named; on an image of the operator's
+ * own, only the ones that variable names, none when it names none. Less, on
+ * either, what is turned off.
  *
  *   engines          what runs now, Claude Code first, or NULL when what
  *                    is turned off, or which image it is, cannot be read:
@@ -120,9 +122,14 @@ export function engineReport(cfg) {
     const more = cfg.sandbox && cfg.sandboxHookSocket ? carried.filter((e) => !enginesOff.includes(e)) : [];
     engines = [DEFAULT_ENGINE, ...more];
   }
+  // THE OPERATOR'S WORD DECIDES THE PROVIDERS OF AN IMAGE OF THEIR OWN, as
+  // it decides its engines: there, naming none is none, as it always was, so
+  // a key is asked of no vault and handed to no session until they say so.
+  // On a published image every provider is on and the list narrows it.
   const operatorProviders = named(cfg.apiProviders, API_PROVIDER_IDS);
+  const listed = (/** @type {string} */ p) => (image === null ? operatorProviders.includes(p) : !operatorProviders.length || operatorProviders.includes(p));
   const apiProviders = engines?.includes('opencode') && apiProvidersOff !== null
-    ? API_PROVIDER_IDS.filter((p) => (!operatorProviders.length || operatorProviders.includes(p)) && !apiProvidersOff.includes(p))
+    ? API_PROVIDER_IDS.filter((p) => listed(p) && !apiProvidersOff.includes(p))
     : [];
   return {
     engines,

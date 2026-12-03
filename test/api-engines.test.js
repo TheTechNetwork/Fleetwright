@@ -88,9 +88,10 @@ const BOX = { sandbox: true, sandboxHookSocket: true, engines: ['opencode'], api
 test('a box bills to the API providers its operator’s list leaves in, and only on a box that runs OpenCode', () => {
   assert.deepEqual(boxApiProviders(BOX), ['openrouter']);
   assert.deepEqual(boxApiProviders({ ...BOX, apiProviders: [' OpenRouter ', 'acme', 'ai-gateway', 'openrouter'] }), ['openrouter', 'ai-gateway']);
-  // NAMING NONE IS NOT TURNING THEM OFF (protocol 25): the variable narrows,
-  // and a box where OpenCode runs that names no provider offers every one.
-  assert.deepEqual(boxApiProviders({ ...BOX, apiProviders: [] }), ['openrouter', 'ai-gateway']);
+  // On an image of the operator's own (this one names none of ours), naming
+  // no provider is none, as before protocol 25; a published image is
+  // test/engines.test.js's.
+  assert.deepEqual(boxApiProviders({ ...BOX, apiProviders: [] }), []);
   assert.deepEqual(boxApiProviders({ ...BOX, engines: ['codex'] }), [], 'the engine that speaks to them is not here');
   assert.deepEqual(boxApiProviders({ ...BOX, sandboxHookSocket: false }), [], 'no socket, no other engines, no keys');
   // At a limit, the next engine is one this box may bill to, or the one after it.
