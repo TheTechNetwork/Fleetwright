@@ -5,14 +5,15 @@
 //   node scripts/pin-homebrew-install.mjs
 //
 // Renovate moves the commit to the head of Homebrew/install's main
-// (renovate.json, git-refs); this fetches install.sh at that commit and
+// (renovate.json, github-digest); this fetches install.sh at that commit and
 // rewrites the one line that holds its SHA-256, naming the commit it hashed,
 // so a commit moved without this run is a test that says so
 // (test/pin-homebrew-install.test.js). A file bigger than an installer has
-// any reason to be is refused, and so is a commit younger than three days:
-// git-refs carries no dates, so the soak renovate.json keeps for everything
-// else is kept here, from the commit's own date. Set GITHUB_TOKEN to ask
-// GitHub for it past the anonymous rate limit.
+// any reason to be is refused, and so is a commit younger than three days.
+// Renovate already holds the update that long, dating the commit through
+// github-digest, so its pull request should never meet this refusal; it is
+// the second line, from the commit's own date, as pin-xo-installer's is. Set
+// GITHUB_TOKEN to ask GitHub for it past the anonymous rate limit.
 //
 // What this pins runs with an administrator's sudo during a root install on
 // a Mac (offer_homebrew in install.sh). The pull request that moves it says

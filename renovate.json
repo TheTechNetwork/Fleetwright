@@ -223,32 +223,41 @@
       ]
     },
     {
-      "description": "The installer follows the fork's master by commit, and git-refs gives no dates, so it is proposed at once and its soak is kept by scripts/pin-xo-installer.mjs, which refuses a commit younger than three days. Its pull request needs that script run.",
+      "description": "The installer follows the fork's master by commit, read through github-digest, which dates the commit (the custom manager below says why not git-refs), so the soak is Renovate's own: no branch and no pull request until the commit is three days old. scripts/pin-xo-installer.mjs checks the date again before it pins, as the second line. Its pull request needs that script run.",
       "matchDatasources": [
-        "git-refs"
+        "github-digest"
       ],
       "matchDepNames": [
         "xo-installer"
       ],
-      "minimumReleaseAgeBehaviour": "timestamp-optional",
       "prBodyNotes": [
-        "**The files are pinned on this branch by the Renovate pin workflow**, which runs `node scripts/pin-xo-installer.mjs` and commits what it writes: `base` and the SHA-256 of every file the deploy reads at the commit Renovate moved to. CI is red until that commit is here. The script refuses a commit younger than three days, and the workflow tries again each morning. Read what changed upstream before merging: this script is run as root in a VM made with the pool's admin sign-in, and no workflow reads it for you.",
+        "**The files are pinned on this branch by the Renovate pin workflow**, which runs `node scripts/pin-xo-installer.mjs` and commits what it writes: `base` and the SHA-256 of every file the deploy reads at the commit Renovate moved to. CI is red until that commit is here. The three-day soak has passed by the time this pull request exists: Renovate held it until the commit was three days old, and the script checks that again from the commit's own date. Read what changed upstream before merging: this script is run as root in a VM made with the pool's admin sign-in, and no workflow reads it for you.",
         "**What changed upstream:** [{{{currentDigestShort}}}…{{{newDigestShort}}}](https://github.com/00o-sh/XenOrchestraInstallerUpdater/compare/{{{currentDigest}}}...{{{newDigest}}}). The fork has no tags, releases or changelog, so these commits are the whole record."
       ]
     },
     {
-      "description": "Homebrew's installer follows Homebrew/install's main by commit, and git-refs gives no dates, so it is proposed at once and its soak is kept by scripts/pin-homebrew-install.mjs, which refuses a commit younger than three days. Its pull request needs that script run.",
+      "description": "Homebrew's installer follows Homebrew/install's main by commit, read through github-digest, which dates the commit, as the XO installer's is: no branch and no pull request until the commit is three days old, and scripts/pin-homebrew-install.mjs checks the date again before it pins. Its pull request needs that script run.",
       "matchDatasources": [
-        "git-refs"
+        "github-digest"
       ],
       "matchDepNames": [
         "homebrew-install"
       ],
-      "minimumReleaseAgeBehaviour": "timestamp-optional",
       "prBodyNotes": [
-        "**The digest is pinned on this branch by the Renovate pin workflow**, which runs `node scripts/pin-homebrew-install.mjs` and commits what it writes: the SHA-256 of install.sh at the commit Renovate moved to, on the line that names that commit. CI is red until that commit is here. The script refuses a commit younger than three days, and the workflow tries again each morning. Read what changed upstream before merging: this script runs with the admin's sudo during a root install, on any Mac that takes the installer's offer of Homebrew, and no workflow reads it for you.",
+        "**The digest is pinned on this branch by the Renovate pin workflow**, which runs `node scripts/pin-homebrew-install.mjs` and commits what it writes: the SHA-256 of install.sh at the commit Renovate moved to, on the line that names that commit. CI is red until that commit is here. The three-day soak has passed by the time this pull request exists: Renovate held it until the commit was three days old, and the script checks that again from the commit's own date. Read what changed upstream before merging: this script runs with the admin's sudo during a root install, on any Mac that takes the installer's offer of Homebrew, and no workflow reads it for you.",
         "**What changed upstream:** [{{{currentDigestShort}}}…{{{newDigestShort}}}](https://github.com/Homebrew/install/compare/{{{currentDigest}}}...{{{newDigest}}})."
       ]
+    },
+    {
+      "description": "The JDK in CI, from custom.adoptium: LTS lines only, and versioned as Adoptium writes them. This is what config:recommended's workarounds:javaLTSVersions did for it while it was read with java-version, and that rule matches java-version alone: the same regex, so a point release such as 25.0.5.1 (25.0.5+100000002.0.LTS) is newer than the 25.0.5+8 it follows, and LTS read from Adoptium's own suffix rather than a list of majors.",
+      "matchDatasources": [
+        "custom.adoptium"
+      ],
+      "matchDepNames": [
+        "java-jdk"
+      ],
+      "versioning": "regex:^(?<major>\\d+)?(\\.(?<minor>\\d+))?(\\.(?<patch>\\d+))?([\\._+](?<build>(\\d\\.?)+)(LTS)?)?(-(?<compatibility>.*))?$",
+      "allowedVersions": "/\\.LTS$/"
     },
     {
       "description": "The sandbox's Node major: whole LTS lines only, the even majors, read from the node-version datasource as a major alone.",
@@ -310,6 +319,18 @@
       "format": "html",
       "transformTemplates": [
         "{ \"releases\": [releases[$contains(version, /^release-\\d{8}(\\.\\d+)?\\/$/)].{ \"version\": version, \"releaseTimestamp\": $substring(version, 8, 4) & \"-\" & $substring(version, 12, 2) & \"-\" & $substring(version, 14, 2) & \"T23:59:59Z\" }] }"
+      ]
+    },
+    "adoptium": {
+      "description": [
+        "Temurin's JDK builds, as Adoptium's API lists them for the runners setup-java installs on (Linux, x64), newest first, each with the version setup-java is given and the day it was released.",
+        "",
+        "FOR THE DATE. Renovate's own java-version datasource reads Adoptium's release_versions, which has no dates, so under the required soak it never proposed a JDK at all. The assets endpoint here carries the same `semver` string and each build's `timestamp`, so the JDK soaks three days like everything else. From 25 up, the line in use: nothing older than the pin is ever offered, so the bound only has to be at or below it."
+      ],
+      "defaultRegistryUrlTemplate": "https://api.adoptium.net/v3/assets/version/%5B25%2C%29?project=jdk&release_type=ga&vendor=eclipse&jvm_impl=hotspot&heap_size=normal&image_type=jdk&os=linux&architecture=x64&page_size=20&sort_method=DATE&sort_order=DESC",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": [$.{ \"version\": version_data.semver, \"releaseTimestamp\": timestamp }] }"
       ]
     },
     "opnsense": {
@@ -509,14 +530,16 @@
         "",
         "Renovate moves the commit and nothing else. The deploy checks every file it reads against a SHA-256 pinned beside the commit, and those follow from the commit, so scripts/pin-xo-installer.mjs writes them, and `base`. Until it has run `base` names another commit and test/pin-xo-installer.test.js is red.",
         "",
-        "Named `xo-installer`, with the git URL as packageName, because Renovate puts the name in its commit subject and the URL made it 92 characters, which commitlint rejects at 80."
+        "READ WITH github-digest, NOT git-refs. It was git-refs, which dates nothing, so the soak needed timestamp-optional and the pull request opened the moment the fork committed, red for three days while the script refused it (Homebrew's installer's #1944 did exactly that). github-digest lists the repository's branches with the commit each points at and that commit's date, and Renovate ages a digest update against the date of the branch it follows: with the soak required, there is no branch and no pull request until the head of master is three days old, and the update waits under the Dependency Dashboard's pending status checks meanwhile. A commit that lands inside the three days restarts the wait for the newer one, which is the commit that would be pinned.",
+        "",
+        "Named `xo-installer`, with the repository as packageName, because Renovate puts the name in its commit subject and the URL made it 92 characters, which commitlint rejects at 80."
       ],
       "customType": "regex",
       "managerFilePatterns": [
         "/^src/fleet/host/xo-deploy\\.js$/"
       ],
       "matchStrings": [
-        "// renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+commit: '(?<currentDigest>[0-9a-f]{40})'"
+        "// renovate: datasource=(?<datasource>github-digest) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+commit: '(?<currentDigest>[0-9a-f]{40})'"
       ]
     },
     {
@@ -525,14 +548,14 @@
         "",
         "Renovate moves the commit and nothing else. The installer checks the file against HOMEBREW_INSTALL_SHA256 before it runs a byte of it, and that follows from the commit, so scripts/pin-homebrew-install.mjs writes it, on a line that names the commit it hashed. Until it has run the two name different commits and test/pin-homebrew-install.test.js is red.",
         "",
-        "Named `homebrew-install`, with the git URL as packageName, for the same reason as `xo-installer`: the name goes into Renovate's commit subject, which commitlint stops at 80."
+        "Read with github-digest, which dates the commit, for the same reason as `xo-installer`: no pull request until the head of main is three days old. Named `homebrew-install`, with the repository as packageName, for the same reason too: the name goes into Renovate's commit subject, which commitlint stops at 80."
       ],
       "customType": "regex",
       "managerFilePatterns": [
         "/^install/install\\.sh$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+HOMEBREW_INSTALL_COMMIT=(?<currentDigest>[0-9a-f]{40})"
+        "# renovate: datasource=(?<datasource>github-digest) depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+HOMEBREW_INSTALL_COMMIT=(?<currentDigest>[0-9a-f]{40})"
       ]
     },
     {
@@ -551,7 +574,11 @@
       "versioningTemplate": "node"
     },
     {
-      "description": "The JDK setup-java installs, in Adoptium's own version format, which is what the java-version datasource reads.",
+      "description": [
+        "The JDK setup-java installs, in Adoptium's own version format (25.0.4+7.0.LTS), read from Adoptium by the custom.adoptium datasource above.",
+        "",
+        "Not Renovate's java-version datasource, which reads the same versions from the same API and no dates with them. With the soak required, an update with no date is held for good, so this pin sat at 25.0.4+7 while Adoptium shipped three builds after it, and nothing said so but a line under the Dependency Dashboard's pending checks."
+      ],
       "customType": "regex",
       "managerFilePatterns": [
         "/^\\.github/workflows/[^/]+\\.ya?ml$/"
@@ -559,7 +586,7 @@
       "matchStrings": [
         "java-version: '(?<currentValue>[^']+)'"
       ],
-      "datasourceTemplate": "java-version",
+      "datasourceTemplate": "custom.adoptium",
       "depNameTemplate": "java-jdk"
     },
     {

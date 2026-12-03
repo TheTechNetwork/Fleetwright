@@ -39,10 +39,19 @@ name: Renovate pin
 # moves still happens, drops this commit with it, and the `synchronize` that
 # follows runs this again. The pin is rewritten, never merged.
 #
+# THE SOAK IS RENOVATE'S, BEFORE ANY OF THIS. Every name above is read from a
+# datasource that dates it (the cloud images and OPNsense by the day in the
+# name, the two installers' commits through github-digest), and renovate.json
+# requires the date, so no branch exists, and nothing here runs, until the
+# name is three days old. The two installers were read through git-refs,
+# which dates nothing, and were let through undated: Homebrew's #1944 opened
+# the moment upstream committed and sat red here for three days.
+#
 # ONCE A DAY TOO, over every open Renovate pull request, because a script can
-# refuse: each keeps the three-day soak from the vendor's own date and says
-# when it can run, and until then nothing moves the branch to run this again.
-# A pull request that waits for its soak is pinned the morning it has passed.
+# still refuse: each checks the three-day soak again from the vendor's own
+# date (a checksum file can be younger than the build it names) and says when
+# it can run, and until then nothing moves the branch to run this again. Such
+# a pull request is pinned the morning its soak has passed.
 
 on:
   pull_request:
