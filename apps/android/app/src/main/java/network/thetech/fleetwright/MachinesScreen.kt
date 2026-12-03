@@ -390,15 +390,12 @@ fun MachinesScreen(
             // console, SSH, a restart, longer, a new size. Asked for: "Vm
             // console, settings, reboot, ssh". Drawn only when there is one.
             //
-            // UNDER WHERE EACH IS: on your hypervisor, rented from a
-            // sandbox provider, or a container on one of your own machines
-            // (docs/api-engines.md). Three headings, because "On your
-            // hypervisor" over a machine on somebody else's cloud would be
-            // untrue, and so would "At a sandbox provider" over one on a
-            // machine you enrolled. Each is drawn only over machines of its
-            // kind.
+            // UNDER WHERE EACH IS: on your hypervisor, or a container on one
+            // of your own machines (docs/api-engines.md). Two headings,
+            // because "On your hypervisor" over a container on a machine you
+            // enrolled would be untrue. Each is drawn only over machines of
+            // its kind.
             if (poolMachines.isNotEmpty()) {
-                val rented = poolMachines.filter { it.onSandbox && !it.onOwnBox }
                 val onBoxes = poolMachines.filter { it.onOwnBox }
                 val onHypervisor = poolMachines.filter { !it.onSandbox }
                 item {
@@ -406,10 +403,6 @@ fun MachinesScreen(
                         if (onHypervisor.isNotEmpty()) {
                             SectionHead("On your hypervisor")
                             PoolMachineRows(onHypervisor, onClick = { showingPoolMachine = it })
-                        }
-                        if (rented.isNotEmpty()) {
-                            SectionHead(SandboxWords.RENTED_HEADER)
-                            PoolMachineRows(rented, onClick = { showingPoolMachine = it })
                         }
                         if (onBoxes.isNotEmpty()) {
                             SectionHead(SandboxWords.OWN_HEADER)
@@ -524,8 +517,7 @@ private fun MachineRow(host: Fleet.FleetHost, onClick: () -> Unit) {
 }
 
 /**
- * The machines on your hypervisor, at a sandbox provider or on your own
- * machines, as rows with a hairline between each: the name, then the state in
+ * The machines on your hypervisor or on your own machines, as rows with a hairline between each: the name, then the state in
  * words and the line the card drew. Each was a card of the same shape as every
  * machine's, and nothing on it was asking anything.
  *
@@ -542,10 +534,9 @@ private fun PoolMachineRows(machines: List<Fleet.VmMachine>, onClick: (String) -
                 tone = if (m.state == "Running") Design.Palette.ok.now else Design.Palette.attention.now,
                 name = m.name,
                 state = vmStateWords(m.state),
-                // A rented machine says whose cloud it is on, and a container
-                // which of your machines it is on, where one on your hypervisor
-                // says its address.
-                rest = listOfNotNull(if (m.standby) "kept ready" else m.image, if (m.onSandbox) "on ${m.providerName}" else m.ip, m.until?.let { "ends ${relative(it)}" }).joinToString(" · "),
+                // A container says which of your machines it is on, where one
+                // on your hypervisor says its address.
+                rest = listOfNotNull(if (m.standby) "kept ready" else m.image, if (m.onOwnBox) "on ${m.providerName}" else m.ip, m.until?.let { "ends ${relative(it)}" }).joinToString(" · "),
                 onOpen = { onClick(m.name) },
             )
         }
@@ -731,15 +722,15 @@ private fun MachinePage(
     }
     var pin by remember { mutableStateOf("") }
     var poolPage by remember { mutableStateOf(false) }
-    // What the row to this machine's own page says, when it is one from a
-    // sandbox provider or a container on one of your own machines
-    // (docs/api-engines.md): read for a `vm-` machine, and null until the
-    // fleet has said and for a machine on your own hypervisor.
-    var rentedLink by remember(hostId) { mutableStateOf<String?>(null) }
+    // What the row to this machine's own page says, when it is a container
+    // on one of your own machines (docs/api-engines.md): read for a `vm-`
+    // machine, and null until the fleet has said and for a machine on your
+    // own hypervisor.
+    var ownLink by remember(hostId) { mutableStateOf<String?>(null) }
     LaunchedEffect(hostId) {
         if (hostId.startsWith("vm-")) {
-            rentedLink = Fleet(settings).vmMachines().getOrNull()?.firstOrNull { it.name == hostId && it.onSandbox }
-                ?.let { if (it.onOwnBox) SandboxWords.ownHostLink(it.providerName) else SandboxWords.hostLink(it.providerName) }
+            ownLink = Fleet(settings).vmMachines().getOrNull()?.firstOrNull { it.name == hostId && it.onOwnBox }
+                ?.let { SandboxWords.ownHostLink(it.providerName) }
         }
     }
     // What the Proxmox VE machines it made showed as they booted (BootLogs.kt).
@@ -1347,11 +1338,10 @@ private fun MachinePage(
         // console, SSH, a restart, longer, a new size. This page is the
         // fleet's view of it; that one is the pool's.
         if (hostId.startsWith("vm-")) {
-            // A RENTED MACHINE HAS NO CONSOLE, ADDRESS OR SIZE, so the row
-            // does not promise them (C-2). Neither has a container on one of
-            // your own machines, which is "on" that machine and not "at"
-            // anybody.
-            OpenRow(rentedLink ?: "On your hypervisor: console, SSH, size and end") { poolPage = true }
+            // A CONTAINER ON ONE OF YOUR OWN MACHINES HAS NO CONSOLE, ADDRESS
+            // OR SIZE, so the row does not promise them (C-2): it names the
+            // machine it is on instead.
+            OpenRow(ownLink ?: "On your hypervisor: console, SSH, size and end") { poolPage = true }
         }
         // YOUR OWN RUNNER ENDS HERE, before its minutes run out: GitHub is
         // asked to cancel its run, and it asks first (EndRunner.kt). Only a

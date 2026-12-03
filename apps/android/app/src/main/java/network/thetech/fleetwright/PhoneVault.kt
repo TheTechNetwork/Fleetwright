@@ -21,6 +21,15 @@ import java.security.MessageDigest
  * person to compare with `fleetwright-sidecar identity` on the box, because a
  * coordinator that wanted a person's credentials would offer its own key here.
  */
+
+/**
+ * What a sandbox provider's key was kept under, `sandbox:<provider>`, before
+ * this release. The vault keeps no new one and gives a kept one to no box
+ * (RETIRED_SANDBOX_PREFIX in src/fleet/minter/vault.js), and a person can
+ * still forget theirs, so it is listed by a name that says what it was.
+ */
+internal const val RETIRED_SANDBOX_PREFIX = "sandbox:"
+
 internal class PhoneVault(private val settings: Settings) {
 
     /**
@@ -274,22 +283,6 @@ internal class PhoneVault(private val settings: Settings) {
         ask(fleet, "put", JSONObject().put("name", name).put("value", record)).first
     }
 
-    /**
-     * Keep a sandbox provider in this person's own vault
-     * (docs/api-engines.md, "The item"): the provider's API key and the
-     * templates to offer, under `sandbox:<provider>`. Never a member's
-     * vault: a machine rented with it is its owner's, as a machine on their
-     * own hypervisor is.
-     *
-     * THE WHOLE RECORD EVERY TIME. The vault reads nothing back, so keeping
-     * it again replaces the key and every template together.
-     */
-    suspend fun keepSandbox(fleet: Fleet, provider: String, key: String, templates: List<SandboxTemplate>): Result<String> = runCatching {
-        require(templates.isNotEmpty()) { SandboxWords.NEEDS_TEMPLATE }
-        val record = requireNotNull(sandboxRecordText(key, templates)) { SandboxWords.NEEDS_KEY }
-        ask(fleet, "put", JSONObject().put("name", "sandbox:$provider").put("value", record)).first
-    }
-
     suspend fun forget(fleet: Fleet, name: String, member: String? = null): Result<String> = runCatching {
         ask(fleet, "forget", aimed(JSONObject().put("name", name), member)).first
     }
@@ -513,20 +506,17 @@ internal class PhoneVault(private val settings: Settings) {
                 "Machines you approved stop being given it. Getting it back means signing in again."
             "codex", "copilot" ->
                 "Machines you approved stop being given it. Getting it back means pasting it again."
-            else -> {
-                val rented = sandboxProviderNameOfItem(name)
-                when {
-                    // An API key is pasted, as the two sign-ins above are.
-                    apiProviderOfItem(name) != null ->
-                        "Machines you approved stop being given it. Getting it back means pasting it again."
-                    // A SANDBOX PROVIDER: what happens to a machine already
-                    // rented is the question somebody forgetting the key
-                    // has, and its timer is the provider's own, so that
-                    // much is certain.
-                    rented != null ->
-                        "Machines you approved stop being given it. A machine already rented at $rented still ends on its timer. Getting it back means entering the key and the templates again."
-                    else -> "Machines you approved stop being given it. Getting it back means typing it in again."
-                }
+            else -> when {
+                // An API key is pasted, as the two sign-ins above are.
+                apiProviderOfItem(name) != null ->
+                    "Machines you approved stop being given it. Getting it back means pasting it again."
+                // A SANDBOX PROVIDER'S KEY, kept before this release: no
+                // machine is given one now and the vault keeps no new one,
+                // so whether it can come back is the thing to know, and it
+                // cannot.
+                name.startsWith(RETIRED_SANDBOX_PREFIX) ->
+                    "No machine is given it in this release. Once forgotten it cannot be added again."
+                else -> "Machines you approved stop being given it. Getting it back means typing it in again."
             }
         }
 
@@ -563,7 +553,7 @@ internal class PhoneVault(private val settings: Settings) {
             name == "codex" -> "Codex sign-in"
             name == "copilot" -> "GitHub Copilot token"
             apiProviderOfItem(name) != null -> "${apiProviderOfItem(name)?.says} API key"
-            sandboxProviderNameOfItem(name) != null -> "${sandboxProviderNameOfItem(name)}, sandbox provider"
+            name.startsWith(RETIRED_SANDBOX_PREFIX) -> "Sandbox provider key (${name.removePrefix(RETIRED_SANDBOX_PREFIX)})"
             name.startsWith("secret:") -> name.removePrefix("secret:")
             else -> name
         }

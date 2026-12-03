@@ -16,6 +16,13 @@ import Foundation
 /// phone works out the fingerprint from that key itself (`fingerprint`) for the
 /// person to compare with `fleetwright-sidecar identity` on the box, because a
 /// coordinator that wanted a person's credentials would offer its own key here.
+
+/// What a sandbox provider's key was kept under, `sandbox:<provider>`, before
+/// this release. The vault keeps no new one and gives a kept one to no box
+/// (RETIRED_SANDBOX_PREFIX in src/fleet/minter/vault.js), and a person can
+/// still forget theirs, so it is listed by a name that says what it was.
+let retiredSandboxPrefix = "sandbox:"
+
 struct PhoneVault {
     let settings: Settings
 
@@ -286,20 +293,6 @@ struct PhoneVault {
         return try await ask(fleet, op: "put", extra: ["name": name, "value": record]).text
     }
 
-    /// Keep a sandbox provider in this person's own vault
-    /// (docs/api-engines.md, "The item"): the provider's API key and the
-    /// templates to offer, under `sandbox:<provider>`. Never a member's
-    /// vault: a machine rented with it is its owner's, as a machine on
-    /// their own hypervisor is.
-    ///
-    /// THE WHOLE RECORD EVERY TIME. The vault reads nothing back, so
-    /// keeping it again replaces the key and every template together.
-    func keepSandbox(_ fleet: Fleet, provider: String, key: String, templates: [SandboxTemplate]) async throws -> String {
-        guard !templates.isEmpty else { throw FleetError.message(SandboxWords.needsTemplate) }
-        guard let record = sandboxRecordText(key: key, templates: templates) else { throw FleetError.message(SandboxWords.needsKey) }
-        return try await ask(fleet, op: "put", extra: ["name": "sandbox:\(provider)", "value": record]).text
-    }
-
     func forget(_ fleet: Fleet, name: String, for member: String? = nil) async throws -> String {
         try await ask(fleet, op: "forget", extra: Self.aimed(["name": name], at: member)).text
     }
@@ -467,11 +460,11 @@ struct PhoneVault {
             if apiProvider(item: name) != nil {
                 return "Machines you approved stop being given it. Getting it back means pasting it again."
             }
-            // A SANDBOX PROVIDER: what happens to a machine already rented
-            // is the question somebody forgetting the key has, and its
-            // timer is the provider's own, so that much is certain.
-            if let provider = sandboxProviderName(item: name) {
-                return "Machines you approved stop being given it. A machine already rented at \(provider) still ends on its timer. Getting it back means entering the key and the templates again."
+            // A SANDBOX PROVIDER'S KEY, kept before this release: no machine
+            // is given one now and the vault keeps no new one, so whether it
+            // can come back is the thing to know, and it cannot.
+            if name.hasPrefix(retiredSandboxPrefix) {
+                return "No machine is given it in this release. Once forgotten it cannot be added again."
             }
             return "Machines you approved stop being given it. Getting it back means typing it in again."
         }
@@ -511,7 +504,7 @@ struct PhoneVault {
         case "copilot": return "GitHub Copilot token"
         default:
             if let provider = apiProvider(item: name) { return "\(provider.says) API key" }
-            if let provider = sandboxProviderName(item: name) { return "\(provider), sandbox provider" }
+            if name.hasPrefix(retiredSandboxPrefix) { return "Sandbox provider key (\(name.dropFirst(retiredSandboxPrefix.count)))" }
             return name.hasPrefix("secret:") ? String(name.dropFirst("secret:".count)) : name
         }
     }
