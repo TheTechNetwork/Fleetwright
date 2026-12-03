@@ -370,9 +370,11 @@ could not sign Codex or OpenCode in at all, and only admins and managers
 file members. Now a request with no `member` is the signer's own, taken
 only over their own signature or a delegation of theirs that carries the
 verb, into their own engine home and against their own vault
-([engines.md](./engines.md), "Signing in on the machine"). A person who
-also has a person member record has one engine home on a machine either
-way, named by their address.
+([engines.md](./engines.md), "Signing in on the machine"). That home,
+`fw-engine-own.<tag>`, is kept apart from `fw-engine-person.<tag>`, the
+home of a person member filed under the same address: a custodian who may
+start a session as that member runs on the member's home and never on the
+person's own sign-ins.
 
 **Credentials come from the member's principal and nowhere else.** A box
 files everything a session runs on by the address of whose it is, and every

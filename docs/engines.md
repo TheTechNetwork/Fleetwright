@@ -393,14 +393,19 @@ as the fallback, below, for an account where device code is switched off.
 
 **The engine home** is a Podman named volume, one a member on each machine:
 `fw-engine-<member id>` for an agent member, and `fw-engine-person.<tag>`
-for a person, where the tag is the hash this box already names a person's
-download cache and egress network by (`ownerTag`), never their address. A
-member's id cannot hold a full stop, so the two cannot collide. A person has
-one home on a machine, named by their address: a sign-in they make for
-themselves with no member named goes into the same `fw-engine-person.<tag>`
-as one made under a person member's record that is theirs. It is
-mounted at `/engine-home` into that member's sessions on an engine other
-than Claude Code, and into the short container a sign-in runs in, and
+for a member filed as a person, where the tag is the hash this box already
+names a person's download cache and egress network by (`ownerTag`), never
+their address. Since protocol 25 a person also has a home of their own,
+`fw-engine-own.<tag>` (`ownEngineHomeVolume`, `src/core/engine-home.js`),
+for the sign-ins they make for themselves and the sessions they start with
+no member. **The two are kept apart on purpose.** `fw-engine-person.<tag>`
+is open to whoever may start a session as that person member, and a sign
+out on either side would have removed both, so a person's own sign-ins are
+never put where a member's custodian can run on them. Every sign-in made
+before 25 was a member's and is in that member's home, so nothing moved. A
+member's id cannot hold a full stop, so none of these names collide. A
+home is mounted at `/engine-home` into its owner's sessions on an engine
+other than Claude Code, and into the short container a sign-in runs in, and
 nowhere else. Codex is started with `CODEX_HOME` as `codex/` inside it and
 OpenCode with `XDG_DATA_HOME` as the home itself, so its files are
 `opencode/` beside that. Both are set for the engine's own process and
@@ -556,8 +561,8 @@ signed by somebody else is refused, and so is one nobody signed
 (`signature_required`): the coordinator cannot sign a person's own engines
 in or out by naming them as the actor. A `start` is taken only by a box
 approved for the person's own vault (`not_approved`, `approval_unknown`,
-as for a member). The sign-in goes into the signer's engine home
-(`fw-engine-person.<tag>`), behind their own egress network when the box
+as for a member). The sign-in goes into the signer's own engine home
+(`fw-engine-own.<tag>`), behind their own egress network when the box
 has an allowlist, and is reported only to them (`engineSignins`, below).
 The box's sentences call them "you". **No `engine.signin` event is sent
 for one this round**: the coordinator places that event by member, and a
@@ -1038,7 +1043,7 @@ What a machine reports:
 |---|---|
 | `engines` | the engines it runs now, `claude-code` always first. `null` when it cannot tell (it cannot read what is turned off, or which image it is on), which is never said as an empty list; the box then runs Claude Code alone until it can |
 | `enginesImage` | what the image can run, from the table above, `claude-code` first. `null` for a custom image, whose engines come from `FLEETWRIGHT_ENGINES`, as they always did |
-| `enginesOff` | the engines turned off on this machine (`[]` when none, `null` when the file cannot be read) |
+| `enginesOff` | the engines turned off on this machine (`[]` when none, and always on a custom image, where they do not apply; `null` when the file cannot be read) |
 | `apiProviders` | the metered API providers a session here may bill to ([api-engines.md](./api-engines.md)); `[]` while `engines` is `null` |
 | `apiProvidersOff` | the providers turned off on this machine (`[]` when none, `null` when the file cannot be read) |
 
@@ -1050,11 +1055,16 @@ with the session's socket, or the machine runs Claude Code alone, as
 before. On a published variant, the image's engines; less any that
 `FLEETWRIGHT_ENGINES` leaves out, when it is set; less the ones turned off
 on the machine (`enginesOff`). On a custom image, `FLEETWRIGHT_ENGINES` is
-what the image carries, less `enginesOff`, and a wrong word there is still
-a session that says the command was not found. `apiProviders` follows the same rule one level
-down: every provider while OpenCode runs here; less any that
-`FLEETWRIGHT_API_PROVIDERS` leaves out, when it is set; less
-`apiProvidersOff`.
+the whole of it, as it always was, and a wrong word there is still a
+session that says the command was not found. The engines turned off do not
+apply there and are reported as `[]`, so a list left from when the box was
+on a published image does not quietly narrow what the operator named.
+`apiProviders` follows the same rule one level down. On a published image:
+every provider while OpenCode runs here, less any that
+`FLEETWRIGHT_API_PROVIDERS` leaves out when it is set. On a custom image:
+only the providers `FLEETWRIGHT_API_PROVIDERS` names, and none when it
+names none, as before 25. On either, less `apiProvidersOff`, which does
+still apply.
 
 The engines are added to an image at build time (`WITH_ENGINES=1`,
 `sandbox/Containerfile`), and the stock `:latest` has none.
@@ -1163,7 +1173,11 @@ the other two.
 engines turned off, and the API providers turned off. With no lists it
 reads. A list it is sent replaces what is off of that kind, `""` turns
 nothing off, and a list left out is left as it was. Only a machine's admins
-may set it, and the MCP server does not offer it unless an operator allows
+may set it, and on a box that pins its admins (`pinned-admins.json`) a
+write, `""` included, is box-wide like `sandbox` with a `to`, taken only
+from a pinned admin, signed or by a delegation of theirs (`isBoxWide`,
+`src/fleet/host/pinned-admins.js`); a read reaches nobody and is not held
+to this, and the MCP server does not offer it unless an operator allows
 it (`DEFAULT_DENY`). It is kept on the box in its state directory beside the
 session image's variant (`engines-off`, `providers-off`, mode 0644, renamed
 into place so a lost write leaves the old list or the new one), and on the
@@ -1179,7 +1193,8 @@ says so and runs Claude Code alone until it can.
 narrow: on a published image each is a list of what may run, and anything
 it leaves out is off whatever the image or a phone says. Unset, it narrows
 nothing. On a custom image `FLEETWRIGHT_ENGINES` still names the engines,
-because there is no image to read them from. A change here needs
+because there is no image to read them from, and `FLEETWRIGHT_API_PROVIDERS`
+names the providers: there, none named is none. A change here needs
 `systemctl restart fleetwright`.
 
 **A box already on the `:engines` image changes with this release.** Before
@@ -1203,8 +1218,10 @@ under `egress/<tag>/`), on their own network, and each proxy's list is:
   every allowlist has (GitHub, the npm registry);
 - `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW`;
 - the hosts of the engines that person's sessions running on the box are
-  on, the session being started or resumed included. An OpenCode session on
-  an API key reaches that provider's host instead of Copilot's;
+  on, the session being started or resumed included, and of any engine
+  sign-in of theirs that is waiting for its code there, so a session
+  started meanwhile does not cut a waiting code's way out. An OpenCode
+  session on an API key reaches that provider's host instead of Copilot's;
 - for the short container a sign-in runs in, the engine's hosts, added to
   what the person's list already lets through and taking nothing off it,
   so a sign-in never cuts off a running session's provider.
@@ -1212,7 +1229,14 @@ under `egress/<tag>/`), on their own network, and each proxy's list is:
 So one person's Codex session opens `chatgpt.com` to their own sessions and
 not to anybody else's on the box. A list that changes replaces that one
 person's proxy, which drops their live tunnels for a second and nobody
-else's ([security.md](./security.md) G16). Before this, one proxy served
+else's ([security.md](./security.md) G16). A person's proxy is made or
+changed one request at a time: two starts of theirs at once wait for each
+other instead of racing for the container's name, and a proxy of that name
+that another process started first is kept when it already carries the
+same list and replaced when it does not. Other people's go on beside it.
+When a box restarts, each person's list is worked out once from every
+session of theirs being brought back, so their proxy is not replaced once
+a session, cutting the tunnels of the ones restored before. Before this, one proxy served
 every person on a box and an engine's hosts had to be added to
 `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` by hand, for everyone.
 
@@ -1278,6 +1302,12 @@ its record's. One with no signed-in identity behind it, the break-glass
 token included, is refused (`not_signed_in`): it runs on somebody's own
 sign-ins.
 
+**A start with no member and no `engines` runs Claude Code.** `memberEngines`
+is the coordinator's to write and in nothing the person signed, so on such a
+start the box drops it rather than let the coordinator alone move a plain
+session onto another engine, or onto a paid key ([security.md](./security.md)
+§4.1).
+
 - **Where.** With no machine named, the coordinator prefers a machine that
   speaks 25 and whose `engines` has the first engine in the list. It is
   only a preference: with none, the start goes where it would have.
@@ -1285,14 +1315,24 @@ sign-ins.
   reported its engines and runs none of the list (`no_engine`, naming both
   lists). Otherwise the box asks its own hub what it runs at that moment,
   not the last health frame, keeps the engines it runs and the API
-  providers it bills to, and leaves out the rest. Only when nothing is
-  left does it refuse (`no_engine`), saying what it left out. A hub that
-  does not answer, or cannot tell, counts as running Claude Code alone.
+  providers it bills to, and leaves out the rest. What it left out comes
+  back in the reply, in its sentence ("It runs without …, which … does not
+  run.") and as `enginesLeftOut`, each in the form the list travels in, so
+  nobody reads a started session as running every engine they named. Only
+  when nothing is left does it refuse (`no_engine`), saying what it left
+  out. When its hub does not answer, or cannot tell which engines it runs,
+  a list that names anything beyond Claude Code is refused (`cannot_tell`)
+  and nothing is started: cannot tell is not Claude Code alone.
+- **Resumed later.** A session's engines are checked again on every resume
+  and every move to its next engine: one on an engine the machine no longer
+  runs, or on a provider it no longer offers, is refused in words and not
+  relaunched, and the box hands it nothing to run on (`engine_off`).
 - **Older machines.** A machine older than 25 is refused by name
   (`host_outdated`), as one to update: it would drop the list and run the
   session on Claude Code.
-- **Whose sign-in.** A session of your own runs on your engine home on that
-  machine and your own vault, as your Claude sign-in does.
+- **Whose sign-in.** A session of your own runs on your own engine home on
+  that machine (`fw-engine-own.<tag>`) and your own vault, as your Claude
+  sign-in does, never on the home of a member filed under your address.
 - **No approval to spend your own key.** A start as a member with an engine
   on an API key waits for a manager's approval ([api-engines.md](./api-engines.md)).
   A person's own start on their own key does not: it is their own money.
@@ -1430,8 +1470,9 @@ machine has not said which engines it runs."
 - **A person removed from the fleet loses their engine sign-ins on each
   machine that forgets them**, with everything else it kept in their name
   (`src/core/forget-person.js`): an attempt of theirs that is waiting is stopped, their entries are
-  dropped, and their engine home (`fw-engine-person.<tag>`) is removed with
-  the sign-ins in it. A volume Podman will not remove, or a record that
+  dropped, and both their engine homes (`fw-engine-person.<tag>`, a
+  member's under their address, and `fw-engine-own.<tag>`, their own) are
+  removed with the sign-ins in them. A volume Podman will not remove, or a record that
   cannot be changed, makes the machine's answer a no, and the coordinator
   asks it again. One thing stays: an entry written by the one release
   before the volume's name was kept beside it names nobody's address, so
@@ -1464,10 +1505,10 @@ machine has not said which engines it runs."
   - One list without the id is enough: there is no second look, because
     waiting for one is the time in which an id filed again would find the
     last member's sign-in. A wrong list costs signing in again.
-  - A person's home is never removed this way. It is named by their
-    address and is theirs while they are in the fleet, whatever member
-    records name them; only their entries under a record that is gone are
-    dropped.
+  - A person's homes, `fw-engine-person.<tag>` and `fw-engine-own.<tag>`,
+    are never removed this way. They are named by the person's address and
+    are theirs while they are in the fleet, whatever member records name
+    them; only their entries under a record that is gone are dropped.
 - **An engine's hosts are opened for its owner, not for one session.** On a
   box behind an egress allowlist a person's proxy lets through the hosts of
   every engine their sessions there run, so while one of their sessions is

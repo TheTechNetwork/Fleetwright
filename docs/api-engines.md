@@ -87,7 +87,11 @@ back on from this machine's page in the Fleetwright app."* Or the
 operator's list on the box leaves it out: *"The operator of this machine
 has not turned OpenRouter on, so no session here runs on its API key. It
 is turned on in FLEETWRIGHT_API_PROVIDERS on this machine."* A box says what it holds and not what the vault keeps: a key
-kept there that this box was not handed is the first sentence too.
+kept there that this box was not handed is the first sentence too. A session
+on a provider the machine no longer offers is not resumed on it, nor moved
+onto it at a limit, and is told so in words; one whose engine the machine
+no longer runs at all is handed nothing for it (`engine_off`)
+([engines.md](./engines.md), "A session of your own").
 
 **A key is never said back.** How a turn ended is the engine's own words,
 and a provider that quotes a key in its refusal would otherwise put it in a
@@ -112,7 +116,10 @@ things narrow it:
   ("Not in this image", "Needs sessions in a container", "Unknown"), and
   the one thing to press is on OpenCode's row;
 - **`FLEETWRIGHT_API_PROVIDERS`**, when it is set: on a published image it
-  is now the list a box may offer, and a provider it leaves out is off.
+  is now the list a box may offer, and a provider it leaves out is off. On
+  a custom image it is still the whole of it, as before 25: only the
+  providers it names, and none when it names none. The machine's own
+  setting applies on either.
 
 A box reports what is left as `health.apiProviders`, and what it turned off
 as `health.apiProvidersOff` (`[]` when nothing is, `null` when it cannot
