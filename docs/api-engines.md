@@ -115,11 +115,13 @@ things narrow it:
   machine"; while OpenCode does not run, it says what OpenCode's row says
   ("Not in this image", "Needs sessions in a container", "Unknown"), and
   the one thing to press is on OpenCode's row;
-- **`FLEETWRIGHT_API_PROVIDERS`**, when it is set: on a published image it
-  is now the list a box may offer, and a provider it leaves out is off. On
-  a custom image it is still the whole of it, as before 25: only the
-  providers it names, and none when it names none. The machine's own
-  setting applies on either.
+- **`FLEETWRIGHT_API_PROVIDERS`**, when it is set: the list a box may
+  offer, and a provider it leaves out is off. Wherever `FLEETWRIGHT_ENGINES`
+  is set, on a custom image or on a published one, it is still the whole of
+  it, as before 25: only the providers it names, and none when it names
+  none. A box set up before 25 named its engines that way, so it does not
+  start billing to a provider nobody named. The machine's own setting
+  applies on every image.
 
 A box reports what is left as `health.apiProviders`, and what it turned off
 as `health.apiProvidersOff` (`[]` when nothing is, `null` when it cannot
@@ -128,10 +130,12 @@ which engines it runs. OpenCode itself still
 needs an image that carries it and sessions in a container with the
 session's socket.
 
-**A box already on the `:engines` image** that ran OpenCode and named no
-provider offers both after this release. A member's start on a key still
-waits for approval (below); a person's own start uses only the person's own
-key. To keep such a box as it was, turn the two rows off from its page.
+**A box already on the `:engines` image** with neither variable set offers
+both providers after this release. One that ran OpenCode before 25 did so
+because `FLEETWRIGHT_ENGINES` named it, and it still offers no provider
+until `FLEETWRIGHT_API_PROVIDERS` names one. A member's start on a key
+still waits for approval (below); a person's own start uses only the
+person's own key.
 
 **The providers themselves needed no protocol version** (step 7). The
 coordinator already cut a member's engines to what a machine runs. An `opencode` engine on an API provider is

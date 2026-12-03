@@ -750,7 +750,8 @@ kept and listed the same way and never tried from here. It is handed only
 to a box that takes engines and says it takes keys as well (`accepts` names
 `apikeys`), which a box says only while it offers a provider: since
 protocol 25, any box that runs OpenCode and has a provider left once its
-own settings have narrowed them ([api-engines.md](./api-engines.md)). A
+own settings have narrowed them (a box with `FLEETWRIGHT_ENGINES` set
+offers only the providers it names) ([api-engines.md](./api-engines.md)). A
 key bills by the token, and what it may spend is set at the provider.
 
 ## A sandbox key kept from before

@@ -62,12 +62,15 @@ when that version is cut.
   `FLEETWRIGHT_ENGINES` and `FLEETWRIGHT_API_PROVIDERS` now narrow a
   published image instead of turning things on, and still name the engines
   of an image you built yourself.
-- **A box already on the `:engines` image now offers both engines and both
-  API providers with nothing more set.** Before, it ran only what
-  `FLEETWRIGHT_ENGINES` named, and offered a provider only once
-  `FLEETWRIGHT_API_PROVIDERS` named it. A member's start on an API key still
-  waits for a manager's approval. To keep such a box as it was, turn the
-  rows off on its page.
+- **A box already on the `:engines` image with neither
+  `FLEETWRIGHT_ENGINES` nor `FLEETWRIGHT_API_PROVIDERS` set now offers both
+  engines and both API providers.** Before, it ran only what `FLEETWRIGHT_ENGINES` named, and
+  offered a provider only once `FLEETWRIGHT_API_PROVIDERS` named it. A box
+  that has `FLEETWRIGHT_ENGINES` set, as one set up for engines before
+  this release does, still offers no provider until
+  `FLEETWRIGHT_API_PROVIDERS` names one. A member's start on an API key
+  still waits for a manager's approval. To keep a box with neither
+  variable as it was, turn the rows off on its page.
 - **Behind an egress allowlist, an engine's hosts are added for you.** Each
   person now has a proxy of their own on a box, and the hosts Codex,
   Copilot, OpenRouter or Vercel AI Gateway need are added to the proxy of
@@ -175,7 +178,8 @@ when that version is cut.
   the key. A key bills by the token and no budget here counts it, so a
   session started as that member waits for a manager's approval first; an
   admin can turn that off under Approvals. A machine offers both providers
-  wherever it runs OpenCode, unless its admins turn one off.
+  wherever it runs OpenCode, unless its admins turn one off, or its
+  operator set `FLEETWRIGHT_ENGINES` and named no provider.
 - **If you kept an E2B key on a beta, forget it and revoke it.** Machines
   rented from E2B are not in this release. A key you kept is handed to no
   machine and no new one can be kept, but it stays in your vault until you

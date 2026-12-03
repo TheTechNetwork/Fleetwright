@@ -1059,12 +1059,15 @@ the whole of it, as it always was, and a wrong word there is still a
 session that says the command was not found. The engines turned off do not
 apply there and are reported as `[]`, so a list left from when the box was
 on a published image does not quietly narrow what the operator named.
-`apiProviders` follows the same rule one level down. On a published image:
-every provider while OpenCode runs here, less any that
-`FLEETWRIGHT_API_PROVIDERS` leaves out when it is set. On a custom image:
-only the providers `FLEETWRIGHT_API_PROVIDERS` names, and none when it
-names none, as before 25. On either, less `apiProvidersOff`, which does
-still apply.
+`apiProviders` follows the same rule one level down, while OpenCode runs
+here. On a published image with neither variable set: every provider. With
+`FLEETWRIGHT_API_PROVIDERS` set: the ones it names. **Wherever
+`FLEETWRIGHT_ENGINES` is set**, on a custom image or on a published one,
+which is how a box set up before 25 was told about its engines: only the
+providers `FLEETWRIGHT_API_PROVIDERS` names, and none when it names none,
+as before 25, so such a box asks no vault for anybody's key until its
+operator names a provider. On every image, less `apiProvidersOff`, which
+does still apply.
 
 The engines are added to an image at build time (`WITH_ENGINES=1`,
 `sandbox/Containerfile`), and the stock `:latest` has none.
@@ -1188,13 +1191,25 @@ health at once, as it does after `sandbox`, so the page shows the change
 without waiting for the next report. A box that cannot read either file
 says so and runs Claude Code alone until it can.
 
+**On a custom image an engines write is refused**, and nothing is written,
+not even a providers list sent with it: the engines there are the
+operator's setting alone, and a list written anyway would answer as if it
+had done something and then take effect unasked the day the box moved to a
+published image. The box answers, with the two lists as they stand: *"This
+box runs sessions in an image of its operator’s own, whose engines come
+from its operator’s setting on the box, so they are not turned off or on
+from here. Nothing was changed."* A write of `providers` alone still
+applies there.
+
 **Narrowing, on the box.** `FLEETWRIGHT_ENGINES` and
 `FLEETWRIGHT_API_PROVIDERS` in `/etc/fleetwright.env` still work and now
 narrow: on a published image each is a list of what may run, and anything
 it leaves out is off whatever the image or a phone says. Unset, it narrows
-nothing. On a custom image `FLEETWRIGHT_ENGINES` still names the engines,
+nothing, with one exception: wherever `FLEETWRIGHT_ENGINES` is set, an
+unset `FLEETWRIGHT_API_PROVIDERS` still means no provider, as it did before
+25. On a custom image `FLEETWRIGHT_ENGINES` still names the engines,
 because there is no image to read them from, and `FLEETWRIGHT_API_PROVIDERS`
-names the providers: there, none named is none. A change here needs
+names the providers. A change here needs
 `systemctl restart fleetwright`.
 
 **A box already on the `:engines` image changes with this release.** Before
@@ -1202,11 +1217,11 @@ names the providers: there, none named is none. A change here needs
 the box ran only what `FLEETWRIGHT_ENGINES` named, and offered a provider
 only once `FLEETWRIGHT_API_PROVIDERS` named it. Now it is a published
 variant, so a box on it with neither variable set offers Codex, OpenCode and
-both API providers, and one with `FLEETWRIGHT_ENGINES` set and
-`FLEETWRIGHT_API_PROVIDERS` not set now offers both providers as well. A
-member's start on an API key still waits for a manager's approval
-([api-engines.md](./api-engines.md)). To keep a box as it was, turn the rows
-off from its page.
+both API providers. A box on it with `FLEETWRIGHT_ENGINES` set, which is how
+the docs said to set one up before 25, still offers no provider until
+`FLEETWRIGHT_API_PROVIDERS` names one. A member's start on an API key still
+waits for a manager's approval ([api-engines.md](./api-engines.md)). To keep
+a box with neither variable as it was, turn the rows off from its page.
 
 **On a box behind an egress allowlist** (`FLEETWRIGHT_SANDBOX_EGRESS=allowlist`,
 [security.md](./security.md)), the hosts an engine needs are added for you,
@@ -1222,15 +1237,20 @@ under `egress/<tag>/`), on their own network, and each proxy's list is:
   sign-in of theirs that is waiting for its code there, so a session
   started meanwhile does not cut a waiting code's way out. An OpenCode
   session on an API key reaches that provider's host instead of Copilot's;
-- for the short container a sign-in runs in, the engine's hosts, added to
-  what the person's list already lets through and taking nothing off it,
-  so a sign-in never cuts off a running session's provider.
+- for the short container a sign-in or a sign out runs in, the engine's
+  hosts, added to what the person's list already lets through and taking
+  nothing off it, so a sign-in never cuts off a running session's
+  provider. A sign out's engine counts among the person's hosts until it
+  finishes, as a waiting sign-in's does, since its container reaches the
+  provider to end the sign-in.
 
 So one person's Codex session opens `chatgpt.com` to their own sessions and
 not to anybody else's on the box. A list that changes replaces that one
 person's proxy, which drops their live tunnels for a second and nobody
 else's ([security.md](./security.md) G16). A person's proxy is made or
-changed one request at a time: two starts of theirs at once wait for each
+changed one request at a time, and each request's list is worked out when
+its turn comes, not before it waits, so a session or sign-in of theirs that
+began meanwhile is on it: two starts of theirs at once wait for each
 other instead of racing for the container's name, and a proxy of that name
 that another process started first is kept when it already carries the
 same list and replaced when it does not. Other people's go on beside it.
@@ -1323,10 +1343,16 @@ session onto another engine, or onto a paid key ([security.md](./security.md)
   out. When its hub does not answer, or cannot tell which engines it runs,
   a list that names anything beyond Claude Code is refused (`cannot_tell`)
   and nothing is started: cannot tell is not Claude Code alone.
-- **Resumed later.** A session's engines are checked again on every resume
-  and every move to its next engine: one on an engine the machine no longer
-  runs, or on a provider it no longer offers, is refused in words and not
-  relaunched, and the box hands it nothing to run on (`engine_off`).
+- **Resumed later.** A session's engines are checked again on every
+  resume, every move to its next engine and every restore at boot: one on
+  an engine the machine no longer runs, or on a provider it no longer
+  offers, is refused in words and not relaunched, and the box hands it
+  nothing to run on (`engine_off`). A restore at boot brings a session back
+  on the engine it was on and, for one with no member, on its owner's own
+  engine home. One it cannot bring back that way is marked `error`, with
+  the reason in its detail ("restore failed: …"), is not restored on the
+  next boot either, and nothing is launched in its place: never Claude
+  Code without a word.
 - **Older machines.** A machine older than 25 is refused by name
   (`host_outdated`), as one to update: it would drop the list and run the
   session on Claude Code.
@@ -1603,8 +1629,10 @@ engines variants as their own tags), `test/engines-hub.test.js` (the
 health frame's five fields and a hub's null kept as null; a start on a
 person's own engines running what the box runs of them, refused only when
 nothing is left), `test/egress.test.js` (each person's own proxy, the
-hosts their engines reach on their list alone, and a changed list
-replacing only theirs), `test/engine-signin-hub.test.js` and
+hosts their engines reach on their list alone, a changed list replacing
+only theirs, and the list worked out at their turn; a session restored at
+boot on its own engine and its owner's own home, or not at all; a start
+with no member mounting the owner's own engine home), `test/engine-signin-hub.test.js` and
 `test/vault.test.js` (a sign-in for yourself in your own engine home,
 under your own signature, on a machine approved for your own vault), the
 self vector in `test/fixtures/parity/engine-signin-answer.json` that both
