@@ -9,9 +9,12 @@ a Copilot token ([engines.md](./engines.md)). A machine was one you
 enrolled, a GitHub runner, or a VM on your own hypervisor
 ([hypervisors.md](./hypervisors.md)).
 
-Now a member's engine may run on **a metered API key** kept in its vault.
-That spends money by the token, so it is behind a switch that is off, and a
-guard that is on. A person may also make a machine **on a box of their
+Now a member's engine may run on **a metered API key** kept in its vault,
+and since protocol 25 so may a person's own, on a key in their own vault.
+That spends money by the token. A machine offers every provider while it
+runs OpenCode and its own settings may narrow that, and a start as a member
+on a key waits for a manager's approval, which is on unless an admin turns
+it off. A person may also make a machine **on a box of their
 own**, out of one of that box's containers, which spends nothing and
 involves nobody else ("A machine on a box of your own", below).
 
@@ -32,7 +35,8 @@ real run is for somebody with a key and a reason.
 | `openrouter` | OpenRouter | `apikey:openrouter` | `openrouter` |
 | `ai-gateway` | Vercel AI Gateway | `apikey:ai-gateway` | `vercel` |
 
-A member's `opencode` engine may now name a model from either:
+A member's `opencode` engine, or a person's own, may now name a model from
+either:
 
 ```yaml
 engines:
@@ -49,19 +53,21 @@ refused by name. Adding a provider is a row in `API_PROVIDERS`
 ### The key
 
 `apikey:<provider>` is kept as the other engine items are: pasted by a
-custodian into a member's Credentials, sealed, listed by name and never read
+custodian into a member's Credentials, or by a person into their own (You ›
+Credentials › Engines, since 25), sealed, listed by name and never read
 back. It is checked only to be one unbroken run of printable characters of a
 sane length. Nothing tries it against the provider, so Test answers that it
 is not tried from the vault.
 
 **Only a box that asks for keys is given them.** A box says so in its signed
-vault request (`accepts` names `apikeys`), and it says so only when its
-operator turned API engines on. A box from step 4 that takes `engines` and
+vault request (`accepts` names `apikeys`), and it says so only while it
+reports at least one provider (`health.apiProviders`, below). A box from step 4 that takes `engines` and
 not `apikeys` is handed a Codex sign-in and never a key.
 
 **On the box**, a key is kept with the member's other items and handed to a
 session over its own socket, only for an engine that session's member names
-on that provider ([engines.md](./engines.md), "Credentials"). The runner
+on that provider, or a person's own session for an engine the person named
+([engines.md](./engines.md), "Credentials"). The runner
 hands it to OpenCode in that one process's environment and writes it
 nowhere: in `OPENCODE_AUTH_CONTENT`, which OpenCode reads in place of its
 key file, and for OpenRouter also in the variable OpenCode's documentation
@@ -73,12 +79,10 @@ its keys inside the session's own container, as it always was.
 in the words its turn ends with. The box holds none for the member: *"This
 machine holds no OpenRouter API key for this member. To keep one: this
 member's Credentials in the Fleetwright app, OpenRouter API key."* Or the
-box's operator has not turned the provider on, whatever the vault left
-there (`provider_off`): *"The operator of this machine has not turned
-OpenRouter on, so no session here runs on its API key. It is turned on in
-FLEETWRIGHT_API_PROVIDERS on this machine."* A box says what it holds and
-not what the vault keeps: a key kept there that this box was not handed is
-the first sentence too.
+provider is not one this machine offers, whatever the vault left there
+(`provider_off`), and the sentence names the provider and says where it is
+turned on. A box says what it holds and not what the vault keeps: a key
+kept there that this box was not handed is the first sentence too.
 
 **A key is never said back.** How a turn ended is the engine's own words,
 and a provider that quotes a key in its refusal would otherwise put it in a
@@ -87,15 +91,35 @@ reports or prints: the turn's ending, the agent's own words in the pane,
 whole or a few characters at a time as a model streams them, and the
 engine's error output, which is where a handoff note is cut from.
 
-### Off until an operator says so, per provider
+### On wherever OpenCode runs, and narrowed per provider
 
-A box runs API engines only when `FLEETWRIGHT_API_PROVIDERS` names the
-provider, on a box that already runs `opencode`
-(`FLEETWRIGHT_ENGINES`, containerized sessions, the session's socket). It
-reports them as `health.apiProviders`.
+**Every provider is offered on a machine that runs `opencode`** (protocol
+25). Before 25 a provider was off until a box's operator named it in
+`FLEETWRIGHT_API_PROVIDERS`; now the image decides, as it does for the
+engines ([engines.md](./engines.md), "What a machine reports"), and two
+things narrow it:
 
-**No protocol version changes.** The coordinator already cuts a member's
-engines to what a machine runs. An `opencode` engine on an API provider is
+- **the machine's own setting**, from a phone: on the machine's page, under
+  *Engines*, "OpenRouter" and "Vercel AI Gateway" sit under OpenCode, and
+  a machine's admins turn each off or on (`boxengines`, whose `providers`
+  is the list turned off). Each row says "Runs here", "Not in this image",
+  "Turned off on this machine", "Needs sessions in a container" or
+  "Unknown", as the engines' rows do;
+- **`FLEETWRIGHT_API_PROVIDERS`**, when it is set: on a published image it
+  is now the list a box may offer, and a provider it leaves out is off.
+
+A box reports what is left as `health.apiProviders`, and what it turned off
+as `health.apiProvidersOff` (`[]` when nothing is). OpenCode itself still
+needs an image that carries it and sessions in a container with the
+session's socket.
+
+**A box already on the `:engines` image** that ran OpenCode and named no
+provider offers both after this release. A member's start on a key still
+waits for approval (below); a person's own start uses only the person's own
+key. To keep such a box as it was, turn the two rows off from its page.
+
+**The providers themselves needed no protocol version** (step 7). The
+coordinator already cut a member's engines to what a machine runs. An `opencode` engine on an API provider is
 kept only for a machine that reports that provider, so a box that does not
 (every box from before this) is never sent one: the engine is left out and
 said, or the start is refused when it was the member's only one. A box that
@@ -119,6 +143,11 @@ member's list is on an API key, whichever machine the start goes to and
 whether or not that machine runs the provider: a limit on the first engine
 hands the session to the next with nobody there to ask, and the question is
 about the member, which is what a manager approves.
+
+**A person's own start on their own key is not asked about** (protocol 25).
+The key is theirs and so is what it spends, as their Claude sign-in is.
+`paidApi` is about a member's spending, and a session of a person's own is
+not a member's.
 
 ## A machine on a box of your own
 
@@ -409,7 +438,10 @@ after; a VM's ticket sits in its boot data in the same way.
   among the machine images, marked as one of the person's own machines;
   `fleet_budgets` says whether a paid engine needs approval.
 - **Both phones**: API keys under a member's Credentials, offered for the
-  providers its engines name; the OpenCode model field accepts the new
+  providers its engines name; and since 25, for a person with no member
+  record, "OpenRouter API key" and "Vercel AI Gateway API key" under You ›
+  Credentials › Engines, beside Codex and GitHub Copilot; the two providers'
+  rows on a machine's page; the OpenCode model field accepts the new
   prefixes and says what each bills to; Approvals' settings gain the
   switch. A box of your own is a row under Machines › Hypervisors titled
   with its name and *One of your machines*, its machines under *On one of
@@ -429,6 +461,9 @@ after; a VM's ticket sits in its boot data in the same way.
   what a key may spend. Set that at the provider.
 - **A budget does not see an API key's spending**, as above. The approval
   is the guard, and an approval is one start.
+- **Nothing guards a person's own key but the provider.** A person's own
+  start is not asked about, so what their key may spend is the limit they
+  set at OpenRouter or Vercel, and nothing in the fleet counts it.
 - **A key in a vault is a copy.** Whoever pasted it still has it.
 - **A machine on a box is a container, not a second computer.** It shares
   the box's kernel. And it is made by whoever the box is approved for, on

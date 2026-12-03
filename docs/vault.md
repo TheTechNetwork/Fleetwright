@@ -748,7 +748,9 @@ renews its own tokens where it runs, and a renewal ends every other copy.
 `apikey:ai-gateway`; [api-engines.md](./api-engines.md), "The key"). It is
 kept and listed the same way and never tried from here. It is handed only
 to a box that takes engines and says it takes keys as well (`accepts` names
-`apikeys`), which a box says only when its operator turned a provider on. A
+`apikeys`), which a box says only while it offers a provider: since
+protocol 25, any box that runs OpenCode and has a provider left once its
+own settings have narrowed them ([api-engines.md](./api-engines.md)). A
 key bills by the token, and what it may spend is set at the provider.
 
 ## A sandbox key kept from before

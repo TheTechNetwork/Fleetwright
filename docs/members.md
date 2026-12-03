@@ -34,7 +34,7 @@ engines other than Claude Code, routing and budgets are later steps
 | `description` | what this member is for | at most 300 characters |
 | `workTypes` | the kinds of work it takes | at most 12, each a short slug |
 | `instructions` | markdown the member's sessions open with | at most 4 KiB |
-| `engines` | what runs it, in the order to try | up to three, each once: `claude-code`, `codex`, `opencode`, each with a `model?` ([engines.md](./engines.md)) |
+| `engines` | what runs it, in the order to try. A person needs no member record to run an engine: since protocol 25 a session of their own names its own ([engines.md](./engines.md), "A session of your own") | up to three, each once: `claude-code`, `codex`, `opencode`, each with a `model?` ([engines.md](./engines.md)) |
 | `hosts` | where it runs: `{ tag? }` | a host tag |
 | `budgetUsdMonth` | a monthly budget, in dollars at API prices | counted against, and enforced when an admin turns that on ([budgets.md](./budgets.md)) |
 | `createdBy`, `createdAt`, `updatedAt` | who made it, and when | set by the coordinator |
@@ -364,6 +364,16 @@ and its answer is signed by that box's key and sealed to the phone that
 asked, which is how a phone knows the code it shows is that machine's and
 that nobody between read it.
 
+**A person signs their own engines in without a member.** Before protocol
+25 `enginesignin` always named a member, so a person with no member record
+could not sign Codex or OpenCode in at all, and only admins and managers
+file members. Now a request with no `member` is the signer's own, taken
+only over their own signature or a delegation of theirs that carries the
+verb, into their own engine home and against their own vault
+([engines.md](./engines.md), "Signing in on the machine"). A person who
+also has a person member record has one engine home on a machine either
+way, named by their address.
+
 **Credentials come from the member's principal and nowhere else.** A box
 files everything a session runs on by the address of whose it is, and every
 reader there, the credential broker included, finds a session's sign-ins by
@@ -438,6 +448,9 @@ POST   /api/members/import     { text }
   is approved first, from the same page. Pasting a sign-in is still there,
   behind *Paste a sign-in instead*, for an account that cannot sign in that
   way ([engines.md](./engines.md), "Signing in on the machine").
+  A person with no member record has the same under You › Credentials ›
+  Engines, for themselves: Codex, GitHub Copilot, OpenRouter API key and
+  Vercel AI Gateway API key (protocol 25).
 - **The signing page**: the same member Credentials and My team.
 
 Where the minter's tree and the coordinator's differ for a member (a record
