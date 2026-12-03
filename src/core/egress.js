@@ -396,7 +396,14 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   // WORKED OUT NOW, AT THIS PERSON'S TURN, when the caller gave a way to
   // work it out: a list made before the wait would leave out a sign-in or a
   // session of theirs that began while this one queued.
-  const more = typeof given === 'function' ? given() : given;
+  /** @type {readonly string[]} */
+  let more;
+  try {
+    more = typeof given === 'function' ? given() : given;
+  } catch (e) {
+    // Answered as every other failure here is, never thrown into the caller.
+    return { ok: false, message: `could not work out which hosts this person's sessions reach: ${/** @type {Error} */ (e).message}` };
+  }
   const tag = ownerTag(owner);
   const dir = path.join(cfg.stateDir, 'egress', tag);
   const conf = path.join(dir, 'tinyproxy.conf');

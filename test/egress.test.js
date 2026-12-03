@@ -515,3 +515,11 @@ test('a start with no member mounts the owner’s own engine home, and a member 
   assert.match(theirs, new RegExp(`-v fw-engine-person\\.${tag}:/engine-home `));
   assert.ok(!theirs.includes('fw-engine-own.'), 'a member start never mounts the own home');
 });
+
+// A FUNCTION FOR THE HOSTS THAT THROWS is a refusal like every other here,
+// with the reason, and never a rejection a caller did not expect.
+test('hosts worked out at a person’s turn that throw are an answer with the reason, not a rejection', async (t) => {
+  const s = stubPodman(t);
+  const r = await ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: () => { throw new Error('the registry could not be read'); } });
+  assert.deepEqual(r, { ok: false, message: 'could not work out which hosts this person\'s sessions reach: the registry could not be read' });
+});
