@@ -88,7 +88,7 @@ async function fleet(boxes) {
     const { spawn = {}, ...rest } = over;
     const grant = {
       v: 1, id: `spawn-grant-${String(++grants).padStart(8, '0')}`, actor: NINA, verbs: ['start', 'peek', 'stop'], hosts: ['*'], match: {},
-      spawn: { tree: TREE, depth: 3, perDay: 20, mode: 'safe', ...spawn }, issuedAt: Date.now(), expires: Date.now() + 86_400_000, ...rest,
+      spawn: { tree: TREE, depth: 3, perDay: 20, mode: 'safe', engines: 'claude-code,codex=house-model', ...spawn }, issuedAt: Date.now(), expires: Date.now() + 86_400_000, ...rest,
     };
     return { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid };
   };
@@ -474,4 +474,27 @@ test('a tree’s list says a child that came back to its prompt after working is
   const listed = await f.ask('box-26', { session: root, op: 'list', params: {} });
   const state = Object.fromEntries(listed.answer.sessions.map((/** @type {any} */ s) => [s.name, s.state]));
   assert.deepEqual(kids.map((k) => state[k]), ['ready', 'running', 'awaiting', 'running', 'stopped']);
+});
+
+test('a child runs only on engines its grant was signed with, whatever a setting says after, and never on a paid key it does not name', async () => {
+  // The B2 security review's finding: nothing signed said what a child ran,
+  // so whoever held the grant chose among the person's own engines, paid API
+  // keys included. The phone now signs the line it read (`spawn.engines`),
+  // and "" is what it signs when none was set: Claude Code alone.
+  const f = await fleet({
+    'box-26': {},
+    'box-paid': { engines: ['claude-code', 'codex', 'opencode'], apiProviders: ['openrouter'], spawnEngines: 'opencode=openrouter/house-model', free: 9 },
+  });
+  await f.startRoot({ tree: TREE }, await f.spawnGrant({ spawn: { engines: '' } }));
+  const root = f.sessions['box-26'][0].name;
+  // An admin names Codex after Nina signed: nothing she signed runs it.
+  await f.core.setSpawning(null, { engines: 'codex=house-model' });
+  const codex = await f.ask('box-26', { session: root });
+  assert.deepEqual([codex.answer.error?.code, codex.intents], ['no_machine', []]);
+  // Naming Claude Code as well: the child runs on that alone, on box-26. The
+  // machine whose own setting is a paid key, with more room, takes nothing.
+  await f.core.setSpawning(null, { engines: 'claude-code,codex=house-model' });
+  const narrowed = await f.ask('box-26', { session: root });
+  assert.equal(narrowed.answer.ok, true, narrowed.answer.text);
+  assert.deepEqual(narrowed.intents.map((i) => [i.host, i.params.engines]), [['box-26', 'claude-code']]);
 });
