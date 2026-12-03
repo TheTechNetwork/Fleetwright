@@ -32,7 +32,8 @@
 import { signingInput, verify } from '../crypto.js';
 import { VERBS, SIG_RE, KID_RE } from './intents.js';
 import { MEMBER_ID_RE } from './members.js';
-import { spawnShape, SPAWN_VERBS, SPAWN_GRANT_MAX_MS } from './spawn.js';
+import { spawnShape, insideGrant, SPAWN_VERBS, SPAWN_GRANT_MAX_MS } from './spawn.js';
+import { decodeEngines } from './engines.js';
 
 export { SIG_RE, KID_RE };
 
@@ -129,9 +130,9 @@ export function intentSigningInput(intent, host) {
 //
 // AND, FOR A SESSION THAT MAY START SESSIONS, WHICH ONES (`spawn`, protocol
 // 26, spawn.js): the tree the person's session heads, how deep it may go, how
-// many a day and in which mode, signed with the rest. Such a grant covers a
-// child start only in that tree, in that mode and no deeper, for seven days
-// at most; and a grant WITHOUT it never covers a start the fleet made for a
+// many a day, in which mode and on which engines, signed with the rest. Such
+// a grant covers a child start only in that tree, in that mode, no deeper and
+// on nothing its engines line does not name, for seven days at most; and a grant WITHOUT it never covers a start the fleet made for a
 // session's ask, whatever else it allows, so an MCP client's grant cannot be
 // spent on a tree. Absent means none, as `members` does, so every grant made
 // before it is the same bytes. Which of a tree's sessions a `peek` or `stop`
@@ -257,7 +258,7 @@ export function delegationShape(raw) {
  * signed as one, and a box from before the field would not check it.
  *
  * `spawn` THE SAME WAY (protocol 26): left out when absent, and when present
- * the object with its four keys sorted (`depth`, `mode`, `perDay`, `tree`),
+ * the object with its five keys sorted (`depth`, `engines`, `mode`, `perDay`, `tree`),
  * between `members` and `v`. A box from before it rebuilds the bytes without
  * it and finds the grant badly signed, which is why the coordinator never
  * sends one there (core.js, placement of a child).
@@ -328,6 +329,12 @@ export function delegationGap(grant, intent, host, now) {
       if (params.mode !== spawn.mode) return `it starts sessions in ${spawn.mode} mode only`;
       const depth = params.treeDepth;
       if (typeof depth !== 'number' || !Number.isSafeInteger(depth) || depth < 1 || depth > spawn.depth) return `it starts sessions at most ${spawn.depth} deep`;
+      // ON NOTHING THE GRANT'S LINE DOES NOT NAME: the start's own engines,
+      // or its member's as the fleet wrote them, or none, which is Claude
+      // Code. Who wrote them is not signed; what they may be is.
+      const line = typeof params.engines === 'string' ? params.engines : typeof params.memberEngines === 'string' ? params.memberEngines : null;
+      const asked = line === null ? null : decodeEngines(line);
+      if ((asked && !asked.ok) || !insideGrant(asked?.ok ? asked.engines : null, spawn.engines)) return 'it starts sessions only on the engines it was signed with';
     }
   } else if (intent.verb === 'start' && (params.treeDepth !== undefined || params.treeParent !== undefined)) {
     // AND NO OTHER GRANT COVERS A CHILD, however much it allows: an MCP

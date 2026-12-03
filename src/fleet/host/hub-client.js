@@ -413,14 +413,15 @@ export class HubClient {
    * What this box's sessions in a tree have asked of the fleet
    * (docs/session-trees.md; hook-socket.js FleetAsks), at once when there is
    * anything, else whatever arrives within `waitMs`. Null from a hub from
-   * before the route, which has no such sessions.
+   * before the route, which has no such sessions, or one that does not take
+   * this client's token for it (http.js: the sidecar's own token only).
    *
    * @param {number} waitMs  how long the hub may hold the request, at most 25 s
    * @returns {Promise<any[]|null>}
    */
   async sessionAsks(waitMs) {
-    const r = await this.#json('GET', `/api/session-asks?wait=${Math.max(0, Math.floor(waitMs))}`, null, waitMs + this.readTimeoutMs, { allowStatus: [404] });
-    if (r.__status === 404) return null;
+    const r = await this.#json('GET', `/api/session-asks?wait=${Math.max(0, Math.floor(waitMs))}`, null, waitMs + this.readTimeoutMs, { allowStatus: [403, 404] });
+    if (r.__status === 404 || r.__status === 403) return null;
     return Array.isArray(r.asks) ? r.asks : [];
   }
 
