@@ -82,7 +82,7 @@ const named = (list, known) => [...new Set((Array.isArray(list) ? list : []).map
  * (IMAGE_ENGINES), cut to `FLEETWRIGHT_ENGINES` where the operator named
  * any, less what the box's admins turned off (`boxengines`). On an image of
  * the operator's own, `FLEETWRIGHT_ENGINES` is the whole of what it carries,
- * as it always was, less what is turned off. A box on `:engines` that names
+ * as it always was, and what is turned off does not apply. A box on `:engines` that names
  * neither variable runs both engines: that is new with protocol 25, and it is
  * what "the image decides" means.
  *
@@ -113,7 +113,11 @@ const named = (list, known) => [...new Set((Array.isArray(list) ? list : []).map
 export function engineReport(cfg) {
   const image = imageEngines(/** @type {any} */ (cfg));
   const operator = named(cfg.engines, OFFABLE_ENGINES);
-  const enginesOff = offList(cfg, ENGINES_OFF_FILE, OFFABLE_ENGINES);
+  // NOT ON AN IMAGE OF THE OPERATOR'S OWN: there its engines are the
+  // operator's word alone, and no switch is drawn for them (docs/engines.md),
+  // so a list left from when the box was on a published image does not
+  // quietly narrow what the operator named.
+  const enginesOff = image === null ? [] : offList(cfg, ENGINES_OFF_FILE, OFFABLE_ENGINES);
   const apiProvidersOff = offList(cfg, PROVIDERS_OFF_FILE, API_PROVIDER_IDS);
   const carried = image === null || image === undefined ? operator : image.filter((e) => !operator.length || operator.includes(e));
   /** @type {string[]|null} */
