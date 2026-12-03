@@ -1425,9 +1425,12 @@ machine has not said which engines it runs."
 The first time a person signs Codex or OpenCode in on a phone, or keeps an
 API key OpenCode runs on, the phone says first what happens to it: who it
 is used for, where it is kept, who could read it there, and how to take it
-back. A sheet on iOS, a bottom sheet on Android, with **Continue** and
-**Not now**. It is the phone's alone: no protocol, coordinator or host
-changed for it, and no machine is told it was shown.
+back, with **Continue** and **Not now**. A sheet on iOS. On Android a page
+of its own, the title in its top bar, because there anything longer than a
+sentence is a full-screen page ([design-system.md](./design-system.md),
+"How far it reaches"); its Done and Back do what Not now does. It is the
+phone's alone: no protocol, coordinator or host changed for it, and no
+machine is told it was shown.
 
 **When.** Before the first of these on that phone for that engine, whoever
 the credential is for:
@@ -1435,7 +1438,7 @@ the credential is for:
 | engine | what it comes before |
 |---|---|
 | Codex | *Sign in on a machine*; *Paste a sign-in instead* |
-| OpenCode | *Sign in on a machine* (GitHub Copilot); *Paste a token instead*; *Keep* on an OpenRouter or Vercel AI Gateway API key |
+| OpenCode | *Sign in on a machine* (GitHub Copilot); *Paste a token instead*; *Keep*, or *Replace*, on an OpenRouter or Vercel AI Gateway API key |
 
 It is kept by engine, not by item, so a Copilot sign-in and an OpenRouter
 key share OpenCode's one. It is not shown on the app's first launch.
@@ -1484,8 +1487,9 @@ a machine that used it ("A pasted sign-in, the fallback"), and no budget
 for a key ([api-engines.md](./api-engines.md)).
 
 **Where "shown" is kept.** Once on each phone for each engine.
-**Continue** marks it; **Not now** marks nothing, so it is shown again the
-next time.
+**Continue** marks it and then does what the button pressed does. **Not
+now** marks nothing and starts nothing, so it is shown again the next
+time. A mark that could not be written leaves it unseen too.
 
 - **iOS**: a Keychain item, service
   `network.thetech.fleetwright.engine-first-use` and the engine as its
@@ -1493,8 +1497,8 @@ next time.
   same as the app's other Keychain items: never in a backup and never on
   another device. Not `UserDefaults`, which an iCloud restore carries to a
   new phone.
-- **Android**: a file under `Context.noBackupFilesDir`, private to the app.
-  It stays on that phone under Android's own backup and device-to-device
+- **Android**: a file for each engine in an `engine-first-use` folder
+  under `Context.noBackupFilesDir`, private to the app. It stays on that phone under Android's own backup and device-to-device
   transfer rules, which both leave that directory out. Some manufacturers'
   migration tools may still copy an app's data to a new phone, and there
   the mark may go with it. Not the app's shared preferences: a
@@ -1749,7 +1753,10 @@ and `worker/test/live.test.js` (the same filter in workerd).
 
 Before the first sign-in on a phone: `EngineFirstUseTests.swift` and
 `EngineFirstUseTest.kt` (which item belongs to which engine, Continue on
-Codex leaving OpenCode unseen, Not now leaving it unseen), and
-`test/engine-first-use-in-apps.test.js` (every title, sentence and button
-the same on both phones; the iOS item `ThisDeviceOnly`, and Android's mark
-in the no-backup directory).
+Codex leaving OpenCode unseen, Not now leaving it unseen, each sentence
+only where it applies, and the own page worded as your own only when the
+vault named no member), and `test/engine-first-use-in-apps.test.js` (every
+title, sentence and button the same on both phones; the Sign out and
+Forget the last sentence names on both; the iOS item `ThisDeviceOnly` and
+never `UserDefaults`, and Android's mark under `noBackupFilesDir` and never
+in shared preferences).
