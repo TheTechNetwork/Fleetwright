@@ -1301,6 +1301,19 @@ export const COMMANDS = {
         if (!m) return { ok: false, text: `"${String(arg).slice(0, 40)}" is not --engines= or --providers=. Nothing was changed.` };
         lists[/** @type {'engines'|'providers'} */ (m[1])] = '';
       }
+      // NOT THE ENGINES OF AN IMAGE OF THE OPERATOR'S OWN: those are the
+      // operator's setting alone (engine-box.js), so a list written here
+      // would answer ok, change nothing, and take effect unasked the day the
+      // box moved to a published image. Refused, and nothing written; its
+      // API providers are still turned off and on here.
+      if (lists.engines !== undefined && engineReport(ctx.cfg).enginesImage === null) {
+        const now = engineReport(ctx.cfg);
+        return {
+          ok: false,
+          text: 'This box runs sessions in an image of its operator’s own, whose engines come from its operator’s setting on the box, so they are not turned off or on from here. Nothing was changed.',
+          enginesOff: now.enginesOff ?? [], apiProvidersOff: now.apiProvidersOff ?? [],
+        };
+      }
       const asked = lists.engines !== undefined || lists.providers !== undefined;
       const wrote = asked ? writeOffLists(ctx.cfg, lists) : /** @type {{ ok: true }} */ ({ ok: true });
       const r = engineReport(ctx.cfg);

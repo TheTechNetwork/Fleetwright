@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -480,6 +480,18 @@ test('boxengines reads, replaces one list and leaves the other, and "" turns eve
   // Held to the names there are, from any surface that types the command.
   const bad = await run('/boxengines --engines=claude-code');
   assert.deepEqual([bad.ok, bad.enginesOff], [false, []]);
+
+  // ON AN IMAGE OF THE OPERATOR'S OWN, an engines write is refused and
+  // nothing is written: there the engines are the operator's setting, and a
+  // file written now would take effect unasked on a later image. Providers
+  // are still turned off there.
+  const custom = { ...cfg, sandboxImage: 'localhost/mine:dev', sandboxImagePinned: true, engines: ['opencode'], apiProviders: ['openrouter'] };
+  rmSync(path.join(stateDir, 'engines-off'), { force: true });
+  const mine = /** @type {any} */ (await dispatch(/** @type {any} */ ({ cfg: custom }), '/boxengines --engines=opencode'));
+  assert.deepEqual([mine.ok, mine.text], [false, 'This box runs sessions in an image of its operator’s own, whose engines come from its operator’s setting on the box, so they are not turned off or on from here. Nothing was changed.']);
+  assert.equal(existsSync(path.join(stateDir, 'engines-off')), false);
+  const keys = /** @type {any} */ (await dispatch(/** @type {any} */ ({ cfg: custom }), '/boxengines --providers=openrouter'));
+  assert.deepEqual([keys.ok, keys.apiProvidersOff], [true, ['openrouter']]);
 });
 
 // AN ENGINE TURNED OFF STOPS WHERE IT IS ALREADY IN USE (protocol 25): a
