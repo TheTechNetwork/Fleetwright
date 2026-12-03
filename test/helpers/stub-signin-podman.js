@@ -202,6 +202,10 @@ exit 127
           if (/** @type {any} */ (e)?.code === 'ENOENT') continue;
           throw e;
         }
+        // The stub writes the file with `echo $$ >`, which empties it first:
+        // read in that moment it gives 0, and kill(-0) would signal the test
+        // runner's own process group.
+        if (!Number.isInteger(pid) || pid <= 0) continue;
         try {
           process.kill(-pid, 'SIGKILL');
           killed.push(pid);
