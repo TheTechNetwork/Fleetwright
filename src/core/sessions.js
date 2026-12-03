@@ -798,6 +798,9 @@ export class SessionManager {
         runnerAuth,
         remoteControl: noLink ? false : null,
         engine,
+        // A session as nobody's member runs on its owner's own engine home
+        // (engine-home.js, ownEngineHomeVolume), never a member's.
+        ownEngines: !(onRecord?.member ?? this.registry.get(name)?.member),
         // Whose download cache this session shares (claude.js cacheVolumeFor).
         owner,
         // And which network it joins: its owner's, nobody else's (G9).

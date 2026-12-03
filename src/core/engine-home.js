@@ -43,6 +43,27 @@ export function engineHomeVolume(owner) {
 }
 
 /**
+ * A PERSON'S OWN engine home (protocol 25): the sign-ins they made for the
+ * sessions they start with no member, `fw-engine-own.<tag>`, or null for an
+ * account that is not a person's.
+ *
+ * NOT `fw-engine-person.<tag>`, which stays what it was before 25: the home of
+ * a member filed as a person under that same address. Named alike, the two
+ * would be one volume, and whoever may start a session as that member would
+ * be starting it on the person's own sign-ins, and a sign out on either side
+ * would remove both. Every sign-in made before 25 was a member's and is in
+ * the member's home, so naming the new one apart orphans nothing.
+ *
+ * @param {unknown} owner  an actor (`fleet:<email>`) or an account
+ * @returns {string|null}
+ */
+export function ownEngineHomeVolume(owner) {
+  const account = emailFromActor(owner) ?? normaliseEmail(String(owner ?? ''));
+  if (!account || memberOfAccount(account)) return null;
+  return `${HOME_PREFIX}own.${ownerTag(account)}`;
+}
+
+/**
  * The agent member a volume's name says it is the engine home of, or null:
  * a person's home, or a volume that is not an engine home at all.
  *
@@ -67,10 +88,14 @@ export function memberOfEngineHome(volume) {
  * Not created first: Podman makes a named volume on its first mount, owned
  * by whichever user the container's root is, as it does the download cache.
  *
+ * `own` is a session that runs as nobody's member: its owner's own home
+ * (ownEngineHomeVolume), never a member's of the same address.
+ *
  * @param {unknown} owner
+ * @param {{ own?: boolean }} [opts]
  * @returns {string[]}
  */
-export function engineHomeArgs(owner) {
-  const volume = engineHomeVolume(owner);
+export function engineHomeArgs(owner, { own = false } = {}) {
+  const volume = own ? ownEngineHomeVolume(owner) : engineHomeVolume(owner);
   return volume ? ['-v', `${volume}:${ENGINE_HOME}`, '-e', `FLEETWRIGHT_ENGINE_HOME=${ENGINE_HOME}`] : [];
 }

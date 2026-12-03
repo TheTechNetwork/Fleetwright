@@ -78,7 +78,7 @@ import { ENGINES, SIGNIN_ENGINES, hostsFor } from '../fleet/protocol/engines.js'
 import { MEMBER_ID_RE, accountOfMember, memberOfAccount } from '../fleet/protocol/members.js';
 import { emailFromActor, normaliseEmail, ownerTag } from './accounts.js';
 import { whyNotRun } from './engine-box.js';
-import { ENGINE_HOME, engineHomeVolume, memberOfEngineHome } from './engine-home.js';
+import { ENGINE_HOME, engineHomeVolume, ownEngineHomeVolume, memberOfEngineHome } from './engine-home.js';
 import { ensureEgress, egressArgs } from './egress.js';
 import { podmanAsync, podmanAvailable, sandboxImageExists } from './podman.js';
 import { sessionImage } from './sandbox-variant.js';
@@ -388,8 +388,10 @@ export class EngineSignins {
     if (agent && agent !== member) {
       return { ok: false, error: { code: 'bad_params' }, text: `${account} is another member’s account, not ${member}’s.` };
     }
-    const volume = engineHomeVolume(account);
-    if (!volume) return { ok: false, error: { code: 'bad_params' }, text: `No engine home can be named for ${member}.` };
+    // A PERSON'S OWN is in their own home, never the home of a member filed
+    // under their address (engine-home.js, ownEngineHomeVolume).
+    const volume = self ? ownEngineHomeVolume(account) : engineHomeVolume(account);
+    if (!volume) return { ok: false, error: { code: 'bad_params' }, text: `No engine home can be named for ${shown(member)}.` };
     // What happened while the record could not be written, now that it may be (#record).
     this.#settle();
     // WHAT THIS BOX KNOWS CANNOT BE READ: it cannot say where a sign-in
@@ -1343,7 +1345,14 @@ export class EngineSignins {
     const who = normaliseEmail(account);
     const volume = who && !memberOfAccount(who) ? engineHomeVolume(who) : null;
     if (!volume) return { ok: true, entries: 0, attempts: 0, removed: false };
-    const forgot = await this.#forgetHome(volume);
+    // Both of a person's homes: the one a member under their address used,
+    // and their own (protocol 25).
+    const member = await this.#forgetHome(volume);
+    const own = await this.#forgetHome(/** @type {string} */ (ownEngineHomeVolume(who)));
+    const forgot = {
+      ok: member.ok && own.ok, entries: member.entries + own.entries, attempts: member.attempts + own.attempts, removed: member.removed || own.removed,
+      ...(member.why || own.why ? { why: [member.why, own.why].filter(Boolean).join('; ') } : {}),
+    };
     if (forgot.entries || forgot.attempts || forgot.removed) {
       log.info(`engines: forgot the engine sign-ins of somebody removed from the fleet: ${forgot.entries} recorded, ${forgot.attempts} that were waiting${forgot.removed ? ', and their engine home' : ''}`);
     }

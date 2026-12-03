@@ -19,7 +19,7 @@ import { Writable } from 'node:stream';
 import path from 'node:path';
 
 import { EngineSignins, SIGNIN_PAGES, containerFor } from '../src/core/engine-signin.js';
-import { engineHomeVolume, engineHomeArgs, memberOfEngineHome, ENGINE_HOME } from '../src/core/engine-home.js';
+import { engineHomeVolume, ownEngineHomeVolume, engineHomeArgs, memberOfEngineHome, ENGINE_HOME } from '../src/core/engine-home.js';
 import { forgetPerson } from '../src/core/forget-person.js';
 import { buildCommand } from '../src/core/claude.js';
 import { ownerTag } from '../src/core/accounts.js';
@@ -1027,13 +1027,25 @@ test('a person’s own sign-in is made in their own engine home, answered with n
   const started = await b.ask('start', own);
   assert.deepEqual([started.ok, started.state, started.member], [true, 'waiting', '']);
   assert.equal(started.text, 'Open https://auth.openai.com/codex/device and enter ABCD-EFGH to sign Codex in for you on ops-box. The code lasts about 15 more minutes.');
-  assert.match(b.runs()[0], new RegExp(`^run --rm --name fw-signin-codex-person\\.${tag} -v fw-engine-person\\.${tag}:${ENGINE_HOME} `));
-  assert.equal(engineHomeVolume('fleet:eli@example.com'), `fw-engine-person.${tag}`, 'the home their own sessions mount');
+  assert.match(b.runs()[0], new RegExp(`^run --rm --name fw-signin-codex-person\\.${tag} -v fw-engine-own\\.${tag}:${ENGINE_HOME} `));
+  // THEIR OWN HOME, AND NOT A MEMBER'S OF THE SAME ADDRESS. A member filed as
+  // a person under eli@ keeps its sign-ins in fw-engine-person.<tag>, which
+  // whoever may start that member's sessions can run on. Eli's own sessions
+  // mount the own home; a session as that member mounts the member's.
+  assert.equal(ownEngineHomeVolume('fleet:eli@example.com'), `fw-engine-own.${tag}`);
+  assert.notEqual(ownEngineHomeVolume('eli@example.com'), engineHomeVolume('eli@example.com'));
+  const launch = (/** @type {boolean} */ ownEngines) => buildCommand(/** @type {any} */ ({ ...b.cfg, claudeBin: 'claude', podmanBin: 'podman', sandboxExtraArgs: [], sandboxUserns: 'nomap', sandboxEgress: 'open' }), { name: 'job', owner: 'fleet:eli@example.com', engine: { engine: 'codex' }, hookSocket: false, ownEngines });
+  assert.match(launch(true), new RegExp(`fw-engine-own\\.${tag}:${ENGINE_HOME}`));
+  assert.match(launch(false), new RegExp(`fw-engine-person\\.${tag}:${ENGINE_HOME}`));
   b.provider('approved');
   await until(async () => (await b.ask('status', own)).state === 'signed_in', 'signed in');
   const since = (await b.ask('status', own)).signedIn.since;
   assert.deepEqual(b.signins.report(), [{ owner: `person.${tag}`, engine: 'codex', state: 'signed_in', at: since, since }]);
   assert.ok(!JSON.stringify(b.signins.report()).includes('eli@'), 'no address in what the box reports');
+  // Removed from the fleet, they lose their own home too, not only a member's under their address.
+  const forgot = await b.signins.forget('eli@example.com');
+  assert.deepEqual([forgot.ok, forgot.entries, forgot.removed], [true, 1, true]);
+  assert.deepEqual(b.signins.report(), []);
   // An agent's account has no sign-in of its own apart from its member record.
   assert.equal((await b.ask('status', { member: '', account: 'debbie@members.invalid' })).error?.code, 'bad_params');
 });
