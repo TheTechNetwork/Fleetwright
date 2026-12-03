@@ -468,7 +468,11 @@ after; a VM's ticket sits in its boot data in the same way.
   offers no image yet while it builds one, and with the line that a
   network, a lab, a restart, a resize and a console need a hypervisor. The
   same line says, for an hour, that a machine of yours there stopped by
-  itself and how its log ended; neither phone changed for it.
+  itself and how its log ended; neither phone changed for it. Before the
+  first key kept for OpenCode on a phone, the phone says once what happens
+  to it, in the confirmation a Copilot sign-in shares: billed by its
+  provider and counted by no budget here, and ended by revoking it there
+  ([engines.md](./engines.md), "Before the first sign-in on a phone").
 - **The signing page**: the same API keys. A box of your own has no item:
   there is nothing to keep.
 - **The API**: `GET /api/hosts` marks a place, an image and a machine with
