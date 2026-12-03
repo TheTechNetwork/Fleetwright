@@ -117,6 +117,16 @@
       "enabled": false
     },
     {
+      "description": "Renovate's own mise manager reads mise.toml's java through the java-version datasource, which has no release dates, so under the required soak every JDK it found was held for good: two builds of 25.0.5 sat under the Dependency Dashboard's pending checks and were never proposed. The customManager below reads the same line from mise's own catalog, which dates each build. node stays with the mise manager, whose node-version datasource is dated.",
+      "matchManagers": [
+        "mise"
+      ],
+      "matchDepNames": [
+        "java"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Actions are grouped and automerged on patch/minor: they are covered by every workflow run, so a break is visible immediately and revertible in one click.",
       "groupName": "github actions",
       "matchManagers": [
@@ -260,6 +270,17 @@
       "allowedVersions": "/\\.LTS$/"
     },
     {
+      "description": "The JDK mise installs for development, from custom.mise-java: LTS lines only, as for CI, and versioned as mise's catalog writes them. A hotfix there is a fourth number before the plus (25.0.5.1+2.0.LTS), not Adoptium's encoded build after it, so the rule above would not parse it; here the four numbers before the plus are compared in order, then the build after it when there is a hotfix.",
+      "matchDatasources": [
+        "custom.mise-java"
+      ],
+      "matchDepNames": [
+        "java-jdk"
+      ],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(\\.(?<build>\\d+))?\\+(?<revision>\\d+)(\\.\\d+)?(\\.LTS)?$",
+      "allowedVersions": "/\\.LTS$/"
+    },
+    {
       "description": "The sandbox's Node major: whole LTS lines only, the even majors, read from the node-version datasource as a major alone.",
       "matchDepNames": [
         "node-major"
@@ -331,6 +352,18 @@
       "format": "json",
       "transformTemplates": [
         "{ \"releases\": [$.{ \"version\": version_data.semver, \"releaseTimestamp\": timestamp }] }"
+      ]
+    },
+    "mise-java": {
+      "description": [
+        "Temurin's JDK builds as mise names them, from the catalog mise itself installs Java from (the URL its java plugin builds for Linux on x86_64), each with the day it was released.",
+        "",
+        "NOT ADOPTIUM'S STRING. For a regular release the two agree (25.0.5+8.0.LTS), but since mise 2026.11.12 its catalog lists a hotfix by its OpenJDK version, 25.0.5.1+2.0.LTS, where Adoptium's semver and so the workflows' java-version say 25.0.5+100000002.0.LTS, and the encoded form is no longer listed at all. Read from custom.adoptium, mise.toml would have been moved to a version mise's catalog does not list. created_at is Adoptium's own release timestamp in UTC without the zone, so the transform adds it; the musl builds are the same versions again and are left out."
+      ],
+      "defaultRegistryUrlTemplate": "https://mise-java.jdx.dev/jvm/ga/linux/x86_64.json",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": [$[vendor = \"temurin\" and image_type = \"jdk\" and $not(\"musl\" in features)].{ \"version\": version, \"releaseTimestamp\": created_at & \"Z\" }] }"
       ]
     },
     "opnsense": {
@@ -587,6 +620,22 @@
         "java-version: '(?<currentValue>[^']+)'"
       ],
       "datasourceTemplate": "custom.adoptium",
+      "depNameTemplate": "java-jdk"
+    },
+    {
+      "description": [
+        "The JDK mise installs for development, from mise.toml, read from mise's own catalog by the custom.mise-java datasource above. The vendor prefix stays outside currentValue, so Renovate rewrites the version and leaves `temurin-` where it is.",
+        "",
+        "In place of Renovate's mise manager for this one line (the rule that turns it off says why): the same depName as the workflows' pin, so a new JDK moves CI and the dev environment in one branch and one pull request, each written in the form its own installer takes."
+      ],
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^mise\\.toml$/"
+      ],
+      "matchStrings": [
+        "java = \"temurin-(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "custom.mise-java",
       "depNameTemplate": "java-jdk"
     },
     {

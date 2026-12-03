@@ -93,6 +93,10 @@ when that version is cut.
   `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` for them any more. The box does not
   remove the old shared proxy; once no session uses it, `podman rm -f
   agent-egress-proxy` clears it.
+- **The first time you sign in Codex or OpenCode, or keep an API key for it,
+  on a phone, the phone first says what happens to it:** where it is kept, who
+  it is used for, who could read it, and how to take it back. Once on each
+  phone for each engine. Nothing changes on the fleet or the machines.
 
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or

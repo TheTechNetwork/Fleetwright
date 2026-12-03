@@ -196,6 +196,9 @@ struct YourVault: View {
     /// that speaks 25 (EngineMachineSignIn). Nil while the vault has not
     /// said, and then no sign-in on a machine is offered.
     private var signsInAs: String? { member?.id ?? contents?.custody?.member ?? (noMember ? "" : nil) }
+    /// Whose the engine rows' credentials are, for what is said before the
+    /// first sign-in or key for an engine on this phone (EngineFirstUse).
+    private var firstUseWhose: EngineFirstUseWhose { .of(memberName: member?.name, noMember: noMember) }
 
     /// The fingerprints of boxes still in this fleet, worked out here from
     /// their keys, never the ones the fleet lists beside them.
@@ -310,7 +313,8 @@ struct YourVault: View {
                         hosts: machines,
                         keys: boxes,
                         grants: kept.grants,
-                        pasted: kept.items.contains { $0.name == name }
+                        pasted: kept.items.contains { $0.name == name },
+                        whose: firstUseWhose
                     )
                 }
                 EngineSignInRow(
@@ -318,7 +322,8 @@ struct YourVault: View {
                     item: kept.items.first { $0.name == name },
                     busy: busy,
                     keep: { pasted in await keepEngine(name, pasted) },
-                    forget: { forgetting = name }
+                    forget: { forgetting = name },
+                    whose: firstUseWhose
                 )
             }
         } else {

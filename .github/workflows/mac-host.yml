@@ -30,6 +30,14 @@ name: macOS host
 # refused by DNS and retries — which is exactly the state a Mac is in before
 # somebody enrols it, and enough to show the daemon stays up under launchd
 # rather than crash-looping the way the stdio transport would.
+#
+# A CHANGE TO COMMENTS ALONE RUNS NO MAC. The paths below say when this
+# workflow runs; the `changes` job says whether the Macs do. When every line
+# that changed in those paths is a comment or blank, the three jobs after it
+# are skipped and its summary says so. A macOS runner is the scarce one: #1952
+# changed one `# renovate:` comment line in install.sh and waited hours for a
+# Mac to prove an installer that could not have behaved differently. Asked for
+# in so many words: "skip Mac tests for comment-only changes".
 on:
   push:
     branches: [main]
@@ -86,8 +94,133 @@ permissions:
   contents: read
 
 jobs:
+  # WHETHER ANYTHING BUT COMMENTS CHANGED, asked on a cheap Linux runner so the
+  # Macs below are asked for only when they have something to prove. One
+  # output, `code`: "false" when every changed line in this workflow's paths
+  # is a comment or blank, "true" otherwise.
+  #
+  # WHAT COUNTS AS A COMMENT is scripts/comment-only.mjs's to say, and its
+  # header says it: a `#` line in shell or in this file, a `//` or `/* */`
+  # line in JavaScript, read with the state a real reader carries from line to
+  # line, so a `#` inside a heredoc, a string or a continued line is code, and
+  # so is line one's `#!`. Then the code lines are compared, before against
+  # after, so `/*` and `*/` put around code that did not change are code too.
+  # It is not among the paths: it runs here, on Linux, and the Macs prove
+  # nothing about it; test/mac-host-changes.test.js runs it in ci.yml.
+  #
+  # A PULL REQUEST is compared with its merge base. A PUSH is compared with
+  # THE LAST COMMIT ON MAIN THIS WORKFLOW PASSED ON, as ios.yml's `changes`
+  # is and for its reason: the concurrency group drops a pending run when a
+  # newer one arrives, and a code change in the dropped push must still be in
+  # the next one's diff rather than lost behind a comment-only `before`.
+  #
+  # EVERY DOUBT RUNS THE MACS, as every run did before this: a manual run, no
+  # green run yet, a base not in this commit's history (a force push), the
+  # API or git not answering, a file added, deleted, moved, binary, of a
+  # language the script does not read or written in a way it does not model,
+  # or this job failing outright, whose output is then empty. Only an
+  # explicit "false" skips anything; see the `if:` of each job below.
+  #
+  # test/mac-host-changes.test.js runs this step's script, as it is written
+  # here, against a throwaway repository.
+  changes:
+    name: whether anything but comments changed
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    # Job-level permissions replace the workflow's, so `contents` is restated;
+    # `actions: read` is the run list a push is compared against.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.what.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The base can be any number of commits back.
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26.14.0'
+      - name: Whether anything but comments changed
+        id: what
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          say() {
+            echo "$1"
+            printf '%s\n\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          everything() {
+            echo code=true >> "$GITHUB_OUTPUT"
+            say "The macOS jobs run: $1"
+            exit 0
+          }
+          case "$EVENT" in
+            pull_request)
+              git fetch -q --no-tags origin "$BASE_REF" || everything "the base branch could not be fetched."
+              base=$(git merge-base "origin/$BASE_REF" "$HEAD_SHA") || everything "there is no merge base."
+              since="the base of this pull request" ;;
+            push)
+              # This workflow's file name, from the ref GitHub sets on every
+              # run, so a rename cannot leave the query asking about a
+              # workflow that no longer exists.
+              wf=${GITHUB_WORKFLOW_REF%@*}
+              wf=${wf##*/}
+              base=$(gh api "repos/$REPO/actions/workflows/$wf/runs?branch=main&event=push&status=success&per_page=1" \
+                --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null) || base=''
+              [ -n "$base" ] || everything "no earlier push to main passed this workflow."
+              git merge-base --is-ancestor "$base" "$HEAD_SHA" 2>/dev/null \
+                || everything "$base, the last commit this workflow passed on, is not in this commit's history."
+              since="$base, the last commit on main this workflow passed on" ;;
+            *) everything "a $EVENT is not compared with anything." ;;
+          esac
+          files=$(git diff --no-renames --name-only "$base" "$HEAD_SHA") \
+            || everything "git could not say what changed since $since."
+          # THIS WORKFLOW'S OWN PATHS, the `paths:` lists above with `/**`
+          # written `/*`, which in a case pattern crosses a `/` as well.
+          # test/mac-host-changes.test.js holds the two to each other. Plain
+          # word-splitting, as in ios.yml: no filename here has a space.
+          mine=''
+          for f in $files; do
+            case "$f" in
+              install/*|bin/*) ;;
+              src/core/logs.js|src/core/env-file.js|src/core/which.js|src/core/box-memory.js|src/core/capacity.js) ;;
+              src/core/platform.js|src/core/update.js|src/core/update-confirm.js|src/core/migrate.js) ;;
+              src/core/release-apply.js|src/core/mac-sleep.js|src/adapters/commands.js|src/adapters/http.js) ;;
+              tools/build-host-package.mjs|.github/workflows/mac-host.yml) ;;
+              *) continue ;;
+            esac
+            mine="$mine $f"
+          done
+          # Only a change that was undone leaves nothing here on a run the
+          # paths started: run, rather than guess what the run was for.
+          [ -n "$mine" ] || everything "nothing in this workflow's paths differs from $since."
+          echo "changed since $since, in this workflow's paths:"
+          verdicts=$(node scripts/comment-only.mjs "$base" "$HEAD_SHA" $mine 2>&1) && status=0 || status=$?
+          echo "$verdicts" | sed 's/^/  /'
+          { echo "Since $since:"; echo; echo "$verdicts" | sed 's/^/- /'; echo; } >> "$GITHUB_STEP_SUMMARY"
+          case "$status" in
+            0) ;;
+            1) everything "a line that is not a comment changed (above)." ;;
+            *) everything "scripts/comment-only.mjs could not answer (exit $status)." ;;
+          esac
+          echo code=false >> "$GITHUB_OUTPUT"
+          list=$(echo $mine | sed 's/ /, /g')
+          echo "::notice title=macOS tests skipped::every changed line in $list is a comment or blank"
+          say "macOS tests skipped: since $since, every line that changed in $list is a comment or blank, so a Mac would install and run the same code. To run them anyway, run this workflow by hand."
+
   install:
     name: install, run, upgrade, uninstall
+    # After `changes`. `!cancelled()` so a `changes` that failed does not skip
+    # this: its output is then empty, and only an explicit "false" skips.
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.code != 'false'
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -300,8 +433,16 @@ jobs:
   # and a release is never built on a Mac. Three of them, each in its own
   # directory (RELEASE_OUT_DIR, which is what that variable is for); the
   # third made unable to start, and its manifest re-hashed.
+  #
+  # SKIPPED WITH THE MACS, though it runs on Linux: phone-path is the only
+  # thing that reads what it builds, and three packaged releases nobody
+  # installs are minutes of a runner for an artifact nobody downloads. It
+  # waits for `changes`, which takes seconds against the Mac's wait.
   phone-path-releases:
     name: the releases the phone's path installs, built as host-release.yml builds them
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.code != 'false'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -366,7 +507,12 @@ jobs:
 
   phone-path:
     name: the phone's install line, an update from the app, and the watchdog
-    needs: phone-path-releases
+    # `!cancelled()` lets this run when `changes` failed, so the releases have
+    # to be required by name: without them there is nothing to install.
+    needs: [phone-path-releases, changes]
+    if: >-
+      !cancelled() && needs.phone-path-releases.result == 'success'
+      && needs.changes.outputs.code != 'false'
     runs-on: macos-26
     timeout-minutes: 45
     env:

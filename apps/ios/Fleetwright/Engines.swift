@@ -359,8 +359,30 @@ struct EngineSignInRow: View {
     /// Keep what was pasted. True when the vault took it.
     let keep: (String) async -> Bool
     let forget: () -> Void
+    /// Whose item this is, for what is said before the first paste or key
+    /// for its engine on this phone (EngineFirstUse). Passed by the page,
+    /// never assumed.
+    let whose: EngineFirstUseWhose
 
-    @State private var pasting = false
+    @State private var open = false
+    /// The sheet before this phone's first paste or key for this engine is up.
+    @State private var confirming = false
+
+    /// Whether the paste field is open. OPENING IT IS WHERE THE PHONE SAYS
+    /// WHAT HAPPENS FIRST (EngineFirstUse), whichever button opens it: the
+    /// first time on this phone for this engine, opening puts the sheet up
+    /// instead, and Continue then opens it. Not now leaves it closed.
+    /// Closing never asks.
+    private var pasting: Bool {
+        get { open }
+        nonmutating set {
+            if newValue, !open, let engine = EngineFirstUse.engine(ofItem: name), !EngineFirstUseMarks.thisPhone.seen(engine) {
+                confirming = true
+            } else {
+                open = newValue
+            }
+        }
+    }
     @State private var pasted = ""
     /// Whether the pasted auth.json is shown. Not until Show is pressed.
     @State private var revealed = false
@@ -431,6 +453,13 @@ struct EngineSignInRow: View {
         .onDisappear { pasted = "" }
         // And the next file pasted here starts hidden again.
         .onDisappear { revealed = false }
+        .sheet(isPresented: $confirming) {
+            if let engine = EngineFirstUse.engine(ofItem: name), let way = EngineFirstUse.way(ofItem: name) {
+                // Continue was pressed, so the field opens, even where the
+                // mark could not be written and the sheet will come again.
+                EngineFirstUseSheet(engine: engine, whose: whose, way: way, marks: .thisPhone) { open = true }
+            }
+        }
     }
 
     /// When it was kept and, for Codex, which machine holds it.

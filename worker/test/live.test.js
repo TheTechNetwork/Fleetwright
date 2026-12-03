@@ -429,5 +429,5 @@ test('what sessions started by sessions run on, set by an admin, survives the Du
   await worker.stop();
   await boot();
   const read = await fetch(`${origin}/api/spawning`, { headers: auth }).then((r) => r.json());
-  assert.deepEqual([read.ok, read.engines, read.text], [true, 'claude-code,codex=house-model', 'Sessions started by sessions run on Claude Code, then Codex (house-model).']);
+  assert.deepEqual([read.ok, read.engines, read.text], [true, 'claude-code,codex=house-model', 'Sessions started by sessions run on Claude Code, then Codex (house-model). A change applies to leave given after it.']);
 });

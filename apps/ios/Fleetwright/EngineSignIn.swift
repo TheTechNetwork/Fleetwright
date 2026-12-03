@@ -735,6 +735,9 @@ struct EngineMachineSignIn: View {
     let grants: [PhoneVault.Grant]
     /// Whether the vault also keeps a pasted sign-in for this engine.
     let pasted: Bool
+    /// Whose sign-in this is, for what is said before the first one on this
+    /// phone (EngineFirstUse). Passed by the page, never assumed.
+    let whose: EngineFirstUseWhose
 
     @State private var shown: [String: EngineSigninShown] = [:]
     /// Which request to each machine is the latest. An answer to an earlier
@@ -744,6 +747,8 @@ struct EngineMachineSignIn: View {
     /// The machine being asked for something other than where it stands.
     @State private var busy = ""
     @State private var choosing = false
+    /// The sheet before this phone's first sign-in for this engine is up.
+    @State private var confirming = false
     /// The machine a Sign out is waiting on, until the dialog is answered.
     @State private var signingOut: String?
     /// The code Copy was last pressed for.
@@ -845,6 +850,11 @@ struct EngineMachineSignIn: View {
                 await ask("status", of: host)
             }
         }
+        .sheet(isPresented: $confirming) {
+            // What is offered when Continue is pressed, not when the sheet
+            // opened: a machine may have gone or come meanwhile.
+            EngineFirstUseSheet(engine: engine, whose: whose, way: .machine, marks: .thisPhone) { pressed(self.places.offered) }
+        }
         // LEAVING THE PAGE ENDS WHAT A BUTTON STARTED, as it ends the asking.
         // A start waiting out its second try was still sent after the page
         // had gone, and a code was then out with nobody looking at it.
@@ -863,12 +873,16 @@ struct EngineMachineSignIn: View {
     }
 
     /// Sign in on a machine, and which one when more than one could.
+    ///
+    /// THE FIRST TIME ON THIS PHONE FOR THIS ENGINE, IT SAYS WHAT HAPPENS
+    /// FIRST (EngineFirstUse), and Continue then does what the button does.
+    /// Not now starts nothing.
     @ViewBuilder private func offer(_ offered: [String]) -> some View {
         Button(busy.isEmpty ? EngineSigninWords.offer : EngineSigninWords.asking(busy)) {
-            if offered.count == 1, let only = offered.first {
-                acting = Task { await ask("start", of: only) }
+            if EngineFirstUseMarks.thisPhone.seen(engine) {
+                pressed(offered)
             } else {
-                choosing.toggle()
+                confirming = true
             }
         }
         .accessibilityLabel(busy.isEmpty ? EngineSigninWords.offerOf(engineName(engine)) : EngineSigninWords.asking(busy))
@@ -886,6 +900,16 @@ struct EngineMachineSignIn: View {
                 .frame(minHeight: 44)
                 .disabled(!busy.isEmpty)
             }
+        }
+    }
+
+    /// What Sign in on a machine does: start on the one machine there is, or
+    /// ask which.
+    private func pressed(_ offered: [String]) {
+        if offered.count == 1, let only = offered.first {
+            acting = Task { await ask("start", of: only) }
+        } else {
+            choosing.toggle()
         }
     }
 
