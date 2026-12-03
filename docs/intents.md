@@ -150,7 +150,7 @@ and "dead host" is the one it retries.
 | `xolook` | `address` (v13), `reply` (a P-256 public key, v13) | | sidecar-local — a pool's page for a phone away from it: the methods the person's token may call and the pool's hosts, VMs, storage and disks, cut to what the page draws and sealed to `reply` under `fleetwright-xolook/v1:<address>`. Sent only to a permanent machine that reported holding the asker's token for that address, the one that last reached it first. Owner only. See `manage.md`, "From away" |
 | `xoact` | `address` (v13), `method` (one of `XO_ACTIONS`, v13), `args` (JSON, v13) | ✅ | sidecar-local — one of the page's actions, under the person's token, `args` held to the shape that method takes by the coordinator and again by the machine. Routed as `xolook`. Owner only |
 | `enginesignin` | `member` (a member's id, v22; optional from v25, and absent is the signer's own engines, in their own engine home and against their own vault), `engine` (`codex`\|`opencode`, v22), `action` (`start`\|`status`\|`cancel`\|`signout`, v22), `reply` (optional: a key of the asking phone's that the answer is sealed to, v22) | ✅ | sidecar-local — `POST /api/engine-signin` on the hub's loopback, once the box has checked that the asker may start a session as that member: on the list the minter signed, and signed or delegated in a grant that names the member, whatever the box's mode. `start` runs the engine's own device-code sign-in in a short container with the member's engine home mounted, and answers with the page to open and the code; `status` says where it stands; `cancel` stops it; `signout` has the engine sign out. Sent to one named machine, a permanent one that acts for the asker. See [engines.md](./engines.md), "Signing in on the machine" |
-| `boxengines` | `engines?` (v25: the comma list of engines turned off on this box, of `codex` and `opencode`; `""` turns none off), `providers?` (v25: the comma list of API providers turned off, of `openrouter` and `ai-gateway`), `spawnEngines?` (v26: what sessions started by sessions run on when they land on this box, as an engines line in a member's form, or `""` to leave it to the fleet's setting; it wins over the fleet's on this box, [session-trees.md](./session-trees.md), "What children run on") | ✅ | `/boxengines [--engines=<list>] [--providers=<list>] [--spawn-engines=<line>]`, each list held to its pattern by both ends, so it is names and commas and never a second flag. With no params it reads; a list sent replaces what is off of that kind, and a list left out is left as it was. Kept in the box's state directory, and health is pushed at once, as after `sandbox`. Answers `{ ok, text, enginesOff, apiProvidersOff }`, and from 26 `spawnEngines`: the line, `""` when not set on the box, null when the box cannot read it. `spawnEngines` is kept as `spawn-engines` beside the two lists, checked as an engines line before it is written, and a write naming it to a box under 26 is refused by name rather than dropped. On a custom image an `engines` write is refused and nothing is written, and so is one while the box cannot tell which image it is on; `providers` alone still applies. A setting, so it goes to one named box or fans out over a tag, and only to a box's admins (`administers`); on a box that pins its admins a write is box-wide, taken only from a pinned admin (`isBoxWide`). Not offered by the MCP server unless an operator allows it (`DEFAULT_DENY`). See [engines.md](./engines.md), "The image, and narrowing it, on a box" |
+| `boxengines` | `engines?` (v25: the comma list of engines turned off on this box, of `codex` and `opencode`; `""` turns none off), `providers?` (v25: the comma list of API providers turned off, of `openrouter` and `ai-gateway`), `spawnEngines?` (v26: what sessions started by sessions run on when they land on this box, as an engines line in a member's form, or `""` to leave it to the fleet's setting; it wins over the fleet's on this box, inside the engines each spawn grant was signed with, [session-trees.md](./session-trees.md), "What children run on") | ✅ | `/boxengines [--engines=<list>] [--providers=<list>] [--spawn-engines=<line>]`, each list held to its pattern by both ends, so it is names and commas and never a second flag. With no params it reads; a list sent replaces what is off of that kind, and a list left out is left as it was. Kept in the box's state directory, and health is pushed at once, as after `sandbox`. Answers `{ ok, text, enginesOff, apiProvidersOff }`, and from 26 `spawnEngines`: the line, `""` when not set on the box, null when the box cannot read it. `spawnEngines` is kept as `spawn-engines` beside the two lists, checked as an engines line before it is written, and a write naming it to a box under 26 is refused by name rather than dropped. On a custom image an `engines` write is refused and nothing is written, and so is one while the box cannot tell which image it is on; `providers` alone still applies. A setting, so it goes to one named box or fans out over a tag, and only to a box's admins (`administers`); on a box that pins its admins a write is box-wide, taken only from a pinned admin (`isBoxWide`). Not offered by the MCP server unless an operator allows it (`DEFAULT_DENY`). See [engines.md](./engines.md), "The image, and narrowing it, on a box" |
 
 `provision` is the other odd one, and in the opposite direction: every verb
 above acts on a host that has already enrolled, and this one asks for a host to
@@ -357,7 +357,8 @@ speaks 25; no address travels.
 sessions in New session, and the phone signs the start with a new `tree`
 and, in the same request, a **spawn grant**: a delegation with one more
 signed key, `spawn`, naming the tree, how deep its sessions may go, how
-many a day and in which mode ([signed-intents.md](./signed-intents.md)).
+many a day, in which mode and on which engines
+([signed-intents.md](./signed-intents.md)).
 The session asks its own box over its hook socket, the box puts it to the
 coordinator in a `sessionask` frame answered by `sessionanswer`, and the
 coordinator starts the child under the grant. 26 adds three parameters to
@@ -372,7 +373,10 @@ nothing an older envelope could say:
   a start that carries either.
 - `boxengines.spawnEngines`, what a box's admins set for children that land
   on it, kept on the box and winning there over the fleet's setting
-  (`/api/spawning`), and box-wide on a box that pins its admins.
+  (`/api/spawning`), and box-wide on a box that pins its admins. Either
+  setting only narrows what a grant was signed with: the spawn grant's
+  `engines` is the fleet's setting as the phone read it, and a box runs a
+  child only on that line narrowed by its own.
 - Health, from a box that speaks 26 and from no other: `startsSessions`,
   whether a session there may start sessions, which needs its sessions
   contained with their own hook sockets; `spawnEngines`; and each session's
@@ -388,9 +392,9 @@ anything is sent.
 **What a compromised coordinator gains** is bounded by the box, which
 checks the tree against what the person signed whatever its signature
 mode: under a live spawn grant, up to the grant's day of children on each
-box, at any depth the grant allows, with any task, as the person or the
-grant's one member, in the grant's mode, on a box whose sessions are
-contained. [security.md](./security.md) derives it in full.
+box, at any depth the grant allows, with any task, as exactly the grant's
+member or the person where it names none, in the grant's mode, on the
+engines it was signed with, on a box whose sessions are contained. [security.md](./security.md) derives it in full.
 
 `renew` is the odd one and is worth a sentence. Every other verb here is
 somebody asking a host to do something; this one is the coordinator **handing a

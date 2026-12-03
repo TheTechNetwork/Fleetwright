@@ -590,20 +590,25 @@ agent-fleet/v1/delegation
   send an empty list, which a box from before the field would not check.
 - **And, for a session that may start sessions, which ones** (`spawn`,
   protocol 26, [session-trees.md](./session-trees.md)):
-  `{ depth, mode, perDay, tree }`, the tree the person's session heads, how
-  deep its sessions may go (1 to 3), how many it may start in a UTC day (1
-  to 50) and in which mode. Signed the way `members` is: left out when
-  absent, so every grant before it is the same bytes, and when present the
-  object with its four keys sorted, between `members` and `v`. A grant that
+  `{ depth, engines, mode, perDay, tree }`, the tree the person's session
+  heads, how deep its sessions may go (1 to 3), the engines they may run on
+  (the line the phone read from `GET /api/spawning` as it signed, or `""`
+  for none set, which is Claude Code alone), how many it may start in a UTC
+  day (1 to 50) and in which mode. All five are required. Signed the way
+  `members` is: left out when absent, so every grant before it is the same
+  bytes, and when present the object with its keys sorted, between
+  `members` and `v`. A grant that
   carries it is held to one shape or refused whole: its verbs among
   `start`, `peek` and `stop`, its boxes exactly `["*"]`, no `match`, at
-  most one member. It covers a `start` only in its tree and mode and no
-  deeper than it says, for seven days at most, and the gap the box quotes
-  says which of those it is not. And a grant **without** `spawn` never
+  most one member. It covers a `start` only in its tree and mode, no
+  deeper than it says and on nothing its engines line does not name (*it
+  starts sessions only on the engines it was signed with*), for seven days
+  at most, and the gap the box quotes says which of those it is not. And a grant **without** `spawn` never
   covers a start the fleet made for a session's ask (one carrying
   `treeDepth` or `treeParent`), whatever else it allows, so an MCP client's
   grant is never spent on a tree. Which of a tree's sessions a `peek` or
-  `stop` may reach is the box's check, by its own record of the session. A
+  `stop` may reach is the box's check, by its own record of the session:
+  the tree's children, never its root. A
   box from before 26 rebuilds the bytes without `spawn` and finds the grant
   badly signed, which is why the coordinator never sends it one.
 - **How a box checks it:** against the same key list it checks a signature with,

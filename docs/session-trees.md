@@ -41,9 +41,11 @@ With it on, the phone signs two things in the one request:
   "Delegations") with one more signed key, `spawn`. Verbs `start`, `peek`,
   `stop`; boxes `["*"]`; `match` empty; `members` the one member the start
   is as, or left out for a start as yourself; and
-  `spawn: { depth: 3, mode, perDay, tree }`. `mode` is `dangerous` only when
-  the person picked Permissions bypassed, and `safe` otherwise. It lasts a
-  day or a week.
+  `spawn: { depth: 3, engines, mode, perDay, tree }`. `engines` is the
+  engines line the phone read from `GET /api/spawning` as it signed, or
+  `""` when no admin had set one, which means Claude Code alone. `mode` is
+  `dangerous` only when the person picked Permissions bypassed, and `safe`
+  otherwise. It lasts a day or a week.
 
 When no machine is named, the ten-minute grant a phone already signs for a
 placed request goes too, as before.
@@ -59,9 +61,13 @@ bypassed child goes only to a machine whose permissions are bypassed.
 out entirely when absent, so every grant made before it is the same bytes
 (`intent-signature.js`, `delegationSigningInput`). A grant with `spawn` is
 one shape or none (`grantShape`, `spawnShape` in `spawn.js`): exactly the
-four keys; `depth` 1 to 3; `perDay` 1 to 50; `mode` `safe` or `dangerous`;
-its verbs a subset of `start`, `peek`, `stop`; boxes exactly `["*"]`; no
-`match`; at most one member. Anything else is refused whole.
+five keys, `engines` among them; `depth` 1 to 3; `perDay` 1 to 50; `mode`
+`safe` or `dangerous`; `engines` `""` or an engines line in a member's form
+([engines.md](./engines.md)); its verbs a subset of `start`, `peek`,
+`stop`; boxes exactly `["*"]`; no `match`; at most one member. Anything
+else is refused whole, and so is a grant with no `engines`: it would have
+nothing to hold a child's engines to, so a box reads it as no grant and
+answers H1.
 
 What it covers, checked by `delegationGap` on the box and the coordinator
 alike, in these exact words, which the box quotes:
@@ -72,6 +78,7 @@ alike, in these exact words, which the box quotes:
 | a `start` names another tree | *it is for the sessions of another session* |
 | a `start` is in another mode | *it starts sessions in {mode} mode only* |
 | a `start` has no `treeDepth`, or one deeper than the grant | *it starts sessions at most {depth} deep* |
+| a `start` runs on an engine, or a model, the grant's `engines` does not name: its own `engines`, or its member's as the fleet wrote them, or none, which is Claude Code | *it starts sessions only on the engines it was signed with* |
 | a `start` names a member it does not list | the member gap every grant has |
 
 And **no other grant covers a child**: a start that carries `treeDepth` or
@@ -112,7 +119,7 @@ Codex first cannot start sessions of its own.
 | `fleet_session_list` | `list` | every session in this tree: name, machine, depth, state |
 | `fleet_session_read` | `peek` | `name`, and `lines` 1 to 500 from the end |
 | `fleet_session_stop` | `stop` | `name` |
-| `fleet_session_wait` | `list`, every 5 s | `name` and `seconds`, at most 600; returns once the session is no longer running, or the time is up, with the list as last read |
+| `fleet_session_wait` | `list`, every 5 s | `name` and `seconds`, at most 600; returns once the list says the session is no longer `running` (`awaiting`, `ready`, or stopped), or the time is up, with the list as last read |
 
 It holds nothing and decides nothing. Each answer is the box's or the
 fleet's own words, passed on.
@@ -125,16 +132,29 @@ wrote at its start after the sidecar had checked them against what the
 person signed (`FleetAsks`, `src/core/hook-socket.js`). A session can
 neither ask in another tree nor say it is shallower than it is. A session
 with no tree is answered H6. At most four asks a session are out at once
-(H7). The hub holds the request up to 130 s, past the socket's usual
+(H7), and a session asks at most six times a minute (H12), so one session
+cannot spend the 30 a minute the coordinator takes from its whole box. The
+hub holds the request up to 130 s, past the socket's usual
 thirty-second limit, and answers an ask with 200 and `{ ok, text, ... }`,
 a refusal included.
 
-**From the hub to the sidecar**, on the loopback with the token the sidecar
-already holds, and no new port on either side: the sidecar long-polls
-`GET /api/session-asks?wait=` (held at most 25 s) and posts each answer back
-to `POST /api/session-asks { id, answer }`. It starts listening at the first
-health read that says sessions here may start sessions. An ask nobody
-collects within 20 s is answered H9: nothing left the box.
+**From the hub to the sidecar**, on the loopback, and no new port on either
+side: the sidecar long-polls `GET /api/session-asks?wait=` (held at most
+25 s) and posts each answer back to `POST /api/session-asks { id, answer }`.
+**That route is the sidecar's alone**: the hub takes it only with the
+sidecar's own token, as a bearer, and refuses anything that carries
+`Sec-Fetch-Site` or `Origin`, which only a browser sends (*A session’s asks
+are collected by this box’s sidecar, with its own token, and by nothing
+else.*). The operator's token opens the web page, so a page a browser on
+the box opened could otherwise collect a session's ask. For the same
+reason **a session's place in a tree is the sidecar's to write**: `tree`,
+`treeDepth` and `treeParent` on a session the hub starts are taken only
+from the sidecar (*A session’s place in a tree is set by the fleet, through
+this box’s sidecar, and by nothing else.*). A hub with no sidecar token of
+its own, apart from the operator's, says its sessions cannot start
+sessions. The sidecar starts listening at the first health read that says
+sessions here may start sessions, and stops if the hub refuses it. An ask
+nobody collects within 20 s is answered H9: nothing left the box.
 
 **From the sidecar to the coordinator**, on the socket it already holds,
 the pattern of `decide` and `decided`:
@@ -176,8 +196,9 @@ H9 at once.
    start path, approvals and budgets included ([budgets.md](./budgets.md);
    an approval needed is C11), placed only on a machine that speaks 26, says
    `startsSessions: true`, bypasses permissions for a `dangerous` child, has
-   said what its admins set for children (not null), and runs something of
-   what the child would run on ("What children run on", below). The fleet
+   said what its admins set for children (not null), and leaves the child
+   something to run on inside the grant's signed line ("What children run
+   on", below); a machine that would leave nothing is skipped. The fleet
    writes `treeDepth` and `treeParent` (`<machine>/<session>`), carries the
    tree's grant and no other, counts the start against the grant's day as it
    leaves, and records `session.spawned`, filed under the person. Nowhere to
@@ -187,7 +208,13 @@ H9 at once.
    tree, the same person, and its `treeParent` chain reaching the asker.
    Else C9. A sibling, a parent, another tree: none of them.
 5. **A list**: every session the registry holds in this tree for this
-   person, with its machine, depth (0 for the root), title and state.
+   person, with its machine, depth (0 for the root), title and state. The
+   state is `awaiting` for a session blocked on a person, `ready` for one
+   back at its own prompt after working in this run (its phases say
+   `ready` and it has spent time working), and otherwise its record's
+   status, `running` among them; a box too old to report phases stays
+   `running`, never `ready` on a guess. `fleet_session_wait` returns once
+   the session it waits on is no longer `running`.
 
 Two more refusals are said in their own words: an `op` that is not one of
 the four (*A session asks the fleet to start, list, peek, stop, and nothing
@@ -239,12 +266,20 @@ the guarantee:
    `tree` among its parameters. A child: the spawn grant for its tree and
    nothing else, since its depth and parent are in no signature. Else H1.
 3. **That signature or grant holding**, against the minter's key list, now:
-   the gaps above, seven days, tree, mode, depth and member. Else the box's
-   not-signed sentence with the gap after a colon (H2).
-4. **What it runs on**, where this machine's admins set it (below): their
-   line over whatever the start carried, which no grant signs. Unreadable,
-   H10; nothing in common with a member's engines, H11.
-5. **Its own day's count**, after the replay check so a retried start is not
+   the gaps above, seven days, tree, mode, depth, engines and member. Else
+   the box's not-signed sentence with the gap after a colon (H2).
+4. **Exactly the grant's member.** A child must name the one member the
+   grant names, or none when it names none: missing or extra is refused
+   (H13). A child that named no member under a grant for a member's tree
+   would run as the person, on sign-ins they did not sign for.
+5. **What it runs on: the grant's signed line, narrowed by this machine's
+   admins.** Where they set nothing here, the grant's line as signed. Where
+   they set a line, only the engines both name, with the grant's model
+   where it names one, else the machine's, and not an engine the two name
+   with different models. Whatever engines the start carried were the
+   coordinator's placement hint, and are replaced by this. The machine's
+   setting unreadable, H10; nothing left, H11.
+6. **Its own day's count**, after the replay check so a retried start is not
    counted twice, and before anything runs. Past `perDay`, H3.
 
 **The box's own count** (`spawn-count.js`): `spawn-count.json`, mode 0600,
@@ -252,7 +287,8 @@ in the sidecar's own state directory beside its key
 (`/var/lib/fleetwright-sidecar/` on a packaged box), `{ day, counts }`,
 keyed by **who signed the grant and its id**, as the box verified them.
 Written by rename before the start runs; read once at boot, so a restart is
-not a new day; at most 256 grants a day, past which the box says H3 too.
+not a new day; at most 256 grants a day, past which a grant not yet counted
+today starts nothing more here until midnight UTC (H14).
 Kept until the UTC day ends, whatever happens to the grant. A file that is
 there and cannot be read, or a box with nowhere to keep it, refuses every
 child (*{host} cannot keep count of the sessions it starts under a
@@ -261,8 +297,10 @@ started.*): a count that lapsed when its file did is one a coordinator
 could lapse.
 
 **Tree scope.** A `peek` or `stop` under a spawn grant is taken only at a
-session whose **own record on this box** is in the grant's tree, never by
-anything the request says. Else H5. A session manager that does not answer
+session whose **own record on this box** is in the grant's tree and one
+below its root (`treeDepth` 1 or more), never by anything the request says.
+The root is the person's own session, theirs to read and stop and not the
+grant's. Else H5. A session manager that does not answer
 is cannot tell, and refuses (*{host} could not read from its own session
 manager which tree {name} is in, so it was not {stopped|read}. Try again in
 a moment.*).
@@ -286,15 +324,15 @@ scope.** Neither trusts the other for its half.
 | Depth | one deeper than the asking session, at most the grant's (C3) | `treeDepth` at most the grant's; but `treeDepth` is the coordinator's word |
 | A day's count | across the fleet, per person and grant (C4) | its own, per signer and grant, on disk (H3) |
 | Mode | sets the grant's mode; bypassed only where permissions are | `delegationGap` |
-| Members | the grant's one member, never one the session names | the member gap, and the box's own custodian list as for any member start |
-| Which sessions may be read or stopped | descendants of the asker only (C9) | sessions of the grant's tree only, by its own record (H5) |
+| Members | the grant's one member, never one the session names | exactly the grant's member or none (H13), the member gap, and the box's own custodian list as for any member start |
+| Which sessions may be read or stopped | descendants of the asker only (C9) | the tree's children only, never its root, by its own record (H5) |
 | Containment | places only on `startsSessions: true` | refuses without it (H4) |
-| What a child runs on | the fleet's setting, or the target machine's own from its health | its own setting, when set, over what arrived (H10, H11) |
+| What a child runs on | places it only where something inside the grant's signed line is left after the setting that applies, and writes that as a hint | the grant's signed line, narrowed by its own setting, whatever arrived (H10, H11) |
 
 ## What children run on
 
 **Two settings** (the owner's answer to Q2), and the machine's own wins
-where it is set:
+where it is set, always inside the engines the grant was signed with:
 
 - **The fleet's**, set by a fleet admin under You › Organization ›
   Sessions started by sessions. `GET /api/spawning` →
@@ -320,21 +358,31 @@ is a line; the fleet's, where the machine says `""`; and where the machine
 says null, none: no child is placed there (C-5, cannot tell is never "not
 set").
 
-**What the child then runs on** (`childEngines`, the one rule both sides
-run): an own child gets the setting's list, or with no setting Claude Code
-on the model it picks. A member's child gets the member's list kept to the
-engines the setting names, in the member's order, each with the setting's
-model; with no setting, the member's list as it is; nothing left, no
-machine (C16 at the coordinator, H11 at the box). A machine's `boxengines`
-narrowing still cuts the result, since a machine that does not run an
-engine drops it.
+**The grant bounds both.** The phone signs the fleet's setting as it reads
+it into the grant (`spawn.engines`, `""` when unset, which is Claude Code
+alone), and no child of that grant runs on anything that line does not
+name, whoever sets what later. So a change to the fleet-wide setting
+applies in full to grants signed after it; to a grant signed before, it can
+only narrow what the children run on, never widen it. The same holds for a
+machine's own setting.
 
-**Both sides apply it, and the box is the authority.** The coordinator
-works it out from the target's health before it sends, so placement skips a
-machine where nothing would be left and the start says what it will run.
-The box applies its own setting again on arrival, because health can lag a
-write by a frame, and a coordinator that is wrong or lying must not run a
-child on what the machine's admins ruled out.
+**What the coordinator places a child on** (`childEngines`, `spawn.js`):
+for an own child, the setting that applies, or with none Claude Code on the
+model it picks; for a member's child, the member's list kept to the engines
+that setting names, in the member's order, each with the setting's model,
+or with no setting the member's list as it is. Then it keeps only what the
+grant's line names, with the line's model where it names one, and then
+what the machine runs. A machine where nothing is left is skipped; with no
+machine left, a member's child is C16 and an own child C5. What it writes
+on the start is a placement hint.
+
+**What the box runs it on** is the grant's signed line, narrowed by its own
+setting where its admins set one: only the engines both name, with the
+grant's model where it names one, else the machine's, and not an engine
+the two name with different models. It replaces whatever engines arrived,
+because health can lag a write by a frame, and a coordinator that is wrong
+or lying must run a child neither outside what the person signed nor on
+what the machine's admins ruled out. Nothing left is H11.
 
 ## Older pieces
 
@@ -354,23 +402,24 @@ child on what the machine's admins ruled out.
 - **A coordinator that lies.** Under a live spawn grant it can start up to
   `perDay` sessions on each box a day, the box's count being the limit; at
   any depth the grant allows, since `treeDepth` and `treeParent` are its to
-  write; with any task and title, which no grant signs; on any engines,
-  except on a machine whose admins set their own; as the person, or as the
-  grant's one member, since a start that names no member is covered by a
-  grant that names one; and read or stop any session of that tree on a box,
-  since the box checks the tree and the coordinator checks descendants. It
-  cannot use the grant for another tree, another mode, another member,
-  past seven days or once the minter lists it revoked, or on a box whose
-  sessions are not contained. It cannot head a new tree: a root needs the
-  person's own signature or a placed grant that signs the tree. The fleet's
-  setting is its word alone.
+  write; with any task and title, which no grant signs; on any engines
+  inside the grant's signed line, narrowed by a machine's own setting where
+  its admins set one; as the grant's member, or as the person where the
+  grant names none; and read or stop any child of that tree on a box, since
+  the box checks the tree and the coordinator checks descendants, though
+  never the root. It cannot use the grant for another tree, another mode,
+  another member or none where it names one, another engine, past seven
+  days or once the minter lists it revoked, or on a box whose sessions are
+  not contained. It cannot head a new tree: a root needs the person's own
+  signature or a placed grant that signs the tree. What it says the fleet's
+  setting is can change only grants signed after the phone reads it.
 - **A box that lies** about its own session's depth makes a deeper tree,
   never a bigger one, because the day's count is the coordinator's and every
   other box's. It can say a session is in a person's tree only where it may
   speak for that person at all (`believedCreator`), and only for a tree id
   it knows.
 - **A repeated ask** is answered again, bounded by the grant's day and 30
-  asks a minute (above).
+  asks a minute from the box (above).
 - **A person's own fleet MCP connection put into a session** starts sessions
   as them outside every limit here ([mcp.md](./mcp.md)). Left as it is on
   purpose (Q1).
@@ -416,7 +465,15 @@ child on what the machine's admins ruled out.
 | H8 | `no_answer` | The fleet did not answer in time, so it is not known whether that was done. fleet_session_list shows what this session has started. |
 | H9 | `not_connected` | This machine is not connected to the fleet right now, so nothing was sent. |
 | H10 | `cannot_tell` | {host} cannot read what its admins set for sessions started by sessions, so it starts none until it can. Nothing was started. |
-| H11 | `no_engine` | {member}’s engines and the ones {host}’s admins set for sessions started by sessions have none in common, so nothing was started. |
+| H11 | `no_engine` | {member, or the person}’s engines and the ones {host}’s admins set for sessions started by sessions have none in common, so nothing was started. |
+| H12 | `busy` | This session has asked the fleet 6 times this minute, as often as it may. Ask again in a minute. |
+| H13 | `signature_required` | {host} takes only requests a person signed, and what {asker} delegated does not cover this start here, now: it starts sessions only as {member, or "{person}, as nobody’s member"}. Nothing was done. |
+| H14 | `count_full` | {host} is keeping count of as many grants today as it can, so it starts no more under a new one until midnight UTC. Nothing was started. |
+
+The hub answers 403 to anything but the sidecar on its own routes: *A
+session’s asks are collected by this box’s sidecar, with its own token, and
+by nothing else.* and *A session’s place in a tree is set by the fleet,
+through this box’s sidecar, and by nothing else.*
 
 A line on `/boxengines --spawn-engines=` that is not engines answers the
 engines check's sentence and *Nothing was changed.*; a write that fails,

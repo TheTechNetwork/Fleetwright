@@ -421,13 +421,16 @@ who started it let it** ([session-trees.md](./session-trees.md), protocol
 `members`, and only that one. Every session in the tree then runs as the
 member, on the member's sign-ins, and none can name another: the session
 asks with no member at all, and the fleet starts the child as the grant's
-member. Each child is a member start like any other, through every check
-above: the coordinator's, the box's against the minter's list, and the
-grant's own member gap. Whose it is, for the fleet, is the person who
-started the first one (`startedBy`). A member's child runs on the member's
-engines; where an admin, or the machine's admins, set what sessions started
-by sessions run on, only the engines named there, with the models named
-there, and a member whose engines share none of them gets no child.
+member. The box takes a child under such a grant only as exactly that
+member, never as the person and never as another. Each child is a member
+start like any other, through every check above: the coordinator's, the
+box's against the minter's list, and the grant's own member gap. Whose it is, for the fleet, is the person who
+started the first one (`startedBy`). A member's child runs only on
+engines the grant was signed with, which is what an admin had set for
+sessions started by sessions when the phone signed, or Claude Code alone
+where nothing was set, and only on the member's own among them, narrowed
+again by a machine's own setting. A member whose engines share none of
+them gets no child.
 
 **Protocol 19.** A host older than 19 is refused a member start. It would
 ignore `member` and run the session on the requester's account, which is the
@@ -578,12 +581,6 @@ minter the coordinator is asked alone.
   nothing, so it leaves the task open: that is what lets an agent hand work
   to a member, and it is why the grant lists members one by one and runs out
   in a day or a week.
-- **A spawn grant that names a member also covers a child as the person.**
-  A box holds a start that names a member to the grant's list, but a start
-  that names nobody is not a member start, and the grant covers it. So a
-  coordinator that lies can start a tree's children as the person who
-  signed the grant rather than as its member, within everything else the
-  grant limits ([security.md](./security.md), §4.1).
 - **A custodian can use what they keep.** Approving a box for a member's
   vault hands that box the member's tokens. Custody is that power; who added
   the member, the tree and the person's switch decide who has it.

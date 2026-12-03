@@ -148,8 +148,8 @@ small server mounted read-only into its container. That server holds no
 fleet credential. It reaches only the session's own hook socket, the box
 says which session asked and in which tree, and the fleet starts children
 under the grant the person signed for that tree: three deep at most, up to
-the number a day the person chose, for a day or a week, on what an admin
-set for sessions started by sessions.
+the number a day the person chose, for a day or a week, on the engines an
+admin had set for sessions started by sessions when the phone signed.
 
 **A person's own connection to this server, put inside a session, has none
 of those limits, and that is left as it is on purpose.** Nothing puts this
