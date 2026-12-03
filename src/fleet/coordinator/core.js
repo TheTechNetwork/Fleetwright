@@ -392,12 +392,20 @@ export const EDGE_REPORT = Object.freeze({
  * member's own box was sent nothing. A box the person could not have given
  * the token to is not asked to use it.
  *
+ * A `sandbox` entry is believed only when it is a box of the person's own
+ * (placeOwn). A box from before this release could report one made at a
+ * sandbox provider, which this release does not make: listed, a phone would
+ * draw it as a place it can no longer ask for, and placement would send that
+ * box a ticket for a machine nothing here supports. So it is left out of
+ * every list and every choice that reads a box's places through here. That
+ * provider is parked on the branch claude/intelligent-cori-0sfasc-e2b-later.
+ *
  * @param {any} host @param {string} email
  * @returns {NonNullable<import('./registry.js').HostHealth['xo']>}
  */
 function xoFor(host, email) {
   if (!Array.isArray(host?.health?.xo) || !mayActFor(host, email)) return [];
-  return host.health.xo.filter((/** @type {any} */ e) => String(e?.owner || '').toLowerCase() === email);
+  return host.health.xo.filter((/** @type {any} */ e) => String(e?.owner || '').toLowerCase() === email && (placeKind(e) !== 'sandbox' || placeOwn(e)));
 }
 
 /**
@@ -1015,9 +1023,9 @@ export class CoordinatorCore {
    * last seen is kept in memory as the boxes report (vmSeenOn), and the
    * box's word is taken only for a pool it may speak for.
    *
-   * A sandbox provider has no pools to show, and its list of this fleet's
-   * machines is the whole answer once it has answered at all, so its entry
-   * is believed without one (docs/api-engines.md).
+   * A box of the person's own has no pools to show, and its list of the
+   * containers it runs is the whole answer once it has looked at all, so its
+   * entry is believed without one (docs/api-engines.md).
    *
    * Run on each box's report, for every machine, and on a machine's drop,
    * against every box's last report.
@@ -9429,11 +9437,10 @@ export class CoordinatorCore {
             // console is opened by (`?console=kvm&vmid=&node=`): the phone
             // linked Xen Orchestra's page for a Proxmox machine without them.
             kind: placeKind(e),
-            // WHOSE CLOUD, for a machine from a sandbox provider: its page
-            // says so, and offers neither a console nor a restart.
+            // WHICH BOX, for a container on a box of the person's own
+            // (docs/api-engines.md), named in `provider`: its page says it is
+            // on that box, and offers neither a console nor a restart.
             provider: placeProvider(e),
-            // OR A BOX OF THE PERSON'S OWN (docs/api-engines.md, part
-            // three), named in `provider`: its page must not call it rented.
             own: placeOwn(e),
             node: /** @type {any} */ (e).kind === 'proxmox' && typeof m.node === 'string' && /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(m.node) ? m.node : null,
             vmid: /** @type {any} */ (e).kind === 'proxmox' && Number.isInteger(m.vmid) && m.vmid >= 100 && m.vmid <= 999_999_999 ? m.vmid : null,
@@ -11436,19 +11443,21 @@ const DEPLOY_TITLES = Object.freeze({ running: 'Installing Xen Orchestra', done:
  * @param {string|null|undefined} kind @param {string|null} [provider]
  */
 export function imageWhere(kind, provider = null) {
-  // A SANDBOX PROVIDER IS NAMED, because "on a sandbox provider" would not
-  // say whose cloud the machine is on, and that is the thing to know about
-  // a rented machine (docs/api-engines.md). A box of the person's own is
-  // named the same way, by its own name, which is where the machine is.
+  // A BOX OF THE PERSON'S OWN IS NAMED, by its own name, which is where the
+  // machine is (docs/api-engines.md). Every one this coordinator lists says
+  // its name (xoFor, placeOwn); the words for one that did not are the
+  // phones' own for that case, and are held equal to them
+  // (test/api-engines-in-apps.test.js), so they change with the phones.
   if (kind === 'sandbox') return provider || 'a sandbox provider';
   return kind === 'proxmox' ? 'Proxmox' : 'XCP-ng';
 }
 
 /**
  * WHICH KIND OF PLACE an entry in a box's report is, in the box's own word
- * and one of three: a Proxmox VE cluster, a sandbox provider
- * (src/fleet/host/sandbox-pools.js), or Xen Orchestra, which is what an entry
- * that says nothing is, as every entry was before the other two.
+ * and one of three: a Proxmox VE cluster, a place that is not a hypervisor
+ * (`sandbox`, which this coordinator believes only as a box of the person's
+ * own, placeOwn and xoFor), or Xen Orchestra, which is what an entry that
+ * says nothing is, as every entry was before the other two.
  *
  * @param {any} e
  * @returns {'xo'|'proxmox'|'sandbox'}
@@ -11458,7 +11467,7 @@ export function placeKind(e) {
 }
 
 /**
- * The sandbox provider an entry names, as its box says it ("E2B"), bounded.
+ * Which box a `sandbox` entry is on, as that box names itself, bounded.
  * Null for a hypervisor's entry and for one that did not say.
  *
  * @param {any} e
@@ -11469,13 +11478,12 @@ export function placeProvider(e) {
 }
 
 /**
- * Whether a sandbox entry is a box of the person's own and not a provider's
- * cloud (src/fleet/host/own-pools.js; docs/api-engines.md, "A machine on a
- * box of your own"). The same seam and the same kind, so that everything a
- * sandbox place already does holds for it; this one word is what stops a
- * phone calling a container on the person's own box rented, or saying
- * somebody else can read it. Only `true` is true: an entry that says
- * nothing is a provider's, as every sandbox entry was before this.
+ * Whether a sandbox entry is a box of the person's own
+ * (src/fleet/host/own-pools.js; docs/api-engines.md, "A machine on a box of
+ * your own"). Only `true` is true, and an entry that is not one is not
+ * listed at all (xoFor): what a box from before this release reported under
+ * `sandbox` without it was a machine rented at a sandbox provider, which
+ * this release does not make.
  *
  * @param {any} e
  * @returns {boolean}

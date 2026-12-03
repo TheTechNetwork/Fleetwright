@@ -11,7 +11,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { newDepositKey, newSealKey, seal, open, atRestAad, ENGINE_SIGNIN_AAD, VAULT_REQUEST_AAD, VAULT_REPLY_AAD, VAULT_BOX_AAD, GITHUB_REQUEST_AAD, GITHUB_REPLY_AAD, DEPOSIT_AAD } from '../src/fleet/seal.js';
+import { newDepositKey, newSealKey, seal, open, atRestAad, vaultAtRestAad, ENGINE_SIGNIN_AAD, VAULT_REQUEST_AAD, VAULT_REPLY_AAD, VAULT_BOX_AAD, GITHUB_REQUEST_AAD, GITHUB_REPLY_AAD, DEPOSIT_AAD } from '../src/fleet/seal.js';
 import { generateKeyPair, sign, signingInput, fingerprint, verify } from '../src/fleet/crypto.js';
 import minterWorker, { ClaudeLogins, KEY_PATH } from '../worker/src/minter.js';
 import { boxKeyHash } from '../src/fleet/minter/vault.js';
@@ -241,7 +241,7 @@ async function minter(extra = {}) {
   const service = { fetch: (/** @type {string} */ u, /** @type {any} */ i) => minterWorker.fetch(new Request(u, i), env) };
   /** The vault's object renewing a sign-in for a runner's hand-out, as claude.js asks it to. @param {string} id */
   const fresh = (id) => instance.fetch(new Request('https://logins.internal/claude/fresh', { method: 'POST', body: JSON.stringify({ id }) })).then((r) => r.json());
-  return { phone, box, older, keys: keysFor, deposit: deposit_, fresh, signIn: () => signIn(deposit.publicKey), signInAs: (/** @type {string} */ email) => signIn(deposit.publicKey, email), renew, rows, calls, binding, service, lookup, restart, restore: () => { globalThis.fetch = real; } };
+  return { phone, box, older, keys: keysFor, deposit: deposit_, depositKey: deposit, fresh, signIn: () => signIn(deposit.publicKey), signInAs: (/** @type {string} */ email) => signIn(deposit.publicKey, email), renew, rows, calls, binding, service, lookup, restart, restore: () => { globalThis.fetch = real; } };
 }
 
 test('a person keeps their credentials once, and only a box they approved by its key is given them', async (t) => {
@@ -2440,52 +2440,54 @@ test('a member’s API key is kept, never read back, and handed only to a box th
   assert.deepEqual(names(await m.box(box, { members: [ELI], accepts: ['apikeys', 'engines', 'members'] })), ['apikey:ai-gateway']);
 });
 
-test('a sandbox provider’s key is kept with the templates to offer, never read back, and handed only to a box that asks for sandboxes', async (t) => {
-  // docs/api-engines.md, "The item".
+test('a sandbox provider’s key kept before this release is listed and can be forgotten, is never kept again, and is given to no box, even one that asks for sandboxes', async (t) => {
+  // vault.js, RETIRED_SANDBOX_PREFIX. This release makes no machines at a
+  // sandbox provider; a key a person kept for one before is still theirs.
   const m = await minter();
   t.after(m.restore);
   const KEY = 'e2b_0123456789abcdef0123456789abcdef';
-  const record = (/** @type {any} */ templates) => JSON.stringify({ key: KEY, templates });
-  const linux = [{ id: 'fleetwright-linux', name: 'Linux, with the fleet' }];
-  // WHAT IS NOT ONE IS REFUSED IN WORDS: not a record, a provider nobody
-  // has heard of, and a key with nothing to make a machine from.
-  assert.match((await m.phone({ op: 'put', name: 'sandbox:e2b', value: KEY })).text, /it is the provider’s API key and the templates to offer, each an id and a name/);
-  assert.equal((await m.phone({ op: 'put', name: 'sandbox:acme', value: record(linux) })).error?.code, 'bad_name');
-  const none = await m.phone({ op: 'put', name: 'sandbox:e2b', value: record([]) });
-  assert.equal(none.error?.code, 'bad_value');
-  assert.match(none.text, /kept with at least one template to offer/);
-  // WHAT IS KEPT IS WHAT WAS SENT. A template the vault would have to leave
-  // out, a list it would have to cut, or a key that is not one, is refused
-  // saying which, and never answered with "Kept".
-  const said = async (/** @type {string} */ value) => (await m.phone({ op: 'put', name: 'sandbox:e2b', value })).text;
-  assert.match(await said(record([...linux, { id: 'has space', name: 'x' }])), /^“has space” is not a template’s id/);
-  assert.match(await said(record(Array.from({ length: 13 }, (_, i) => ({ id: `t${i}`, name: `T${i}` })))), /at most 12 templates, and that is 13/);
-  assert.match(await said(record([{ id: 'fleetwright-linux', name: 'n'.repeat(61) }])), /name for fleetwright-linux is too long/);
-  assert.match(await said(record([...linux, ...linux])), /listed twice/);
-  assert.match(await said(JSON.stringify({ key: 'short', templates: linux })), /^That is not a provider’s API key/);
-  assert.ok(!(await m.phone({ op: 'list' })).answer.items.some((/** @type {any} */ i) => i.name === 'sandbox:e2b'), 'none of those was kept');
+  const record = JSON.stringify({ key: KEY, templates: [{ id: 'fleetwright-linux', name: 'Linux, with the fleet' }] });
+  const NOT_KEPT = 'This release of Fleetwright makes no machines at a sandbox provider, so a vault no longer keeps a key for one. Nothing was kept. One you kept before can still be forgotten.';
+  const kept = async () => (await m.phone({ op: 'list' })).answer.items.map((/** @type {any} */ i) => i.name);
 
-  const kept = await m.phone({ op: 'put', name: 'sandbox:e2b', value: record(linux) });
-  assert.equal(kept.ok, true, kept.text);
-  assert.equal(kept.text, 'Kept your E2B account’s key and templates. Approved machines whose operator turned that provider on can make machines there, and hold its key in memory only. The key is that whole account: what it may spend is set at the provider.');
-  assert.ok(![...m.rows.values()].some((v) => JSON.stringify(v).includes(KEY)), 'sealed at rest');
+  // A NEW ONE IS REFUSED, saying why, the record a phone sent whole and right.
+  const refused = await m.phone({ op: 'put', name: 'sandbox:e2b', value: record });
+  assert.equal(refused.ok, false, 'a sandbox provider’s key was kept');
+  assert.equal(refused.text, NOT_KEPT);
+  assert.ok(!(await kept()).includes('sandbox:e2b'));
+
+  // ONE KEPT BEFORE, sealed at rest as the release that kept it sealed it,
+  // beside a named secret a box is given.
+  assert.equal((await m.phone({ op: 'put', name: 'secret:NPM_TOKEN', value: 'npm_abc' })).ok, true);
+  const row = m.rows.get('v:42');
+  row.items['sandbox:e2b'] = { at: Date.now() - 60_000, sealed: await seal({ to: m.depositKey.publicKey, aad: vaultAtRestAad('42', 'sandbox:e2b'), payload: { value: record } }) };
+  m.rows.set('v:42', row);
   const listed = (await m.phone({ op: 'list' })).answer;
-  assert.ok(listed.items.some((/** @type {any} */ i) => i.name === 'sandbox:e2b'));
+  assert.deepEqual(listed.items.map((/** @type {any} */ i) => i.name), ['sandbox:e2b', 'secret:NPM_TOKEN'], 'a key the person kept is not theirs to see');
   assert.ok(!JSON.stringify(listed).includes(KEY), 'listed by name, never by value');
+  // Kept over, it is refused the same way and left as it was.
+  assert.equal((await m.phone({ op: 'put', name: 'sandbox:e2b', value: record })).text, NOT_KEPT);
 
+  // GIVEN TO NO BOX, a box from before that asks for `sandboxes` included,
+  // and still kept afterwards: nothing removes it on the person's behalf.
   const box = await generateKeyPair();
   assert.equal((await m.phone({ op: 'grant', hostKey: box.publicJwk, label: 'box-one' })).ok, true);
   const names = (/** @type {any} */ r) => (r.answer.accounts[0]?.items ?? []).map((/** @type {any} */ i) => i.name);
-  // A BOX FROM BEFORE THIS, and one whose operator turned no provider on,
-  // says nothing about sandboxes and is handed no provider's account.
-  assert.deepEqual(names(await m.box(box)), []);
-  assert.deepEqual(names(await m.box(box, { accepts: ['apikeys', 'engines', 'members'] })), []);
-  const given = await m.box(box, { accepts: ['sandboxes'] });
-  assert.deepEqual(names(given), ['sandbox:e2b']);
-  assert.deepEqual(JSON.parse(given.answer.accounts[0].items[0].value), { key: KEY, templates: linux });
-  // Forgotten, it is gone from the next answer.
-  assert.equal((await m.phone({ op: 'forget', name: 'sandbox:e2b' })).ok, true);
-  assert.deepEqual(names(await m.box(box, { accepts: ['sandboxes'] })), []);
+  for (const accepts of [undefined, ['sandboxes'], ['apikeys', 'engines', 'members', 'sandboxes']]) {
+    const given = await m.box(box, accepts ? { accepts } : {});
+    assert.deepEqual(names(given), ['secret:NPM_TOKEN'], `a box asking for ${JSON.stringify(accepts ?? [])} was given the sandbox provider’s key`);
+    assert.ok(!JSON.stringify(given.answer).includes(KEY));
+  }
+  assert.ok(m.rows.get('v:42').items['sandbox:e2b']?.sealed, 'the key was removed without the person asking');
+
+  // FORGOTTEN WHEN THE PERSON ASKS, and gone from the list. A name that was
+  // never kept is not filed as forgotten.
+  const forgot = await m.phone({ op: 'forget', name: 'sandbox:e2b' });
+  assert.equal(forgot.ok, true, forgot.text);
+  assert.equal(forgot.text, 'Forgot the sandbox provider’s key kept as sandbox:e2b. No machine was given it in this release.');
+  assert.deepEqual(await kept(), ['secret:NPM_TOKEN']);
+  assert.equal((await m.phone({ op: 'forget', name: 'sandbox:acme' })).error?.code, 'bad_name');
+  assert.equal(m.rows.get('v:42').items['sandbox:acme'], undefined);
 });
 
 test('a member’s Codex sign-in and Copilot token are kept, handed only to a box that takes them, and the Codex one to one machine', async (t) => {

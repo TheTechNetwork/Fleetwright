@@ -48,7 +48,6 @@ import { readFileSync } from 'node:fs';
 import { iosSources } from './helpers/ios-sources.js';
 import { androidSources } from './helpers/android-sources.js';
 import { API_PROVIDERS, API_KEY_ITEMS, ENGINES, checkEngines, credentialOf, providerOf } from '../src/fleet/protocol/engines.js';
-import { MAX_SANDBOX_TEMPLATES, SANDBOX_PROVIDER_NAMES, sandboxRecord } from '../src/fleet/protocol/sandboxes.js';
 import { approvalNeeded, checkBudgetSettings } from '../src/fleet/protocol/budgets.js';
 import { imageWhere, placeKind } from '../src/fleet/coordinator/core.js';
 import { signerRoutes } from '../src/fleet/minter/sign-page.js';
@@ -339,7 +338,7 @@ test('a key’s row is named for its provider, pasted into a field that hides it
   const iosTestable = found(IOS, /static func isTestable\(_ name: String\) -> Bool \{\s*\[([^\]\n]*)\]\.contains\(name\)/, 'iOS no longer says which kept items can be tested');
   const androidTestable = found(ANDROID, /fun isTestable\(name: String\): Boolean = name in setOf\(([^)\n]*)\)/, 'Android no longer says which kept items can be tested');
   for (const [name, list] of [['iOS', iosTestable], ['Android', androidTestable]]) {
-    for (const item of [...API_KEY_ITEMS, 'sandbox:e2b']) assert.ok(!list.includes(`"${item}"`), `${name} offers Test for ${item}, which the vault does not try`);
+    for (const item of API_KEY_ITEMS) assert.ok(!list.includes(`"${item}"`), `${name} offers Test for ${item}, which the vault does not try`);
   }
 });
 
@@ -466,179 +465,6 @@ test('a start that waits because of a paid key says the fleet’s sentence, and 
   // Drawn by its sentence, as every reason is (test/budgets-in-apps.test.js):
   // a phone that named the kinds would show this one as nothing.
   for (const [name, src] of BOTH) assert.ok(!src.includes('"paid-api"'), `${name} has words of its own for a paid-key reason, where the fleet’s sentence is the reason`);
-});
-
-// ---------------------------------------------------------------------------
-// A sandbox provider in a person's own vault
-// ---------------------------------------------------------------------------
-
-test('the sandbox providers are the fleet’s, by id and by name, on both phones and the page', async () => {
-  const fleet = Object.entries(SANDBOX_PROVIDER_NAMES).map(([id, says]) => ({ id, says }));
-  for (const [name, src, sep] of /** @type {const} */ ([['iOS', IOS, ': '], ['Android', ANDROID, ' = ']])) {
-    has(src, new RegExp(`\\[?\\(?${fleet.map((p) => `\\w+\\(\\w+${sep}"${lit(p.id)}", \\w+${sep}"${lit(p.says)}"\\)`).join(',\\s*')}[\\])]`), `${name} does not hold the fleet’s sandbox providers`);
-  }
-  const S = await pageHelpers();
-  assert.deepEqual(here(S.SANDBOX_PROVIDERS), fleet);
-  // The kept one is named for its provider, the same on all three.
-  has(IOS, /if let (\w+) = \w+\(item: name\) \{ return "\\\(\1\), sandbox provider" \}/, 'iOS does not name a kept sandbox provider');
-  has(ANDROID, /(\w+\(name\)) != null -> "\$\{\1\}, sandbox provider"/, 'Android does not name a kept sandbox provider');
-  for (const p of fleet) assert.equal(S.itemLabel(`sandbox:${p.id}`), `${p.says}, sandbox provider`);
-});
-
-test('the sandbox form sends `put sandbox:<provider>` with a record the vault reads, and nothing at all with no template', async () => {
-  const sample = [{ id: 'base', name: 'Base image' }, { id: 'node.22-ci_x', name: 'node.22-ci_x' }];
-  const reads = (/** @type {string|null} */ value) => sandboxRecord('sandbox:e2b', value);
-
-  // THE PAGE, run: the record it builds is one the vault reads back whole.
-  const S = await pageHelpers();
-  assert.deepEqual(reads(S.sandboxValue(`  ${KEY}\n`, sample)), { provider: 'e2b', key: KEY, templates: sample }, 'the vault does not read the record the signing page builds');
-  assert.equal(S.sandboxValue(KEY, []), null, 'the signing page builds a record with no template');
-  assert.equal(S.sandboxValue('   ', sample), null, 'the signing page builds a record with no key');
-  // It refuses to send with no template before it reads the key, sends to
-  // the person's own vault whatever is showing, and empties the field.
-  has(PAGE, /if \(!templates\.length\) \{ note\(r, 'Add at least one template\. A machine is made from one\.', true\); return; \}\s*var (\w+) = (\w+)\.value;\s*\2\.value = '';\s*var (\w+) = S\.sandboxValue\(\1, templates\);\s*if \(!\3\) \{[^\n]*return; \}\s*(?:\/\/[^\n]*\n\s*)*change\(r, 'Keeping it\.', function \(\) \{ return vaultAsk\('put', \{ name: (\w+), value: \3, 'for': null \}\)/, 'the signing page sends a sandbox provider with no template, to a member’s vault, or leaves its key in the field');
-  has(PAGE, /function sandboxForm\(r, (\w+), \w+\) \{[\s\S]{0,200}?var name = 'sandbox:' \+ \1\.id;/, 'the signing page keeps a sandbox provider under some other name');
-  has(PAGE, /if \(!view\) box\.appendChild\(sandboxRow\(\)\);/, 'the signing page offers a sandbox provider in a member’s vault');
-
-  // THE PHONES: the record as each writes it, built here from the field
-  // names in its source and handed to the vault's own reader.
-  const ios = caught(IOS, /\["(\w+)": (?:\w+), "(\w+)": \w+\.map \{ \["(\w+)": \$0\.(\w+), "(\w+)": \$0\.(\w+)\] \}\]/, 'iOS does not build a sandbox provider’s record');
-  // No record, so nothing to send, with no key or no template; and the key
-  // is sent without the space a paste leaves around it, which the vault
-  // would refuse.
-  const built = caught(ANDROID, /val (\w+) = \w+\.trim\(\)\s*if \(\1\.isEmpty\(\) \|\| \w+\.isEmpty\(\)\) return null\s*val (\w+) = JSONArray\(\)\s*for \((\w+) in \w+\) \2\.put\(JSONObject\(\)\.put\("(\w+)", \3\.(\w+)\)\.put\("(\w+)", \3\.(\w+)\)\)\s*return JSONObject\(\)\.put\("(\w+)", \1\)\.put\("(\w+)", \2\)\.toString\(\)/, 'Android builds a record with no key or no template, sends the key as it was pasted, or builds none');
-  const android = [built[7], built[8], built[3], built[4], built[5], built[6]];
-  for (const [name, [key, templates, a, aOf, b, bOf]] of /** @type {const} */ ([['iOS', ios], ['Android', android]])) {
-    const record = { [key]: KEY, [templates]: sample.map((/** @type {Record<string, string>} */ t) => ({ [a]: t[aOf], [b]: t[bOf] })) };
-    assert.deepEqual(reads(JSON.stringify(record)), { provider: 'e2b', key: KEY, templates: sample }, `the vault does not read the record ${name} builds`);
-  }
-  has(IOS, /let (\w+) = \w+\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\s*guard !\1\.isEmpty, !\w+\.isEmpty else \{ return nil \}\s*let \w+: \[String: Any\] = \["\w+": \1,/, 'iOS builds a record with no key or no template, or sends the key as it was pasted');
-  // The put: under the provider's name, in the person's own vault and no member's.
-  const iosKeep = caught(IOS, /func (\w+)\(_ fleet: Fleet, (?:\w+): String, (?:\w+): String, (?:\w+): \[\w+\]\) async throws -> String \{\s*guard !(?:\w+)\.isEmpty else \{ throw [^\n]*\n\s*guard let (\w+) = \w+\(\w+: \w+, \w+: \w+\) else \{ throw [^\n]*\n\s*return try await ask\(fleet, op: "put", extra: \["name": "sandbox:\\\(\w+\)", "value": \2\]\)\.text/, 'iOS does not keep a sandbox provider with put, under its own name, in the person’s own vault');
-  const androidKeep = caught(ANDROID, /fun (\w+)\(fleet: Fleet, (?:\w+): String, (?:\w+): String, (?:\w+): List<\w+>\): Result<String> = runCatching \{\s*require\((?:\w+)\.isNotEmpty\(\)\) [^\n]*\n\s*val (\w+) = requireNotNull\(\w+\(\w+, \w+\)\) [^\n]*\n\s*ask\(fleet, "put", JSONObject\(\)\.put\("name", "sandbox:\$\w+"\)\.put\("value", \2\)\)\.first/, 'Android does not keep a sandbox provider with put, under its own name, in the person’s own vault');
-
-  // KEEP IS NOT OFFERED WITHOUT A KEY OR WITHOUT A TEMPLATE, it sends the
-  // key in the field and the list on the screen, and the key is typed into
-  // a field that hides it and is emptied once it was taken and when the
-  // screen is left.
-  const [iosKey, iosList] = caught(IOS, new RegExp(`\\.${iosKeep[0]}\\(fleet, \\w+: \\w+\\.\\w+, \\w+: (\\w+), \\w+: (\\w+)\\)`), 'iOS does not keep the key and the templates on the screen');
-  has(IOS, new RegExp(`Button\\(\\w+ \\? "Keeping…" : "Keep in your vault"\\) \\{[^\\n]*\\}\\s*\\.disabled\\(\\w+ \\|\\| ${iosKey}\\.isBlank \\|\\| ${iosList}\\.isEmpty\\)`), 'iOS offers Keep for a sandbox provider with no key or no template');
-  has(IOS, new RegExp(`SecureField\\("[^"\\n]*", text: \\$${iosKey}\\)`), 'iOS shows a sandbox provider’s key as it is typed');
-  has(IOS, new RegExp(`\\.${iosKeep[0]}\\([^\\n]*\\n\\s*\\w+ = false\\n\\s*${iosKey} = ""\\n`), 'iOS leaves a sandbox provider’s key in the field after it was kept');
-  has(IOS, new RegExp(`\\.onDisappear \\{ ${iosKey} = "" \\}`), 'iOS leaves a sandbox provider’s key in the field when the screen is left');
-  has(IOS, new RegExp(`ForEach\\(${iosList}\\) \\{`), 'iOS draws one list of templates and sends another');
-  const [androidKey, androidList] = caught(ANDROID, new RegExp(`\\.${androidKeep[0]}\\(Fleet\\(settings\\), \\w+\\.\\w+, (\\w+), (\\w+)\\)`), 'Android does not keep the key and the templates on the screen');
-  has(ANDROID, new RegExp(`Button\\(\\s*if \\(busy\\) "Keeping…" else "Keep in your vault",\\s*enabled = !busy && ${androidKey}\\.isNotBlank\\(\\) && ${androidList}\\.isNotEmpty\\(\\),`), 'Android offers Keep for a sandbox provider with no key or no template');
-  has(ANDROID, new RegExp(`value = ${androidKey},\\s*onValueChange = \\{ ${androidKey} = it\\.trim\\(\\) \\},[\\s\\S]{0,160}?visualTransformation = PasswordVisualTransformation\\(\\),`), 'Android shows a sandbox provider’s key as it is typed');
-  has(ANDROID, new RegExp(`var ${androidKey} by remember \\{ mutableStateOf\\(""\\) \\}`), 'Android may write a sandbox provider’s key into the screen’s saved state');
-  has(ANDROID, new RegExp(`if \\(\\w+\\.isSuccess\\) \\{\\s*${androidKey} = ""\\n`), 'Android leaves a sandbox provider’s key in the field after it was kept');
-  has(ANDROID, new RegExp(`DisposableEffect\\(Unit\\) \\{ onDispose \\{ ${androidKey} = "" \\} \\}`), 'Android leaves a sandbox provider’s key in the field when the screen is left');
-  has(ANDROID, new RegExp(`\\b${androidList}\\.forEach(?:Indexed)? \\{ (?:\\w+, )?\\w+ ->`), 'Android draws one list of templates and sends another');
-
-  // WHAT THE VAULT SAID IS THE LINE, a refusal's sentence included.
-  has(IOS, new RegExp(`(\\w+) = try await \\w+\\.${iosKeep[0]}\\([\\s\\S]{0,200}?\\} catch \\{\\s*\\1 = error\\.localizedDescription`), 'iOS does not show what the vault said of a sandbox provider it refused');
-  has(ANDROID, new RegExp(`val (\\w+) = \\w+\\.${androidKeep[0]}\\([^\\n]*\\n\\s*\\w+ = \\1\\.isFailure\\n\\s*\\w+ = \\1\\.getOrElse \\{ it\\.message \\?: `), 'Android does not show what the vault said of a sandbox provider it refused');
-});
-
-test('a template’s id is checked as the vault reads one, since the vault drops one it cannot read without a word, and the limits are the vault’s', async () => {
-  // What the vault keeps of one template: the template, or nothing.
-  const keeps = (/** @type {string} */ id, name = '') => sandboxRecord('sandbox:e2b', JSON.stringify({ key: KEY, templates: [{ id, name }] }))?.templates ?? [];
-  const ids = ['base', 'A', '0', 'node.22-ci_x', 'a'.repeat(64), 'a'.repeat(65), '', '.hidden', '-dash', '_under', 'two words', 'tab\tbed', 'slash/id', 'ünï', 'semi;colon', 'a b'];
-  // THE DROP THIS GUARDS AGAINST: a list of two with one bad id is kept as one.
-  assert.equal(sandboxRecord('sandbox:e2b', JSON.stringify({ key: KEY, templates: [{ id: 'base' }, { id: 'two words' }] }))?.templates.length, 1, 'the vault now refuses a template it cannot read; the phones’ own check may no longer be needed');
-
-  const S = await pageHelpers();
-  for (const id of ids) {
-    assert.equal(S.sandboxTemplate(id, '', []).ok, keeps(id).length === 1, `the signing page and the vault disagree about the template id ${JSON.stringify(id)}`);
-  }
-  // A name is the vault's: the id when there is none, cut where the vault cuts.
-  for (const name of ['', '  Base  ', 'n'.repeat(61)]) {
-    assert.deepEqual(here(S.sandboxTemplate('base', name, []).template), keeps('base', name)[0], 'the signing page lists a template under another name than the vault keeps');
-  }
-  assert.equal(S.sandboxTemplate('base', '', [{ id: 'base', name: 'base' }]).ok, false, 'the signing page lists one template twice');
-  assert.equal(S.SANDBOX_TEMPLATE_LIMIT, MAX_SANDBOX_TEMPLATES);
-
-  // What a refused id is answered with, the same on all three.
-  const refusal = S.sandboxTemplate('two words', '', []).text;
-  for (const [name, src, add, check, cut] of /** @type {const} */ ([
-    ['iOS', IOS, (/** @type {string} */ b) => new RegExp(`guard (\\w+)\\((\\w+)\\) else \\{\\s*\\w+ = \\w+\\.${b}\\s*return\\s*\\}[\\s\\S]{0,700}?\\.append\\(\\w+\\(\\w+: \\2,`), (/** @type {string} */ f) => new RegExp(`func ${f}\\(_ (\\w+): String\\) -> Bool \\{\\s*\\1\\.range\\(of: (\\w+), options: \\.regularExpression\\) != nil\\s*\\}`), /String\(\w+\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.prefix\(([A-Za-z]\w*)\)\)\n/],
-    ['Android', ANDROID, (/** @type {string} */ b) => new RegExp(`!(\\w+)\\((\\w+)\\) -> \\w+ = \\w+\\.${b}\\n[\\s\\S]{0,700}?\\+ \\w+\\(\\2,`), (/** @type {string} */ f) => new RegExp(`fun ${f}\\((\\w+): String\\): Boolean = Regex\\((\\w+)\\)\\.matches\\(\\1\\)\\n`), /= \w+\.trim\(\)\.take\(([A-Za-z]\w*)\)\n/],
-  ])) {
-    // Adding one asks the rule first, and a refused id is answered with the
-    // sentence and not put on the list.
-    const bad = found(src, new RegExp(`(?:static let|const val) (\\w+) = "${lit(refusal)}"\\n`), `${name} lost: ${refusal}`);
-    const fn = found(src, add(bad), `${name} lists a template whose id the vault would drop`);
-    // The phone's own pattern, run here against the vault's reader.
-    const pattern = caught(src, check(fn), `${name} does not check a template’s id with a rule`)[1];
-    const re = new RegExp(found(src, new RegExp(`(?:let|const val) ${pattern} = "([^"\\n]+)"\\n`), `${name} has no rule for a template’s id`));
-    for (const id of ids) assert.equal(re.test(id), keeps(id).length === 1, `${name} and the vault disagree about the template id ${JSON.stringify(id)}`);
-    // At most as many as the vault keeps, and no way to add one past that.
-    const named = caught(src, /The name is what New session calls it\. At most (?:\\\((\w+)\)|\$(\w+))\."/, `${name} does not say how many templates there may be`).find(Boolean) ?? '';
-    assert.equal(Number(found(src, new RegExp(`(?:let|const val) ${named} = (\\d+)\\n`), `${name} has no limit on templates`)), MAX_SANDBOX_TEMPLATES);
-    const adding = only(src, '"Add the template"', name);
-    assert.ok(headers(src, adding).some((h) => new RegExp(`^if \\(?\\w+\\.(?:count|size) < ${named}\\)? \\{$`).test(h)), `${name} offers to add a template past the vault’s limit`);
-    // A name is cut where the vault cuts it, where it can be seen.
-    const most = Number(found(src, new RegExp(`(?:let|const val) ${found(src, cut, `${name} does not cut a template’s name`)} = (\\d+)\\n`), `${name} has no limit on a template’s name`));
-    assert.equal(keeps('base', 'n'.repeat(most + 1))[0].name.length, most, `${name} cuts a template’s name at ${most} characters and the vault somewhere else`);
-  }
-});
-
-test('what a sandbox provider costs is said before Keep, in the same five lines on both phones and the page', async () => {
-  const S = await pageHelpers();
-  const page = here(S.sandboxBefore('{}'));
-  // Each phone's list, read whole from where it is written.
-  const iosAt = /static func (\w+)\(_ \w+: String\) -> \[String\] \{\n/.exec(IOS);
-  const androidAt = /fun (\w+)\(\w+: String\): List<String> = listOf\(\n/.exec(ANDROID);
-  assert.ok(iosAt && androidAt, 'a phone has no list of what to know before a sandbox provider is kept');
-  const ios = [iosAt[1], block(IOS, iosAt.index)];
-  const android = [androidAt[1], block(ANDROID, androidAt.index)];
-  assert.deepEqual(sentences(ios[1]), page, 'iOS and the signing page say different things before a sandbox provider is kept');
-  assert.deepEqual(sentences(android[1]), page, 'Android and the signing page say different things before a sandbox provider is kept');
-  // The five things: the key is the whole account, whose cloud and who can
-  // read it, that it ends, what a template must do, and whose switch it is.
-  for (const [n, words] of /** @type {const} */ ([[0, /whole \{\} account/], [1, /\{\} can read what runs on it/], [2, /ends on a timer/], [3, /template has to be built to join your fleet/], [4, /operator turned \{\} on/]])) {
-    assert.match(page[n], words, 'the lines before Keep no longer say what a sandbox provider costs');
-  }
-  assert.equal(page.length, 5);
-  // BEFORE THE BUTTON, not in a footer under it.
-  has(IOS, new RegExp(`ForEach\\(\\w+\\.${ios[0]}\\(\\w+\\.\\w+\\), id: \\\\\\.self\\) \\{ (\\w+) in\\s*Text\\(\\1\\)[\\s\\S]{0,300}?\\}\\s*Button\\(\\w+ \\? "Keeping…" : "Keep in your vault"\\)`), 'iOS says what a sandbox provider costs somewhere other than before Keep');
-  has(ANDROID, new RegExp(`\\w+\\.${android[0]}\\(\\w+\\.\\w+\\)\\.forEach \\{ (\\w+) ->\\s*Text\\(\\1,[^\\n]*\\n\\s*\\}\\s*PrimaryButton\\(\\s*if \\(busy\\) "Keeping…" else "Keep in your vault",\\s*enabled = !busy && \\w+\\.isNotBlank\\(\\) && \\w+\\.isNotEmpty\\(\\),`), 'Android says what a sandbox provider costs somewhere other than before Keep');
-  const form = found(PAGE, /function sandboxForm\(r, \w+, \w+\) \{([\s\S]*?)\n {2}\}\n/, 'the signing page has no form for a sandbox provider');
-  assert.ok(form.indexOf('S.sandboxBefore(') > 0 && form.indexOf('S.sandboxBefore(') < form.indexOf("go.type = 'submit'"), 'the signing page says what a sandbox provider costs somewhere other than before Keep');
-});
-
-test('a kept sandbox provider is a row with Replace and Forget, and Replace says nothing kept is shown', async () => {
-  const words = 'Nothing kept is shown. Enter the key and every template again.';
-  for (const [name, src, kept, gate] of /** @type {const} */ ([
-    ['iOS', IOS, /\n\s*(\w+) = \w+ != nil\n\s*\w+ = \w+\?\.at\n/, (/** @type {string} */ k) => new RegExp(`^if ${k} \\{(?: \\w+ \\})?$`)],
-    ['Android', ANDROID, /\n\s*(\w+) = \w+ != null\n\s*\w+ = \w+\?\.at\n/, (/** @type {string} */ k) => new RegExp(`^if \\(${k}\\)(?: \\{)?$`)],
-  ])) {
-    // Whether one is kept is the vault's own list, and nothing else.
-    const k = found(src, kept, `${name} does not learn whether a sandbox provider is kept from the vault’s list`);
-    // Replace and Forget are drawn for a kept one only, each said with what
-    // it does it to.
-    for (const verb of ['Replace', 'Forget']) {
-      const said = name === 'iOS' ? new RegExp(`\\.accessibilityLabel\\("${verb} \\\\\\(\\w+\\)"\\)`, 'g') : new RegExp(`contentDescription = "${verb} \\$\\w+" \\},`, 'g');
-      const at = [...src.matchAll(said)].map((m) => /** @type {number} */ (m.index)).filter((p) => gated(src, p, gate(k)));
-      assert.equal(at.length, 1, `${name} does not offer ${verb} on a kept sandbox provider, and on that alone`);
-    }
-    // Replace is the form again, empty, and says so, only then.
-    const line = found(src, new RegExp(`(?:static let|const val) (\\w+) = "${lit(words)}"\\n`), `${name} lost: ${words}`);
-    const drawn = [...src.matchAll(new RegExp(`(?:Text|Hint)\\(\\w+\\.${line}\\)`, 'g'))].map((m) => /** @type {number} */ (m.index));
-    assert.equal(drawn.length, 1, `${name} does not say once that nothing kept is shown`);
-    const first = src.slice(src.lastIndexOf('\n', drawn[0]) + 1, drawn[0]).trim();
-    assert.ok(gate(k).test(first) || headers(src, drawn[0]).some((h) => gate(k).test(h)), `${name} says nothing kept is shown when nothing is kept`);
-    // The form is drawn when none is kept, or after Replace.
-    has(src, name === 'iOS' ? new RegExp(`if !${k} \\|\\| \\w+ \\{`) : new RegExp(`if \\(!${k} \\|\\| \\w+\\) \\{`), `${name} draws the form over a kept sandbox provider, or never draws it`);
-  }
-  // Forget asks first, with what it costs, as every item's does.
-  const asks = found(IOS, /Button\("Forget", role: \.destructive\) \{ (\w+) = true \}/, 'iOS forgets a sandbox provider without asking');
-  has(IOS, new RegExp(`\\.confirmationDialog\\("Forget \\\\\\(\\w+\\)\\?", isPresented: \\$${asks},`), 'iOS forgets a sandbox provider without asking');
-  has(ANDROID, /if \((\w+)\) \{\s*AlertDialog\(\s*onDismissRequest = \{ \1 = false \},\s*title = \{ Text\("Forget \$\w+\?"\) \},/, 'Android forgets a sandbox provider without asking');
-  // The page: the same row, the same words, from its own source.
-  assert.ok(PAGE.includes(`'${words}'`), `the signing page lost: ${words}`);
-  has(PAGE, /button\(r\.actions, x \? 'Replace' : 'Add a sandbox provider', null, function \(\) \{ sandboxForm\(r, \w+, Boolean\(x\)\); \}\);\s*if \(x\) forgetButton\(r, name\);/, 'the signing page does not offer Replace and Forget on a kept sandbox provider, and on that alone');
-  has(PAGE, /if \(replacing\) form\.appendChild\(el\('p', null, 'Nothing kept is shown\./, 'the signing page says nothing kept is shown when nothing is kept');
 });
 
 test('Add a sandbox provider is on the page that lists hypervisors, and opens the form', () => {
