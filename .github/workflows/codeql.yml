@@ -224,7 +224,7 @@ jobs:
       - uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: '25.0.4+7.0.LTS'
+          java-version: '25.0.5+100000002.0.LTS'
       - uses: android-actions/setup-android@v4.0.4
         with:
           # Pinned to the same packages android.yml installs. A missing platform
