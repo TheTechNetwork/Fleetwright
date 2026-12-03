@@ -36,14 +36,18 @@ the thing it had been waiting on since the sender was written.
 
 **A Linux host**, and nothing else you have to install by hand. §9 of
 `design.md` explains why validating any of the sandbox work on macOS proves less
-than it looks like it does. A Mac can be a permanent box too, with Homebrew and
-the Command Line Tools installed first and no sandbox for its sessions:
+than it looks like it does. A Mac can be a permanent box too, with the
+Command Line Tools installed first and no sandbox for its sessions; the line
+offers to install Homebrew when the Mac has none.
 [On a Mac](#on-a-mac) below is the whole of it, and [`hardening.md`](./hardening.md) says what it costs.
 
 The installer installs what is missing — tmux, podman, git, curl — from the
-distribution's own repositories. It does not pipe a remote script into a shell.
-`FLEETWRIGHT_NO_INSTALL_DEPS=1` turns that off for a box where package management
-is somebody else's job, and then it tells you what to install instead.
+distribution's own repositories. On Linux it does not pipe a remote script into
+a shell. A Mac with no Homebrew is the one exception, and only when a person at
+the Mac says yes: it runs Homebrew's own installer script, pinned to one commit
+and checked against its SHA-256 first ([Before the line](#before-the-line)).
+`FLEETWRIGHT_NO_INSTALL_DEPS=1` turns all of that off for a box where package
+management is somebody else's job, and then it tells you what to install instead.
 
 **Node (>= 24, which `package.json` requires) is the one thing it refuses to
 install**, before changing anything else, because Debian ships an older one and
@@ -394,8 +398,26 @@ coordinator:
 curl -sX POST https://your-coordinator/api/enroll \
   -H "authorization: Bearer $FLEETWRIGHT_API_TOKEN" \
   -H 'content-type: application/json' -d '{"kind":"host"}'
-# {"ok":true,"pin":"...","expiresAt":...}
+# {"ok":true,"code":"...","expiresAt":...,…,"install":"curl -fsSL …","runAs":null}
 ```
+
+To have the box run as an account that is not the one installing it, name it
+in the request, as Add a machine's "Account on the machine" does. The reply
+echoes it and the install line carries it:
+
+```sh
+curl -sX POST https://your-coordinator/api/enroll \
+  -H "authorization: Bearer $FLEETWRIGHT_API_TOKEN" \
+  -H 'content-type: application/json' -d '{"kind":"host","runAs":"fleetbox"}'
+# {"ok":true,"code":"123456",…,"install":"curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=123456 /bin/sh","runAs":"fleetbox"}
+```
+
+The coordinator takes letters, digits, `.`, `-` and `_`, starting with a
+letter or `_`, up to 32, and refuses `root`, `toor` and `fleetwright-sidecar`
+in any case, with a sentence that says why. A device code takes no account,
+and a coordinator with no installer to carry it (no `FLEETWRIGHT_INSTALL_URL`)
+refuses one with 409 `no_installer` and mints nothing: name the account after
+`sudo` when you install instead.
 
 The pin is short-lived and single-use, so mint it when the box is ready to
 take it rather than in advance. Leave it blank and the box
@@ -434,8 +456,21 @@ has run it yet.
 
 - **The Command Line Tools:** `xcode-select --install`. Sessions need git, and
   without the tools `/usr/bin/git` opens an install dialog nobody is there to
-  answer. Homebrew's installer brings them.
-- **Homebrew**, from [brew.sh](https://brew.sh). node and tmux come from it.
+  answer. Homebrew's installer brings them, but the line checks for them
+  before it offers Homebrew, so install them first on a Mac with neither.
+- **Homebrew**, where node and tmux come from. Install it from
+  [brew.sh](https://brew.sh) first, or let the line offer it: on a Mac with
+  none, run from a Terminal by an administrator, the installer asks "Install
+  Homebrew now, as <you>?" and on yes runs Homebrew's own installer as that
+  administrator, never as root. It may ask for that account's password and to
+  press Return, and takes a few minutes. The script is fetched from the one
+  commit of Homebrew's installer repository that this release names, and its
+  SHA-256 has to match the one this release carries before it runs; a
+  mismatch stops with nothing changed. That pin covers the installer script
+  only. brew itself is cloned by that script from Homebrew's repository as it
+  is that day, as it is when you install from brew.sh. Homebrew installed this
+  way belongs to the administrator who ran the line, which decides the node
+  step below.
 - **Claude Code**, installed for the account the box will run as, as on Linux.
 - **A node from [nodejs.org](https://nodejs.org), when Homebrew belongs to the
   box's account.** The installer runs node as root, and it will not run, as
@@ -447,10 +482,15 @@ has run it yet.
   With Homebrew installed by a different administrator account, its node is
   fine and this step is not needed.
 
-The installer checks the first two before it changes anything, stops if
-either is missing, and prints the line that installs it.
-`FLEETWRIGHT_NO_INSTALL_DEPS=1` skips the Homebrew check, for a Mac whose
-software is managed some other way.
+The installer checks the first two before it changes anything. Without the
+Command Line Tools it stops and prints the line that installs them. Without
+Homebrew it offers to install it, as above, and stops with the line from
+brew.sh instead when nobody can answer: no terminal, `FLEETWRIGHT_ASK_NONE=1`,
+`--check`, `--upgrade` or `--repair`, or a line run from a root shell. A no, a
+script that does not match, or Homebrew's installer stopping each stops the
+install too, with nothing of Fleetwright's changed. `FLEETWRIGHT_NO_INSTALL_DEPS=1` skips the
+Homebrew check and the offer, for a Mac whose software is managed some other
+way.
 
 **An Intel Mac whose Homebrew belongs to the box's account** keeps Homebrew in
 `/usr/local`, so `/usr/local/sbin` and `/usr/local/bin` are that account's to
@@ -464,28 +504,75 @@ replace. Homebrew installed by another administrator avoids both.
 
 Run it from an administrator account, in that account's own Terminal: on a
 Mac only an administrator can `sudo`. The phone says the same: "Linux or
-macOS. On a Mac, install Homebrew first, then run it from an administrator
-account, not a root shell."
+macOS. On a Mac, run it from an administrator account, not a root shell. It
+installs Homebrew if the Mac has none."
 
 The box runs as one account: the hub, the sidecar (one account on a Mac,
 where Linux gives the sidecar its own) and every session.
 
 - **A Mac only you use:** your own administrator account, and the box runs as
-  you.
+  you. Leave "Account on the machine" blank.
 - **A Mac other members use:** a standard account made for the box, so their
   sessions run as that account and not as you. A standard account cannot run
-  the line, so an administrator runs it and names the account after `sudo`:
+  the line, so an administrator runs it and the line names the account. Make
+  the account on the Mac first, then type its name into Add a machine's
+  "Account on the machine" before New pairing code. The phone shows "Runs as
+  fleetbox" above the line, and the line carries it after `sudo`:
 
   ```sh
   curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
   ```
 
+  Typing `FLEETWRIGHT_USER=fleetbox` into the line yourself does the same,
+  and is the way on a fleet whose coordinator has no installer to carry it.
   Later runs read the account from the box's own daemon and need no
   `FLEETWRIGHT_USER`.
 - **Never from a root shell.** After `sudo -s`, or in root's own Terminal, the
   line has no account to run the box as except root. It stops before changing
   anything and says to run it from an administrator account, naming
   `FLEETWRIGHT_USER=<account>` for a separate standard account.
+
+**The field, on either platform.** "Account on the machine" is on Add a
+machine for every machine, Linux too, and it is optional: blank means
+whoever runs the line, as before. Both phones check the name as you type and
+keep New pairing code off until it passes: letters, digits, dot, dash and
+underscore, starting with a letter or `_`, up to 32, and never `root`, `toor`
+or `fleetwright-sidecar`. The coordinator checks it again when it mints the
+code. A coordinator from before this does not carry the account at all, and
+the phone can tell: it shows the code with `fleetwright-sidecar enrol <code>`
+and no install line, and says "Account not set: your fleet needs an update.
+Leave it blank to get the install command." A box that is already installed
+and takes the code with `fleetwright-sidecar enrol` keeps the account it runs
+as now, and the phone says so beside that line: "Already installed, it keeps
+the account it runs as now."
+
+**The installer checks the account again on the machine**, because the line
+is text a person pastes and anybody can edit. Each of these stops it before
+anything is laid out, with a sentence that names the account and the fix:
+
+- a name outside that alphabet, or longer than 32;
+- **an account that does not exist on the machine.** The installer does not
+  make one; make it first, with its home directory;
+- an account with uid 0, `root` or any other, on Linux and on a Mac;
+- on Linux, the sidecar's own account, which is kept apart from sessions so
+  they cannot reach the box's key;
+- an account with no home directory, since sessions keep their work there;
+- **a line with a code that names a different account than the box already
+  runs as.** A new code pasted on a box that is already installed must not
+  quietly move it to another account: it stops, names both, and says to run
+  the line without `FLEETWRIGHT_USER`, or make a new code with the account
+  blank.
+
+To move a box to another account on purpose, run the installer again with
+`FLEETWRIGHT_USER=<account>` and no code. An account named that way wins over
+the one the box's unit or plist names, which is what makes it a move rather
+than a rerun. On a sandboxed Linux box the sessions' volumes stay behind in
+the old account's store ([Sandbox the sessions](#3-sandbox-the-sessions)).
+
+On a Mac it warns, and goes on, when the named account is an administrator
+and not the one running the line: a Mac other members use is better run as a
+standard account made for it. When the account passes, the install says
+"runs as fleetbox, as the install command names (FLEETWRIGHT_USER)".
 
 **`/bin/sh`, not `sh`.** `sudo` on a Mac looks a bare name up on your own
 `PATH`, where Homebrew's directory comes first; `/bin/sh` is Apple's, and only
@@ -564,10 +651,14 @@ sudo /bin/bash /opt/fleetwright/current/install/uninstall.sh           # daemons
 sudo /bin/bash /opt/fleetwright/current/install/uninstall.sh --purge   # and the releases under /opt/fleetwright
 ```
 
-It shows what it will remove and asks for the Mac's hostname first. From an
-administrator's account on a Mac with a box account of its own, add
-`FLEETWRIGHT_USER=fleetbox` after `sudo`, so it edits that account's Claude
-Code settings and not yours.
+It shows what it will remove and asks for the Mac's hostname first. It reads
+the account the box runs as back from the hub's daemon (`UserName` in its
+plist; on Linux, `User=` in its unit), as the installer does, so on a Mac with
+a box account of its own it edits that account's Claude Code settings and not
+yours, with nothing added to the line. That includes a box whose account was
+named under Add a machine. `FLEETWRIGHT_USER=<account>` after `sudo` still
+wins when you give it, and is the way to name the account on a box whose
+daemon is already gone.
 
 A Linux box runs root's own copy of the uninstaller, and a Mac has none, so
 this is the box account's copy run as root, which trusts that account as far
@@ -753,8 +844,10 @@ reason `userns_root`, says on every start that members are refused, and a
 refused member is told to run fleetwright as its own user. `install.sh` runs
 the service as `FLEETWRIGHT_USER`, the user its unit already names, or the
 user who ran it through `sudo`; from a root shell with none of those, that is
-root, so give it a user (`FLEETWRIGHT_USER=fleetwright`, created first) or run
-it with `sudo` from the account that should own the sessions. docker
+root, so give it a user (`FLEETWRIGHT_USER=fleetwright`, created first, or the
+same name in Add a machine's "Account on the machine") or run it with `sudo`
+from the account that should own the sessions. `FLEETWRIGHT_USER=root` is
+refused outright. docker
 (`FLEETWRIGHT_PODMAN_BIN=docker`) and `FLEETWRIGHT_SANDBOX_USERNS=host` are
 refused the same way, each with its own reason. A box with more than one
 reason, root with the sandbox off for instance, gives every one, and the

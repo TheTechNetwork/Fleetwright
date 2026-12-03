@@ -35,7 +35,8 @@ is not a thing an installer does on your behalf — and it refuses *before*
 changing anything, naming the prerequisite script at the coordinator you gave
 it.
 
-**On a Mac**, install the Command Line Tools and Homebrew first, and read
+**On a Mac**, install the Command Line Tools first (`xcode-select --install`);
+the line offers to install Homebrew when the Mac has none. Read
 [On a Mac](./deployment.md#on-a-mac) before running the line. Run it from an
 administrator account, never a root shell; that page says how to run the box
 as a separate standard account, when you also need a node from nodejs.org,
@@ -55,6 +56,11 @@ six digits, the one line that installs a fresh box and joins it:
 ```sh
 curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
 ```
+
+The box runs as whoever runs that line. To run it as another account, one
+that already exists on the machine, type its name into "Account on the
+machine" before New pairing code, and the line names it
+([Which account runs the line](./deployment.md#which-account-runs-the-line)).
 
 A box already installed takes the pin by hand, as the sidecar's account:
 
