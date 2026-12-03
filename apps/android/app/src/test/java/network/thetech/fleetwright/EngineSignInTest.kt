@@ -468,4 +468,42 @@ class EngineSignInTest {
         // No machine heard from: nothing is said, which is not "none".
         assertEquals(EngineSigninPlaces(), places(null))
     }
+
+    /**
+     * A PERSON'S OWN SIGN-IN (protocol 25) goes only to a machine that takes
+     * one with no member: one at 25, and a machine below it is said to be too
+     * old, as one too old for a member's is.
+     */
+    @Test
+    fun aPersonsOwnSignInIsOfferedOnlyOnAMachineThatTakesOneWithNoMember() {
+        val keys = listOf(Fleet.Host(hostId = "ops-box", fingerprint = "0000000000000000", revoked = false, publicJwk = opened.getJSONObject("hostKey")))
+        fun places(host: Fleet.FleetHost) = EngineSignin.places("codex", listOf(host), keys, listOf(grant()), null, ENGINES_PROTOCOL)
+        assertEquals(EngineSigninPlaces(offered = listOf("ops-box")), places(machine(protocol = ENGINES_PROTOCOL)))
+        assertEquals(
+            EngineSigninPlaces(missing = "ops-box runs Codex and is too old to sign it in. Update fleetwright on ops-box."),
+            places(machine(protocol = EngineSignin.PROTOCOL_NEEDED)),
+        )
+    }
+
+    /**
+     * THE MACHINE SIGNS A PERSON'S OWN ANSWER OVER NO MEMBER, and the phone,
+     * which sent none, checks it over the same: an empty member. The vector
+     * is the one test/helpers/make-engine-signin-vectors.mjs writes with
+     * `member: ''`, found by that and not by its name. Checked as an answer
+     * about a member, the same answer is not this request's.
+     */
+    @Test
+    fun aPersonsOwnAnswerIsCheckedOverNoMember() {
+        val all = whole.getJSONArray("more")
+        val self = (0 until all.length()).map { all.getJSONObject(it) }
+            .firstOrNull { it.getJSONObject("opened").optString("member", "?") == "" }
+            ?.let { Made(it) }
+        assertNotNull("engine-signin-answer.json has no answer for a person’s own sign-in (member '')", self)
+        val v = self!!
+        val id = v.opened.getString("id")
+        val engine = v.opened.getString("engine")
+        val ok = EngineSignin.verified(v.sealed, v.key, listOf(v.grant), "ops-box", id, "", engine)
+        assertTrue("a person’s own answer did not pass: $ok", ok is EngineSigninCheck.Verified)
+        assertEquals(EngineSigninCheck.Unsigned, EngineSignin.verified(v.sealed, v.key, listOf(v.grant), "ops-box", id, "debbie", engine))
+    }
 }

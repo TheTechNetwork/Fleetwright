@@ -549,8 +549,13 @@ class Fleet(
         val hosts: List<String>,
     )
 
-    /** One entry of a machine's [FleetHost.engineSignins]: a member, an engine, and since when. */
-    data class EngineSignedInThere(val member: String, val engine: String, val since: Long?)
+    /**
+     * One entry of a machine's [FleetHost.engineSignins]: a member, an engine,
+     * and since when. [member] is empty for a person's own sign-in (protocol
+     * 25), which the machine names by [owner], `person.<tag>`, and never by
+     * address; your fleet passes such an entry only to the person it is.
+     */
+    data class EngineSignedInThere(val member: String, val engine: String, val since: Long?, val owner: String? = null)
 
     /**
      * What the machine under a box is and what it can do from the fleet
@@ -804,19 +809,37 @@ class Fleet(
          */
         val browse: Browse? = null,
         /**
-         * The engines this machine runs (docs/engines.md). Null is a machine
-         * that has reported nothing about itself, which is unknown. A list,
-         * empty included, is one that has: empty is a machine from before
-         * engines, and it runs Claude Code alone ([machineEngines]).
+         * The engines this machine runs now (docs/engines.md). Null is a
+         * machine that has reported nothing about itself, and one from
+         * protocol 25 on that said `null`, which is its word for not knowing:
+         * both are unknown. A list, empty included, is one that has: empty is
+         * a machine from before engines, and it runs Claude Code alone
+         * ([machineEngines]).
          */
         val engines: List<String>? = null,
         /**
-         * The API providers this machine's operator turned on, by id
-         * (docs/api-engines.md). Empty is none: off is what a machine is
-         * until its operator says otherwise, so there is no third state to
-         * tell apart here.
+         * The API providers OpenCode may bill on this machine, by id
+         * (docs/api-engines.md). From protocol 25 the image and the machine's
+         * own setting decide them, and before it its operator's word did.
+         * Empty is none, as it always was.
          */
         val apiProviders: List<String> = emptyList(),
+        /**
+         * What this machine's session image can run (protocol 25,
+         * `enginesImage`): both engines for an image with engines, none for
+         * one without. NULL IS NOT NONE: it is a custom image, whose engines
+         * come from the machine's own setting, and a machine too old to say.
+         */
+        val enginesImage: List<String>? = null,
+        /**
+         * The engines and the API providers turned off on this machine by its
+         * own setting (protocol 25, `enginesOff`, `apiProvidersOff`): what its
+         * admin narrowed with `boxengines`. Empty is none. Null is a machine
+         * too old to say, which cannot be narrowed from here either, so no
+         * switch is drawn for it (C-2).
+         */
+        val enginesOff: List<String>? = null,
+        val apiProvidersOff: List<String>? = null,
         /**
          * The host's own answer to "is there something to apply", and the only
          * one that is right for every kind of box. Null from a host too old to
@@ -983,6 +1006,19 @@ class Fleet(
          */
         val sandboxUnavailable: Boolean
             get() = platform?.sandbox == "unavailable"
+
+        /**
+         * The machine runs its sessions in no container, by its own word: no
+         * sandbox at all (a Mac), or its sandbox turned off (`off`, and a
+         * plain false from a box too old to give a reason, which meant off).
+         * Another engine runs only in a container (engine-box.js), so on such
+         * a machine it is "Needs sessions in a container". A sandbox that is
+         * on and lets something through still runs one, and is not this.
+         */
+        val sessionsUncontained: Boolean
+            get() = sandboxUnavailable ||
+                (listOfNotNull(sandboxedWhy) + sandboxedAlso).any { it == "off" || it == "platform" } ||
+                (sandboxed == false && sandboxedWhy == null)
 
         /**
          * The box says system upgrades are not done from the fleet here, and
@@ -1273,6 +1309,14 @@ class Fleet(
          * the two here would let a reply put `arm64` into the removable set.
          */
         val setLabels: List<String>? = null,
+        /**
+         * The engines and the API providers turned off on the machine after a
+         * `boxengines` reply, for the reason [sandboxVariant] travels: the
+         * list is a health frame old. Null on every other reply, and empty
+         * is none turned off.
+         */
+        val enginesOff: List<String>? = null,
+        val apiProvidersOff: List<String>? = null,
         /**
          * What a check found, as DATA. The host computes `{ app, system }`
          * precisely so a row can render a state instead of parsing a sentence,
@@ -1709,6 +1753,7 @@ class Fleet(
         profile: String? = null,
         secret: String? = null,
         task: String? = null,
+        engines: String? = null,
         member: String? = null,
     ): Reply = intent(
         "start",
@@ -1719,6 +1764,11 @@ class Fleet(
             // A parameter like the others, so it is signed with them, and it
             // is in the delegation's match when no machine is named.
             if (!member.isNullOrBlank()) put("member", member)
+            // OR THE PERSON'S OWN ENGINES (protocol 25, docs/engines.md), as
+            // the one line a member's are written in: `codex=model,...`.
+            // Signed like the rest, and never beside a member, whose engines
+            // are the member's own: your fleet refuses the pair.
+            if (member.isNullOrBlank() && !engines.isNullOrBlank()) put("engines", engines)
             if (!title.isNullOrBlank()) put("title", title)
             if (!brief.isNullOrBlank()) put("brief", brief)
             if (!mode.isNullOrBlank()) put("mode", mode)
@@ -3963,13 +4013,41 @@ class Fleet(
      * NEVER HELD, as a setup-token's code is not: an id is given, which
      * keeps a send that could not reach the fleet out of the outbox, and a
      * sign-in asked for an hour ago is not one anybody is waiting on.
+     *
+     * AN EMPTY [member] IS THE PERSON'S OWN (protocol 25): the engine is
+     * signed in for whoever signs this, and no `member` is sent at all,
+     * because an empty one is not an id and your fleet refuses it. The
+     * machine signs its answer over an empty member, which is what the
+     * caller checks it against.
      */
     suspend fun engineSignIn(member: String, engine: String, action: String, host: String, reply: String, id: String): Reply =
+        if (member.isEmpty()) {
+            intent("enginesignin", mapOf("engine" to engine, "action" to action, "reply" to reply), host = host, idempotencyKey = id)
+        } else {
+            intent(
+                "enginesignin",
+                mapOf("member" to member, "engine" to engine, "action" to action, "reply" to reply),
+                host = host,
+                idempotencyKey = id,
+            )
+        }
+
+    /**
+     * What a machine has turned off of what its image runs, and with [engines]
+     * or [providers], change it (`boxengines`, protocol 25,
+     * docs/engines.md). Each is the whole comma list turned OFF, "" for none,
+     * so a second phone's change is replaced and never half merged. Bare is
+     * a question, as [sandbox] is. Only the machine's admins may change it,
+     * and the page offers the switch to nobody else.
+     */
+    suspend fun boxEngines(host: String, engines: String? = null, providers: String? = null): Reply =
         intent(
-            "enginesignin",
-            mapOf("member" to member, "engine" to engine, "action" to action, "reply" to reply),
+            "boxengines",
+            buildMap {
+                if (engines != null) put("engines", engines)
+                if (providers != null) put("providers", providers)
+            },
             host = host,
-            idempotencyKey = id,
         )
 
     /**
@@ -4514,6 +4592,14 @@ class Fleet(
                     setLabels = json.optJSONArray("setLabels")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
                     },
+                    // ABSENT STAYS NULL, as setLabels: no key is a reply that
+                    // was not about engines, and `[]` is none turned off.
+                    enginesOff = json.optJSONArray("enginesOff")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() && it != "null" } }
+                    },
+                    apiProvidersOff = json.optJSONArray("apiProvidersOff")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() && it != "null" } }
+                    },
                     waiting = json.optJSONObject("waiting")?.let { w ->
                         val a = w.optJSONObject("app")
                         val sy = w.optJSONObject("system")
@@ -4822,6 +4908,7 @@ class Fleet(
                     // NULL ONLY WHEN THE MACHINE REPORTED NOTHING. With its
                     // health present and no list in it, it is a machine from
                     // before engines, and the empty list says so.
+                    // (And null where it said null: below, once it is built.)
                     engines = health?.let { reported ->
                         reported.optJSONArray("engines")?.let { arr ->
                             (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() && it != "null" } }
@@ -4830,6 +4917,17 @@ class Fleet(
                     apiProviders = health?.optJSONArray("apiProviders")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() && it != "null" } }
                     } ?: emptyList(),
+                    // ABSENT AND NULL BOTH STAY NULL, and `[]` is an answer:
+                    // an image with no engines, a machine with none turned off.
+                    enginesImage = health?.optJSONArray("enginesImage")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() && it != "null" } }
+                    },
+                    enginesOff = health?.optJSONArray("enginesOff")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() && it != "null" } }
+                    },
+                    apiProvidersOff = health?.optJSONArray("apiProvidersOff")?.let { arr ->
+                        (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() && it != "null" } }
+                    },
                     // `has` first, for the same reason as appPending: a
                     // coordinator too old to say is not one that said no.
                     takesSessions = o.takeIf { it.has("takesSessions") && !it.isNull("takesSessions") }?.optBoolean("takesSessions"),
@@ -4862,12 +4960,21 @@ class Fleet(
                             arr.optJSONObject(i)?.let { e ->
                                 val member = if (e.isNull("member")) "" else e.optString("member")
                                 val engine = if (e.isNull("engine")) "" else e.optString("engine")
-                                if (member.isBlank() || engine.isBlank()) null
-                                else EngineSignedInThere(member, engine, e.optLong("since", 0L).takeIf { it > 0L })
+                                // A PERSON'S OWN, from protocol 25: no member,
+                                // and the machine's name for its owner.
+                                val owner = if (e.isNull("owner")) "" else e.optString("owner")
+                                if ((member.isBlank() && !owner.startsWith("person.")) || engine.isBlank()) null
+                                else EngineSignedInThere(member, engine, e.optLong("since", 0L).takeIf { it > 0L }, owner.takeIf { member.isBlank() })
                             }
                         }
                     },
                 )
+                    // NULL WHERE IT SAID NULL. From protocol 25 a machine that
+                    // cannot work out what it runs sends `engines: null`
+                    // (C-5), which is not a machine from before engines: read
+                    // as the empty list above, it would be drawn as Claude
+                    // Code alone, a claim nobody made.
+                    .let { parsed -> if (health != null && health.has("engines") && health.isNull("engines")) parsed.copy(engines = null) else parsed }
             }
         }.getOrDefault(emptyList())
     }

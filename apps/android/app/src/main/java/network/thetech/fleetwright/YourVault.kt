@@ -54,7 +54,9 @@ import kotlinx.coroutines.launch
  * of its own under the kept ones: the Codex sign-in, the GitHub Copilot
  * token, and an API key for each provider, each offered only when an engine
  * of whoever this vault belongs to runs on it, or when it is already kept
- * and can be forgotten ([EngineSignInRow]).
+ * and can be forgotten ([EngineSignInRow]). A person with no member has
+ * all four: every engine is theirs to run on their own (protocol 25), and
+ * each of their sessions names its engine when it starts.
  *
  * CODEX AND COPILOT ARE SIGNED IN ON A MACHINE FIRST ([EngineMachineSignIn],
  * above each one's row), and pasting is the way round that. Which machines
@@ -92,10 +94,19 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
     // whether it is new enough to sign one in. Empty until that is known,
     // and then no sign-in on a machine is offered or spoken of.
     var machines by remember { mutableStateOf<List<Fleet.FleetHost>>(emptyList()) }
+    // A PERSON WITH NO MEMBER, by the vault's own word, keeping their own
+    // (protocol 25, docs/engines.md): every engine is theirs to run, on
+    // their own sign-in or key, so every engine's row is offered.
+    val ownNoMember = member == null && contents != null && contents?.custody?.member == null
+    // Which engine items this vault offers: all four to a person with no
+    // member, and otherwise the ones whose engines run on them.
+    fun offeredHere(engines: List<EngineChoice>, kept: List<String>): List<String> = ownEngineItems(ownNoMember, engines, kept)
     // The member an engine is signed in for, by id: the one this vault is
-    // pointed at, or this person's own member as the vault names it. Null
-    // for somebody with no member, who has nobody to sign an engine in as.
-    val signsInAs = member?.id ?: contents?.custody?.member
+    // pointed at, or this person's own member as the vault names it. Empty
+    // for somebody with no member, whose engine is signed in for themselves:
+    // no member is sent, and the machine signs its answer over none
+    // ([Fleet.engineSignIn]). Null only until the vault has answered.
+    val signsInAs = member?.id ?: contents?.custody?.member ?: if (ownNoMember) "" else null
 
     suspend fun reload() {
         val fleet = Fleet(settings)
@@ -279,7 +290,7 @@ internal fun YourVault(settings: Settings, member: Fleet.Member? = null, onListe
                     )
                 }
             }
-            engineItemsOffered(whoseEngines, kept.items.map { it.name }).forEach { name ->
+            offeredHere(whoseEngines, kept.items.map { it.name }).forEach { name ->
                 // EACH ITEM'S ROWS ARE ITS OWN, BY NAME. Without a key, what
                 // a row remembers belongs to its place in this loop, and the
                 // list grows from the front when a person's own engines

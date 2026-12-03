@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -82,6 +84,12 @@ data class StartRequest(
      * sign-in only.
      */
     val member: String? = null,
+    /**
+     * THE PERSON'S OWN ENGINE (protocol 25, docs/engines.md), as the one
+     * line a start carries it in (`codex=<model>`), or null for Claude Code.
+     * Never with `member`: a member's session runs on the member's engines.
+     */
+    val engines: String? = null,
     /**
      * A START ON A TASK (docs/tasks.md): `start`'s own parameters as the
      * fleet gave them on the task's page, where the person read the words in
@@ -256,6 +264,11 @@ fun StartSheet(
     var machineMinutes by remember { mutableIntStateOf(60) }
     // The image a new runner boots; empty is the newest, sent as nothing.
     var runnerImage by remember { mutableStateOf("") }
+    // THE ENGINE A PERSON'S OWN SESSION RUNS ON, and its model: Claude Code
+    // unless they choose another (protocol 25). A member's session runs on
+    // the member's engines, and asks nothing here.
+    var ownEngine by remember { mutableStateOf(ENGINE_DEFAULT) }
+    var ownModel by remember { mutableStateOf("") }
 
     // Suggest once the typing stops, not on every keystroke. A suggestion that
     // changes under the cursor while somebody is still writing makes them stop
@@ -343,6 +356,30 @@ fun StartSheet(
             askedBypass = true
         }
     }
+
+    // THE PERSON'S OWN ENGINE (docs/engines.md), asked only of a session
+    // that is their own and on a machine the fleet already has: a member's
+    // runs on the member's engines, and a new machine has said nothing yet.
+    val ownSession = chosenMember.isEmpty() && platform.isEmpty()
+    val chosenHost = if (host.isEmpty()) null else offeredHosts.firstOrNull { it.hostId == host }
+    // UNSAID: the machine chosen has not said what it runs, or with
+    // Wherever fits, no machine it could land on has. Then only Claude Code,
+    // which every machine runs, is offered (C-5).
+    val enginesUnsaid = if (host.isNotEmpty()) chosenHost?.engines == null else offeredHosts.none { it.engines != null }
+    // The engines offered: Claude Code, and each one a machine this could
+    // land on runs for a person's own session. Choosing a machine after
+    // one of them says so where it does not run it.
+    val engineChoices = if (enginesUnsaid) {
+        listOf(ENGINE_DEFAULT)
+    } else {
+        ENGINE_IDS.filter { id -> offeredHosts.any { it.engines != null && runsOwnEngine(it, id) } }
+    }
+    val engineNow = ownEngine.takeIf { it in engineChoices } ?: ENGINE_DEFAULT
+    // NO START WHERE IT WOULD NOT RUN: the machine chosen does not run the
+    // engine chosen, and a start there would be refused or run on another.
+    val engineNotRun = chosenHost?.takeIf { ownSession && it.engines != null && !runsOwnEngine(it, engineNow) }
+        ?.let { OwnEngineWords.notRun(it.hostId, engineNow) }
+    val engineProblem = if (ownSession) ownEngineProblem(engineNow, ownModel) else null
 
     // A SETTINGS PAGE, NOT A DIALOG: fields, pickers and a sentence each,
     // which wanted the whole screen and room for the keyboard. Start is the
@@ -536,6 +573,46 @@ fun StartSheet(
                     offeredHosts.firstOrNull { it.hostId == host }?.let { machine -> engineStartNote(chosen, machine) }?.let { note ->
                         Text(note, style = MaterialTheme.typography.bodySmall, color = Design.Palette.attention.now)
                     }
+                }
+            }
+        }
+        // THE ENGINE, under As because it is the person's own: a
+        // member's session runs on the member's engines. Drawn where
+        // there is a choice, and where the machines have not said what
+        // they run, with Claude Code alone and that sentence (C-5). A
+        // fleet where nothing runs another engine draws nothing here, as
+        // before.
+        if (ownSession && offeredHosts.isNotEmpty() && (enginesUnsaid || engineChoices.size > 1)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+                SectionHead(OwnEngineWords.TITLE)
+                if (enginesUnsaid) {
+                    Text(engineName(ENGINE_DEFAULT), style = Design.Style.body, color = Design.Palette.ink.now)
+                    Hint(OwnEngineWords.UNSAID)
+                } else {
+                    engineChoices.forEach { id ->
+                        AssistChip(
+                            onClick = { ownEngine = id },
+                            label = { Text(if (engineNow == id) "${engineName(id)} ✓" else engineName(id)) },
+                        )
+                    }
+                    // A MODEL FOR THE TWO THAT TAKE ONE: optional for Codex,
+                    // required for OpenCode, whose model says whose account
+                    // pays.
+                    if (engineNow != ENGINE_DEFAULT) {
+                        OutlinedTextField(
+                            value = ownModel,
+                            onValueChange = { ownModel = it },
+                            label = { Text("Model") },
+                            placeholder = { Text(if (engineNow == "opencode") "provider/<model>" else "Optional") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                            colors = fleetFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (engineNow == "opencode") Hint(OwnEngineWords.OPENCODE_MODEL)
+                    }
+                    engineProblem?.let { Hint(it, color = Design.Palette.attention.now) }
+                    engineNotRun?.let { Hint(it, color = Design.Palette.attention.now) }
                 }
             }
         }
@@ -824,9 +901,14 @@ fun StartSheet(
         // credentials and the Remote Control check, up to a minute — with
         // the dialog open throughout. Explaining that wait was still a
         // wait; nobody needs to be present for it.
-        PrimaryButton(
+        //
+        // NOT OFFERED ON A MACHINE THAT DOES NOT RUN THE ENGINE CHOSEN
+        // (C-2): the sentence under Engine says so, and choosing another
+        // machine or engine brings it back. Held, not hidden, while
+        // OpenCode has no model.
+        if (engineNotRun == null) PrimaryButton(
             text = "Start",
-            enabled = settings.configured,
+            enabled = settings.configured && engineProblem == null,
             onClick = {
                 var finalTitle = title.trim()
                 val prefix = kind?.titlePrefix.orEmpty()
@@ -857,6 +939,7 @@ fun StartSheet(
                         },
                         group = vmGroup.ifBlank { null }.takeIf { platform == "vm" && vmLab.isEmpty() },
                         member = chosenMember.ifBlank { null },
+                        engines = if (ownSession) ownEnginesLine(engineNow, ownModel) else null,
                     ),
                 )
                 onDismiss()

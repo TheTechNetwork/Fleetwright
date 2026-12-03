@@ -2,14 +2,20 @@ package network.thetech.fleetwright
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -240,9 +247,10 @@ fun machineRunsLine(host: Fleet.FleetHost): String? {
 
 /**
  * "API keys turned on for: OpenRouter", for a machine's page: the providers
- * its operator turned on, by name (docs/api-engines.md). Null when it names
- * none, and then nothing is drawn: off is what every machine is until its
- * operator says otherwise, and a line saying so would be on every page.
+ * OpenCode may bill there, by name (docs/api-engines.md). Null when it names
+ * none, and then nothing is drawn: a machine with no OpenCode has none, and
+ * one before protocol 25 had none until its operator said otherwise. Which
+ * are off, and why, is the Engines section's ([machineEngineRows]).
  */
 fun machineApiProvidersLine(reported: List<String>?): String? {
     val named = reported.orEmpty().filter { it.isNotEmpty() }
@@ -278,10 +286,300 @@ fun engineStartNote(member: Fleet.Member, host: Fleet.FleetHost): String? {
  * this list runs on, and any the vault already keeps, so a kept one can
  * always be forgotten. A Codex row for a member with no Codex engine, or an
  * OpenRouter key's for one with no model on OpenRouter, would be a button
- * for nothing (C-2).
+ * for nothing (C-2). A person with no member is offered all four
+ * ([ownEngineItems]).
  */
 fun engineItemsOffered(engines: List<EngineChoice>, kept: List<String>): List<String> =
     ENGINE_VAULT_ITEMS.filter { item -> item in kept || engines.any { engineVaultItemOf(it) == item } }
+
+/**
+ * The engine items a person's own vault offers. With no member, all four,
+ * kept or not: every engine is theirs to run on their own sign-in or key
+ * (protocol 25, docs/engines.md), and each session of theirs names its
+ * engine when it starts, so there is no list to ask. With a member, the ones
+ * its engines run on ([engineItemsOffered]).
+ */
+fun ownEngineItems(noMember: Boolean, engines: List<EngineChoice>, kept: List<String>): List<String> =
+    if (noMember) ENGINE_VAULT_ITEMS else engineItemsOffered(engines, kept)
+
+// ── A person's own engines, and what a machine runs (protocol 25) ───────────
+//
+// EVERY PERSON RUNS EVERY ENGINE, on their own sign-in or key
+// (docs/engines.md): a start with no member names its engines itself, and an
+// engine is signed in for the person who asks. The machine's image decides
+// which engines it can run, and the machine's own setting may turn some off.
+// The words below are the same on iOS (Engines.swift), and
+// test/engines-android-in-apps.test.js holds this side of them.
+
+/**
+ * The protocol a machine speaks once it takes a person's own engines: a
+ * start that names them, a sign-in with no member, the two images with
+ * engines, and `boxengines`. Your fleet refuses each of them to a machine
+ * below it, so none of them is offered there (C-2).
+ */
+const val ENGINES_PROTOCOL = 25
+
+/**
+ * The session images a machine can be switched between, by the word the
+ * machine reports and the word a person reads, in the order they are
+ * offered: what each adds is a browser, engines, or both.
+ */
+val SESSION_IMAGES = listOf(
+    "minimal" to "No browser",
+    "browser" to "Browser",
+    "engines" to "Engines",
+    "browser-engines" to "Browser and engines",
+)
+
+/** The word for a session image, or null for one this build has not met, which is a custom image. */
+fun sessionImageWord(variant: String): String? = SESSION_IMAGES.firstOrNull { it.first == variant }?.second
+
+/**
+ * The images offered to a machine speaking [protocol]: the two with engines
+ * only from [ENGINES_PROTOCOL], because a machine below it refuses them.
+ */
+fun sessionImagesOffered(protocol: Int?): List<Pair<String, String>> =
+    if ((protocol ?: 0) >= ENGINES_PROTOCOL) SESSION_IMAGES else SESSION_IMAGES.take(2)
+
+/**
+ * The same image with engines added: "Use the image with engines" keeps
+ * the browser where the machine has one. Null for an image that has them
+ * already, and for one this build has not met.
+ */
+fun imageWithEngines(variant: String?): String? = when (variant) {
+    "minimal" -> "engines"
+    "browser" -> "browser-engines"
+    else -> null
+}
+
+/** What a machine's Engines section says, the same on iOS. */
+internal object MachineEngineWords {
+    const val TITLE = "Engines"
+    const val RUNS = "Runs here"
+    const val NOT_IN_IMAGE = "Not in this image"
+    const val TURNED_OFF = "Turned off on this machine"
+    const val NEEDS_CONTAINER = "Needs sessions in a container"
+    const val UNKNOWN = "Unknown"
+    const val USE_ENGINES_IMAGE = "Use the image with engines"
+}
+
+/**
+ * One row of a machine's Engines section: an engine, or under OpenCode one
+ * of the API providers it bills. [on] is where the switch stands, and null
+ * where there is no switch: only an engine the machine runs, or one its own
+ * setting turned off, can be turned on or off from here (C-2). [useImage]
+ * offers the image with engines, where the image is all that is missing.
+ */
+internal data class MachineEngineRow(
+    val id: String,
+    val name: String,
+    val state: String,
+    val provider: Boolean = false,
+    val on: Boolean? = null,
+    val useImage: Boolean = false,
+)
+
+/**
+ * A machine's Engines section, row by row: Claude Code, Codex, OpenCode,
+ * then under OpenCode each API provider.
+ *
+ * ONE WORD EACH, AND ONLY WHAT THE MACHINE SAID (C-5). Unknown for all of
+ * them where it did not say what it runs. Otherwise the first that is true:
+ * turned off by the machine's own setting, runs here, its sessions are in
+ * no container (which no image and no setting fixes), not in this image, and
+ * last turned off, which is what is left when the image has it and the
+ * machine does not run it: its operator's own setting narrowed it.
+ *
+ * A PROVIDER FOLLOWS OPENCODE: where OpenCode does not run, a provider says
+ * why OpenCode does not, with no switch and no button of its own.
+ *
+ * [imageSwitchable] is whether this person may switch the machine's image
+ * to the one with engines, which is when "Use the image with engines" is
+ * offered on a row whose only want is the image.
+ */
+internal fun machineEngineRows(host: Fleet.FleetHost, imageSwitchable: Boolean): List<MachineEngineRow> {
+    val runs = host.engines
+    if (runs == null) {
+        return ENGINE_IDS.map { MachineEngineRow(it, engineName(it), MachineEngineWords.UNKNOWN) } +
+            API_PROVIDERS.map { MachineEngineRow(it.id, it.says, MachineEngineWords.UNKNOWN, provider = true) }
+    }
+    val off = host.enginesOff
+    val engines = ENGINE_IDS.map { id ->
+        val name = engineName(id)
+        when {
+            id == ENGINE_DEFAULT -> MachineEngineRow(id, name, MachineEngineWords.RUNS)
+            off != null && id in off -> MachineEngineRow(id, name, MachineEngineWords.TURNED_OFF, on = false)
+            id in runs -> MachineEngineRow(id, name, MachineEngineWords.RUNS, on = if (off != null) true else null)
+            host.sessionsUncontained -> MachineEngineRow(id, name, MachineEngineWords.NEEDS_CONTAINER)
+            host.enginesImage?.contains(id) == false -> MachineEngineRow(id, name, MachineEngineWords.NOT_IN_IMAGE, useImage = imageSwitchable)
+            else -> MachineEngineRow(id, name, MachineEngineWords.TURNED_OFF)
+        }
+    }
+    val openCode = engines.first { it.id == "opencode" }
+    val providersOff = host.apiProvidersOff
+    val providers = API_PROVIDERS.map { p ->
+        when {
+            providersOff != null && p.id in providersOff -> MachineEngineRow(p.id, p.says, MachineEngineWords.TURNED_OFF, provider = true, on = false)
+            openCode.state != MachineEngineWords.RUNS -> MachineEngineRow(p.id, p.says, openCode.state, provider = true)
+            p.id in host.apiProviders -> MachineEngineRow(p.id, p.says, MachineEngineWords.RUNS, provider = true, on = if (providersOff != null) true else null)
+            else -> MachineEngineRow(p.id, p.says, MachineEngineWords.TURNED_OFF, provider = true)
+        }
+    }
+    return engines + providers
+}
+
+/**
+ * What a machine's own setting turns off once one row's switch is moved:
+ * the whole list, as `boxengines` takes it, comma joined, "" for none.
+ */
+internal fun turnedOffAfter(off: List<String>, id: String, on: Boolean): String =
+    (if (on) off - id else off + id).distinct().joinToString(",")
+
+/** What New session says about a person's own engine, the same on iOS. */
+internal object OwnEngineWords {
+    const val TITLE = "Engine"
+
+    /** Where no machine it could land on has said what it runs: Claude Code alone is offered. */
+    const val UNSAID = "This machine has not said which engines it runs."
+
+    /**
+     * OpenCode's model, for a person's own session: the three ways one is
+     * written and whose account each runs on, said before the start because
+     * two of the three bill by the token. That it needs one is said by
+     * itself, while the field is empty ([ownEngineProblem]).
+     */
+    const val OPENCODE_MODEL = "Written github-copilot/<model>, OpenCode runs on your Copilot token. Written openrouter/<model> or vercel/<model>, it runs on your API key and is billed by the token."
+
+    /** The machine chosen does not run the engine chosen, and Start is not offered. */
+    fun notRun(machine: String, engine: String): String = "$machine does not run ${engineName(engine)}."
+}
+
+/**
+ * Whether a machine runs [engine] for a person's own session: Claude Code
+ * everywhere, and another only where the machine says it runs it now and
+ * speaks [ENGINES_PROTOCOL], below which your fleet refuses a start that
+ * names one.
+ */
+internal fun runsOwnEngine(host: Fleet.FleetHost, engine: String): Boolean =
+    engine == ENGINE_DEFAULT || ((host.protocol ?: 0) >= ENGINES_PROTOCOL && host.engines.orEmpty().contains(engine))
+
+/**
+ * A person's own engine as a start carries it (`engines`), in the one line
+ * a member's are written in: `codex`, or `codex=<model>` with a model. Null
+ * for Claude Code, which a start that names no engine runs, as before.
+ */
+internal fun ownEnginesLine(engine: String, model: String): String? {
+    if (engine == ENGINE_DEFAULT) return null
+    val named = model.trim()
+    return if (named.isEmpty()) engine else "$engine=$named"
+}
+
+/**
+ * Why the engine chosen cannot be sent as it stands, or null. OpenCode's
+ * model says whose account pays, so it is required. A model with a comma,
+ * an equals sign or a space in it would be read as a second engine or as
+ * nothing, so it is not sent at all. Every other rule is your fleet's to
+ * refuse, in its own sentence.
+ */
+internal fun ownEngineProblem(engine: String, model: String): String? {
+    val named = model.trim()
+    return when {
+        engine == ENGINE_DEFAULT -> null
+        engine == "opencode" && named.isEmpty() -> "OpenCode needs a model."
+        named.any { it == ',' || it == '=' || it.isWhitespace() } -> "A model’s name has no spaces, commas or equals signs."
+        else -> null
+    }
+}
+
+/**
+ * The session image, as a choice of four for somebody who may switch it:
+ * one chip each, wrapping onto a second line at a large font size rather
+ * than squeezing four words into one row. Only the images this machine
+ * takes are offered ([sessionImagesOffered]).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SessionImageChoice(variant: String, protocol: Int?, busy: Boolean, onChoose: (String) -> Unit) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+        verticalArrangement = Arrangement.spacedBy(Design.Space.hair),
+    ) {
+        sessionImagesOffered(protocol).forEach { (value, label) ->
+            FilterChip(
+                selected = variant == value,
+                enabled = !busy && variant != value,
+                onClick = { onChoose(value) },
+                label = { Text(label) },
+                modifier = Modifier.heightIn(min = 48.dp),
+            )
+        }
+    }
+}
+
+/**
+ * A machine's Engines section ([machineEngineRows]): each row's name and
+ * one word, a switch for the machine's admins where there is something to
+ * switch, and "Use the image with engines" under the first row that only
+ * wants the image.
+ *
+ * THE SWITCH IS THE WHOLE ROW, 48dp tall and said to TalkBack as a switch,
+ * as the budget's are. Somebody who may not change the machine reads the
+ * same words with no switch ([actsOnBox]). [setEnginesOff] and
+ * [setProvidersOff] send the whole list turned off; [useImage] switches the
+ * image to the one named.
+ */
+@Composable
+internal fun MachineEngines(
+    host: Fleet.FleetHost,
+    variant: String?,
+    imageSwitchable: Boolean,
+    actsOnBox: Boolean,
+    busy: Boolean,
+    setEnginesOff: (String) -> Unit,
+    setProvidersOff: (String) -> Unit,
+    useImage: (String) -> Unit,
+) {
+    val rows = machineEngineRows(host, imageSwitchable)
+    // ONE BUTTON FOR THE IMAGE, under the first row that wants it: Codex and
+    // OpenCode want the same image, and two buttons would do one thing.
+    val imageRow = rows.firstOrNull { it.useImage }?.id
+    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+        rows.forEach { row ->
+            key(row.id) {
+                val on = row.on
+                val switchable = on != null && actsOnBox
+                // UNDER OPENCODE, set in from the left: a provider is
+                // OpenCode's, and turned off with it.
+                val inset = if (row.provider) Modifier.padding(start = Design.Space.groupTight) else Modifier
+                // TalkBack reads the row as one: its name, its word, and
+                // the switch's own on or off.
+                val toggles = if (switchable) {
+                    Modifier.toggleable(value = on == true, enabled = !busy, role = Role.Switch, onValueChange = { now ->
+                        val line = if (row.provider) turnedOffAfter(host.apiProvidersOff.orEmpty(), row.id, now)
+                        else turnedOffAfter(host.enginesOff.orEmpty(), row.id, now)
+                        if (row.provider) setProvidersOff(line) else setEnginesOff(line)
+                    })
+                } else {
+                    Modifier.semantics(mergeDescendants = true) {}
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).then(toggles).then(inset),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+                ) {
+                    Text(row.name, style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
+                    Text(row.state, style = Design.Style.label, color = Design.Palette.inkDim.now)
+                    if (switchable) Switch(checked = on == true, onCheckedChange = null, enabled = !busy)
+                }
+                if (row.id == imageRow) {
+                    imageWithEngines(variant)?.let { to ->
+                        QuietButton(MachineEngineWords.USE_ENGINES_IMAGE, enabled = !busy, onClick = { useImage(to) })
+                    }
+                }
+            }
+        }
+    }
+}
 
 /**
  * Which machine holds a kept Codex sign-in. It is given to one machine and
