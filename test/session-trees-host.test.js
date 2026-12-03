@@ -91,7 +91,7 @@ async function box(t, { facts = { startsSessions: true, spawnEngines: '' }, sess
 /** @param {Record<string, any>} [over] */
 const spawnGrant = (over = {}) => ({
   v: 1, id: 'spawn-grant-0001-aaaa', actor: NINA, verbs: ['start', 'peek', 'stop'], hosts: ['*'], match: {},
-  spawn: { tree: TREE, depth: 3, perDay: 2, mode: 'safe' }, issuedAt: Date.now() - 60_000, expires: Date.now() + 86_400_000, ...over,
+  spawn: { tree: TREE, depth: 3, perDay: 2, mode: 'safe', engines: '' }, issuedAt: Date.now() - 60_000, expires: Date.now() + 86_400_000, ...over,
 });
 
 /** @param {{ privateJwk: any, kid: string }} who @param {any} grant */
@@ -155,9 +155,9 @@ test('a grant that ran out, was revoked, is for another tree, another member or 
   await refusedWith(spawnGrant({ issuedAt: Date.now() - 2 * 86_400_000, expires: Date.now() - 60_000 }), child(), /does not cover this start here, now: it has run out\. Nothing was done\.$/);
   await refusedWith(spawnGrant({ expires: Date.now() - 60_000 + SPAWN_GRANT_MAX_MS + 1 }), child(), /: a grant to start sessions lasts seven days at most\./);
   await refusedWith(spawnGrant(), child({ tree: OTHER_TREE }), /signed for it, or under the grant they signed for its sessions, and this was neither/);
-  await refusedWith(spawnGrant({ spawn: { tree: OTHER_TREE, depth: 3, perDay: 2, mode: 'safe' } }), child(), /and this was neither/);
+  await refusedWith(spawnGrant({ spawn: { tree: OTHER_TREE, depth: 3, perDay: 2, mode: 'safe', engines: '' } }), child(), /and this was neither/);
   await refusedWith(spawnGrant(), child({ mode: 'dangerous' }), /: it starts sessions in safe mode only\./);
-  await refusedWith(spawnGrant({ spawn: { tree: TREE, depth: 1, perDay: 2, mode: 'safe' } }), child({ treeDepth: 2 }), /: it starts sessions at most 1 deep\./);
+  await refusedWith(spawnGrant({ spawn: { tree: TREE, depth: 1, perDay: 2, mode: 'safe', engines: '' } }), child({ treeDepth: 2 }), /: it starts sessions at most 1 deep\./);
   await refusedWith(spawnGrant({ members: ['debbie'] }), child({ member: 'jason' }), /does not cover starting a session as jason/);
   keys.revoked = new Map([[NINA, new Set(['spawn-grant-0001-aaaa'])]]);
   await refusedWith(spawnGrant(), child(), /nina@example\.test revoked the delegation this start carries/);
@@ -179,29 +179,54 @@ test('a child runs as exactly the member its grant names, or as nobody’s membe
 });
 
 test('a child runs on the engines its grant signed, narrowed by the box’s admins, and never on engines the coordinator wrote', async (t) => {
-  // Security review, finding 1b: with nothing set on the box, a child ran on
-  // whatever engines the coordinator wrote, on the person's own sign-ins.
-  const open = await box(t, { facts: { startsSessions: true, spawnEngines: '', engines: ['claude-code', 'codex'] } });
-  const plain = await open.sidecar.handle(intent(child({ engines: 'codex' }), { delegation: await delegation(open.nina, spawnGrant()) }));
-  assert.equal(plain.ok, true, plain.text);
-  assert.equal(open.stub.bodies[0].memberEngines, 'claude-code', 'a grant that signs no engines is Claude Code alone');
-  // A box whose admins allow none of what the grant signed starts nothing.
-  const narrow = await box(t, { facts: { startsSessions: true, spawnEngines: 'codex', engines: ['claude-code', 'codex'] } });
-  const none = await narrow.sidecar.handle(intent(child({ engines: 'codex' }), { delegation: await delegation(narrow.nina, spawnGrant()) }));
-  assert.deepEqual([none.ok, none.error?.code, none.text], [false, 'no_engine', 'nina@example.test’s engines and the ones box-b’s admins set for sessions started by sessions have none in common, so nothing was started.']);
-  assert.deepEqual(narrow.stub.commands, []);
+  // Security review, finding 1b: a child ran on whatever engines the
+  // coordinator wrote, on the person's own sign-ins, though no grant signed
+  // them. The grant now signs its line (`spawn.engines`, required, "" for
+  // Claude Code alone), and the box runs a child only inside it and inside
+  // its own admins' setting.
+  const RUNS = ['claude-code', 'codex'];
+  /** @type {Array<[string, { signed?: string|null, box: string, sent?: string }, string|RegExp]>} */
+  const cases = [
+    // [why, { what the grant signs, the box's setting, what the start carries }, what runs or the refusal]
+    ['"" and nothing set here: Claude Code alone', { signed: '', box: '' }, 'claude-code'],
+    ['"" and the coordinator naming Claude Code', { signed: '', box: '', sent: 'claude-code' }, 'claude-code'],
+    ['"" and the coordinator naming Codex', { signed: '', box: '', sent: 'codex' }, /: it starts sessions only on the engines it was signed with\. Nothing was done\.$/],
+    ['"" on a box that allows only Codex', { signed: '', box: 'codex' }, /have none in common, so nothing was started\.$/],
+    ['Codex signed, on a box that allows it', { signed: 'codex', box: 'claude-code,codex', sent: 'codex' }, 'codex'],
+    ['Codex signed, nothing set here', { signed: 'codex', box: '', sent: 'codex' }, 'codex'],
+    ['Codex signed, on a box that allows only Claude Code', { signed: 'codex', box: 'claude-code', sent: 'codex' }, /have none in common/],
+    ['a model signed, and another set here', { signed: 'codex=model-a', box: 'codex=model-b', sent: 'codex=model-a' }, /have none in common/],
+    // Inside what was signed, and still not what this box's admins allow: theirs wins.
+    ['both signed, the coordinator naming Codex, on a box that allows only Claude Code', { signed: 'claude-code,codex', box: 'claude-code', sent: 'codex' }, 'claude-code'],
+    ['no line signed at all: not a grant', { signed: null, box: '' }, /signed for it, or under the grant they signed for its sessions, and this was neither/],
+  ];
+  for (const [why, { signed, box: setting, sent }, outcome] of cases) {
+    const b = await box(t, { facts: { startsSessions: true, spawnEngines: setting, engines: RUNS } });
+    const grant = spawnGrant();
+    if (signed === null) delete grant.spawn.engines;
+    else grant.spawn = { ...grant.spawn, engines: signed };
+    const r = await b.sidecar.handle(intent(child(sent === undefined ? {} : { engines: sent }), { delegation: await delegation(b.nina, grant) }));
+    if (typeof outcome === 'string') {
+      assert.equal(r.ok, true, `${why}: ${r.text}`);
+      assert.equal(b.stub.bodies[0].memberEngines, outcome, why);
+    } else {
+      assert.equal(r.ok, false, why);
+      assert.match(r.text, outcome, why);
+      assert.deepEqual(b.stub.commands, [], why);
+    }
+  }
 });
 
 test('two children at once under a grant of one a day: exactly one is taken', async (t) => {
   const { sidecar, nina } = await box(t);
-  const grant = await delegation(nina, spawnGrant({ spawn: { tree: TREE, depth: 3, perDay: 1, mode: 'safe' } }));
+  const grant = await delegation(nina, spawnGrant({ spawn: { tree: TREE, depth: 3, perDay: 1, mode: 'safe', engines: '' } }));
   const rs = await Promise.all([1, 2, 3].map(() => sidecar.handle(intent(child(), { delegation: grant }))));
   assert.equal(rs.filter((r) => r.ok).length, 1);
 });
 
 test('a grant raised after it was signed, or signed by somebody else for Nina, is a forgery', async (t) => {
   const { sidecar, stub, nina, mallory } = await box(t);
-  const real = await delegation(nina, spawnGrant({ spawn: { tree: TREE, depth: 1, perDay: 2, mode: 'safe' } }));
+  const real = await delegation(nina, spawnGrant({ spawn: { tree: TREE, depth: 1, perDay: 2, mode: 'safe', engines: '' } }));
   const raised = { ...real, grant: { ...real.grant, spawn: { ...real.grant.spawn, depth: 3 } } };
   const r = await sidecar.handle(intent(child({ treeDepth: 2 }), { delegation: raised }));
   assert.match(r.text, /was changed after it was signed/);
@@ -279,8 +304,8 @@ test('a count file that cannot be read refuses every child rather than starting 
 
 test('a child carries its place in the tree to the record, and the box’s own setting decides what it runs', async (t) => {
   const { sidecar, stub, nina } = await box(t, { facts: { startsSessions: true, spawnEngines: 'claude-code=house-model' } });
-  // The coordinator sent other engines: the box's admins' word wins.
-  const r = await sidecar.handle(intent(child({ engines: 'codex' }), { delegation: await delegation(nina, spawnGrant()) }));
+  // The grant signs Claude Code alone; the box's admins name its model.
+  const r = await sidecar.handle(intent(child(), { delegation: await delegation(nina, spawnGrant()) }));
   assert.equal(r.ok, true, r.text);
   const sent = stub.bodies[0];
   assert.deepEqual([sent.tree, sent.treeDepth, sent.treeParent], [TREE, 1, ROOT]);

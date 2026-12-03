@@ -78,7 +78,7 @@ import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES, API_PROVIDER_IDS, decodeEng
 import { composeTaskMessage, TASK_BRANCH_RE } from '../protocol/tasks.js';
 import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, mintRepoToken } from '../../core/repo-tokens.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
-import { TREE_ID_RE, childEngines } from '../protocol/spawn.js';
+import { TREE_ID_RE, signedEngines } from '../protocol/spawn.js';
 import { SpawnCount } from './spawn-count.js';
 import { FLEET_OPS, FLEET_WORDS, answerShape } from '../../core/hook-socket.js';
 import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
@@ -1585,7 +1585,7 @@ export class Sidecar {
     }
     if (!child) return { ok: true, intent, counted: null };
     const signed = /** @type {any} */ (spawnGrant);
-    const spawn = /** @type {import('../protocol/spawn.js').Spawn & { engines?: string }} */ (signed.spawn);
+    const spawn = /** @type {import('../protocol/spawn.js').Spawn} */ (signed.spawn);
     const person = String(actorEmail(signed.actor));
     const counted = { person, grantId: String(signed.id), perDay: spawn.perDay };
     // AS THE ROOT RUNS, AND NO OTHER WAY: the one member the grant names, or
@@ -1600,29 +1600,38 @@ export class Sidecar {
         text: `${this.hostId} takes only requests a person signed, and what ${intent.actor} delegated does not cover this start here, now: it starts sessions only as ${asMember ?? `${person}, as nobody’s member`}. Nothing was done.`,
       };
     }
-    // WHAT IT RUNS ON IS WHAT WAS SIGNED, narrowed by this box's admins. The
-    // grant's own engines line (`spawn.engines`, "" for Claude Code alone, as
-    // is a grant from before the key) is the person's word; this box's
-    // setting, where its admins made one, keeps only what it also names, with
-    // its models (spawn.js childEngines). Whatever engines the start carried
-    // are the coordinator's placement hint and are not run: no grant signs them.
+    // WHAT IT RUNS ON IS WHAT WAS SIGNED, narrowed by this box's admins.
+    // The grant's own engines line (`spawn.engines`, required, "" for Claude
+    // Code alone) is the person's word, and the start as sent was held inside
+    // it (delegationGap). This box's setting, where its admins made one, keeps
+    // only what it also names: with the grant's model where the grant names
+    // one, else the box's, and not at all where the two name different
+    // models. What the start carried is the coordinator's choice inside the
+    // line, and is replaced by the line itself: a child here runs on what both
+    // the person and this box's admins allow.
     const line = typeof state.spawnEngines === 'string' ? state.spawnEngines : null;
     if (line === null) {
       return { ok: false, code: 'cannot_tell', text: `${this.hostId} cannot read what its admins set for sessions started by sessions, so it starts none until it can. Nothing was started.` };
     }
-    const granted = typeof spawn.engines === 'string' && spawn.engines ? decodeEngines(spawn.engines) : { ok: /** @type {const} */ (true), engines: [{ engine: DEFAULT_ENGINE }] };
-    if (granted.ok === false) return { ok: false, code: 'bad_params', text: `The engines the grant for this session’s tree names do not read: ${granted.text} Nothing was started.` };
-    const run = line ? childEngines({ memberEngines: granted.engines, setting: line }) : { ok: true, engines: granted.engines };
-    if (!run.ok || !run.engines?.length) {
+    const signedLine = /** @type {Array<{ engine: string, model?: string }>} */ (signedEngines(spawn.engines));
+    const boxLine = line ? decodeEngines(line) : null;
+    /** @type {Array<{ engine: string, model?: string }>} */
+    const run = !boxLine ? signedLine : !boxLine.ok ? [] : signedLine.flatMap((g) => {
+      const b = boxLine.engines.find((e) => e.engine === g.engine);
+      if (!b || (g.model && b.model && g.model !== b.model)) return [];
+      const model = g.model ?? b.model;
+      return [model ? { engine: g.engine, model } : { engine: g.engine }];
+    });
+    if (!run.length) {
       const who = asMember ? (typeof p.memberName === 'string' && p.memberName ? p.memberName : asMember) : person;
       return { ok: false, code: 'no_engine', text: `${who}’s engines and the ones ${this.hostId}’s admins set for sessions started by sessions have none in common, so nothing was started.` };
     }
     const params = { ...p };
     if (asMember) {
-      params.memberEngines = encodeEngines(run.engines);
+      params.memberEngines = encodeEngines(run);
       delete params.engines;
     } else {
-      params.engines = encodeEngines(run.engines);
+      params.engines = encodeEngines(run);
       delete params.memberEngines;
     }
     return { ok: true, intent: { ...intent, params }, counted };
