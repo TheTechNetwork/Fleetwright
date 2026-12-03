@@ -212,6 +212,14 @@ struct SessionView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
+            // WHICH SESSION STARTED IT, for one a session started (protocol
+            // 26, docs/session-trees.md). Nothing for any other.
+            if let startedBy = SessionTrees.startedBy(session.treeParent) {
+                Text(startedBy)
+                    .fleetType(.micro)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             // THE TASK THIS SESSION IS WORK ON, and the way to it: the brief
             // it was given, whose it is, and what came back (docs/tasks.md).
             // Drawn only for a session its box says was started on one.

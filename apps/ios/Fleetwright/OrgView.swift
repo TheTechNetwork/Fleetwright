@@ -69,6 +69,10 @@ struct OrgView: View {
     @State private var filedRefused = false
     /// The member whose page is open, by id.
     @State private var opened: String?
+    /// Whether the fleet answers what sessions started by sessions run on
+    /// (protocol 26). Its row is drawn only then: an older fleet cannot
+    /// start a session from a session, and says nothing about it (C-2).
+    @State private var spawningAnswered = false
 
     private var isAdmin: Bool { you?.admin == true }
     private var manages: [String] { you?.manages ?? [] }
@@ -248,6 +252,14 @@ struct OrgView: View {
             NavigationLink("Routing") {
                 RoutingView(settings: settings, members: members)
             }
+            // WHAT SESSIONS STARTED BY SESSIONS RUN ON, under Routing, for
+            // everybody: everybody reads it, and its page draws the field for
+            // an admin alone (SessionTrees.swift).
+            if spawningAnswered {
+                NavigationLink(SessionTrees.title) {
+                    SessionTreesOrgView(settings: settings, isAdmin: isAdmin)
+                }
+            }
         }
     }
 
@@ -320,6 +332,7 @@ struct OrgView: View {
             return
         }
         await countApprovals()
+        spawningAnswered = ((try? await Fleet(settings: settings).spawning()) ?? nil) != nil
         await askVault()
         await checkTeam()
     }
@@ -1007,6 +1020,7 @@ struct MemberView: View {
                     profile: request.profile,
                     secret: request.secret,
                     task: request.task,
+                    spawn: request.spawn,
                     member: request.member
                 )
                 let text = reply.text ?? "Started."

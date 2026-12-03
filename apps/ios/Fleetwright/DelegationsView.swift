@@ -53,7 +53,7 @@ struct DelegationsView: View {
                 ForEach(delegations) { d in
                     ListRow(mark: "checkmark.seal", tone: Design.Palette.ok, name: Self.what(d),
                             state: "until \(Self.until(d))",
-                            rest: Self.machines(d) + Self.startsAs(d, names: startable),
+                            rest: Self.rest(d) + Self.startsAs(d, names: startable),
                             action: { opened = d })
                     .swipeActions {
                         Button("Revoke", role: .destructive) { confirmingRevoke = d }
@@ -107,7 +107,7 @@ struct DelegationsView: View {
         .refreshable { await load() }
         .task { await load() }
         .navigationDestination(item: $opened) { d in
-            DelegationPage(delegation: d, line: Self.scope(d) + Self.startsAs(d, names: startable)) { await revoke(d) }
+            DelegationPage(delegation: d, line: Self.line(d) + Self.startsAs(d, names: startable)) { await revoke(d) }
         }
         .alert(
             "Revoke this delegation?",
@@ -128,12 +128,28 @@ struct DelegationsView: View {
     }
 
     /// What a delegation is for, from what it covers.
+    ///
+    /// A SESSION'S GRANT FIRST: it covers start, peek and stop, three verbs
+    /// that would otherwise read as "Sent in your name".
     static func what(_ d: Fleet.Delegation) -> String {
+        if d.spawn != nil { return SessionTrees.delegationName }
         if d.verbs.contains("exchange") { return "Finishing a sign-in" }
         if d.verbs == ["vmctl"] { return "Ending machines kept ready" }
         if d.verbs == ["provision"] && d.expires - d.issuedAt > 24 * 3600 * 1000 { return "Making machines kept ready" }
         if d.verbs.count > 8 { return "An MCP client" }
         return "Sent in your name: \(d.verbs.joined(separator: ", "))"
+    }
+
+    /// The rest of its row: for a session's grant, the session it was made
+    /// with and its limits; for any other, where it is taken.
+    static func rest(_ d: Fleet.Delegation) -> String {
+        guard let spawn = d.spawn else { return machines(d) }
+        return SessionTrees.delegationRest(session: d.session?.name, perDay: spawn.perDay, depth: spawn.depth)
+    }
+
+    /// Its page's line: what its row says, and until when.
+    static func line(_ d: Fleet.Delegation) -> String {
+        d.spawn == nil ? scope(d) : "\(rest(d)) · until \(until(d))"
     }
 
     /// Where, and until when.
