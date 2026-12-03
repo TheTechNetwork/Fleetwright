@@ -150,7 +150,8 @@ function usage() {
   Joining a fleet, repairing and updating as root are the install line the app
   shows (Add a machine), run from an administrator account. A re-run keeps the
   account the box runs as; a new box runs as a standard account when the line
-  names it after sudo: FLEETWRIGHT_USER=<account>.`);
+  names it after sudo: FLEETWRIGHT_USER=<account>, or when it is named under
+  Add a machine.`);
     return;
   }
   console.log(`fleetwright — Claude Code sessions a fleet can reach   (also: fw)

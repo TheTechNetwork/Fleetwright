@@ -4,13 +4,14 @@ name: Renovate pin
 # request instead of by a person.
 #
 # Renovate moves a NAME: a cloud image's build, the edge router image's, the
-# guest agent's release, the installer's commit (renovate.json,
-# customManagers). The address, the digest and the sizes follow from the name
-# and no datasource gives them, so four scripts in scripts/ fetch them from
-# the vendor's own checksum file, manifest or release and write them beside
-# it. Until one has run the name and the rest disagree
-# and a test is red, which is the point: a moved name with an old digest would
-# download the old image, or refuse the new one, and nobody would be told why.
+# guest agent's release, the XO installer's commit, Homebrew's installer's
+# commit (renovate.json, customManagers). The address, the digest and the
+# sizes follow from the name and no datasource gives them, so five scripts in
+# scripts/ fetch them from the vendor's own checksum file, manifest, release
+# or commit and write them beside it. Until one has run the name and the rest
+# disagree and a test is red, which is the point: a moved name with an old
+# digest would download the old image, or refuse the new one, and nobody
+# would be told why.
 #
 # The pull request used to tell a person to run the script and commit what it
 # wrote, and the person was the slowest part of every one of those updates:
@@ -119,7 +120,7 @@ jobs:
       # neighbours in src/; the same install CI's test job does.
       - run: npm install --no-audit --no-fund
 
-      # ALL FOUR, EVERY TIME. One pull request moves one name, and the
+      # ALL FIVE, EVERY TIME. One pull request moves one name, and the
       # scripts whose name has not moved say "already pinned" and touch
       # nothing, so there is nothing to decide here about which to run. Each
       # runs to its own end: a refusal (a build inside its soak, a guest agent
@@ -128,13 +129,13 @@ jobs:
       - name: Pin what Renovate moved
         id: pin
         env:
-          # pin-xo-installer asks GitHub for the commit's date; past the
-          # anonymous rate limit with this.
+          # pin-xo-installer and pin-homebrew-install ask GitHub for the
+          # commit's date; past the anonymous rate limit with this.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -u
           failed=0
-          for script in pin-images pin-edge-image pin-guest-agent pin-xo-installer; do
+          for script in pin-images pin-edge-image pin-guest-agent pin-xo-installer pin-homebrew-install; do
             echo "::group::node scripts/$script.mjs"
             node "scripts/$script.mjs" || failed=1
             echo "::endgroup::"
@@ -158,6 +159,9 @@ jobs:
       # holds the two equal. Adding only src left trixie 20261103's pull
       # request red with the script still on the build before.
       #
+      # AND install/install.sh, where pin-homebrew-install writes the digest
+      # of Homebrew's installer beside the commit Renovate moved.
+      #
       # A push that is refused is a branch Renovate moved while this ran; the
       # push that moved it has already started this again on the new commit.
       - name: Commit and push what was written
@@ -172,7 +176,7 @@ jobs:
           git diff --stat
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -A src install/fleetwright-pve-setup apps/ios/Fleetwright/vnc.html apps/android/app/src/main/assets/vnc.html
+          git add -A src install/fleetwright-pve-setup install/install.sh apps/ios/Fleetwright/vnc.html apps/android/app/src/main/assets/vnc.html
           git commit -q -F - <<'MSG'
           Pin the rest of what Renovate moved
 
