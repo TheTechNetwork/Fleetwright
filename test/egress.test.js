@@ -429,3 +429,19 @@ test('a session that starts while its owner’s sign-in waits keeps that engine�
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
   assert.ok(allow.includes('^chatgpt\\.com$'), allow);
 });
+
+// A PERSON'S HOSTS ARE WORKED OUT AT THEIR TURN (protocol 25). A list made
+// before the wait in their queue left out a sign-in of theirs that began
+// while it waited, so the proxy put up after it took that engine's hosts away.
+test('the hosts a caller gives as a function are worked out at that person’s turn, not before it', async (t) => {
+  const s = stubPodman(t);
+  /** @type {string[]} */
+  let signingIn = [];
+  const first = ensureEgress(s.cfg(), 'fleet:eli@example.com');
+  const second = ensureEgress(s.cfg(), 'fleet:eli@example.com', { hosts: () => hostsFor(signingIn) });
+  // A Codex sign-in begins while the second waits behind the first.
+  signingIn = ['codex'];
+  await first;
+  const r = await second;
+  assert.ok(r.hosts?.includes('chatgpt.com'), String(r.hosts));
+});

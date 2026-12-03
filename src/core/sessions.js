@@ -736,7 +736,8 @@ export class SessionManager {
       //
       // WITH THE HOSTS ITS ENGINES REACH (protocol 25): what this owner's
       // sessions here run, this one among them, on their own proxy's list.
-      const way = await ensureEgress(this.cfg, owner, { hosts: this.#engineHosts(owner, engines) });
+      // Worked out at its turn in the owner's queue (egress.js), not before it.
+      const way = await ensureEgress(this.cfg, owner, { hosts: () => this.#engineHosts(owner, engines) });
       if (!way.ok) {
         this.registry.upsert(name, { status: 'error', detail: way.message ?? 'egress setup failed', cwd, ...creator });
         return { ok: false, message: `Could not prepare the egress proxy for "${name}": ${way.message}` };
@@ -1752,7 +1753,7 @@ export class SessionManager {
         // one restored, so their proxy was replaced once a session and each
         // replacement cut the tunnels of the ones restored before it.
         const theirs = candidates.filter((c) => ownerTag(c.createdBy ?? null) === ownerTag(rec.createdBy ?? null)).flatMap((c) => c.engines ?? []);
-        const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null, { hosts: this.#engineHosts(rec.createdBy ?? null, theirs) }) : null;
+        const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null, { hosts: () => this.#engineHosts(rec.createdBy ?? null, theirs) }) : null;
         if (way && !way.ok) {
           this.registry.upsert(rec.name, { status: 'error', resumeOnBoot: false, detail: `restore failed: ${way.message}` });
           skipped.push({ name: rec.name, why: way.message ?? 'egress setup failed' });

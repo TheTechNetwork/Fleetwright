@@ -1042,6 +1042,12 @@ test('a person’s own sign-in is made in their own engine home, answered with n
   const since = (await b.ask('status', own)).signedIn.since;
   assert.deepEqual(b.signins.report(), [{ owner: `person.${tag}`, engine: 'codex', state: 'signed_in', at: since, since }]);
   assert.ok(!JSON.stringify(b.signins.report()).includes('eli@'), 'no address in what the box reports');
+  // WHILE IT IS SIGNED OUT, its engine's hosts stay on the person's proxy:
+  // the sign-out's container reaches the provider too.
+  const out = b.ask('signout', own);
+  assert.deepEqual(b.signins.enginesSigningIn('fleet:eli@example.com'), ['codex']);
+  await out;
+  assert.deepEqual(b.signins.enginesSigningIn('fleet:eli@example.com'), []);
   // Removed from the fleet, they lose their own home too, not only a member's under their address.
   const forgot = await b.signins.forget('eli@example.com');
   assert.deepEqual([forgot.ok, forgot.entries, forgot.removed], [true, 1, true]);

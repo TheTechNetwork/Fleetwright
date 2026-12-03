@@ -211,6 +211,8 @@ export class EngineSignins {
     this.attempts = new Map();
     /** Members and engines being signed out right now. @type {Set<string>} */
     this.signingOut = new Set();
+    /** And whose account and which engine each is, for their egress proxy (enginesSigningIn). @type {Map<string, { account: string, engine: string }>} */
+    this.signingOutFor = new Map();
     /** The removal of each container's name that is under way, so the next one waits for it (#remove). @type {Map<string, Promise<void>>} */
     this.removing = new Map();
     /**
@@ -1146,6 +1148,8 @@ export class EngineSignins {
     const refusal = (/** @type {string} */ code, /** @type {string} */ text) => ({ ok: false, error: { code }, member: a.member, engine: a.engine, text });
     if (this.signingOut.has(a.key)) return refusal('busy', `${says(a.engine)} is already being signed out for ${shown(a.member)} on ${a.box}, so this asked for nothing more. Ask where it stands in a moment.`);
     this.signingOut.add(a.key);
+    // Its owner's proxy keeps this engine's hosts until it is done (enginesSigningIn).
+    this.signingOutFor.set(a.key, { account: a.account, engine: a.engine });
     try {
       const live = this.attempts.get(a.key);
       if (live && !live.over) await this.#stop(live);
@@ -1182,11 +1186,12 @@ export class EngineSignins {
       return this.#view(a.key, a.box);
     } finally {
       this.signingOut.delete(a.key);
+      this.signingOutFor.delete(a.key);
     }
   }
 
   /**
-   * The engines whose sign-ins are out right now for whoever's sessions run
+   * The engines whose sign-ins are out, or being signed out, right now for whoever's sessions run
    * as `owner` (an actor or an account): what their egress proxy must keep
    * letting through while a code waits, whatever their sessions run
    * (sessions.js, #engineHosts). Memory only, as the attempts are.
@@ -1196,7 +1201,9 @@ export class EngineSignins {
    */
   enginesSigningIn(owner) {
     const tag = ownerTag(owner);
-    return [...this.attempts.values()].filter((a) => !a.over && ownerTag(a.account) === tag).map((a) => a.engine);
+    // A sign out too: its container reaches the provider to end the sign-in.
+    return [...this.attempts.values(), ...this.signingOutFor.values()]
+      .filter((a) => !(/** @type {any} */ (a).over) && ownerTag(a.account) === tag).map((a) => a.engine);
   }
 
   // ── What the box itself notices, and what it reports ─────────────────────

@@ -359,7 +359,8 @@ export function egressArgs(cfg, route = null) {
  *
  * @param {import('../config.js').Config} cfg
  * @param {string|null} [owner]  whose session this is: an actor or an email
- * @param {{ hosts?: readonly string[], keep?: boolean }} [also]
+ * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean }} [also]
+ *   `hosts` may be a function, called when this person's turn comes (ensureEgressNow)
  * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[] }>}
  */
 export async function ensureEgress(cfg, owner = null, also = {}) {
@@ -388,10 +389,14 @@ const ensuring = new Map();
  *
  * @param {import('../config.js').Config} cfg
  * @param {string|null} owner
- * @param {{ hosts?: readonly string[], keep?: boolean }} also
+ * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean }} also
  * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[] }>}
  */
-async function ensureEgressNow(cfg, owner, { hosts: more = [], keep = false }) {
+async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) {
+  // WORKED OUT NOW, AT THIS PERSON'S TURN, when the caller gave a way to
+  // work it out: a list made before the wait would leave out a sign-in or a
+  // session of theirs that began while this one queued.
+  const more = typeof given === 'function' ? given() : given;
   const tag = ownerTag(owner);
   const dir = path.join(cfg.stateDir, 'egress', tag);
   const conf = path.join(dir, 'tinyproxy.conf');
