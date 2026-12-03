@@ -153,10 +153,16 @@ export function mayActOn(claim, requester) {
 /**
  * @param {import('./registry.js').HostRegistry} registry
  * @param {{ verb: string, params?: Record<string, any> }} intent
- * @param {{ maxPinAgeMs?: number, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean, members?: string[] }|null }} [opts]
+ * @param {{ maxPinAgeMs?: number, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean, members?: string[] }|null,
+ *   spawnable?: ((host: import('./registry.js').HostEntry) => boolean)|null }} [opts]
+ *   `spawnable`, for a start in a tree (protocol 26, docs/session-trees.md):
+ *   which machines may take it at all. A machine named that may not is
+ *   refused `not_spawnable` with the machine beside it, and with none named
+ *   the others are left out, and `not_spawnable` with no machine when none is
+ *   left. The words are the caller's (core.js), which knows why.
  * @returns {Placement}
  */
-export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = '', preferLabels = null, requester = null } = {}) {
+export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = '', preferLabels = null, requester = null, spawnable = null } = {}) {
   const verb = intent.verb;
   const name = intent.params?.name;
 
@@ -976,6 +982,7 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
       };
     }
     if (verb === 'start' && !runsSessionsFor(chosen, requester)) return unsandboxed([chosen], verb);
+    if (verb === 'start' && spawnable && !spawnable(chosen)) return { kind: 'refused', code: 'not_spawnable', reason: '', host: chosen };
     if (takenOn(chosen)) return nameUnavailable;
     if (question) return { kind: 'host', host: chosen };
     if ((chosen.health?.free ?? 0) <= 0) {
@@ -1069,8 +1076,12 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
   // Not a box holding somebody else's claim on the name (takenOn, above), and
   // when every box that acts for them holds one, the name is taken everywhere
   // this start could go.
-  const open = contained.filter((h) => !takenOn(h));
-  if (!open.length) return nameUnavailable;
+  const named = contained.filter((h) => !takenOn(h));
+  if (!named.length) return nameUnavailable;
+  // A START IN A TREE only where one may run (core.js says which, and why
+  // not when none may).
+  const open = verb === 'start' && spawnable ? named.filter((h) => spawnable(h)) : named;
+  if (!open.length) return { kind: 'refused', code: 'not_spawnable', reason: '' };
 
   const durable = open.filter((h) => !h.ephemeral);
   if (!durable.length && open.length) {

@@ -111,6 +111,29 @@
               "error"
             ]
           },
+          "tree": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Protocol 26: the tree this session is in, when its person let a session start sessions of its own (docs/session-trees.md): the id the phone made for it. `null` for a session in none, and from a machine older than 26, which has no trees. Only from a machine that speaks 26."
+          },
+          "treeDepth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "maximum": 3,
+            "description": "Protocol 26: how far below its person's own session this one is, for a session started by a session; `null` for the person's own, and for a session in no tree."
+          },
+          "treeParent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Protocol 26: the session that started this one, as `<machine>/<name>`; `null` for a session no session started."
+          },
           "hostId": {
             "type": [
               "string",
@@ -381,6 +404,20 @@
                   ]
                 },
                 "description": "Protocol 25: the API providers this machine's own settings turn off. Empty when none is. Set by its admins with `boxengines`. Absent from an older machine."
+              },
+              "startsSessions": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Protocol 26: whether a session on this machine may start sessions of its own, which it may only when the machine runs sessions in a container with their hook sockets (docs/session-trees.md). `null` from a machine older than 26 or one that has not said: cannot tell, and no session is offered leave to start others there."
+              },
+              "spawnEngines": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Protocol 26: what this machine's admins set for sessions started by sessions that land on it, as an engines line like a member's (`claude-code,codex=<model>`), which wins there over the fleet's setting (`GET /api/spawning`). An empty string is not set here, so the fleet's applies. `null` is cannot tell: a machine older than 26, or one that cannot read its own setting, and a session started by a session is never placed on one. Set by its admins with `boxengines`."
               },
               "engineSignins": {
                 "type": "array",
@@ -2207,7 +2244,7 @@
                   "params": {
                     "type": "object",
                     "additionalProperties": true,
-                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-…); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `start` (protocol 25): `engines`, a person's own engines for a session that names no `member`, in order, as `memberEngines` is written (`claude-code,codex=<model>,opencode=<provider>/<model>`); signed with the rest and never cut by the coordinator, which places the start where the first runs. With `member` as well it is refused (`bad_params`), and a machine older than 25 is refused by name (`host_outdated`), as is one that says it runs none of them (`no_engine`). For `sandbox`: `to`, one of `minimal`, `browser`, `engines` and `browser-engines`; the last two from protocol 25, refused by name for an older machine. For `boxengines` (protocol 25, the machine's admins only): `engines` and `providers`, each a comma list of what to turn off on that machine (`codex`, `opencode`; `openrouter`, `ai-gateway`) or an empty string for nothing; with neither it is a read, and the answer is `enginesOff` and `apiProvidersOff`. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required before protocol 25 and `member` optional from it, when the engine is the signer's own, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it."
+                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-…); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `start` (protocol 25): `engines`, a person's own engines for a session that names no `member`, in order, as `memberEngines` is written (`claude-code,codex=<model>,opencode=<provider>/<model>`); signed with the rest and never cut by the coordinator, which places the start where the first runs. With `member` as well it is refused (`bad_params`), and a machine older than 25 is refused by name (`host_outdated`), as is one that says it runs none of them (`no_engine`). For `sandbox`: `to`, one of `minimal`, `browser`, `engines` and `browser-engines`; the last two from protocol 25, refused by name for an older machine. For `boxengines` (protocol 25, the machine's admins only): `engines` and `providers`, each a comma list of what to turn off on that machine (`codex`, `opencode`; `openrouter`, `ai-gateway`) or an empty string for nothing; with neither it is a read, and the answer is `enginesOff` and `apiProvidersOff`. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required before protocol 25 and `member` optional from it, when the engine is the signer's own, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it. For `start` (protocol 26): `tree`, signed, the id of the tree a session heads when its person lets it start sessions of its own; only with a grant for that tree\u2019s sessions in `delegation`, signed by the same person (`spawn`), and otherwise refused (`bad_params`), as it is on a start held for a new machine. `treeDepth` and `treeParent` are set by the coordinator on a start it makes for a session\u2019s ask, and removed from anything sent. A start with `tree` goes only to a machine that speaks 26 and says its sessions may start others: one named that is older is refused `host_outdated`, and one that runs sessions without a container `needs_container`. For `boxengines` (protocol 26): `spawnEngines`, an engines line or an empty string, what sessions started by sessions run on when they land on that machine; refused `host_outdated` for an older machine."
                   },
                   "actor": {
                     "type": "string"
@@ -3741,6 +3778,208 @@
           },
           "404": {
             "description": "a rule names a member the fleet does not have"
+          }
+        }
+      }
+    },
+    "/api/spawning": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "What sessions started by sessions run on",
+        "description": "The fleet's setting, read by anybody signed in (docs/session-trees.md). `engines` is an engines line in the form a member's is written (`claude-code,codex=<model>,opencode=<provider>/<model>`), or null when no admin has set one: a session started by a person's own session then runs on Claude Code with the model it picks, and one started by a member's on the member's own engines. A machine's admins may set their own (`boxengines.spawnEngines`, its health's `spawnEngines`), which wins for those that land on it. `text` is the sentence the phones show.",
+        "responses": {
+          "200": {
+            "description": "`{ ok, engines: string|null, updatedBy: string|null, updatedAt, text }`"
+          },
+          "401": {
+            "description": "no credential"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Set what sessions started by sessions run on",
+        "description": "A fleet admin only (`not_admin`, 403). `engines` null goes back to the default. A line that is not engines in the member form is refused with the sentence a member's engines are refused with (`bad_engines`).",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "engines"
+                ],
+                "properties": {
+                  "engines": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 300,
+                    "description": "An engines line, in order, or null for the default."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "the setting, as it is now, in the shape GET answers"
+          },
+          "400": {
+            "description": "not an engines line"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          }
+        }
+      }
+    },
+    "/api/delegations": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "What you signed for the fleet to send in your name",
+        "description": "Your live delegations (docs/signed-intents.md, \"Delegations\"), each the grant as you signed it. A grant for a session to start sessions carries `spawn` with it, and beside it, unsigned, `session`: where the session it was made with is, as its start's reply said, or null when the fleet does not know.",
+        "responses": {
+          "200": {
+            "description": "The grants.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "delegations": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "v",
+                          "id",
+                          "actor",
+                          "verbs",
+                          "hosts",
+                          "match",
+                          "issuedAt",
+                          "expires"
+                        ],
+                        "properties": {
+                          "v": {
+                            "type": "integer",
+                            "enum": [
+                              1
+                            ]
+                          },
+                          "id": {
+                            "type": "string"
+                          },
+                          "actor": {
+                            "type": "string"
+                          },
+                          "verbs": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "hosts": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "match": {
+                            "type": "object",
+                            "additionalProperties": true
+                          },
+                          "members": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            },
+                            "description": "The members a start under it may run as. Absent is none."
+                          },
+                          "spawn": {
+                            "type": "object",
+                            "required": [
+                              "depth",
+                              "engines",
+                              "mode",
+                              "perDay",
+                              "tree"
+                            ],
+                            "additionalProperties": false,
+                            "description": "Protocol 26: on a grant for a session to start sessions of its own, signed with the rest (docs/signed-intents.md): the tree, how deep its sessions may go below the person's own (at most 3), how many it may start in a UTC day (at most 50), the mode they run in, and the engines line the phone read from `GET /api/spawning` when it signed (`engines`, an empty string for none set, which is Claude Code alone): no session it starts runs on anything that line does not name. A grant without it is refused. Its verbs are `start`, `peek` and `stop`, its hosts `[\"*\"]`, its match `{}`, and it names one member at most. It lasts seven days at most.",
+                            "properties": {
+                              "depth": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 3
+                              },
+                              "engines": {
+                                "type": "string",
+                                "maxLength": 300
+                              },
+                              "mode": {
+                                "type": "string",
+                                "enum": [
+                                  "safe",
+                                  "dangerous"
+                                ]
+                              },
+                              "perDay": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 50
+                              },
+                              "tree": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{16,64}$"
+                              }
+                            }
+                          },
+                          "session": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Beside a grant with `spawn` only, and not signed: the session it was made with, `{ name, hostId }`, or null when not known.",
+                            "properties": {
+                              "name": {
+                                "type": "string"
+                              },
+                              "hostId": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "issuedAt": {
+                            "type": "integer"
+                          },
+                          "expires": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no credential"
           }
         }
       }

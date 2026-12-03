@@ -136,6 +136,8 @@ enum ReasonWords {
         "runner.token": "Runner token",
         "runner.token-refused": "Runner token refused",
         "session.engine": "Moved to another engine",
+        "session.spawned": "Started by a session",
+        "spawning.changed": "Child session engines changed",
         "task.needs-member": "Task needs a member",
         "task.released": "Task released",
         "task.returned": "Task came back",

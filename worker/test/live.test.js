@@ -90,6 +90,11 @@ before(async () => {
   await rm(new URL('../.wrangler/state', import.meta.url), { recursive: true, force: true });
 
   await startIssuer();
+  await boot();
+});
+
+/** Start workerd on this fleet's stored state, as a deploy or an eviction rebuilds it. */
+async function boot() {
   const { unstable_dev } = await import(requireWorker.resolve('wrangler'));
   worker = await unstable_dev(new URL('../src/worker.js', import.meta.url).pathname, {
     config: new URL('../wrangler.toml', import.meta.url).pathname,
@@ -99,7 +104,7 @@ before(async () => {
     experimental: { disableExperimentalWarning: true },
   });
   origin = `http://${worker.address}:${worker.port}`;
-});
+}
 
 after(async () => {
   await worker?.stop();
@@ -411,4 +416,18 @@ test('a person’s own engine sign-in on a box is shown to that person and to no
   assert.deepEqual(await seenBy(bob), []);
   assert.deepEqual(await seenBy(admin), []);
   ws.close();
+});
+
+test('what sessions started by sessions run on, set by an admin, survives the Durable Object being rebuilt', async () => {
+  // In workerd because the record is one Durable Object value, written by
+  // the object's own persistence and read back by its own restore: the
+  // Node coordinator keeps its state in a file, and the outage this suite
+  // exists for lived in exactly that gap. Last, because it restarts workerd.
+  const auth = { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' };
+  const set = await fetch(`${origin}/api/spawning`, { method: 'PUT', headers: auth, body: JSON.stringify({ engines: 'claude-code,codex=house-model' }) });
+  assert.equal(set.status, 200, await set.clone().text());
+  await worker.stop();
+  await boot();
+  const read = await fetch(`${origin}/api/spawning`, { headers: auth }).then((r) => r.json());
+  assert.deepEqual([read.ok, read.engines, read.text], [true, 'claude-code,codex=house-model', 'Sessions started by sessions run on Claude Code, then Codex (house-model). A change applies to leave given after it.']);
 });

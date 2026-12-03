@@ -144,6 +144,8 @@ object ReasonWords {
         "runner.token" to "Runner token",
         "runner.token-refused" to "Runner token refused",
         "session.engine" to "Moved to another engine",
+        "session.spawned" to "Started by a session",
+        "spawning.changed" to "Child session engines changed",
         "task.needs-member" to "Task needs a member",
         "task.released" to "Task released",
         "task.returned" to "Task came back",

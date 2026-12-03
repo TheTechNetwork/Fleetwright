@@ -21,8 +21,10 @@ import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
 import { oneLine } from '../../core/text.js';
 import { RC_URL_RE } from '../../core/pane.js';
 import { place, mayActOn } from './scheduler.js';
-import { actorEmail, intentSigningInput, needsSignature, MCP_UNDELEGATED_VERBS } from '../protocol/intent-signature.js';
+import { actorEmail, delegationShape, intentSigningInput, needsSignature, MCP_UNDELEGATED_VERBS } from '../protocol/intent-signature.js';
 import { Delegations } from './delegations.js';
+import { OrgSpawning } from './org-spawning.js';
+import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, childEngines, spawnSettingFor } from '../protocol/spawn.js';
 import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
 import { Relays, RELAY_MAX_BYTES } from './relays.js';
 import { Tunnels, TUNNEL_MAX_BYTES, TUNNEL_TTL_MS } from './tunnels.js';
@@ -38,7 +40,7 @@ import { RunnerTickets, randomHex, hashSecret, constantTimeEqual, TICKETS_FULL }
 import { RunnerRepos } from './runner-repos.js';
 import { LinkedRepos } from './linked-repos.js';
 import { OrgMembers } from './org-members.js';
-import { MEMBER_ID_RE, composeFirstMessage } from '../protocol/members.js';
+import { MEMBER_ID_RE, MEMBER_ACCOUNT_DOMAIN, composeFirstMessage } from '../protocol/members.js';
 import { OrgTasks } from './org-tasks.js';
 import { OrgRouting } from './org-routing.js';
 import { OrgBudgets } from './org-budgets.js';
@@ -48,7 +50,7 @@ import { manages } from '../protocol/members.js';
 import { modeFor, decide as decideRoute, candidatesFor, routeWords, routeQuestion, readRouteAnswer, MAX_MODEL_CHOICES } from '../protocol/routing.js';
 import { GATE_PATTERNS } from '../../core/mask-pane.js';
 import { TASK_ID_RE, TASK_STATES, MAX_RESULT, lockTask, startFor, wordsFor, composeTaskMessage, firstBytes } from '../protocol/tasks.js';
-import { ENGINES, API_PROVIDERS, SIGNIN_ENGINES, SIGNIN_OUTCOMES, providerOf, anyPaid, cleanTurn, decodeEngines, encodeEngines, enginesOn, enginesWords, isPlainDefault, turnWords } from '../protocol/engines.js';
+import { ENGINES, API_PROVIDERS, SIGNIN_ENGINES, SIGNIN_OUTCOMES, DEFAULT_ENGINE, providerOf, anyPaid, cleanTurn, decodeEngines, encodeEngines, enginesOn, enginesWords, isPlainDefault, turnWords } from '../protocol/engines.js';
 import { personOwner } from './owner-tag.js';
 import { runnersCheck } from '../../core/linked-repo-check.js';
 import { VmStandby, MAX_READY, PENDING_MS } from './vm-standby.js';
@@ -193,6 +195,13 @@ const HELD_UPGRADE_PROTOCOL = 24;
  * sign-in in its health believed.
  */
 const OWN_ENGINES_PROTOCOL = 25;
+/**
+ * How many times a minute one box may ask on its sessions' behalf
+ * (`sessionask`, docs/session-trees.md) before it is told to wait (C10).
+ */
+const SESSION_ASKS_PER_MINUTE = 30;
+/** The ops a session may ask its box to put to the fleet, and nothing else. */
+const SESSION_ASK_OPS = Object.freeze(['start', 'list', 'peek', 'stop']);
 /**
  * What somebody is told who names a runner they cannot end: somebody else's,
  * a name that is not a runner, and one that has gone, in the same words, so
@@ -738,6 +747,10 @@ export class CoordinatorCore {
     this.budgets = new OrgBudgets({ now: () => this.now() });
     /** The fleet's routing record and the day's count of asks put to a model (org-routing.js). */
     this.routing = new OrgRouting({ now: () => this.now() });
+    /** What sessions started by sessions run on, as an admin set it, and each live tree's day and root (org-spawning.js). */
+    this.spawning = new OrgSpawning({ now: () => this.now() });
+    /** When each box last asked on a session's behalf, this minute (#onSessionAsk). @type {Map<string, number[]>} */
+    this.sessionAsks = new Map();
     /** Tasks the model is being asked about right now, so no task is asked about twice at once (#pick). @type {Set<string>} */
     this.picking = new Set();
     /** @type {Map<string, number>} when each person was last told a task needs a member (#askPerson) */
@@ -1237,6 +1250,9 @@ export class CoordinatorCore {
     // AND WHETHER A STILL PANE NOBODY CAN READ IS A PERSON BEING ASKED, which
     // is the one question here that costs money (decide.js).
     if (msg.kind === 'decide') return this.#onHostDecide(hostId, msg);
+    // AND A SESSION IN A TREE ASKING TO START, READ, LIST OR STOP ITS OWN
+    // (protocol 26, docs/session-trees.md), answered by `sessionanswer`.
+    if (msg.kind === 'sessionask') return this.#onSessionAsk(hostId, msg);
     if (msg.kind === 'keys') return this.#onHostKeys(hostId, msg);
     // AND THE BOX RUNNING A POLICY JOB, for the pin its pool's own machine
     // enrols with.
@@ -4238,7 +4254,8 @@ export class CoordinatorCore {
   /**
    * @param {any} host
    * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null,
-   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown> }, fromApp?: boolean }} spec
+   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown> }, fromApp?: boolean, spawnGrant?: string }} spec
+   *   `spawnGrant`, a request in a session's tree (#onSessionAsk): carried under that grant alone
    *   `fromApp`, when the request came from one of the phones (the Worker reads
    *   it off the `app:` actor the apps send and nothing else claims): it
    *   chooses what a signature refusal says to do (remedyFor), nothing more
@@ -4298,7 +4315,21 @@ export class CoordinatorCore {
     // their name (delegations.js). The box checks it; carrying one that does not
     // cover the intent would only be refused there.
     const enforcing = host?.health?.signatures?.enforcing;
-    if (!intent.sig && needsSignature(intent.verb)) {
+    // A REQUEST FOR A SESSION'S TREE GOES UNDER THAT TREE'S GRANT AND NO
+    // OTHER (#onSessionAsk sets `spawnGrant`, and nothing else does). Not
+    // bare, which a box that takes unsigned work would run as the person's
+    // own, and not under an MCP grant, which would carry it past the limits
+    // the tree is held to. A child start is counted against the grant's day
+    // here, in the same step as the check, as it leaves.
+    if (!intent.sig && needsSignature(intent.verb) && spec.spawnGrant) {
+      // NEVER TO A BOX UNDER 26, whatever it was when its session started:
+      // it would rebuild the grant without `spawn` and call it forged.
+      const speaks = Number(host?.health?.protocol);
+      if (!(Number.isInteger(speaks) && speaks >= SPAWN_PROTOCOL)) return Promise.resolve(spawnTooOld(host));
+      const carried = this.#spawnCarry(spec, intent, String(host?.hostId ?? ''));
+      if (carried.ok === false) return Promise.resolve(carried);
+      intent = { ...intent, delegation: carried.delegation };
+    } else if (!intent.sig && needsSignature(intent.verb)) {
       const hostId = String(host?.hostId ?? '');
       // ONE THIS BOX CAN READ (delegations.js, `cover`): a grant that names
       // members is badly signed to a box from before the field.
@@ -4376,11 +4407,13 @@ export class CoordinatorCore {
   /**
    * Route one intent and return the reply.
    * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null, startAfter?: Record<string, any>|null, memberEngines?: Array<{ engine: string, model?: string }>|null, ownEngines?: Array<{ engine: string, model?: string }>, memberSays?: string, approvalId?: string, internal?: boolean, setupRouted?: boolean, device?: string|null,
-   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown> }, delegation?: unknown, fromApp?: boolean }} spec
+   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown> }, delegation?: unknown, fromApp?: boolean, spawnGrant?: string }} spec
    *   `delegation`, what the asking person signed for a request that will reach
    *   a box unsigned (a placed one, or a start held for a runner): kept, and
    *   carried by `send` with whatever it covers
    *   `internal`, for `mint` only: set by the coordinator itself, never by a route
+   *   `spawnGrant`, for a request in a session's tree: the id of the grant it
+   *   goes under, set by #onSessionAsk and never by a route
    *   `setupRouted`, for `xosetup` only: set by #setup once it has placed the job, never by a route
    *   `device`, the credential id of the phone asking, set by a route from the
    *   verified credential and read only for a relay through a phone, which
@@ -4607,6 +4640,22 @@ export class CoordinatorCore {
       delete params.memberRole;
       delete params.memberBrief;
       delete params.memberEngines;
+      // A SESSION'S PLACE IN A TREE (v26, docs/session-trees.md) is the
+      // fleet's to write, and only on a start it makes for a session's ask
+      // (#onSessionAsk, the one setter of `spawnGrant`). From anybody else
+      // it is removed, as `archive` is.
+      if (!spec.spawnGrant) {
+        delete params.treeDepth;
+        delete params.treeParent;
+      }
+      // THE HEAD OF A TREE goes only with the grant the phone signed for its
+      // sessions, in the same request and in the same person's name (C8): a
+      // tree with no grant would start a session that can start nothing,
+      // and from an MCP client or anywhere else a phone did not sign, a tree
+      // is somebody naming one.
+      if (params.tree !== undefined && !spec.spawnGrant && !carriesSpawnGrant(spec, String(params.tree))) {
+        return { ok: false, error: { code: 'bad_params' }, text: SPAWN_NEEDS_GRANT };
+      }
       // A PERSON'S OWN ENGINES (v25, docs/engines.md) are for a start as
       // themselves. A member runs on its record's list, so a start naming
       // both says two things about what runs it, and neither is dropped
@@ -4712,6 +4761,12 @@ export class CoordinatorCore {
         };
       }
     }
+    // A START HELD FOR A MACHINE THAT DOES NOT EXIST YET carries no tree (C8):
+    // nothing could say the machine runs sessions in a container until it
+    // joins, and the grant is signed with a start, not with a machine.
+    if (spec.verb === 'provision' && spec.startAfter && typeof spec.startAfter === 'object' && /** @type {any} */ (spec.startAfter).tree !== undefined) {
+      return { ok: false, error: { code: 'bad_params' }, text: SPAWN_NEEDS_GRANT };
+    }
     if (spec.verb === 'provision' && (shaped.params.platform === 'vm' || shaped.params.platform === 'lab')) return this.#provisionVm(spec, shaped.params);
     if (spec.verb === 'vmctl') return this.#vmctl(spec, shaped.params);
     // ENDING A RUNNER (v23): which run it is, read from its enrolment and
@@ -4740,7 +4795,12 @@ export class CoordinatorCore {
       spec = { ...spec, params };
     }
 
+    // A START IN A TREE goes only where a session can start sessions, and a
+    // child only where it can run as its grant and its admins say (#spawnable).
+    const spawnSeen = { noEngine: false };
+    const spawnable = this.#spawnable(spec, spawnSeen);
     const placeIt = () => place(this.registry, spec, {
+      spawnable,
       // The caller's chosen host, when they chose one. Beside the spec rather
       // than in params, so it can never leak into the intent a host validates.
       preferHost: typeof spec.preferHost === 'string' ? spec.preferHost : '',
@@ -4781,6 +4841,7 @@ export class CoordinatorCore {
       if ((spec.verb === 'provision' || spec.verb === 'runnerrepo' || spec.verb === 'linkrepo' || spec.verb === 'endrunner') && placement.code === 'ambiguous_host') {
         return this.#askEachBox(spec);
       }
+      if (placement.code === 'not_spawnable') return this.#notSpawnable(spec, placement.host ?? null, spawnSeen.noEngine);
       // `why` rides beside a host_unavailable code (scheduler.js
       // UNAVAILABLE_WHY), for the phones to title the refusal from.
       return { ok: false, error: { code: placement.code, ...(placement.why ? { why: placement.why } : {}) }, text: placement.reason };
@@ -5033,6 +5094,20 @@ export class CoordinatorCore {
       };
     }
     if ((spec.verb === 'start' || spec.verb === 'resume') && placement.host) spec = this.#boxSecrets(spec, placement.host);
+    // WHAT A CHILD RUNS ON, now its machine is known: the machine's own
+    // setting where its admins set one, else the fleet's (spawn.js). A
+    // member's child goes on to be cut to the machine like any member start;
+    // an own child carries the list as `engines`, or none for Claude Code.
+    if (spec.verb === 'start' && spec.spawnGrant && placement.host) {
+      const run = this.#childEnginesOn(spec, placement.host);
+      if (run.ok === false) return this.#notSpawnable(spec, null, run.why === 'none');
+      if (spec.params?.member !== undefined) spec = { ...spec, memberEngines: run.engines };
+      else if (run.engines) spec = { ...spec, ownEngines: run.engines, params: { ...spec.params, engines: encodeEngines(run.engines) } };
+      else {
+        const { engines: _none, ...rest } = spec.params ?? {};
+        spec = { ...spec, ownEngines: undefined, params: rest };
+      }
+    }
     // THE MEMBER'S ENGINES, cut to what this machine runs (docs/engines.md).
     /** @type {string} */
     let enginesNote = '';
@@ -5174,6 +5249,15 @@ export class CoordinatorCore {
       if (answer?.ok !== false && Array.isArray(answer?.sessions)) {
         this.registry.noteSessions(placement.host?.hostId || '', answer.sessions);
       }
+      // WHERE A TREE'S FIRST SESSION IS, for You › Delegations to name its
+      // grant by (org-spawning.js). A display field only.
+      const headed = spec.verb === 'start' && typeof spec.params?.tree === 'string' && !spec.spawnGrant && answer?.ok !== false
+        && typeof answer?.sessions?.[0]?.name === 'string' ? answer.sessions[0].name : '';
+      if (headed) {
+        this.spawning.noteRoot(String(actorEmail(spec.actor) ?? ''), String(spec.params?.tree), lockedOn, headed);
+        this.onStateChanged?.();
+      }
+
       // A BOX'S HEALTH, ASKED OF IT, IS THE SAME BLOB /api/hosts FILTERS, and
       // it came back as the box wrote it. `health` is placed on any box,
       // because asking one hands it nothing of the asker's (scheduler.js), and
@@ -5193,7 +5277,8 @@ export class CoordinatorCore {
       // SAID, when an engine the member names was left out on this machine:
       // the session started, on fewer engines than the record promises.
       const said = enginesNote && answer?.ok !== false ? { ...answer, text: `${answer?.text ? `${answer.text}\n` : ''}${enginesNote}` } : answer;
-      return withArchiveNote(said, spec, placement.host);
+      // AND WHICH MACHINE A CHILD WENT TO, for the session that asked (#onSessionAsk).
+      return withArchiveNote(spec.spawnGrant && said && typeof said === 'object' ? { ...said, hostId: lockedOn } : said, spec, placement.host);
     } catch (e) {
       // NOT GIVEN BACK, where the start may have left: a box that did not
       // answer may have started the session all the same, and an approval
@@ -7822,6 +7907,29 @@ export class CoordinatorCore {
    * @returns {{ ok: false, error: { code: string }, text: string }|null}
    */
   #cannotCarry(host, spec) {
+    // A TREE (v26). Dropped, `tree` would start a session that can start
+    // nothing, and a child's grant would be read without its `spawn` and
+    // called badly signed (C6). Placement already keeps both away from such a
+    // box (#spawnable); this is the same rule for every path a start takes.
+    if (spec.verb === 'start' && (spec.params?.tree !== undefined || spec.spawnGrant)) {
+      const speaks = Number(host?.health?.protocol);
+      if (!(Number.isInteger(speaks) && speaks >= SPAWN_PROTOCOL)) return spawnTooOld(host);
+    }
+    // WHAT CHILDREN RUN ON THERE, which such a box would drop and answer ok
+    // having changed nothing (C17). Before the `boxengines` rule below, which
+    // lets any box that speaks 25 through.
+    if (spec.verb === 'boxengines' && spec.params?.spawnEngines !== undefined) {
+      const speaks = Number(host?.health?.protocol);
+      if (!(Number.isInteger(speaks) && speaks >= SPAWN_PROTOCOL)) {
+        return {
+          ok: false,
+          error: { code: 'host_outdated' },
+          text:
+            `${host?.hostId} is too old to set what sessions started by sessions run on there — it speaks protocol ` +
+            `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${SPAWN_PROTOCOL}. Update it.`,
+        };
+      }
+    }
     // AS A MEMBER, first, because this is the one that must never be dropped:
     // a box older than 19 would lose `member` (buildIntent) and run the
     // session as the person who asked, on their sign-ins, and say it started.
@@ -8840,6 +8948,306 @@ export class CoordinatorCore {
     });
   }
 
+  // ── Sessions that start sessions (protocol 26, docs/session-trees.md) ─────
+
+  /**
+   * A session in a tree asks, through its own box, to start, list, read or
+   * stop sessions of its own (`sessionask`), answered on the same socket by a
+   * `sessionanswer`, the `decide`/`decided` shape. EVERY ASK IS ANSWERED,
+   * and a refusal says why in the words a person reads (C1-C11).
+   *
+   * WHAT THIS HOLDS, in order (ENGINES-BC 2.4): the asking session is one
+   * this box reports in that tree, and whose person the fleet believes it is
+   * (believedCreator, through the registry); that person holds a live grant
+   * for the tree; a child is no deeper than the grant says and within its
+   * day's count across the fleet; it starts as the root runs, in the grant's
+   * mode, on what an admin set, only on a machine that runs sessions in a
+   * container and speaks 26; and a session reads or stops only the sessions
+   * below it. The box that takes a child holds the grant to it again, and
+   * its own day's count, members and tree scope besides (sidecar.js).
+   *
+   * WHAT IT TRUSTS THE BOX FOR is its own session's record, as it trusts it
+   * for whose a session is. A box that lied about depth could start a deeper
+   * tree, never a bigger one, because the day's count is this side's. So the
+   * depth is the deeper of what the ask says and what the box last reported.
+   *
+   * @param {string} hostId @param {any} msg
+   */
+  async #onSessionAsk(hostId, msg) {
+    const host = this.registry.hosts.get(hostId);
+    const id = typeof msg.id === 'string' && FRAME_ID_RE.test(msg.id) ? msg.id : null;
+    if (!id) {
+      this.log.warn(`coordinator: ${hostId} asked for a session without an id to answer on`);
+      return;
+    }
+    /** @param {Record<string, unknown>} a */
+    const answer = (a) => {
+      try {
+        host?.send?.({ v: PROTOCOL_VERSION, kind: 'sessionanswer', id, ...a });
+      } catch { /* the socket is going; the box tells its session it does not know (H8) */ }
+    };
+    /** @param {string} code @param {string} text */
+    const refuse = (code, text) => answer({ ok: false, error: { code }, text });
+    // AT MOST SESSION_ASKS_PER_MINUTE A BOX (C10), before anything is looked
+    // up: every ask below can start or reach a session.
+    const t = this.now();
+    const recent = (this.sessionAsks.get(hostId) ?? []).filter((at) => t - at < 60_000);
+    if (recent.length >= SESSION_ASKS_PER_MINUTE) {
+      this.sessionAsks.set(hostId, recent);
+      return refuse('busy', `${hostId} has asked the fleet for too much this minute. Ask again in a minute.`);
+    }
+    // Bounded by the boxes connected: another's minute that has passed goes.
+    for (const [h, times] of this.sessionAsks) if (h !== hostId && (!this.registry.hosts.has(h) || times.every((at) => t - at >= 60_000))) this.sessionAsks.delete(h);
+    this.sessionAsks.set(hostId, [...recent, t]);
+
+    // 1. A SESSION THIS BOX REPORTS, IN THAT TREE, from a box that speaks 26.
+    const notInTree = () => refuse('not_in_tree', 'This session was not started with leave to start sessions, so nothing was done.');
+    // AND ONLY FROM A BOX THAT SAYS ITS SESSIONS MAY START OTHERS: one that
+    // runs them in a container with their own hook sockets. Any other box's
+    // word about a session in a tree is not one this feature takes part in.
+    if (!(Number(host?.health?.protocol) >= SPAWN_PROTOCOL) || host?.health?.startsSessions !== true) return notInTree();
+    const session = typeof msg.session === 'string' && SESSION_NAME_RE.test(msg.session) ? msg.session : '';
+    const tree = typeof msg.tree === 'string' && TREE_ID_RE.test(msg.tree) ? msg.tree : '';
+    if (!session || !tree) return notInTree();
+    const asking = /** @type {any} */ (this.registry.findSessions(session).find((c) => c.host?.hostId === hostId));
+    if (!asking || asking.tree !== tree) return notInTree();
+    const person = treeOwner(asking);
+    if (!person) return notInTree();
+    // 2. ITS PERSON'S LIVE GRANT FOR THE TREE.
+    this.#sweepSpawning();
+    const held = this.delegations.spawnFor(person, tree);
+    const spawn = held?.grant.spawn;
+    if (!held || !spawn) {
+      return refuse('no_grant', 'This session’s leave to start sessions has run out or was revoked, so nothing was done. Its person gives it again in the Fleetwright app, when they start a session.');
+    }
+    const requester = { email: person, admin: this.#isOperator(person) };
+    const said = Number.isSafeInteger(msg.depth) && msg.depth >= 0 ? msg.depth : 0;
+    const depth = Math.max(said, Number.isSafeInteger(asking.treeDepth) ? asking.treeDepth : 0);
+    const params = msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : {};
+    const op = SESSION_ASK_OPS.includes(msg.op) ? msg.op : null;
+    if (!op) return refuse('bad_params', `A session asks the fleet to ${SESSION_ASK_OPS.join(', ')}, and nothing else.`);
+
+    if (op === 'start') {
+      // 3. NO DEEPER THAN THE GRANT, AND WITHIN ITS DAY.
+      if (depth + 1 > spawn.depth) {
+        return refuse('too_deep', `This session is ${depth} deep, and sessions it starts may go only ${spawn.depth} deep, so nothing was started. Do this part of the work here.`);
+      }
+      const n = this.spawning.count(person, held.grant.id);
+      if (n >= spawn.perDay) return refuse('daily_cap', spawnDailyCap(n));
+      const words = checkParams('start', { task: params.task, ...(params.title !== undefined ? { title: params.title } : {}) });
+      if (words.ok === false) return refuse('bad_params', words.error);
+      if (typeof words.params.task !== 'string' || !words.params.task) return refuse('bad_params', 'A session started by a session needs a task: the words it starts working on.');
+      // AS THE ROOT RUNS: the grant's one member or the person, never a
+      // member the session names.
+      const member = held.grant.members?.[0];
+      const r = await this.dispatch({
+        verb: 'start',
+        actor: person,
+        requester,
+        params: {
+          ...words.params, mode: spawn.mode, tree, treeDepth: depth + 1, treeParent: `${hostId}/${session}`,
+          ...(member ? { member } : {}),
+        },
+        spawnGrant: held.grant.id,
+      });
+      if (r?.ok === false) {
+        // C11: the approval's own words, and what to do about them.
+        if (r.error?.code === 'needs_approval') return refuse('needs_approval', `${r.text} Nothing was started; ask again once it is given.`);
+        return answer({ ok: false, error: r.error ?? { code: 'refused' }, text: r.text });
+      }
+      const name = typeof r?.sessions?.[0]?.name === 'string' ? r.sessions[0].name : null;
+      const on = typeof r?.hostId === 'string' ? r.hostId : null;
+      this.record({
+        event: 'session.spawned', actor: person, hostId: on ?? 'coordinator', name,
+        text: `${person}’s session ${session} on ${hostId} started ${name ?? 'a session'}${on ? ` on ${on}` : ''}`,
+      });
+      return answer({ ok: true, text: r?.text ?? '', ...(name && on ? { started: { name, hostId: on } } : {}) });
+    }
+
+    if (op === 'list') {
+      // 5. THE TREE'S SESSIONS, HIS. The in-session wait is built on this.
+      /** @type {Array<{ name: string, hostId: string, depth: number, title: string|null, state: string }>} */
+      const sessions = [];
+      for (const h of this.registry.hosts.values()) {
+        for (const s of /** @type {any[]} */ (Array.isArray(h.health?.sessions) ? h.health.sessions : [])) {
+          if (s?.tree !== tree || treeOwner(s) !== person) continue;
+          sessions.push({ name: String(s.name), hostId: h.hostId, depth: Number.isSafeInteger(s.treeDepth) ? s.treeDepth : 0, title: typeof s.title === 'string' ? s.title : null, state: treeState(s) });
+        }
+      }
+      sessions.splice(256);
+      return answer({ ok: true, text: sessions.map((s) => `${s.name} on ${s.hostId}, ${s.depth} deep: ${s.state}`).join('\n'), sessions });
+    }
+
+    // 4. READ OR STOP A SESSION BELOW THIS ONE, AND ONLY THAT.
+    const asked = checkParams(op, { name: params.name, ...(op === 'peek' && params.lines !== undefined ? { lines: params.lines } : {}) });
+    if (asked.ok === false) return refuse('bad_params', asked.error);
+    const name = String(asked.params.name);
+    const below = this.registry.findSessions(name).filter((c) => /** @type {any} */ (c).tree === tree && treeOwner(c) === person && this.#descends(c, `${hostId}/${session}`, tree));
+    if (!below.length) {
+      return refuse('not_in_tree', `${name} is not a session this one started, or one those started, so it was not ${op === 'stop' ? 'stopped' : 'read'}.`);
+    }
+    const r = await this.dispatch({ verb: op, actor: person, requester, params: asked.params, spawnGrant: held.grant.id });
+    if (r?.ok === false) return answer({ ok: false, error: r.error ?? { code: 'refused' }, text: r.text });
+    return answer({ ok: true, text: r?.text ?? '', ...(op === 'peek' ? { lines: String(r?.text ?? '') } : {}) });
+  }
+
+  /**
+   * Whether a session is below another in a tree: its `treeParent` chain,
+   * as the boxes report it, reaches `ancestor` (`<hostId>/<name>`) within
+   * the depth a tree can have. A link that is not in the registry, or not
+   * in the tree, ends the chain: cannot tell is not below.
+   *
+   * @param {any} claim  a registry claim (findSessions), with its tree fields
+   * @param {string} ancestor @param {string} tree
+   */
+  #descends(claim, ancestor, tree) {
+    let parent = typeof claim?.treeParent === 'string' ? claim.treeParent : null;
+    for (let step = 0; parent && step <= SPAWN_MAX_DEPTH; step++) {
+      if (parent === ancestor) return true;
+      const at = parent.indexOf('/');
+      const [h, n] = [parent.slice(0, at), parent.slice(at + 1)];
+      const up = /** @type {any} */ (this.registry.findSessions(n).find((c) => c.host?.hostId === h));
+      parent = up?.tree === tree && typeof up.treeParent === 'string' ? up.treeParent : null;
+    }
+    return false;
+  }
+
+  /**
+   * Which machines a start in a tree may land on, or null for a start that
+   * is in none (scheduler.js `spawnable`). A root: one that speaks 26 and
+   * says its sessions can start others. A child as well: in the grant's mode
+   * (a bypassed child only where permissions are bypassed), and where what
+   * it would run on leaves something (#childEnginesOn). `seen.noEngine` is
+   * set when a machine was left out for that alone, which C16 says.
+   *
+   * @param {any} spec @param {{ noEngine: boolean }} seen
+   * @returns {((host: any) => boolean)|null}
+   */
+  #spawnable(spec, seen) {
+    if (spec.verb !== 'start' || (typeof spec.params?.tree !== 'string' && !spec.spawnGrant)) return null;
+    return (h) => {
+      const health = h?.health;
+      if (!(Number(health?.protocol) >= SPAWN_PROTOCOL) || health?.startsSessions !== true) return false;
+      if (!spec.spawnGrant) return true;
+      if (spec.params?.mode === 'dangerous' && health?.permissions !== 'bypassed') return false;
+      const run = this.#childEnginesOn(spec, h);
+      if (run.ok === false && run.why === 'none') seen.noEngine = true;
+      return run.ok;
+    };
+  }
+
+  /**
+   * What a child runs on, on one machine: the setting that applies there
+   * (spawn.js spawnSettingFor), applied to the root's member or to nobody's,
+   * kept inside the engines its grant was signed with (childEngines), then
+   * cut to what the machine runs. `cannot_tell` for a machine that has not
+   * said what its admins set (C-5: never placed), `none` when nothing is
+   * left. THE GRANT'S LINE BOUNDS IT: what this writes is where to place the
+   * child, and the box holds it to the same line (delegationGap).
+   *
+   * @param {any} spec @param {any} host
+   * @returns {{ ok: true, engines: Array<{ engine: string, model?: string }>|null } | { ok: false, why: 'cannot_tell'|'none' }}
+   */
+  #childEnginesOn(spec, host) {
+    const applied = spawnSettingFor({ machine: host?.health?.spawnEngines, fleet: this.spawning.setting.engines });
+    if (applied.ok === false) return { ok: false, why: 'cannot_tell' };
+    const person = actorEmail(spec.actor);
+    const grant = person ? this.delegations.listFor(person).find((g) => g.id === spec.spawnGrant) : null;
+    if (!grant?.spawn) return { ok: false, why: 'cannot_tell' };
+    const asMember = spec.params?.member !== undefined;
+    const memberEngines = asMember ? (Array.isArray(spec.memberEngines) && spec.memberEngines.length ? spec.memberEngines : [{ engine: DEFAULT_ENGINE }]) : null;
+    const out = childEngines({ memberEngines, setting: applied.setting, grant: grant.spawn.engines });
+    if (out.ok === false) return { ok: false, why: 'none' };
+    if (out.engines && !enginesOn(out.engines, host?.health?.engines, host?.health?.apiProviders).kept.length) return { ok: false, why: 'none' };
+    return { ok: true, engines: out.engines };
+  }
+
+  /**
+   * Why a start in a tree has nowhere to go: the machine named is too old
+   * (C6) or runs sessions without a container (C7); for a member's child,
+   * that what it would run on and what the machines run have nothing in
+   * common (C16); otherwise that no machine takes it (C5).
+   *
+   * @param {any} spec @param {any} host  the machine named, when one was
+   * @param {boolean} noEngine
+   */
+  #notSpawnable(spec, host, noEngine) {
+    if (host) {
+      const speaks = Number(host.health?.protocol);
+      if (!(Number.isInteger(speaks) && speaks >= SPAWN_PROTOCOL)) return spawnTooOld(host);
+      if (!spec.spawnGrant) {
+        return { ok: false, error: { code: 'needs_container' }, text: `${host.hostId} runs sessions without a container, so a session there cannot start others. Pick a machine that runs them in one.` };
+      }
+    }
+    if (spec.spawnGrant && noEngine && spec.params?.member !== undefined) {
+      return {
+        ok: false,
+        error: { code: 'no_engine' },
+        text: `${spec.memberSays || spec.params.member}’s engines and the ones set for sessions started by sessions have none in common on any machine that could take it, so nothing was started.`,
+      };
+    }
+    return {
+      ok: false,
+      error: { code: 'no_machine' },
+      text: `No machine that runs sessions in a container and speaks protocol ${SPAWN_PROTOCOL} takes sessions for ${spec.requester?.email ?? spec.actor ?? 'you'} now, so nothing was started.`,
+    };
+  }
+
+  /**
+   * The tree's grant to carry with a request #onSessionAsk made, and a child
+   * start counted against its day, or the refusal (C2, C4). Only the grant
+   * the ask was made under: `cover` with the tree offers that tree's grant
+   * and nothing else (delegations.js).
+   *
+   * @param {any} spec @param {any} intent @param {string} hostId
+   * @returns {{ ok: true, delegation: any } | { ok: false, error: { code: string }, text: string }}
+   */
+  #spawnCarry(spec, intent, hostId) {
+    const person = actorEmail(intent.actor);
+    const grant = person ? this.delegations.listFor(person).find((g) => g.id === spec.spawnGrant) : null;
+    const covering = grant?.spawn ? this.delegations.cover(intent, hostId, { tree: grant.spawn.tree }) : null;
+    if (!covering?.grant.spawn || covering.grant.id !== spec.spawnGrant) {
+      return { ok: false, error: { code: 'no_grant' }, text: 'This session’s leave to start sessions has run out or was revoked, so nothing was done. Its person gives it again in the Fleetwright app, when they start a session.' };
+    }
+    if (intent.verb === 'start') {
+      if (!this.spawning.admit(String(person), covering.grant.id, covering.grant.spawn.perDay)) {
+        return { ok: false, error: { code: 'daily_cap' }, text: spawnDailyCap(this.spawning.count(String(person), covering.grant.id)) };
+      }
+      this.onStateChanged?.();
+    }
+    return { ok: true, delegation: covering };
+  }
+
+  /** Keep the spawn record to the grants that are still live. */
+  #sweepSpawning() {
+    this.spawning.sweep(this.delegations.liveSpawns());
+  }
+
+  /**
+   * What sessions started by sessions run on, for anybody signed in to read
+   * (`GET /api/spawning`).
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null} _requester
+   */
+  spawningFor(_requester) {
+    return { ok: true, ...this.spawning.read() };
+  }
+
+  /**
+   * An admin's change to it (`PUT /api/spawning`), refused for anybody else
+   * (C12) and for a line that is not engines (C13).
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null} requester @param {unknown} body
+   */
+  setSpawning(requester, body) {
+    const saved = this.spawning.set(requester, body);
+    if (saved.ok === false) return saved;
+    this.onStateChanged?.();
+    // RECORDED AS A ROUTING CHANGE IS: who set what every child runs on.
+    this.record({ event: 'spawning.changed', actor: requester?.email || 'an admin', text: `${requester?.email || 'An admin'} set what sessions started by sessions run on: ${saved.text}` });
+    return saved;
+  }
+
   /**
    * A box asks for what its people approved it to hold.
    *
@@ -9462,7 +9870,7 @@ export class CoordinatorCore {
       // Credentials can say "Signed in on ops-box" and nobody else is shown
       // it.
       hosts: this.registry.list().map((h) => ({
-        ...visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor),
+        ...withTreeFacts(visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor)),
         takesSessions: takesSessions(h, requester, this.registry.hosts.get(h.hostId)),
         administers: administers(this.registry.hosts.get(h.hostId), requester),
         ...(runsNoSessions(h.hostId) ? { holder: true, ...holdsFor(this.registry.hosts.get(h.hostId), requester) } : {}),
@@ -10433,6 +10841,7 @@ export class CoordinatorCore {
   keepDelegation(email, raw) {
     const kept = this.delegations.put(email, raw);
     if (kept.ok === false) return kept;
+    this.#sweepSpawning();
     this.onStateChanged?.();
     const g = /** @type {any} */ (raw).grant;
     const until = new Date(Number(g.expires)).toISOString().slice(0, 16).replace('T', ' ');
@@ -10453,14 +10862,23 @@ export class CoordinatorCore {
     const email = String(requester?.email || '').toLowerCase();
     if (!email) return { ok: false, error: { code: 'not_signed_in' }, text: 'A delegation is a person’s, so this needs a signed-in identity.' };
     if (!this.delegations.remove(email, String(id))) return { ok: false, error: { code: 'not_found' }, text: 'You keep no delegation with that id.' };
+    this.#sweepSpawning();
     this.onStateChanged?.();
     this.record({ event: 'delegation.dropped', actor: email, text: `${email} withdrew a delegation` });
     return { ok: true, text: 'The fleet no longer carries it.' };
   }
 
-  /** @param {{ email?: string|null }|null} requester */
+  /**
+   * A person's grants, for their app to list. A grant for a session to start
+   * sessions carries `session` beside it, unsigned: where the session it was
+   * made with is, as its start's reply said, or null when that is not known
+   * (org-spawning.js). Display only.
+   *
+   * @param {{ email?: string|null }|null} requester
+   */
   delegationsFor(requester) {
-    return this.delegations.listFor(String(requester?.email || ''));
+    const email = String(requester?.email || '').toLowerCase();
+    return this.delegations.listFor(email).map((g) => (g.spawn ? { ...g, session: this.spawning.rootOf(email, g.spawn.tree) } : g));
   }
 
   /**
@@ -11186,6 +11604,19 @@ export function signinsSeenBy(list, protocol, requester, entry, members) {
     .map((e) => (typeof e.member === 'string'
       ? { member: e.member, engine: e.engine, since: Math.round(e.since) }
       : { owner: e.owner, engine: e.engine, since: Math.round(e.since) }));
+}
+
+/**
+ * A host as the phones read it, with whether its sessions may start others
+ * and what its admins set for them always said (protocol 26): null for a box
+ * under 26, or one that has not said, which the phones read as cannot tell
+ * and draw nothing for (C-5). Only on a host with a report at all.
+ *
+ * @param {any} host
+ */
+function withTreeFacts(host) {
+  if (!host?.health) return host;
+  return { ...host, health: { ...host.health, startsSessions: host.health.startsSessions ?? null, spawnEngines: host.health.spawnEngines ?? null } };
 }
 
 /**
@@ -12005,6 +12436,97 @@ export function deviceText(r) {
   return r.error?.code === 'not_yours'
     ? 'That device is somebody else\u2019s. Removing other people\u2019s devices needs an admin credential on this fleet.'
     : 'That device was not registered.';
+}
+
+/**
+ * What a start that heads a tree, or is held for a machine, is told when it
+ * carries no grant for the tree's sessions (C8).
+ */
+const SPAWN_NEEDS_GRANT = 'A session may start others only under the grant a phone signs with its start, and this start carried none for it.';
+
+/**
+ * Does this start carry, in the same request, a grant its own person signed
+ * for the sessions of this tree (C8)? Its signature is the box's to check;
+ * this is that the request is not naming a tree it has no grant for.
+ *
+ * @param {any} spec @param {string} tree
+ */
+function carriesSpawnGrant(spec, tree) {
+  const person = actorEmail(spec.actor);
+  if (!person) return false;
+  const list = spec.delegation == null ? [] : Array.isArray(spec.delegation) ? spec.delegation.slice(0, 2) : [spec.delegation];
+  return list.some((/** @type {unknown} */ d) => {
+    const grant = delegationShape(d)?.grant;
+    return grant?.spawn?.tree === tree && actorEmail(grant.actor) === person;
+  });
+}
+
+/**
+ * Whose a session in a tree is: the person the fleet believes started it.
+ * Its creator, as the registry believed the box (hosts.js believedCreator);
+ * for a session run as a member, whose creator is the member's own account,
+ * the person who asked for it, which a box may say only where it may speak
+ * for that member's account at all. Null for nobody's.
+ *
+ * @param {any} s  a session record, or a registry claim
+ */
+function treeOwner(s) {
+  const by = emailOf(s?.createdBy);
+  if (by && typeof s?.member === 'string' && by === `${s.member}@${MEMBER_ACCOUNT_DOMAIN}`) return emailOf(s.startedBy);
+  return by;
+}
+
+/**
+ * Where a session in a tree stands, for the asking session's list and the
+ * wait built on it. The record's status says `running` the whole time a
+ * session is up, so a child that had finished its turn and sat at its prompt
+ * read as working, and a wait on it ran out the clock.
+ *
+ * SO IT IS SAID AS THE REST OF THE FLEET SAYS IT, from the same report:
+ *   awaiting  blocked on a person (`awaitingSince`, as fleet_await reads it)
+ *   ready     back at its own prompt after working: its hooks' phase is
+ *             `ready` and it has spent time working in this run (`phases`,
+ *             src/core/activity.js), which is what fleet_await's backAtPrompt
+ *             asks of a status reply, read from the health a box reports
+ *   otherwise the record's status, `running` among them. Cannot tell (no
+ *   phases from an older image) stays `running`: never `ready` on a guess.
+ *
+ * @param {any} s  a session record from a box's report
+ */
+function treeState(s) {
+  const status = String(s?.status ?? 'unknown');
+  if (status !== 'running') return status;
+  const since = s?.awaitingSince;
+  if (Number.isSafeInteger(since) && since > 0) return 'awaiting';
+  const p = s?.phases;
+  if (p && typeof p === 'object' && p.current === 'ready' && Number.isFinite(p.workingMs) && p.workingMs > 0) return 'ready';
+  return status;
+}
+
+/**
+ * A machine too old for a tree (C6).
+ *
+ * @param {any} host
+ * @returns {{ ok: false, error: { code: string }, text: string }}
+ */
+function spawnTooOld(host) {
+  const speaks = Number(host?.health?.protocol);
+  return {
+    ok: false,
+    error: { code: 'host_outdated' },
+    text:
+      `${host?.hostId} is too old for its sessions to start others \u2014 it speaks protocol ` +
+      `${Number.isInteger(speaks) ? speaks : 'an older version'}, and this needs ${SPAWN_PROTOCOL}. Update it, or pick another machine.`,
+  };
+}
+
+/**
+ * A grant's day spent (C4).
+ *
+ * @param {number} n
+ */
+function spawnDailyCap(n) {
+  return `This session’s grant has started ${n} sessions today, which is its limit, so nothing was started. It may start more after midnight UTC.`;
 }
 
 /**

@@ -28,6 +28,7 @@ import { RunnerTickets } from '../../src/fleet/coordinator/runner-tickets.js';
 import { MEMBERS_PREFIX, membersRoute } from '../../src/fleet/coordinator/org-members.js';
 import { TASKS_PREFIX, tasksRoute } from '../../src/fleet/coordinator/org-tasks.js';
 import { routingRoute } from '../../src/fleet/coordinator/org-routing.js';
+import { spawningRoute } from '../../src/fleet/coordinator/org-spawning.js';
 import { SPEND_PREFIX, APPROVALS_PREFIX, budgetsRoute } from '../../src/fleet/coordinator/org-budgets.js';
 import { CUSTODY_PREFIX } from '../../src/fleet/coordinator/org-custody.js';
 import { callbackPage } from '../../src/fleet/coordinator/oauth.js';
@@ -242,6 +243,9 @@ export class Fleet {
         // The fleet's routing record and the day's count of asks put to a
         // model, when either moved (org-routing.js).
         ...(this.core.routing.takeChange() ? [this.state.storage.put('routing', this.core.routing.serialise())] : []),
+        // What sessions started by sessions run on, and each live tree's
+        // day's count and root, when any of it moved (org-spawning.js).
+        ...(this.core.spawning.takeChange() ? [this.state.storage.put('spawning', this.core.spawning.serialise())] : []),
         this.state.storage.put('runnerStarts', this.core.serialiseRunnerStarts()),
         // Machines kept ready, and which were made for it.
         this.state.storage.put('vmStandby', this.core.serialiseStandby()),
@@ -353,6 +357,7 @@ export class Fleet {
         await this.state.storage.get('taskSeq'),
       );
       this.core.routing.restore(await this.state.storage.get('routing'));
+      this.core.spawning.restore(await this.state.storage.get('spawning'));
       // One row a member's month and one an approval (org-budgets.js).
       this.core.budgets.restore({
         settings: await this.state.storage.get('budgetSettings'),
@@ -1130,6 +1135,13 @@ export class Fleet {
     // rules by kind of work. Everybody reads it; an admin writes it.
     if (url.pathname === '/api/routing') {
       const answer = await routingRoute(this.core, request.method, url.pathname, requesterFor(client), () => readJson(request));
+      if (answer) return json(answer.body, answer.status);
+    }
+
+    // WHAT SESSIONS STARTED BY SESSIONS RUN ON (docs/session-trees.md): the
+    // fleet's setting. Everybody reads it; an admin writes it.
+    if (url.pathname === '/api/spawning') {
+      const answer = await spawningRoute(this.core, request.method, url.pathname, requesterFor(client), () => readJson(request));
       if (answer) return json(answer.body, answer.status);
     }
 

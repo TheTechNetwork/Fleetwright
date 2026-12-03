@@ -58,6 +58,7 @@ import { delegationShape } from './intent-signature.js';
 import { MEMBER_ID_RE, MAX_INSTRUCTIONS } from './members.js';
 import { TASK_ID_RE, TASK_BRANCH_RE, TASK_REPO_RE } from './tasks.js';
 import { ENGINES_PARAM_RE, ENGINES_OFF_RE, PROVIDERS_OFF_RE } from './engines.js';
+import { TREE_ID_RE, TREE_PARENT_RE, SPAWN_MAX_DEPTH } from './spawn.js';
 
 /** A device's P-256 signature over an intent as WebCrypto makes one: r || s, 64 bytes, base64url (intent-signature.js). */
 export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
@@ -602,8 +603,27 @@ export const PVESETUP_STEPS = Object.freeze([
 // a person's own sign-ins among `engineSignins`, under `person.` and their
 // tag and never their address; the coordinator reads those only from a box
 // that speaks 25, and shows a person's entry to that person alone.
+//
+// v26, 3 Dec 2026: A SESSION MAY START SESSIONS, IF ITS PERSON LET IT
+// (docs/session-trees.md). `start` takes `tree`, signed: the id of the tree a
+// phone starts a session at the head of, sent with the grant it signs for the
+// sessions that one may start (`spawn` on a delegation, intent-signature.js).
+// And two the fleet writes on a start it makes for a session's ask and
+// removes from anything a caller sent: `treeDepth`, how far below the
+// person's own session this one is, and `treeParent`, the session that asked
+// for it. `boxengines` takes `spawnEngines`, what a machine's admins set for
+// children that land on it, which wins there over the fleet's setting. And a
+// box that speaks 26 may ask the fleet on a session's behalf, in a
+// `sessionask` frame answered by `sessionanswer`, and says in its health
+// whether its sessions can start others (`startsSessions`), what its admins
+// set (`spawnEngines`), and each session's place in its tree. All additive.
+// A host under 26 would drop `tree` and start a session that can
+// start nothing, drop `spawnEngines` and answer ok having changed nothing,
+// and rebuild a spawn grant without `spawn` and find it badly signed; so the
+// coordinator starts no tree on one, places no child there, and refuses the
+// setting by name, before anything is sent.
 /** @type {number} */
-export const PROTOCOL_VERSION = 25;
+export const PROTOCOL_VERSION = 26;
 
 /**
  * The GitHub images each runner platform may run on, newest first, and the
@@ -1186,6 +1206,31 @@ export const VERBS = Object.freeze({
         since: 20,
         describe: 'The repository the task’s branch is in, when the task names one.',
       },
+      // THE TREE A SESSION HEADS, when its person let it start sessions of its
+      // own (v26, docs/session-trees.md). SIGNED, and sent only with the grant
+      // the phone signs for those sessions in the same request: the fleet
+      // refuses it from anywhere else, and a box takes it only as the person
+      // signed it (sidecar.js).
+      tree: {
+        type: 'text', required: false, max: 64, pattern: TREE_ID_RE, since: 26,
+        shapeName: 'a tree’s id, 16 to 64 letters, digits, - and _',
+        describe:
+          'Set by a phone that lets this session start sessions of its own, with the grant it signs for them; the ' +
+          'fleet refuses it from anywhere else.',
+      },
+      // WHERE IN THE TREE A CHILD IS, written by the fleet on a start it makes
+      // for a session's ask and removed from anything a caller sent. Not
+      // signed: the grant the child is started under is, and it says how deep
+      // its sessions may go (intent-signature.js, delegationGap).
+      treeDepth: {
+        type: 'int', required: false, min: 1, max: SPAWN_MAX_DEPTH, since: 26, setBy: 'fleet',
+        describe: 'Set by the fleet on a session started by a session: how far below its person’s own session it is. Anything sent here is removed.',
+      },
+      treeParent: {
+        type: 'text', required: false, max: 257, pattern: TREE_PARENT_RE, since: 26, setBy: 'fleet',
+        shapeName: 'a session, written machine/name',
+        describe: 'Set by the fleet on a session started by a session: the session that asked for it, as machine/name. Anything sent here is removed.',
+      },
     },
     mutating: true,
     // SELF-CONTAINED, because this string is now read out of context. The MCP
@@ -1303,6 +1348,18 @@ export const VERBS = Object.freeze({
         describe:
           'The API providers to turn off on this machine, as a comma list of openrouter and ai-gateway, or an empty ' +
           'string to turn none off. Replaces the list the machine had.',
+      },
+      // WHAT CHILDREN RUN ON HERE (v26, docs/session-trees.md): this
+      // machine's admins' own word, which wins over the fleet's setting for a
+      // session started by a session that lands on it. Kept on the box, as
+      // the two lists above are, so it is never the coordinator's to say.
+      // `""` leaves it to the fleet.
+      spawnEngines: {
+        type: 'raw', required: false, max: 300, pattern: new RegExp(`^$|${ENGINES_PARAM_RE.source}`), since: 26,
+        shapeName: 'engines, in order, like claude-code,codex=house-model, or nothing to leave it to the fleet',
+        describe:
+          'What sessions started by sessions run on when they land on this machine, as an engines line like a ' +
+          'member’s, or an empty string to leave it to the fleet’s setting. Only this machine’s admins may change it.',
       },
     },
     mutating: true,

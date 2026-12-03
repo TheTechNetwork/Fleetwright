@@ -30,7 +30,7 @@ const BASELINE = Object.freeze({
   status: { name: 1 },
   peek: { name: 1, lines: 1 },
   health: {},
-  start: { name: 1, mode: 1, title: 1, brief: 1, profile: 3, secret: 4, task: 7, archive: 11, boxSecrets: 14, member: 19, memberName: 19, memberRole: 19, memberBrief: 19, taskId: 20, taskBranch: 20, taskRepo: 20, memberEngines: 21, engines: 25 },
+  start: { name: 1, mode: 1, title: 1, brief: 1, profile: 3, secret: 4, task: 7, archive: 11, boxSecrets: 14, member: 19, memberName: 19, memberRole: 19, memberBrief: 19, taskId: 20, taskBranch: 20, taskRepo: 20, memberEngines: 21, engines: 25, tree: 26, treeDepth: 26, treeParent: 26 },
   channel: { to: 1 },
   sandbox: { to: 1 },
   labels: { add: 1, remove: 1 },
@@ -73,7 +73,7 @@ const BASELINE = Object.freeze({
   vmlogin: { name: 1, key: 1 },
   enginesignin: { member: 22, engine: 22, action: 22, reply: 22 },
   endrunner: { runner: 23, repo: 23, run: 23 },
-  boxengines: { engines: 25, providers: 25 },
+  boxengines: { engines: 25, providers: 25, spawnEngines: 26 },
 });
 
 /** @param {import('../src/fleet/protocol/intents.js').ParamSpec} ps */

@@ -21,7 +21,8 @@
 
 import { PROTOCOL_VERSION, PROTOCOL_MIN } from '../protocol/intents.js';
 import { HOLDER_ID_RE } from '../protocol/holder-join.js';
-import { ENGINE_IDS, API_PROVIDER_IDS } from '../protocol/engines.js';
+import { ENGINE_IDS, API_PROVIDER_IDS, decodeEngines } from '../protocol/engines.js';
+import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, TREE_PARENT_RE } from '../protocol/spawn.js';
 import { believedCreator } from './hosts.js';
 import { LABEL_RE, oneLine } from '../../core/text.js';
 
@@ -146,6 +147,12 @@ export function poolMachineReason(host) {
  *   box with its sandbox off). Absent from a box that gives only the first.
  *   Both are held to a short code here (attributed), and an entry that is
  *   not one reads as a reason this fleet does not know.
+ * @property {boolean} [startsSessions]  protocol 26: whether a session here
+ *   may start sessions of its own, which only one in a container with its
+ *   hook socket can (treeFacts). Absent is cannot tell.
+ * @property {string|null} [spawnEngines]  protocol 26: what this machine's
+ *   admins set for sessions started by sessions, `""` for not set here, null
+ *   for cannot tell (treeFacts)
  * @property {Platform} [platform]  what the machine under the box is and what
  *   it can do from the fleet: its operating system and service manager,
  *   whether it restarts itself to apply an update and puts back one that
@@ -232,6 +239,11 @@ export function poolMachineReason(host) {
  * field the box sent as one of its words, the rest left out (platformShape).
  * And which engines it runs, can run and turned off (engineFacts).
  *
+ * AND, FROM A BOX THAT SPEAKS 26, WHETHER ITS SESSIONS MAY START OTHERS
+ * (`startsSessions`), WHAT ITS ADMINS SET FOR THEM (`spawnEngines`) AND WHERE
+ * EACH SESSION IS IN ITS TREE (treeFacts). Placement of a child reads all
+ * three, so each is the box's word in its shape or cannot tell.
+ *
  * @param {{ actsFor?: string|null }} host
  * @param {HostHealth} health
  * @returns {HostHealth}
@@ -257,7 +269,19 @@ export function attributed(host, health) {
     ...('sandboxedAlso' in health ? { sandboxedAlso: reasons(health.sandboxedAlso) } : {}),
     ...('browse' in health ? { browse: browseShape(/** @type {any} */ (health).browse) } : {}),
     ...engineFacts(/** @type {Record<string, unknown>} */ (health)),
+    ...treeFacts(/** @type {Record<string, unknown>} */ (health)),
   };
+  // A SESSION'S PLACE IN A TREE, from a box that speaks 26 and from no other:
+  // an older box has no tree, and one that says it has is not believed.
+  if (Array.isArray(held.sessions) && held.sessions.some((/** @type {any} */ s) => s && typeof s === 'object' && ('tree' in s || 'treeDepth' in s || 'treeParent' in s || Number(health.protocol) >= SPAWN_PROTOCOL))) {
+    const speaks = Number(health.protocol) >= SPAWN_PROTOCOL;
+    held.sessions = held.sessions.map((/** @type {any} */ s) => {
+      if (!s || typeof s !== 'object') return s;
+      if (speaks) return { ...s, ...sessionTree(s) };
+      const { tree, treeDepth, treeParent, ...rest } = s;
+      return rest;
+    });
+  }
   for (const [field, value] of Object.entries(held)) {
     if (value === undefined) delete /** @type {Record<string, unknown>} */ (held)[field];
   }
@@ -298,6 +322,48 @@ function engineFacts(health) {
     out[field] = said === null ? null : Array.isArray(said) ? [...new Set(said.filter((v) => typeof v === 'string' && known.includes(v)))] : undefined;
   }
   return out;
+}
+
+/**
+ * What a box says about sessions starting sessions (protocol 26,
+ * docs/session-trees.md), held to its shape, and ONLY FROM A BOX THAT SPEAKS
+ * 26: an older one has said nothing, whatever its frame carries.
+ *
+ *   startsSessions  true or false; anything else is cannot tell, left out
+ *   spawnEngines    `""` (its admins left it to the fleet), an engines line
+ *                   that reads as one, or null. A line that does not read is
+ *                   null: cannot tell is never "not set" (C-5), because a
+ *                   child is never placed where this is null (spawn.js).
+ *
+ * @param {Record<string, unknown>} health
+ */
+function treeFacts(health) {
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  const speaks = Number(health.protocol) >= SPAWN_PROTOCOL;
+  if ('startsSessions' in health) out.startsSessions = speaks && typeof health.startsSessions === 'boolean' ? health.startsSessions : undefined;
+  if ('spawnEngines' in health) {
+    const said = health.spawnEngines;
+    out.spawnEngines = !speaks ? undefined : said === '' ? '' : typeof said === 'string' && decodeEngines(said).ok ? said : null;
+  }
+  return out;
+}
+
+/**
+ * One session's place in its tree, as a box that speaks 26 reports it: its
+ * tree, how deep it is, and the session that started it, each in its shape
+ * or null. The coordinator decides who may act in a tree from these, so a
+ * value that is not one is nothing, never a guess.
+ *
+ * @param {Record<string, unknown>} s
+ */
+function sessionTree(s) {
+  const depth = s.treeDepth;
+  return {
+    tree: typeof s.tree === 'string' && TREE_ID_RE.test(s.tree) ? s.tree : null,
+    treeDepth: Number.isSafeInteger(depth) && /** @type {number} */ (depth) >= 1 && /** @type {number} */ (depth) <= SPAWN_MAX_DEPTH ? depth : null,
+    treeParent: typeof s.treeParent === 'string' && TREE_PARENT_RE.test(s.treeParent) ? s.treeParent : null,
+  };
 }
 
 /**
@@ -913,7 +979,18 @@ export class HostRegistry {
       const at = known.findIndex((k) => k?.name === s.name);
       // A reply is the box's word as much as a health frame is, so its
       // creator is believed by the same rule (believedCreator).
-      const row = { name: s.name, status: String(s.status || 'running'), createdBy: believedCreator(host, s.createdBy) };
+      const row = {
+        name: s.name, status: String(s.status || 'running'), createdBy: believedCreator(host, s.createdBy),
+        // And its place in a tree, from a box that speaks 26, held as a
+        // health frame's is (attributed): a child a session just asked for
+        // can be read and stopped by it before the next frame arrives. With
+        // the member it runs as and who asked for it, which a health frame
+        // carries too: a member's session in a tree is its asker's, and
+        // until the next frame it was nobody's (core.js, treeOwner).
+        ...(Number(host.health.protocol) >= SPAWN_PROTOCOL ? sessionTree(s) : {}),
+        ...(Number(host.health.protocol) >= SPAWN_PROTOCOL && typeof s.member === 'string'
+          ? { member: s.member, startedBy: typeof s.startedBy === 'string' ? s.startedBy : null } : {}),
+      };
       if (at >= 0) known[at] = { ...known[at], ...row };
       else known.push(row);
     }
@@ -960,6 +1037,9 @@ export class HostRegistry {
           // asked: its creator is the member's account, and these are who
           // else may act on it (scheduler.js, mayActOn).
           ...(typeof found.member === 'string' ? { member: found.member, startedBy: typeof found.startedBy === 'string' ? found.startedBy : null } : {}),
+          // And its place in a tree (attributed held it to its shape), for
+          // which session may read or stop which (core.js, a session's ask).
+          ...(typeof found.tree === 'string' ? { tree: found.tree, treeDepth: found.treeDepth ?? null, treeParent: found.treeParent ?? null } : {}),
           ageMs: asOf === null ? Infinity : this.now() - asOf,
           ...(live ? {} : { busy: true }),
         });
