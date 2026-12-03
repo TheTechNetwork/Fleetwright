@@ -20,14 +20,14 @@ final class SessionTreesTests: XCTestCase {
     // MARK: What they run on
 
     func testTheEnginesAreSaidFromTheLineAndUnsetIsClaudeCodeWithTheModelItPicks() {
-        XCTAssertEqual(SessionTrees.words("claude-code,codex=gpt-5.1-codex"), "Claude Code, then Codex (gpt-5.1-codex)")
+        XCTAssertEqual(SessionTrees.words("claude-code,codex=house-model"), "Claude Code, then Codex (house-model)")
         // An engine with no model is said by its name alone.
-        XCTAssertEqual(SessionTrees.words("opencode=openrouter/some-model,claude-code"), "OpenCode (openrouter/some-model), then Claude Code")
+        XCTAssertEqual(SessionTrees.words("opencode=openrouter/house-model,claude-code"), "OpenCode (openrouter/house-model), then Claude Code")
         XCTAssertNil(SessionTrees.words(""))
         XCTAssertNil(SessionTrees.words(nil))
 
-        XCTAssertEqual(SessionTrees.signedRunsOn("codex=gpt-5.1-codex"),
-                       "Sessions it starts run on what admins set for them now, and keep to it if that changes: Codex (gpt-5.1-codex).")
+        XCTAssertEqual(SessionTrees.signedRunsOn("codex=house-model"),
+                       "Sessions it starts run on what admins set for them now, and keep to it if that changes: Codex (house-model).")
         XCTAssertEqual(SessionTrees.signedRunsOn(""),
                        "Sessions it starts run on what admins set for them now, and keep to it if that changes: Claude Code with the model it picks.")
         XCTAssertEqual(SessionTrees.fleetSays("claude-code"), "Sessions started by sessions run on Claude Code.")
@@ -43,7 +43,7 @@ final class SessionTreesTests: XCTestCase {
     /// IntentSigningTests', against the shared fixture.
     func testTheGrantForAMembersStartNamesThatMemberAndSignsTheTreeAndItsLimits() {
         let ask = SessionTrees.Ask(tree: "k3J9-xQ2_mZ8vR4tL7wN1pYb", perDay: 20, days: 7, mode: "safe", member: "debbie",
-                                   engines: "codex=gpt-5.1-codex")
+                                   engines: "codex=house-model")
         XCTAssertEqual(ask.members, ["debbie"])
         XCTAssertEqual(ask.lifetime, 7 * 24 * 3600)
         let grant = DeviceSigning.grant(id: "spawn-tree-grant-0001", actor: "nina@example.test", verbs: SessionTrees.verbs,
@@ -51,7 +51,7 @@ final class SessionTreesTests: XCTestCase {
         XCTAssertEqual(
             IntentSigning.delegationInput(grant),
             "agent-fleet/v1/delegation\n" + #"{"actor":"nina@example.test","expires":2,"hosts":["*"],"id":"spawn-tree-grant-0001","issuedAt":1,"match":{},"#
-                + #""spawn":{"depth":3,"engines":"codex=gpt-5.1-codex","mode":"safe","perDay":20,"tree":"k3J9-xQ2_mZ8vR4tL7wN1pYb"},"v":1,"verbs":["start","peek","stop"]}"#
+                + #""spawn":{"depth":3,"engines":"codex=house-model","mode":"safe","perDay":20,"tree":"k3J9-xQ2_mZ8vR4tL7wN1pYb"},"v":1,"verbs":["start","peek","stop"]}"#
         )
     }
 
@@ -74,8 +74,8 @@ final class SessionTreesTests: XCTestCase {
         func says(_ json: String) throws -> String {
             SessionTrees.machineSays(try JSONDecoder().decode(Fleet.HostHealth.self, from: Data(json.utf8)).spawnEngines)
         }
-        XCTAssertEqual(try says(#"{"protocol":26,"startsSessions":true,"spawnEngines":"codex=gpt-5.1-codex"}"#),
-                       "Sessions started by sessions that land on this machine run on Codex (gpt-5.1-codex), as its admins set.")
+        XCTAssertEqual(try says(#"{"protocol":26,"startsSessions":true,"spawnEngines":"codex=house-model"}"#),
+                       "Sessions started by sessions that land on this machine run on Codex (house-model), as its admins set.")
         XCTAssertEqual(try says(#"{"protocol":26,"startsSessions":true,"spawnEngines":""}"#),
                        "Not set on this machine, so the fleet’s setting applies.")
         XCTAssertEqual(try says(#"{"protocol":26,"startsSessions":true,"spawnEngines":null}"#),

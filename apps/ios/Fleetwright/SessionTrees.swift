@@ -70,8 +70,11 @@ enum SessionTrees {
     /// with the model it picks. Replaces the contract's U7, which said an
     /// admin's later setting would.
     static func signedRunsOn(_ line: String) -> String {
-        "Sessions it starts run on what admins set for them now, and keep to it if that changes: \(words(line) ?? "Claude Code with the model it picks")."
+        "Sessions it starts run on what admins set for them now, and keep to it if that changes: \(words(line) ?? unsetEngines)."
     }
+
+    /// What a grant signed with no engines line runs: the contract's unset behaviour.
+    static let unsetEngines = "Claude Code with the model it picks"
 
     /// U7b: after U7c when the machine chosen has a setting of its own. A
     /// machine runs a child only on engines both the grant and its admins
