@@ -9138,10 +9138,12 @@ export class CoordinatorCore {
 
   /**
    * What a child runs on, on one machine: the setting that applies there
-   * (spawn.js spawnSettingFor), applied to the root's member or to nobody's
-   * (childEngines), then cut to what the machine runs. `cannot_tell` for a
-   * machine that has not said what its admins set (C-5: never placed),
-   * `none` when nothing is left.
+   * (spawn.js spawnSettingFor), applied to the root's member or to nobody's,
+   * kept inside the engines its grant was signed with (childEngines), then
+   * cut to what the machine runs. `cannot_tell` for a machine that has not
+   * said what its admins set (C-5: never placed), `none` when nothing is
+   * left. THE GRANT'S LINE BOUNDS IT: what this writes is where to place the
+   * child, and the box holds it to the same line (delegationGap).
    *
    * @param {any} spec @param {any} host
    * @returns {{ ok: true, engines: Array<{ engine: string, model?: string }>|null } | { ok: false, why: 'cannot_tell'|'none' }}
@@ -9149,9 +9151,12 @@ export class CoordinatorCore {
   #childEnginesOn(spec, host) {
     const applied = spawnSettingFor({ machine: host?.health?.spawnEngines, fleet: this.spawning.setting.engines });
     if (applied.ok === false) return { ok: false, why: 'cannot_tell' };
+    const person = actorEmail(spec.actor);
+    const grant = person ? this.delegations.listFor(person).find((g) => g.id === spec.spawnGrant) : null;
+    if (!grant?.spawn) return { ok: false, why: 'cannot_tell' };
     const asMember = spec.params?.member !== undefined;
     const memberEngines = asMember ? (Array.isArray(spec.memberEngines) && spec.memberEngines.length ? spec.memberEngines : [{ engine: DEFAULT_ENGINE }]) : null;
-    const out = childEngines({ memberEngines, setting: applied.setting });
+    const out = childEngines({ memberEngines, setting: applied.setting, grant: grant.spawn.engines });
     if (out.ok === false) return { ok: false, why: 'none' };
     if (out.engines && !enginesOn(out.engines, host?.health?.engines, host?.health?.apiProviders).kept.length) return { ok: false, why: 'none' };
     return { ok: true, engines: out.engines };
