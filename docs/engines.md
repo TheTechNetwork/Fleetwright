@@ -1199,7 +1199,9 @@ published image. The box answers, with the two lists as they stand: *"This
 box runs sessions in an image of its operator’s own, whose engines come
 from its operator’s setting on the box, so they are not turned off or on
 from here. Nothing was changed."* A write of `providers` alone still
-applies there.
+applies there. A box that cannot tell which image it is on changes no
+engine either, and says so: *"This box cannot tell which image it runs
+sessions in right now, so it changes no engine. Nothing was changed."*
 
 **Narrowing, on the box.** `FLEETWRIGHT_ENGINES` and
 `FLEETWRIGHT_API_PROVIDERS` in `/etc/fleetwright.env` still work and now
@@ -1250,10 +1252,13 @@ person's proxy, which drops their live tunnels for a second and nobody
 else's ([security.md](./security.md) G16). A person's proxy is made or
 changed one request at a time, and each request's list is worked out when
 its turn comes, not before it waits, so a session or sign-in of theirs that
-began meanwhile is on it: two starts of theirs at once wait for each
+began meanwhile is on it. Two starts of theirs at once wait for each
 other instead of racing for the container's name, and a proxy of that name
 that another process started first is kept when it already carries the
 same list and replaced when it does not. Other people's go on beside it.
+If a person's list cannot be worked out, `ensureEgress` answers
+`ok: false` with the reason rather than throwing, and the session or
+sign-in that asked is refused with it.
 When a box restarts, each person's list is worked out once from every
 session of theirs being brought back, so their proxy is not replaced once
 a session, cutting the tunnels of the ones restored before. Before this, one proxy served
@@ -1352,7 +1357,15 @@ session onto another engine, or onto a paid key ([security.md](./security.md)
   engine home. One it cannot bring back that way is marked `error`, with
   the reason in its detail ("restore failed: …"), is not restored on the
   next boot either, and nothing is launched in its place: never Claude
-  Code without a word.
+  Code without a word. Its engines' hosts are not put on its owner's proxy.
+- **Brought back on Codex or OpenCode is a new conversation.** Only Claude
+  Code takes `--resume`, and the conversation id a session's record keeps
+  is Claude Code's. A session resumed or restored on an engine behind the
+  runner starts that engine afresh in the same workspace, and its record
+  and the reply say so: "restarted on Codex; its conversation was not
+  resumed". Runner sessions record no conversation id of their own, so one
+  that only ever ran on Codex or OpenCode is not resumed or restored at
+  all, as before.
 - **Older machines.** A machine older than 25 is refused by name
   (`host_outdated`), as one to update: it would drop the list and run the
   session on Claude Code.
@@ -1631,8 +1644,11 @@ person's own engines running what the box runs of them, refused only when
 nothing is left), `test/egress.test.js` (each person's own proxy, the
 hosts their engines reach on their list alone, a changed list replacing
 only theirs, and the list worked out at their turn; a session restored at
-boot on its own engine and its owner's own home, or not at all; a start
-with no member mounting the owner's own engine home), `test/engine-signin-hub.test.js` and
+boot on its own engine and its owner's own home, or not at all, adding
+none of its hosts when it is not; a start with no member mounting the
+owner's own engine home; hosts that cannot be worked out answered with the
+reason; a Codex session resumed and said not to have resumed its
+conversation), `test/engine-signin-hub.test.js` and
 `test/vault.test.js` (a sign-in for yourself in your own engine home,
 under your own signature, on a machine approved for your own vault), the
 self vector in `test/fixtures/parity/engine-signin-answer.json` that both
