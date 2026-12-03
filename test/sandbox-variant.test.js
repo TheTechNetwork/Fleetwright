@@ -181,12 +181,9 @@ test('a stored word that is not a variant is ignored, not trusted', () => {
 
 test('VARIANTS and the verb agree, because the app renders one from the other', async () => {
   const { VERBS } = await import('../src/fleet/protocol/intents.js');
-  // THE TWO IMAGES WITH ENGINES (protocol 25) ARE NAMED BY THE VERB FIRST.
-  // The protocol layer lands before the box's, so for that one step the verb
-  // names two images VARIANTS does not have yet. Written out, not loosened:
-  // when the box's layer adds them to VARIANTS this fails, and the line goes
-  // back to `[...VARIANTS]`.
-  assert.deepEqual(VERBS.sandbox.params.to.values, [...VARIANTS, 'engines', 'browser-engines']);
+  // EXACTLY, the two images with engines (protocol 25) included: the verb
+  // names the four the box can be put on, and no fifth either side.
+  assert.deepEqual(VERBS.sandbox.params.to.values, [...VARIANTS]);
 });
 
 // THE TRIPWIRE. Every place that runs, builds, pulls or inspects the session
