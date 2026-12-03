@@ -270,11 +270,13 @@ test('the iOS app reads the line off the reply and shows it beside the pin, and 
 });
 
 test('the Android app reads the line off the reply and shows it beside the pin, and only when there is one', () => {
-  assert.match(DROID_CLIENT, /data class MintedPin\(val code: String, val install: String\?\)/);
+  assert.match(DROID_CLIENT, /data class MintedPin\(val code: String, val install: String\?, val runAs: String\?, val accountDropped: Boolean\)/);
   // org.json renders a JSON null as the string "null"; a command to paste must
   // never be the word null.
   assert.match(DROID_CLIENT, /if \(json\.isNull\("install"\)\) null else json\.optString\("install"\)\.ifBlank \{ null \}/);
-  assert.match(DROID_VIEW, /\.onSuccess \{ pinInstall = it\.install \?: "" \}/);
+  // The line as the reply gives it, except for an account an older
+  // coordinator dropped: then no line at all (test/run-as-android-in-apps.test.js).
+  assert.match(DROID_VIEW, /pinInstall = \(if \(it\.accountDropped\) null else it\.install\) \?: ""/);
   assert.match(DROID_VIEW, /if \(pinInstall\.isNotBlank\(\)\) \{[\s\S]{0,700}?SelectionContainer \{\n\s+Text\(pinInstall/);
   assert.match(DROID_VIEW, /\} else \{\n\s+Text\(\n\s+"On that machine: fleetwright-sidecar enrol \$pin/);
   // A bound pin re-keys a box that exists; no install line for it.

@@ -4039,16 +4039,27 @@ class Fleet(
      * @param readmit additionally permits bringing back a host that was
      *   revoked, so undoing a removal is a decision somebody makes rather than
      *   a side effect of holding a pin.
+     * @param runAs the local account a NEW machine runs as, named under Add a
+     *   machine. The coordinator stores it with the pin and its install line
+     *   carries it as FLEETWRIGHT_USER; the installer checks it again on the
+     *   machine, which is the only check that knows whether the account
+     *   exists. Trimmed here, and left out of the request when blank, because
+     *   blank means what it always did: whoever runs the line.
      */
     suspend fun mintHostPin(
         ephemeral: Boolean = false,
         hostId: String? = null,
         readmit: Boolean = false,
+        runAs: String? = null,
     ): MintedPin = withContext(Dispatchers.IO) {
         val body = JSONObject().put("kind", "host").put("ephemeral", ephemeral)
         // OMITTED WHEN ABSENT rather than sent as null: a null hostId binds the
         // pin to nothing and reads, on the wire, as somebody having meant to.
         if (!hostId.isNullOrBlank()) body.put("hostId", hostId).put("readmit", readmit)
+        // The same for the account: an empty one sent is an account somebody
+        // meant, which the coordinator would then have to read as none.
+        if (!runAs.isNullOrBlank()) body.put("runAs", runAs.trim())
+        val sent = if (runAs.isNullOrBlank()) null else runAs.trim()
         val json = post("/api/enroll", body)
         val code = json.optString("code").ifBlank {
             throw IllegalStateException(json.optString("text").ifBlank { "Could not mint a pin." })
@@ -4056,7 +4067,15 @@ class Fleet(
         // `isNull` first: org.json's optString renders a JSON null as the
         // string "null", which would be shown as a command to paste.
         val install = if (json.isNull("install")) null else json.optString("install").ifBlank { null }
-        MintedPin(code, install)
+        // AN OLDER COORDINATOR IS TOLD BY ITS ECHO. A new one always answers
+        // `runAs` (null when there is none) and echoes a name exactly or
+        // refuses it. An older one never heard of the field: it mints the pin
+        // anyway and answers without it, which `isNull` reads as null. A name
+        // sent and not echoed was dropped, and the install line beside it
+        // would run the machine as whoever pastes it, so the screen does not
+        // show that line.
+        val echoed = if (json.isNull("runAs")) null else json.optString("runAs").ifBlank { null }
+        MintedPin(code, install, echoed, accountDropped = sent != null && echoed != sent)
     }
 
     /**
@@ -4065,8 +4084,13 @@ class Fleet(
      * on a coordinator that does not (its /install answers 404, so the line
      * would too) and on an older coordinator that omits the field; the screen
      * then shows the two-step form and nothing that would fail. C-5.
+     *
+     * `runAs` is the account the coordinator says the pin carries, null for
+     * none. `accountDropped` is an account asked for and not carried, which
+     * only a coordinator older than the field does: the screen then shows the
+     * pin and the enrol command, never `install`, and says why.
      */
-    data class MintedPin(val code: String, val install: String?)
+    data class MintedPin(val code: String, val install: String?, val runAs: String?, val accountDropped: Boolean)
 
     /** Remove a machine from the fleet. It is disconnected as well as revoked. */
     suspend fun revokeHost(hostId: String): Reply = withContext(Dispatchers.IO) {
