@@ -1790,7 +1790,7 @@ const OPENAPI = JSON.stringify({
                               "proxmox",
                               "sandbox"
                             ],
-                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a place that is not a hypervisor (a sandbox provider\u2019s cloud, or with `own` a box of your own). Absent from an older coordinator, which means `xo`."
+                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a box of your own (`own`), which is a place and not a hypervisor. Absent from an older coordinator, which means `xo`."
                           },
                           "hosts": {
                             "type": "array",
@@ -1857,11 +1857,11 @@ const OPENAPI = JSON.stringify({
                               "string",
                               "null"
                             ],
-                            "description": "for `sandbox`, whose it is, as the box says it: a provider\u2019s name (`E2B`), or with `own` the name of the box the machine is on. Null on a hypervisor."
+                            "description": "for `sandbox`, the name of the box the machine is on, as that box says it. Null on a hypervisor."
                           },
                           "own": {
                             "type": "boolean",
-                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False for a provider\u2019s and for a hypervisor. Absent from an older coordinator, which means false."
+                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
                           }
                         }
                       }
@@ -2254,18 +2254,18 @@ const OPENAPI = JSON.stringify({
                               "proxmox",
                               "sandbox"
                             ],
-                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a place that is not a hypervisor (a sandbox provider\u2019s cloud, or with `own` a box of your own). Absent from an older coordinator, which means `xo`."
+                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a box of your own (`own`), which is a place and not a hypervisor. Absent from an older coordinator, which means `xo`."
                           },
                           "provider": {
                             "type": [
                               "string",
                               "null"
                             ],
-                            "description": "for `sandbox`, whose it is, as the box says it: a provider\u2019s name (`E2B`), or with `own` the name of the box the machine is on. Null on a hypervisor."
+                            "description": "for `sandbox`, the name of the box the machine is on, as that box says it. Null on a hypervisor."
                           },
                           "own": {
                             "type": "boolean",
-                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False for a provider\u2019s and for a hypervisor. Absent from an older coordinator, which means false."
+                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
                           }
                         }
                       }
@@ -2291,7 +2291,7 @@ const OPENAPI = JSON.stringify({
                               "proxmox",
                               "sandbox"
                             ],
-                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a place that is not a hypervisor (a sandbox provider\u2019s cloud, or with `own` a box of your own). Absent from an older coordinator, which means `xo`."
+                            "description": "where it is: `xo` for Xen Orchestra, `proxmox` for Proxmox VE, `sandbox` for a box of your own (`own`), which is a place and not a hypervisor. Absent from an older coordinator, which means `xo`."
                           },
                           "boxes": {
                             "type": "array",
@@ -2375,11 +2375,11 @@ const OPENAPI = JSON.stringify({
                               "string",
                               "null"
                             ],
-                            "description": "for `sandbox`, whose it is, as the box says it: a provider\u2019s name (`E2B`), or with `own` the name of the box the machine is on. Null on a hypervisor."
+                            "description": "for `sandbox`, the name of the box the machine is on, as that box says it. Null on a hypervisor."
                           },
                           "own": {
                             "type": "boolean",
-                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False for a provider\u2019s and for a hypervisor. Absent from an older coordinator, which means false."
+                            "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
                           }
                         }
                       }

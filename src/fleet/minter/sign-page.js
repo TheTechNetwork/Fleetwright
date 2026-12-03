@@ -253,7 +253,9 @@ var SIGNER = {};
     if (name === 'copilot') return 'GitHub Copilot token';
     var billed = S.apiProviderOfItem(name);
     if (billed) return billed.says + ' API key';
-    if (name.indexOf('sandbox:') === 0) return (S.sandboxSays(name.slice(8)) || name.slice(8)) + ', sandbox provider';
+    // A SANDBOX PROVIDER'S KEY, kept before this release (vault.js,
+    // RETIRED_SANDBOX_PREFIX), named so it can be found and forgotten.
+    if (name.indexOf('sandbox:') === 0) return 'Sandbox provider key (' + name.slice(8) + ')';
     if (name.indexOf('secret:') === 0) return name.slice(7);
     if (name.indexOf('hypervisor:') === 0) return 'Hypervisor at ' + name.slice(11);
     return name;
@@ -313,53 +315,6 @@ var SIGNER = {};
     });
   };
 
-  // A SANDBOX PROVIDER (docs/api-engines.md, "A machine from a sandbox
-  // provider"): machines rented on its cloud with a key of the person's
-  // own. The record a vault keeps is the key and the templates to offer,
-  // each an id and a name, as src/fleet/protocol/sandboxes.js reads it.
-  S.SANDBOX_PROVIDERS = [{ id: 'e2b', says: 'E2B' }];
-  S.SANDBOX_TEMPLATE_LIMIT = 12;
-  S.SANDBOX_TEMPLATE_NAME_LIMIT = 60;
-  // CHECKED HERE AS WELL AS IN THE VAULT, which drops a template whose id
-  // it cannot read and keeps the rest without a word: a person would read
-  // Kept over a list one short.
-  S.SANDBOX_TEMPLATE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-  S.sandboxSays = function (id) {
-    var p = S.SANDBOX_PROVIDERS.filter(function (x) { return x.id === id; })[0];
-    return p ? p.says : null;
-  };
-  // ONE TEMPLATE AS IT IS KEPT, or the sentence that says why not. A name
-  // left empty is the id, and one the vault would cut is cut here, where
-  // it can be seen.
-  S.sandboxTemplate = function (id, name, have) {
-    var i = String(id || '').trim();
-    if (!S.SANDBOX_TEMPLATE_ID_RE.test(i)) return { ok: false, text: 'A template id is letters, digits, dots, dashes and underscores, starting with a letter or a digit, up to 64.' };
-    if ((have || []).some(function (t) { return t.id === i; })) return { ok: false, text: 'That template is already in the list.' };
-    var n = String(name || '').trim().slice(0, S.SANDBOX_TEMPLATE_NAME_LIMIT);
-    return { ok: true, template: { id: i, name: n || i } };
-  };
-  // THE RECORD, as text, or null with no key or no template: a machine is
-  // made from a template, so a record with none could make nothing, and it
-  // is never sent.
-  S.sandboxValue = function (key, templates) {
-    var k = String(key || '').trim();
-    var list = Array.isArray(templates) ? templates : [];
-    if (!k || !list.length) return null;
-    return JSON.stringify({ key: k, templates: list.map(function (t) { return { id: t.id, name: t.name }; }) });
-  };
-  // WHAT TO KNOW BEFORE THE KEY IS KEPT, one line each, in the words both
-  // phones use: what the key is, where a machine made with it runs and who
-  // can read it, that it ends, what a template has to do, and whose switch
-  // it waits on.
-  S.sandboxBefore = function (says) {
-    return [
-      'The key is your whole ' + says + ' account.',
-      'A machine made there is on ' + says + '’s cloud, and ' + says + ' can read what runs on it.',
-      'It ends on a timer.',
-      'A template has to be built to join your fleet. One that is not stays up, unused, until its time runs out.',
-      'One of your machines makes these, and only after its operator turned ' + says + ' on there.'
-    ];
-  };
   // WHICH MACHINE HOLDS A KEPT CODEX SIGN-IN. It is given to one machine and
   // no other, so the row says which, or that none has asked for it yet. The
   // same words as both phones (test/engines-in-apps.test.js).
@@ -700,10 +655,8 @@ const SIGN_MAIN = String.raw`
     ((vault && vault.items) || []).forEach(function (x) {
       if (x.name.indexOf('secret:') === 0) box.appendChild(secretRow(x));
       if (x.name.indexOf('hypervisor:') === 0) box.appendChild(hypervisorRow(x));
+      if (x.name.indexOf('sandbox:') === 0) box.appendChild(sandboxKeptRow(x));
     });
-    // A SANDBOX PROVIDER IS A PERSON'S OWN and never a member's: a machine
-    // rented with it is its owner's, as one on their own hypervisor is.
-    if (!view) box.appendChild(sandboxRow());
     box.appendChild(newSecretRow());
     var custody = !view && vault && vault.custody;
     if (custody && custody.member && (arr(custody.custodians).length || arr(custody.managers).length)) box.appendChild(managersRow(custody));
@@ -766,12 +719,14 @@ const SIGN_MAIN = String.raw`
       vaultAsk('test', { name: name }).then(function (t) { note(r, t.text, t.answer && t.answer.state === 'rejected'); }, function (e) { note(r, e.message, true); });
     });
   }
-  // FORGET ASKS ONCE MORE, on the row, because it reaches every machine.
-  function forgetButton(r, name) {
+  // FORGET ASKS ONCE MORE, on the row, because it reaches every machine,
+  // saying what it does there, or what it does not for an item no machine
+  // is given (after).
+  function forgetButton(r, name, after) {
     button(r.actions, 'Forget', null, function () {
       r.step.hidden = false;
       r.step.textContent = '';
-      r.step.appendChild(el('p', null, 'Forget ' + S.itemLabel(name) + '? Machines ' + (view ? 'approved for ' + view.name : 'you approved') + ' stop being given it when they next ask.'));
+      r.step.appendChild(el('p', null, 'Forget ' + S.itemLabel(name) + '? ' + (after || 'Machines ' + (view ? 'approved for ' + view.name : 'you approved') + ' stop being given it when they next ask.')));
       var a = el('div', 'actions');
       button(a, 'Forget it', 'primary', function () {
         r.step.hidden = true;
@@ -889,117 +844,14 @@ const SIGN_MAIN = String.raw`
     return row(S.itemLabel(x.name), 'Kept from the app, for the machines that make machines on that pool.', true).el;
   }
 
-  // A SANDBOX PROVIDER (docs/api-engines.md): its API key and the templates
-  // to offer, kept in the person's own vault as sandbox:<provider>. One
-  // row, the shape every row has: what it is, whether it is kept, and what
-  // can be done about it. Nothing kept is read back, so Replace is the
-  // form again, empty, and the form says so.
-  function sandboxRow() {
-    var p = S.SANDBOX_PROVIDERS[0];
-    var name = 'sandbox:' + p.id;
-    var x = item(name);
-    var when = x && Number(x.at) > 0 ? new Date(Number(x.at)) : null;
-    var state = !x ? 'Not kept. With a key of yours, machines can be rented from ' + p.says + '.'
-      : 'Kept' + (when ? ' since ' + when.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '') + '.';
-    var r = row(S.itemLabel(name), state, Boolean(x));
-    button(r.actions, x ? 'Replace' : 'Add a sandbox provider', null, function () { sandboxForm(r, p, Boolean(x)); });
-    if (x) forgetButton(r, name);
+  // A SANDBOX PROVIDER'S KEY, KEPT BEFORE THIS RELEASE, which makes no
+  // machines at one and gives that key to no machine (vault.js,
+  // RETIRED_SANDBOX_PREFIX). Still the person's: listed, and forgotten when
+  // they ask, which is the one thing left to do about it, so the one button.
+  function sandboxKeptRow(x) {
+    var r = row(S.itemLabel(x.name), 'Kept from before. This release makes no machines at a sandbox provider, and gives this key to none.', true);
+    forgetButton(r, x.name, 'No machine is given it now, so nothing stops.');
     return r.el;
-  }
-
-  // THE FORM: which provider, as text because there is one; its key, in a
-  // field that hides it; the templates, to add to and remove from; then
-  // what it costs, said before the button and not under it.
-  //
-  // THE KEY IS IN THE FIELD AND NOWHERE ELSE, and the field is emptied the
-  // moment it is read to be sent, whatever the vault answers. It is not
-  // read at all while there is no template to send it with, so a person
-  // who pressed Keep a step early does not have to type it again.
-  function sandboxForm(r, p, replacing) {
-    r.step.hidden = !r.step.hidden;
-    if (r.step.hidden) return;
-    r.step.textContent = '';
-    var name = 'sandbox:' + p.id;
-    var templates = [];
-    var form = el('form', 'step');
-    form.noValidate = true;
-    form.appendChild(el('p', 'lede', 'Provider: ' + p.says + '.'));
-    if (replacing) form.appendChild(el('p', null, 'Nothing kept is shown. Enter the key and every template again.'));
-    var key = field('The ' + p.says + ' API key', 'password');
-    form.appendChild(key);
-    form.appendChild(el('h4', null, 'Templates'));
-    var none = el('p', 'state', 'No templates yet.');
-    form.appendChild(none);
-    var list = el('ul');
-    form.appendChild(list);
-    var id = field('Template id, as ' + p.says + ' names it', 'text');
-    var called = field('Name, optional', 'text');
-    form.appendChild(id);
-    form.appendChild(called);
-    var add = button(form, 'Add the template', null, function () { addTemplate(); });
-    var full = el('p', 'state', 'That is all ' + S.SANDBOX_TEMPLATE_LIMIT + '. Remove one to add another.');
-    form.appendChild(full);
-    form.appendChild(el('p', 'lede', 'The id is the template’s own, from ' + p.says + '. The name is what New session calls it. At most ' + S.SANDBOX_TEMPLATE_LIMIT + '.'));
-    S.sandboxBefore(p.says).forEach(function (line) { form.appendChild(el('p', null, line)); });
-    var go = el('button', 'primary', replacing ? 'Replace it' : 'Keep it');
-    go.type = 'submit';
-    form.appendChild(go);
-
-    // The list as it stands, every template a line with its own Remove,
-    // and the two fields only while there is room for another.
-    function drawTemplates() {
-      list.textContent = '';
-      templates.forEach(function (t) {
-        var li = el('li', 'who');
-        li.appendChild(el('span', null, t.name === t.id ? t.id : t.name + ' (' + t.id + ')'));
-        button(li, 'Remove', null, function () {
-          templates = templates.filter(function (o) { return o.id !== t.id; });
-          drawTemplates();
-          // The button that was pressed is gone, so the keyboard is put
-          // where the next thing to do is.
-          (id.hidden ? go : id).focus();
-        }).setAttribute('aria-label', 'Remove the template ' + t.name);
-        list.appendChild(li);
-      });
-      var room = templates.length < S.SANDBOX_TEMPLATE_LIMIT;
-      none.hidden = templates.length > 0;
-      id.hidden = !room;
-      called.hidden = !room;
-      add.hidden = !room;
-      full.hidden = room;
-    }
-    function addTemplate() {
-      var made = S.sandboxTemplate(id.value, called.value, templates);
-      if (!made.ok) { note(r, made.text, true); id.focus(); return; }
-      templates.push(made.template);
-      id.value = '';
-      called.value = '';
-      note(r, '');
-      drawTemplates();
-      (id.hidden ? go : id).focus();
-    }
-    // ENTER IN A TEMPLATE'S FIELD ADDS THE TEMPLATE. Left alone it would
-    // submit the form, and keep a provider somebody was still filling in.
-    [id, called].forEach(function (f) {
-      f.addEventListener('keydown', function (e) {
-        if (e.key !== 'Enter') return;
-        e.preventDefault();
-        addTemplate();
-      });
-    });
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      if (!templates.length) { note(r, 'Add at least one template. A machine is made from one.', true); return; }
-      var v = key.value;
-      key.value = '';
-      var record = S.sandboxValue(v, templates);
-      if (!record) { note(r, 'Enter the API key.', true); key.focus(); return; }
-      // Its own vault, whatever is showing by the time it is sent.
-      change(r, 'Keeping it.', function () { return vaultAsk('put', { name: name, value: record, 'for': null }).then(function (t) { return t.text; }); });
-    });
-    drawTemplates();
-    r.step.appendChild(form);
-    key.focus();
   }
 
   // A SECRET IS TYPED HERE AND NOWHERE ELSE. The field is a password field,

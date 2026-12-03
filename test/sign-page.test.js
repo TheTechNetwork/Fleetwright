@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { existsSync } from 'node:fs';
 
 import minterWorker, { ClaudeLogins, KEY_PATH } from '../worker/src/minter.js';
-import { newDepositKey, newSealKey, seal, open, importDepositKey, GITHUB_REQUEST_AAD, GITHUB_REPLY_AAD, VAULT_REQUEST_AAD, VAULT_REPLY_AAD, SETUP_TOKEN_AAD } from '../src/fleet/seal.js';
+import { newDepositKey, newSealKey, seal, open, importDepositKey, vaultAtRestAad, GITHUB_REQUEST_AAD, GITHUB_REPLY_AAD, VAULT_REQUEST_AAD, VAULT_REPLY_AAD, SETUP_TOKEN_AAD } from '../src/fleet/seal.js';
 import { signingInput, toB64Url } from '../src/fleet/crypto.js';
 import { intentSigningInput, keyId, checkIntentSignature } from '../src/fleet/protocol/intent-signature.js';
 import { boxKeyHash } from '../src/fleet/minter/vault.js';
@@ -1029,13 +1029,14 @@ test('in a browser: a custodian opens a member’s vault from My team and keeps 
   }
 });
 
-test('in a browser: a sandbox provider is kept in a person’s own vault and an API key in a member’s, each typed once, said in the vault’s words when refused, and gone from the page afterwards', { timeout: 180_000 }, async (t) => {
+test('in a browser: an API key is kept in a member’s vault, typed once, said in the vault’s words when refused, and gone from the page afterwards; a sandbox provider’s key kept before can only be forgotten', { timeout: 180_000 }, async (t) => {
   const b = await browser();
   if (!b) return t.skip('no browser to run the pages in');
   const m = await signingMinter();
   const core = new CoordinatorCore({ githubApp: { clientId: 'Iv23liTEST', clientSecret: 'gh-secret' }, signingOrigin: `https://${SIGN}` });
   const S = await pageHelpers(m.env);
-  // What is typed here, and must be nowhere afterwards but sealed in a vault.
+  // What is typed here, or was kept before, and must be nowhere afterwards
+  // but sealed in a vault.
   const E2B_KEY = 'e2b_0123456789abcdef0123456789abcdef';
   const OPENROUTER_KEY = 'sk-or-v1-0123456789abcdef0123456789abcdef';
   /** Every request /me carried, in order. @type {Array<{ path: string, body: any }>} */
@@ -1107,8 +1108,17 @@ test('in a browser: a sandbox provider is kept in a person’s own vault and an 
     /** Whether anything on the page, shown or typed, still holds this. @param {string} secret */
     const onPage = (secret) => signer.evaluate((s) => document.documentElement.outerHTML.includes(s)
       || [...document.querySelectorAll('input, textarea')].some((f) => /** @type {HTMLInputElement} */ (f).value.includes(s)), secret);
-    /** The label of whatever the keyboard is on. */
-    const focused = () => signer.evaluate(() => document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.textContent ?? '');
+    /** At a phone's width: nothing scrolls sideways, and everything pressed or typed into is 44px tall. */
+    const fits = () => signer.evaluate(() => ({
+      sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      short: [...document.querySelectorAll('button, a.btn, label.check, input')].filter((e) => e instanceof HTMLElement && e.offsetParent !== null && !(e instanceof HTMLInputElement && e.type === 'checkbox'))
+        .filter((e) => e.getBoundingClientRect().height < 44).map((e) => e.textContent || e.getAttribute('aria-label')),
+    }));
+
+    // A SANDBOX PROVIDER'S KEY KEPT BEFORE THIS RELEASE, sealed at rest as
+    // the release that kept it sealed it (vault.js, RETIRED_SANDBOX_PREFIX).
+    const before = m.rows.get('v:42') ?? { login: 'eli', grants: {}, items: {} };
+    m.rows.set('v:42', { ...before, items: { ...before.items, 'sandbox:e2b': { at: Date.now() - 60_000, sealed: await seal({ to: m.deposit.publicKey, aad: vaultAtRestAad('42', 'sandbox:e2b'), payload: { value: JSON.stringify({ key: E2B_KEY, templates: [{ id: 'base', name: 'Base image' }] }) } }) } } });
 
     await signer.waitForSelector('#list:not([disabled])');
     await signer.click('#list');
@@ -1120,109 +1130,36 @@ test('in a browser: a sandbox provider is kept in a person’s own vault and an 
       assert.equal(filed.ok, true, filed.text);
     }
 
-    // A SANDBOX PROVIDER, in the person's own vault: one row, not kept, with
-    // the one way to add it. Opened from the keyboard, which lands in the key.
-    const provider = rowOf('E2B, sandbox provider');
-    await says('E2B, sandbox provider', /Not kept\. With a key of yours, machines can be rented from E2B\./);
-    await signer.focus(`${provider} button:text-is("Add a sandbox provider")`);
-    await signer.keyboard.press('Enter');
-    await signer.waitForSelector(`${provider} form`);
-    assert.equal(await focused(), 'The E2B API key');
-    assert.equal(await signer.getAttribute(`${provider} input[aria-label="The E2B API key"]`, 'type'), 'password');
-    // The provider is said, and not asked: there is one.
-    assert.match(String(await signer.textContent(`${provider} form`)), /^Provider: E2B\./);
-    assert.equal(await signer.locator(`${provider} select`).count(), 0);
-
-    // WHAT IT COSTS IS BEFORE THE BUTTON: the five lines, in order, every
-    // one above Keep it.
-    const order = await signer.locator(`${provider} form`).evaluate((form) => {
-      const kids = [...form.children];
-      return { lines: kids.filter((k) => k.tagName === 'P').map((k) => k.textContent), keep: kids.findIndex((k) => k.textContent === 'Keep it'), at: kids.map((k) => k.textContent) };
-    });
-    const before = [...S.sandboxBefore('E2B')];
-    assert.deepEqual(order.lines.slice(-before.length), before);
-    assert.ok(before.every((line) => order.at.indexOf(line) < order.keep), 'what a sandbox provider costs is said after Keep');
-
-    // NOTHING IS SENT WITH NO TEMPLATE, and the key is not read to say so.
-    const vaultAsks = () => carried.filter((c) => c.path === 'POST /api/vault').length;
-    await signer.fill(`${provider} input[aria-label="The E2B API key"]`, E2B_KEY);
-    const asked = vaultAsks();
-    await signer.click(`${provider} button:text-is("Keep it")`);
-    await says('E2B, sandbox provider', /Add at least one template\. A machine is made from one\./);
-    assert.equal(vaultAsks(), asked, 'a sandbox provider with no template was sent');
-    assert.equal(await signer.inputValue(`${provider} input[aria-label="The E2B API key"]`), E2B_KEY, 'the key was thrown away for want of a template');
-
-    // A TEMPLATE, FROM THE KEYBOARD. An id the vault would drop is refused
-    // in a sentence; Enter in a template's field adds the template and does
-    // not keep the provider; and the keyboard is left on the next id.
-    const id = `${provider} input[aria-label="Template id, as E2B names it"]`;
-    const called = `${provider} input[aria-label="Name, optional"]`;
-    await signer.fill(id, 'two words');
-    await signer.press(id, 'Enter');
-    await says('E2B, sandbox provider', /A template id is letters, digits, dots, dashes and underscores/);
-    assert.equal(await signer.locator(`${provider} form li`).count(), 0);
-    await signer.fill(id, 'base');
-    await signer.fill(called, 'Base image');
-    await signer.press(called, 'Enter');
-    await signer.waitForSelector(`${provider} form li`);
-    assert.equal(await signer.textContent(`${provider} form li span`), 'Base image (base)');
-    assert.equal(await focused(), 'Template id, as E2B names it');
-    assert.equal(vaultAsks(), asked, 'Enter in a template’s field kept the provider');
-    await signer.fill(id, 'node.22-ci_x');
-    await signer.click(`${provider} button:text-is("Add the template")`);
-    assert.equal(await signer.locator(`${provider} form li`).count(), 2);
-    // And one is taken off the list again, by a button that says which.
-    await signer.click(`${provider} button[aria-label="Remove the template node.22-ci_x"]`);
-    assert.equal(await signer.locator(`${provider} form li`).count(), 1);
-
-    // AT A PHONE'S WIDTH, with the form open: nothing scrolls sideways, and
-    // everything pressed or typed into is 44px tall.
-    const fits = () => signer.evaluate(() => ({
-      sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      short: [...document.querySelectorAll('button, a.btn, label.check, input')].filter((e) => e instanceof HTMLElement && e.offsetParent !== null && !(e instanceof HTMLInputElement && e.type === 'checkbox'))
-        .filter((e) => e.getBoundingClientRect().height < 44).map((e) => e.textContent || e.getAttribute('aria-label')),
-    }));
+    // NO WAY TO KEEP ONE: the page offers no sandbox provider to add, and
+    // no Replace over the one kept. Its row says what it is and offers the
+    // one thing left to do about it.
+    const offered = await signer.$$eval('#items button', (bs) => bs.map((b) => b.textContent));
+    assert.ok(!offered.includes('Add a sandbox provider'), 'the page offers a sandbox provider to keep');
+    assert.ok(!offered.includes('Replace'), 'the page offers to replace a sandbox provider’s key');
+    assert.equal(await signer.locator('#items form').count(), 0);
+    const provider = rowOf('Sandbox provider key (e2b)');
+    await says('Sandbox provider key (e2b)', /Kept from before\. This release makes no machines at a sandbox provider, and gives this key to none\./);
+    assert.deepEqual(await signer.$$eval(`${provider} button`, (bs) => bs.map((b) => b.textContent)), ['Forget']);
+    assert.equal(await onPage(E2B_KEY), false, 'a kept key was read back onto the page');
     assert.deepEqual(await fits(), { sideways: 0, short: [] });
+    // FORGET asks once more, saying no machine is given it, and then the row
+    // is gone and the vault keeps a tombstone.
+    await signer.click(`${provider} button:text-is("Forget")`);
+    assert.match(String(await signer.textContent(`${provider} .step`)), /^Forget Sandbox provider key \(e2b\)\? No machine is given it now, so nothing stops\./);
+    await signer.click(`${provider} button:text-is("Forget it")`);
+    await signer.waitForFunction((title) => ![...document.querySelectorAll('#items .item h3')].some((h) => h.textContent === title), 'Sandbox provider key (e2b)', { timeout: 30_000 });
+    assert.equal(m.rows.get('v:42')?.items?.['sandbox:e2b']?.forgotten, true, 'the vault still keeps the key');
 
-    // A KEY THE VAULT REFUSES: its own sentence, on the row, the field
-    // emptied and the templates still there to try again with.
-    await signer.fill(`${provider} input[aria-label="The E2B API key"]`, 'too short');
-    await signer.click(`${provider} button:text-is("Keep it")`);
-    await says('E2B, sandbox provider', /That is not a provider’s API key: one is a single run of 16 or more letters, digits and punctuation, with no spaces/);
-    assert.equal(await signer.inputValue(`${provider} input[aria-label="The E2B API key"]`), '');
-    assert.equal(await signer.locator(`${provider} form li`).count(), 1);
-    // And with none typed, nothing is sent.
-    const refused = vaultAsks();
-    await signer.click(`${provider} button:text-is("Keep it")`);
-    await says('E2B, sandbox provider', /Enter the API key\./);
-    assert.equal(vaultAsks(), refused);
-
-    // KEPT: in the person's own vault, sealed, and nowhere on the page.
-    await signer.fill(`${provider} input[aria-label="The E2B API key"]`, E2B_KEY);
-    await signer.click(`${provider} button:text-is("Keep it")`);
-    await says('E2B, sandbox provider', /Kept since [\s\S]*Kept your E2B account’s key and templates\./);
-    assert.ok(m.rows.get('v:42')?.items?.['sandbox:e2b']?.sealed, 'the vault keeps no sandbox provider');
-    assert.equal(JSON.stringify([...m.rows]).includes(E2B_KEY), false, 'the vault keeps the key in the clear');
-    assert.equal(await onPage(E2B_KEY), false, 'the key is still on the page after it was kept');
-
-    // REPLACE is the form again, empty, and says nothing kept is shown.
-    await signer.click(`${provider} button:text-is("Replace")`);
-    await signer.waitForSelector(`${provider} form`);
-    assert.match(String(await signer.textContent(`${provider} form`)), /Nothing kept is shown\. Enter the key and every template again\./);
-    assert.equal(await signer.locator(`${provider} form li`).count(), 0);
-    assert.equal(await signer.inputValue(`${provider} input[aria-label="The E2B API key"]`), '');
-    await signer.click(`${provider} button:text-is("Replace")`);
-
-    // A MEMBER'S VAULT, opened from My team: no sandbox provider there, and
-    // the one key her engines name. Her OpenCode runs on OpenRouter, so no
-    // Copilot row is offered for it, and no row for a provider she is not on.
+    // A MEMBER'S VAULT, opened from My team: the one key her engines name.
+    // Her OpenCode runs on OpenRouter, so no Copilot row is offered for it,
+    // and no row for a provider she is not on.
     await signer.waitForSelector('#team-card:not([hidden])');
     await signer.click('#team .item:has(h3:text-is("Debbie")) button:text-is("Open its credentials")');
     await signer.waitForFunction(() => document.getElementById('vault-title')?.textContent === 'Debbie’s vault');
     const key = rowOf('OpenRouter API key');
     await says('OpenRouter API key', /Not kept\./);
     const titles = await signer.$$eval('#items .item h3', (hs) => hs.map((h) => h.textContent));
-    for (const absent of ['E2B, sandbox provider', 'Vercel AI Gateway API key', 'GitHub Copilot token', 'Codex sign-in']) assert.ok(!titles.includes(absent), `${absent} is offered in Debbie’s vault`);
+    for (const absent of ['Vercel AI Gateway API key', 'GitHub Copilot token', 'Codex sign-in']) assert.ok(!titles.includes(absent), `${absent} is offered in Debbie’s vault`);
     // No Test: the vault does not try a key.
     assert.equal(await signer.locator(`${key} button:text-is("Test")`).count(), 0);
 
@@ -1244,14 +1181,6 @@ test('in a browser: a sandbox provider is kept in a person’s own vault and an 
     assert.equal(await onPage(OPENROUTER_KEY), false, 'the key is still on the page after it was kept');
     assert.equal(await signer.locator(`${key} button:text-is("Test")`).count(), 0);
     assert.deepEqual(await fits(), { sideways: 0, short: [] });
-
-    // FORGET, back in his own vault, asks once more, and then it is not kept.
-    await signer.click('#vault-back');
-    await signer.waitForFunction(() => document.getElementById('vault-title')?.textContent === 'Your vault');
-    await signer.click(`${provider} button:text-is("Forget")`);
-    assert.match(String(await signer.textContent(`${provider} .step`)), /^Forget E2B, sandbox provider\?/);
-    await signer.click(`${provider} button:text-is("Forget it")`);
-    await says('E2B, sandbox provider', /Not kept\./);
 
     // WHAT /me CARRIED: neither key, and not whose vault either went to.
     const wire = JSON.stringify(carried);
