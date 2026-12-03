@@ -62,10 +62,8 @@ test('the soak is kept for them: every image carries its date in its name, and t
   // named for its day and an OPNsense release for its month, so each datasource
   // reads the date from the name and the ordinary soak applies. None is marked
   // timestamp-optional: that proposed a build the moment it appeared, red, and
-  // Renovate reported it as a repository problem on every run.
-  for (const rule of config.packageRules.filter((/** @type {any} */ r) => r.minimumReleaseAgeBehaviour === 'timestamp-optional')) {
-    assert.ok(!rule.matchDatasources?.some((/** @type {string} */ d) => d.startsWith('custom.')), 'timestamp-optional reaches a listing whose names carry a date');
-  }
+  // Renovate reported it as a repository problem on every run. Nothing else
+  // is either, which test/renovate-pins.test.js holds for the whole config.
   for (const [name, current] of [['debian-cloud', `${DEBIAN_IMAGE.build}/`], ['ubuntu-cloud', `${UBUNTU_2404_IMAGE.build}/`], ['ubuntu-cloud', `${UBUNTU_2604_IMAGE.build}/`], ['opnsense', `OPNsense-${OPNSENSE_IMAGE.release}-nano-amd64.img.bz2`]]) {
     const transform = config.customDatasources[name].transformTemplates?.[0] ?? '';
     assert.match(transform, /"releaseTimestamp":/, `custom.${name} gives Renovate no date, so it would never propose a build`);

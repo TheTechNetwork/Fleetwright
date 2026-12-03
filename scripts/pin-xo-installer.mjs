@@ -5,11 +5,13 @@
 //   node scripts/pin-xo-installer.mjs
 //
 // Renovate moves `commit` to the head of the fork's master (renovate.json,
-// git-refs); this writes `base` for that commit and the SHA-256 of each file
-// the deploy reads from it, every one fetched at that commit. A file that is
-// gone or bigger than the deploy takes is refused, and so is a commit younger
-// than three days: git-refs carries no dates, so the soak renovate.json keeps
-// for everything else is kept here, from the commit's own date. Set
+// github-digest); this writes `base` for that commit and the SHA-256 of each
+// file the deploy reads from it, every one fetched at that commit. A file that
+// is gone or bigger than the deploy takes is refused, and so is a commit
+// younger than three days. Renovate already holds the update that long,
+// dating the commit through github-digest, so its pull request should never
+// meet this refusal; it is the second line, from the commit's own date, for a
+// pull request opened some other way or a Renovate that did not wait. Set
 // GITHUB_TOKEN to ask GitHub for it past the anonymous rate limit.
 
 import { createHash } from 'node:crypto';

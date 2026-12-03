@@ -262,8 +262,8 @@ pins itself*).
 | Edge router image | `EDGE_IMAGE` in `src/fleet/host/edge-router.js` | this repository's `edge-image/*` releases (github-releases) | `node scripts/pin-edge-image.mjs`: address, digest, sizes, the configuration's offset and the room plan, all from the release's own manifest, checked against its SHA256SUMS |
 | OPNsense nano image, the edge image's upstream | `OPNSENSE_IMAGE` in `edge-router.js` | OPNsense's mirror listing (`custom.opnsense`) | a person: the address, digest, sizes and the stock configuration's offset (the pull request says what), and `checked` set last; then the image is built for it by hand (`edge-image.yml`), and its release arrives as the row above |
 | Xen guest agent | `GUEST_AGENT` in `vm-image.js` | GitLab releases | `node scripts/pin-guest-agent.mjs` |
-| Xen Orchestra installer | `INSTALLER` in `src/fleet/host/xo-deploy.js` | git-refs, the fork's master | `node scripts/pin-xo-installer.mjs`: `base` and every file's SHA-256 |
-| Homebrew's installer script, offered on a Mac with no Homebrew | `HOMEBREW_INSTALL_COMMIT` in `install/install.sh` | git-refs, `Homebrew/install` | `node scripts/pin-homebrew-install.mjs`: `HOMEBREW_INSTALL_SHA256`, the script's SHA-256 at that commit. brew itself is not pinned: the script clones it from upstream |
+| Xen Orchestra installer | `INSTALLER` in `src/fleet/host/xo-deploy.js` | github-digest, the fork's master | `node scripts/pin-xo-installer.mjs`: `base` and every file's SHA-256 |
+| Homebrew's installer script, offered on a Mac with no Homebrew | `HOMEBREW_INSTALL_COMMIT` in `install/install.sh` | github-digest, `Homebrew/install`'s main | `node scripts/pin-homebrew-install.mjs`: `HOMEBREW_INSTALL_SHA256`, the script's SHA-256 at that commit. brew itself is not pinned: the script clones it from upstream |
 | Node bundled in the deb | `install/deb/node.env` | node-version, LTS lines | checked against nodejs.org's SHASUMS256.txt when the deb is built |
 | Node and the JDK in CI | `node-version:`, `java-version:` in `.github/workflows/` | node-version, java-version | none |
 | Images CI runs | `docker run … debian:<n>` in workflows, `FROM` in each Containerfile | docker | none; tags by number, never codename |
@@ -275,11 +275,22 @@ pins itself*).
 
 **The soak, where a source has no dates.** A directory listing and git-refs
 carry no release dates, and Renovate holds an update with none back for good
-under `minimumReleaseAge`. Those few are proposed at once
-(`minimumReleaseAgeBehaviour: timestamp-optional`, matched to those datasources
-alone), and their pin scripts refuse a build or commit younger than three days,
-read from the vendor's own Last-Modified or the commit's date. So nothing
-reaches a machine sooner than anything else does.
+under `minimumReleaseAge`. So none of these is read from one as it stands: the
+cloud images' and OPNsense's datasources read the date out of the build's
+name, and the two installers follow their branch through `github-digest`,
+which dates the commit the branch points at. No update is let through
+undated (`minimumReleaseAgeBehaviour: timestamp-optional` appears nowhere, and
+`test/renovate-pins.test.js` keeps it that way), so Renovate itself opens no
+branch and no pull request until the build or commit is three days old; until
+then it is listed under the Dependency Dashboard's *Pending Status Checks*. A
+commit that lands inside the three days restarts the wait for the newer one,
+which is the one that would be pinned. The pin scripts check the age again,
+from the vendor's own checksum file or the commit's date, and refuse a younger
+one, as a second line.
+
+The installers were once read through git-refs and let through undated, which
+opened each pull request the moment upstream committed and left it red for
+three days while its script refused it (Homebrew's installer, #1944).
 
 **What changed, where a source has no notes.** Renovate's release notes come
 from a project's releases between two versions, and these sources have none to

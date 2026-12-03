@@ -14,9 +14,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 
 const read = (/** @type {string} */ p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const config = JSON.parse(read('renovate.json'));
+/** Every file in the repository a custom manager reads. */
+const READ = execFileSync('git', ['ls-files'], { cwd: new URL('..', import.meta.url), encoding: 'utf8' }).split('\n')
+  .filter((f) => f && config.customManagers.some((/** @type {any} */ m) => m.managerFilePatterns.some((/** @type {string} */ p) => new RegExp(p.slice(1, -1)).test(f))));
 const WORKFLOWS = readdirSync(new URL('../.github/workflows/', import.meta.url)).filter((f) => /\.ya?ml$/.test(f)).map((f) => `.github/workflows/${f}`);
 
 /** Every match Renovate's custom managers find in one file, with the manager's templates. @param {string} file */
@@ -28,8 +32,39 @@ function found(file) {
       datasource: x.groups?.datasource ?? m.datasourceTemplate,
       depName: x.groups?.depName ?? m.depNameTemplate,
       currentValue: x.groups?.currentValue,
+      ...(x.groups?.currentDigest ? { currentDigest: x.groups.currentDigest } : {}),
     }))));
 }
+
+test('no update is proposed inside its three-day soak, and none is held for want of a date', () => {
+  // ASKED FOR: Renovate should not open a pull request for an update that is
+  // still inside its soak. Homebrew's installer and the XO installer followed
+  // a branch through git-refs, which dates nothing, so they were marked
+  // timestamp-optional and proposed the moment upstream committed: #1944
+  // opened at once and sat red for three days while
+  // scripts/pin-homebrew-install.mjs refused it. A rule that lets an update
+  // through without a date is that pull request again.
+  /** @type {string[]} */
+  const optional = [];
+  (function walk(/** @type {any} */ node, /** @type {string} */ at) {
+    if (Array.isArray(node)) node.forEach((n, i) => walk(n, `${at}[${i}]`));
+    else if (node && typeof node === 'object') {
+      if (node.minimumReleaseAgeBehaviour === 'timestamp-optional') optional.push(`${at}: ${node.description ?? ''}`.slice(0, 120));
+      for (const [k, v] of Object.entries(node)) walk(v, `${at}.${k}`);
+    }
+  })(config, 'renovate.json');
+  assert.deepEqual(optional, [], 'these are proposed the moment they appear, soak or not');
+  assert.equal(config.minimumReleaseAge, '3 days');
+  // And with the soak required, a datasource that dates nothing is an update
+  // Renovate holds for good, listed under the Dependency Dashboard's pending
+  // checks and never proposed. git-refs and git-tags are the two Renovate's
+  // own table marks as carrying no release timestamp; a commit that follows a
+  // branch is read from github-digest instead, which dates it by the commit.
+  const undated = READ.flatMap((file) => found(file).filter((d) => ['git-refs', 'git-tags'].includes(d.datasource)).map((d) => `${file}: ${d.depName} (${d.datasource})`));
+  assert.deepEqual(undated, [], 'read from a datasource with no dates, so never proposed under the soak');
+  const branches = READ.flatMap((file) => found(file).filter((d) => d.currentDigest && !/^v?\d/.test(String(d.currentValue))).map((d) => [d.depName, d.datasource]));
+  assert.deepEqual(branches.sort(), [['homebrew-install', 'github-digest'], ['xo-installer', 'github-digest']]);
+});
 
 test('every exact node-version a workflow sets up is Renovate’s to move', () => {
   for (const file of WORKFLOWS) {

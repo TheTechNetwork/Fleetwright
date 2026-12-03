@@ -1,6 +1,6 @@
 // Homebrew's installer's pin, kept current by Renovate in two halves:
 // Renovate moves HOMEBREW_INSTALL_COMMIT in install/install.sh to the head of
-// Homebrew/install's main (git-refs), and scripts/pin-homebrew-install.mjs
+// Homebrew/install's main (github-digest), and scripts/pin-homebrew-install.mjs
 // writes the SHA-256 of install.sh at it, on a line naming the commit it
 // hashed (renovate.json's custom manager says why it cannot).
 //
@@ -27,15 +27,16 @@ test('Renovate can see Homebrew’s installer’s commit, and it is the one the 
   assert.equal(managers.length, 1, 'renovate.json does not read install/install.sh');
   const m = new RegExp(managers[0].matchStrings[0]).exec(SH);
   assert.ok(m?.groups, 'the custom manager matches nothing in install.sh');
-  assert.deepEqual([m.groups.datasource, m.groups.packageName, m.groups.currentValue], ['git-refs', `https://github.com/${REPOSITORY}`, 'main']);
+  assert.deepEqual([m.groups.datasource, m.groups.packageName, m.groups.currentValue], ['github-digest', REPOSITORY, 'main']);
   // Renovate writes the name into its commit subject; commitlint stops at 80.
   const subject = `chore(deps): update ${m.groups.depName} digest to ${m.groups.currentDigest.slice(0, 7)}`;
   assert.ok(subject.length <= 80, `Renovate's subject for the installer would be ${subject.length} characters: ${subject}`);
   assert.equal(m.groups.currentDigest, readPin(SH).commit, 'Renovate would move a commit the installer does not fetch');
   assert.match(SH, /\/Homebrew\/install\/\$HOMEBREW_INSTALL_COMMIT\/install\.sh"/, 'the installer fetches something other than the pinned commit');
-  // Proposed without a date, which git-refs never has; the script keeps the soak.
+  // Held for its soak by Renovate itself, which test/renovate-pins.test.js
+  // holds for every pin; the pull request says what pins it.
   const rule = config.packageRules.find((/** @type {any} */ r) => r.matchDepNames?.includes(m.groups?.depName));
-  assert.equal(rule?.minimumReleaseAgeBehaviour, 'timestamp-optional');
+  assert.deepEqual(rule?.matchDatasources, ['github-digest'], 'the rule for the installer\u2019s pull request does not reach it');
   assert.match(rule.prBodyNotes.join('\n'), /node scripts\/pin-homebrew-install\.mjs/);
   // What has to be read before a script that runs with an admin's sudo is
   // pinned: upstream's diff, linked, because no workflow reads it.

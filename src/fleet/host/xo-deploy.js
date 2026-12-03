@@ -98,14 +98,15 @@ import { resource } from '../../core/resources.js';
  * directory is the one thing it leaves out, so it is not fetched.
  *
  * KEPT CURRENT BY RENOVATE IN TWO HALVES, like the guest agent: Renovate moves
- * `commit` to the fork's master (renovate.json, git-refs), and
- * `node scripts/pin-xo-installer.mjs` writes `base` and each file's SHA-256
- * at that commit, once it is three days old. Until it has run, `base` names
- * another commit and test/pin-xo-installer.test.js fails naming the command.
+ * `commit` to the fork's master once that commit is three days old
+ * (renovate.json, github-digest), and `node scripts/pin-xo-installer.mjs`
+ * writes `base` and each file's SHA-256 at that commit, checking its age
+ * again. Until it has run, `base` names another commit and
+ * test/pin-xo-installer.test.js fails naming the command.
  */
 export const INSTALLER = Object.freeze({
   repository: '00o-sh/XenOrchestraInstallerUpdater',
-  // renovate: datasource=git-refs depName=xo-installer packageName=https://github.com/00o-sh/XenOrchestraInstallerUpdater branch=master
+  // renovate: datasource=github-digest depName=xo-installer packageName=00o-sh/XenOrchestraInstallerUpdater branch=master
   commit: '6030009a1d04fcb3ba6e11a3f4a74a8c10eba4e5',
   base: 'https://raw.githubusercontent.com/00o-sh/XenOrchestraInstallerUpdater/6030009a1d04fcb3ba6e11a3f4a74a8c10eba4e5/',
   files: Object.freeze({
