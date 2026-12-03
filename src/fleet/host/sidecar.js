@@ -229,6 +229,23 @@ function reportedList(state, key, known) {
 }
 
 /**
+ * A start's answer with the engines this box left out of a person's own list
+ * (Sidecar#ownEngines): in the sentence, and as `enginesLeftOut`, each as it
+ * travels in a list. A start that failed says nothing of them.
+ *
+ * @param {any} reply @param {Array<{ engine: string, model?: string }>} leftOut @param {string} box
+ */
+function withLeftOut(reply, leftOut, box) {
+  if (!reply || reply.ok !== true) return reply;
+  const words = enginesWords(leftOut).replace(/, then /g, ' or ');
+  return {
+    ...reply,
+    enginesLeftOut: leftOut.map((e) => encodeEngines([e])),
+    text: `${typeof reply.text === 'string' && reply.text ? `${reply.text} ` : ''}It runs without ${words}, which ${box} does not run.`,
+  };
+}
+
+/**
  * The facts out of a /api/state reply, shape-checked.
  *
  * Checked rather than spread, because this is the one place the sidecar
@@ -1186,6 +1203,19 @@ export class Sidecar {
     // member, with the list its signer signed. Cut here to what this box
     // runs, because the coordinator may not cut a signed list (#ownEngines).
     // Before the member checks, so a start naming both is refused for that.
+    //
+    // AND A START THAT NAMES NEITHER RUNS CLAUDE CODE. `memberEngines` is the
+    // fleet's to write (setBy fleet) and so in nothing the person signed: on
+    // a start with no member it would be the coordinator alone choosing which
+    // of the person's own sign-ins and paid keys their session runs on. So it
+    // is taken only from the signed `engines` (#ownEngines) and from a
+    // member's record, and here dropped.
+    if (intent.verb === 'start' && intent.params?.member === undefined && intent.params?.engines === undefined && intent.params?.memberEngines !== undefined) {
+      this.log.warn(`sidecar: start ${intent.id} from ${intent.actor ?? 'nobody'} names no member and no engines of its own, so the engines the fleet set on it are not run`);
+      const params = { ...intent.params };
+      delete params.memberEngines;
+      intent = { ...intent, params };
+    }
     if (intent.verb === 'start' && intent.params?.engines !== undefined) {
       const own = await this.#ownEngines(intent);
       if (!own.ok) {
@@ -1262,7 +1292,8 @@ export class Sidecar {
       this.log.info(`sidecar: ${intent.verb} ${intent.id} already handled — replaying the original reply`);
       return { ...was, replayed: true };
     }
-    const pending = this.#run(intent, verdict);
+    const leftOut = /** @type {any} */ (intent).enginesLeftOut;
+    const pending = leftOut ? this.#run(intent, verdict).then((r) => withLeftOut(r, leftOut, this.hostId)) : this.#run(intent, verdict);
     // WHAT IS REMEMBERED IS THE REPLY, EXCEPT AN ENGINE SIGN-IN'S, OF WHICH
     // NOTHING IS. The page and the code are for whoever asked, for as long as
     // they are of use, and ten minutes in this map is neither. And the rest
@@ -1605,6 +1636,16 @@ export class Sidecar {
     } catch {
       state = null;
     }
+    // CANNOT TELL IS NOT "CLAUDE CODE ALONE" (C-5). A hub that did not
+    // answer, or says it cannot tell (`engines: null`), is not a box known to
+    // run Claude Code and nothing else, and running the person's session on
+    // that guess would leave out engines it may run. Refused for a list that
+    // names more than Claude Code; a hub from before engines says nothing at
+    // all, and does run Claude Code alone.
+    const unknown = !state || state.engines === null;
+    if (unknown && asked.engines.some((e) => e.engine !== DEFAULT_ENGINE)) {
+      return { ok: false, code: 'cannot_tell', text: `${this.hostId} cannot tell right now which engines it runs, so it started nothing. Try again in a moment.` };
+    }
     const on = enginesOn(asked.engines, Array.isArray(state?.engines) ? state.engines : [DEFAULT_ENGINE], state?.apiProviders);
     if (!on.kept.length) {
       return {
@@ -1615,7 +1656,9 @@ export class Sidecar {
     if (on.dropped.length) this.log.info(`sidecar: start ${intent.id} runs without ${on.dropped.map((e) => e.engine).join(', ')}, which this box does not run`);
     const params = { ...intent.params, memberEngines: encodeEngines(on.kept) };
     delete params.engines;
-    return { ok: true, intent: { ...intent, params } };
+    // WHAT WAS LEFT OUT GOES BACK IN THE ANSWER (C-5), said and as data, so
+    // nobody reads a started session as running every engine they named.
+    return { ok: true, intent: { ...intent, params, ...(on.dropped.length ? { enginesLeftOut: on.dropped } : {}) } };
   }
 
   /**
