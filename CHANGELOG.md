@@ -72,7 +72,9 @@ when that version is cut.
   person now has a proxy of their own on a box, and the hosts Codex,
   Copilot, OpenRouter or Vercel AI Gateway need are added to the proxy of
   whoever runs them there and nobody else's. Nothing has to go in
-  `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` for them any more.
+  `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` for them any more. The box does not
+  remove the old shared proxy; once no session uses it, `podman rm -f
+  agent-egress-proxy` clears it.
 
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or

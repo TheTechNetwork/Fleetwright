@@ -80,8 +80,13 @@ in the words its turn ends with. The box holds none for the member: *"This
 machine holds no OpenRouter API key for this member. To keep one: this
 member's Credentials in the Fleetwright app, OpenRouter API key."* Or the
 provider is not one this machine offers, whatever the vault left there
-(`provider_off`), and the sentence names the provider and says where it is
-turned on. A box says what it holds and not what the vault keeps: a key
+(`provider_off`), in one of two sentences, by which of two things keeps it
+off. A machine admin turned it off: *"OpenRouter is turned off on this
+machine, so no session here runs on its API key. A machine admin turns it
+back on from this machine's page in the Fleetwright app."* Or the
+operator's list on the box leaves it out: *"The operator of this machine
+has not turned OpenRouter on, so no session here runs on its API key. It
+is turned on in FLEETWRIGHT_API_PROVIDERS on this machine."* A box says what it holds and not what the vault keeps: a key
 kept there that this box was not handed is the first sentence too.
 
 **A key is never said back.** How a turn ended is the engine's own words,
@@ -102,14 +107,17 @@ things narrow it:
 - **the machine's own setting**, from a phone: on the machine's page, under
   *Engines*, "OpenRouter" and "Vercel AI Gateway" sit under OpenCode, and
   a machine's admins turn each off or on (`boxengines`, whose `providers`
-  is the list turned off). Each row says "Runs here", "Not in this image",
-  "Turned off on this machine", "Needs sessions in a container" or
-  "Unknown", as the engines' rows do;
+  is the list turned off). Each row says "Runs here" or "Turned off on this
+  machine"; while OpenCode does not run, it says what OpenCode's row says
+  ("Not in this image", "Needs sessions in a container", "Unknown"), and
+  the one thing to press is on OpenCode's row;
 - **`FLEETWRIGHT_API_PROVIDERS`**, when it is set: on a published image it
   is now the list a box may offer, and a provider it leaves out is off.
 
 A box reports what is left as `health.apiProviders`, and what it turned off
-as `health.apiProvidersOff` (`[]` when nothing is). OpenCode itself still
+as `health.apiProvidersOff` (`[]` when nothing is, `null` when it cannot
+read its own setting). `apiProviders` is `[]` while the box cannot tell
+which engines it runs. OpenCode itself still
 needs an image that carries it and sessions in a container with the
 session's socket.
 
