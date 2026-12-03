@@ -2424,8 +2424,14 @@ struct Fleet {
     /// - Parameter readmit: additionally permits bringing back a host that was
     ///   revoked, so that undoing a removal is a decision somebody makes rather
     ///   than a side effect of holding a pin.
-    func mintHostPin(ephemeral: Bool = false, hostId: String? = nil, readmit: Bool = false) async throws -> MintedPin {
-        /// A dictionary rather than a struct because the two optional keys are
+    /// - Parameter runAs: the local account the machine is to run as (RunAs).
+    ///   Trimmed here, and left out of the request when blank: an absent key
+    ///   is today's behaviour, whoever runs the line. The coordinator checks
+    ///   the name again, and its refusal (400, or 409 where it has no install
+    ///   command to carry it) arrives with no code and its own sentence, which
+    ///   is what this throws.
+    func mintHostPin(ephemeral: Bool = false, hostId: String? = nil, readmit: Bool = false, runAs: String? = nil) async throws -> MintedPin {
+        /// A dictionary rather than a struct because the optional keys are
         /// omitted entirely when absent — sending `hostId: null` would bind the
         /// pin to nothing and read, on the wire, as somebody having meant to.
         var body: [String: Any] = ["kind": "host", "ephemeral": ephemeral]
@@ -2433,11 +2439,18 @@ struct Fleet {
             body["hostId"] = hostId
             body["readmit"] = readmit
         }
+        let account = RunAs.trimmed(runAs ?? "")
+        if !account.isEmpty { body["runAs"] = account }
         let data = try await post("/api/enroll", body: body)
-        struct Reply: Codable { let ok: Bool?; let code: String?; let text: String?; let install: String? }
+        struct Reply: Codable { let ok: Bool?; let code: String?; let text: String?; let install: String?; let runAs: String? }
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         guard let code = reply.code else { throw FleetError.message(reply.text ?? "Could not mint a pin.") }
-        return MintedPin(code: code, install: reply.install)
+        return MintedPin(
+            code: code,
+            install: reply.install,
+            runAs: reply.runAs,
+            accountDropped: RunAs.dropped(sent: account.isEmpty ? nil : account, echoed: reply.runAs)
+        )
     }
 
     /// A pin, and — when the coordinator publishes an installer — the one line
@@ -2445,9 +2458,16 @@ struct Fleet {
     /// on a coordinator that does not (its /install answers 404, so the line
     /// would too) and on an older coordinator that omits the field; the screen
     /// then shows the two-step form and nothing that would fail. C-5.
+    ///
+    /// `runAs` is the account the reply says the code carries, nil for none.
+    /// `accountDropped` is true when one was sent and the reply did not echo
+    /// it: an older coordinator, whose install line would run as whoever
+    /// pastes it, so the screen shows no install line (RunAs.dropped).
     struct MintedPin {
         let code: String
         let install: String?
+        let runAs: String?
+        let accountDropped: Bool
     }
 
     /// Remove a machine from the fleet. It is disconnected as well as revoked —
