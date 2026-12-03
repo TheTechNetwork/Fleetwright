@@ -43,12 +43,12 @@ class MachineEnginesTest {
         protocol = ENGINES_PROTOCOL,
     )
 
-    private fun rows(host: Fleet.FleetHost, switchable: Boolean = true) =
-        machineEngineRows(host, switchable).associateBy { it.id }
+    private fun rows(host: Fleet.FleetHost, switchable: Boolean = true, variant: String? = "minimal") =
+        machineEngineRows(host, variant, switchable).associateBy { it.id }
 
     @Test
     fun aMachineThatDidNotSayWhatItRunsIsUnknownOnEveryRow() {
-        val all = machineEngineRows(machine(engines = null), true)
+        val all = machineEngineRows(machine(engines = null), "minimal", true)
         assertEquals(listOf("claude-code", "codex", "opencode", "openrouter", "ai-gateway"), all.map { it.id })
         all.forEach { row ->
             assertEquals(MachineEngineWords.UNKNOWN, row.state)
@@ -93,6 +93,25 @@ class MachineEnginesTest {
         // The whole list, as the switch sends it.
         assertEquals("opencode,codex", turnedOffAfter(listOf("opencode"), "codex", on = false))
         assertEquals("", turnedOffAfter(listOf("opencode"), "opencode", on = true))
+    }
+
+    /**
+     * ON A CUSTOM IMAGE THE ENGINES ARE ITS OPERATOR'S SETTING, and the list
+     * turned off does not apply: no row has the machine's own switch, and
+     * one on the list that does not run says Turned off with nothing to
+     * press. The same with the image not said.
+     */
+    @Test
+    fun aCustomImageHasNoEngineSwitch() {
+        val host = machine(engines = listOf("claude-code", "codex"), image = null, off = listOf("opencode"))
+        for (variant in listOf("ghcr.io/example/own-image", null)) {
+            val got = rows(host, variant = variant)
+            assertEquals(MachineEngineWords.RUNS to null, got.getValue("codex").let { it.state to it.on })
+            assertEquals(MachineEngineWords.TURNED_OFF to null, got.getValue("opencode").let { it.state to it.on })
+        }
+        // And on a published image the same machine has both switches.
+        assertEquals(true, rows(host, variant = "engines").getValue("codex").on)
+        assertEquals(false, rows(host, variant = "engines").getValue("opencode").on)
     }
 
     @Test

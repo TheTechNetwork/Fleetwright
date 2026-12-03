@@ -84,6 +84,11 @@ test('Android: a machine’s Engines section says one word a row, Unknown where 
   // (with its switch at off), runs here (with its switch only where the
   // machine says what is off), no container, not in this image (the one row
   // that may offer the image), and what is left: turned off, with no switch.
+  // THE MACHINE'S OWN SWITCH ONLY ON A PUBLISHED IMAGE: on a custom one the
+  // engines are its operator's setting and the list turned off does not
+  // apply, so nothing below may read it there.
+  has(rows, /val (\w+) = variant != null && sessionImageWord\(variant\) != null\s*val (\w+) = host\.enginesOff\.takeIf \{ \1 \}/, 'Android draws the machine’s own engine switch on a custom image');
+  assert.equal((rows.match(/host\.enginesOff/g) ?? []).length, 1, 'Android reads what a machine turned off past the published-image gate');
   has(rows, new RegExp([
     'id == ENGINE_DEFAULT -> \\w+\\(id, name, \\w+\\.RUNS\\)',
     '(\\w+) != null && id in \\1 -> \\w+\\(id, name, \\w+\\.TURNED_OFF, on = false\\)',

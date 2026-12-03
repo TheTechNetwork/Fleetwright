@@ -393,17 +393,26 @@ internal data class MachineEngineRow(
  * A PROVIDER FOLLOWS OPENCODE: where OpenCode does not run, a provider says
  * why OpenCode does not, with no switch and no button of its own.
  *
+ * THE MACHINE'S OWN ENGINE SWITCH IS FOR A PUBLISHED IMAGE ONLY, one of
+ * [SESSION_IMAGES] by [variant]. On a custom image the engines are its
+ * operator's setting and the list turned off does not apply, so an engine
+ * there that does not run says "Turned off on this machine", with no
+ * switch, as one its operator's setting narrowed does. An image not yet
+ * said (null) is treated the same: a switch that might do nothing is not
+ * drawn (C-2).
+ *
  * [imageSwitchable] is whether this person may switch the machine's image
  * to the one with engines, which is when "Use the image with engines" is
  * offered on a row whose only want is the image.
  */
-internal fun machineEngineRows(host: Fleet.FleetHost, imageSwitchable: Boolean): List<MachineEngineRow> {
+internal fun machineEngineRows(host: Fleet.FleetHost, variant: String?, imageSwitchable: Boolean): List<MachineEngineRow> {
     val runs = host.engines
     if (runs == null) {
         return ENGINE_IDS.map { MachineEngineRow(it, engineName(it), MachineEngineWords.UNKNOWN) } +
             API_PROVIDERS.map { MachineEngineRow(it.id, it.says, MachineEngineWords.UNKNOWN, provider = true) }
     }
-    val off = host.enginesOff
+    val published = variant != null && sessionImageWord(variant) != null
+    val off = host.enginesOff.takeIf { published }
     val engines = ENGINE_IDS.map { id ->
         val name = engineName(id)
         when {
@@ -539,7 +548,7 @@ internal fun MachineEngines(
     setProvidersOff: (String) -> Unit,
     useImage: (String) -> Unit,
 ) {
-    val rows = machineEngineRows(host, imageSwitchable)
+    val rows = machineEngineRows(host, variant, imageSwitchable)
     // ONE BUTTON FOR THE IMAGE, under the first row that wants it: Codex and
     // OpenCode want the same image, and two buttons would do one thing.
     val imageRow = rows.firstOrNull { it.useImage }?.id
