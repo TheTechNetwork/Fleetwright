@@ -215,12 +215,47 @@ const edit = (f, from, to) =>
     git('commit', '-qam', f);
   };
 
+/**
+ * One commit changing the first line of a real file that `find` picks. The
+ * real installer and workflow move under these cases (#1952 rewrote the very
+ * `# renovate:` line the first case changes), so a case names the KIND of
+ * line it changes, never its wording.
+ *
+ * @param {string} f
+ * @param {(lines: string[]) => number} find  the line's index, or -1
+ * @param {(line: string, next: string) => string} to  its replacement, which may add lines after it
+ */
+const editLine = (f, find, to) =>
+  (/** @type {(...a: string[]) => string} */ git, /** @type {(f: string, s: string) => void} */ write) => {
+    const lines = readFileSync(path.join(git('rev-parse', '--show-toplevel'), f), 'utf8').split('\n');
+    const i = find(lines);
+    assert.ok(i >= 0, `${f} has no line of the kind this case changes`);
+    const changed = to(lines[i], lines[i + 1] ?? '');
+    assert.notEqual(changed, lines[i]);
+    lines[i] = changed;
+    write(f, lines.join('\n'));
+    git('commit', '-qam', f);
+  };
+/** The first line `re` matches. @param {RegExp} re */
+const first = (re) => (/** @type {string[]} */ lines) => lines.findIndex((l) => re.test(l));
+/** The first line `re` matches inside the block scalar that opens on the first line `opener` matches. @param {RegExp} opener @param {RegExp} re */
+const inBlock = (opener, re) => (/** @type {string[]} */ lines) => {
+  const at = lines.findIndex((l) => opener.test(l));
+  const indent = (/** @type {string} */ l) => l.length - l.trimStart().length;
+  for (let i = at + 1; at >= 0 && i < lines.length && (lines[i].trim() === '' || indent(lines[i]) > indent(lines[at])); i++) {
+    if (re.test(lines[i])) return i;
+  }
+  return -1;
+};
+/** One character different: the last. @param {string} l */
+const oneChar = (l) => l.slice(0, -1) + (l.endsWith('x') ? 'y' : 'x');
+
 /** @type {Array<[string, Parameters<typeof decide>[0], 'true' | 'false']>} */
 const CASES = [
   // THE ONE THAT WAITED HOURS: #1952, one `# renovate:` comment in the installer.
   ['a `# renovate:` comment in install.sh, as #1952 changed it',
-    { change: edit('install/install.sh', '# renovate: datasource=git-refs depName=homebrew-install ', '# renovate: datasource=git-refs depName=homebrew-install  ') }, 'false'],
-  ['a code line in install.sh', { change: edit('install/install.sh', 'set -euo pipefail\n', 'set -eu\n') }, 'true'],
+    { change: editLine('install/install.sh', first(/^# renovate: /), oneChar) }, 'false'],
+  ['a code line in install.sh', { change: editLine('install/install.sh', first(/^set -[a-z]/), (l) => l.replace(/^set -/, 'set -x')) }, 'true'],
   ['a comment added to a shell script', { change: edit('install/fixture.sh', 'set -eu\n', '# And why it stops on an error.\nset -eu\n') }, 'false'],
   // Line one's `#!` picks what runs the file.
   ['the shebang', { change: edit('install/fixture.sh', '#!/bin/sh\n', '#!/bin/bash\n') }, 'true'],
@@ -242,13 +277,13 @@ const CASES = [
   }, 'true'],
   ['a `//` line inside a template literal', { change: edit('src/core/update.js', '// a line of the text this returns', '// a line of the text') }, 'true'],
   ['a `//` comment in a script found by its node shebang', { change: edit('bin/fleetwright', '// The CLI.', '// The command line.') }, 'false'],
-  ['a comment of this workflow', { change: edit('.github/workflows/mac-host.yml', 'and thrown away afterwards.', 'and thrown away after.') }, 'false'],
+  ['a comment of this workflow', { change: editLine('.github/workflows/mac-host.yml', first(/^# \S/), oneChar) }, 'false'],
   ['a comment in one of this workflow\'s run: scripts', {
-    change: edit('.github/workflows/mac-host.yml', '# -E and a plain `|`: `\\|` in a basic pattern is a GNU extension,', '# -E and a plain `|`: `\\|` in a basic regex is a GNU extension,'),
+    change: editLine('.github/workflows/mac-host.yml', inBlock(/^\s*(- )?run: \|$/, /^\s*# \S/), oneChar),
   }, 'false'],
-  ['a setting of this workflow', { change: edit('.github/workflows/mac-host.yml', 'timeout-minutes: 30', 'timeout-minutes: 31') }, 'true'],
+  ['a setting of this workflow', { change: editLine('.github/workflows/mac-host.yml', first(/^\s+timeout-minutes: \d+$/), (l) => l.replace(/\d+$/, (n) => String(Number(n) + 1))) }, 'true'],
   ['a `#` line inside a heredoc in one of this workflow\'s run: scripts', {
-    change: edit('.github/workflows/mac-host.yml', "          import fs from 'node:fs';\n", "          import fs from 'node:fs';\n          # not JavaScript\n"),
+    change: editLine('.github/workflows/mac-host.yml', first(/<<'\w+'/), (l, next) => `${l}\n${/^\s*/.exec(next)?.[0]}# not part of the script`),
   }, 'true'],
   ['an added file', { change: (git, write) => { write('install/new.sh', '# only a comment\n'); git('add', '-A'); git('commit', '-qm', 'add'); } }, 'true'],
   ['a deleted file', { change: (git) => { git('rm', '-q', 'install/fixture.sh'); git('commit', '-qm', 'rm'); } }, 'true'],
