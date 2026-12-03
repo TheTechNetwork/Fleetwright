@@ -19,6 +19,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
+import { load } from 'js-yaml';
 
 const DIR = 'test/fixtures/parity';
 const read = (/** @type {string} */ f) => JSON.parse(readFileSync(`${DIR}/${f}`, 'utf8'));
@@ -153,5 +154,38 @@ test('both app workflows run when a parity fixture changes', () => {
       `${wf} does not trigger on test/fixtures/parity/** — a change to the shared table\n` +
         '    would skip the app tests that consume it, which is the whole bug this fixture is for',
     );
+  }
+});
+
+// THE NARROWED RUN, and the reader it could leave out.
+//
+// When only this table changes, ios.yml runs only the Swift test classes that
+// read it (`-only-testing`, on a plain iPhone rather than the Duo), and the
+// list of them is written in the workflow. A new fixture test whose class is
+// not on that list would be skipped by exactly the run that changes its
+// fixture, and the run would still be green — the same shape as the routing
+// trap above, one level down. So every test file that opens the bundle's
+// parity folder has its classes on the list, and every name on the list is
+// such a class, so a renamed one is not left running nothing.
+// (test/ios-changes.test.js runs the job that decides a run is narrowed.)
+test('the iOS run for a table-only change runs every Swift test that reads the table', () => {
+  const ios = /** @type {any} */ (load(readFileSync('.github/workflows/ios.yml', 'utf8')));
+  const step = ios.jobs.build.steps.find((/** @type {any} */ s) => s.name === 'Unit tests');
+  const listed = String(step?.env?.PARITY_TESTS ?? '').split(/\s+/).filter(Boolean);
+  assert.ok(listed.length, 'ios.yml names no PARITY_TESTS for a table-only run');
+
+  const TESTS = 'apps/ios/FleetwrightTests';
+  const readers = readdirSync(TESTS)
+    .filter((f) => f.endsWith('.swift'))
+    .map((f) => readFileSync(`${TESTS}/${f}`, 'utf8'))
+    .filter((src) => /subdirectory:\s*"parity"/.test(src))
+    .flatMap((src) => [...src.matchAll(/^\s*(?:final\s+)?class\s+(\w+)\s*:\s*XCTestCase\b/gm)].map((m) => m[1]));
+  assert.ok(readers.length >= 8, `only ${readers.length} Swift test classes read the parity table — did the bundle path change?`);
+
+  for (const name of readers) {
+    assert.ok(listed.includes(name), `${name} reads test/fixtures/parity but ios.yml's PARITY_TESTS does not run it on a table-only change`);
+  }
+  for (const name of listed) {
+    assert.ok(readers.includes(name), `ios.yml's PARITY_TESTS names ${name}, which is not a Swift test class that reads the table`);
   }
 });
