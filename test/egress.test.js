@@ -373,8 +373,9 @@ test('restoring a person’s sessions at boot starts their proxy once, with ever
   const { SessionManager } = await import('../src/core/sessions.js');
   const s = stubPodman(t);
   const cfg = s.cfg({
-    sandbox: true, sandboxHookSocket: false, claudeBin: 'claude', remoteControl: false, skipPermissions: true,
-    sandboxImage: 'localhost/fleetwright-session:latest', sandboxMemory: '1g', sandboxCpus: '1', sandboxPidsLimit: '64', sandboxExtraArgs: [], sandboxUserns: 'nomap',
+    // On the image with the engines, so both of Eli's are run here.
+    sandbox: true, sandboxHookSocket: true, sandboxHookSocketDir: path.join(s.dir, 'sockets'), claudeBin: 'claude', remoteControl: false, skipPermissions: true,
+    sandboxImage: 'ghcr.io/thetechnetwork/fleetwright-session:engines', sandboxImagePinned: false, engines: [], apiProviders: [], sandboxMemory: '1g', sandboxCpus: '1', sandboxPidsLimit: '64', sandboxExtraArgs: [], sandboxUserns: 'nomap',
     workdir: s.dir, maxSessions: 8,
   });
   const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
@@ -444,4 +445,52 @@ test('the hosts a caller gives as a function are worked out at that person’s t
   await first;
   const r = await second;
   assert.ok(r.hosts?.includes('chatgpt.com'), String(r.hosts));
+});
+
+/** A session manager on the stub podman, on the engines image, with room whatever this machine's load. @param {import('node:test').TestContext} t @param {Record<string, any>} [over] */
+function engineBox(t, over = {}) {
+  const s = stubPodman(t);
+  const cfg = s.cfg({
+    sandbox: true, sandboxHookSocket: true, sandboxHookSocketDir: path.join(s.dir, 'sockets'), claudeBin: 'claude', remoteControl: false, skipPermissions: true,
+    sandboxImage: 'ghcr.io/thetechnetwork/fleetwright-session:engines', sandboxImagePinned: false, engines: [], apiProviders: [],
+    sandboxMemory: '1g', sandboxCpus: '1', sandboxPidsLimit: '64', sandboxExtraArgs: [], sandboxUserns: 'nomap', sandboxEgress: 'open',
+    workdir: s.dir, maxSessions: 8, ...over,
+  });
+  return { s, cfg };
+}
+/** The `podman run -it` a session's pane was launched with, once tmux has run it. @param {{ calls: () => string[] }} s @param {string} name */
+async function launched(s, name) {
+  for (let i = 0; i < 200; i++) {
+    const line = s.calls().find((c) => c.startsWith('run -it') && c.includes(`--name agent-${name} `));
+    if (line) return line;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return assert.fail(`agent-${name} was never launched: ${s.calls().join(' | ')}`);
+}
+
+// RESTORED AT BOOT ON THE ENGINE IT WAS ON (protocol 25). Restore built its
+// own command with no engine, so a Codex session came back as Claude Code,
+// on nobody's engine home and past the check that the engine still runs.
+test('a session restored at boot comes back on its own engine and its owner’s own home, or not at all, and says why', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const { s, cfg } = engineBox(t);
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const name = `a2e${process.pid}`;
+  const rec = { status: 'stopped', resumeOnBoot: true, cwd: s.dir, uuid: '00000000-0000-4000-8000-000000000011', createdBy: 'fleet:eli@example.com', engines: [{ engine: 'claude-code' }, { engine: 'codex' }], engineAt: 1, createdAt: 1 };
+  registry.upsert(name, rec);
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  await sm.restore();
+  const line = await launched(s, name);
+  assert.match(line, / fleetwright-engine --engine codex/);
+  assert.match(line, new RegExp(`-v fw-engine-own\\.${ownerTag('eli@example.com')}:/engine-home `));
+
+  // Turned off since: not restored, and the session says why.
+  writeFileSync(path.join(cfg.stateDir, 'engines-off'), 'codex\n');
+  registry.upsert(`${name}b`, { ...rec, uuid: '00000000-0000-4000-8000-000000000012', createdAt: 2 });
+  await sm.restore();
+  assert.deepEqual([registry.get(`${name}b`)?.status, registry.get(`${name}b`)?.detail],
+    ['error', `restore failed: "${name}b" runs on Codex, and this machine does not run Codex: a machine admin turned it off, and turns it back on from the machine’s page in the Fleetwright app.`]);
+  assert.ok(!s.calls().some((c) => c.includes(`--name agent-${name}b `)), 'nothing was launched in its place');
 });

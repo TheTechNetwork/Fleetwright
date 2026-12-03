@@ -636,6 +636,29 @@ export class SessionManager {
   }
 
   /**
+   * Why a session's engine is not run on this box now, as a sentence, or
+   * null when it is (or the session is Claude Code's). The one check a
+   * launch, a resume, a hand-on and a restore at boot all make, so none of
+   * them runs an engine the box has turned off, or runs Claude Code in its
+   * place without saying so.
+   *
+   * @param {string} name @param {{ engine: string, model?: string }|null} engine
+   * @returns {string|null}
+   */
+  #notRun(name, engine) {
+    if (!engine || engine.engine === DEFAULT_ENGINE) return null;
+    const off = whyNotRun(this.cfg, engine.engine);
+    const says = ENGINES[/** @type {keyof typeof ENGINES} */ (engine.engine)]?.says ?? engine.engine;
+    if (off !== null) return `"${name}" runs on ${says}, and this machine does not run ${says}${off}.`;
+    const provider = providerOf(engine);
+    if (provider && !boxApiProviders(this.cfg).includes(provider)) {
+      const p = API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].says;
+      return `"${name}" runs on ${says} on its ${p} API key, and this machine does not offer ${p} now.`;
+    }
+    return null;
+  }
+
+  /**
    * The hosts one owner's engines reach (protocol/engines.js hostsFor): those
    * of every session of theirs running on this box, and `also`, the one
    * being started or resumed. What their proxy's list carries beside
@@ -676,16 +699,8 @@ export class SessionManager {
     // began (engine-box.js): a resume or a hand-on would run it all the same,
     // on a sign-in or a paid key the box now says it does not use. A start
     // was refused before this (start); a resume is refused here, in words.
-    if (engine && engine.engine !== DEFAULT_ENGINE) {
-      const off = whyNotRun(this.cfg, engine.engine);
-      const provider = providerOf(engine);
-      const says = ENGINES[/** @type {keyof typeof ENGINES} */ (engine.engine)]?.says ?? engine.engine;
-      if (off !== null) return { ok: false, message: `"${name}" runs on ${says}, and this machine does not run ${says}${off}. Nothing was ${verb}.` };
-      if (provider && !boxApiProviders(this.cfg).includes(provider)) {
-        const p = API_PROVIDERS[/** @type {keyof typeof API_PROVIDERS} */ (provider)].says;
-        return { ok: false, message: `"${name}" runs on ${says} on its ${p} API key, and this machine does not offer ${p} now. Nothing was ${verb}.` };
-      }
-    }
+    const refused = this.#notRun(name, engine);
+    if (refused) return { ok: false, message: `${refused} Nothing was ${verb}.` };
     const runsClaude = !engine || engine.engine === DEFAULT_ENGINE;
     // What the session was first asked, kept in memory for as long as a
     // later engine might have to be told it. Never on the record.
@@ -1753,6 +1768,16 @@ export class SessionManager {
         // one restored, so their proxy was replaced once a session and each
         // replacement cut the tunnels of the ones restored before it.
         const theirs = candidates.filter((c) => ownerTag(c.createdBy ?? null) === ownerTag(rec.createdBy ?? null)).flatMap((c) => c.engines ?? []);
+        // THE ENGINE IT WAS ON, as a resume would launch it: never Claude Code
+        // in its place without a word, and not at all when this box no
+        // longer runs it, which is said on the session as a failed restore is.
+        const engine = rec.engines?.[rec.engineAt ?? 0] ?? null;
+        const refused = this.#notRun(rec.name, engine);
+        if (refused) {
+          this.registry.upsert(rec.name, { status: 'error', resumeOnBoot: false, detail: `restore failed: ${refused}` });
+          skipped.push({ name: rec.name, why: refused });
+          continue;
+        }
         const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null, { hosts: () => this.#engineHosts(rec.createdBy ?? null, theirs) }) : null;
         if (way && !way.ok) {
           this.registry.upsert(rec.name, { status: 'error', resumeOnBoot: false, detail: `restore failed: ${way.message}` });
@@ -1769,6 +1794,9 @@ export class SessionManager {
           hookSocket: await this.#ensureHookSocket(rec.name),
           owner: rec.createdBy ?? null,
           egress: way,
+          engine,
+          // A session as nobody's member on its owner's own engine home, as a launch puts it.
+          ownEngines: !rec.member,
           remoteControl: onRunner(this.cfg) || this.noRemoteControl.has(rec.name) ? false : null,
         });
         this.#newLife(rec.name);
