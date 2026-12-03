@@ -35,7 +35,7 @@ import { ENGINES, DEFAULT_ENGINE, HANDS_ON, API_PROVIDERS, enginesOn, hostsFor, 
 import { signinOwnerOf } from './engine-signin.js';
 import { boxEngines, boxApiProviders, whyNotRun, nextEngine, handoffNote, continuationMessage, HANDOFF_FILE, HANDOFF_TAIL } from './engine-box.js';
 import { writeFile, checkoutFacts, commitHandoff } from './files.js';
-import { SOCKET_FILE } from './hook-socket.js';
+import { SOCKET_FILE, FleetAsks } from './hook-socket.js';
 import { ContextReader, cleanTranscriptPath } from './context-usage.js';
 import { SpentReader } from './spent.js';
 import { emailFromActor, normaliseEmail, ownerTag } from './accounts.js';
@@ -94,6 +94,13 @@ export class SessionManager {
     // Optional: an unsandboxed deployment does not need one, and the fleet
     // sidecar can supply its own.
     this.hooks = hooks;
+    // WHERE A SESSION'S ASK TO THE FLEET WAITS for the sidecar to collect it
+    // (hook-socket.js FleetAsks; docs/session-trees.md), judged by the
+    // session's record and nothing it says. Handed to the socket server here
+    // rather than where that is made, because these records are this
+    // manager's; and read by the sidecar's route (http.js).
+    this.fleetAsks = new FleetAsks({ record: (n) => this.registry.get(n) });
+    if (hooks) hooks.fleetAsks = this.fleetAsks;
     // What each running session is doing, as its own CLI reported over the
     // hook socket — see src/core/activity.js. Runtime state, not a record:
     // it belongs to one life of a container and is dropped on every launch
@@ -381,7 +388,7 @@ export class SessionManager {
 
   /**
    * Start a brand-new session.
-   * @param {{ name?: string|null, cwd?: string|null, actor?: string|null, skipPermissions?: boolean|null, title?: string|null, brief?: string|null, profile?: string|null, secret?: string|null, task?: string|null, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, onRecord?: Record<string, string|null>|null }} opts
+   * @param {{ name?: string|null, cwd?: string|null, actor?: string|null, skipPermissions?: boolean|null, title?: string|null, brief?: string|null, profile?: string|null, secret?: string|null, task?: string|null, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, onRecord?: Record<string, string|number|null>|null }} opts
    *   `task` is the session's first message in words (protocol v7); either it or `profile`
    *   skipPermissions overrides FLEETWRIGHT_SKIP_PERMISSIONS for this session
    *   only, and is remembered so every later resume runs the same way.
@@ -686,7 +693,7 @@ export class SessionManager {
   }
 
   /**
-   * @param {{ name: string, cwd: string, actor: string|null, resumeUuid: string|null, verb: string, choice?: 'summary'|'full'|null, skipPermissions?: boolean|null , title?: string|null, brief?: string|null, prompt?: string|null, profile?: string|null, secret?: string|null, tasked?: boolean, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, engineAt?: number, handedOn?: boolean, onRecord?: Record<string, string|null>|null }} opts
+   * @param {{ name: string, cwd: string, actor: string|null, resumeUuid: string|null, verb: string, choice?: 'summary'|'full'|null, skipPermissions?: boolean|null , title?: string|null, brief?: string|null, prompt?: string|null, profile?: string|null, secret?: string|null, tasked?: boolean, archive?: string|null, boxSecrets?: boolean|null, engines?: Array<{ engine: string, model?: string }>|null, engineAt?: number, handedOn?: boolean, onRecord?: Record<string, string|number|null>|null }} opts
    *   `engines` and `engineAt` are the member's engines and which one this pane runs (docs/engines.md);
    *   `handedOn` is a launch that takes over from an engine that stopped;
    *   `onRecord` is what a fresh start's caller has for the record (see start)
@@ -826,6 +833,9 @@ export class SessionManager {
         owner,
         // And which network it joins: its owner's, nobody else's (G9).
         egress,
+        // And, in a tree, the tool it asks the fleet with (docs/session-trees.md):
+        // off the record a resume keeps, or what a fresh start is writing.
+        tree: typeof onRecord?.tree === 'string' ? onRecord.tree : (this.registry.get(name)?.tree ?? null),
       });
       // A new life of the container: whatever the CLI last said belongs to the
       // old one, and the pane is the only witness until it speaks again.
@@ -1817,6 +1827,8 @@ export class SessionManager {
           engine,
           // A session as nobody's member on its owner's own engine home, as a launch puts it.
           ownEngines: !rec.member,
+          // And in a tree, its tool, as a launch gives it.
+          tree: rec.tree ?? null,
           remoteControl: onRunner(this.cfg) || this.noRemoteControl.has(rec.name) ? false : null,
         });
         this.#newLife(rec.name);

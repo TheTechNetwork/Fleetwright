@@ -12,6 +12,8 @@
 //   POST /api/renew-providers      {secrets}  → {ok, results}
 //   POST /api/runner-login         {email, login, token} → {ok, text}
 //   GET  /api/session-port?name=…  (upgrade)  → one byte stream into a session
+//   GET  /api/session-asks?wait=…             → {ok, asks}  what sessions in a tree asked the fleet
+//   POST /api/session-asks         {id, answer} → {ok}
 //   GET  /healthz                             → {ok, host}
 //
 // Three things about that API are worth knowing before reading the sidecar,
@@ -67,6 +69,7 @@ export class HubError extends Error {
  * @property {any[]} [buttons]
  * @property {{ catalogue: any[], connected: any[] }} [connections]
  * @property {{ ok: boolean, account?: string, granted?: string[]|null, wants?: string[]|null, missing?: string[]|null, message: string }} [check]
+ * @property {string|null} [spawnEngines] `/boxengines`: what this box's admins set for sessions started by sessions, `""` none, null cannot tell
  * @property {string} [url] the sign-in page `/setuptoken` started
  * @property {{ epk: string, iv: string, ct: string }} [sealed] the token `/setuptoken` made, sealed to the asking phone's key
  * @property {Array<{ name: string, summary: string, chars: number }>} [profiles]
@@ -404,6 +407,34 @@ export class HubClient {
     const r = await this.#json('POST', '/api/engine-members', { members }, this.commandTimeoutMs, { allowStatus: [400, 404] });
     if (r.__status === 404) return { ok: false, gone: [], text: 'fleetwright here is older than forgetting a removed member’s engine sign-ins; update it' };
     return { ok: r.ok === true, gone: Array.isArray(r.gone) ? r.gone.map(String) : [], text: typeof r.text === 'string' ? r.text : '' };
+  }
+
+  /**
+   * What this box's sessions in a tree have asked of the fleet
+   * (docs/session-trees.md; hook-socket.js FleetAsks), at once when there is
+   * anything, else whatever arrives within `waitMs`. Null from a hub from
+   * before the route, which has no such sessions, or one that does not take
+   * this client's token for it (http.js: the sidecar's own token only).
+   *
+   * @param {number} waitMs  how long the hub may hold the request, at most 25 s
+   * @returns {Promise<any[]|null>}
+   */
+  async sessionAsks(waitMs) {
+    const r = await this.#json('GET', `/api/session-asks?wait=${Math.max(0, Math.floor(waitMs))}`, null, waitMs + this.readTimeoutMs, { allowStatus: [403, 404] });
+    if (r.__status === 404 || r.__status === 403) return null;
+    return Array.isArray(r.asks) ? r.asks : [];
+  }
+
+  /**
+   * The fleet's answer to one of them, for the hub to hand to the session
+   * that asked. False when nothing there waits on that id any longer.
+   *
+   * @param {string} id @param {Record<string, unknown>} answer
+   * @returns {Promise<boolean>}
+   */
+  async answerSessionAsk(id, answer) {
+    const r = await this.#json('POST', '/api/session-asks', { id, answer }, this.readTimeoutMs, { allowStatus: [404] });
+    return r.ok === true;
   }
 
   /** Liveness only. @returns {Promise<boolean>} */

@@ -13,6 +13,27 @@ import { CONTAINER_SOCKET_DIR, CONTAINER_SOCKET_PATH, LEGACY_CONTAINER_SOCKET_PA
 import { egressArgs } from './egress.js';
 import { engineHomeArgs } from './engine-home.js';
 import { ownerTag } from './accounts.js';
+import { resource } from './resources.js';
+
+/**
+ * The tool a session that may start sessions asks the fleet with
+ * (docs/session-trees.md): a standalone MCP server that talks to the
+ * session's own hook socket, shipped with the host (sandbox/, which the
+ * host release carries whole) and mounted read-only into that session's
+ * container alone. Not in the image: an image layer for one script would
+ * tie the feature to an image release, and a box's own copy is the one that
+ * matches the hub answering it.
+ */
+export const SESSION_FLEET_TOOL = resource('sandbox', 'session-fleet-mcp.mjs');
+/** Where it is inside the container. */
+export const CONTAINER_FLEET_TOOL = '/run/fleetwright/session-fleet-mcp.mjs';
+/**
+ * How Claude Code is told to run it, as one argument. `=` AND NOT A SPACE,
+ * because `--mcp-config` takes several values: written as two arguments it
+ * would take the session's first message, the last positional, as a second
+ * config, and the session would start with no task.
+ */
+export const FLEET_MCP_CONFIG = `--mcp-config=${JSON.stringify({ mcpServers: { fleet: { type: 'stdio', command: 'node', args: [CONTAINER_FLEET_TOOL] } } })}`;
 
 /** @typedef {import('./runner-login.js').RunnerAuth} RunnerAuth */
 
@@ -70,17 +91,25 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * Control and no resume, which are Claude Code's own, and the prompt after
  * `--` so it stays one argument whatever it begins with.
  *
+ * tree is the tree the session is in, when its person let it start sessions
+ * (docs/session-trees.md). A Claude Code pane in a container, with its hook
+ * socket, is then given the tool it asks the fleet with: the script mounted
+ * read-only and named in `--mcp-config`. Nowhere else: without the socket
+ * the tool has nothing to ask, and Codex and OpenCode get none this round.
+ *
  * @param {import('../config.js').Config} cfg
- * @param {{ name: string, resumeUuid?: string|null, skipPermissions?: boolean|null, remoteControl?: boolean|null, hookSocket?: boolean|null, prompt?: string|null, configDir?: string|null, runnerAuth?: RunnerAuth|null, owner?: string|null, egress?: import('./egress.js').EgressRoute|null, engine?: { engine: string, model?: string }|null, ownEngines?: boolean }} opts
+ * @param {{ name: string, resumeUuid?: string|null, skipPermissions?: boolean|null, remoteControl?: boolean|null, hookSocket?: boolean|null, prompt?: string|null, configDir?: string|null, runnerAuth?: RunnerAuth|null, owner?: string|null, egress?: import('./egress.js').EgressRoute|null, engine?: { engine: string, model?: string }|null, ownEngines?: boolean, tree?: string|null }} opts
  *   `owner` is whose session this is (an actor or an email), for the download cache it shares
  *   `ownEngines` is a session that runs as nobody's member, whose engine home is its owner's own (engine-home.js, ownEngineHomeVolume)
  */
-export function buildCommand(cfg, { name, resumeUuid = null, skipPermissions = null, remoteControl = null, hookSocket = null, prompt = null, configDir = null, runnerAuth = null, owner = null, egress = null, engine = null, ownEngines = false }) {
+export function buildCommand(cfg, { name, resumeUuid = null, skipPermissions = null, remoteControl = null, hookSocket = null, prompt = null, configDir = null, runnerAuth = null, owner = null, egress = null, engine = null, ownEngines = false, tree = null }) {
   const rc = remoteControl === null ? cfg.remoteControl : remoteControl;
   const skip = skipPermissions === null ? cfg.skipPermissions : skipPermissions;
   const runner = Boolean(engine && engine.engine !== 'claude-code');
+  const socket = hookSocket === null ? cfg.sandboxHookSocket : hookSocket;
+  const fleetTool = Boolean(cfg.sandbox && socket && !runner && typeof tree === 'string' && tree);
 
-  const argv = cfg.sandbox ? sandboxArgv(cfg, name, hookSocket === null ? cfg.sandboxHookSocket : hookSocket, owner, egress, runner, ownEngines) : [cfg.claudeBin];
+  const argv = cfg.sandbox ? sandboxArgv(cfg, name, socket, owner, egress, runner, ownEngines, fleetTool) : [cfg.claudeBin];
   if (runner && engine) {
     argv.push('fleetwright-engine', '--engine', engine.engine);
     if (engine.model) argv.push('--model', engine.model);
@@ -89,6 +118,7 @@ export function buildCommand(cfg, { name, resumeUuid = null, skipPermissions = n
   } else {
     if (cfg.sandbox) argv.push('claude');
     if (engine?.model) argv.push('--model', engine.model);
+    if (fleetTool) argv.push(FLEET_MCP_CONFIG);
     if (rc) argv.push('--remote-control', name);
     if (skip) argv.push('--dangerously-skip-permissions');
     if (resumeUuid) argv.push('--resume', resumeUuid);
@@ -155,8 +185,9 @@ export function buildCommand(cfg, { name, resumeUuid = null, skipPermissions = n
  * @param {import('./egress.js').EgressRoute|null} [egress]  the owner's route out, under an allowlist
  * @param {boolean} [runner]  whether the pane is an engine behind the runner, which reads its sign-in from its owner's engine home
  * @param {boolean} [ownEngines]  whether that home is the owner's own, for a session as nobody's member
+ * @param {boolean} [fleetTool]  whether to mount the tool a session in a tree asks the fleet with
  */
-function sandboxArgv(cfg, name, hookSocket, owner = null, egress = null, runner = false, ownEngines = false) {
+function sandboxArgv(cfg, name, hookSocket, owner = null, egress = null, runner = false, ownEngines = false, fleetTool = false) {
   const argv = [
     cfg.podmanBin, 'run', '-it',
     '--name', `agent-${name}`,
@@ -222,6 +253,9 @@ function sandboxArgv(cfg, name, hookSocket, owner = null, egress = null, runner 
       '-e', `AGENT_SESSION_HOOK_SOCKET=${CONTAINER_SOCKET_PATH}`,
     );
   }
+  // THE TOOL A SESSION IN A TREE ASKS THE FLEET WITH, read-only: the session
+  // runs it and cannot change what this box hands the next one.
+  if (fleetTool) argv.push('-v', `${SESSION_FLEET_TOOL}:${CONTAINER_FLEET_TOOL}:ro`);
 
   // Where it may reach: nothing, when the box is on an allowlist, except the
   // proxy on its owner's internal network — which is told to it here, because

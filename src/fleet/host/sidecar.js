@@ -78,6 +78,10 @@ import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES, API_PROVIDER_IDS, decodeEng
 import { composeTaskMessage, TASK_BRANCH_RE } from '../protocol/tasks.js';
 import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, mintRepoToken } from '../../core/repo-tokens.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
+import { TREE_ID_RE, signedEngines } from '../protocol/spawn.js';
+import { SpawnCount } from './spawn-count.js';
+import { FLEET_OPS, FLEET_WORDS, answerShape } from '../../core/hook-socket.js';
+import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
 
 /** @typedef {typeof import('../../log.js').log} Logger */
 
@@ -414,6 +418,13 @@ const OVERLOAD_LOAD_PER_CORE = 4;
 
 /** How long a decide frame waits for its `decided` answer before it is nothing (docs/decide-design.md, section A). */
 const DECIDE_ANSWER_MS = 10_000;
+/**
+ * How long a session's ask to the fleet waits for its answer
+ * (docs/session-trees.md): a start is answered once the child's box has
+ * answered, which can take a Remote Control check. Inside the hub's 130 s,
+ * so the words a session is told are these (H8).
+ */
+const SESSION_ANSWER_MS = 120_000;
 export class Sidecar {
   /**
    * @param {{
@@ -431,6 +442,7 @@ export class Sidecar {
    *   renewIntervalMs?: number,
    *   poolIntervalMs?: number,
    *   hubConfig?: any,
+   *   askPollMs?: number,
    *   fetchImpl?: typeof globalThis.fetch,
    *   watch?: boolean,
    *   updates?: (() => { appBehind: number|null, system: string|null, rebootRequired: boolean|null, release?: any, appPending?: boolean|null, grants?: { upgrades: boolean, reboot: boolean }|null, incomplete?: string|null })|null,
@@ -511,6 +523,9 @@ export class Sidecar {
     // whether it opens the public web. From this box's own env file and
     // nothing the coordinator sends. Null opens neither.
     browse = null,
+    // How long one collection of this box's sessions' asks may wait at the
+    // hub for one to arrive (#listenForAsks). The hub holds it at most 25 s.
+    askPollMs = 25_000,
   }) {
     // The acceptance window must be shorter than the replay cache's memory.
     // Otherwise there is a band — older than the cache, younger than the skew
@@ -526,6 +541,13 @@ export class Sidecar {
     }
     this.hub = hub;
     this.transport = transport;
+    // WHAT THIS BOX'S SESSIONS IN A TREE ASK THE FLEET, collected from the
+    // hub while health says they may (#listenForAsks).
+    this.askPollMs = askPollMs;
+    this.asksListening = false;
+    // AND HOW MANY CHILDREN EACH GRANT HAS STARTED HERE TODAY, kept in this
+    // process's own directory so a restart is not a new day (spawn-count.js).
+    this.spawnCount = new SpawnCount({ dir: xoStateDir });
     /**
      * What the coordinator has told this host about itself, IN MEMORY ONLY.
      *
@@ -822,6 +844,7 @@ export class Sidecar {
   }
 
   async stop() {
+    this.asksListening = false;
     if (this.healthTimer) clearInterval(this.healthTimer);
     this.healthTimer = null;
     if (this.renewTimer) clearInterval(this.renewTimer);
@@ -1089,7 +1112,8 @@ export class Sidecar {
     // nobody is waiting for is dropped — it is sealed to a key that has gone.
     // AND TO A DECISION IT ASKED FOR (`decided`, the same shape): an answer
     // with an id nobody is waiting on is dropped, like any other.
-    if (/** @type {any} */ (msg)?.kind === 'minted' || /** @type {any} */ (msg)?.kind === 'decided') {
+    // AND TO A SESSION'S ASK (`sessionanswer`, docs/session-trees.md), the same shape again.
+    if (/** @type {any} */ (msg)?.kind === 'minted' || /** @type {any} */ (msg)?.kind === 'decided' || /** @type {any} */ (msg)?.kind === 'sessionanswer') {
       const m = /** @type {any} */ (msg);
       const waiter = typeof m.id === 'string' ? this.mintWaiters.get(m.id) : undefined;
       if (waiter) {
@@ -1142,9 +1166,11 @@ export class Sidecar {
     let askedAgain;
     /** The members a delegation names, when that is the one thing it lacks for this start. @type {string[]|undefined} */
     let grantNames;
+    /** What a delegation does not cover, when it does not. @type {string|undefined} */
+    let gap;
     if (this.intentKeys) {
       try {
-        ({ verdict, askedAgain, members: grantNames } = await this.intentKeys.check(intent, this.hostId));
+        ({ verdict, askedAgain, members: grantNames, gap } = await this.intentKeys.check(intent, this.hostId));
         if (verdict === 'bad-signature' || verdict === 'unknown-key' || verdict === 'revoked') {
           const what = intent.sig ? 'a signature' : 'a delegation';
           this.log.warn(`sidecar: ${intent.verb} ${intent.id} from ${intent.actor ?? 'nobody'} carries ${what} that does not hold (${verdict})${this.requireSigned !== 'off' ? '' : '; not refused, as this box does not enforce'}`);
@@ -1177,6 +1203,21 @@ export class Sidecar {
             `Grant it again from the Fleetwright app on a phone, under You \u2192 Delegations, with ${name} among the members it may start as. Nothing was started.`,
       };
     }
+    // A START IN A TREE (docs/session-trees.md), held to what its person
+    // signed WHATEVER THIS BOX'S MODE: a box that takes unsigned work still
+    // takes no tree on the coordinator's word, because the coordinator keeps
+    // grants it never checked, and these checks are the guarantee (#treeStart).
+    /** The grant a child is counted against here, once it is taken. @type {{ person: string, grantId: string, perDay: number }|null} */
+    let spawnCounted = null;
+    if (intent.verb === 'start' && (intent.params?.tree !== undefined || intent.params?.treeDepth !== undefined || intent.params?.treeParent !== undefined)) {
+      const tree = await this.#treeStart(intent, verdict, gap, askedAgain);
+      if (!tree.ok) {
+        this.log.warn(`sidecar: refused start ${intent.id} in a tree from ${intent.actor ?? 'nobody'}: ${tree.text}`);
+        return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: tree.code }, text: tree.text };
+      }
+      intent = tree.intent;
+      spawnCounted = tree.counted;
+    }
     if (this.#enforces(intent) && verdict !== 'signed' && verdict !== 'delegated' && needsSignature(intent.verb)) {
       const why = unsignedReason(verdict, intent, this.intentKeys?.problem ?? null, askedAgain);
       this.log.warn(`sidecar: refused ${intent.verb} ${intent.id} from ${intent.actor ?? 'nobody'}: ${why}`);
@@ -1184,6 +1225,18 @@ export class Sidecar {
         v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: 'signature_required' },
         text: `${this.hostId} takes only requests a person signed, and ${why}. Nothing was done.`,
       };
+    }
+
+    // AND A SESSION READ OR STOPPED UNDER A GRANT FOR A TREE only in that
+    // tree, by this box's own record of the session (#inTree), whatever the
+    // mode, for the same reason.
+    const spawnScope = (intent.verb === 'peek' || intent.verb === 'stop') && !intent.sig ? delegationShape(intent.delegation)?.grant.spawn ?? null : null;
+    if (spawnScope) {
+      const refused = await this.#inTree(intent, spawnScope.tree);
+      if (refused) {
+        this.log.warn(`sidecar: refused ${intent.verb} ${intent.id} from ${intent.actor ?? 'nobody'}: ${refused.text}`);
+        return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: refused.code }, text: refused.text };
+      }
     }
 
     // A DELEGATION AT A SESSION THAT RUNS AS A MEMBER (docs/members.md, "A
@@ -1300,6 +1353,23 @@ export class Sidecar {
       }
       this.log.info(`sidecar: ${intent.verb} ${intent.id} already handled — replaying the original reply`);
       return { ...was, replayed: true };
+    }
+    // THIS BOX'S OWN COUNT OF A GRANT'S CHILDREN (spawn-count.js), after the
+    // replay check above, so a retry of the same start is not counted twice,
+    // and before anything runs, so a refused one has started nothing.
+    if (spawnCounted) {
+      const taken = this.spawnCount.admit(spawnCounted.person, spawnCounted.grantId, spawnCounted.perDay);
+      if (!taken.ok) {
+        // Each said as what it is. A day's table that names as many grants
+        // as it may is not this grant's count spent, and is not said as one.
+        const [code, text] = taken.why === 'unkept'
+          ? ['cannot_tell', `${this.hostId} cannot keep count of the sessions it starts under a session’s grant (${taken.message}), so it starts none until it can. Nothing was started.`]
+          : taken.why === 'full'
+            ? ['count_full', `${this.hostId} is keeping count of as many grants today as it can, so it starts no more under a new one until midnight UTC. Nothing was started.`]
+            : ['daily_cap', `${this.hostId} has started ${taken.n} sessions under this grant today, as many as it allows, so nothing was started.`];
+        this.log.warn(`sidecar: refused start ${intent.id} in a tree from ${intent.actor ?? 'nobody'}: ${text}`);
+        return { v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code }, text };
+      }
     }
     const leftOut = /** @type {any} */ (intent).enginesLeftOut;
     const pending = leftOut ? this.#run(intent, verdict).then((r) => withLeftOut(r, leftOut, this.hostId)) : this.#run(intent, verdict);
@@ -1457,6 +1527,239 @@ export class Sidecar {
         `What ${intent.actor} granted this connection does not cover ${session}, which runs as ${name}: it names ${named}. ` +
         `Grant it again from the Fleetwright app on a phone, under You \u2192 Delegations, with ${name} among the members it may start as. Nothing was done.`,
     };
+  }
+
+  /**
+   * May this start in a tree run here, and as what (docs/session-trees.md)?
+   * A ROOT (`tree` alone) heads a tree its person let start sessions; a
+   * CHILD (`treeDepth`, `treeParent`) was started by the fleet for a
+   * session's ask, under the grant the person signed for that tree's
+   * sessions. Asked WHATEVER THIS BOX'S MODE: the coordinator keeps grants
+   * without checking them, so what holds a tree to what its person signed is
+   * this, and the box's own count after it (spawn-count.js).
+   *
+   *  - Only where a session may start sessions at all, as the hub says
+   *    (`startsSessions`: contained, with its own hook socket). H4.
+   *  - The tree in what the person signed: for a root, the start's own
+   *    signature, a grant for the tree's sessions, or a placed grant that
+   *    signs `tree` among its parameters; for a child, the grant for the
+   *    tree's sessions and nothing else, because a child's depth and parent
+   *    are the fleet's to write and in no signature. H1.
+   *  - That signature or grant holding, here and now: a grant for a tree's
+   *    sessions covers a child only in its tree, mode, depth and member, for
+   *    seven days at most (delegationGap). H2, with what it does not cover.
+   *  - For a child, exactly the grant's one member, or none when it names
+   *    none; and what it runs on, the grant's own signed engines narrowed by
+   *    this box's admins' setting (2.10), never the engines the start
+   *    carried, which no grant signs. H10, H11.
+   *
+   * @param {any} intent @param {string|null} verdict @param {string|undefined} gap
+   * @param {'taken'|'failed'|'held'|undefined} askedAgain
+   * @returns {Promise<{ ok: true, intent: any, counted: { person: string, grantId: string, perDay: number }|null } | { ok: false, code: string, text: string }>}
+   */
+  async #treeStart(intent, verdict, gap, askedAgain) {
+    const p = intent.params;
+    const child = p.treeDepth !== undefined || p.treeParent !== undefined;
+    const tree = typeof p.tree === 'string' ? p.tree : null;
+    /** @type {any} */
+    let state = null;
+    try {
+      state = await this.hub.state();
+    } catch {
+      state = null;
+    }
+    if (state?.startsSessions !== true) {
+      return { ok: false, code: 'needs_container', text: `${this.hostId} runs sessions without a container, so a session that may start sessions, or one started by a session, cannot run here. Nothing was started.` };
+    }
+    const grant = !intent.sig && intent.delegation ? delegationShape(intent.delegation)?.grant ?? null : null;
+    const spawnGrant = tree && grant?.spawn?.tree === tree ? grant : null;
+    const placedGrant = tree && grant && !grant.spawn && grant.match?.tree === tree ? grant : null;
+    const named = child ? Boolean(spawnGrant) : Boolean(tree && (intent.sig || spawnGrant || placedGrant));
+    if (!named) {
+      return { ok: false, code: 'signature_required', text: `A session that may start sessions is started on ${this.hostId} only when ${intent.actor ?? 'nobody named'} signed for it, or under the grant they signed for its sessions, and this was neither. Nothing was started.` };
+    }
+    // The signature or grant that names the tree, holding over exactly this.
+    if (intent.sig ? verdict !== 'signed' : verdict !== 'delegated') {
+      const why = unsignedReason(verdict, intent, this.intentKeys?.problem ?? null, askedAgain);
+      return { ok: false, code: 'signature_required', text: `${this.hostId} takes only requests a person signed, and ${why}${verdict === 'not-covered' && gap ? `: ${gap}` : ''}. Nothing was done.` };
+    }
+    if (!child) return { ok: true, intent, counted: null };
+    const signed = /** @type {any} */ (spawnGrant);
+    const spawn = /** @type {import('../protocol/spawn.js').Spawn} */ (signed.spawn);
+    const person = String(actorEmail(signed.actor));
+    const counted = { person, grantId: String(signed.id), perDay: spawn.perDay };
+    // AS THE ROOT RUNS, AND NO OTHER WAY: the one member the grant names, or
+    // nobody's member when it names none. A child that names no member under
+    // a grant for a member's tree would run as the person, on their own
+    // sign-ins, which they did not sign for; one that names a member under a
+    // grant for their own tree, as somebody they did not name.
+    const asMember = Array.isArray(signed.members) && signed.members.length ? String(signed.members[0]) : null;
+    if ((p.member === undefined ? null : String(p.member)) !== asMember) {
+      return {
+        ok: false, code: 'signature_required',
+        text: `${this.hostId} takes only requests a person signed, and what ${intent.actor} delegated does not cover this start here, now: it starts sessions only as ${asMember ?? `${person}, as nobody’s member`}. Nothing was done.`,
+      };
+    }
+    // WHAT IT RUNS ON IS WHAT WAS SIGNED, narrowed by this box's admins.
+    // The grant's own engines line (`spawn.engines`, required, "" for Claude
+    // Code alone) is the person's word, and the start as sent was held inside
+    // it (delegationGap). This box's setting, where its admins made one, keeps
+    // only what it also names: with the grant's model where the grant names
+    // one, else the box's, and not at all where the two name different
+    // models. What the start carried is the coordinator's choice inside the
+    // line, and is replaced by the line itself: a child here runs on what both
+    // the person and this box's admins allow.
+    const line = typeof state.spawnEngines === 'string' ? state.spawnEngines : null;
+    if (line === null) {
+      return { ok: false, code: 'cannot_tell', text: `${this.hostId} cannot read what its admins set for sessions started by sessions, so it starts none until it can. Nothing was started.` };
+    }
+    const signedLine = /** @type {Array<{ engine: string, model?: string }>} */ (signedEngines(spawn.engines));
+    const boxLine = line ? decodeEngines(line) : null;
+    /** @type {Array<{ engine: string, model?: string }>} */
+    const run = !boxLine ? signedLine : !boxLine.ok ? [] : signedLine.flatMap((g) => {
+      const b = boxLine.engines.find((e) => e.engine === g.engine);
+      if (!b || (g.model && b.model && g.model !== b.model)) return [];
+      const model = g.model ?? b.model;
+      return [model ? { engine: g.engine, model } : { engine: g.engine }];
+    });
+    if (!run.length) {
+      const who = asMember ? (typeof p.memberName === 'string' && p.memberName ? p.memberName : asMember) : person;
+      return { ok: false, code: 'no_engine', text: `${who}’s engines and the ones ${this.hostId}’s admins set for sessions started by sessions have none in common, so nothing was started.` };
+    }
+    const params = { ...p };
+    if (asMember) {
+      params.memberEngines = encodeEngines(run);
+      delete params.engines;
+    } else {
+      params.engines = encodeEngines(run);
+      delete params.memberEngines;
+    }
+    return { ok: true, intent: { ...intent, params }, counted };
+  }
+
+  /**
+   * Why a session read or stopped under a grant for a tree's sessions is not
+   * in that tree, or null when it is. BY THIS BOX'S OWN RECORD of the
+   * session, which the hub wrote at its start from what this box checked
+   * (#treeStart), and never by anything the request says. A hub that does
+   * not answer is cannot tell, which refuses.
+   *
+   * @param {any} intent @param {string} tree
+   * @returns {Promise<{ code: string, text: string }|null>}
+   */
+  async #inTree(intent, tree) {
+    const name = String(intent.params?.name ?? '');
+    const done = intent.verb === 'stop' ? 'stopped' : 'read';
+    /** @type {any} */
+    let state = null;
+    try {
+      state = await this.hub.state();
+    } catch {
+      state = null;
+    }
+    if (!state || !Array.isArray(state.sessions)) {
+      return { code: 'cannot_tell', text: `${this.hostId} could not read from its own session manager which tree ${name} is in, so it was not ${done}. Try again in a moment.` };
+    }
+    const row = state.sessions.find((/** @type {any} */ r) => r && r.name === name);
+    // A CHILD, never the root: the person's own session heads the tree and
+    // is theirs to read and stop, not the grant's.
+    if (row && row.tree === tree && Number.isSafeInteger(row.treeDepth) && row.treeDepth >= 1) return null;
+    return { code: 'not_in_tree', text: `${name} on ${this.hostId} is not among the sessions this grant covers, so it was not ${done}.` };
+  }
+
+  /**
+   * Collect what this box's sessions in a tree ask of the fleet, from the hub
+   * that holds them (hook-socket.js FleetAsks), for as long as this runs.
+   * Started by the first health read that says sessions here may start
+   * sessions, so a box where none may never asks the hub at all.
+   */
+  #listenForAsks() {
+    if (this.asksListening) return;
+    this.asksListening = true;
+    const pause = (/** @type {number} */ ms) => new Promise((r) => {
+      const t = setTimeout(r, ms);
+      t.unref?.();
+    });
+    void (async () => {
+      while (this.asksListening) {
+        /** @type {any[]|null|undefined} */
+        let asks;
+        try {
+          asks = await this.hub.sessionAsks(this.askPollMs);
+        } catch {
+          asks = undefined;
+        }
+        if (!this.asksListening) break;
+        // A hub with no such route has no such sessions; the next health
+        // read that says otherwise starts this again.
+        if (asks === null) {
+          this.asksListening = false;
+          break;
+        }
+        if (!asks) {
+          await pause(5_000);
+          continue;
+        }
+        for (const ask of asks) void this.#relaySessionAsk(ask);
+      }
+    })();
+  }
+
+  /**
+   * One session's ask, put to the fleet and its answer handed back to the
+   * hub for the session (`sessionask`/`sessionanswer`, docs/session-trees.md).
+   * Its session, tree and depth are the hub's record's; what goes on the
+   * wire is held to their shapes here as well, since this is the last
+   * process that can refuse it before it leaves the box.
+   *
+   * @param {any} ask
+   */
+  async #relaySessionAsk(ask) {
+    const id = typeof ask?.id === 'string' && ask.id.length <= 128 ? ask.id : null;
+    if (!id) return;
+    const shaped = typeof ask.session === 'string' && SESSION_NAME_RE.test(ask.session)
+      && typeof ask.tree === 'string' && TREE_ID_RE.test(ask.tree)
+      && Number.isSafeInteger(ask.depth) && ask.depth >= 0
+      && FLEET_OPS.includes(ask.op) && ask.params && typeof ask.params === 'object' && !Array.isArray(ask.params);
+    const answer = shaped
+      ? await this.#askFleet({ session: ask.session, tree: ask.tree, depth: ask.depth, op: ask.op, params: ask.params })
+      : { ok: false, error: { code: 'bad_params' }, text: FLEET_WORDS.badOp };
+    try {
+      await this.hub.answerSessionAsk(id, answer);
+    } catch (e) {
+      this.log.warn(`sidecar: could not hand ${ask.session}'s answer back to the hub: ${/** @type {Error} */ (e).message}`);
+    }
+  }
+
+  /**
+   * Put one ask to the coordinator and wait for its answer: up to
+   * SESSION_ANSWER_MS, then said to be unknown (H8), since a start may have
+   * gone. Not connected is said at once (H9): nothing was sent.
+   *
+   * @param {{ session: string, tree: string, depth: number, op: string, params: Record<string, unknown> }} ask
+   * @returns {Promise<import('../../core/hook-socket.js').FleetAnswer>}
+   */
+  #askFleet(ask) {
+    const id = `sessionask-${crypto.randomUUID()}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.mintWaiters.delete(id);
+        resolve({ ok: false, error: { code: 'no_answer' }, text: FLEET_WORDS.noAnswer });
+      }, SESSION_ANSWER_MS);
+      timer.unref?.();
+      this.mintWaiters.set(id, { resolve: (/** @type {unknown} */ m) => resolve(answerShape(m)), timer });
+      let sent;
+      try {
+        sent = this.transport.send({ v: PROTOCOL_VERSION, kind: 'sessionask', id, hostId: this.hostId, ...ask });
+      } catch {
+        sent = false;
+      }
+      if (sent === false) {
+        this.mintWaiters.delete(id);
+        clearTimeout(timer);
+        resolve({ ok: false, error: { code: 'not_connected' }, text: FLEET_WORDS.notConnected });
+      }
+    });
   }
 
   /**
@@ -2223,6 +2526,10 @@ export class Sidecar {
         // What a box's admins turned off (`boxengines`, v25), as data, for
         // the same reason: a switch is drawn from the list, not the sentence.
         ...(Array.isArray(r.enginesOff) && Array.isArray(r.apiProvidersOff) ? { enginesOff: r.enginesOff, apiProvidersOff: r.apiProvidersOff } : {}),
+        // AND WHAT ITS ADMINS SET FOR SESSIONS STARTED BY SESSIONS (v26):
+        // `""` not set here, null cannot tell, and absent from a hub from
+        // before it, which the coordinator reads as null too.
+        ...(intent.verb === 'boxengines' && (typeof r.spawnEngines === 'string' || r.spawnEngines === null) ? { spawnEngines: r.spawnEngines } : {}),
         // What a runner repository check found, as data — public, installed,
         // which platforms — so the app draws three answers rather than parsing
         // one sentence, and the coordinator saves the name GitHub spells.
@@ -3325,6 +3632,13 @@ export class Sidecar {
       // match, exactly as before). See docs/protocol-negotiation.md.
       protocolMin: PROTOCOL_MIN,
       labels: this.labels,
+      // WHAT ITS ADMINS SET FOR SESSIONS STARTED BY SESSIONS THAT LAND HERE
+      // (protocol 26, docs/session-trees.md), IN EVERY FRAME: `""` not set
+      // here, the line when set, and null when the hub cannot read it or did
+      // not answer. Left out, the coordinator would read cannot tell and
+      // place no child here, which is right only for null; overwritten below
+      // from the hub's answer.
+      spawnEngines: null,
       // THE HYPERVISORS THIS BOX CAN MAKE MACHINES ON, and the machine images
       // each pool has: how the coordinator knows to ask this box for one, and
       // how a phone is offered one. Never the token. In every frame, the hub
@@ -3439,8 +3753,14 @@ export class Sidecar {
       // WHAT THE HUB RUNS BESIDE CLAUDE CODE, kept because it is also what
       // this box tells the vault it can be handed a sign-in for (#askVault).
       this.#noteEngines(state.engines);
+      // A BOX WHOSE SESSIONS MAY START SESSIONS LISTENS FOR THEIR ASKS.
+      if (state.startsSessions === true) this.#listenForAsks();
       return {
         ...base,
+        // WHETHER A SESSION HERE MAY START SESSIONS OF ITS OWN (protocol 26,
+        // docs/session-trees.md), as the hub says: false from a hub from
+        // before it, which serves no such session's asks.
+        startsSessions: state.startsSessions === true,
         hub: { reachable: true, host: state.host ?? null },
         maxSessions: state.maxSessions ?? null,
         // THE ENGINES THIS BOX RUNS (docs/engines.md), as its hub says. A hub
@@ -3474,6 +3794,7 @@ export class Sidecar {
         // operator named any (docs/api-engines.md). Kept, because it is also
         // what decides whether this box asks a vault for keys (#askVault).
         ...(this.#noteApiProviders(state.apiProviders).length ? { apiProviders: this.apiProviders } : {}),
+        spawnEngines: state.spawnEngines === '' || (typeof state.spawnEngines === 'string' && decodeEngines(state.spawnEngines).ok) ? state.spawnEngines : null,
         running,
         // The hub's own answer when it gives one (it measures memory and load,
         // core/capacity.js); a hub from before that has only a fixed count.
@@ -3513,6 +3834,13 @@ export class Sidecar {
             // AND ON WHICH TASK (docs/tasks.md), so a screen can go from a
             // session to the task it is work on.
             ...(s.taskId ? { taskId: s.taskId, taskBranch: s.taskBranch ?? null } : {}),
+            // ITS PLACE IN A TREE (protocol 26, docs/session-trees.md): the
+            // tree, how deep, and the session that started it, null for none.
+            // The coordinator decides which session may read or stop which,
+            // and who a tree's sessions are, from these.
+            tree: s.tree ?? null,
+            treeDepth: s.treeDepth ?? null,
+            treeParent: s.treeParent ?? null,
             // WHICH ENGINE IT IS ON, of the ones its member names, and how
             // its last turn ended (docs/engines.md).
             ...(Array.isArray(s.engines) ? { engines: s.engines, engineAt: s.engineAt ?? 0, engineLog: s.engineLog ?? [] } : {}),
@@ -4091,8 +4419,11 @@ export function toCommandLine({ verb, params, actor }) {
     // so neither holds a space or can become a second flag. "" IS A VALUE,
     // turning nothing off, so each goes as `--x=` with whatever it is, and a
     // list left out of the intent is left out of the line.
+    // `spawnEngines` (v26) the same way: an engines line the protocol holds to
+    // ENGINES_PARAM_RE, a letter or digit first and no space, so one token.
     case 'boxengines':
-      return ['/boxengines', p.engines !== undefined ? `--engines=${p.engines}` : null, p.providers !== undefined ? `--providers=${p.providers}` : null]
+      return ['/boxengines', p.engines !== undefined ? `--engines=${p.engines}` : null, p.providers !== undefined ? `--providers=${p.providers}` : null,
+        p.spawnEngines !== undefined ? `--spawn-engines=${p.spawnEngines}` : null]
         .filter(Boolean)
         .join(' ');
     // `+gpu` / `-gpu`, so one command expresses both and a bare word never has
@@ -4330,7 +4661,7 @@ export function toCommandLine({ verb, params, actor }) {
  * @param {string} verb
  * @param {Record<string, string|number>} [params]
  * @param {string} [actor]  the VERIFIED identity, as the coordinator resolved it
- * @returns {Record<string, string>}
+ * @returns {Record<string, string|number>}
  */
 export function commandMeta(verb, params = {}, actor = '') {
   return {
@@ -4363,6 +4694,11 @@ export function commandMeta(verb, params = {}, actor = '') {
     // THE MEMBER'S ENGINES, v21, in order: what the pane runs first, and
     // what takes over at a limit (docs/engines.md).
     ...(verb === 'start' && typeof params?.memberEngines === 'string' ? { memberEngines: params.memberEngines } : {}),
+    // ITS PLACE IN A TREE, v26, for the record (docs/session-trees.md), once
+    // this box has held it to what its person signed (#treeStart).
+    ...(verb === 'start' && typeof params?.tree === 'string' ? { tree: params.tree } : {}),
+    ...(verb === 'start' && typeof params?.tree === 'string' && typeof params?.treeDepth === 'number' ? { treeDepth: params.treeDepth } : {}),
+    ...(verb === 'start' && typeof params?.tree === 'string' && typeof params?.treeParent === 'string' ? { treeParent: params.treeParent } : {}),
     // File content, for the same reason and by the same route: prose and
     // payloads travel beside a command rather than inside it.
     ...(verb === 'writefile' && typeof params?.content === 'string' ? { content: params.content } : {}),

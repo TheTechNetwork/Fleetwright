@@ -438,7 +438,9 @@ export function isBoxWide(intent) {
   // Which engines and API providers every next session here may run (v25):
   // a write is box-wide whatever it writes, "" (turning everything back on)
   // included, and a read reaches nobody.
-  if (intent.verb === 'boxengines') return intent.params?.engines !== undefined || intent.params?.providers !== undefined;
+  // And what sessions started by sessions run on here (v26), the admins'
+  // own word over the fleet's: set or cleared, as box-wide as the lists.
+  if (intent.verb === 'boxengines') return intent.params?.engines !== undefined || intent.params?.providers !== undefined || intent.params?.spawnEngines !== undefined;
   return intent.verb === 'reboot' || intent.verb === 'update' || intent.verb === 'restore';
 }
 

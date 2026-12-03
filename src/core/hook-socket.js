@@ -63,6 +63,7 @@ import { cleanTurn } from '../fleet/protocol/engines.js';
 import { createServer as createHttpServer } from 'node:http';
 import { request as httpRequest } from 'node:http';
 import { createConnection } from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 
@@ -87,6 +88,14 @@ export const SECRET_PATH = '/internal/secret';
  * on, and the answer is that session's member's and nobody else's.
  */
 export const ENGINE_CREDENTIAL_PATH = '/internal/engine-credential';
+/**
+ * Where a session that may start sessions asks the fleet to start, list,
+ * read or stop sessions of its own (docs/session-trees.md). The same
+ * authority as every route here: the session is whichever socket the ask
+ * arrived on, and which tree it is in, and how deep, are its record's, never
+ * the body's.
+ */
+export const FLEET_PATH = '/internal/fleet';
 
 /** Where the session's directory appears INSIDE the container, and the socket
  * in it. Fixed, because the session does not know (and must not need to know)
@@ -182,12 +191,17 @@ export function isValidSessionName(name) {
  *   A lifecycle hook fired inside the session — Stop, PermissionRequest and
  *   the rest of src/core/activity.js — with the name from the socket. Absent
  *   means the route answers 404, which is what an older host does.
+ * @property {FleetAsks|null} [fleetAsks]
+ *   Where a session's ask to the fleet is handed to the sidecar (FleetAsks,
+ *   below). Absent, the route answers 404, which is what a box whose
+ *   sessions cannot start sessions does. The session manager sets it, since
+ *   it holds the records the ask is judged by (sessions.js).
  * @property {{ info: (m: string) => void, warn: (m: string) => void }} [logger]
  */
 
 export class HookSocketServer {
   /** @param {HookSocketOptions} opts */
-  constructor({ dir, userns = 'host', onSessionStart, secretsFor, expiryFor, namedSecretFor, onSessionEvent, engineCredential, logger }) {
+  constructor({ dir, userns = 'host', onSessionStart, secretsFor, expiryFor, namedSecretFor, onSessionEvent, engineCredential, fleetAsks, logger }) {
     this.dir = dir;
     this.unmapped = userns === 'nomap';
     this.onSessionStart = onSessionStart;
@@ -196,6 +210,8 @@ export class HookSocketServer {
     this.namedSecretFor = namedSecretFor || null;
     this.onSessionEvent = onSessionEvent || null;
     this.engineCredential = engineCredential || null;
+    /** @type {FleetAsks|null} */
+    this.fleetAsks = fleetAsks || null;
     this.log = logger || { info: () => {}, warn: () => {} };
     /** @type {Map<string, import('node:http').Server>} */
     this.servers = new Map();
@@ -288,6 +304,9 @@ export class HookSocketServer {
    * @param {string} name
    */
   async close(name) {
+    // An ask it still holds is answered first, or the server would not close
+    // until the fleet had: not known, since it may already have gone (H8).
+    this.fleetAsks?.drop(name);
     const server = this.servers.get(name);
     if (server) {
       this.servers.delete(name);
@@ -309,6 +328,7 @@ export class HookSocketServer {
    * which is the restart bug over again.
    */
   async closeAll() {
+    this.fleetAsks?.drop(null);
     const servers = [...this.servers.values()];
     this.servers.clear();
     await Promise.all(servers.map((server) => new Promise((resolve) => server.close(() => resolve(null)))));
@@ -333,6 +353,7 @@ export class HookSocketServer {
     if (route === SECRET_PATH) return this.#secret(name, req, res);
     if (route === SESSION_EVENT_PATH) return this.#event(name, req, res);
     if (route === ENGINE_CREDENTIAL_PATH) return this.#engineCredential(name, req, res);
+    if (route === FLEET_PATH) return this.#fleet(name, req, res);
     if (route !== HOOK_PATH) {
       return json(res, 404, { ok: false, error: 'not found' });
     }
@@ -526,6 +547,249 @@ export class HookSocketServer {
     this.log.info(`engine-credential: ${answer.ok ? (keeping ? 'kept a renewed' : 'served') : 'refused'} ${kind.slice(0, 20) || '(none)'} ${keeping ? 'from' : 'for'} ${name}${answer.ok ? '' : ` — ${answer.error}`}`);
     return json(res, answer.ok ? 200 : 404, answer);
   }
+
+  /**
+   * A session's ask to the fleet (docs/session-trees.md): `{ op, params }`
+   * and nothing else read from the body. Which session asks is the socket;
+   * whether it may, which tree and how deep are its record's (FleetAsks).
+   *
+   * HELD, up to FLEET_HOLD_MS, while the sidecar puts it to the fleet and the
+   * fleet answers: a start waits for the child's box to say it started. So
+   * this one request outlives the socket's thirty-second idle limit, which
+   * is still the limit for every other route.
+   *
+   * Always 200 with the answer, a refusal included: the tool inside reads
+   * `ok` and passes `text` on, and a status would only be a second way of
+   * saying the same thing.
+   *
+   * @param {string} name
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:http').ServerResponse} res
+   */
+  async #fleet(name, req, res) {
+    if (!this.fleetAsks) return json(res, 404, { ok: false, error: 'not found' });
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'POST only' });
+    const body = await readJson(req);
+    if (body === null) return json(res, 400, { ok: false, error: 'body too large or not JSON' });
+    req.socket.setTimeout(FLEET_HOLD_MS + 5_000);
+    const answer = await this.fleetAsks.ask(name, body);
+    this.log.info(`fleet-ask: ${name} asked to ${String(body.op).slice(0, 8)}: ${answer.ok ? 'done' : `refused${answer.error?.code ? ` (${answer.error.code})` : ''}`}`);
+    return json(res, 200, answer);
+  }
+}
+
+// --- a session asking the fleet ---------------------------------------------
+
+/** The ops a session may ask the fleet for, and nothing else (the coordinator holds the same list). */
+export const FLEET_OPS = Object.freeze(['start', 'list', 'peek', 'stop']);
+/** Asks one session may have out at once (H7). */
+export const FLEET_IN_FLIGHT = 4;
+/**
+ * Asks one session may make in a minute. The coordinator takes 30 a minute
+ * from a whole box (C10), so without this one session could spend all of it
+ * and leave every other session here in a tree unable to ask.
+ */
+export const FLEET_PER_MINUTE = 6;
+/** How long the hub holds a session's ask for an answer: past the sidecar's 120 s wait, so the sidecar's words win. */
+export const FLEET_HOLD_MS = 130_000;
+/** How long an ask may wait for the sidecar to collect it before it is said nothing was sent (H9). */
+export const FLEET_COLLECT_MS = 20_000;
+
+/** The words a session's tool is answered with by this box (ENGINES-BC 2.5). */
+export const FLEET_WORDS = Object.freeze({
+  notInTree: 'This session was not started with leave to start sessions. Its person gives that in the Fleetwright app, when they start a session.',
+  tooMany: `This session already has ${FLEET_IN_FLIGHT} requests out to the fleet. Wait for one to answer.`,
+  tooOften: `This session has asked the fleet ${FLEET_PER_MINUTE} times this minute, as often as it may. Ask again in a minute.`,
+  noAnswer: 'The fleet did not answer in time, so it is not known whether that was done. fleet_session_list shows what this session has started.',
+  notConnected: 'This machine is not connected to the fleet right now, so nothing was sent.',
+  badOp: `A session asks the fleet to ${FLEET_OPS.join(', ')}, and nothing else.`,
+});
+
+/**
+ * @typedef {{ id: string, session: string, tree: string, depth: number, op: string, params: Record<string, unknown> }} FleetAsk
+ * @typedef {{ ok: boolean, text: string, error?: { code: string }, started?: { name: string, hostId: string },
+ *   sessions?: Array<{ name: string, hostId: string, depth: number, title: string|null, state: string }>, lines?: string }} FleetAnswer
+ */
+
+/**
+ * The hub's half of a session asking the fleet: where an ask from a
+ * session's socket waits for the sidecar to collect it (GET
+ * /api/session-asks, http.js) and for its answer (POST to the same route).
+ * The hub opens no port for this and the sidecar none either: the sidecar
+ * asks the hub, on the loopback and with the token it already holds, as it
+ * does for everything else.
+ *
+ * WHAT THE FLEET IS TOLD ABOUT THE ASKING SESSION IS ITS RECORD'S: its name
+ * from the socket, its tree and depth from what the hub wrote when it
+ * started it, after the sidecar had checked them against what its person
+ * signed. A body that names a tree, a depth or a session is not read at
+ * all, so a session can neither ask in another tree nor claim to be
+ * shallower than it is.
+ */
+export class FleetAsks {
+  /**
+   * @param {{ record: (name: string) => { tree?: string|null, treeDepth?: number|null }|null|undefined,
+   *   collectMs?: number, holdMs?: number }} opts
+   */
+  constructor({ record, collectMs = FLEET_COLLECT_MS, holdMs = FLEET_HOLD_MS }) {
+    this.record = record;
+    this.collectMs = collectMs;
+    this.holdMs = holdMs;
+    /** Asks waiting to be collected, oldest first. @type {FleetAsk[]} */
+    this.waiting = [];
+    /** Every ask not yet answered, by id. @type {Map<string, { ask: FleetAsk, done: (a: FleetAnswer) => void }>} */
+    this.open = new Map();
+    /** How many each session has out. @type {Map<string, number>} */
+    this.outBy = new Map();
+    /** A collector waiting for the next ask. @type {Array<(asks: FleetAsk[]) => void>} */
+    this.collectors = [];
+    /** When each session asked, this minute. @type {Map<string, number[]>} */
+    this.askedAt = new Map();
+  }
+
+  /**
+   * A session's ask, answered when the fleet answers, or with why not.
+   *
+   * @param {string} session  from the socket
+   * @param {Record<string, any>} body
+   * @returns {Promise<FleetAnswer>}
+   */
+  ask(session, body) {
+    const rec = this.record(session);
+    if (!rec || typeof rec.tree !== 'string' || !rec.tree) return Promise.resolve({ ok: false, error: { code: 'not_in_tree' }, text: FLEET_WORDS.notInTree });
+    const op = typeof body?.op === 'string' && FLEET_OPS.includes(body.op) ? body.op : null;
+    if (!op) return Promise.resolve({ ok: false, error: { code: 'bad_params' }, text: FLEET_WORDS.badOp });
+    const out = this.outBy.get(session) ?? 0;
+    if (out >= FLEET_IN_FLIGHT) return Promise.resolve({ ok: false, error: { code: 'busy' }, text: FLEET_WORDS.tooMany });
+    // AND AT MOST FLEET_PER_MINUTE A MINUTE, counted as they are taken. Kept
+    // for the sessions that asked this minute and no others.
+    const t = Date.now();
+    for (const [who, times] of this.askedAt) if (times.every((at) => t - at >= 60_000)) this.askedAt.delete(who);
+    const recent = (this.askedAt.get(session) ?? []).filter((at) => t - at < 60_000);
+    if (recent.length >= FLEET_PER_MINUTE) return Promise.resolve({ ok: false, error: { code: 'busy' }, text: FLEET_WORDS.tooOften });
+    this.askedAt.set(session, [...recent, t]);
+    const params = body.params && typeof body.params === 'object' && !Array.isArray(body.params) ? body.params : {};
+    /** @type {FleetAsk} */
+    const ask = {
+      id: `ask-${randomUUID()}`, session, tree: rec.tree,
+      depth: Number.isSafeInteger(rec.treeDepth) ? /** @type {number} */ (rec.treeDepth) : 0,
+      op, params,
+    };
+    this.outBy.set(session, out + 1);
+    return new Promise((resolve) => {
+      /** @type {NodeJS.Timeout[]} */
+      const timers = [];
+      const done = (/** @type {FleetAnswer} */ a) => {
+        if (!this.open.delete(ask.id)) return;
+        for (const t of timers) clearTimeout(t);
+        this.waiting = this.waiting.filter((w) => w !== ask);
+        const left = (this.outBy.get(session) ?? 1) - 1;
+        if (left > 0) this.outBy.set(session, left);
+        else this.outBy.delete(session);
+        resolve(a);
+      };
+      this.open.set(ask.id, { ask, done });
+      // NOT COLLECTED: no sidecar is asking, so nothing left this box.
+      timers.push(setTimeout(() => {
+        if (this.waiting.includes(ask)) done({ ok: false, error: { code: 'not_connected' }, text: FLEET_WORDS.notConnected });
+      }, this.collectMs));
+      // COLLECTED AND NOT ANSWERED: it may have been done.
+      timers.push(setTimeout(() => done({ ok: false, error: { code: 'no_answer' }, text: FLEET_WORDS.noAnswer }), this.holdMs));
+      for (const t of timers) t.unref?.();
+      this.waiting.push(ask);
+      this.#hand();
+    });
+  }
+
+  /** Hand what is waiting to a collector that is waiting, if there is one. */
+  #hand() {
+    if (!this.waiting.length) return;
+    const collector = this.collectors.shift();
+    if (!collector) return;
+    const asks = this.waiting;
+    this.waiting = [];
+    collector(asks);
+  }
+
+  /**
+   * The asks waiting to be put to the fleet, at once when there are any,
+   * else the next ones within `waitMs`, else none. Each is handed out once.
+   *
+   * @param {number} waitMs
+   * @returns {Promise<FleetAsk[]>}
+   */
+  collect(waitMs) {
+    if (this.waiting.length) {
+      const asks = this.waiting;
+      this.waiting = [];
+      return Promise.resolve(asks);
+    }
+    return new Promise((resolve) => {
+      const collector = (/** @type {FleetAsk[]} */ asks) => {
+        clearTimeout(timer);
+        resolve(asks);
+      };
+      const timer = setTimeout(() => {
+        this.collectors = this.collectors.filter((c) => c !== collector);
+        resolve([]);
+      }, Math.max(0, Math.min(waitMs, 25_000)));
+      timer.unref?.();
+      this.collectors.push(collector);
+    });
+  }
+
+  /**
+   * Answer every ask one session holds, or every ask (`null`), as not known:
+   * its socket is closing, and an ask already collected may have gone.
+   *
+   * @param {string|null} session
+   */
+  drop(session) {
+    for (const { ask, done } of [...this.open.values()]) {
+      if (session === null || ask.session === session) done({ ok: false, error: { code: 'no_answer' }, text: FLEET_WORDS.noAnswer });
+    }
+  }
+
+  /**
+   * The fleet's answer to one ask, held to the shape the tool reads.
+   * False for an id nothing is waiting on: answered already, or gone.
+   *
+   * @param {string} id @param {unknown} raw
+   */
+  answer(id, raw) {
+    const open = this.open.get(String(id));
+    if (!open) return false;
+    open.done(answerShape(raw));
+    return true;
+  }
+}
+
+/**
+ * An answer from the fleet as a session's tool may be handed it: the fields
+ * the contract names and nothing else, each in its type and bounded.
+ *
+ * @param {unknown} raw
+ * @returns {FleetAnswer}
+ */
+export function answerShape(raw) {
+  const a = /** @type {any} */ (raw && typeof raw === 'object' ? raw : {});
+  const str = (/** @type {unknown} */ v, /** @type {number} */ max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  /** @type {FleetAnswer} */
+  const out = { ok: a.ok === true, text: str(a.text, 16_384) };
+  if (a.error && typeof a.error.code === 'string') out.error = { code: a.error.code.slice(0, 40) };
+  if (a.started && typeof a.started.name === 'string' && typeof a.started.hostId === 'string') {
+    out.started = { name: a.started.name.slice(0, 128), hostId: a.started.hostId.slice(0, 128) };
+  }
+  if (Array.isArray(a.sessions)) {
+    out.sessions = a.sessions.slice(0, 256).filter((/** @type {any} */ s) => s && typeof s.name === 'string' && typeof s.hostId === 'string').map((/** @type {any} */ s) => ({
+      name: s.name.slice(0, 128), hostId: s.hostId.slice(0, 128),
+      depth: Number.isSafeInteger(s.depth) ? s.depth : 0,
+      title: typeof s.title === 'string' ? s.title.slice(0, 200) : null,
+      state: str(s.state, 40) || 'unknown',
+    }));
+  }
+  if (typeof a.lines === 'string') out.lines = a.lines.slice(0, 262_144);
+  return out;
 }
 
 /**

@@ -23,6 +23,8 @@ import {
   SECRET_PATH,
   CONTAINER_SOCKET_PATH,
   SESSION_EVENT_PATH,
+  FLEET_PATH,
+  FleetAsks,
   probeSaysStale,
 } from '../src/core/hook-socket.js';
 
@@ -548,4 +550,41 @@ test('every session sees the same in-container path, whatever it is called', asy
   for (const p of hostPaths) {
     assert.notEqual(p, CONTAINER_SOCKET_PATH);
   }
+});
+
+// A SESSION ASKING THE FLEET (docs/session-trees.md) is judged by the record
+// of the session whose socket the ask arrived on. The relay past the hub, to
+// the sidecar and the fleet, is test/session-trees-host.test.js.
+test('an ask to the fleet is the socket’s session’s: one with no tree is told so, whichever session it names', async (t) => {
+  const { dir } = harness(t);
+  const fleetAsks = new FleetAsks({ record: (n) => (n === 'kid' ? { tree: 'k3J9-xQ2_mZ8vR4tL7wN1pYb', treeDepth: 1 } : { tree: null }) });
+  const server = new HookSocketServer({ dir: path.join(dir, 'asks'), onSessionStart: () => ({ ok: true }), fleetAsks, logger: { info: () => {}, warn: () => {} } });
+  t.after(() => server.closeAll());
+  const plain = await server.open('plain');
+  await server.open('kid');
+  const h6 = 'This session was not started with leave to start sessions. Its person gives that in the Fleetwright app, when they start a session.';
+  for (const body of [{ op: 'start', params: { task: 'x' } }, { op: 'start', params: { task: 'x' }, name: 'kid', session: 'kid', tree: 'k3J9-xQ2_mZ8vR4tL7wN1pYb' }]) {
+    const r = /** @type {any} */ (await rawPost(plain, JSON.stringify(body), { path: FLEET_PATH }));
+    assert.equal(r.status, 200);
+    assert.deepEqual(JSON.parse(r.text), { ok: false, error: { code: 'not_in_tree' }, text: h6 });
+  }
+  assert.deepEqual(await fleetAsks.collect(0), [], 'nothing waits to leave the box');
+  // And a hub with no queue has no such route, as one from before it.
+  const { server: bare } = harness(t);
+  const r = /** @type {any} */ (await rawPost(await bare.open('kid'), '{}', { path: FLEET_PATH }));
+  assert.equal(r.status, 404);
+});
+
+test('an ask still held when its session’s socket closes is answered as not known, and the close does not wait on the fleet', async (t) => {
+  const { dir } = harness(t);
+  const fleetAsks = new FleetAsks({ record: () => ({ tree: 'k3J9-xQ2_mZ8vR4tL7wN1pYb', treeDepth: 1 }) });
+  const server = new HookSocketServer({ dir: path.join(dir, 'held'), onSessionStart: () => ({ ok: true }), fleetAsks, logger: { info: () => {}, warn: () => {} } });
+  const sock = await server.open('kid');
+  const held = rawPost(sock, JSON.stringify({ op: 'start', params: { task: 'x' } }), { path: FLEET_PATH });
+  assert.equal((await fleetAsks.collect(5_000)).length, 1, 'collected, so it may have gone');
+  const started = Date.now();
+  await server.close('kid');
+  assert.ok(Date.now() - started < 5_000, 'the close waited on the fleet');
+  const r = /** @type {any} */ (await held);
+  assert.deepEqual(JSON.parse(r.text), { ok: false, error: { code: 'no_answer' }, text: 'The fleet did not answer in time, so it is not known whether that was done. fleet_session_list shows what this session has started.' });
 });
