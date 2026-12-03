@@ -13,7 +13,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { autoLabels } from '../src/fleet/host/auto-labels.js';
 
@@ -88,6 +90,22 @@ test('a browser is a label, because only the box can answer that', () => {
   // is not a browser, and a label that matched it would send a session that
   // needs Chromium to a box without one.
   assert.ok(!autoLabels({ sandboxImage: 'ghcr.io/o/webhooks-runner:latest' }, linux).includes('browser'));
+});
+
+// THE ENGINES A BOX RUNS ARE LABELS (protocol 25), from what it reports:
+// the image, less what its admins turned off. The regressions: `tag: codex`
+// finding a box whose image has no Codex, or one whose admins turned it off,
+// or none on a box that runs it.
+test('the engines a box runs beside Claude Code are labels, and one turned off is not', (t) => {
+  const stateDir = mkdtempSync(path.join(os.tmpdir(), 'labels-engines-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const cfg = { stateDir, sandbox: true, sandboxHookSocket: true, sandboxImage: 'ghcr.io/o/fleetwright-session:engines', sandboxImagePinned: false, engines: [] };
+  const engineLabels = (/** @type {any} */ c) => autoLabels(c, linux).filter((l) => ['codex', 'opencode', 'claude-code'].includes(l));
+  assert.deepEqual(engineLabels(cfg), ['codex', 'opencode']);
+  writeFileSync(path.join(stateDir, 'engines-off'), 'codex\n');
+  assert.deepEqual(engineLabels(cfg), ['opencode']);
+  assert.deepEqual(engineLabels({ ...cfg, sandboxImage: 'ghcr.io/o/fleetwright-session:latest' }), []);
+  assert.deepEqual(engineLabels({ ...cfg, sandbox: false }), [], 'sessions out of a container run Claude Code alone');
 });
 
 test('the operator keeps their own labels, and the machine facts come from fleetwright', () => {
