@@ -363,8 +363,8 @@ test('a full spawn record still fits in one Durable Object value', async () => {
       const grant = { v: 1, id, actor, verbs: ['start'], hosts: ['*'], match: {}, spawn: { tree, depth: 3, perDay: 50, mode: 'dangerous' }, issuedAt: Date.now(), expires: Date.now() + 86_400_000 };
       const kept = store.put(actor, { grant, sig: 's'.repeat(86), kid: 'a'.repeat(64) });
       if (kept.ok === false) { refused = true; break; }
-      spawning.noteRoot(tree, 'h'.repeat(128), 'n'.repeat(128));
-      for (let n = 0; n < 50; n++) spawning.admit(id, 50);
+      spawning.noteRoot(actor, tree, 'h'.repeat(128), 'n'.repeat(128));
+      for (let n = 0; n < 50; n++) spawning.admit(actor, id, 50);
     }
   }
   assert.ok(refused, 'the delegation store did not refuse, so nothing bounds the spawn record');

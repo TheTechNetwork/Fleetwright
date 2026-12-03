@@ -10,13 +10,22 @@
 // there (spawn.js, spawnSettingFor). This one is the coordinator's word
 // alone, which is why the box applies its own itself and never this.
 //
-// THE COUNTS AND THE ROOTS. How many children each live grant has started
-// this UTC day, across the fleet (the box keeps its own besides), and where
-// each tree's first session is, as its start's reply said: what You ›
-// Delegations names the grant by. Both hold only live spawn grants' ids and
-// trees and are swept when one goes, so they are bounded by the delegation
-// store, which is bounded already (delegations.js); MAX_SPAWN_ROWS holds a
-// record that comes back from storage to that as well.
+// THE COUNTS AND THE ROOTS. How many children each grant has started this
+// UTC day, across the fleet (the box keeps its own besides), and where each
+// tree's first session is, as its start's reply said: what You › Delegations
+// names the grant by.
+//
+// EACH IS KEYED BY ITS PERSON AS WELL (`<email>\n<id or tree>`). A grant's
+// id and a tree's id are chosen by a phone, and this side checks no
+// signature, so another person could file a grant under Nina's id and spend
+// her day, or head a tree under her tree's id and have her Delegations row
+// name his session. Under her own address, nothing of anybody else's is hers.
+//
+// A COUNT OUTLIVES ITS GRANT UNTIL THE DAY ENDS. Withdrawn and filed again,
+// the same grant would otherwise start its day over. Roots go with their
+// grant, being for display. Both are bounded: the live grants by the
+// delegation store's own bound (delegations.js), and a day's counts of grants
+// that went by MAX_SPAWN_ROWS, past which the oldest such is let go first.
 //
 // ONE VALUE, under `spawning`. NEVER THROWS. Every refusal is a code and a
 // sentence.
@@ -35,6 +44,11 @@ export const SPAWNING_KEY = 'spawning';
 export const MAX_SPAWN_ROWS = 512;
 
 const GRANT_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/** A person as a key here holds them: an address, lower case, without the separator. */
+const PERSON_RE = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
+
+/** A row's key: the person, a newline, and the grant's or tree's id. @param {string} person @param {string} id */
+const keyOf = (person, id) => `${String(person).toLowerCase()}\n${id}`;
 
 /** @param {string} code @param {string} text */
 const refuse = (code, text) => /** @type {const} */ ({ ok: false, error: { code }, text });
@@ -58,10 +72,12 @@ export class OrgSpawning {
     this.setting = { engines: null, updatedBy: null, updatedAt: 0 };
     /** The UTC day `counts` is for. */
     this.day = utcDay(now());
-    /** @type {Map<string, number>} grant id → children started under it today */
+    /** @type {Map<string, number>} `<email>\n<grant id>` → children started under it today */
     this.counts = new Map();
-    /** @type {Map<string, { hostId: string, name: string }>} tree → its first session */
+    /** @type {Map<string, { hostId: string, name: string }>} `<email>\n<tree>` → its first session */
     this.roots = new Map();
+    /** The counts' keys whose grants were live at the last sweep. @type {Set<string>} */
+    this.live = new Set();
     this.dirty = false;
   }
 
@@ -103,10 +119,10 @@ export class OrgSpawning {
     return { engines: this.setting.engines, updatedBy: this.setting.updatedBy, updatedAt: this.setting.updatedAt, text: spawningText(this.setting.engines) };
   }
 
-  /** @param {string} grantId */
-  count(grantId) {
+  /** @param {string} person @param {string} grantId */
+  count(person, grantId) {
     this.#roll();
-    return this.counts.get(grantId) ?? 0;
+    return this.counts.get(keyOf(person, grantId)) ?? 0;
   }
 
   /**
@@ -114,13 +130,21 @@ export class OrgSpawning {
    * Checked and counted in one step, so two asks at once cannot both take the
    * last one.
    *
-   * @param {string} grantId @param {number} perDay
+   * @param {string} person @param {string} grantId @param {number} perDay
    */
-  admit(grantId, perDay) {
+  admit(person, grantId, perDay) {
     this.#roll();
-    const n = this.counts.get(grantId) ?? 0;
+    const key = keyOf(person, grantId);
+    const n = this.counts.get(key) ?? 0;
     if (n >= perDay) return false;
-    this.counts.set(grantId, n + 1);
+    if (!this.counts.has(key) && this.counts.size >= MAX_SPAWN_ROWS) {
+      // Room is made from a grant that has gone, never from a live one.
+      const gone = [...this.counts.keys()].find((k) => !this.live.has(k));
+      if (gone === undefined) return false;
+      this.counts.delete(gone);
+    }
+    this.counts.set(key, n + 1);
+    this.live.add(key);
     this.dirty = true;
     return true;
   }
@@ -129,31 +153,33 @@ export class OrgSpawning {
    * Where a tree's first session is, from its start's reply. A display field
    * only: nothing is allowed or refused by it.
    *
-   * @param {string} tree @param {string} hostId @param {string} name
+   * @param {string} person @param {string} tree @param {string} hostId @param {string} name
    */
-  noteRoot(tree, hostId, name) {
-    if (!TREE_ID_RE.test(tree) || !TREE_PARENT_RE.test(`${hostId}/${name}`)) return;
-    if (!this.roots.has(tree) && this.roots.size >= MAX_SPAWN_ROWS) return;
-    this.roots.set(tree, { hostId, name });
+  noteRoot(person, tree, hostId, name) {
+    if (!PERSON_RE.test(person) || !TREE_ID_RE.test(tree) || !TREE_PARENT_RE.test(`${hostId}/${name}`)) return;
+    const key = keyOf(person, tree);
+    if (!this.roots.has(key) && this.roots.size >= MAX_SPAWN_ROWS) return;
+    this.roots.set(key, { hostId, name });
     this.dirty = true;
   }
 
-  /** @param {string} tree */
-  rootOf(tree) {
-    return this.roots.get(tree) ?? null;
+  /** @param {string} person @param {string} tree */
+  rootOf(person, tree) {
+    return this.roots.get(keyOf(person, tree)) ?? null;
   }
 
   /**
-   * Keep only what live grants own (Delegations#liveSpawns).
+   * Keep the roots of live grants only (Delegations#liveSpawns), and know
+   * which counts are a live grant's. A count of one that went stays until
+   * the day ends.
    *
-   * @param {Array<{ id: string, tree: string }>} live
+   * @param {Array<{ person: string, id: string, tree: string }>} live
    */
   sweep(live) {
     this.#roll();
-    const ids = new Set(live.map((g) => g.id));
-    const trees = new Set(live.map((g) => g.tree));
-    for (const id of [...this.counts.keys()]) if (!ids.has(id)) { this.counts.delete(id); this.dirty = true; }
-    for (const tree of [...this.roots.keys()]) if (!trees.has(tree)) { this.roots.delete(tree); this.dirty = true; }
+    this.live = new Set(live.map((g) => keyOf(g.person, g.id)));
+    const trees = new Set(live.map((g) => keyOf(g.person, g.tree)));
+    for (const key of [...this.roots.keys()]) if (!trees.has(key)) { this.roots.delete(key); this.dirty = true; }
   }
 
   /** Whether anything changed since this was last asked, and forget that it did. */
@@ -191,15 +217,19 @@ export class OrgSpawning {
     this.counts.clear();
     this.roots.clear();
     if (s.day === utcDay(this.now()) && s.counts && typeof s.counts === 'object') {
-      for (const [id, n] of Object.entries(s.counts).slice(0, MAX_SPAWN_ROWS)) {
-        if (GRANT_ID_RE.test(id) && Number.isSafeInteger(n) && /** @type {number} */ (n) > 0) this.counts.set(id, /** @type {number} */ (n));
+      for (const [key, n] of Object.entries(s.counts).slice(0, MAX_SPAWN_ROWS)) {
+        const [person, id] = key.split('\n');
+        if (PERSON_RE.test(person ?? '') && GRANT_ID_RE.test(id ?? '') && keyOf(person, id) === key && Number.isSafeInteger(n) && /** @type {number} */ (n) > 0) {
+          this.counts.set(key, /** @type {number} */ (n));
+        }
       }
     }
     this.day = utcDay(this.now());
     if (s.roots && typeof s.roots === 'object') {
-      for (const [tree, r] of Object.entries(s.roots).slice(0, MAX_SPAWN_ROWS)) {
+      for (const [key, r] of Object.entries(s.roots).slice(0, MAX_SPAWN_ROWS)) {
+        const [person, tree] = key.split('\n');
         const at = /** @type {any} */ (r);
-        if (typeof at?.hostId === 'string' && typeof at?.name === 'string') this.noteRoot(tree, at.hostId, at.name);
+        if (typeof at?.hostId === 'string' && typeof at?.name === 'string' && keyOf(person ?? '', tree ?? '') === key) this.noteRoot(person, tree, at.hostId, at.name);
       }
     }
     this.dirty = false;

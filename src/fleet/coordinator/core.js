@@ -5254,7 +5254,7 @@ export class CoordinatorCore {
       const headed = spec.verb === 'start' && typeof spec.params?.tree === 'string' && !spec.spawnGrant && answer?.ok !== false
         && typeof answer?.sessions?.[0]?.name === 'string' ? answer.sessions[0].name : '';
       if (headed) {
-        this.spawning.noteRoot(String(spec.params?.tree), lockedOn, headed);
+        this.spawning.noteRoot(String(actorEmail(spec.actor) ?? ''), String(spec.params?.tree), lockedOn, headed);
         this.onStateChanged?.();
       }
 
@@ -9002,7 +9002,10 @@ export class CoordinatorCore {
 
     // 1. A SESSION THIS BOX REPORTS, IN THAT TREE, from a box that speaks 26.
     const notInTree = () => refuse('not_in_tree', 'This session was not started with leave to start sessions, so nothing was done.');
-    if (!(Number(host?.health?.protocol) >= SPAWN_PROTOCOL)) return notInTree();
+    // AND ONLY FROM A BOX THAT SAYS ITS SESSIONS MAY START OTHERS: one that
+    // runs them in a container with their own hook sockets. Any other box's
+    // word about a session in a tree is not one this feature takes part in.
+    if (!(Number(host?.health?.protocol) >= SPAWN_PROTOCOL) || host?.health?.startsSessions !== true) return notInTree();
     const session = typeof msg.session === 'string' && SESSION_NAME_RE.test(msg.session) ? msg.session : '';
     const tree = typeof msg.tree === 'string' && TREE_ID_RE.test(msg.tree) ? msg.tree : '';
     if (!session || !tree) return notInTree();
@@ -9029,7 +9032,7 @@ export class CoordinatorCore {
       if (depth + 1 > spawn.depth) {
         return refuse('too_deep', `This session is ${depth} deep, and sessions it starts may go only ${spawn.depth} deep, so nothing was started. Do this part of the work here.`);
       }
-      const n = this.spawning.count(held.grant.id);
+      const n = this.spawning.count(person, held.grant.id);
       if (n >= spawn.perDay) return refuse('daily_cap', spawnDailyCap(n));
       const words = checkParams('start', { task: params.task, ...(params.title !== undefined ? { title: params.title } : {}) });
       if (words.ok === false) return refuse('bad_params', words.error);
@@ -9202,8 +9205,8 @@ export class CoordinatorCore {
       return { ok: false, error: { code: 'no_grant' }, text: 'This session’s leave to start sessions has run out or was revoked, so nothing was done. Its person gives it again in the Fleetwright app, when they start a session.' };
     }
     if (intent.verb === 'start') {
-      if (!this.spawning.admit(covering.grant.id, covering.grant.spawn.perDay)) {
-        return { ok: false, error: { code: 'daily_cap' }, text: spawnDailyCap(this.spawning.count(covering.grant.id)) };
+      if (!this.spawning.admit(String(person), covering.grant.id, covering.grant.spawn.perDay)) {
+        return { ok: false, error: { code: 'daily_cap' }, text: spawnDailyCap(this.spawning.count(String(person), covering.grant.id)) };
       }
       this.onStateChanged?.();
     }
@@ -9235,6 +9238,8 @@ export class CoordinatorCore {
     const saved = this.spawning.set(requester, body);
     if (saved.ok === false) return saved;
     this.onStateChanged?.();
+    // RECORDED AS A ROUTING CHANGE IS: who set what every child runs on.
+    this.record({ event: 'spawning.changed', actor: requester?.email || 'an admin', text: `${requester?.email || 'An admin'} set what sessions started by sessions run on: ${saved.text}` });
     return saved;
   }
 
@@ -10867,7 +10872,8 @@ export class CoordinatorCore {
    * @param {{ email?: string|null }|null} requester
    */
   delegationsFor(requester) {
-    return this.delegations.listFor(String(requester?.email || '')).map((g) => (g.spawn ? { ...g, session: this.spawning.rootOf(g.spawn.tree) } : g));
+    const email = String(requester?.email || '').toLowerCase();
+    return this.delegations.listFor(email).map((g) => (g.spawn ? { ...g, session: this.spawning.rootOf(email, g.spawn.tree) } : g));
   }
 
   /**

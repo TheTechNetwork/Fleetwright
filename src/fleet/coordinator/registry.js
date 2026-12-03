@@ -147,6 +147,12 @@ export function poolMachineReason(host) {
  *   box with its sandbox off). Absent from a box that gives only the first.
  *   Both are held to a short code here (attributed), and an entry that is
  *   not one reads as a reason this fleet does not know.
+ * @property {boolean} [startsSessions]  protocol 26: whether a session here
+ *   may start sessions of its own, which only one in a container with its
+ *   hook socket can (treeFacts). Absent is cannot tell.
+ * @property {string|null} [spawnEngines]  protocol 26: what this machine's
+ *   admins set for sessions started by sessions, `""` for not set here, null
+ *   for cannot tell (treeFacts)
  * @property {Platform} [platform]  what the machine under the box is and what
  *   it can do from the fleet: its operating system and service manager,
  *   whether it restarts itself to apply an update and puts back one that
