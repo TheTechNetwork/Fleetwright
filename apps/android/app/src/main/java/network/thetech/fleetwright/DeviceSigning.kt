@@ -253,6 +253,10 @@ internal class DeviceSigning(private val settings: Settings) {
      * WITH NONE THE KEY IS LEFT OUT, never sent empty: the grant is then byte
      * for byte what it was before the field, and a box from before it still
      * takes it.
+     *
+     * [spawn], FOR A SESSION THAT MAY START SESSIONS (protocol 26), is the
+     * tree and its limits ([SessionTrees.Ask.spawn]), signed with the rest.
+     * Left out when null, so every other grant is the bytes it always was.
      */
     fun delegation(
         verbs: List<String>,
@@ -260,20 +264,36 @@ internal class DeviceSigning(private val settings: Settings) {
         match: Map<String, Any?>,
         lifetimeMs: Long,
         members: List<String> = emptyList(),
+        spawn: Map<String, Any>? = null,
     ): JSONObject? {
         if (email.isEmpty()) return null
         val key = runCatching { DeviceKey.load() }.getOrNull() ?: return null
         if (!isListed(key)) return null
         val now = System.currentTimeMillis()
         // A delegation's id is what it is revoked by, so never reused.
-        val unnamed: Map<String, Any> = mapOf(
-            "v" to 1, "id" to java.util.UUID.randomUUID().toString().replace("-", ""), "actor" to email,
-            "verbs" to verbs, "hosts" to hosts, "match" to match, "issuedAt" to now, "expires" to now + lifetimeMs,
+        val unnamed: Map<String, Any> = grant(
+            java.util.UUID.randomUUID().toString().replace("-", ""), email, verbs, hosts, match, now, now + lifetimeMs, spawn,
         )
         val named = members.distinct().sorted()
         val grant = if (named.isEmpty()) unnamed else unnamed + ("members" to named)
         val sig = runCatching { key.sign(IntentSigning.delegationInput(grant)) }.getOrNull() ?: return null
         return JSONObject().put("grant", JSONObject(grant)).put("sig", sig).put("kid", key.kid)
+    }
+
+    /**
+     * The grant New session signs for a tree's sessions: start, read and stop
+     * them, wherever the fleet places them, with no parameter signed (the
+     * tree and the limits bind it), as the one member they run as or as
+     * nobody, for a day or a week ([SessionTrees.Ask]).
+     */
+    fun delegation(ask: SessionTrees.Ask): JSONObject? =
+        delegation(SessionTrees.VERBS, listOf("*"), emptyMap(), ask.lifetimeMs, ask.members, ask.spawn)
+
+    /** Whether this phone signs now: its key is listed for the account it is signed in as. */
+    val signs: Boolean get() {
+        if (email.isEmpty()) return false
+        val key = runCatching { DeviceKey.load() }.getOrNull() ?: return false
+        return isListed(key)
     }
 
     /**
@@ -294,6 +314,22 @@ internal class DeviceSigning(private val settings: Settings) {
     }
 
     companion object {
+        /**
+         * A grant's fields as they are signed and sent, but for its members,
+         * which [delegation] adds. [spawn] IS LEFT OUT WHEN THERE IS NONE,
+         * never sent empty, so a box from before it rebuilds the same bytes.
+         */
+        fun grant(
+            id: String, actor: String, verbs: List<String>, hosts: List<String>, match: Map<String, Any?>,
+            issuedAt: Long, expires: Long, spawn: Map<String, Any>?,
+        ): Map<String, Any> {
+            val fields: Map<String, Any> = mapOf(
+                "v" to 1, "id" to id, "actor" to actor,
+                "verbs" to verbs, "hosts" to hosts, "match" to match, "issuedAt" to issuedAt, "expires" to expires,
+            )
+            return if (spawn == null) fields else fields + ("spawn" to spawn)
+        }
+
         /** The marker for [kid] listed under [email]: the SHA-256 of "<kid> <email>" in hex. */
         fun listedDigest(kid: String, email: String): String =
             MessageDigest.getInstance("SHA-256").digest("$kid $email".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }

@@ -91,6 +91,13 @@ data class StartRequest(
      */
     val engines: String? = null,
     /**
+     * LEAVE TO START SESSIONS OF ITS OWN (protocol 26,
+     * docs/session-trees.md): the tree and its limits, signed into the start
+     * and its grant when it is sent ([Fleet.start]), or null for none. Never
+     * toward a new machine.
+     */
+    val spawn: SessionTrees.Ask? = null,
+    /**
      * A START ON A TASK (docs/tasks.md): `start`'s own parameters as the
      * fleet gave them on the task's page, where the person read the words in
      * them. When set they are what is signed and sent, whole and unchanged,
@@ -269,6 +276,18 @@ fun StartSheet(
     // the member's engines, and asks nothing here.
     var ownEngine by remember { mutableStateOf(ENGINE_DEFAULT) }
     var ownModel by remember { mutableStateOf("") }
+    // WHAT SESSIONS STARTED BY SESSIONS RUN ON, as the fleet's admins set
+    // it, which the grant signs. Null until the fleet answers and from one
+    // that does not, and then Other sessions is not drawn; a failure to ask
+    // is cannot tell, said in place of the toggle (SessionTrees.offer).
+    var spawning by remember { mutableStateOf<Fleet.Spawning?>(null) }
+    var spawningUnread by remember { mutableStateOf(false) }
+    // Whether this phone's key is listed, so it can sign the grant.
+    var signs by remember { mutableStateOf(false) }
+    // Let it start sessions, and for how long and how many a day.
+    var spawnOn by remember { mutableStateOf(false) }
+    var spawnDays by remember { mutableIntStateOf(SessionTrees.DAYS_DEFAULT) }
+    var spawnPerDay by remember { mutableIntStateOf(SessionTrees.PER_DAY_DEFAULT) }
 
     // Suggest once the typing stops, not on every keystroke. A suggestion that
     // changes under the cursor while somebody is still writing makes them stop
@@ -324,6 +343,16 @@ fun StartSheet(
         largeRunners = runnersNow?.large == true
         images = Fleet(settings).vmImages().getOrDefault(emptyList())
         standby = Fleet(settings).vmStandby().getOrNull()
+        Fleet(settings).spawning()
+            .onSuccess {
+                spawning = it
+                spawningUnread = false
+            }
+            .onFailure {
+                spawning = null
+                spawningUnread = true
+            }
+        signs = DeviceSigning(settings).signs
         if (canStartMachine || images.isNotEmpty()) claude = claudeKept(settings)
     }
 
@@ -380,6 +409,25 @@ fun StartSheet(
     val engineNotRun = chosenHost?.takeIf { ownSession && it.engines != null && !runsOwnEngine(it, engineNow) }
         ?.let { OwnEngineWords.notRun(it.hostId, engineNow) }
     val engineProblem = if (ownSession) ownEngineProblem(engineNow, ownModel) else null
+
+    // OTHER SESSIONS: offered for a Claude Code session (its own engine, or a
+    // member's whose first engine is), not toward a new machine, toward a
+    // machine that says its sessions may start others (SessionTrees.offer).
+    val runsClaudeCode = if (chosenMember.isEmpty()) {
+        !ownSession || engineNow == ENGINE_DEFAULT
+    } else {
+        (asChoices.firstOrNull { it.id == chosenMember }?.engines?.firstOrNull()?.engine ?: ENGINE_DEFAULT) == ENGINE_DEFAULT
+    }
+    val spawnOffer = SessionTrees.offer(
+        answered = spawning != null,
+        unread = spawningUnread,
+        claudeCode = runsClaudeCode,
+        newMachine = platform.isNotEmpty(),
+        chosen = chosenHost,
+        reachable = reachableHosts,
+    )
+    // The mode the start is sent with, which its sessions take: bypassed only when picked and allowed.
+    val modeSent = permission.takeIf { it == "safe" || (it == "dangerous" && bypassAllowed) }
 
     // A SETTINGS PAGE, NOT A DIALOG: fields, pickers and a sentence each,
     // which wanted the whole screen and room for the keyboard. Start is the
@@ -859,6 +907,23 @@ fun StartSheet(
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+        // OTHER SESSIONS, after Permissions because the mode chosen there is
+        // the one its sessions run in. Drawn only where it can do something;
+        // elsewhere the one sentence that says why (SessionTrees.offer).
+        SessionTreesStartSection(
+            offer = spawnOffer,
+            signs = signs,
+            on = spawnOn,
+            onToggle = { spawnOn = it },
+            days = spawnDays,
+            onDays = { spawnDays = it },
+            perDay = spawnPerDay,
+            onPerDay = { spawnPerDay = it },
+            memberName = chosenMember.ifEmpty { null }?.let { id -> asChoices.firstOrNull { it.id == id }?.name ?: id },
+            dangerous = modeSent == "dangerous",
+            fleetLine = spawning?.engines.orEmpty(),
+            machineWithOwn = chosenHost?.takeIf { !it.spawnEngines.isNullOrEmpty() }?.hostId,
+        )
         // ASKED WHERE IT MATTERS: a runner fetches its owner's Claude
         // login when it joins, and nothing said so until after it had.
         //
@@ -910,7 +975,7 @@ fun StartSheet(
                         // NO MODE FOR THE BOX DEFAULT, so the box's own
                         // setting decides, and never a bypass the box
                         // would refuse.
-                        mode = permission.takeIf { it == "safe" || (it == "dangerous" && bypassAllowed) },
+                        mode = modeSent,
                         host = host.ifBlank { null }.takeIf { platform.isEmpty() },
                         profile = profile.ifBlank { null }.takeIf { platform.isEmpty() && task.isBlank() },
                         task = task.trim().ifBlank { null },
@@ -930,6 +995,21 @@ fun StartSheet(
                         group = vmGroup.ifBlank { null }.takeIf { platform == "vm" && vmLab.isEmpty() },
                         member = chosenMember.ifBlank { null },
                         engines = if (ownSession) ownEnginesLine(engineNow, ownModel) else null,
+                        // LEAVE TO START SESSIONS, only while it is offered and
+                        // on: a new tree, the limits chosen, the mode this
+                        // session runs in when bypassing was picked, else
+                        // prompts on, and the fleet's setting as it was read,
+                        // which the grant signs.
+                        spawn = spawning?.takeIf { spawnOn && signs && spawnOffer == SessionTrees.Offer.Drawn && platform.isEmpty() }?.let { read ->
+                            SessionTrees.Ask(
+                                tree = SessionTrees.newTree(),
+                                perDay = spawnPerDay,
+                                days = spawnDays,
+                                mode = if (modeSent == "dangerous") "dangerous" else "safe",
+                                member = chosenMember.ifBlank { null },
+                                engines = read.engines.orEmpty(),
+                            )
+                        },
                     ),
                 )
                 onDismiss()

@@ -627,6 +627,7 @@ fun FleetScreen(
                         task = request.task,
                         member = request.member,
                         engines = request.engines,
+                        spawn = request.spawn,
                     )
                 }
                 // BY WHAT THE FLEET SAID, not by whether it answered: a refusal

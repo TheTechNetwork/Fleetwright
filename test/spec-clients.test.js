@@ -105,11 +105,6 @@ const NOT_A_CLIENT_ROUTE = {
  * sentence that hides a feature shipped to one phone.
  */
 const ONE_PHONE_ROUTE = {
-  // FOR ONE COMMIT: iOS calls it (SessionTrees.swift, New session and You ›
-  // Organization) and Android's layer is the next branch in the same stack,
-  // which takes this entry out when it calls it too.
-  '/api/spawning':
-    'what sessions started by sessions run on. iOS reads it for New session and You › Organization; Android lands in the stacked branch after this one, which removes this entry.',
   '/api/xosetup/activity':
     'a Live Activity exists only on iOS, and this registers its push token. Android shows the same progress as an ' +
     'ongoing notification the coordinator already sends to every registered device, which needs no registration.',
