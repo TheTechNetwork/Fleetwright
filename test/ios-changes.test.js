@@ -25,44 +25,23 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { load } from 'js-yaml';
 
+import { jobRuns } from './helpers/job-if.js';
+
 const TEXT = readFileSync(new URL('../.github/workflows/ios.yml', import.meta.url), 'utf8');
 const WORKFLOW = /** @type {any} */ (load(TEXT));
 const STEP = WORKFLOW.jobs.changes?.steps?.find((/** @type {any} */ s) => s.id === 'what');
 
 /**
- * testflight's `if:`, evaluated as GitHub would for one run.
- *
- * The expression is translated to JavaScript and run, which holds for the
- * operators it uses (`!`, `&&`, `||`, `==`, `!=`, parentheses, string
- * literals). Anything else it names fails here rather than being guessed at.
- * With no status function in it, GitHub puts `success()` in front, and so
- * does this.
+ * testflight's `if:`, evaluated as GitHub would for one run (test/helpers/job-if.js).
  *
  * @param {{ event: string, ref?: string, build?: string, changes?: string, app?: string, cancelled?: boolean }} run
  */
 function testflightRuns({ event, ref = 'refs/heads/main', build = 'success', changes = 'success', app = 'true', cancelled = false }) {
-  const job = WORKFLOW.jobs.testflight;
-  const needs = [job.needs].flat();
-  /** @type {Record<string, string>} */
-  const results = { build, changes };
-  const ctx = {
+  return jobRuns(WORKFLOW.jobs.testflight, {
     github: { event_name: event, ref },
-    needs: Object.fromEntries(
-      needs.map((n) => [n, { result: results[n] ?? 'success', outputs: n === 'changes' ? { app } : {} }]),
-    ),
-  };
-  const success = () => !cancelled && needs.every((n) => ctx.needs[n].result === 'success');
-  let expr = String(job.if ?? 'success()');
-  const names = expr.replace(/'[^']*'/g, '').match(/[A-Za-z_][\w.]*/g) || [];
-  for (const name of names) {
-    assert.match(name, /^(github\.(event_name|ref)|needs\.\w+\.(result|outputs\.\w+)|cancelled|success|always|failure)$/,
-      `testflight's if: names ${name}, which this evaluator does not know — extend it rather than guess`);
-  }
-  if (!/\b(success|always|failure|cancelled)\(\)/.test(expr)) expr = `success() && (${expr})`;
-  const js = expr.replace(/([!=])=/g, '$1==');
-  return new Function('github', 'needs', 'success', 'always', 'failure', 'cancelled', `return (${js});`)(
-    ctx.github, ctx.needs, success, () => true, () => !success() && !cancelled, () => cancelled,
-  );
+    needs: { build: { result: build }, changes: { result: changes, outputs: { app } } },
+    cancelled,
+  });
 }
 
 test('testflight runs on a push that changes the app and not on one that does not', () => {

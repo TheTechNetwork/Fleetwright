@@ -1420,6 +1420,91 @@ machine has not said which engines it runs."
 - **The signing page**: the two pasted items under a member's Credentials.
   It does not sign an engine in on a machine.
 
+## Before the first sign-in on a phone
+
+The first time a person signs Codex or OpenCode in on a phone, or keeps an
+API key OpenCode runs on, the phone says first what happens to it: who it
+is used for, where it is kept, who could read it there, and how to take it
+back, with **Continue** and **Not now**. A sheet on iOS. On Android a page
+of its own, the title in its top bar, because there anything longer than a
+sentence is a full-screen page ([design-system.md](./design-system.md),
+"How far it reaches"); its Done and Back do what Not now does. It is the
+phone's alone: no protocol, coordinator or host changed for it, and no
+machine is told it was shown.
+
+**When.** Before the first of these on that phone for that engine, whoever
+the credential is for:
+
+| engine | what it comes before |
+|---|---|
+| Codex | *Sign in on a machine*; *Paste a sign-in instead* |
+| OpenCode | *Sign in on a machine* (GitHub Copilot); *Paste a token instead*; *Keep*, or *Replace*, on an OpenRouter or Vercel AI Gateway API key |
+
+It is kept by engine, not by item, so a Copilot sign-in and an OpenRouter
+key share OpenCode's one. It is not shown on the app's first launch.
+
+**Whose it is** decides three of the sentences, and is read from what the
+request names:
+
+| | whose | where it is asked |
+|---|---|---|
+| **A** | your own, naming no member (`fw-engine-own.<tag>`, protocol 25) | You › Credentials › Engines, for a person with no member record |
+| **B** | your own, where the vault names your own member | You › Credentials, which draws your own member's rows |
+| **C** | a member's, called `{name}` below | that member's Credentials, by one of its custodians |
+
+**What it says.** *Before you sign in Codex* or *Before you sign in
+OpenCode*, then these, in this order, each only where it applies:
+
+1. Always.
+   - A: *It is used for sessions you start as yourself, and never for anybody else’s.*
+   - B: *It is used for sessions started as you, by you or by anyone this fleet lets start sessions as you, and never for anybody else’s.*
+   - C: *It is used for sessions started as {name}, by anyone this fleet lets start sessions as {name}, and never for anybody else’s.*
+2. Signing in on a machine: *Signed in on a machine, it stays on that
+   machine and is never put in a vault or sent through the fleet.*
+3. Pasting a sign-in, or keeping an API key.
+   - A and B: *Pasted, it is saved in your vault, and only machines approved for it are handed it.*
+   - C: *Pasted, it is saved in {name}’s vault, and only machines approved for it are handed it.*
+4. Always: *Whoever has root on a machine that holds it can read it.*
+5. Always.
+   - A: *On a machine that limits where sessions reach, the hosts it needs are opened for your sessions there and nobody else’s.*
+   - B: *On a machine that limits where sessions reach, the hosts it needs are opened for sessions that run as you there and nobody else’s.*
+   - C: *On a machine that limits where sessions reach, the hosts it needs are opened for {name}’s sessions there and nobody else’s.*
+6. Codex only: *Codex renews it where it runs, and a renewal ends every
+   other copy.*
+7. An API key only: *An API key is billed by its provider, and no budget in
+   this fleet counts what it spends.*
+8. How it is taken back, by what is being added.
+   - A sign-in on a machine: *Sign out removes it from that machine; signing out at the provider ends it everywhere.*
+   - A pasted sign-in: *Forget takes it out of the vault, but a machine that has already used it keeps its copy until it is signed out there; signing out at the provider ends it everywhere.*
+   - An API key: *Forget takes it out of the vault, and machines drop their copy the next time they ask the vault; a session already running keeps it until it ends, and revoking the key at its provider ends it everywhere.*
+
+Each is a fact this page or [security.md](./security.md) already states:
+whose sessions a credential runs ("Credentials", above, and "A session of
+your own"), the vault and the box's service user (the credential table in
+security.md), the egress proxy ("The image, and narrowing it, on a box"),
+one machine for a Codex sign-in and a pasted copy that outlives Forget on
+a machine that used it ("A pasted sign-in, the fallback"), and no budget
+for a key ([api-engines.md](./api-engines.md)).
+
+**Where "shown" is kept.** Once on each phone for each engine.
+**Continue** marks it and then does what the button pressed does. **Not
+now** marks nothing and starts nothing, so it is shown again the next
+time. A mark that could not be written leaves it unseen too.
+
+- **iOS**: a Keychain item, service
+  `network.thetech.fleetwright.engine-first-use` and the engine as its
+  account, with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, the
+  same as the app's other Keychain items: never in a backup and never on
+  another device. Not `UserDefaults`, which an iCloud restore carries to a
+  new phone.
+- **Android**: a file for each engine in an `engine-first-use` folder
+  under `Context.noBackupFilesDir`, private to the app. It stays on that phone under Android's own backup and device-to-device
+  transfer rules, which both leave that directory out. Some manufacturers'
+  migration tools may still copy an app's data to a new phone, and there
+  the mark may go with it. Not the app's shared preferences: a
+  device-to-device transfer ignores `android:allowBackup="false"` on
+  Android 12 and later.
+
 ## What it does not stop
 
 - **A code is only as checked as whoever shows it.** For a phone that
@@ -1665,3 +1750,13 @@ whoever asks, on a machine new enough; the break-glass token names
 nobody; a person's own entry shown to that person alone, the admin
 included), `test/own-engines-protocol.test.js`, `test/owner-tag.test.js`,
 and `worker/test/live.test.js` (the same filter in workerd).
+
+Before the first sign-in on a phone: `EngineFirstUseTests.swift` and
+`EngineFirstUseTest.kt` (which item belongs to which engine, Continue on
+Codex leaving OpenCode unseen, Not now leaving it unseen, each sentence
+only where it applies, and the own page worded as your own only when the
+vault named no member), and `test/engine-first-use-in-apps.test.js` (every
+title, sentence and button the same on both phones; the Sign out and
+Forget the last sentence names on both; the iOS item `ThisDeviceOnly` and
+never `UserDefaults`, and Android's mark under `noBackupFilesDir` and never
+in shared preferences).

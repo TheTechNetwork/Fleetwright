@@ -153,7 +153,9 @@ test('a grant that ran out, was revoked, is for another tree, another member or 
     assert.match(r.text, said);
   };
   await refusedWith(spawnGrant({ issuedAt: Date.now() - 2 * 86_400_000, expires: Date.now() - 60_000 }), child(), /does not cover this start here, now: it has run out\. Nothing was done\.$/);
-  await refusedWith(spawnGrant({ expires: Date.now() - 60_000 + SPAWN_GRANT_MAX_MS + 1 }), child(), /: a grant to start sessions lasts seven days at most\./);
+  // Both times from one clock read: the default issuedAt is read later, and a tick between made it exactly seven days.
+  const issuedAt = Date.now() - 60_000;
+  await refusedWith(spawnGrant({ issuedAt, expires: issuedAt + SPAWN_GRANT_MAX_MS + 1 }), child(), /: a grant to start sessions lasts seven days at most\./);
   await refusedWith(spawnGrant(), child({ tree: OTHER_TREE }), /signed for it, or under the grant they signed for its sessions, and this was neither/);
   await refusedWith(spawnGrant({ spawn: { tree: OTHER_TREE, depth: 3, perDay: 2, mode: 'safe', engines: '' } }), child(), /and this was neither/);
   await refusedWith(spawnGrant(), child({ mode: 'dangerous' }), /: it starts sessions in safe mode only\./);

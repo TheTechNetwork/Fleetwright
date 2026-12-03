@@ -35,7 +35,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `apt-repo.yml` | a release's or a merge to main's build finishing, a push to main touching `apt/`, or manual | `APT_SIGNING_KEY`, Cloudflare — skips with a notice without either. See [apt](#apt--a-signed-repository-on-a-worker) |
 | `tail.yml` | manual | Cloudflare |
 | `ephemeral-mac.yml` | manual | `FLEETWRIGHT_RUNNER_TOKEN` — see [`ephemeral-hosts.md`](./ephemeral-hosts.md) |
-| `mac-host.yml` | PRs and pushes touching `install/`, `bin/`, the files the installer's macOS path leans on, or what the phone's path runs there (the updater, its root half, the watchdog's record, `platform.js`, the hub's commands and API, the packager); manual | none — installs a checkout for real on a macOS runner: both launchd daemons up, the hub answering, the key's owner and mode, `/logs` on the plists' files, `--upgrade`, `uninstall.sh`. A second job, `phone-path`, installs a release with the phone's line, updates it from the app and watches the watchdog put a bad one back; see [below](#the-macos-hosts-phone-path) |
+| `mac-host.yml` | PRs and pushes touching `install/`, `bin/`, the files the installer's macOS path leans on, or what the phone's path runs there (the updater, its root half, the watchdog's record, `platform.js`, the hub's commands and API, the packager); manual | none — installs a checkout for real on a macOS runner: both launchd daemons up, the hub answering, the key's owner and mode, `/logs` on the plists' files, `--upgrade`, `uninstall.sh`. A second job, `phone-path`, installs a release with the phone's line, updates it from the app and watches the watchdog put a bad one back; see [below](#the-macos-hosts-phone-path). A change whose every changed line in those paths is a comment or blank runs no Mac ([below](#a-comment-runs-no-mac)) |
 | `renovate-config.yml` | PRs touching `renovate.json` | none |
 | `label.yml` | every PR, on open and every push (`pull_request_target`, no checkout) | none — `GITHUB_TOKEN` with `pull-requests: write`, applying `platform/*` and `area/*` from `.github/labeler.yml`; `test/labeler.test.js` keeps the rules covering every tracked file |
 
@@ -165,6 +165,42 @@ What only a real Mac can prove:
   root-owned node at `/usr/local/bin/node`, as the installer from nodejs.org
   does on an Apple silicon Mac; without it the root half refuses, which is
   right and not what this job watches.
+
+## A comment runs no Mac
+
+`mac-host.yml`'s paths say when it runs; its first job, `changes`, says
+whether the Macs do. A macOS runner is the scarce kind: #1952 changed one
+`# renovate:` comment line in `install.sh` and waited hours to be given a Mac
+to prove an installer that could not have behaved differently. So when every
+line that changed in the workflow's paths is a comment or blank, `install`,
+`phone-path` and the Linux job that builds `phone-path`'s releases are
+skipped, the run is green, and its summary names the files and says why,
+with a notice on the run.
+
+What counts is `scripts/comment-only.mjs`'s to decide, and its header says
+how: each file is read the way its language reads it, line by line with the
+state carried between lines, and its code lines (every line that is not
+blank or wholly comment) are compared before against after.
+
+| file | a comment | still code |
+|---|---|---|
+| shell: `*.sh`, or a `sh`/`bash` shebang | a line starting with `#` | line one's `#!`; a line in a heredoc's body, a string that spans lines, or after a line ending in `\` |
+| JavaScript: `*.js`, `*.mjs`, or a `node` shebang | a line that is only `//` or `/* */` comment | a line inside a template literal; code with a comment after it on the same line |
+| this workflow | a `#` line, and a `#` line in a `run:` script by the shell rule | any other block scalar (`if: >-`); any line with `${{` in it, which GitHub evaluates even in a comment |
+
+Anything else runs the Macs: a file added, deleted or moved, a mode
+change, a binary, any other file type (a plist, a unit, an `.env.example`),
+a file the reader cannot follow to its end, a manual run, or `changes`
+failing, whose empty answer is not "false". A pull request is compared with
+its merge base; a push with the last commit on `main` this workflow passed
+on, as `ios.yml`'s `changes` is, so a code change whose run was dropped as
+pending is not lost behind a comment-only push after it. To run the Macs for
+a change `changes` skipped, run the workflow by hand.
+
+`test/mac-host-changes.test.js` runs the step as written against a
+throwaway repository holding the real workflow, installer and reader, and
+evaluates every job's `if:`. The reader is not in the workflow's paths: it
+runs on Linux, a Mac proves nothing about it, and that test runs in `ci.yml`.
 
 ## The Worker's deploy filter
 
@@ -1195,6 +1231,7 @@ The floor is `contents: read`. The jobs that raise their own:
 | `apt-repo.yml` — publish | `contents: read` | reads releases; deploys the apt Worker with the Cloudflare token |
 | `sandbox.yml` | `packages: write` | pushes the session image to GHCR |
 | `image-size.yml` — `changes`, `comment` | `pull-requests: write` | writes and edits the one size comment on the pull request; a fork's pull request gets a token that cannot, and the table is then only in the job's summary |
+| `ios.yml`, `mac-host.yml` — `changes` | `actions: read` | lists the workflow's own runs on `main`, to compare a push with the last commit it passed on |
 | `renovate-pin.yml` | `contents: read`, `pull-requests: read` | lists Renovate's open pull requests; the push uses `RENOVATE_PIN_TOKEN`, not the workflow token (below) |
 
 ## Renovate pins itself

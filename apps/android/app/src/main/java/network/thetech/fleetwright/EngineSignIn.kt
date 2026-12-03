@@ -807,10 +807,14 @@ internal fun EngineMachineSignIn(
     keys: List<Fleet.Host>,
     grants: List<PhoneVault.Grant>,
     pasted: Boolean,
+    whose: EngineFirstUseWhose,
 ) {
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
     val context = LocalContext.current
+    val marks = remember(context) { EngineFirstUseMarks.on(context) }
+    // The page before this phone's first sign-in for this engine is up.
+    var confirming by remember { mutableStateOf(false) }
     // `remember`, never rememberSaveable: a code and its page must not be
     // written into the saved state of a screen.
     var shown by remember { mutableStateOf(mapOf<String, EngineSigninShown>()) }
@@ -904,6 +908,23 @@ internal fun EngineMachineSignIn(
             clock = System.currentTimeMillis()
             delay(EngineSignin.CLOCK_EVERY_MS)
         }
+    }
+
+    // What Sign in on a machine does: start on the one machine there is, or
+    // ask which. THE FIRST TIME ON THIS PHONE FOR THIS ENGINE, THE BUTTON
+    // SAYS WHAT HAPPENS FIRST (EngineFirstUse), and Continue then does this.
+    // Not now starts nothing.
+    fun pressed(at: EngineSigninPlaces) {
+        if (at.offered.size == 1) {
+            scope.launch { ask("start", at.offered.first()) }
+        } else {
+            choosing = !choosing
+        }
+    }
+    if (confirming) {
+        // What is offered when Continue is pressed, not when the page
+        // opened: a machine may have gone or come meanwhile.
+        EngineFirstUsePage(engine, whose, EngineFirstUseWay.MACHINE, marks, onDismiss = { confirming = false }, onContinue = { pressed(places) })
     }
 
     // SIGN OUT ASKS FIRST, with what it costs, as Forget does.
@@ -1045,13 +1066,7 @@ internal fun EngineMachineSignIn(
                 QuietButton(
                     if (busy.isEmpty()) EngineSigninWords.OFFER else EngineSigninWords.asking(busy),
                     enabled = busy.isEmpty(),
-                    onClick = {
-                        if (places.offered.size == 1) {
-                            scope.launch { ask("start", places.offered.first()) }
-                        } else {
-                            choosing = !choosing
-                        }
-                    },
+                    onClick = { if (marks.seen(engine)) pressed(places) else confirming = true },
                     modifier = Modifier.semantics {
                         contentDescription = if (busy.isEmpty()) EngineSigninWords.offerOf(engineName(engine)) else EngineSigninWords.asking(busy)
                     },
