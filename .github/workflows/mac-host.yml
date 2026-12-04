@@ -238,7 +238,7 @@ jobs:
         run: |
           brew untap aws/tap >/dev/null 2>&1 || true
           # renovate: datasource=npm depName=@anthropic-ai/claude-code
-          npm install -g @anthropic-ai/claude-code@2.1.332
+          npm install -g @anthropic-ai/claude-code@2.1.334
           claude --version
           # WHERE A MAC'S INSTALLER LOOKS. Root's PATH there is Apple's alone,
           # so a claude only setup-node's PATH knows is not found as root; a
