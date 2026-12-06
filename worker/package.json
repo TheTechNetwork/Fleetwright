@@ -15,7 +15,7 @@
     "node": ">=24"
   },
   "dependencies": {
-    "@sentry/cloudflare": "11.20.0"
+    "@sentry/cloudflare": "11.23.0"
   },
   "overrides": {
     "sharp": "0.35.6"
