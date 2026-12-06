@@ -22,7 +22,7 @@ on:
   # session's line are watched the same way: a change to the limit on where
   # sessions reach is seen on a real Podman before it merges.
   pull_request:
-    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'src/config.js', 'src/core/sandbox-args.js', 'src/core/sandbox-userns.js', 'src/core/podman.js', 'src/core/accounts.js', 'scripts/egress-smoke.mjs', '.github/workflows/sandbox.yml']
+    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'src/config.js', 'src/core/sandbox-args.js', 'src/core/sandbox-userns.js', 'src/core/podman.js', 'src/core/accounts.js', 'src/core/sandbox-variant.js', 'scripts/egress-smoke.mjs', '.github/workflows/sandbox.yml']
   workflow_dispatch:
 
 concurrency:

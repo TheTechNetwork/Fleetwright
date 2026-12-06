@@ -67,6 +67,41 @@ export function capsNamed(value) {
 /** Does this `--cap-add` (either spelling) add one of `caps`? @param {string} a @param {string|undefined} next @param {string[]} caps */
 const addsCap = (a, next, caps) => /^--cap-add(=|$)/.test(a) && capsNamed(val(a, next) ?? '').some((c) => caps.includes(c));
 
+/**
+ * The short flags of `podman run` a cluster may hold, as its flag parser
+ * reads one (pflag): `-dP`, `-itP` and `-tp2222:22` are `-d -P`, `-i -t -P`
+ * and `-t -p 2222:22`. Booleans go on; the first flag that takes a value
+ * takes the rest of the token (after an `=`, if one follows it) or, when
+ * there is no rest, the next argument, and ends the cluster. A letter that is
+ * neither is not read at all, so a token this does not know is never taken
+ * for one it does (review of R1-H: `-dP` published every port unflagged).
+ */
+const SHORT_BOOLEANS = new Set(['d', 'i', 't', 'q', 'P']);
+const SHORT_VALUED = new Set(['a', 'c', 'e', 'h', 'l', 'm', 'p', 'u', 'v', 'w']);
+
+/**
+ * A single-dash cluster of short flags, read: the booleans it sets, and the
+ * flag that takes a value with that value and whether it came from the next
+ * argument. Null for a long option or a letter this does not know.
+ *
+ * @param {string} a @param {string|undefined} next
+ * @returns {{ on: Set<string>, flag: string|null, value: string|undefined, fromNext: boolean }|null}
+ */
+function shortFlags(a, next) {
+  if (!/^-[A-Za-z]/.test(a)) return null;
+  const on = new Set();
+  for (let i = 1; i < a.length; i++) {
+    const c = a[i];
+    if (SHORT_VALUED.has(c)) {
+      const rest = a.slice(i + 1).replace(/^=/, '');
+      return rest ? { on, flag: c, value: rest, fromNext: false } : { on, flag: c, value: next, fromNext: true };
+    }
+    if (!SHORT_BOOLEANS.has(c)) return null;
+    on.add(c);
+  }
+  return { on, flag: null, value: undefined, fromNext: false };
+}
+
 /** Does this flag take its value from the next argument, `--flag value`? @param {string} a */
 const valueNext = (a) => !a.includes('=');
 /** A flag that takes no value: nothing after it is its. */
@@ -107,9 +142,10 @@ const UNSAFE = [
     valueNext,
   ],
   [
-    (a, next) => /^(-v|--volume|--mount)(=|$)/.test(a) && mountsSensitiveHostPath(val(a, next) || ''),
+    (a, next) => (/^(--volume|--mount)(=|$)/.test(a) && mountsSensitiveHostPath(val(a, next) || ''))
+      || (shortFlags(a, next)?.flag === 'v' && mountsSensitiveHostPath(shortFlags(a, next)?.value || '')),
     'bind-mounts a host path that hands the session the box itself — the root, the container socket, /etc, a credential directory',
-    valueNext,
+    (a) => /^--(volume|mount)$/.test(a) || Boolean(shortFlags(a, undefined)?.fromNext),
   ],
 ];
 
@@ -300,13 +336,14 @@ const BYPASS = [
   ],
   [(a) => flagOn(a, '--privileged'), 'holds every network capability, so the session can add a route of its own around the proxy', noValue],
   [
-    // `-p 8080:80`, `-p8080:80`, `-p=…`, `--publish …`; never `--pid`.
-    (a) => /^-p/.test(a) || /^--publish(=|$)/.test(a),
+    // `-p 8080:80`, `-p8080:80`, `-p=…`, `-tp2222:22`, `--publish …`; never `--pid`.
+    (a, next) => shortFlags(a, next)?.flag === 'p' || /^--publish(=|$)/.test(a),
     'publishes a port of the session’s on this machine, a way in from outside past the network the limit puts it on',
-    (a) => a === '-p' || a === '--publish',
+    (a) => a === '--publish' || Boolean(shortFlags(a, undefined)?.fromNext),
   ],
   [
-    (a) => a === '-P' || flagOn(a, '--publish-all'),
+    // `-P`, and inside a cluster: `-dP`, `-itP`.
+    (a, next) => Boolean(shortFlags(a, next)?.on.has('P')) || flagOn(a, '--publish-all'),
     'publishes every port the session’s image declares on this machine, a way in from outside past the network the limit puts it on',
     noValue,
   ],

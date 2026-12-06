@@ -46,7 +46,7 @@ import { ownerTag } from './accounts.js';
 import { egressFact, egressNetworkFor, ensureEgress, proxyContainerFor, sessionReachArgs } from './egress.js';
 import { hostOs } from './platform.js';
 import { podman, podmanAsync } from './podman.js';
-import { unsafeSandboxArgs } from './sandbox-args.js';
+import { egressBypassArgs, unsafeSandboxArgs } from './sandbox-args.js';
 import { usernsArgs } from './sandbox-userns.js';
 import { sessionImage } from './sandbox-variant.js';
 
@@ -163,8 +163,14 @@ function lookup(name) {
  * What the second container runs: a listener on every address, as a session's
  * dev server, and on 443 as well, so a proxy that let a CONNECT to it through
  * would be answered and found out rather than failing for want of a listener.
+ *
+ * A PORT IT CANNOT OPEN IS SAID, NOT FATAL. The box's own arguments are on
+ * this container's line, and `--user` or a dropped NET_BIND_SERVICE refuses
+ * 443; unhandled, node died, the container went with it and every check
+ * read "could not read the address". It prints `{"unbound":{"443":"EACCES"}}`
+ * instead, and only the line that needed 443 says so (linesFrom).
  */
-const LISTEN_SCRIPT = `const net = require('net'); for (const port of [${PEER_PORT}, 443]) net.createServer((s) => s.end('probe\\r\\n')).listen(port, '0.0.0.0'); setTimeout(() => {}, ${HOLD_MS + RESULT_MS});`;
+const LISTEN_SCRIPT = `const net = require('net'); for (const port of [${PEER_PORT}, 443]) net.createServer((s) => s.end('probe\\r\\n')).on('error', (e) => process.stdout.write(JSON.stringify({ unbound: { [port]: String(e.code || e.message) } }) + '\\n')).listen(port, '0.0.0.0'); setTimeout(() => {}, ${HOLD_MS + RESULT_MS});`;
 
 /**
  * THE ONE PLACE A PROBE CONTAINER'S `podman run` IS BUILT, up to its image:
@@ -249,6 +255,17 @@ export async function probeEgress(cfg, { image = '' } = {}) {
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
   lines.push({ status: 'egress', label: `podman ${version.stdout.trim()}, ${uid === 0 ? 'as root' : `rootless as uid ${uid}`}` });
   lines.push({ status: 'egress', label: `this machine: ${egressFact(cfg)} (${cfg.sandboxEgressSource ?? 'default'})` });
+  // A MACHINE THAT DOES NOT LIMIT IS MEASURED AS IF IT DID: the probe forces
+  // the limit on, with the box's own arguments, so an argument that is right
+  // on an open machine (a second network, a published port) shows as a FAIL
+  // below. Said here, once, so that FAIL is read as what it is.
+  if (cfg.sandboxEgress !== 'allowlist') {
+    const would = [...egressBypassArgs(cfg.sandboxExtraArgs ?? []), ...unsafeSandboxArgs(cfg.sandboxExtraArgs ?? [])].map((f) => f.arg);
+    lines.push({
+      status: 'egress',
+      label: `this machine is not limited, so the probe measures what the limit would give${would.length ? `; its FLEETWRIGHT_SANDBOX_ARGS would be refused under it: ${[...new Set(would)].join(', ')}` : ''}`,
+    });
+  }
 
   const people = PROBE_PEOPLE.map((owner, i) => ({
     owner,
@@ -362,7 +379,16 @@ async function measure(cfg, image, people, started, lines) {
   }
   if (!found) return failAll(`the probe container printed nothing in ${RESULT_MS / 1000} s`);
 
-  lines.push(...linesFrom(cfg, found, { peer, gateway: gatewayOf(routes[0]), network: one.network, caps, top, others: resolvingNetworks(cfg, people) }));
+  // Whether the listener opened 443 (LISTEN_SCRIPT), which only the address-filter line needs.
+  const heard = podman(cfg, ['logs', two.name], { timeout: 30_000 });
+  /** @type {string|null} */
+  let unbound = null;
+  for (const l of `${heard.stdout}\n${heard.stderr}`.split('\n').filter((x) => x.startsWith('{"unbound":'))) {
+    try {
+      unbound = JSON.parse(l).unbound?.['443'] ?? unbound;
+    } catch { /* not the listener's line */ }
+  }
+  lines.push(...linesFrom(cfg, found, { peer, gateway: gatewayOf(routes[0]), network: one.network, caps, top, unbound, others: resolvingNetworks(cfg, people) }));
 }
 
 /**
@@ -425,10 +451,10 @@ function unreached(r) {
  *
  * @param {import('../config.js').Config} cfg
  * @param {Record<string, any>} r  what the container printed
- * @param {{ peer: string, gateway: string, network: string, caps: { status: number, stdout: string, stderr: string }, top: { status: number, stdout: string, stderr: string }, others: string[] }} seen
+ * @param {{ peer: string, gateway: string, unbound: string|null, network: string, caps: { status: number, stdout: string, stderr: string }, top: { status: number, stdout: string, stderr: string }, others: string[] }} seen
  * @returns {ProbeLine[]}
  */
-function linesFrom(cfg, r, { peer, gateway, network, caps, top, others }) {
+function linesFrom(cfg, r, { peer, gateway, unbound, network, caps, top, others }) {
   /** @type {ProbeLine[]} */
   const out = [];
   const line = (/** @type {boolean} */ good, /** @type {string} */ label, /** @type {string} */ detail) =>
@@ -448,14 +474,21 @@ function linesFrom(cfg, r, { peer, gateway, network, caps, top, others }) {
   // somewhere, which is a route; no answer at all may be a route that drops,
   // and is reported, not passed.
   out.push({ status: unreached(r.direct), label: LABEL.direct, detail: `${TARGETS.direct}:443: ${r.direct?.connected ? 'connected' : said(r.direct)}` });
-  // THE GATEWAY IS THIS MACHINE'S SIDE OF THE NETWORK (rootful podman puts
-  // it on the host; rootless, in its own network namespace). A connection is
-  // something on the machine reachable from a session; a refusal is a
-  // gateway that answers, so whatever listens on that address would be.
-  const gw = r.gateway?.error === 'ECONNREFUSED' ? 'warn' : unreached(r.gateway);
+  // THE GATEWAY IS THE NETWORK'S OTHER END. Rootful podman puts it on the
+  // host, so a refusal is this machine answering, and whatever listens on
+  // that address would be reachable: reported. Rootless podman puts it in
+  // the account's own network namespace, where nothing of the machine's
+  // listens, and a refusal there is the normal answer. A connection is a
+  // FAIL either way: something answered a session.
+  const rootless = typeof process.getuid === 'function' && process.getuid() !== 0;
+  const refused = r.gateway?.error === 'ECONNREFUSED';
   out.push({
-    status: gw, label: LABEL.gateway,
-    detail: `${gateway}:22: ${r.gateway?.connected ? 'connected' : said(r.gateway)}${r.gateway?.error === 'ECONNREFUSED' ? ' — the gateway answers, so a service listening on its address is reachable from a session' : ''}`,
+    status: refused ? (rootless ? ' ok ' : 'warn') : unreached(r.gateway), label: LABEL.gateway,
+    detail: `${gateway}:22: ${r.gateway?.connected ? 'connected' : said(r.gateway)}${refused
+      ? (rootless
+        ? ' — the gateway is in rootless podman’s own network namespace, not on this machine, and nothing listens there'
+        : ' — the gateway is this machine and answers, so a service listening on its address is reachable from a session')
+      : ''}`,
   });
 
   const fix = (/** @type {string} */ net) => `podman network rm ${net} once that person has no session running; it is made again without DNS`;
@@ -501,10 +534,15 @@ function linesFrom(cfg, r, { peer, gateway, network, caps, top, others }) {
   // REFUSED BY ITS LIST, on 443, where the port rule lets it by: the proxy's
   // 403. Through is a FAIL; any other refusal is not the list's and is
   // reported, since it says nothing about the list.
+  // And a listener that could not open 443 is said: a proxy that let the
+  // CONNECT through would have met nothing there, so its refusal proves less.
   const listed = typeof r.peerProxy?.line === 'string' && /^HTTP\/\d(\.\d)? 403\b/.test(r.peerProxy.line);
+  const why = passed(r.peerProxy) ? ''
+    : unbound ? ` — the other person’s container could not listen on 443 (${unbound}), likely under this machine’s FLEETWRIGHT_SANDBOX_ARGS, so this shows less than it should`
+      : listed ? '' : ' — refused, but not by its list';
   out.push({
-    status: listed ? ' ok ' : passed(r.peerProxy) ? 'FAIL' : 'warn', label: LABEL.peerProxy,
-    detail: `CONNECT ${peer}:443: ${said(r.peerProxy)}${listed || passed(r.peerProxy) ? '' : ' — refused, but not by its list'}`,
+    status: passed(r.peerProxy) ? 'FAIL' : listed && !unbound ? ' ok ' : 'warn', label: LABEL.peerProxy,
+    detail: `CONNECT ${peer}:443: ${said(r.peerProxy)}${why}`,
   });
   return out;
 }

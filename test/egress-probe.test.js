@@ -45,7 +45,7 @@ const CAPS = '["CAP_CHOWN","CAP_KILL","CAP_SETUID"] ["CAP_CHOWN","CAP_KILL","CAP
  * some flags out of whatever follows a script's name.
  *
  * @param {import('node:test').TestContext} t
- * @param {{ found?: object, caps?: string, huser?: string, failRun?: string }} [answers]
+ * @param {{ found?: object, caps?: string, huser?: string, failRun?: string, unbound?: string }} [answers]
  */
 function recordingPodman(t, answers = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'egress-probe-'));
@@ -62,7 +62,7 @@ function recordingPodman(t, answers = {}) {
 const args = String(process.env.PODMAN_ARGS || '').split('\\x1f').slice(0, -1);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
-const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, huser: '100000', failRun: '', ...answers })};
+const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, huser: '100000', failRun: '', unbound: '', ...answers })};
 const save = () => fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s));
 const done = (code, out = '', err = '') => { save(); if (out) process.stdout.write(out); if (err) process.stderr.write(err); process.exit(code); };
 const last = args[args.length - 1];
@@ -99,6 +99,7 @@ if (one === 'run') {
   done(0, 'c0ffee\\n');
 }
 if (one === 'top') done(0, 'HUSER\\n' + a.huser + '\\n');
+if (one === 'logs' && last.startsWith('${PROBE_PREFIX}2-')) done(0, a.unbound ? JSON.stringify({ unbound: { 443: a.unbound } }) + '\\n' : '');
 if (one === 'logs') done(0, 'some noise\\n' + JSON.stringify({ probe: a.found }) + '\\n');
 if (one === 'rm') { delete s.containers[last]; done(0); }
 done(0);
@@ -269,8 +270,12 @@ test('an answer that is not a refusal by the list, or not the kernel saying ther
   });
   const r = await probeEgress(p.cfg());
   const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
-  assert.deepEqual([by[LABELS[3]].status, by[LABELS[4]].status, by[LABELS[9]].status], ['warn', 'warn', 'warn']);
-  assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway answers, so a service listening on its address is reachable from a session$/);
+  assert.deepEqual([by[LABELS[3]].status, by[LABELS[4]].status, by[LABELS[9]].status], ['warn', process.getuid?.() === 0 ? 'warn' : ' ok ', 'warn']);
+  // A refusing gateway is this machine only under rootful podman; rootless
+  // puts it in the account's own network namespace, where it is the normal
+  // answer and claims nothing about this machine.
+  if (process.getuid?.() === 0) assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is this machine and answers, so a service listening on its address is reachable from a session$/);
+  else assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is in rootless podman’s own network namespace, not on this machine, and nothing listens there$/);
   assert.match(String(by[LABELS[9]].detail), /: HTTP\/1\.0 503 Service Unavailable — refused, but not by its list$/);
   assert.equal(r.ok, true, 'warnings, not failures');
 });
@@ -293,4 +298,28 @@ test('the probe runs its containers with the box’s FLEETWRIGHT_SANDBOX_ARGS, a
   }), { name: 'api', owner: 'eli@example.com', egress: { network: 'agent-egress-x', proxy: '10.89.201.2:3128' } });
   const quoted = ['no_proxy=localhost,127.0.0.1,::1', ...extra, 'localhost/fleetwright-session:latest'].map((a) => `'${a}'`).join(' ');
   assert.ok(session.includes(quoted), session);
+});
+
+// THE LISTENER CANNOT OPEN 443 under the box's own arguments (`--user`, a
+// dropped NET_BIND_SERVICE): said on the one line that needed it, and every
+// other line measured as usual (review of R1-H).
+test('a listener that cannot open 443 makes the address-filter line a warning that says why, and nothing else', async (t) => {
+  const p = recordingPodman(t, { unbound: 'EACCES' });
+  const r = await probeEgress(p.cfg());
+  const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
+  assert.equal(by[LABELS[9]].status, 'warn');
+  assert.match(String(by[LABELS[9]].detail), /: HTTP\/1\.0 403 Filtered — the other person’s container could not listen on 443 \(EACCES\), likely under this machine’s FLEETWRIGHT_SANDBOX_ARGS, so this shows less than it should$/);
+  assert.equal(r.lines.filter((l) => l.status === 'FAIL').length, 0);
+});
+
+// A MACHINE THAT DOES NOT LIMIT is measured as if it did, with its own
+// arguments, so one that is right there (a second network, a published
+// port) shows as a FAIL: the probe says so first.
+test('on a machine that does not limit, the probe says it measures the limit, and names the arguments the limit would refuse', async (t) => {
+  const p = recordingPodman(t);
+  const r = await probeEgress(p.cfg({ sandboxEgress: 'open', sandboxEgressSource: 'default', sandboxExtraArgs: ['-dP', '-v', '/srv:/srv'] }));
+  assert.equal(formatProbeLine(r.lines[1]), 'egress  this machine: open (default)');
+  assert.equal(formatProbeLine(r.lines[2]), 'egress  this machine is not limited, so the probe measures what the limit would give; its FLEETWRIGHT_SANDBOX_ARGS would be refused under it: -dP');
+  const plain = await probeEgress(recordingPodman(t).cfg({ sandboxEgress: 'open' }));
+  assert.equal(plain.lines[2].label, 'this machine is not limited, so the probe measures what the limit would give');
 });

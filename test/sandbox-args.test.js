@@ -45,6 +45,8 @@ test('the options that end containment are refused', () => {
     ['--privileged=True'],
     ['--cap-add=sys_admin,chown'],
     ['--cap-add=CAP_SYS_ADMIN'],
+    // A mount inside a cluster of short flags is still a mount.
+    ['-dv', '/:/host'],
     splitArgs(`--cap-add='"SYS_PTRACE"'`),
   ];
   for (const argv of cases) {
@@ -105,12 +107,17 @@ test('the options that would route a session around a limit are found, and the r
     [['--publish=8080:80'], '--publish=8080:80'],
     [['--publish', '8080:80'], '--publish 8080:80'],
     [['-P'], '-P'],
+    // Inside a cluster of short flags, as podman reads `-dP` and `-tp2222:22`.
+    [['-dP'], '-dP'],
+    [['-itP'], '-itP'],
+    [['-tp2222:22'], '-tp2222:22'],
+    [['-tp', '2222:22'], '-tp 2222:22'],
     [['--publish-all=1'], '--publish-all=1'],
   ];
   for (const [argv, arg] of found) {
     assert.deepEqual(egressBypassArgs(argv).map((f) => f.arg), [arg], argv.join(' '));
   }
-  for (const argv of [['-v', '/srv/code:/work'], ['--device=/dev/kvm'], ['--dns=1.1.1.1'], ['--cap-add=CHOWN'], ['--security-opt', 'no-new-privileges'], ['--privileged=false'], ['--publish-all=false'], ['--pids-limit=64']]) {
+  for (const argv of [['-v', '/srv/code:/work'], ['--device=/dev/kvm'], ['--dns=1.1.1.1'], ['--cap-add=CHOWN'], ['--security-opt', 'no-new-privileges'], ['--privileged=false'], ['--publish-all=false'], ['--pids-limit=64'], ['-it'], ['-e', 'P=1'], ['-ePP'], ['-dx']]) {
     assert.deepEqual(egressBypassArgs(argv), [], argv.join(' '));
   }
   // The host network is both: it ends containment, and it routes around a limit.
