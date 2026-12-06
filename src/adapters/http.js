@@ -196,7 +196,7 @@ export class HttpAdapter {
           principal: this.#principal(req, url),
           contained: this.cfg.sandbox === true && uncontained(this.cfg).length === 0,
           record: (name) => this.sessions.registry.get(name) ?? undefined,
-          podmanBin: this.cfg.podmanBin,
+          cfg: this.cfg,
           log,
         });
       });

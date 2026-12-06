@@ -16,7 +16,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -25,6 +25,7 @@ import { Browses, BROWSE_MAX_STREAMS, MAX_BROWSES_EACH, browseTarget } from '../
 import { browseShape } from '../src/fleet/coordinator/registry.js';
 import { BrowseCarrier, BROWSE_WINDOW, decideBrowse, isPublicAddress, parseBrowseHosts, plainAddress } from '../src/fleet/host/browse.js';
 import { answerSessionPort, DIAL_SCRIPT, isSessionPortUpgrade } from '../src/core/session-port.js';
+import { retireSandboxContainer, stopSandboxContainer } from '../src/core/podman.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
 import { loadSidecarConfig, validateSidecarConfig } from '../src/fleet/host/config.js';
 
@@ -434,11 +435,12 @@ test('a box’s settings: a bad entry or a web switch that is not on or off stop
 // --- the hub's door into a session --------------------------------------------
 
 /**
- * A hub that answers only the session-port upgrade, with the real handler,
- * whose `podman exec` is Node on this machine running the same script the
- * container would.
+ * A hub that answers only the session-port upgrade, with the real handler.
+ * Given a `cfg`, it starts the helper as the hub does, with that podman;
+ * without one, its dial is Node on this machine running the same script the
+ * helper would.
  */
-async function hub({ contained = true, record = /** @type {(n: string) => any} */ ((n) => (n === 'web' ? { status: 'running', createdBy: `fleet:${OWNER}` } : undefined)) } = {}) {
+async function hub({ contained = true, cfg = /** @type {any} */ (null), record = /** @type {(n: string) => any} */ ((n) => (n === 'web' ? { status: 'running', createdBy: `fleet:${OWNER}` } : undefined)) } = {}) {
   /** @type {Array<[string, number]>} */
   const execs = [];
   const server = http.createServer((_req, res) => res.end());
@@ -449,15 +451,67 @@ async function hub({ contained = true, record = /** @type {(n: string) => any} *
       principal: bearer === 'Bearer sidecar-token' ? 'sidecar' : null,
       contained,
       record,
-      exec: (session, port) => {
-        execs.push([session, port]);
-        return spawn(process.execPath, ['-e', DIAL_SCRIPT, String(port)], { stdio: ['pipe', 'pipe', 'pipe'] });
-      },
+      ...(cfg
+        ? { cfg }
+        : {
+            exec: (/** @type {string} */ session, /** @type {number} */ port) => {
+              execs.push([session, port]);
+              return spawn(process.execPath, ['-e', DIAL_SCRIPT, String(port)], { stdio: ['pipe', 'pipe', 'pipe'] });
+            },
+          }),
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', () => r(null)));
   const port = /** @type {any} */ (server.address()).port;
   return { execs, client: (token = 'sidecar-token') => new HubClient({ baseUrl: `http://127.0.0.1:${port}`, token }), close: () => new Promise((r) => server.close(() => r(null))) };
+}
+
+/**
+ * The podman the hub runs, recording every call. `agent-web` is a container
+ * made from `sha256:feed`, running while `running` is there. `run` is the
+ * helper, so it runs what follows the image with this machine's Node, which
+ * is the script the helper's `node` would run. `ps` answers whatever was
+ * left in `listed`.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+function recordingPodman(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'session-port-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'podman');
+  const log = path.join(dir, 'calls');
+  const running = path.join(dir, 'running');
+  const listed = path.join(dir, 'listed');
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+echo "$*" >> ${JSON.stringify(log)}
+for last; do :; done
+case "$1" in
+  container|inspect)
+    [ "$last" = agent-web ] || { echo "Error: no such container $last" >&2; exit 125; }
+    if [ -e ${JSON.stringify(running)} ]; then echo "true sha256:feed"; else echo "false sha256:feed"; fi
+    exit 0 ;;
+  run)
+    while [ "$1" != --entrypoint ]; do shift; done
+    shift 3
+    exec ${JSON.stringify(process.execPath)} "$@" ;;
+  ps) [ -e ${JSON.stringify(listed)} ] && cat ${JSON.stringify(listed)}; exit 0 ;;
+  logs) echo "it printed this"; exit 0 ;;
+esac
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(running, '');
+  const cfg = /** @type {any} */ ({ podmanBin: bin, stateDir: dir, sandboxUserns: 'nomap', sandboxMemory: '8g', sandboxPidsLimit: '512' });
+  return {
+    cfg,
+    calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []),
+    stop: () => rmSync(running),
+    /** @param {string[]} names */
+    leave: (names) => writeFileSync(listed, `${names.join('\n')}\n`),
+  };
 }
 
 test('the hub opens a session’s port for the sidecar, and says why when it will not', async () => {
@@ -505,6 +559,79 @@ test('the hub opens a session’s port for the sidecar, and says why when it wil
     assert.equal(loose.execs.length, 0);
   } finally {
     await loose.close();
+  }
+});
+
+// SEC-SESSION-7: nothing is run from a session's container. The regression is
+// a return to `podman exec`, which ran the session's own `node`; the tests
+// above hand the hub a dial and never see the podman line, so this one runs
+// the hub's own.
+test('a session’s port is reached from a container of its own, made from the session’s image and joined only to its network', async (t) => {
+  const p = recordingPodman(t);
+  const server = await standIn((heard) => `inside: ${heard}`);
+  const h = await hub({ cfg: p.cfg });
+  try {
+    const opened = await h.client().dialSessionPort('web', server.port, OWNER);
+    assert.equal(opened.ok, true, /** @type {any} */ (opened).text);
+    const wire = /** @type {any} */ (opened).wire;
+    wire.end('ping');
+    const back = await new Promise((r) => {
+      let all = '';
+      wire.on('data', (/** @type {Buffer} */ d) => (all += d));
+      wire.on('end', () => r(all));
+    });
+    assert.equal(back, 'inside: ping');
+
+    const calls = p.calls();
+    assert.ok(!calls.some((c) => c.startsWith('exec')), calls.join('\n'));
+    assert.equal(calls[0], 'container inspect --format {{.State.Running}} {{.Image}} agent-web');
+    const run = calls.find((c) => c.startsWith('run '));
+    assert.ok(run, calls.join('\n'));
+    assert.match(run, new RegExp(`^run --rm -i --name agent-web\\.port-${process.pid}-\\d+ `));
+    for (const flag of ['--userns=nomap', '--network container:agent-web', '--read-only', '--cap-drop=all', '--security-opt=no-new-privileges', '--pids-limit=16', '--memory=128m', '--log-driver=none']) {
+      assert.ok(run.includes(` ${flag} `), `${flag} missing from: ${run.slice(0, 300)}`);
+    }
+    assert.ok(run.includes(` --entrypoint node sha256:feed -e ${DIAL_SCRIPT} ${server.port}`), 'the image’s own node, from the image the session runs');
+    assert.doesNotMatch(run, / (-v|--volume|--mount|--runtime|--privileged)[ =]/);
+    assert.equal(run.match(/--network /g)?.length, 1);
+
+    // ENDED BEFORE THE RECORD SAYS SO: podman would start the session again
+    // to give a helper its network, so nothing is started.
+    p.stop();
+    const before = p.calls().length;
+    const ended = await h.client().dialSessionPort('web', server.port, OWNER);
+    assert.equal(ended.ok, false);
+    assert.match(/** @type {any} */ (ended).text, /web is not running/);
+    assert.ok(!p.calls().slice(before).some((c) => c.startsWith('run ')), p.calls().slice(before).join('\n'));
+  } finally {
+    await h.close();
+  }
+
+  // A box whose podman cannot limit its sessions for it runs them with no
+  // limit, and a helper given one there would be refused every time.
+  const unlimited = recordingPodman(t);
+  const loose = await hub({ cfg: { ...unlimited.cfg, sandboxMemory: '', sandboxPidsLimit: '' } });
+  try {
+    const opened = await loose.client().dialSessionPort('web', server.port, OWNER);
+    assert.equal(opened.ok, true, /** @type {any} */ (opened).text);
+    /** @type {any} */ (opened).wire.destroy();
+    const run = String(unlimited.calls().find((c) => c.startsWith('run ')));
+    assert.doesNotMatch(run, /--memory|--pids-limit/);
+  } finally {
+    await loose.close();
+    await server.close();
+  }
+});
+
+test('a helper left behind goes before the session’s container, and nothing of another session’s goes with it', async (t) => {
+  for (const [how, remove] of /** @type {const} */ ([['stop', stopSandboxContainer], ['retire', retireSandboxContainer]])) {
+    const p = recordingPodman(t);
+    // Podman reads the filter as a pattern: `agent-web-port-1`, the container
+    // of a session called web-port-1, matches it too.
+    p.leave(['agent-web.port-4242-1', 'agent-web-port-1']);
+    assert.equal(remove(p.cfg, 'web'), true, how);
+    const removed = p.calls().filter((c) => c.startsWith('rm '));
+    assert.deepEqual(removed, ['rm -f agent-web.port-4242-1', 'rm -f agent-web'], how);
   }
 });
 

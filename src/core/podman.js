@@ -286,6 +286,38 @@ export function sandboxNames(name) {
 }
 
 /**
+ * How every helper that reaches a session's port is named: the session's
+ * container, a dot, `port-` (session-port.js dialArgv). THE DOT because a
+ * session's name cannot hold one (names.js): `agent-web-port-1` is the
+ * container of a session called `web-port-1`, and a prefix with a hyphen
+ * there would have the stop of `web` remove it.
+ *
+ * @param {string} name
+ */
+export function portHelperPrefix(name) {
+  return `${sandboxNames(name).container}.port-`;
+}
+
+/**
+ * Remove whatever helpers are still reaching into a session's network.
+ *
+ * BEFORE THE SESSION'S CONTAINER, because podman will not remove a container
+ * that another shares a namespace with. One helper still there, a page open
+ * now or one left by a hub that died or a connection the hub had to kill,
+ * and the session's container would stay, to refuse the session's next
+ * start its name. Podman reads the filter as a pattern, where the dot
+ * matches anything, so what it lists is held to the prefix here.
+ *
+ * @param {import('../config.js').Config} cfg @param {string} name
+ */
+function removePortHelpers(cfg, name) {
+  const prefix = portHelperPrefix(name);
+  const listed = podman(cfg, ['ps', '-a', '--filter', `name=${prefix}`, '--format', '{{.Names}}']);
+  const helpers = listed.stdout.split('\n').map((n) => n.trim()).filter((n) => n.startsWith(prefix));
+  if (helpers.length) podman(cfg, ['rm', '-f', ...helpers]);
+}
+
+/**
  * Is the sandbox image actually built?
  *
  * Checked before anything else touches podman, because otherwise a missing
@@ -1300,6 +1332,7 @@ export function retireSandboxContainer(cfg, name) {
       log.warn(`sandbox: could not keep what ${name} printed: ${/** @type {Error} */ (e).message}`);
     }
   }
+  removePortHelpers(cfg, name);
   podman(cfg, ['rm', '-f', container]);
   return true;
 }
@@ -1333,7 +1366,8 @@ export function forgetLastOutput(cfg, name) {
  * Killing the tmux session kills the pane process, which is podman, and the
  * container exits; it is removed here, because it runs without `--rm` so a
  * session that dies on its own keeps its output (retireSandboxContainer).
- * Also the path for a container that outlived its pane.
+ * Also the path for a container that outlived its pane. A helper still
+ * reaching one of its ports goes first (removePortHelpers).
  *
  * @param {import('../config.js').Config} cfg
  * @param {string} name
@@ -1341,6 +1375,7 @@ export function forgetLastOutput(cfg, name) {
 export function stopSandboxContainer(cfg, name) {
   const { container } = sandboxNames(name);
   if (!exists(cfg, 'container', container)) return false;
+  removePortHelpers(cfg, name);
   podman(cfg, ['rm', '-f', container]);
   return true;
 }
