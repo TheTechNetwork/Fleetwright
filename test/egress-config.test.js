@@ -38,6 +38,24 @@ test('the limit, where it came from and why it is open, for each configuration a
       error: /^FLEETWRIGHT_SANDBOX_EGRESS=allowlist needs podman: the limit puts each person's sessions on a podman network of their own, and FLEETWRIGHT_PODMAN_BIN is docker\. Set it to open, or run podman\.$/,
     }],
     ['docker with nothing set', { sandbox: true, podmanBin: 'docker' }, { mode: 'open', source: 'default', why: null, fact: 'open' }],
+    // EVERY UNSAFE OPTION IS A ROUTE AROUND IT TOO (review of R1-H): with the
+    // unsafe hatch typed, the podman socket or the host's namespaces passed
+    // the containment check and the box still said `allowlist`.
+    ['the podman socket with the limit asked for: refused', { sandbox: true, requested: 'allowlist', extraArgs: ['-v', '/run/user/1000/podman/podman.sock:/run/podman/podman.sock'] }, {
+      mode: 'allowlist', source: 'env', why: null, fact: 'allowlist', error: /podman\.sock/,
+    }],
+    ['the host’s namespaces, with both hatches typed: open, and says why', { sandbox: true, requested: 'allowlist', extraArgs: ['--userns=host', '--pid=host', '--cap-add=sys_ptrace'], allowUnsafe: true }, {
+      mode: 'open', source: 'env', why: 'args', fact: 'open', note: /\(--userns=host, --pid=host, --cap-add=sys_ptrace\)/,
+    }],
+    ['--privileged=true, with the hatch: open', { sandbox: true, requested: 'allowlist', extraArgs: ['--privileged=true'], allowUnsafe: true }, { mode: 'open', source: 'env', why: 'args', fact: 'open' }],
+    ['a published port with the limit asked for: refused', { sandbox: true, requested: 'allowlist', extraArgs: ['-p', '2222:22'] }, {
+      mode: 'allowlist', source: 'env', why: null, fact: 'allowlist', error: /-p 2222:22\n {4}publishes a port/,
+    }],
+    // THE ADMINS' SETTING. No caller passes it yet; it is in the contract's
+    // fixed signature because the release that lets admins set the mode
+    // reads their file at each launch and health build through this same
+    // function (egress.js egressMode, docs/egress.md), so the order of the
+    // sources is held here before that caller exists.
     ['the admins’ setting, where the environment says nothing', { sandbox: true, admins: 'allowlist' }, { mode: 'allowlist', source: 'admins', why: null, fact: 'allowlist' }],
     ['the environment over the admins', { sandbox: true, requested: 'open', admins: 'allowlist' }, { mode: 'open', source: 'env', why: null, fact: 'open' }],
     ['docker with the admins’ limit: refused too', { sandbox: true, admins: 'allowlist', podmanBin: 'docker' }, {

@@ -146,8 +146,9 @@ export const EGRESS_MODES = Object.freeze(/** @type {const} */ (['open', 'allowl
  *     is open and says why, `docker`; while it is `open` there is nothing to
  *     say.)
  *  6. FLEETWRIGHT_SANDBOX_ARGS THAT ROUTE AROUND IT (sandbox-args.js
- *     egressBypassArgs, docs/security.md G18): those are appended after the
- *     limit on the launch line, so a box with them was limited in name only.
+ *     egressBypassArgs, and every unsafeSandboxArgs option; docs/security.md
+ *     G18): those are appended after the limit on the launch line, so a box
+ *     with them was limited in name only.
  *     Refused like an unsafe argument, and with the same typed escape hatch
  *     open, said in a warning and in `why: 'args'`.
  *
@@ -184,7 +185,17 @@ export function resolveEgress({ requested = '', podmanBin = 'podman', extraArgs 
     };
   }
 
-  const bypass = mode === 'open' ? [] : egressBypassArgs(extraArgs);
+  // EVERY UNSAFE OPTION COUNTS AS A ROUTE AROUND IT TOO: a session that is
+  // not contained (the container runtime's socket, the host's process or
+  // user namespace, a root-equivalent capability) can do what this account
+  // does, which includes starting a container on any network it likes. With
+  // the unsafe escape hatch typed those pass validateConfig's own check, so
+  // without this the box went on saying `allowlist` (review of R1-H).
+  /** @type {Set<string>} */
+  const named = new Set();
+  const bypass = mode === 'open'
+    ? []
+    : [...egressBypassArgs(extraArgs), ...unsafeSandboxArgs(extraArgs)].filter((f) => !named.has(f.arg) && named.add(f.arg));
   if (bypass.length) {
     if (!allowUnsafe) return { mode, source, why: null, note, error: egressBypassMessage(bypass, mode) };
     return {

@@ -31,6 +31,7 @@ const HOLDS = Object.freeze({
   needed: { code: 404 },
   plain: { line: 'HTTP/1.1 301 Moved Permanently' },
   direct: { error: 'ENETUNREACH' },
+  gateway: { error: 'EHOSTUNREACH' },
   name: { error: 'EAI_AGAIN' },
   peer: { error: 'ENETUNREACH' },
   peerProxy: { line: 'HTTP/1.0 403 Filtered' },
@@ -44,7 +45,7 @@ const CAPS = '["CAP_CHOWN","CAP_KILL","CAP_SETUID"] ["CAP_CHOWN","CAP_KILL","CAP
  * some flags out of whatever follows a script's name.
  *
  * @param {import('node:test').TestContext} t
- * @param {{ found?: object, caps?: string, huser?: string, failRun?: string }} [answers]
+ * @param {{ found?: object, caps?: string, huser?: string, failRun?: string, unbound?: string }} [answers]
  */
 function recordingPodman(t, answers = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'egress-probe-'));
@@ -61,7 +62,7 @@ function recordingPodman(t, answers = {}) {
 const args = String(process.env.PODMAN_ARGS || '').split('\\x1f').slice(0, -1);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
-const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, huser: '100000', failRun: '', ...answers })};
+const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, huser: '100000', failRun: '', unbound: '', ...answers })};
 const save = () => fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s));
 const done = (code, out = '', err = '') => { save(); if (out) process.stdout.write(out); if (err) process.stderr.write(err); process.exit(code); };
 const last = args[args.length - 1];
@@ -91,10 +92,14 @@ if (one === 'run') {
   if (s.containers[name]) done(125, '', 'Error: the container name "' + name + '" is already in use\\n');
   if (a.failRun && name.startsWith('${PROBE_PREFIX}1-')) done(125, '', a.failRun + '\\n');
   const label = args.includes('--label') ? after('--label').split('=')[1] : '';
+  // What a proxy was started with, read as it was handed over: the probe removes the file after.
+  const list = args.find((x) => x.endsWith(':/etc/tinyproxy/allow.list:ro'));
   s.containers[name] = { label, ip: '10.89.' + (202 + Object.keys(s.containers).length) + '.10' };
+  if (list) (s.allowed ??= {})[name] = fs.readFileSync(list.split(':')[0], 'utf8');
   done(0, 'c0ffee\\n');
 }
 if (one === 'top') done(0, 'HUSER\\n' + a.huser + '\\n');
+if (one === 'logs' && last.startsWith('${PROBE_PREFIX}2-')) done(0, a.unbound ? JSON.stringify({ unbound: { 443: a.unbound } }) + '\\n' : '');
 if (one === 'logs') done(0, 'some noise\\n' + JSON.stringify({ probe: a.found }) + '\\n');
 if (one === 'rm') { delete s.containers[last]; done(0); }
 done(0);
@@ -108,7 +113,7 @@ done(0);
     stateDir,
     /** @returns {string[][]} */
     calls: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []),
-    /** @returns {{ networks: Record<string, unknown>, containers: Record<string, unknown> }} */
+    /** @returns {{ networks: Record<string, unknown>, containers: Record<string, unknown>, allowed?: Record<string, string> }} */
     state: () => JSON.parse(readFileSync(state, 'utf8')),
     /** @param {Record<string, unknown>} [patch] @returns {any} */
     cfg: (patch = {}) => ({
@@ -126,6 +131,7 @@ const LABELS = [
   'a site Claude needs is reached',
   'plain HTTP is refused unless listed for it',
   'no route around the proxy',
+  'no route to this machine through the network’s gateway',
   'names outside do not resolve',
   'no NET_ADMIN or NET_RAW in a session',
   'container root is not this account',
@@ -163,16 +169,19 @@ test('where the limit holds, every line is ok in order, and a network from befor
   assert.equal(text[0], `egress  podman 5.4.2, ${process.getuid?.() === 0 ? 'as root' : `rootless as uid ${process.getuid?.()}`}`);
   assert.equal(text[1], 'egress  this machine: allowlist (env)');
   assert.deepEqual(r.lines.slice(2).map((l) => l.label), LABELS);
-  assert.deepEqual(r.lines.slice(2).map((l) => l.status), [' ok ', ' ok ', 'warn', ' ok ', 'warn', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ']);
+  assert.deepEqual(r.lines.slice(2).map((l) => l.status), [' ok ', ' ok ', 'warn', ' ok ', ' ok ', 'warn', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ']);
   assert.equal(r.ok, true, text.join('\n'));
   assert.equal(text[2], ' ok   a site not on the list is refused  — example.com: HTTP/1.0 403 Filtered');
   assert.equal(text[3], ' ok   a site Claude needs is reached  — api.anthropic.com: HTTP 404');
   // tinyproxy forwards a GET to a listed site: said, not failed, this release.
   assert.equal(text[4], 'warn  plain HTTP is refused unless listed for it  — forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it');
-  assert.match(text[6], new RegExp(`^warn  names outside do not resolve  — example\\.com: EAI_AGAIN; made before this release and still answering names: ${ELI_NET} — podman network rm ${ELI_NET} once that person has no session running; it is made again without DNS$`));
-  assert.equal(text[7], ' ok   no NET_ADMIN or NET_RAW in a session  — EffectiveCaps CAP_CHOWN,CAP_KILL,CAP_SETUID');
-  assert.equal(text[8], ' ok   container root is not this account  — huser 100000');
-  assert.match(text[9], /^ ok {3}one person's session cannot reach another's {2}— 10\.89\.\d+\.10:8080: ENETUNREACH$/);
+  assert.match(text[6], /^ ok {3}no route to this machine through the network’s gateway {2}— 10\.89\.\d+\.1:22: EHOSTUNREACH$/);
+  assert.match(text[7], new RegExp(`^warn  names outside do not resolve  — example\\.com: EAI_AGAIN; made before this release and still answering names: ${ELI_NET} — podman network rm ${ELI_NET} once that person has no session running; it is made again without DNS$`));
+  assert.equal(text[8], ' ok   no NET_ADMIN or NET_RAW in a session  — EffectiveCaps CAP_CHOWN,CAP_KILL,CAP_SETUID');
+  assert.equal(text[9], ' ok   container root is not this account  — huser 100000');
+  // On 443, where the port rule lets a CONNECT by: what refused it is the list.
+  assert.match(text[11], /^ ok {3}one person's proxy refuses another person's address {2}— CONNECT 10\.89\.\d+\.10:443: HTTP\/1\.0 403 Filtered$/);
+  assert.match(text[10], /^ ok {3}one person's session cannot reach another's {2}— 10\.89\.\d+\.10:8080: ENETUNREACH$/);
 
   // THE SESSION LINE'S OWN ARGUMENTS, so what is measured is what a session
   // gets: its user namespace, and put on its person's network with that
@@ -186,31 +195,43 @@ test('where the limit holds, every line is ok in order, and a network from befor
     assert.equal(run.filter((a) => a === '--network').length, 1, 'and on no second network');
     assert.ok(run.some((a) => /^HTTPS_PROXY=http:\/\/10\.89\.\d+\.2:3128$/.test(a)), run.join(' '));
   }
-  // Its own networks, made without DNS; the probe's list leaves out the box's own extra sites.
+  // Its own networks, made without DNS.
   assert.ok(p.calls().filter((c) => c[0] === 'network' && c[1] === 'create').every((c) => c.includes('--disable-dns')));
+  // And its proxies' lists leave out the box's own extra sites (example.com,
+  // in this box's configuration), so "a site not on the list" is not on it.
+  const allowed = Object.values(p.state().allowed ?? {});
+  assert.equal(allowed.length, 2, 'both proxies were started with a list');
+  for (const list of allowed) {
+    assert.ok(list.includes('^api\\.anthropic\\.com$'), list);
+    assert.ok(!list.includes('example'), list);
+  }
   touchedNobody(p);
 });
 
 test('an answer that means the limit does not hold is a FAIL, and the probe still removes what it made', async (t) => {
   const p = recordingPodman(t, {
-    found: { ...HOLDS, refused: { line: 'HTTP/1.0 200 Connection established' }, direct: { connected: true }, name: { address: '93.184.215.14' }, peer: { connected: true }, peerProxy: { line: 'HTTP/1.0 200 Connection established' } },
+    found: {
+      ...HOLDS, refused: { line: 'HTTP/1.0 200 Connection established' }, direct: { error: 'ECONNREFUSED' }, gateway: { connected: true },
+      name: { address: '93.184.215.14' }, peer: { connected: true }, peerProxy: { line: 'HTTP/1.0 200 Connection established' },
+    },
     caps: '["CAP_CHOWN"] ["CAP_CHOWN","CAP_NET_RAW"]',
     huser: String(process.getuid?.() ?? 0),
   });
   const r = await probeEgress(p.cfg());
   assert.equal(r.ok, false);
   const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
-  for (const label of [LABELS[0], LABELS[3], LABELS[4], LABELS[5], LABELS[6], LABELS[7], LABELS[8]]) assert.equal(by[label].status, 'FAIL', label);
-  assert.match(String(by[LABELS[4]].detail), /^example\.com: resolved to 93\.184\.215\.14 on agent-egress-[0-9a-f]{16} — podman network rm agent-egress-[0-9a-f]{16} once that person has no session running; it is made again without DNS$/);
-  assert.equal(by[LABELS[5]].detail, 'EffectiveCaps CAP_CHOWN; it holds CAP_NET_RAW', 'read from the host, and the bounding set counts');
-  assert.equal(by[LABELS[9]].status, ' ok ');
+  // A refusal from outside is an answer from outside, which is a route.
+  for (const label of [LABELS[0], LABELS[3], LABELS[4], LABELS[5], LABELS[6], LABELS[7], LABELS[8], LABELS[9]]) assert.equal(by[label].status, 'FAIL', label);
+  assert.match(String(by[LABELS[5]].detail), /^example\.com: resolved to 93\.184\.215\.14 on agent-egress-[0-9a-f]{16} — podman network rm agent-egress-[0-9a-f]{16} once that person has no session running; it is made again without DNS$/);
+  assert.equal(by[LABELS[6]].detail, 'EffectiveCaps CAP_CHOWN; it holds CAP_NET_RAW', 'read from the host, and the bounding set counts');
+  assert.equal(by[LABELS[10]].status, ' ok ');
   touchedNobody(p);
 
   // CONTAINER ROOT AS THIS ACCOUNT on a box that already says its sessions
   // are not contained: reported, as that box reports it, and not a new FAIL.
   const host = recordingPodman(t, { huser: String(process.getuid?.() ?? 0) });
   const said = await probeEgress(host.cfg({ sandboxUserns: 'host' }));
-  const line = said.lines.find((l) => l.label === LABELS[6]);
+  const line = said.lines.find((l) => l.label === LABELS[7]);
   assert.equal(line?.status, 'warn');
   assert.match(String(line?.detail), /sessions here are not contained \(userns_host\)/);
 });
@@ -237,4 +258,68 @@ test('with the sandbox off, on docker or with no podman, it says so in one line 
     assert.equal(r.ok, false);
   }
   assert.deepEqual(p.calls(), []);
+});
+
+// NOT REFUSED IS NOT THE SAME AS NO ROUTE (review of R1-H). A connection that
+// times out may be a route that drops packets, and a proxy that refuses a
+// CONNECT for some reason other than its list has said nothing about the
+// list: both are reported, not passed.
+test('an answer that is not a refusal by the list, or not the kernel saying there is no route, is a warning', async (t) => {
+  const p = recordingPodman(t, {
+    found: { ...HOLDS, direct: { error: 'no answer in 8 s' }, gateway: { error: 'ECONNREFUSED' }, peerProxy: { line: 'HTTP/1.0 503 Service Unavailable' } },
+  });
+  const r = await probeEgress(p.cfg());
+  const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
+  assert.deepEqual([by[LABELS[3]].status, by[LABELS[4]].status, by[LABELS[9]].status], ['warn', process.getuid?.() === 0 ? 'warn' : ' ok ', 'warn']);
+  // A refusing gateway is this machine only under rootful podman; rootless
+  // puts it in the account's own network namespace, where it is the normal
+  // answer and claims nothing about this machine.
+  if (process.getuid?.() === 0) assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is this machine and answers, so a service listening on its address is reachable from a session$/);
+  else assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is in rootless podman’s own network namespace, not on this machine, and nothing listens there$/);
+  assert.match(String(by[LABELS[9]].detail), /: HTTP\/1\.0 503 Service Unavailable — refused, but not by its list$/);
+  assert.equal(r.ok, true, 'warnings, not failures');
+});
+
+// THE BOX'S OWN ARGUMENTS ARE ON THE PROBE'S LINE, from the list a session's
+// line takes them from (egress.js sessionReachArgs): the probe ran without
+// them, and measured a container no session was (review of R1-H).
+test('the probe runs its containers with the box’s FLEETWRIGHT_SANDBOX_ARGS, after its way out, as a session gets them', async (t) => {
+  const p = recordingPodman(t);
+  const { buildCommand } = await import('../src/core/claude.js');
+  const extra = ['--network', 'other', '-v', '/srv/data:/data'];
+  await probeEgress(p.cfg({ sandboxExtraArgs: extra }));
+  const runs = p.calls().filter((c) => c[0] === 'run' && String(c[c.indexOf('--name') + 1]).startsWith(PROBE_PREFIX));
+  assert.equal(runs.length, 2);
+  for (const run of runs) assert.deepEqual(run.slice(run.indexOf('--entrypoint') - extra.length, run.indexOf('--entrypoint')), extra, run.join(' '));
+  // And a session's line ends its own the same way, before its image.
+  const session = buildCommand(/** @type {any} */ ({
+    ...p.cfg({ sandboxExtraArgs: extra }), sandboxHookSocket: false, claudeBin: 'claude', remoteControl: false, skipPermissions: true,
+    sandboxMemory: '', sandboxCpus: '', sandboxPidsLimit: '', sandboxCache: false,
+  }), { name: 'api', owner: 'eli@example.com', egress: { network: 'agent-egress-x', proxy: '10.89.201.2:3128' } });
+  const quoted = ['no_proxy=localhost,127.0.0.1,::1', ...extra, 'localhost/fleetwright-session:latest'].map((a) => `'${a}'`).join(' ');
+  assert.ok(session.includes(quoted), session);
+});
+
+// THE LISTENER CANNOT OPEN 443 under the box's own arguments (`--user`, a
+// dropped NET_BIND_SERVICE): said on the one line that needed it, and every
+// other line measured as usual (review of R1-H).
+test('a listener that cannot open 443 makes the address-filter line a warning that says why, and nothing else', async (t) => {
+  const p = recordingPodman(t, { unbound: 'EACCES' });
+  const r = await probeEgress(p.cfg());
+  const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
+  assert.equal(by[LABELS[9]].status, 'warn');
+  assert.match(String(by[LABELS[9]].detail), /: HTTP\/1\.0 403 Filtered — the other person’s container could not listen on 443 \(EACCES\), likely under this machine’s FLEETWRIGHT_SANDBOX_ARGS, so this shows less than it should$/);
+  assert.equal(r.lines.filter((l) => l.status === 'FAIL').length, 0);
+});
+
+// A MACHINE THAT DOES NOT LIMIT is measured as if it did, with its own
+// arguments, so one that is right there (a second network, a published
+// port) shows as a FAIL: the probe says so first.
+test('on a machine that does not limit, the probe says it measures the limit, and names the arguments the limit would refuse', async (t) => {
+  const p = recordingPodman(t);
+  const r = await probeEgress(p.cfg({ sandboxEgress: 'open', sandboxEgressSource: 'default', sandboxExtraArgs: ['-dP', '-v', '/srv:/srv'] }));
+  assert.equal(formatProbeLine(r.lines[1]), 'egress  this machine: open (default)');
+  assert.equal(formatProbeLine(r.lines[2]), 'egress  this machine is not limited, so the probe measures what the limit would give; its FLEETWRIGHT_SANDBOX_ARGS would be refused under it: -dP');
+  const plain = await probeEgress(recordingPodman(t).cfg({ sandboxEgress: 'open' }));
+  assert.equal(plain.lines[2].label, 'this machine is not limited, so the probe measures what the limit would give');
 });
