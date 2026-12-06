@@ -166,6 +166,14 @@ class Fleet(
         val tree: String? = null,
         val treeDepth: Int? = null,
         val treeParent: String? = null,
+        /**
+         * WHAT IT STARTED WITH ON THE INTERNET (docs/egress.md, [Egress]):
+         * `allowlist`, `observe`, `open` or `none`, which can differ from its
+         * machine's now, since a session keeps what it started with until it
+         * restarts. Null is Unknown (C-5): a session recorded before its
+         * machine said, or a machine too old to say.
+         */
+        val egress: String? = null,
     ) {
         /** One move from an engine to the member's next. [reason] is why the first one stopped: `limit`, `auth` or `model`. */
         data class EngineMove(val at: Long?, val from: String?, val to: String?, val reason: String?)
@@ -938,6 +946,17 @@ class Fleet(
          * or one that cannot read its own setting.
          */
         val spawnEngines: String? = null,
+        /**
+         * What sessions here can reach on the internet, as the machine says
+         * (docs/egress.md, [Egress]): `allowlist`, `observe`, `open` or
+         * `none` (no container). Where that came from: `env`, `admins` or
+         * `default`. And beside `open` that nobody chose, why: `docker`,
+         * `args` or `machines`. NULL IS UNKNOWN, NEVER OPEN (C-5): a machine
+         * too old to say, or a word this phone does not know.
+         */
+        val egress: String? = null,
+        val egressSource: String? = null,
+        val egressWhy: String? = null,
     ) {
         /**
          * The row's word for why it is not healthy ([ReasonWords.host]), or
@@ -5119,6 +5138,13 @@ class Fleet(
                     // there), where absent and null are cannot tell.
                     startsSessions = health?.takeIf { it.has("startsSessions") && !it.isNull("startsSessions") }?.optBoolean("startsSessions"),
                     spawnEngines = health?.takeIf { it.has("spawnEngines") && !it.isNull("spawnEngines") }?.optString("spawnEngines"),
+                    // EACH HELD TO ITS WORDS, and anything else null, which is
+                    // Unknown: `has` first, since optString reads a JSON null
+                    // as "null", and a word this phone does not know is not
+                    // the nearest one it does (Egress.kt).
+                    egress = Egress.word(Egress.FACTS, health?.takeIf { it.has("egress") && !it.isNull("egress") }?.optString("egress")),
+                    egressSource = Egress.word(Egress.SOURCES, health?.takeIf { it.has("egressSource") && !it.isNull("egressSource") }?.optString("egressSource")),
+                    egressWhy = Egress.word(Egress.WHYS, health?.takeIf { it.has("egressWhy") && !it.isNull("egressWhy") }?.optString("egressWhy")),
                     // ABSENT STAYS NULL: cannot tell, never "signed out".
                     engineSignins = health?.optJSONArray("engineSignins")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i ->
@@ -5323,6 +5349,8 @@ class Fleet(
                 // `has` first: optInt would read a missing depth as 0.
                 treeDepth = if (o.has("treeDepth") && !o.isNull("treeDepth")) o.optInt("treeDepth", 0).takeIf { it > 0 } else null,
                 treeParent = o.optString("treeParent").takeIf { it.isNotBlank() && it != "null" },
+                // Held to its words, and anything else Unknown (Egress.kt).
+                egress = Egress.word(Egress.FACTS, o.takeIf { it.has("egress") && !it.isNull("egress") }?.optString("egress")),
             )
         }
     }

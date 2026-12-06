@@ -860,6 +860,7 @@ fun FleetScreen(
             fleet = fleet,
             initial = session,
             resumeKept = binHosts.firstOrNull { it.hostId == session.hostId }?.resumeKept,
+            machineEgress = binHosts.firstOrNull { it.hostId == session.hostId }?.egress,
             onDismiss = { inspecting = null },
             onChanged = { refresh(keepStatus = true) },
             onFiles = { browsing = session },
