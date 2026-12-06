@@ -122,6 +122,13 @@ struct Fleet {
         var tree: String? = nil
         var treeDepth: Int? = nil
         var treeParent: String? = nil
+        /// WHAT IT CAN REACH ON THE INTERNET, as it started (docs/egress.md):
+        /// `allowlist`, `observe`, `open` or `none`, the same words as its
+        /// machine's `egress`, written by the machine at every launch. Nil
+        /// for a session from before a machine said, which is "Internet:
+        /// unknown" and never what its machine says now (EgressWords). A
+        /// `var` with a default, for the reason `tree` is one.
+        var egress: String? = nil
 
         /// Every field optional, though a machine always sends the engine:
         /// a field the decoder insisted on would fail the whole list over
@@ -3817,6 +3824,21 @@ struct Fleet {
         /// that cannot read its own setting.
         var spawnEngines: String? = nil
 
+        /// What this machine's sessions can reach on the internet
+        /// (docs/egress.md, Egress.swift): `allowlist`, `observe`, `open`,
+        /// or `none` where nothing on the machine limits them (no container).
+        /// Where it came from (`egressSource`: `env`, `admins`, `default`),
+        /// and beside `open` why nobody chose it (`egressWhy`: `docker`,
+        /// `args`). Strings, not enums, so a word this phone does not know
+        /// is read as Unknown rather than failing the machine's whole page.
+        ///
+        /// NIL IS UNKNOWN, NEVER OPEN (C-5): a machine too old to say. A
+        /// `var` with a default for the reason `permissions` is one, and
+        /// carried by every rebuild below.
+        var egress: String? = nil
+        var egressSource: String? = nil
+        var egressWhy: String? = nil
+
         struct Platform: Codable, Hashable {
             /// `linux` or `darwin`.
             let os: String?
@@ -4068,6 +4090,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
             )
         }
 
@@ -4081,6 +4104,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
             )
         }
 
@@ -4098,6 +4122,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
             )
         }
 
@@ -4117,6 +4142,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
             )
         }
     }

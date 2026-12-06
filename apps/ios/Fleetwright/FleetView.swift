@@ -563,7 +563,7 @@ struct FleetView: View {
                 }
             }
             .navigationDestination(item: $opened) { session in
-                SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session),
+                SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session), machineEgress: machineEgress(session),
                             onChange: { await refresh(keepStatus: true) })
                     // A NEW PAGE FOR A NEW SESSION. Beside the list (an iPad,
                     // an unfolded Duo) tapping another row put the other
@@ -836,6 +836,13 @@ struct FleetView: View {
     /// (Fleet.FleetHost.opensSessionPorts).
     private func opensPorts(_ session: Fleet.Session) -> Bool {
         fleetHosts.first { $0.hostId == session.hostId }?.opensSessionPorts == true
+    }
+
+    /// What the session's machine says its sessions reach now, for the
+    /// session's internet line (EgressWords.sessionLine). Nil where the
+    /// machine has not said.
+    private func machineEgress(_ session: Fleet.Session) -> String? {
+        fleetHosts.first { $0.hostId == session.hostId }?.health?.egress
     }
 
     /// Run one verb and quote what came back.

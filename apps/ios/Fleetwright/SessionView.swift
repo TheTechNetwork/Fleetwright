@@ -52,6 +52,11 @@ struct SessionView: View {
     /// Whether the session's machine opens its ports for this phone
     /// (Fleet.FleetHost.opensSessionPorts): Open a port is drawn only there.
     var opensPorts: Bool = false
+    /// What the session's machine says its sessions can reach now
+    /// (Fleet.HostHealth.egress), as the list last read it: the other half
+    /// of the session's internet line (EgressWords.sessionLine). Nil where
+    /// the machine has not said, and then no line is drawn.
+    var machineEgress: String? = nil
     /// Called when this page changes something the list should know about.
     var onChange: () async -> Void = {}
 
@@ -82,11 +87,13 @@ struct SessionView: View {
     static let slowLooks = 9
     static let slowInterval: Duration = .seconds(10)
 
-    init(fleet: Fleet, initial: Fleet.Session, resumeKept: String? = nil, opensPorts: Bool = false, onChange: @escaping () async -> Void = {}) {
+    init(fleet: Fleet, initial: Fleet.Session, resumeKept: String? = nil, opensPorts: Bool = false, machineEgress: String? = nil,
+         onChange: @escaping () async -> Void = {}) {
         self.fleet = fleet
         self.initial = initial
         self.resumeKept = resumeKept
         self.opensPorts = opensPorts
+        self.machineEgress = machineEgress
         self.onChange = onChange
         _session = State(initialValue: initial)
     }
@@ -219,6 +226,17 @@ struct SessionView: View {
                     .fleetType(.micro)
                     .foregroundStyle(Design.Palette.inkDim)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            // WHAT IT CAN REACH ON THE INTERNET, as it started, and why
+            // that differs from its machine's now when it does (Egress.swift).
+            // Only where the machine has said: otherwise neither half is
+            // known, and the machine's page says Unknown.
+            if let internet = EgressWords.sessionLine(session: session.egress, machine: machineEgress) {
+                Text(internet)
+                    .fleetType(.micro)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .animation(Design.Motion.change, value: internet)
             }
             // THE TASK THIS SESSION IS WORK ON, and the way to it: the brief
             // it was given, whose it is, and what came back (docs/tasks.md).
