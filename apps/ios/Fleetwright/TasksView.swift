@@ -561,7 +561,8 @@ struct TaskView: View {
                     NavigationLink {
                         SessionView(fleet: Fleet(settings: settings), initial: session,
                                     resumeKept: hosts.first { $0.hostId == session.hostId }?.resumeKept,
-                                    opensPorts: hosts.first { $0.hostId == session.hostId }?.opensSessionPorts == true)
+                                    opensPorts: hosts.first { $0.hostId == session.hostId }?.opensSessionPorts == true,
+                                    machineEgress: hosts.first { $0.hostId == session.hostId }?.health?.egress)
                             .id(session.id)
                     } label: {
                         Text(taskSessionPlace(session: name, host: lock.hostId))

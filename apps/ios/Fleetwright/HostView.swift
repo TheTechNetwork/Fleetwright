@@ -336,6 +336,9 @@ struct HostView: View {
                 sandboxSection
             }
 
+            // WHAT ITS SESSIONS CAN REACH, under the image they run in.
+            egressSection
+
             // WHICH ENGINES IT RUNS, under the image that decides it.
             enginesSection
             sessionTreesSection
@@ -573,6 +576,17 @@ struct HostView: View {
             SectionHead("Session image")
         } footer: {
             Text("Browser includes Chromium. Running sessions keep the image they started in.")
+        }
+    }
+
+    /// WHAT ITS SESSIONS CAN REACH ON THE INTERNET (Egress.swift), for
+    /// every machine that reports, a Mac with no sandbox included: "No
+    /// sandbox" is an answer, and one too old to say is Unknown, never open
+    /// (C-5). Nothing for a machine with no report at all, whose page says
+    /// it cannot be heard from.
+    @ViewBuilder private var egressSection: some View {
+        if let health {
+            MachineEgressSection(egress: health.egress, why: health.egressWhy)
         }
     }
 

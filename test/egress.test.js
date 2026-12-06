@@ -172,6 +172,10 @@ case "$1 $2" in
   "network disconnect") exit 0 ;;
   "image inspect") ${imageExists ? 'exit 0' : `grep -q '^build' ${log} && exit 0; exit 1`} ;;
   "container inspect") [ -f "${dir}/c-$last.label" ] || exit 125; printf 'true|%s\\n' "$(cat "${dir}/c-$last.label")"; exit 0 ;;
+  # A SESSION'S PANE LIVES A MOMENT, as a real one does: a pane whose command
+  # ended at once took a tmux server that had just started with it, and the
+  # launch read that as tmux failing (restore failed: tmux new-session failed).
+  "run -it") sleep 1; exit 0 ;;
 esac
 case "$1" in
   run)

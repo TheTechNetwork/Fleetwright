@@ -18,11 +18,11 @@ on:
   # AND THE SCRIPTS OF OURS THE SMOKE RUNS IN THE IMAGE, on a pull request
   # only: a change to what is asked of the engine must be seen to pass, and
   # is no reason to publish an image nothing in which changed. The egress
-  # probe and the hub code it measures are watched the same way: a change to
-  # the limit on where sessions reach is seen on a real Podman before it
-  # merges.
+  # probe, the hub code it measures and the code that code calls to build a
+  # session's line are watched the same way: a change to the limit on where
+  # sessions reach is seen on a real Podman before it merges.
   pull_request:
-    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'scripts/egress-smoke.mjs', '.github/workflows/sandbox.yml']
+    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'src/config.js', 'src/core/sandbox-args.js', 'src/core/sandbox-userns.js', 'src/core/podman.js', 'src/core/accounts.js', 'src/core/sandbox-variant.js', 'scripts/egress-smoke.mjs', '.github/workflows/sandbox.yml']
   workflow_dispatch:
 
 concurrency:
@@ -312,6 +312,11 @@ jobs:
   # `image` because it was once run after it.
   smoke:
     name: the image actually runs (${{ matrix.arch }})
+    # READ ONLY: it builds and loads images locally and pushes nothing, so it
+    # does not get the workflow's packages: write. The GHA cache it reads
+    # from takes the runtime's own token, not this one.
+    permissions:
+      contents: read
     strategy:
       # One architecture failing says nothing about the other: run both to
       # the end, so a red arm64 leg is not hidden behind a cancelled amd64 one.
