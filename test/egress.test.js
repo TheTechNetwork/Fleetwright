@@ -81,6 +81,7 @@ test('the proxy config is CONNECT-only to 443, default-deny, exact-match', () =>
     loglevel: '(critical|error|warning|notice|connect|info)',
     allow: `${IP}(/[0-9]+)?`,
     filtertype: '(bre|ere|fnmatch)',
+    user: '([-a-z0-9._]+)', group: '([-a-z0-9._]+)',
     filter: STR,
   };
   for (const line of conf.split('\n').filter((l) => l.trim() && !l.startsWith('#'))) {
@@ -268,11 +269,19 @@ test('a first start creates the person\'s network and runs their own proxy on it
   assert.match(run, new RegExp(`egress/${tag}/tinyproxy\\.conf:/etc/tinyproxy/tinyproxy\\.conf:ro`));
   assert.match(run, new RegExp(`egress/${tag}/allow\\.list:/etc/tinyproxy/allow\\.list:ro`));
   assert.ok(!run.includes('--userns'), 'the proxy is the box\'s, not a session\'s');
+  // AS LITTLE AS IT CAN RUN ON: the one container parsing sessions' bytes on
+  // their only way out was container root with podman's default
+  // capabilities, which under rootless podman is the service account.
+  for (const flag of ['--cap-drop=all', '--cap-add=SETUID,SETGID', '--read-only', '--security-opt=no-new-privileges']) {
+    assert.ok(run.split(' ').includes(flag), `${flag}: ${run}`);
+  }
   assert.ok(!calls.some((c) => c.startsWith('build')), 'the image was already there');
 
   const conf = readFileSync(path.join(s.cfg().stateDir, 'egress', tag, 'tinyproxy.conf'), 'utf8');
   const allow = readFileSync(path.join(s.cfg().stateDir, 'egress', tag, 'allow.list'), 'utf8');
   assert.match(conf, /FilterDefaultDeny Yes/);
+  // And it answers as nobody, which is not the account that started it.
+  assert.deepEqual(conf.split('\n').filter((l) => /^(User|Group) /.test(l)), ['User nobody', 'Group nobody']);
   const literal = (/** @type {string} */ h) => h.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
   for (const h of REQUIRED_HOSTS) assert.ok(listed(allow.split('\n'), `^${literal(h)}$`), h);
 });

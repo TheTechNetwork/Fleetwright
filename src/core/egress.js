@@ -267,6 +267,17 @@ export function allowlistFor(cfg, more = []) {
  * forever, so no allowlisted session had a way out; and each next launch saw
  * it not running and replaced it.
  *
+ * NOBODY ONCE IT IS LISTENING. tinyproxy started as root drops to `User` and
+ * `Group` itself (main.c change_user), after it has read this file, opened
+ * its filter and bound its port, and before it answers anybody, so what
+ * parses a session's bytes is a user that owns nothing in the container and,
+ * under rootless podman, a subordinate uid on the host rather than the
+ * service account container root is there. `nobody` is Alpine's own
+ * (alpine-baselayout, 65534), inside the subordinate range install.sh gives
+ * the service user. The two files are 0644 (ensureEgressNow), so a reload
+ * as nobody still reads them. See proxyRunArgs for what it may do before it
+ * drops.
+ *
  * @param {string[]} hosts
  * @param {{ port?: number }} [opts]
  */
@@ -275,6 +286,8 @@ export function proxyConfig(hosts, { port = PROXY_PORT } = {}) {
     '# Written by fleetwright. Edit FLEETWRIGHT_SANDBOX_EGRESS_ALLOW instead; this file is regenerated.',
     `Port ${port}`,
     'Listen 0.0.0.0',
+    'User nobody',
+    'Group nobody',
     'Timeout 600',
     'MaxClients 64',
     'DisableViaHeader Yes',
@@ -464,8 +477,10 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   const allowText = allowListText(hosts);
   const digest = createHash('sha256').update(confText).update('\n--\n').update(allowText).digest('hex').slice(0, 16);
   try {
-    // Readable by the proxy's own user inside the container, which is not the
-    // service user: nothing here is secret — it is a list of public hostnames.
+    // Readable by anybody: tinyproxy reads them as container root, which
+    // under rootless podman is the service account itself, and reads them
+    // again as nobody on a reload (proxyConfig). Nothing here is secret: it
+    // is a list of public hostnames.
     mkdirSync(dir, { recursive: true, mode: 0o755 });
     if (!existsSync(conf) || readFileSync(conf, 'utf8') !== confText) writeFileSync(conf, confText, { mode: 0o644 });
     if (!existsSync(allow) || readFileSync(allow, 'utf8') !== allowText) writeFileSync(allow, allowText, { mode: 0o644 });
@@ -532,7 +547,8 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
 
 /**
  * EVERYTHING A PERSON'S PROXY RUNS WITH BUT ITS LIFE: the networks, the
- * sysctl, its two files and the image, in the order `podman run` takes them.
+ * sysctl, what it may do, its two files and the image, in the order `podman
+ * run` takes them.
  * One list, for ensureEgress's detached start and for the probe's foreground
  * rerun of a proxy that did not stay up (egress-probe.js), so the rerun is
  * the same container and not a copy of its line.
@@ -551,6 +567,22 @@ export function proxyRunArgs(cfg, owner, ip) {
     '--network', 'podman',
     // See "THE PROXY DOES NOT JOIN THEM UP" above.
     '--sysctl', 'net.ipv4.ip_forward=0',
+    // THE ONE PROGRAM THAT PARSES SESSIONS' BYTES AND SITS ON THEIR ONLY WAY
+    // OUT, so it starts with as little as it can run on. Without a user
+    // namespace of its own, container root under rootless podman IS the
+    // service account, with podman's default capabilities. Now it holds
+    // SETUID and SETGID and nothing else, which is what it needs to become
+    // nobody (proxyConfig): its port is above 1024, and both its files are
+    // readable by anybody, so it needs no NET_BIND_SERVICE and no
+    // DAC_OVERRIDE. Its filesystem is read-only, because it writes nothing:
+    // no PidFile and no LogFile are configured, and it logs to podman. Podman
+    // still mounts a tmpfs on /tmp, /run and /dev/shm of a read-only
+    // container (--read-only-tmpfs, on by default), and nothing here asks
+    // for more. And nothing it runs can gain a privilege by exec.
+    '--cap-drop=all',
+    '--cap-add=SETUID,SETGID',
+    '--read-only',
+    '--security-opt=no-new-privileges',
     '-v', `${path.join(dir, 'tinyproxy.conf')}:/etc/tinyproxy/tinyproxy.conf:ro`,
     '-v', `${path.join(dir, 'allow.list')}:/etc/tinyproxy/allow.list:ro`,
     cfg.sandboxEgressImage,
