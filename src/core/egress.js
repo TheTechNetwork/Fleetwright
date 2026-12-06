@@ -101,8 +101,10 @@
 // the paragraphs above claim: a site off the list refused, one on it reached,
 // no route around the proxy, no names resolved, no network capability, one
 // person unable to reach the other's session or to be let through to it by
-// their own proxy. CI runs the same probe on rootless Podman on every change
-// to these files (scripts/egress-smoke.mjs, .github/workflows/sandbox.yml).
+// their own proxy. CI runs the same probe on rootless Podman on every pull
+// request that changes it or what it runs on: these files, config.js and the
+// argument, user-namespace, podman and account code they call
+// (scripts/egress-smoke.mjs, .github/workflows/sandbox.yml).
 // What it cannot show is a real person's session: `claude` signing in and
 // answering through the proxy, and Remote Control opening, are seen on a box
 // (docs/egress.md); security.md SEC-INJECT-2 stays marked until they have
@@ -358,6 +360,23 @@ export function egressArgs(cfg, route = null) {
 }
 
 /**
+ * EVERYTHING ON A SESSION'S LINE THAT DECIDES WHERE IT CAN REACH: its way out
+ * (egressArgs) and the box's FLEETWRIGHT_SANDBOX_ARGS, which come after it and
+ * can add a network, an address, a capability or a published port. One list,
+ * built here for the session's line (claude.js sandboxArgv) and for the
+ * egress probe's (egress-probe.js probeRunArgs), so what the probe measures
+ * is what a session gets: it ran without the box's arguments, and measured a
+ * container no session was (review of R1-H).
+ *
+ * @param {{ sandboxEgress?: string, sandboxExtraArgs?: readonly string[] }} cfg
+ * @param {EgressRoute|null} [route]
+ * @returns {string[]}
+ */
+export function sessionReachArgs(cfg, route = null) {
+  return [...egressArgs(cfg, route), ...(cfg.sandboxExtraArgs ?? [])];
+}
+
+/**
  * Make the owner's network and their proxy exist, with their list, before a
  * session is put on them, and say where that session's way out is.
  *
@@ -548,15 +567,18 @@ function ensureOwnerNetwork(cfg, network) {
   for (let i = 0; i < SUBNET_TRIES; i++) {
     const subnet = candidateSubnet(first, i);
     if (!subnet) break;
-    // WITHOUT DNS (docs/egress.md). Podman gives a network a resolver of
-    // its own, and on an internal network that resolver still asks the
-    // host's for any name a session gives it: a way out that needs no route,
-    // since the question itself is the message (DNS exfiltration). Nothing
-    // in a session needs a name answered there: it reaches its proxy by
-    // address, and the proxy resolves the sites on the list. A network made
-    // before this keeps its resolver until it is removed and made again,
-    // which the probe reports (egress-probe.js) and nothing here does on its
-    // own, since sessions may be on it.
+    // WITHOUT DNS (docs/egress.md), as a defence and not a fix for a known
+    // hole. Podman gives a network a resolver of its own (aardvark-dns).
+    // Current versions answer NXDOMAIN for outside names on an `--internal`
+    // network, but a version that forwards them to the host's resolver
+    // gives a session a way out that needs no route, since the question
+    // itself is the message (DNS exfiltration), and which version a box has
+    // is not this code's to choose. Nothing in a session needs a name
+    // answered there: it reaches its proxy by address, and the proxy
+    // resolves the sites on the list. A network made before this keeps its
+    // resolver until it is removed and made again, which the probe reports
+    // (egress-probe.js) and nothing here does on its own, since sessions may
+    // be on it.
     const made = podman(cfg, ['network', 'create', '--internal', '--disable-dns', '--subnet', subnet, network]);
     if (made.status === 0) {
       log.info(`egress: created the internal network ${network} (${subnet})`);

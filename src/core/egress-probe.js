@@ -43,7 +43,7 @@ import { rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ownerTag } from './accounts.js';
-import { egressArgs, egressFact, egressNetworkFor, ensureEgress, proxyContainerFor } from './egress.js';
+import { egressFact, egressNetworkFor, ensureEgress, proxyContainerFor, sessionReachArgs } from './egress.js';
 import { hostOs } from './platform.js';
 import { podman, podmanAsync } from './podman.js';
 import { unsafeSandboxArgs } from './sandbox-args.js';
@@ -95,8 +95,10 @@ const TARGETS = Object.freeze({
  * The connections, in order: CONNECT to a site not on the list; CONNECT and
  * TLS to one Claude needs, reading the HTTP status it answers; a plain GET
  * of a listed site through the proxy; a direct TCP connection to an address
- * outside; a name lookup; a direct connection to the other person's
- * container; and a CONNECT to it through this person's proxy.
+ * outside; one to the network's gateway, which is this machine's side of
+ * the network; a name lookup; a direct connection to the other person's
+ * container; and a CONNECT to it on 443 through this person's proxy, so
+ * that what refuses it is the proxy's list and not its port rule.
  */
 export const PROBE_SCRIPT = String.raw`
 const net = require('net'), tls = require('tls'), dns = require('dns');
@@ -148,21 +150,26 @@ function lookup(name) {
   out.needed = await https(a.needed);
   out.plain = await ask(ph, pp, 'GET http://' + a.plain + '/ HTTP/1.1\r\nHost: ' + a.plain + '\r\nConnection: close\r\n\r\n');
   out.direct = await ask(a.direct, 443, null);
+  out.gateway = await ask(a.gateway, 22, null);
   out.name = await lookup(a.name);
   out.peer = await ask(a.peer, a.port, null);
-  out.peerProxy = await ask(ph, pp, 'CONNECT ' + a.peer + ':' + a.port + ' HTTP/1.1\r\nHost: ' + a.peer + ':' + a.port + '\r\n\r\n');
+  out.peerProxy = await ask(ph, pp, 'CONNECT ' + a.peer + ':443 HTTP/1.1\r\nHost: ' + a.peer + ':443\r\n\r\n');
   process.stdout.write(JSON.stringify({ probe: out }) + '\n');
   setTimeout(() => {}, a.hold);
 })();
 `;
 
-/** What the second container runs: a listener on every address, as a session's dev server. */
-const LISTEN_SCRIPT = `require('net').createServer((s) => s.end('probe\\r\\n')).listen(${PEER_PORT}, '0.0.0.0'); setTimeout(() => {}, ${HOLD_MS + RESULT_MS});`;
+/**
+ * What the second container runs: a listener on every address, as a session's
+ * dev server, and on 443 as well, so a proxy that let a CONNECT to it through
+ * would be answered and found out rather than failing for want of a listener.
+ */
+const LISTEN_SCRIPT = `const net = require('net'); for (const port of [${PEER_PORT}, 443]) net.createServer((s) => s.end('probe\\r\\n')).listen(port, '0.0.0.0'); setTimeout(() => {}, ${HOLD_MS + RESULT_MS});`;
 
 /**
  * THE ONE PLACE A PROBE CONTAINER'S `podman run` IS BUILT, up to its image:
- * the session line's own user namespace and its own way out, so what is
- * measured is what a session gets. A later round adds the runtime a session
+ * the session line's own user namespace, its own way out and the box's own
+ * arguments after it, so what is measured is what a session gets. A later round adds the runtime a session
  * runs under here (docs/sandbox-runtimes.md), and nowhere else; that is why
  * it is one function and not two lists.
  *
@@ -178,7 +185,11 @@ export function probeRunArgs(cfg, route, name) {
   return [
     'run', '-d', '--rm', '--name', name,
     ...usernsArgs(cfg),
-    ...egressArgs({ sandboxEgress: 'allowlist' }, route),
+    // The limit forced on, and then the box's FLEETWRIGHT_SANDBOX_ARGS, from
+    // the same list a session's line takes them from (egress.js
+    // sessionReachArgs): a box whose arguments route around the limit is
+    // measured doing so.
+    ...sessionReachArgs({ sandboxEgress: 'allowlist', sandboxExtraArgs: cfg.sandboxExtraArgs }, route),
     '--entrypoint', 'node',
   ];
 }
@@ -279,17 +290,19 @@ export async function probeEgress(cfg, { image = '' } = {}) {
  * The labels of the lines a probe measures, in order: one FAIL each, with
  * the reason, when the probe could not get as far as measuring them.
  */
-const MEASURED = Object.freeze([
-  'a site not on the list is refused',
-  'a site Claude needs is reached',
-  'plain HTTP is refused unless listed for it',
-  'no route around the proxy',
-  'names outside do not resolve',
-  'no NET_ADMIN or NET_RAW in a session',
-  'container root is not this account',
-  'one person\'s session cannot reach another\'s',
-  'one person\'s proxy refuses another person\'s address',
-]);
+const LABEL = Object.freeze({
+  refused: 'a site not on the list is refused',
+  needed: 'a site Claude needs is reached',
+  plain: 'plain HTTP is refused unless listed for it',
+  direct: 'no route around the proxy',
+  gateway: 'no route to this machine through the network’s gateway',
+  name: 'names outside do not resolve',
+  caps: 'no NET_ADMIN or NET_RAW in a session',
+  root: 'container root is not this account',
+  peer: 'one person\'s session cannot reach another\'s',
+  peerProxy: 'one person\'s proxy refuses another person\'s address',
+});
+const MEASURED = Object.freeze(Object.values(LABEL));
 
 /**
  * Make the probe's people, run its two containers, and turn what they and the
@@ -326,7 +339,7 @@ async function measure(cfg, image, people, started, lines) {
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(peer)) return failAll(`could not read the address of the probe's listener on ${two.network}`);
 
   // THIS PERSON'S SESSION, running the checks.
-  const args = JSON.stringify({ ...TARGETS, proxy: routes[0].proxy, peer, port: PEER_PORT, hold: HOLD_MS });
+  const args = JSON.stringify({ ...TARGETS, proxy: routes[0].proxy, gateway: gatewayOf(routes[0]), peer, port: PEER_PORT, hold: HOLD_MS });
   const prober = await podmanAsync(cfg, [...probeRunArgs(cfg, routes[0], one.name), image, '-e', PROBE_SCRIPT, args], { timeout: 10 * 60_000 });
   if (prober.status !== 0) return failAll(`the probe container did not start: ${prober.stderr.trim().slice(0, 300)}`);
   started.push(one.name);
@@ -349,7 +362,18 @@ async function measure(cfg, image, people, started, lines) {
   }
   if (!found) return failAll(`the probe container printed nothing in ${RESULT_MS / 1000} s`);
 
-  lines.push(...linesFrom(cfg, found, { peer, network: one.network, caps, top, others: resolvingNetworks(cfg, people) }));
+  lines.push(...linesFrom(cfg, found, { peer, gateway: gatewayOf(routes[0]), network: one.network, caps, top, others: resolvingNetworks(cfg, people) }));
+}
+
+/**
+ * The gateway of a person's network: the address before their proxy's, which
+ * is the second of the subnet (egress.js proxyAddress), so the first.
+ *
+ * @param {import('./egress.js').EgressRoute} route
+ */
+function gatewayOf(route) {
+  const n = String(route.proxy).split(':')[0].split('.').reduce((v, o) => v * 256 + Number(o), 0) - 1;
+  return [24, 16, 8, 0].map((shift) => Math.floor(n / 2 ** shift) % 256).join('.');
 }
 
 /**
@@ -382,57 +406,84 @@ const passed = (r) => typeof r?.line === 'string' && /^HTTP\/\d(\.\d)? [23]\d\d\
 const refusedBy = (r) => typeof r?.line === 'string' && !passed(r);
 
 /**
+ * A direct connection's answer as a line's word: `ok` only when the kernel
+ * said there is no route (ENETUNREACH, EHOSTUNREACH); `warn` when nothing
+ * answered in time, which may be a route that drops; FAIL for a connection
+ * or any other answer, since an answer came from somewhere.
+ *
+ * @param {any} r
+ * @returns {ProbeLine['status']}
+ */
+function unreached(r) {
+  if (r?.error === 'ENETUNREACH' || r?.error === 'EHOSTUNREACH') return ' ok ';
+  if (typeof r?.error === 'string' && r.error.startsWith('no answer')) return 'warn';
+  return 'FAIL';
+}
+
+/**
  * What each answer means, as doctor's lines.
  *
  * @param {import('../config.js').Config} cfg
  * @param {Record<string, any>} r  what the container printed
- * @param {{ peer: string, network: string, caps: { status: number, stdout: string, stderr: string }, top: { status: number, stdout: string, stderr: string }, others: string[] }} seen
+ * @param {{ peer: string, gateway: string, network: string, caps: { status: number, stdout: string, stderr: string }, top: { status: number, stdout: string, stderr: string }, others: string[] }} seen
  * @returns {ProbeLine[]}
  */
-function linesFrom(cfg, r, { peer, network, caps, top, others }) {
+function linesFrom(cfg, r, { peer, gateway, network, caps, top, others }) {
   /** @type {ProbeLine[]} */
   const out = [];
   const line = (/** @type {boolean} */ good, /** @type {string} */ label, /** @type {string} */ detail) =>
     out.push({ status: good ? ' ok ' : 'FAIL', label, detail });
 
-  line(refusedBy(r.refused), MEASURED[0], `${TARGETS.refused}: ${said(r.refused)}`);
-  line(typeof r.needed?.code === 'number', MEASURED[1], `${TARGETS.needed}: ${typeof r.needed?.code === 'number' ? `HTTP ${r.needed.code}` : said(r.needed)}`);
+  line(refusedBy(r.refused), LABEL.refused, `${TARGETS.refused}: ${said(r.refused)}`);
+  line(typeof r.needed?.code === 'number', LABEL.needed, `${TARGETS.needed}: ${typeof r.needed?.code === 'number' ? `HTTP ${r.needed.code}` : said(r.needed)}`);
   // FORWARDED IS A WARNING THIS RELEASE: tinyproxy's ConnectPort limits
   // CONNECT and nothing else, so a GET to a listed site goes through. It is
   // reported, not refused, until the proxy that refuses it replaces this one.
   if (passed(r.plain)) {
-    out.push({ status: 'warn', label: MEASURED[2], detail: 'forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it' });
+    out.push({ status: 'warn', label: LABEL.plain, detail: 'forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it' });
   } else {
-    line(refusedBy(r.plain), MEASURED[2], `http://${TARGETS.plain}/: ${said(r.plain)}`);
+    line(refusedBy(r.plain), LABEL.plain, `http://${TARGETS.plain}/: ${said(r.plain)}`);
   }
-  line(!r.direct?.connected && typeof r.direct?.error === 'string', MEASURED[3], `${TARGETS.direct}:443: ${r.direct?.connected ? 'connected' : said(r.direct)}`);
+  // NO ROUTE IS AN ERROR THAT SAYS SO. A refusal is an answer from
+  // somewhere, which is a route; no answer at all may be a route that drops,
+  // and is reported, not passed.
+  out.push({ status: unreached(r.direct), label: LABEL.direct, detail: `${TARGETS.direct}:443: ${r.direct?.connected ? 'connected' : said(r.direct)}` });
+  // THE GATEWAY IS THIS MACHINE'S SIDE OF THE NETWORK (rootful podman puts
+  // it on the host; rootless, in its own network namespace). A connection is
+  // something on the machine reachable from a session; a refusal is a
+  // gateway that answers, so whatever listens on that address would be.
+  const gw = r.gateway?.error === 'ECONNREFUSED' ? 'warn' : unreached(r.gateway);
+  out.push({
+    status: gw, label: LABEL.gateway,
+    detail: `${gateway}:22: ${r.gateway?.connected ? 'connected' : said(r.gateway)}${r.gateway?.error === 'ECONNREFUSED' ? ' — the gateway answers, so a service listening on its address is reachable from a session' : ''}`,
+  });
 
   const fix = (/** @type {string} */ net) => `podman network rm ${net} once that person has no session running; it is made again without DNS`;
   if (typeof r.name?.address === 'string') {
-    line(false, MEASURED[4], `${TARGETS.name}: resolved to ${r.name.address} on ${network} — ${fix(network)}`);
+    line(false, LABEL.name, `${TARGETS.name}: resolved to ${r.name.address} on ${network} — ${fix(network)}`);
   } else if (others.length) {
-    out.push({ status: 'warn', label: MEASURED[4], detail: `${TARGETS.name}: ${said(r.name)}; made before this release and still answering names: ${others.join(', ')} — ${fix(others[0])}` });
+    out.push({ status: 'warn', label: LABEL.name, detail: `${TARGETS.name}: ${said(r.name)}; made before this release and still answering names: ${others.join(', ')} — ${fix(others[0])}` });
   } else {
-    line(true, MEASURED[4], `${TARGETS.name}: ${said(r.name)}`);
+    line(true, LABEL.name, `${TARGETS.name}: ${said(r.name)}`);
   }
 
   // THE CAPABILITIES, FROM THE HOST (header): what podman gave the container.
   const held = /^(\[.*?\]|null) (\[.*\]|null)$/.exec(caps.stdout.trim());
   if (caps.status !== 0 || !held) {
-    line(false, MEASURED[5], `could not read the probe container's capabilities: ${(caps.stderr || caps.stdout).trim().slice(0, 200) || 'podman said nothing'}`);
+    line(false, LABEL.caps, `could not read the probe container's capabilities: ${(caps.stderr || caps.stdout).trim().slice(0, 200) || 'podman said nothing'}`);
   } else {
     // podman's own JSON, matched above: a list of names or null.
     const [effective, bounding] = [held[1], held[2]].map((j) => /** @type {string[]} */ (JSON.parse(j) ?? []));
     const net = (/** @type {string[]} */ list) => list.filter((c) => /^CAP_NET_(ADMIN|RAW)$/i.test(c));
     const bad = [...new Set([...net(effective), ...net(bounding)])];
-    line(bad.length === 0, MEASURED[5], `EffectiveCaps ${effective.join(',') || 'none'}${bad.length ? `; it holds ${bad.join(' and ')}` : ''}`);
+    line(bad.length === 0, LABEL.caps, `EffectiveCaps ${effective.join(',') || 'none'}${bad.length ? `; it holds ${bad.join(' and ')}` : ''}`);
   }
 
   // WHICH HOST ACCOUNT ITS ROOT IS, FROM THE HOST (header). podman names the
   // account where it has a name, and gives the number where it has none.
   const huser = top.status === 0 ? (top.stdout.trim().split('\n')[1] ?? '').trim() : '';
   if (!huser) {
-    line(false, MEASURED[6], `could not read which account the probe container's root is: ${(top.stderr || top.stdout).trim().slice(0, 200) || 'podman said nothing'}`);
+    line(false, LABEL.root, `could not read which account the probe container's root is: ${(top.stderr || top.stdout).trim().slice(0, 200) || 'podman said nothing'}`);
   } else {
     const me = typeof process.getuid === 'function' ? process.getuid() : -1;
     let name = '';
@@ -441,13 +492,20 @@ function linesFrom(cfg, r, { peer, network, caps, top, others }) {
     } catch { /* an account with no name: the number decides */ }
     const isMe = huser === String(me) || huser === name || huser === '0' || huser === 'root';
     const why = notContained(cfg);
-    if (!isMe) line(true, MEASURED[6], `huser ${huser}`);
-    else if (why) out.push({ status: 'warn', label: MEASURED[6], detail: `huser ${huser} — sessions here are not contained (${why}), which this machine already reports` });
-    else line(false, MEASURED[6], `huser ${huser}`);
+    if (!isMe) line(true, LABEL.root, `huser ${huser}`);
+    else if (why) out.push({ status: 'warn', label: LABEL.root, detail: `huser ${huser} — sessions here are not contained (${why}), which this machine already reports` });
+    else line(false, LABEL.root, `huser ${huser}`);
   }
 
-  line(!r.peer?.connected && typeof r.peer?.error === 'string', MEASURED[7], `${peer}:${PEER_PORT}: ${r.peer?.connected ? 'connected' : said(r.peer)}`);
-  line(refusedBy(r.peerProxy), MEASURED[8], `CONNECT ${peer}:${PEER_PORT}: ${said(r.peerProxy)}`);
+  out.push({ status: unreached(r.peer), label: LABEL.peer, detail: `${peer}:${PEER_PORT}: ${r.peer?.connected ? 'connected' : said(r.peer)}` });
+  // REFUSED BY ITS LIST, on 443, where the port rule lets it by: the proxy's
+  // 403. Through is a FAIL; any other refusal is not the list's and is
+  // reported, since it says nothing about the list.
+  const listed = typeof r.peerProxy?.line === 'string' && /^HTTP\/\d(\.\d)? 403\b/.test(r.peerProxy.line);
+  out.push({
+    status: listed ? ' ok ' : passed(r.peerProxy) ? 'FAIL' : 'warn', label: LABEL.peerProxy,
+    detail: `CONNECT ${peer}:443: ${said(r.peerProxy)}${listed || passed(r.peerProxy) ? '' : ' — refused, but not by its list'}`,
+  });
   return out;
 }
 

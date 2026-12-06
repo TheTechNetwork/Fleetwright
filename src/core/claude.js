@@ -10,7 +10,7 @@ import { log } from '../log.js';
 import { sessionImage } from './sandbox-variant.js';
 import { usernsArgs } from './sandbox-userns.js';
 import { CONTAINER_SOCKET_DIR, CONTAINER_SOCKET_PATH, LEGACY_CONTAINER_SOCKET_PATH, SOCKET_FILE } from './hook-socket.js';
-import { egressArgs } from './egress.js';
+import { sessionReachArgs } from './egress.js';
 import { engineHomeArgs } from './engine-home.js';
 import { ownerTag } from './accounts.js';
 import { resource } from './resources.js';
@@ -257,17 +257,19 @@ function sandboxArgv(cfg, name, hookSocket, owner = null, egress = null, runner 
   // runs it and cannot change what this box hands the next one.
   if (fleetTool) argv.push('-v', `${SESSION_FLEET_TOOL}:${CONTAINER_FLEET_TOOL}:ro`);
 
-  // Where it may reach: nothing, when the box is on an allowlist, except the
-  // proxy on its owner's internal network — which is told to it here, because
-  // a session finds its only way out by being handed the address. Empty when
-  // egress is open, which is the line every session ran before.
-  argv.push(...egressArgs(cfg, egress));
-
   // One mechanism for resource limits instead of a separate cgroup layer.
   if (cfg.sandboxMemory) argv.push(`--memory=${cfg.sandboxMemory}`);
   if (cfg.sandboxCpus) argv.push(`--cpus=${cfg.sandboxCpus}`);
   if (cfg.sandboxPidsLimit) argv.push(`--pids-limit=${cfg.sandboxPidsLimit}`);
-  for (const extra of cfg.sandboxExtraArgs) argv.push(extra);
+
+  // Where it may reach: nothing, when the box is on an allowlist, except the
+  // proxy on its owner's internal network — which is told to it here, because
+  // a session finds its only way out by being handed the address. Empty when
+  // egress is open, which is the line every session ran before. Then the
+  // box's own FLEETWRIGHT_SANDBOX_ARGS, last, as they always were. Both from
+  // the one list the egress probe runs its containers with
+  // (egress.js sessionReachArgs), so the probe measures this line.
+  argv.push(...sessionReachArgs(cfg, egress));
 
   argv.push(sessionImage(cfg));
   return argv;

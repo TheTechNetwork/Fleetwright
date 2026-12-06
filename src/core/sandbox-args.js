@@ -21,37 +21,95 @@
 // months ago and nobody re-read.
 
 /**
+ * The spellings a boolean flag is on in, as podman's flag parser takes them
+ * (pflag, through Go's strconv.ParseBool): `--flag` alone, or `--flag=` one of
+ * these. `--privileged=true` is `--privileged`, and a check that knew only
+ * the bare form passed it (review of R1-H); `--privileged=false` is not.
+ */
+const TRUE_WORDS = new Set(['1', 't', 'T', 'TRUE', 'true', 'True']);
+
+/** Is this argument the boolean flag `name`, set on? @param {string} arg @param {string} name */
+function flagOn(arg, name) {
+  if (arg === name) return true;
+  return arg.startsWith(`${name}=`) && TRUE_WORDS.has(arg.slice(name.length + 1));
+}
+
+/**
+ * The capabilities a `--cap-add` value names, as podman reads it: a CSV
+ * record (a string slice flag, so quotes are stripped and commas separate),
+ * each name case-insensitive with or without `CAP_`. Upper case, without the
+ * prefix. One reading for both lists below, because two had drifted:
+ * `--cap-add=sys_admin,chown` and `--cap-add=CAP_SYS_ADMIN` passed the
+ * containment check, and `--cap-add='"NET_ADMIN"'` the limit's.
+ *
+ * @param {string} value
+ * @returns {string[]}
+ */
+export function capsNamed(value) {
+  /** @type {string[]} */
+  const out = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (quoted) {
+      if (c === '"' && value[i + 1] === '"') { field += '"'; i++; }
+      else if (c === '"') quoted = false;
+      else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { out.push(field); field = ''; }
+    else field += c;
+  }
+  out.push(field);
+  return out.map((f) => f.trim().toUpperCase().replace(/^CAP_/, '')).filter(Boolean);
+}
+
+/** Does this `--cap-add` (either spelling) add one of `caps`? @param {string} a @param {string|undefined} next @param {string[]} caps */
+const addsCap = (a, next, caps) => /^--cap-add(=|$)/.test(a) && capsNamed(val(a, next) ?? '').some((c) => caps.includes(c));
+
+/** Does this flag take its value from the next argument, `--flag value`? @param {string} a */
+const valueNext = (a) => !a.includes('=');
+/** A flag that takes no value: nothing after it is its. */
+const noValue = () => false;
+
+/**
  * Options that end containment rather than adjust it.
  *
- * Each entry is [matcher, why]. `why` is shown to a person, so it says what the
- * option does to this system, not what the manual says it does.
+ * Each entry is [matcher, why, whether its value is the next argument]. `why`
+ * is shown to a person, so it says what the option does to this system, not
+ * what the manual says it does.
  *
- * @type {Array<[(arg: string, next: string|undefined) => boolean, string]>}
+ * @type {Array<[(arg: string, next: string|undefined) => boolean, string, (arg: string) => boolean]>}
  */
 const UNSAFE = [
-  [(a) => a === '--privileged', 'gives the session every capability on the host — the container stops being a boundary'],
+  [(a) => flagOn(a, '--privileged'), 'gives the session every capability on the host — the container stops being a boundary', noValue],
   [
     (a, next) => /^--(net|network)(=|$)/.test(a) && val(a, next) === 'host',
     'puts the session on the host network: it can reach 127.0.0.1:8790, the hub\'s own loopback API — tokened, but a session should not have a route to it at all',
+    valueNext,
   ],
-  [(a, next) => /^--pid(=|$)/.test(a) && val(a, next) === 'host', 'lets the session see and signal every process on the box, including fleetwright'],
-  [(a, next) => /^--ipc(=|$)/.test(a) && val(a, next) === 'host', 'shares the host IPC namespace with the session'],
-  [(a, next) => /^--uts(=|$)/.test(a) && val(a, next) === 'host', 'shares the host UTS namespace with the session'],
+  [(a, next) => /^--pid(=|$)/.test(a) && val(a, next) === 'host', 'lets the session see and signal every process on the box, including fleetwright', valueNext],
+  [(a, next) => /^--ipc(=|$)/.test(a) && val(a, next) === 'host', 'shares the host IPC namespace with the session', valueNext],
+  [(a, next) => /^--uts(=|$)/.test(a) && val(a, next) === 'host', 'shares the host UTS namespace with the session', valueNext],
   [
     (a, next) => /^--userns(=|$)/.test(a) && val(a, next) === 'host',
     'turns off the user namespace, so container root IS host root — this is the single line that makes IS_SANDBOX a lie',
+    valueNext,
   ],
   [
-    (a, next) => /^--cap-add(=|$)/.test(a) && /^(all|sys_admin|sys_ptrace|sys_module|sys_rawio)$/i.test(val(a, next) || ''),
+    (a, next) => addsCap(a, next, ['ALL', 'SYS_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'SYS_RAWIO']),
     'adds a capability that is equivalent to host root from inside a container',
+    valueNext,
   ],
   [
     (a, next) => /^--security-opt(=|$)/.test(a) && /^(seccomp=unconfined|apparmor=unconfined|label=disable)$/i.test(val(a, next) || ''),
     'removes the kernel-level confinement the container runtime applies by default',
+    valueNext,
   ],
   [
     (a, next) => /^(-v|--volume|--mount)(=|$)/.test(a) && mountsSensitiveHostPath(val(a, next) || ''),
     'bind-mounts a host path that hands the session the box itself — the root, the container socket, /etc, a credential directory',
+    valueNext,
   ],
 ];
 
@@ -144,11 +202,23 @@ function mountsSensitiveHostPath(spec) {
  * @returns {Array<{ arg: string, why: string }>} empty when nothing is wrong
  */
 export function unsafeSandboxArgs(args) {
+  return matching(UNSAFE, args);
+}
+
+/**
+ * Every argument one of `list` matches, as typed: with its value when the
+ * value is the next argument, so a refusal names what the operator wrote.
+ *
+ * @param {Array<[(arg: string, next: string|undefined) => boolean, string, (arg: string) => boolean]>} list
+ * @param {string[]} args
+ * @returns {Array<{ arg: string, why: string }>}
+ */
+function matching(list, args) {
   const found = [];
   for (let i = 0; i < args.length; i++) {
-    for (const [matches, why] of UNSAFE) {
+    for (const [matches, why, takesNext] of list) {
       if (matches(args[i], args[i + 1])) {
-        found.push({ arg: args[i + 1] && !args[i].includes('=') ? `${args[i]} ${args[i + 1]}` : args[i], why });
+        found.push({ arg: args[i + 1] !== undefined && takesNext(args[i]) ? `${args[i]} ${args[i + 1]}` : args[i], why });
         break;
       }
     }
@@ -202,28 +272,44 @@ export function unsafeSandboxMessage(found) {
  *
  * `--cap-add all` and `--privileged` are here as well as there: both hold
  * NET_ADMIN, and with the unsafe escape hatch typed they would otherwise pass
- * this list while the box called its sessions limited.
+ * this list while the box called its sessions limited. (config.js
+ * resolveEgress counts every unsafe option as a route around the limit as
+ * well: a session that is not contained is not limited either.)
  *
- * @type {Array<[(arg: string, next: string|undefined) => boolean, string, boolean]>}
- *   matcher, what it does to a person, and whether it takes a value
+ * A PUBLISHED PORT is a way IN rather than out: whatever a session listens on
+ * is reachable from outside the box, past the network the limit put it on.
+ *
+ * @type {Array<[(arg: string, next: string|undefined) => boolean, string, (arg: string) => boolean]>}
+ *   matcher, what it does to a person, and whether its value is the next argument
  */
 const BYPASS = [
   [
     (a) => /^--(net|network)(=|$)/.test(a),
     'puts the session on a second network, which is a route around the limit on where it may reach',
-    true,
+    valueNext,
   ],
   [
     (a) => /^--(ip|ip6|mac-address)(=|$)/.test(a),
     'chooses the session’s own address, so it can take another session’s place on its network, and the proxy knows a session by its address',
-    true,
+    valueNext,
   ],
   [
-    (a, next) => /^--cap-add(=|$)/.test(a) && String(val(a, next) ?? '').split(',').some((c) => /^(cap_)?(net_admin|net_raw|all)$/i.test(c.trim())),
+    (a, next) => addsCap(a, next, ['NET_ADMIN', 'NET_RAW', 'ALL']),
     'lets the session add a route of its own or forge the address it sends from, which is a way around the proxy',
-    true,
+    valueNext,
   ],
-  [(a) => a === '--privileged', 'holds every network capability, so the session can add a route of its own around the proxy', false],
+  [(a) => flagOn(a, '--privileged'), 'holds every network capability, so the session can add a route of its own around the proxy', noValue],
+  [
+    // `-p 8080:80`, `-p8080:80`, `-p=…`, `--publish …`; never `--pid`.
+    (a) => /^-p/.test(a) || /^--publish(=|$)/.test(a),
+    'publishes a port of the session’s on this machine, a way in from outside past the network the limit puts it on',
+    (a) => a === '-p' || a === '--publish',
+  ],
+  [
+    (a) => a === '-P' || flagOn(a, '--publish-all'),
+    'publishes every port the session’s image declares on this machine, a way in from outside past the network the limit puts it on',
+    noValue,
+  ],
 ];
 
 /**
@@ -234,17 +320,7 @@ const BYPASS = [
  * @returns {Array<{ arg: string, why: string }>} empty when nothing would
  */
 export function egressBypassArgs(args) {
-  const found = [];
-  for (let i = 0; i < args.length; i++) {
-    for (const [matches, why, takesValue] of BYPASS) {
-      if (matches(args[i], args[i + 1])) {
-        const joined = takesValue && args[i + 1] !== undefined && !args[i].includes('=');
-        found.push({ arg: joined ? `${args[i]} ${args[i + 1]}` : args[i], why });
-        break;
-      }
-    }
-  }
-  return found;
+  return matching(BYPASS, args);
 }
 
 /**
