@@ -83,6 +83,9 @@ const done = (code, out = '', err = '') => { save(); if (out) process.stdout.wri
 const last = args[args.length - 1];
 const after = (flag) => args[args.indexOf(flag) + 1];
 const [one, two] = args;
+// A container by its name or by the id its start printed.
+const named = (x) => (s.containers[x] ? x : Object.keys(s.containers).find((n) => s.containers[n].id === x) ?? x);
+const who = named(last);
 if (one === 'version') done(0, '5.4.2\\n');
 if (one === 'network' && two === 'inspect' && after('--format') === '{{json .}}') {
   const n = s.networks[last];
@@ -101,7 +104,7 @@ if (one === 'network' && two === 'ls') done(0, Object.entries(s.networks).map(([
 if (one === 'network' && two === 'rm') { delete s.networks[last]; done(0); }
 if (one === 'image') done(0);
 if (one === 'container' && two === 'inspect') {
-  const c = s.containers[last];
+  const c = s.containers[who];
   if (!c) done(125, '', 'Error: no such container ' + last + '\\n');
   const format = after('--format');
   if (format.includes('EffectiveCaps')) done(0, a.caps + '\\n');
@@ -122,16 +125,18 @@ if (one === 'run') {
   const label = args.includes('--label') ? after('--label').split('=')[1] : '';
   // What a proxy was started with, read as it was handed over: the probe removes the file after.
   const list = args.find((x) => x.endsWith(':/etc/tinyproxy/allow.list:ro'));
-  s.containers[name] = { label, net: String(after('--network')).split(':')[0], ip: '10.89.' + (202 + Object.keys(s.containers).length) + '.10', dead: Boolean(label && a.proxyDies) };
+  // An id of its own, as podman prints one.
+  const id = require('node:crypto').createHash('sha256').update(name + ' ' + (s.made = (s.made ?? 0) + 1)).digest('hex');
+  s.containers[name] = { id, label, net: String(after('--network')).split(':')[0], ip: '10.89.' + (202 + Object.keys(s.containers).length) + '.10', dead: Boolean(label && a.proxyDies) };
   if (list) (s.allowed ??= {})[name] = fs.readFileSync(list.split(':')[0], 'utf8');
-  done(0, 'c0ffee\\n');
+  done(0, id + '\\n');
 }
 if (one === 'top') done(0, 'HUSER\\n' + a.huser + '\\n');
-if (one === 'logs' && last.startsWith('${PROBE_PREFIX}2-')) done(0, a.unbound ? JSON.stringify({ unbound: { 443: a.unbound } }) + '\\n' : '');
-if (one === 'logs' && last.startsWith('agent-egress-proxy-')) s.containers[last]?.dead ? done(0, '', a.proxyDies + '\\n') : done(0, 'INFO      Starting main loop. Accepting connections.\\n');
+if (one === 'logs' && who.startsWith('${PROBE_PREFIX}2-')) done(0, a.unbound ? JSON.stringify({ unbound: { 443: a.unbound } }) + '\\n' : '');
+if (one === 'logs' && who.startsWith('agent-egress-proxy-')) s.containers[who]?.dead ? done(0, '', a.proxyDies + '\\n') : done(0, 'INFO      Starting main loop. Accepting connections.\\n');
 if (one === 'events') done(0, '2026-12-06 14:05:28 container died c0ffee (image=localhost/agent-egress:latest, name=' + after('--filter').split('=')[1] + ', containerExitCode=71)\\n');
 if (one === 'logs') done(0, 'some noise\\n' + JSON.stringify({ probe: a.found }) + '\\n');
-if (one === 'rm') { delete s.containers[last]; done(0); }
+if (one === 'rm') { delete s.containers[who]; done(0); }
 done(0);
 `);
   const bin = path.join(dir, 'podman');

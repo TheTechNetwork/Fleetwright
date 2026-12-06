@@ -488,16 +488,29 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
     return { ok: false, message: `could not write the egress config under ${dir}: ${/** @type {Error} */ (e).message}` };
   }
 
-  // Their proxy, if it is already the one this config describes.
-  const seen = podman(cfg, ['container', 'inspect', '--format', `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}`, container]);
-  const [running = '', label = ''] = seen.stdout.trim().split('|');
-  if (seen.status === 0 && running === 'true' && label === digest) return { ok: true, ...route, hosts };
+  // Their proxy, if it is already the one this config describes, on the
+  // image this box would start it from now.
+  //
+  // THE IMAGE TOO, NOT ONLY RUNNING AND THE LIST. A proxy started from an
+  // image that has since been built again (sandbox/egress/Containerfile
+  // changed, ensureProxyImage) was kept for as long as it ran, which under
+  // `unless-stopped` is until the box restarts, and the rebuild never
+  // happened at all, because it was asked for only when a proxy had to be
+  // started. So the image is made current first, and a running proxy on
+  // another image is replaced. One that is running while the image cannot be
+  // had or its id cannot be read is kept, as it was before.
+  const seen = podman(cfg, ['container', 'inspect', '--format', PROXY_NOW, container]);
+  const [running = '', label = '', ranImage = ''] = seen.stdout.trim().split('|');
+  const listed = seen.status === 0 && running === 'true' && label === digest;
   const image = await ensureProxyImage(cfg);
+  if (listed && (!image.ok || !image.id || image.id === ranImage)) return { ok: true, ...route, hosts };
   if (!image.ok) return image;
   if (seen.status === 0) {
-    log.info(label === digest
-      ? `egress: the proxy for ${leg.network} is not running — starting it again`
-      : `egress: the list for ${leg.network} changed (${label || 'none'} → ${digest}) — replacing its proxy`);
+    log.info(listed
+      ? `egress: the proxy for ${leg.network} runs an image from before (${ranImage.slice(0, 12) || 'none'} → ${image.id.slice(0, 12)}) — replacing it`
+      : label === digest
+        ? `egress: the proxy for ${leg.network} is not running — starting it again`
+        : `egress: the list for ${leg.network} changed (${label || 'none'} → ${digest}) — replacing its proxy`);
     podman(cfg, ['rm', '-f', container]);
   } else if (!own.made) {
     // THE SHARED PROXY OFF THIS PERSON'S NETWORK, so their own takes the
@@ -519,8 +532,9 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   // it is the one this config describes; otherwise it goes, and this one is
   // started in its place.
   if (started.status !== 0 && /already in use/i.test(started.stderr)) {
-    const now = podman(cfg, ['container', 'inspect', '--format', `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}`, container]);
-    if (now.status === 0 && now.stdout.trim() === `true|${digest}`) return { ok: true, ...route, hosts };
+    const now = podman(cfg, ['container', 'inspect', '--format', PROXY_NOW, container]);
+    const [nowRunning, nowLabel, nowImage] = now.stdout.trim().split('|');
+    if (now.status === 0 && nowRunning === 'true' && nowLabel === digest && (!image.id || nowImage === image.id)) return { ok: true, ...route, hosts };
     podman(cfg, ['rm', '-f', container]);
     started = run();
   }
@@ -533,12 +547,20 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   // exited, restarted once, a few seconds after, and every session on such a
   // network starts with no way out at all. So the launch fails here, closed
   // and with the proxy's own words, rather than after it.
-  const stayed = await proxyStayedUp(cfg, container);
+  //
+  // WATCHED BY THE ID `podman run -d` PRINTED, not by its name. Two hubs of
+  // one person's (two boxes' services on one account, or one restarting)
+  // can each replace the container under that name, and by name this one
+  // read, and on a failure stopped, the other's proxy. A podman that printed
+  // no id is watched by name, as before.
+  const id = /^[0-9a-f]{12,64}$/.test(started.stdout.trim()) ? started.stdout.trim() : container;
+  const stayed = await proxyStayedUp(cfg, id);
   if (!stayed.ok) {
-    // Stopped, not removed: what it said stays readable (`podman logs`,
-    // `fleetwright doctor --egress`), and `unless-stopped` no longer starts it
-    // over and over. The next launch for this person replaces it.
-    podman(cfg, ['stop', '-t', '0', container], { timeout: 30_000 });
+    // Stopped, not removed: what it said stays readable (`podman logs` with
+    // its name), and `unless-stopped` no longer starts it over and over. The
+    // next launch for this person replaces it. `fleetwright doctor --egress`
+    // does not read it: the probe looks only at proxies of its own.
+    podman(cfg, ['stop', '-t', '0', id], { timeout: 30_000 });
     return { ok: false, message: `the egress proxy for ${leg.network} did not stay up: ${stayed.why}` };
   }
   log.info(`egress: proxy ${container} up on ${leg.network} at ${leg.ip}, ${hosts.length} hosts allowed`);
@@ -589,6 +611,8 @@ export function proxyRunArgs(cfg, owner, ip) {
   ];
 }
 
+/** A proxy container's state as ensureEgressNow decides on it: running, its config label, and its image's id. */
+const PROXY_NOW = `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}|{{.Image}}`;
 /** How long a proxy that has just been started is watched before it counts as up. */
 const SETTLE_MS = 5_000;
 /** How often it is looked at in that time. */
@@ -617,7 +641,7 @@ const STATE_FORMAT = '{{.State.Running}}|{{.RestartCount}}|{{.State.Status}}|{{.
  * that died early has said why on stderr and nothing at all on stdout.
  *
  * @param {import('../config.js').Config} cfg
- * @param {string} container
+ * @param {string} container  its id, as `podman run -d` printed it
  * @returns {Promise<{ ok: true } | { ok: false, why: string }>}
  */
 async function proxyStayedUp(cfg, container) {
@@ -777,6 +801,8 @@ const failedRebuilds = new Map();
  * that build is still tried each time.
  *
  * @param {import('../config.js').Config} cfg
+ * @returns {Promise<{ ok: true, id: string } | { ok: false, message: string }>}
+ *   `id` the image's, '' when podman would not say
  */
 async function ensureProxyImage(cfg) {
   const image = cfg.sandboxEgressImage;
@@ -788,17 +814,23 @@ async function ensureProxyImage(cfg) {
       want = createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16);
     } catch { /* unreadable: an image already built is kept, and a build says why */ }
   }
-  const have = podman(cfg, ['image', 'inspect', '--format', `{{index .Config.Labels "${IMAGE_LABEL}"}}`, image]);
+  const have = podman(cfg, ['image', 'inspect', '--format', `{{.Id}}|{{index .Config.Labels "${IMAGE_LABEL}"}}`, image]);
   const built = have.status === 0;
-  if (built && (!want || have.stdout.trim() === want)) return { ok: true };
+  const [haveId = '', haveLabel = ''] = have.stdout.trim().split('|');
+  if (built && (!want || haveLabel === want)) return { ok: true, id: haveId };
+  /** The image's id now, once it has been pulled or built: '' when podman will not say. */
+  const idNow = () => {
+    const r = podman(cfg, ['image', 'inspect', '--format', '{{.Id}}', image]);
+    return r.status === 0 ? r.stdout.trim() : '';
+  };
   if (!local) {
     const pulled = await podmanAsync(cfg, ['pull', image]);
-    return pulled.status === 0 ? { ok: true } : { ok: false, message: `could not pull ${image}: ${pulled.stderr.trim().slice(0, 300)}` };
+    return pulled.status === 0 ? { ok: true, id: idNow() } : { ok: false, message: `could not pull ${image}: ${pulled.stderr.trim().slice(0, 300)}` };
   }
   if (!existsSync(file)) return { ok: false, message: `the egress proxy image ${image} is not built and ${file} does not exist` };
   const key = `${cfg.podmanBin}\n${image}\n${want}`;
   const failedAt = failedRebuilds.get(key);
-  if (built && failedAt !== undefined && Date.now() - failedAt < REBUILD_RETRY_MS) return { ok: true };
+  if (built && failedAt !== undefined && Date.now() - failedAt < REBUILD_RETRY_MS) return { ok: true, id: haveId };
   log.warn(built ? `egress: ${image} was built from an earlier ${file} — building it again` : `egress: ${image} is not built — building it now`);
   const made = await podmanAsync(cfg, ['build', '-t', image, '--label', `${IMAGE_LABEL}=${want}`, '-f', file, path.dirname(file)], { timeout: 10 * 60_000 });
   if (made.status !== 0) {
@@ -806,10 +838,10 @@ async function ensureProxyImage(cfg) {
     if (built) {
       failedRebuilds.set(key, Date.now());
       log.warn(`egress: could not build ${image} again, so the one built before is used, and it is not tried again for ${REBUILD_RETRY_MS / 60_000} minutes:\n${tail}`);
-      return { ok: true };
+      return { ok: true, id: haveId };
     }
     return { ok: false, message: `could not build ${image}:\n${tail}` };
   }
   failedRebuilds.delete(key);
-  return { ok: true };
+  return { ok: true, id: idNow() };
 }
