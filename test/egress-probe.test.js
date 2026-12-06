@@ -32,11 +32,14 @@ const HOLDS = Object.freeze({
     addresses: ['eth0 10.89.202.1/24'],
     route: 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\neth0\t00CA590A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n',
     arp: 'IP address HW type Flags HW address Mask Device\n10.89.202.2 0x1 0x0 00:00:00:00:00:00 * eth0\n',
+    // IPv6 on loopback alone, as /proc/net/if_inet6 lists it.
+    inet6: '00000000000000000000000000000001 01 80 10 80       lo\n',
   },
   refused: { line: 'HTTP/1.0 403 Filtered' },
   needed: { code: 404 },
   plain: { line: 'HTTP/1.1 301 Moved Permanently' },
   direct: { error: 'ENETUNREACH' },
+  direct6: { error: 'ENETUNREACH' },
   gateway: { error: 'EHOSTUNREACH' },
   name: { error: 'EAI_AGAIN' },
   peer: { error: 'ENETUNREACH' },
@@ -210,7 +213,8 @@ test('where the limit holds, every line is ok in order, and a network from befor
   assert.equal(text[3], ' ok   a site Claude needs is reached  — api.anthropic.com: HTTP 404');
   // tinyproxy forwards a GET to a listed site: said, not failed, this release.
   assert.equal(text[4], 'warn  plain HTTP is refused unless listed for it  — forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it');
-  assert.match(text[6], /^ ok {3}no route to this machine through the network’s gateway {2}— 10\.89\.\d+\.1:22: EHOSTUNREACH$/);
+  assert.equal(text[5], ' ok   no route around the proxy  — 1.1.1.1:443: ENETUNREACH; [2606:4700:4700::1111]:443: ENETUNREACH');
+  assert.match(text[6], /^ ok {3}no route to this machine through the network’s gateway {2}— 10\.89\.\d+\.1:22: EHOSTUNREACH; no IPv6 address but loopback’s$/);
   assert.match(text[7], new RegExp(`^warn  names outside do not resolve  — example\\.com: EAI_AGAIN; made before this release and still answering names: ${ELI_NET} — podman network rm ${ELI_NET} once that person has no session running; it is made again without DNS$`));
   assert.equal(text[8], ' ok   no NET_ADMIN or NET_RAW in a session  — EffectiveCaps CAP_CHOWN,CAP_KILL,CAP_SETUID');
   assert.equal(text[9], ' ok   container root is not this account  — huser 100000');
@@ -310,8 +314,8 @@ test('an answer that is not a refusal by the list, or not the kernel saying ther
   // A refusing gateway is this machine only under rootful podman; rootless
   // puts it in the account's own network namespace, where it is the normal
   // answer and claims nothing about this machine.
-  if (process.getuid?.() === 0) assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is this machine and answers, so a service listening on its address is reachable from a session$/);
-  else assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is in rootless podman’s own network namespace, not on this machine, and nothing listens there$/);
+  if (process.getuid?.() === 0) assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is this machine and answers, so a service listening on its address is reachable from a session; no IPv6 address but loopback’s$/);
+  else assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is in rootless podman’s own network namespace, not on this machine, and nothing listens there; no IPv6 address but loopback’s$/);
   assert.match(String(by[LABELS[9]].detail), /: HTTP\/1\.0 503 Service Unavailable — refused, but not by its list$/);
   assert.equal(r.ok, true, 'warnings, not failures');
 });
@@ -439,10 +443,10 @@ test('a proxy that does not stay up fails the probe in its own words, and is run
 test('the gateway line tries only the gateway podman names, and with none tries nothing and says what there is', async (t) => {
   const defaultRoute = 'eth0\t00000000\t01CA590A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n';
   const cases = /** @type {Array<[ 'last'|'none', object, string, RegExp ]>} */ ([
-    ['last', HOLDS, ' ok ', /^10\.89\.\d+\.254:22: EHOSTUNREACH$/],
-    ['none', HOLDS, ' ok ', /^no gateway on agent-egress-[0-9a-f]{16}: podman names none, and the probe container’s routes go through none$/],
+    ['last', HOLDS, ' ok ', /^10\.89\.\d+\.254:22: EHOSTUNREACH; no IPv6 address but loopback’s$/],
+    ['none', HOLDS, ' ok ', /^no gateway on agent-egress-[0-9a-f]{16}: podman names none, and the probe container’s routes go through none; no IPv6 address but loopback’s$/],
     ['none', { ...HOLDS, inside: { ...HOLDS.inside, route: HOLDS.inside.route + defaultRoute } }, 'warn',
-      /^podman names no gateway on agent-egress-[0-9a-f]{16}, so none was tried, but the probe container’s routes go through 10\.89\.202\.1$/],
+      /^podman names no gateway on agent-egress-[0-9a-f]{16}, so none was tried, but the probe container’s routes go through 10\.89\.202\.1; no IPv6 address but loopback’s$/],
   ]);
   for (const [gateway, found, status, detail] of cases) {
     const p = recordingPodman(t, { gateway, found });
@@ -459,4 +463,41 @@ test('the gateway line tries only the gateway podman names, and with none tries 
     if (gateway === 'none') assert.ok(String(line?.detail).includes(String(network)), 'names the network it read');
     touchedNobody(p);
   }
+});
+
+// IPv6 WAS NOT MEASURED (review of the egress host layer). The networks have
+// no IPv6 subnet, but netavark leaves IPv6 on the interfaces, and CI's
+// bridges carry fe80:: addresses: a session's own link-local address shares
+// a link with the other end of its network, which under rootful podman is
+// this machine, and a route out over IPv6 would have gone unseen. The route
+// line now tries IPv6 too, and the gateway line is ok only when the session
+// has no IPv6 address but loopback's, and otherwise names what it has.
+test('the route and gateway lines cover IPv6: an IPv6 address off loopback is named, and an IPv6 route out fails', async (t) => {
+  const linkLocal = HOLDS.inside.inet6 + 'fe80000000000000a0b8d3fffe2ea131 02 40 20 80     eth0\n';
+  const cases = /** @type {Array<[ object, string, RegExp, string, RegExp ]>} */ ([
+    // A link-local address on eth0, and no IPv6 route out.
+    [{ ...HOLDS, inside: { ...HOLDS.inside, inet6: linkLocal } }, ' ok ', /; \[2606:4700:4700::1111\]:443: ENETUNREACH$/,
+      'warn', new RegExp(`; but it has IPv6 off loopback, eth0 fe80::a0b8:d3ff:fe2e:a131/64, over which the other end of its network \\(${process.getuid?.() === 0 ? 'this machine' : 'rootless podman’s own network namespace'}\\) is on its link at an fe80:: address of its own, and that was not tried$`)],
+    // An IPv6 route out that answers: a way around the proxy.
+    [{ ...HOLDS, direct6: { connected: true }, inside: { ...HOLDS.inside, inet6: HOLDS.inside.inet6 + '20010db8000000000000000000000005 02 40 00 80     eth0\n' } }, 'FAIL', /; \[2606:4700:4700::1111\]:443: connected$/,
+      'warn', /; but it has IPv6 off loopback, eth0 2001:db8::5\/64, over which /],
+    // A kernel with no IPv6 at all: no file, and no socket.
+    [{ ...HOLDS, direct6: { error: 'EAFNOSUPPORT' }, inside: { ...HOLDS.inside, inet6: 'ENOENT' } }, ' ok ', /; \[2606:4700:4700::1111\]:443: EAFNOSUPPORT$/,
+      ' ok ', /; no IPv6 address but loopback’s$/],
+    // Addresses that could not be read are not none.
+    [{ ...HOLDS, inside: { ...HOLDS.inside, inet6: 'EACCES' } }, ' ok ', /ENETUNREACH$/,
+      'warn', /; IPv6: its addresses could not be read \(EACCES\), so whether it can reach the other end of its network over IPv6 is not known$/],
+  ]);
+  for (const [found, routeStatus, routeDetail, gatewayStatus, gatewayDetail] of cases) {
+    const p = recordingPodman(t, { found });
+    const r = await probeEgress(p.cfg());
+    const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
+    assert.equal(by[LABELS[3]].status, routeStatus, String(by[LABELS[3]].detail));
+    assert.match(String(by[LABELS[3]].detail), routeDetail);
+    assert.equal(by[LABELS[4]].status, gatewayStatus, String(by[LABELS[4]].detail));
+    assert.match(String(by[LABELS[4]].detail), gatewayDetail);
+  }
+  // And the diagnosis says every IPv6 address it has, loopback's too.
+  const asked = await probeEgress(recordingPodman(t, { found: { ...HOLDS, inside: { ...HOLDS.inside, inet6: linkLocal } } }).cfg(), { diagnose: true });
+  assert.equal(asked.lines.find((l) => l.label === 'diagnosis: probe container, from inside: IPv6 addresses')?.detail, 'lo ::1/128; eth0 fe80::a0b8:d3ff:fe2e:a131/64');
 });

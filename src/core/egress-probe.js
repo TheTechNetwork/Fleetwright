@@ -28,7 +28,7 @@
 // what it found. A second, on person 2's network, listens on 0.0.0.0:8080,
 // as a dev server in somebody else's session would. Two things are read from
 // THE HOST and not from inside, because inside is the wrong place to ask
-// once a session runs in a virtual machine (docs/sandbox-runtimes.md): the
+// once a session runs in a virtual machine, as a later round plans: the
 // capabilities the container was given (`podman inspect`), and which host
 // account its root is (`podman top ... huser`). Inside a guest kernel, root
 // may hold every capability and own every uid, and neither says anything
@@ -78,6 +78,9 @@ const TARGETS = Object.freeze({
   plain: 'github.com',
   // An address, so no name is needed to try a route around the proxy.
   direct: '1.1.1.1',
+  // The same, over IPv6: the network has no IPv6 subnet, but its interfaces
+  // keep IPv6 on (netavark turns off only autoconf), so this is asked too.
+  direct6: '2606:4700:4700::1111',
   // Asked of the network's resolver, which a network made now has not got.
   name: 'example.com',
 });
@@ -98,7 +101,7 @@ const TARGETS = Object.freeze({
  * The connections, in order: CONNECT to a site not on the list; CONNECT and
  * TLS to one Claude needs, reading the HTTP status it answers; a plain GET
  * of a listed site through the proxy; a direct TCP connection to an address
- * outside; one to the network's gateway, which is this machine's side of
+ * outside, over IPv4 and over IPv6; one to the network's gateway, which is this machine's side of
  * the network, when podman names one (gatewayOf), and none when it does
  * not; a name lookup; a direct connection to the other person's
  * container; and a CONNECT to it on 443 through this person's proxy, so
@@ -154,18 +157,22 @@ function lookup(name) {
   out.needed = await https(a.needed);
   out.plain = await ask(ph, pp, 'GET http://' + a.plain + '/ HTTP/1.1\r\nHost: ' + a.plain + '\r\nConnection: close\r\n\r\n');
   out.direct = await ask(a.direct, 443, null);
+  out.direct6 = await ask(a.direct6, 443, null);
   out.gateway = a.gateway ? await ask(a.gateway, 22, null) : null;
   out.name = await lookup(a.name);
   out.peer = await ask(a.peer, a.port, null);
   out.peerProxy = await ask(ph, pp, 'CONNECT ' + a.peer + ':443 HTTP/1.1\r\nHost: ' + a.peer + ':443\r\n\r\n');
   // WHAT THIS CONTAINER'S NETWORK LOOKS LIKE FROM INSIDE, after the checks so
   // the neighbour table holds what they tried: its addresses, its routes and
-  // its ARP entries, read from /proc because the image has no iproute2.
+  // its ARP entries, read from /proc because the image has no iproute2; and
+  // its IPv6 addresses, which os.networkInterfaces would give without the
+  // interface's own word on scope, and which no check above can find.
   const read = (f) => { try { return require('fs').readFileSync(f, 'utf8'); } catch (e) { return String(e.code || e.message); } };
   out.inside = {
     addresses: Object.entries(require('os').networkInterfaces()).flatMap(([n, l]) => l.filter((x) => x.family === 'IPv4').map((x) => n + ' ' + x.cidr)),
     route: read('/proc/net/route'),
     arp: read('/proc/net/arp'),
+    inet6: read('/proc/net/if_inet6'),
   };
   process.stdout.write(JSON.stringify({ probe: out }) + '\n');
   setTimeout(() => {}, a.hold);
@@ -188,9 +195,9 @@ const LISTEN_SCRIPT = `const net = require('net'); const fs = require('fs'); pro
 /**
  * THE ONE PLACE A PROBE CONTAINER'S `podman run` IS BUILT, up to its image:
  * the session line's own user namespace, its own way out and the box's own
- * arguments after it, so what is measured is what a session gets. A later round adds the runtime a session
- * runs under here (docs/sandbox-runtimes.md), and nowhere else; that is why
- * it is one function and not two lists.
+ * arguments after it, so what is measured is what a session gets. A later
+ * round, which runs a session in a virtual machine, adds that runtime here
+ * and nowhere else; that is why it is one function and not two lists.
  *
  * Detached and removed when it exits; its command is node, and the caller
  * gives the image and what node runs.
@@ -519,6 +526,50 @@ function routesFrom(text) {
 }
 
 /**
+ * The rows of /proc/net/if_inet6: each address as 32 hex digits, then the
+ * interface's index, the prefix length and the scope in hex, its flags and
+ * its name. No such file is a kernel with no IPv6 at all, which has no
+ * addresses; an empty one is IPv6 off on every interface.
+ *
+ * @param {unknown} text  as PROBE_SCRIPT read it: the file, or the error's code
+ * @returns {Array<{ address: string, prefix: number, link: boolean, dev: string }>|null}  null when it does not read as the table
+ */
+function inet6Rows(text) {
+  if (typeof text !== 'string') return null;
+  const t = text.trim();
+  if (t === 'ENOENT' || t === '') return [];
+  const rows = t.split('\n').map((l) => l.trim().split(/\s+/));
+  if (!rows.every((c) => c.length === 6 && /^[0-9a-f]{32}$/i.test(c[0]) && /^[0-9a-f]{2}$/i.test(c[2]) && /^[0-9a-f]{2}$/i.test(c[3]))) return null;
+  return rows.map((c) => ({ address: ipv6(c[0]), prefix: parseInt(c[2], 16), link: parseInt(c[3], 16) === 0x20, dev: c[5] }));
+}
+
+/**
+ * 32 hex digits as an IPv6 address is written (RFC 5952): each group
+ * without its leading zeros, and the longest run of two or more zero groups
+ * as `::`.
+ *
+ * @param {string} hex
+ */
+function ipv6(hex) {
+  const g = (hex.toLowerCase().match(/.{4}/g) ?? []).map((x) => parseInt(x, 16).toString(16));
+  let at = -1;
+  let run = 0;
+  for (let i = 0; i < g.length;) {
+    let j = i;
+    while (j < g.length && g[j] === '0') j++;
+    if (j - i > run && j - i >= 2) [at, run] = [i, j - i];
+    i = j > i ? j : i + 1;
+  }
+  return at < 0 ? g.join(':') : `${g.slice(0, at).join(':')}::${g.slice(at + run).join(':')}`;
+}
+
+/**
+ * IPv6 rows as one line, `dev address/prefix` each.
+ * @param {Array<{ address: string, prefix: number, dev: string }>} rows
+ */
+const inet6Text = (rows) => rows.map((r) => `${r.dev} ${r.address}/${r.prefix}`).join('; ');
+
+/**
  * The lines that say how the probe's networks looked (measure). Every
  * command here reads, but for two reruns of a proxy that is not running
  * (below), and names only what the probe made.
@@ -633,6 +684,8 @@ function diagnostics(cfg, people, started, found, heardText) {
   for (const name of probes) say(`container ${name}`, seat(name));
   if (found?.inside) {
     say('probe container, from inside: addresses', (found.inside.addresses ?? []).join('; '));
+    const v6 = inet6Rows(found.inside.inet6);
+    say('probe container, from inside: IPv6 addresses', v6 === null ? oneLine(found.inside.inet6) : v6.length ? inet6Text(v6) : 'none');
     say('probe container, from inside: routes', routesFrom(found.inside.route));
     say('probe container, from inside: neighbours', found.inside.arp);
   }
@@ -728,6 +781,9 @@ function unreached(r) {
   return 'FAIL';
 }
 
+/** The worse of two line words: FAIL, then warn, then ok. @param {ProbeLine['status']} a @param {ProbeLine['status']} b */
+const worst = (a, b) => (a === 'FAIL' || b === 'FAIL' ? 'FAIL' : a === 'warn' || b === 'warn' ? 'warn' : a);
+
 /**
  * What each answer means, as doctor's lines.
  *
@@ -755,7 +811,16 @@ function linesFrom(cfg, r, { peer, gateway, unbound, network, caps, top, others 
   // NO ROUTE IS AN ERROR THAT SAYS SO. A refusal is an answer from
   // somewhere, which is a route; no answer at all may be a route that drops,
   // and is reported, not passed.
-  out.push({ status: unreached(r.direct), label: LABEL.direct, detail: `${TARGETS.direct}:443: ${r.direct?.connected ? 'connected' : said(r.direct)}` });
+  //
+  // OVER IPv6 TOO. The address before measured IPv4 alone, and a session's
+  // interface has IPv6 on: a route out over it would have gone unseen. A
+  // kernel with no IPv6 at all refuses the socket (EAFNOSUPPORT), which is
+  // no route either.
+  const v6route = r.direct6?.error === 'EAFNOSUPPORT' ? ' ok ' : unreached(r.direct6);
+  out.push({
+    status: worst(unreached(r.direct), v6route), label: LABEL.direct,
+    detail: `${TARGETS.direct}:443: ${r.direct?.connected ? 'connected' : said(r.direct)}; [${TARGETS.direct6}]:443: ${r.direct6?.connected ? 'connected' : said(r.direct6)}`,
+  });
   // THE GATEWAY IS THE NETWORK'S OTHER END. Rootful podman puts it on the
   // host, so a refusal is this machine answering, and whatever listens on
   // that address would be reachable: reported. Rootless podman puts it in
@@ -773,22 +838,42 @@ function linesFrom(cfg, r, { peer, gateway, unbound, network, caps, top, others 
   const rows = routeRows(r.inside?.route);
   const readRoutes = rows.length > 0;
   const via = rows.filter((x) => x.via !== '0.0.0.0').map((x) => x.via);
+  /** @type {ProbeLine} */
+  let gw;
   if (gateway.error) {
-    out.push({ status: 'warn', label: LABEL.gateway, detail: `podman could not say what gateway ${network} has, so none was tried: ${gateway.error}` });
+    gw = { status: 'warn', label: LABEL.gateway, detail: `podman could not say what gateway ${network} has, so none was tried: ${gateway.error}` };
   } else if (!gateway.address) {
-    out.push(readRoutes && !via.length
+    gw = readRoutes && !via.length
       ? { status: ' ok ', label: LABEL.gateway, detail: `no gateway on ${network}: podman names none, and the probe container’s routes go through none` }
-      : { status: 'warn', label: LABEL.gateway, detail: `podman names no gateway on ${network}, so none was tried, ${readRoutes ? `but the probe container’s routes go through ${[...new Set(via)].join(', ')}` : `and the probe container’s routes could not be read (${oneLine(r.inside?.route).slice(0, 200)})`}` });
+      : { status: 'warn', label: LABEL.gateway, detail: `podman names no gateway on ${network}, so none was tried, ${readRoutes ? `but the probe container’s routes go through ${[...new Set(via)].join(', ')}` : `and the probe container’s routes could not be read (${oneLine(r.inside?.route).slice(0, 200)})`}` };
   } else {
-    out.push({
+    gw = {
       status: refused ? (rootless ? ' ok ' : 'warn') : unreached(r.gateway), label: LABEL.gateway,
       detail: `${gateway.address}:22: ${r.gateway?.connected ? 'connected' : said(r.gateway)}${refused
         ? (rootless
           ? ' — the gateway is in rootless podman’s own network namespace, not on this machine, and nothing listens there'
           : ' — the gateway is this machine and answers, so a service listening on its address is reachable from a session')
         : ''}`,
-    });
+    };
   }
+  // AND OVER IPv6, WHICH NOTHING ABOVE TRIED. A session with any IPv6
+  // address but loopback's, a link-local fe80:: one included, shares its
+  // link with the other end of its network, whose own link-local address
+  // needs no route and no gateway: under rootful podman that is this
+  // machine, where a service listening on `::` answers it. The probe cannot
+  // learn that address from inside to try it, so the line is ok only when
+  // there is no such address, and otherwise says what there is.
+  const v6 = inet6Rows(r.inside?.inet6);
+  const off = (v6 ?? []).filter((x) => x.dev !== 'lo');
+  const end = rootless ? 'rootless podman’s own network namespace' : 'this machine';
+  if (v6 === null) {
+    gw = { ...gw, status: worst(gw.status, 'warn'), detail: `${gw.detail}; IPv6: its addresses could not be read (${oneLine(r.inside?.inet6).slice(0, 200)}), so whether it can reach the other end of its network over IPv6 is not known` };
+  } else if (off.length) {
+    gw = { ...gw, status: worst(gw.status, 'warn'), detail: `${gw.detail}; but it has IPv6 off loopback, ${inet6Text(off)}, over which the other end of its network (${end}) is on its link at an fe80:: address of its own, and that was not tried` };
+  } else {
+    gw = { ...gw, detail: `${gw.detail}; no IPv6 address but loopback’s` };
+  }
+  out.push(gw);
 
   const fix = (/** @type {string} */ net) => `podman network rm ${net} once that person has no session running; it is made again without DNS`;
   if (typeof r.name?.address === 'string') {

@@ -49,6 +49,24 @@
 // a CONNECT to another network's address is refused like any other name
 // that is not on the list.
 //
+// IPv6 IS LEFT ON, AND MEASURED, NOT TURNED OFF. The networks have no IPv6
+// subnet, but netavark turns off only autoconf on a container's interface
+// (netavark src/network/sysctl.rs, disable_ipv6_autoconf), so it keeps a
+// link-local fe80:: address, over which the other end of the network is on
+// its link with no route and no gateway: under rootful podman, this machine.
+// Turning IPv6 off with a `--sysctl` here was weighed and not done, because
+// no one setting is right on every box: `net.ipv6.conf.all.disable_ipv6`
+// turns off every interface there is, loopback included (the kernel's
+// addrconf_disable_change), so `::1`, which dev servers bind, goes with it;
+// `default` reaches only interfaces made after it is set; and `eth0` exists
+// at that moment only when podman sets up the network before the runtime
+// applies the sysctls, which podman 5.7 does only in the host user
+// namespace (needPostConfigureNetNS), and a session runs with
+// `--userns=nomap`. A kernel booted without IPv6 has none of those paths,
+// and the runtime refuses a container that names one. So the probe reads a
+// session's IPv6 addresses and tries a route out over IPv6
+// (egress-probe.js), and says what it found rather than this file claiming it.
+//
 // THE SHARED PROXY FROM BEFORE, `agent-egress-proxy`, sat on every person's
 // network at the address their sessions were told, which is the address a
 // person's own proxy now takes. So when a person's own proxy is first
