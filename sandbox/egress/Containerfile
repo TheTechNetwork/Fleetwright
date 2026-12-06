@@ -22,11 +22,22 @@ FROM docker.io/library/alpine:3.24
 # installed on the host: it may read /etc/tinyproxy/tinyproxy.conf and no
 # other file there. On a 26.04 runner the config was read, the filter file
 # was refused, and the proxy exited 65, "filter file: Permission denied", at
-# every start (CI, rootless podman 5.7). What that profile guards here is the
-# container's own two read-only files, nothing of the host's, so the program
-# lives where no host's profile is written for, and nothing is left at the
-# old path to be run by it. src/core/egress.js builds a box's image again
-# when this file changes, so a box that built the old one gets this.
+# every start (CI, rootless podman 5.7). So the program lives where no host's
+# profile is written for, and nothing is left at the old path to be run by it.
+# src/core/egress.js builds a box's image again when this file changes, so a
+# box that built the old one gets this.
+#
+# WHAT THAT PROFILE ALSO DID, and what does it now. Besides the two files, it
+# named the only program the proxy could map (no exec of anything else), the
+# capabilities it could use (setuid, setgid, dac_override, dac_read_search,
+# net_bind_service) and the sockets it could open (inet and inet6 stream and
+# dgram, netlink raw). Off that path the proxy has none of it, so the
+# container is started with every capability dropped but SETUID and SETGID,
+# a read-only filesystem and no-new-privileges, and tinyproxy becomes nobody
+# once its port is open (src/core/egress.js proxyRunArgs and proxyConfig).
+# What that does not replace: nobody could still exec another program of
+# this image, with no capability and nothing writable but podman's tmpfs,
+# and open a socket of another family a process with no capability may.
 RUN apk add --no-cache tinyproxy \
  && mkdir -p /opt/agent-egress \
  && mv "$(command -v tinyproxy)" /opt/agent-egress/tinyproxy \
