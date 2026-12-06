@@ -1263,7 +1263,10 @@ When a box restarts, each person's list is worked out once from every
 session of theirs being brought back, so their proxy is not replaced once
 a session, cutting the tunnels of the ones restored before. Before this, one proxy served
 every person on a box and an engine's hosts had to be added to
-`FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` by hand, for everyone.
+`FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` by hand, for everyone. `fleetwright doctor --egress` checks the limit on the
+box with two throwaway people's networks, proxies and containers, and
+[egress.md](./egress.md) says what each line it prints means and what CI
+measured.
 
 **The shared proxy from before**, `agent-egress-proxy`, sat on every
 person's network at the address their sessions are told. When a person's

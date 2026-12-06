@@ -92,7 +92,7 @@ on disk or in durable KV; "in flight" means in a process or on a wire.
 | **Host private key** (P-256) | `/var/lib/fleetwright-sidecar/host-key.json`, `0600` in `0700`, mode re-checked every load | the sidecar's own account (`fleetwright-sidecar`) only — not the session user, so neither the hub nor a session escape landing as it can read this, **on a packaged Linux box**, where the sidecar runs a root-owned copy of a verified release from `/usr/local/lib/fleetwright-sidecar` that the session user cannot change. On a git checkout, or a box whose node lives in the session user's home, the session user can change what the sidecar runs and so reach this key through it; the installer says so in those words (`hardening.md`) | re-enrol the host | `revoke` at coordinator, per-host | mode check refuses to start if loosened |
 | **Host public key** | coordinator DO | anyone who reads the DO (public half; harmless) | with re-enrol | with revoke | host list |
 | **Box Claude credential** | **gone as a standing store** — adopted once into `${stateDir}/accounts/<email>.json` and handed to the member it belonged to; a session with no linked account is refused, not given a shared one (`one-account-per-person.md`) | — | — | — | — |
-| **Member linked Claude credential** | `${stateDir}/accounts/<email>.json` on hosts where linked | host service user; that member's sessions (a copy) | keepalive / re-link | `/accounts remove`, `unlink`; a removal from the fleet deletes it on each of the fleet's own boxes, asked with `forgetperson` at once or on the box's first report after it returns, and owed until the box itself says it is done (`#forgetOnBoxes`, `core.js`; `forget-person.js`; G13). Not on the person's own boxes, which act for them alone | `/api/state` per-account |
+| **Member linked Claude credential** | `${stateDir}/accounts/<email>.json` on hosts where linked | host service user; that member's sessions (a copy, **refresh token included**, SEC-CRED-2) | keepalive / re-link | `/accounts remove`, `unlink`; a removal from the fleet deletes it on each of the fleet's own boxes, asked with `forgetperson` at once or on the box's first report after it returns, and owed until the box itself says it is done (`#forgetOnBoxes`, `core.js`; `forget-person.js`; G13). Not on the person's own boxes, which act for them alone | `/api/state` per-account |
 | **Member provider token** (GitHub/CF access token) | `<row>.env` on each reachable host that may hold it: the operator's boxes, and the member's own boxes and runners, never another member's (`mayActFor`, `hosts.js`) | host service user; a session only **per request, via the broker socket** — nothing is seeded into the volume (`credential-broker.md`) | GitHub App: 8h auto-renew; CF/PAT: manual | `unlink` (local), which deletes the renewal material with the token (until G13 it left it, and the next renewal wrote a fresh token back), and which a removal also asks of a box it takes out of the operator's tier, for every other person whose credential was live at the removal and nobody who joined since, then or, for a box away at the time, on its first report after it returns: each request names its person, so a box that put the debt off was otherwise told the emails of everybody who joined meanwhile (`#handBack`). The fleet's own boxes are asked instead to forget the person removed, with `forgetperson`: `<row>.env`, its metadata and `<row>.renewal.json` deleted in one act, asked at once or on the box's first report after it returns, and owed until the box itself says it is done (`#forgetOnBoxes`, `Connections.forget`, G13); not the person's own boxes. A copy held from the person's vault is not a link and `unlink` does not reach it; it stops because the minter serves no grant of somebody no longer in the fleet, and the box deletes it on that ask (`#onHostVault`, [vault.md](./vault.md)), or at once when it is asked to forget them; provider revoke (real) | `verify` verb |
 | **Member GitHub refresh token** | `<row>.renewal.json`, `0600` | host service user only; **no session** | rotated on every renewal exchange | `unlink`, which until G13 left this file behind; `forgetperson`, for somebody removed; provider revoke | renewal-failure log |
 | **Machine ticket** (`fwt_…` minted for a machine on somebody's pool) | coordinator DO (`runnerTickets`), **hash only**; in flight on the machine's cloud-init drive | the Worker, as a hash; every box holding the pool's token may export the drive until Xen Orchestra destroys it after boot (G14) | single use, 15 minutes (`VM_TICKET_TTL_MS`) | spent at `/api/enroll/vm`; expiry | the spending is remembered until expiry: a second presentation is refused `ticket_reused`, recorded as `vm.ticket-reused` for the owner and the admins, and the host it enrolled revoked (`#vmTicketSpentTwice`, `core.js`) |
@@ -113,11 +113,20 @@ exception, and only because it is inert without a refresh token (§7).
 should show device hashes, host public keys, pins, pending-OAuth states — and
 nothing else secret.
 
-**SEC-CRED-2** — A refresh token MUST NOT travel to any session. It lives in
-`<row>.renewal.json`, mounted into no container.
-*Falsify:* assert `renewalPathFor` output is never in `sandboxArgv` mounts and
-never written to `<row>.env`, and that the broker's answer to a session never
-carries a `refresh` field (`credential-broker.js`).
+**SEC-CRED-2** — A provider's refresh token (GitHub's, Cloudflare's) MUST NOT
+travel to any session. It lives in `<row>.renewal.json`, mounted into no
+container. **The Claude login is the stated exception.** A session's Claude Code
+keeps its own sign-in in its conversation volume: from a linked account, or a
+vault sign-in made with `setuptoken --login`, that is the whole
+`.credentials.json`, `refreshToken` included (`seedCredentials`,
+`src/core/podman.js`), because Claude Code renews its own token and Remote
+Control registers again with it; from a vault `setup-token` it is a token with
+no refresh token that lives about a year (`seedVaultToken`). Closing it is the
+experiment in recommendations-review.md §2, not the proxy (egress.md, "What is
+not injected"). Until Round 1 of the egress work this said "a refresh token",
+with no exception, which was false for Claude (G19).
+*Falsify:* `renewalPathFor` never in `sandboxArgv`'s mounts nor `<row>.env`; the
+broker's answer carries no `refresh`; the seeded Claude file is what §3 says.
 
 **SEC-CRED-3** — Any file holding a live credential MUST be `0600` in a `0700`
 directory, and permissions SHOULD be re-checked on load, not only set on write.
@@ -1222,8 +1231,10 @@ this section is the sandboxed case.
 
 **Bound (sandboxed):** whatever the credentials it holds can do, for as long as they live
 (GitHub access token: 8h, fetched per request over the broker socket; the
-member's Claude credential: its remaining life), plus anything reachable over
-**open egress** (§8). Escape from the container
+member's Claude credential: as long as its refresh token renews it, since the
+session holds that too, SEC-CRED-2), plus anything reachable over
+**open egress** (§8), or only the sites on its person's list on a box with the
+allowlist on (SEC-INJECT-2). Escape from the container
 lands as the host's unprivileged user **if podman is rootless** — which is the
 correct posture and **UNVERIFIED**: `design.md:§10` records that all hardware
 tests ran as root, so container-root → host-root is the state actually proven.
@@ -1564,12 +1575,13 @@ The test that would matter is the *absence* of egress control — see SEC-INJECT
 
 **What does NOT bound it, today:**
 
-- **Egress.** It is open (§8). A session can POST the working tree, the seeded
+- **Egress.** It is open by default (§8), and SEC-INJECT-2 is the opt-in that
+  narrows it. On an open box a session can POST the working tree, the seeded
   credentials, or anything it reads to any host on the internet.
 - **The permission mode.** Dangerous is the default; the "safe mode" that several
   arguments lean on is not shipped as the default and MUST NOT be assumed active.
 
-**SEC-INJECT-2** (BUILT, OPT-IN, NOT YET MEASURED) — Default-deny egress
+**SEC-INJECT-2** (BUILT, OPT-IN; MEASURED IN CI ON ROOTLESS PODMAN, NOT YET ON A BOX) — Default-deny egress
 through a named allowlist is the control that bounds misuse to a set of
 destinations. It is built as `FLEETWRIGHT_SANDBOX_EGRESS=allowlist`
 (`src/core/egress.js`): each person's sessions join that person's own podman
@@ -1577,9 +1589,19 @@ destinations. It is built as `FLEETWRIGHT_SANDBOX_EGRESS=allowlist`
 container of that person's own, on their network and the default one, is
 the only path (one proxy for every person until G16); the allowlist lives
 in the proxy because the network cannot express one, and so it is each
-person's own. It is **off by default**, and until a
-box has been seen refusing `curl https://example.com` from a session while
-`claude` signs in and answers, the property stays unmeasured. Off, the
+person's own. It is **off by default**. The network half is measured:
+`fleetwright doctor --egress` makes two throwaway people's networks, proxies
+and session containers on a box and checks the limit from inside them
+([egress.md](./egress.md)), and CI runs the same probe on rootless Podman
+(G9's status row quotes it). What is not yet seen is a box doing it with a
+person's session on it: `claude` signing in and answering through the proxy,
+and Remote Control opening (egress.md, "On a box"). Until then it is measured
+in CI and not on a box. Two things are true of it today that a reader should
+know: **plain HTTP to a listed site is forwarded**, because tinyproxy's
+`ConnectPort 443` limits `CONNECT` and nothing else (the probe's one `warn`,
+until Round 2's proxy refuses it); and every box tells the fleet which mode
+it runs (`egress` in health), and refuses to start rather than report a limit
+that its own `FLEETWRIGHT_SANDBOX_ARGS` would route around (G18). Off, the
 posture of a session on untrusted input is still "trusted to the extent of
 everything it can reach." Not a credential-terminating proxy: the tunnel is
 bytes in, bytes out, and the CLI needs `HTTPS_PROXY` and no CA bundle.
@@ -1595,10 +1617,16 @@ shared one internal network, so each could reach the ports the others listened
 on (G9). Now a person's sessions share only their own, and the proxy, the one
 container on all of them, is started with forwarding off and filters by
 hostname, so it joins none of them to another. Since G16 there is a proxy
-for each person, so not even the proxy is shared.
+for each person, so not even the proxy is shared. Measuring it on rootless
+Podman found two more ways it gave no way out at all, both fixed: a proxy that
+died a moment after starting was reported up, and a launch now fails with the
+proxy's own words instead; and on Ubuntu 26.04 the host's AppArmor profile for
+`/usr/bin/tinyproxy` confined the container's tinyproxy, so the image runs it
+from `/opt/agent-egress/tinyproxy` (egress.md, "Three things measuring found").
 *Falsify:* `egressArgs` in `egress.js` empty under `allowlist`; `sandboxArgv`
 in `claude.js` not spreading it; `ensureEgress` giving two people one network;
-`test/egress.test.js`.
+`test/egress.test.js`; `fleetwright doctor --egress` on the box; the same probe
+in CI (`scripts/egress-smoke.mjs`).
 
 **SEC-INJECT-3** — Starting a session in dangerous mode on a repository the
 operator did not write is accepting that injected content in that repository may
@@ -1714,8 +1742,13 @@ keeps `/work` and loses `/etc` changes.
 `FLEETWRIGHT_SANDBOX_EGRESS=allowlist`, SEC-INJECT-2). This MUST be stated
 wherever containment is described, so nobody reads "sandbox" as "contained
 network" on a box that has not turned the allowlist on.
-*Falsify:* grep `claude.js` `sandboxArgv` for `egressArgs`; `test/egress.test.js`
-pins that it is empty when open.
+Every box now says which it is: `egress` in its health is `open`, `allowlist`
+or `none`, and both phones show it on the machine's page and each session's
+([egress.md](./egress.md)); a box too old to say reads Unknown, never open.
+*Falsify:* grep `claude.js` `sandboxArgv` for `egressArgs` (through
+`sessionReachArgs`); `test/egress.test.js` pins that it is empty when open;
+`fleetwright doctor --egress` on the box; the same probe in CI
+(`scripts/egress-smoke.mjs`).
 
 **SEC-SESSION-5** (MEASURED IN A LAB, NOT ON A DEPLOYED BOX) — Rootless podman
 maps container-root to an unprivileged host user, so an escape is unprivileged on
@@ -2306,6 +2339,70 @@ own token only now). **What stays:** the bound §4.1 states for a lying
 coordinator and a lying box; and a person's own fleet MCP connection put
 into a session is outside every limit, by the owner's decision (Q1).
 
+**G18 — `FLEETWRIGHT_SANDBOX_ARGS` could route around the limit.** *Narrowed
+SEC-INJECT-2.* The box's own `FLEETWRIGHT_SANDBOX_ARGS` are appended to a
+session's line after the arguments that put it on its person's internal
+network. The unsafe-arguments check refused `--network=host` and nothing
+else about networks, so `--network mynet` put an allowlisted session on a
+second network with a route of its own, while the box went on saying its
+sessions were limited. An address or MAC of the session's choosing let it
+take another session's place, NET_ADMIN or NET_RAW let it add a route or
+forge its source address, and a published port was a way in past the
+network. **Correct, and built:** under `FLEETWRIGHT_SANDBOX_EGRESS=allowlist`
+the box refuses to start on any of these in `FLEETWRIGHT_SANDBOX_ARGS`
+(`egressBypassArgs`, `src/core/sandbox-args.js`; `resolveEgress`,
+`src/config.js`):
+
+- `--network` or `--net`, with any value, as `--network x` or `--network=x`;
+- `--ip`, `--ip6`, `--mac-address`;
+- `--cap-add` naming `NET_ADMIN`, `NET_RAW` or `ALL`, read as podman reads
+  it: a comma-separated list, quoted or not, in any case, with or without
+  `CAP_`;
+- `--privileged`, bare or `=` one of the words podman reads as true (`1`,
+  `t`, `T`, `TRUE`, `true`, `True`); `--privileged=false` passes;
+- `-p` and `--publish`, in every spelling (`-p 8080:80`, `-p8080:80`,
+  `-p=8080:80`, `--publish …`), and `-P` and `--publish-all`;
+- short flags in a cluster, read the way podman's flag parser reads them:
+  `-dP` and `-itP` are `-P`, and `-tp2222:22` is `-p 2222:22`. The booleans
+  `d`, `i`, `t`, `q` and `P` may run together, and the first of `a c e h l m
+  p u v w` takes the rest of the token, or the next argument, as its value;
+  a letter that is neither is not read at all, so a token is never taken for
+  one it is not;
+- and every option the unsafe-arguments check refuses (G8, `UNSAFE` in
+  `sandbox-args.js`), because a session that is not contained is not limited
+  either: `--privileged`, `--network=host`, `--pid=host`, `--ipc=host`,
+  `--uts=host`, `--userns=host`,
+  `--cap-add` of `ALL`, `SYS_ADMIN`, `SYS_PTRACE`, `SYS_MODULE` or
+  `SYS_RAWIO`, `--security-opt` `seccomp=unconfined`, `apparmor=unconfined`
+  or `label=disable`, and a bind mount (`-v`, `--volume`, `--mount`, `-v` in
+  a cluster) of `/`, the container socket, `/etc`, `/root`, `/proc`, `/sys`,
+  `/dev`, `/run`, `/var/run` or a credential directory.
+
+The refusal names each option and what it does. With
+`FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS=1` the box starts **open** instead,
+warns on every start, and reports `egress: open` with `egressWhy: args`, so a
+phone says its sessions can reach any site because of the machine's own
+configuration. None of these joins the unsafe list itself, which bars members
+from a box (G8): a second network ends the limit, not containment, and a box
+with the allowlist off takes them as before. The same round made the
+containment check read the same spellings: `--privileged=true`, and
+capabilities in a list, quoted or prefixed with `CAP_`, used to pass it too.
+`fleetwright doctor --egress` runs its containers with the box's own
+arguments, so a box that let them through is measured with them.
+**What stays:** an operator who types the escape hatch gets an open box, said
+so; one who writes their own `podman` wrapper is outside any check here.
+
+**G19 — "A refresh token never reaches a session" was false for Claude.**
+*Violated SEC-CRED-2 as written.* SEC-CRED-2 said no refresh token travels to
+a session. GitHub's and Cloudflare's do not. The Claude login does: a session
+is seeded with the whole `.credentials.json` from a linked account or a vault
+sign-in made with `setuptoken --login`, `refreshToken` included, because
+Claude Code renews its own token and Remote Control registers again with it.
+**Corrected in the docs; the code is unchanged.** SEC-CRED-2 now states the
+exception, §3 says the copy includes it, and §4.4's bound for a session says
+how long that makes the credential live. Closing it is the experiment in
+[recommendations-review.md](./recommendations-review.md) §2.
+
 ### Status
 
 | gap | state |
@@ -2318,15 +2415,17 @@ into a session is outside every limit, by the owner's decision (Q1).
 | **G6** | **fixed.** The loopback API always has a token — generated into `${stateDir}/api-token` when none is configured, read by the sidecar from the same file — and `#authorised` now fails closed. `test/api-token.test.js`, which is also the first test in this repo to construct the HTTP adapter at all. |
 | **G7** | **fixed rather than stated.** The lockout is a growing, capped DELAY now instead of a refusal: an attacker's guess rate stays bounded (a million guesses is tens of days against a ten-minute code) and somebody holding a real pin always gets in. The wait applies to correct codes too, because waiting only on failures would time-leak the answer. `test/identity.test.js`. |
 | **G8** | **decided and fixed: refused, with no per-box opt-in.** A member's start or resume goes only to a box that reports `sandboxed: true` (the sandbox on, no `FLEETWRIGHT_SANDBOX_ARGS` that end containment, and the `nomap` user namespace, so G4's `--userns=host` fallback for a root service or docker says `false`) or that they administer (`runsSessionsFor`); a box that has not said is treated as unsandboxed, a tag pick leaves such boxes out, and nothing else doing is refused `unsandboxed` with every box named. Beside a `false` the box sends every reason (`sandboxedWhy`, then `sandboxedAlso`), and the refusal and both phones name each and what opens it rather than "turn the sandbox on". The snapshot's `takesSessions` and both phones' Resume follow the same rule and say why where they do not. Members' sessions already running on a direct box keep running and come back on boot until an operator stops them; a root-run box that took members' work stops on update and warns on start; and until hosts update, members start and resume only on boxes they administer. The migrate helper's root path it compounded is closed (`install-root-sources.test.js`). `test/unsandboxed-hosts.test.js`, `test/unsandboxed-resume-ios-in-apps.test.js`, `test/unsandboxed-resume-android-in-apps.test.js`. |
-| **G9** | **fixed, and measured as root; rootless not yet.** Each person's sessions join `agent-egress-<hash of their email>`, keyed as their download cache is, on a subnet counted up from `FLEETWRIGHT_SANDBOX_EGRESS_SUBNET` that podman agrees is free; the proxy is on every one of them at that subnet's second address, joined to a new one with `podman network connect` so nobody's tunnels drop, and started with `net.ipv4.ip_forward=0`. A box with the old `agent-egress` keeps it and stops putting sessions on it. Measured on podman 4.9.3 (netavark 1.4.0) as root, with `ensureEgress` and `buildCommand` run for alice@ and bob@ through a `podman` that recorded each call: two networks, `10.89.201.0/24` and `10.89.202.0/24`, the proxy on both at `.2`, the second joined with `network connect` and nothing restarted, and each session line put its session on its owner's network told `HTTPS_PROXY=http://10.89.20x.2:3128`. From alice's session, bob's by address: `Network unreachable`; by name: `NXDOMAIN`; and the same the other way. Her own proxy answered: `CONNECT example.com:443` `403 Filtered`, `CONNECT <bob's address>:8080` `403 Access violation`. The proxy's address on bob's network and on the default one, `1.1.1.1:443`, and a container on the default network: `Network unreachable`; her one route is `10.89.201.0/24 dev eth0`, and `ip route add` through the proxy is `Operation not permitted`. The proxy reads `ip_forward=0`, where a container started without the flag reads `1`; two lab containers given `NET_ADMIN` and routes through it reached each other only while it was switched to `1`. Before, on the old single `agent-egress`, alice reached bob by address and by name; after the upgrade her new session did not reach his new one or his old one. Measuring found the proxy had never started (the `Filter` line, SEC-INJECT-2), fixed alongside. Not measured: rootless, which is how a box runs it, because that lab container cannot start a rootless network. `test/egress.test.js`, "two people's sessions go on two networks, each told a proxy on its own, and joining the second restarts nothing (G9)". |
+| **G9** | **fixed; measured as root in a lab, and rootless in CI; not yet on a deployed box.** Each person's sessions join `agent-egress-<hash of their email>`, keyed as their download cache is, on a subnet counted up from `FLEETWRIGHT_SANDBOX_EGRESS_SUBNET` that podman agrees is free; the proxy is on every one of them at that subnet's second address, joined to a new one with `podman network connect` so nobody's tunnels drop, and started with `net.ipv4.ip_forward=0`. A box with the old `agent-egress` keeps it and stops putting sessions on it. Measured on podman 4.9.3 (netavark 1.4.0) as root, with `ensureEgress` and `buildCommand` run for alice@ and bob@ through a `podman` that recorded each call: two networks, `10.89.201.0/24` and `10.89.202.0/24`, the proxy on both at `.2`, the second joined with `network connect` and nothing restarted, and each session line put its session on its owner's network told `HTTPS_PROXY=http://10.89.20x.2:3128`. From alice's session, bob's by address: `Network unreachable`; by name: `NXDOMAIN`; and the same the other way. Her own proxy answered: `CONNECT example.com:443` `403 Filtered`, `CONNECT <bob's address>:8080` `403 Access violation`. The proxy's address on bob's network and on the default one, `1.1.1.1:443`, and a container on the default network: `Network unreachable`; her one route is `10.89.201.0/24 dev eth0`, and `ip route add` through the proxy is `Operation not permitted`. The proxy reads `ip_forward=0`, where a container started without the flag reads `1`; two lab containers given `NET_ADMIN` and routes through it reached each other only while it was switched to `1`. Before, on the old single `agent-egress`, alice reached bob by address and by name; after the upgrade her new session did not reach his new one or his old one. Measuring found the proxy had never started (the `Filter` line, SEC-INJECT-2), fixed alongside. That lab could not start a rootless network, which is how a box runs it. **Rootless, measured in CI** by `fleetwright doctor --egress`'s probe (`scripts/egress-smoke.mjs`, `sandbox.yml`), on rootless podman 5.7.0 with netavark 1.16.1 and pasta, as uid 1001, on GitHub's `ubuntu-26.04` and `ubuntu-26.04-arm` runners, which printed the same lines: `ok a site not on the list is refused — example.com: HTTP/1.1 403 Filtered`; `ok a site Claude needs is reached — api.anthropic.com: HTTP 404`; `warn plain HTTP is refused unless listed for it — forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it`; `ok no route around the proxy — 1.1.1.1:443: ENETUNREACH`; `ok no route to this machine through the network’s gateway — no gateway on agent-egress-6a32966e2d08a241: podman names none, and the probe container’s routes go through none`; `ok names outside do not resolve — example.com: EAI_AGAIN`; `ok no NET_ADMIN or NET_RAW in a session — EffectiveCaps CAP_CHOWN,CAP_DAC_OVERRIDE,CAP_FOWNER,CAP_FSETID,CAP_KILL,CAP_NET_BIND_SERVICE,CAP_SETFCAP,CAP_SETGID,CAP_SETPCAP,CAP_SETUID,CAP_SYS_CHROOT`; `ok container root is not this account — huser 165536`; `ok one person's session cannot reach another's — 10.89.202.1:8080: ENETUNREACH`; `ok one person's proxy refuses another person's address — CONNECT 10.89.202.1:443: HTTP/1.1 403 Filtered`; `ok probe networks removed` (every line, spaced as printed, in [egress.md](./egress.md), "What is measured"). The runs before those found the proxy reported up while it had exited, and Ubuntu 26.04's AppArmor confining it; both are fixed (SEC-INJECT-2). Not measured: a deployed box, a person's session through the proxy, and Remote Control. `test/egress.test.js`, "two people's sessions go on two networks, each told a proxy on its own, and joining the second restarts nothing (G9)"; `test/egress-probe.test.js`. |
 | **G10** | **fixed on packaged Linux, stated elsewhere.** Root's `fleetwright` runs root's store or refuses; the heal refuses a node or a payload the service user controls; the hook, the sidecar token and `uninstall.sh`'s settings edit run as the service user; the lay-out never copies from inside the release tree; `apt purge` no longer falls back to `current`'s uninstaller; the stale-helper advice names a verified installer, not a copy out of the tree; and what root makes, copies or removes inside a directory the service user (or the sidecar's account) owns, it does as that account; and the one-liner as root uses only a checkout root owns, so its repair advice fetches the release on a converted box; and the migrate helper takes the manifest address from a file root owns, not the service user's env file; and the sudoers answers `--repair` acts on, and every seed of root's records, come from root's own files; and root's CLI runs nothing from the service user's env file as root, chowns to no name in it, and hands its variables to no child. A checkout (where the one-liner as root now refuses and names the two ways on), a Mac (where root's `fleetwright` refuses, and the helper, the one-liner and the installer pin root's `PATH` and `HOME` themselves, since a Mac's `sudo` keeps the caller's; `hardening.md`), and a person-run install on a box whose only node 24+ is in the service user's home (run as root, with a warning; the heal refuses) are the remaining cases, each said by the installer or the one-liner. `install-root-sources.test.js`, `bootstrap.test.js`, `doctor.test.js`, `migrate.test.js`, `migration-end-to-end.test.js`, `sidecar-store.test.js`, `reclaim.test.js`, `grants.test.js`, `xo-pools.test.js`, `xo-holder.test.js`. **Measured on a box**, not only in temporary directories: Debian 13 under podman with systemd as PID 1, installed by `bootstrap.sh` from a release tarball and a loopback manifest, with a dedicated service user. With `FLEETWRIGHT_RELEASE_MANIFEST` pointed at a decoy in the service user's env file, `sudo -n fleetwright-migrate` printed `fetching http://127.0.0.1:8099/manifest.json` (root's file) and the decoy's log showed no request from root; with root's file missing, mode 664 or 646, owned by the service user, or empty, it refused and fetched nothing; `sudo -n FLEETWRIGHT_BASE=… fleetwright-migrate` got `sudo: sorry, you are not allowed to set the following environment variables`; a `release-channel` linked to `/etc/shadow` put none of it in the output; `fleetwright-reclaim` removed `releases/.stale-*` only, leaving a decoy base the env file named; root's `fleetwright doctor --repair` ran root's `systemctl` with root's environment (`uid=0 leak=`) and asked their `claude` as them (`uid=996`), never the `FLEETWRIGHT_SYSTEMCTL_BIN` their file named; and `--repair` with `FLEETWRIGHT_SYSTEM_UPGRADE=yes` in their file wrote no upgrades rule. The same run found four places the box disagreed with the installer, fixed with tests in `install-on-a-box.test.js` and `doctor.test.js`: the migrate and reclaim rules matched any arguments (`sudo -l fleetwright-migrate --some-arg` said yes; they now end in `""`); root's doctor described root's own store and said `ok updates can be applied without root` over a release tree the service user could not write, so the `sudo fleetwright doctor --repair` the service user's doctor advised repaired nothing (it now asks as the owner, about the hub's tree, and its repair hands the tree back); the commit-confirm timer was armed only by the wizard, so a `--no-wizard` install, every heal and an update left it disabled; and `uninstall.sh --purge` exited 1 after removing everything. And one the run confirmed from reading: `fleetwright-reclaim` globbed through `releases`, which sits in the service user's base, so a `releases` they replaced with a link to `/srv/rootdir` had root print `reclaimed .stale-precious` and remove root's directory. It now refuses a base or `releases` that is a link (`refusing: … is a symbolic link … nothing reclaimed`, exit 1), compares the physical path after changing into it, and removes only a directory or a link (`reclaim.test.js`). |
 | **G11** | **decided and fixed.** Operator boxes are outside a member's vault boundary. The coordinator remembers the SHA-256 of every GitHub code it hands a box (ten minutes, in Durable Object storage key `boxSignIns`, at most 64) and lists them beside each device's sign-in; the minter refuses a listed code before GitHub is asked (`box_sign_in`), so a sign-in started for a box never becomes a device's. A sign-in recorded before the fix could not be told from a phone's, so every one was ended: records now carry a version (`SIGNIN_VERSION`), one without it is no device's and renews into none, and each member's phone signs in to GitHub once more after the deploy. Vault items and approvals were not touched; an approval a forged sign-in made stays until its person removes it, and shows in their vault list with the fleet account that made it. A compromised coordinator can still begin its own flow or leave a code off the list, and an old coordinator sends no list and is served as before. `test/vault.test.js` (two G11 tests). |
 | **G12** | **fixed.** Protocol 14's `boxSecrets`, set by the coordinator on `start` and `resume` from whether the session's owner administers the box, decides whether the box's own named secrets may answer it; otherwise only the owner's vault does (`sessionSecret`). A member's `secret` start on a box they do not administer that speaks below 14 is refused `host_outdated`, and a member's `secrets` listing covers only boxes they administer. Fleet sessions started before the host update carry no flag, so the box's secrets stop answering them, admins' included, until resumed through a v14 coordinator; a resume on a host below 14 cannot be scoped. `test/box-secrets.test.js`, `test/box-secrets-hub.test.js`, `test/ownership.test.js`. |
 | **G13** | **fixed, except a member's own boxes.** A removal is a debt each live operator-tier enrolment owes until the box says it is paid: the coordinator-only `forgetperson`, asked at once or on the box's first answering report after it returns, retried after five minutes, with the old `stop` and `unlink` for a box too old to know it; the removals kept under Durable Object key `removals`, at most 200. The box bins the person's sessions with nothing to bring them back on boot, and deletes their Claude account, their sign-ins with the renewal material, and their vault copies, and ends a Claude sign-in in their name still waiting for its code. `unlink` now drops renewal material too. Their own boxes are not asked; a pool's sign-in held in sidecar memory goes on the next vault pass, within ten minutes. `test/config-frame.test.js`, `test/forget-person.test.js`, `test/github-renewal.test.js`, `test/login-ownership.test.js`. |
 | **G14** | **fixed, rotated on upgrade; and a user per box, turned on from the policy screen.** The edge pair's CARP password and the routers' key, kept in their `xenStoreData` where `xo.getAllObjects` shows them to every signed-in user (measured on 5.211.0), are kept in the preferences of the `fleetwright-edge-keys` user, which only an admin reads back (measured); the routers carry a hash of the password and the certificate's pin. The next policy job clears the old fields from every router and rebuilds the edge on the way out's pool with a new password and key, asked or not. The old values stay valid until that rebuild. A session machine's cloud-init drive is readable through Xen Orchestra by any box holding the fleet's token until boot destroys it (measured at Xen Orchestra's check), so it no longer carries the Claude login: the machine asks once enrolled and the box that made it hands it over sealed (`vmlogin`); its ticket lives fifteen minutes, and spent twice it is refused, recorded as `vm.ticket-reused` and the host it let in revoked. Not closed: the ticket itself stays on the drive and cannot be bound to the machine, and the machine's own disk, where the login lands, passes the same check for its life (measured at Xen Orchestra's check, the export not measured). Both reach only boxes the pool's owner approved for it, and a user per box now narrows them to the box that made the machine: a policy apply that names the boxes (`boxes`, sent by both phones where the machine says `box-users`) mints `fleetwright-box-<id>` for each and seals the tokens back; the vault hands `hypervisor:<address>+<box>` to that box alone; a box makes, sweeps and works its own machines and the shared token the ones with no box; a gone box's machines are handed to the first named box or removed by the sweep's own rule before its user goes, a busy one holding that user; and the next apply, once every box has its own item, sets `retireShared`, which hands machines still on the shared user to the first named box and has the phone forget the shared item, the user itself staying for the phone's own sign-in. `test/edge-router.test.js`, `test/xo-setup.test.js`, `test/edge-credentials.test.js`, `test/xo-pools.test.js`, `test/xo-box-users.test.js`, `test/pool-vms-coordinator.test.js`, `test/vm-claude-login.test.js`, `test/vault.test.js`, `test/xo-box-cutover-in-apps.test.js`. |
 | **G15** | **open: bounded and written, the refusal on the phone not built.** §4.10 here; `relay-terms.md` "What the relay can originate" and "A device token is not bound to a fleet"; `push-encryption.md` "What it hides, and what it cannot" and its table. The other two asks in #350 were met when the relay was built: observability is off in `worker/wrangler.relay.toml` and the relay has no Sentry DSN, held by `test/relay.test.js`; and the payload `relay-terms.md` describes (`promptId`, `answers`, the category) is the one `#notify` sends. |
-| **G16** | **built against a recording stand-in for Podman; not measured on a box.** One proxy per owner, `agent-egress-proxy-<tag>` with its settings under `egress/<tag>/`, its list the owner's own, and the hosts an engine reaches added for that owner while one of their running sessions or a sign-in on the box uses it. `test/egress.test.js`: a first start runs the person's own proxy on their network and the default one at a fixed address; two people's sessions go on two networks, each told a proxy of their own, and the second starts nothing of the first's; the hosts an owner's engines reach go on their own proxy's list, and changing it replaces their proxy alone; a session started while its owner's sign-in waits keeps that engine's hosts; two first starts for one person at once start one proxy; a restore at boot starts each person's proxy once, with every one of their engines on it; the hosts given as a function are worked out at the person's turn, and when that throws the answer is a refusal with the reason; and a session the restore refuses adds none of its hosts. No real tinyproxy has run two side by side. |
+| **G16** | **built against a recording stand-in for Podman, and measured in CI on rootless Podman; not on a box.** One proxy per owner, `agent-egress-proxy-<tag>` with its settings under `egress/<tag>/`, its list the owner's own, and the hosts an engine reaches added for that owner while one of their running sessions or a sign-in on the box uses it. `test/egress.test.js`: a first start runs the person's own proxy on their network and the default one at a fixed address; two people's sessions go on two networks, each told a proxy of their own, and the second starts nothing of the first's; the hosts an owner's engines reach go on their own proxy's list, and changing it replaces their proxy alone; a session started while its owner's sign-in waits keeps that engine's hosts; two first starts for one person at once start one proxy; a restore at boot starts each person's proxy once, with every one of their engines on it; the hosts given as a function are worked out at the person's turn, and when that throws the answer is a refusal with the reason; and a session the restore refuses adds none of its hosts. Two real tinyproxies have now run side by side, one per probe person, each on its own network, in CI on rootless podman 5.7.0 (`ubuntu-26.04` and `ubuntu-26.04-arm`): `ok one person's proxy refuses another person's address — CONNECT 10.89.202.1:443: HTTP/1.1 403 Filtered` (G9's row has every line). Not measured: an engine's sites added to one person's proxy and refused by another's on a box, egress.md's step 4. |
 | **G17** | **built and tested against stand-ins; not run on a box.** The box holds every start in a tree to what its person signed in every signature mode, refuses without containment, checks the grant's seven days, tree, mode, depth, engines and exact member, runs a child only on the grant's signed engines narrowed by its own setting, keeps its own day's count in `spawn-count.json` (0600, read at boot, refusing when it cannot be read), scopes a read or stop to the tree's children by its own record, takes asks and tree fields only from the sidecar's own token, and lets one session ask six times a minute. `test/session-trees-host.test.js`, `test/session-trees-coordinator.test.js`, `test/intent-signature.test.js`, `test/signed-carry.test.js`. No session has started another on a real box. |
+| **G18** | **fixed.** Under `FLEETWRIGHT_SANDBOX_EGRESS=allowlist` a box refuses to start on any `FLEETWRIGHT_SANDBOX_ARGS` that would route a session around the limit, and with `FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS=1` starts open and reports `egressWhy: args`. `test/egress-config.test.js`, `test/sandbox-args.test.js`; the probe runs with the box's arguments (`test/egress-probe.test.js`). |
+| **G19** | **corrected in the docs; the code is unchanged.** SEC-CRED-2 states the Claude login's exception. Closing it is recommendations-review.md §2's experiment, which has not been run. |
 
 ---
 
@@ -2444,7 +2543,7 @@ a `secret`-typed param appears in `SECRET_FROM`.
 | SEC-SESSION-4 | Egress is open; say so wherever containment is claimed |
 | SEC-SESSION-5 | (Measured in a lab) rootless maps escape to an unprivileged user |
 | SEC-CRED-1 | Coordinator holds no secret that derives a session credential |
-| SEC-CRED-2 | Refresh tokens never reach a session |
+| SEC-CRED-2 | Provider refresh tokens never reach a session; the Claude login's does, and says so |
 | SEC-CRED-3 | Credential files 0600/0700, re-checked on load |
 | SEC-CRED-4 | The Worker reads each secret under one name; a removed one stays removed |
 | SEC-ID-1 | OIDC: issuer checked before key fetch |
@@ -2461,7 +2560,7 @@ a `secret`-typed param appears in `SECRET_FROM`.
 | SEC-PROTO-4 | `promptId` folds the dialog body in for permission and trust, not resume (G3, fixed) |
 | SEC-PROTO-5 | The loopback API and the untokened hook endpoint |
 | SEC-INJECT-1 | No defence against a session misusing what it holds |
-| SEC-INJECT-2 | (Aspirational) default-deny egress bounds misuse |
+| SEC-INJECT-2 | (Opt-in; measured in CI, not on a box) default-deny egress bounds misuse to a list of sites |
 | SEC-INJECT-3 | Dangerous mode on an untrusted repo is arbitrary execution |
 | SEC-INJECT-4 | An operator's ask-first is a ceiling on the bypass flag for every fleet start |
 | SEC-LOG-1 | One redaction table; new secret commands added to it |

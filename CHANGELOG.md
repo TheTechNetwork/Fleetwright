@@ -108,6 +108,13 @@ when that version is cut.
   only narrow it. You › Delegations lists each grant with Revoke. The
   fleet and the machines need the new release; a machine that has not
   updated says so and is not offered.
+- **Each machine says whether its sessions can reach the whole internet.** A
+  machine's page shows Internet for sessions: limited to a list, open, or no
+  sandbox. A session's page says which it started with, and a machine that
+  has not updated says Unknown. On the machine, `fleetwright doctor
+  --egress` checks the limit with real containers and prints what it found.
+  A `FLEETWRIGHT_SANDBOX_ARGS` that would give sessions a way around a limit
+  now stops the machine starting, as one that removes the sandbox does.
 
 - **Signing OpenCode in on a machine now completes.** It gave up four
   seconds after showing the code, every time. Machines running Codex or
@@ -120,6 +127,14 @@ when that version is cut.
   and keeps nothing. Before, it said "failed" and kept a sign-in the app
   did not show. The hosts each engine needs are measured in
   `docs/engines.md`.
+- **Sessions behind an egress allowlist are no longer started with no way
+  out.** A person's proxy that stops right after it starts now refuses the
+  session, in the proxy's own words; before, the session started and could
+  reach nothing. On Ubuntu 26.04 the proxy stopped at every start, because
+  the system's AppArmor profile for tinyproxy confined it (found on GitHub's
+  Ubuntu 26.04 runners); it now runs from
+  a path that profile does not cover, and a machine builds its proxy image
+  again when that image changes.
 - **A Codex sign-in that has ended sends you to sign in again**, and the
   member's next engine takes over. Two of the ways it ends read as a plain
   error and did neither.
