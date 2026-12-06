@@ -132,9 +132,17 @@ when that version is cut.
   session, in the proxy's own words; before, the session started and could
   reach nothing. On Ubuntu 26.04 the proxy stopped at every start, because
   the system's AppArmor profile for tinyproxy confined it (found on GitHub's
-  Ubuntu 26.04 runners); it now runs from
-  a path that profile does not cover, and a machine builds its proxy image
-  again when that image changes.
+  Ubuntu 26.04 runners); it now runs from a path that profile does not
+  cover, and a machine builds its proxy image again when the image's
+  Containerfile changes and replaces a proxy still running the old
+  one. A rebuild that fails keeps the old image and is tried again an hour
+  later, not before every start. The proxy itself now runs as `nobody`,
+  with no capability but the two it needs to become `nobody`, a read-only
+  filesystem and no way to gain privileges; before, under rootless podman,
+  it ran as the service account. `fleetwright doctor --egress` tries a
+  route out over IPv6 as well as IPv4, and warns when a session has a
+  link-local IPv6 address, since reaching the other end of its network over
+  it is not tried.
 - **A Codex sign-in that has ended sends you to sign in again**, and the
   member's next engine takes over. Two of the ways it ends read as a plain
   error and did neither.

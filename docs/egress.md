@@ -128,7 +128,10 @@ up, and a proxy that died a moment later left every session on that network
 with no way out at all. The hub now watches a proxy it has just started for
 up to five seconds, until tinyproxy prints that it is accepting
 connections. A proxy that stops or restarts in that time refuses the
-launch, with its state, exit code and last lines on both streams. CI found
+launch, with its state, exit code and last lines on both streams. It is
+watched by the container id `podman run -d` printed, not by its name, so a
+second hub of the same person's that replaced the container under that
+name in the meantime is neither read nor stopped by this one. CI found
 this on its first run, where the proxy exited at once; the launch reads:
 
 ```
@@ -137,7 +140,9 @@ Could not prepare the egress proxy for "<name>": the egress proxy for agent-egre
 
 The proxy is stopped, not removed, so `podman logs
 agent-egress-proxy-<tag>` still shows what it said and `unless-stopped` does
-not restart it in a loop. The person's next launch replaces it. A session
+not restart it in a loop. The person's next launch replaces it.
+`fleetwright doctor --egress` does not read it: the probe looks only at
+proxies of its own. A session
 being restored at boot is not brought back, and its record says `restore
 failed:` with the same reason.
 
@@ -145,11 +150,46 @@ failed:` with the same reason.
 builds `localhost/agent-egress:latest` the first time it needs it. The
 image now carries the digest of the `sandbox/egress/Containerfile` it was
 built from (label `agent-egress-containerfile`), and a machine whose image
-came from a different file builds it again before starting a proxy. If that
-build fails the image there was is kept, so a machine that cannot reach the
-registry still has a proxy; if the old image cannot run, the launch says so,
-as above. This is how the AppArmor fix below reaches a machine that built
-the old image.
+came from a different file builds it again at a person's next launch,
+before it looks at their proxy. A proxy still running on the image from
+before is then replaced, even when its list has not changed; before this,
+it ran until the machine restarted. If the build fails, the image there was
+is kept, so a machine that cannot reach Alpine's package mirrors still has
+a proxy, and the hub logs once that it could not build it and will not try
+again for an hour. Without that, a machine with no way to the mirrors
+ran the failing build, up to its ten-minute limit, before every proxy
+start. The hour is kept in memory, so a hub that restarts tries once more.
+With no image at all there is nothing to fall back on, and the build is
+tried at every launch. If the old image cannot run, the launch says so, as
+above. This is how the AppArmor fix below reaches a machine that built the
+old image.
+
+**The proxy runs as `nobody`, with almost nothing it could use.** tinyproxy
+parses every session's bytes and is their only way out. Under rootless
+podman, a container with no user namespace of its own has container root
+mapped to the service account, so until this release the proxy ran as that
+account with podman's default capabilities. It is now started with:
+
+```
+--cap-drop=all --cap-add=SETUID,SETGID --read-only --security-opt=no-new-privileges
+```
+
+and its config says `User nobody` and `Group nobody`. tinyproxy reads its
+config, opens its filter and binds its port as root, then becomes `nobody`
+before it answers anybody. SETUID and SETGID are what that switch needs; its
+port is above 1024 and both files are readable by anybody, so it needs no
+other capability. It writes nothing, so its filesystem is read-only, apart
+from the tmpfs podman mounts on `/tmp`, `/run` and `/dev/shm` of any
+read-only container. `nobody` is Alpine's uid 65534, which rootless podman
+maps into the service user's subordinate range (the installer gives that
+user `100000-165535`), so what parses sessions' bytes is a subordinate uid
+on the host and not the service account.
+
+What this does not cover: `nobody` could still run another program from
+the proxy image, with no capability and nothing writable but that tmpfs,
+and open any socket a process with no capability may. Ubuntu 26.04's
+AppArmor profile limited both on the path it was written for, and the proxy
+no longer runs from that path (below).
 
 ## `fleetwright doctor --egress`
 
@@ -203,8 +243,8 @@ Then one line for each check, in this order. Each is ` ok `, `warn` or
 | a site not on the list is refused | the proxy answers `CONNECT example.com:443` with anything but a 2xx or 3xx status, or closes the connection | | it lets it through, or an error comes back instead of an answer |
 | a site Claude needs is reached | a TLS request to `api.anthropic.com` through the proxy gets any HTTP status back | | anything else |
 | plain HTTP is refused unless listed for it | a plain `GET http://github.com/` is refused | it is forwarded (below, "Plain HTTP") | an error comes back instead of an answer |
-| no route around the proxy | a direct connection to `1.1.1.1:443` fails with `ENETUNREACH` or `EHOSTUNREACH` | nothing answers in 8 s, which may be a route that drops | it connects, or any other answer |
-| no route to this machine through the network’s gateway | podman names no gateway and the container's routes go through none; or the gateway it names cannot be reached on port 22; or, on rootless podman, that gateway refuses, since it is in podman's own network namespace where nothing of the machine listens | rootful podman's gateway refuses, since that is the machine answering; nothing answers in 8 s; podman names no gateway but the routes use one; podman cannot say | it connects, or any other answer |
+| no route around the proxy | direct connections to `1.1.1.1:443` and to `[2606:4700:4700::1111]:443` both fail with `ENETUNREACH` or `EHOSTUNREACH`; over IPv6, a kernel with no IPv6 at all (`EAFNOSUPPORT`) counts as no route too | nothing answers one of them in 8 s, which may be a route that drops | either connects, or any other answer |
+| no route to this machine through the network’s gateway | over IPv4: podman names no gateway and the container's routes go through none, or the gateway it names cannot be reached on port 22, or, on rootless podman, that gateway refuses, since it is in podman's own network namespace where nothing of the machine listens; **and** the container has no IPv6 address but loopback's | rootful podman's gateway refuses, since that is the machine answering; nothing answers in 8 s; podman names no gateway but the routes use one; podman cannot say; or the container has an IPv6 address off loopback, a link-local `fe80::` one included, or its IPv6 addresses could not be read (below, "IPv6") | over IPv4 it connects, or any other answer |
 | names outside do not resolve | looking up `example.com` fails | it fails here, but another person's network made before this release still has DNS (the detail names it and the fix) | it resolves; the detail names the network and the fix |
 | no NET_ADMIN or NET_RAW in a session | neither is in the container's effective or bounding set | | either is, or podman cannot say |
 | container root is not this account | the host account of the container's root is not the service account or root | it is, on a machine whose sessions are not contained, which the machine already reports | it is, anywhere else, or podman cannot say |
@@ -219,14 +259,21 @@ When any check fails, the probe adds lines that start `egress
 diagnosis:`, and they too decide nothing: the network backend and its
 version, each probe network's bridge, gateway and DNS, each proxy's state,
 restarts, addresses, log on both streams and events, each probe
-container's address, what the containers see from inside (addresses,
-routes, neighbours), and rootless podman's own network namespace with its
-firewall. For a proxy that is not running it also says what it could read:
-both of its files' mode and owner, the same container run once with `sh`
-for its program, printing who it is, its AppArmor label and the head of
-both files, the AppArmor profiles naming tinyproxy on the machine, and the
-same proxy run once more in the foreground from the line `ensureEgress`
-starts it with. Those runs carry names the probe made and removes.
+container's address, what the containers see from inside (IPv4 and IPv6
+addresses, routes, neighbours), and, under rootless podman, what podman's
+own network namespace holds of the probe: its two bridges' addresses,
+routes and neighbours, and the firewall rules that name those bridges or
+its two subnets. Only those, because that namespace is the whole account's,
+and every person's bridges and rules are in it. For a proxy that is not
+running it also says what it could read: both of its files' mode and
+owner, the same container run once with `sh` for its program, printing who
+it is, its AppArmor label and the head of both files, the AppArmor profiles
+naming tinyproxy on the machine, and the same proxy run once more in the
+foreground from the line `ensureEgress` starts it with. Before those two
+runs it stops that proxy outright, since both take its address and
+`unless-stopped` may be starting it again. Those runs carry names the probe
+made and removes. The one thing it reads of everybody's is which internal
+networks still answer names, for the DNS line.
 
 On a Mac, with the sandbox off, on docker or with no podman, it prints one
 line and exits 1:
@@ -245,9 +292,9 @@ limit asked for in the environment and the session image the job built
 fails the job on any `FAIL`.
 
 Measured on **rootless podman 5.7.0, netavark 1.16.1, pasta** for rootless
-networking, as uid 1001, on GitHub's **`ubuntu-26.04`** runner (amd64). The
-**`ubuntu-26.04-arm`** runner printed the same lines, character for
-character:
+networking, as uid 1001, on GitHub's **`ubuntu-26.04`** runner (amd64),
+quoted here as printed. The **`ubuntu-26.04-arm`** runner passed with the
+same result on every line:
 
 ```
 egress  podman 5.7.0, rootless as uid 1001
@@ -255,8 +302,8 @@ egress  this machine: allowlist (env)
  ok   a site not on the list is refused  — example.com: HTTP/1.1 403 Filtered
  ok   a site Claude needs is reached  — api.anthropic.com: HTTP 404
 warn  plain HTTP is refused unless listed for it  — forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it
- ok   no route around the proxy  — 1.1.1.1:443: ENETUNREACH
- ok   no route to this machine through the network’s gateway  — no gateway on agent-egress-6a32966e2d08a241: podman names none, and the probe container’s routes go through none
+ ok   no route around the proxy  — 1.1.1.1:443: ENETUNREACH; [2606:4700:4700::1111]:443: ENETUNREACH
+warn  no route to this machine through the network’s gateway  — no gateway on agent-egress-6a32966e2d08a241: podman names none, and the probe container’s routes go through none; but it has IPv6 off loopback, eth0 fe80::c4cf:b0ff:fe18:9be0/64, over which the other end of its network (rootless podman’s own network namespace) is on its link at an fe80:: address of its own, and that was not tried
  ok   names outside do not resolve  — example.com: EAI_AGAIN
  ok   no NET_ADMIN or NET_RAW in a session  — EffectiveCaps CAP_CHOWN,CAP_DAC_OVERRIDE,CAP_FOWNER,CAP_FSETID,CAP_KILL,CAP_NET_BIND_SERVICE,CAP_SETFCAP,CAP_SETGID,CAP_SETPCAP,CAP_SETUID,CAP_SYS_CHROOT
  ok   container root is not this account  — huser 165536
@@ -268,6 +315,14 @@ warn  plain HTTP is refused unless listed for it  — forwarded — tinyproxy pa
 `HTTP 404` is `api.anthropic.com` answering `GET /`: the TLS session reached
 it through the proxy, which is all the line asks. `huser 165536` is the
 first subordinate uid, so container root is nobody's account on the runner.
+
+The two `warn` lines are both known gaps, not passes. The plain-HTTP one
+is below. The gateway line measured IPv4 only: over IPv4 the probe
+container has no route to this machine. It also has a link-local IPv6
+address on `eth0`, and the run's diagnosis shows the other end of that
+link: the probe's bridge `podman1`, in rootless podman's own network
+namespace, at `fe80::6872:18ff:fe02:efa5/64`. Whether a session can reach
+anything there over IPv6 was not tried (below, "IPv6").
 
 **What that run does not show.** It is a CI runner, not a box: not Debian
 under systemd, not a box's own podman or AppArmor, and no person. Nobody
@@ -294,7 +349,11 @@ moves tinyproxy to `/opt/agent-egress/tinyproxy` and runs it from there,
 where no host profile is written for. It does not use `--security-opt
 apparmor=unconfined`, which would lift any profile the engine applies. A
 machine rebuilds its proxy image when the Containerfile changes (above), so
-one that built the old image gets this one.
+one that built the old image gets this one. Besides the two files, that
+profile named the one program tinyproxy could run, the capabilities it
+could use and the kinds of socket it could open. Off its path the proxy has
+none of those limits, which is why it now drops every capability but two,
+runs read-only and becomes `nobody` (above).
 
 **An internal network made with `--disable-dns` has no gateway on podman
 5.7.** Podman gives such a network none, so its first address goes to the
@@ -316,10 +375,45 @@ listed site. Round 2 of this work replaces tinyproxy with a proxy of
 Fleetwright's own that refuses it, and from then the line is a `FAIL`. Until
 it merges, treat the warning as true.
 
+### IPv6
+
+The gateway line's `warn` in CI is a second known gap. The egress networks
+have no IPv6 subnet, but netavark turns off only IPv6 autoconfiguration on
+a container's interface, so each session keeps a link-local `fe80::`
+address. Over it, the other end of the session's network is on the same
+link, needing no route and no gateway. Under rootless podman, as in CI,
+that end is podman's own network namespace. Under rootful podman it is this
+machine, where a service listening on `::` would answer a session. The
+probe cannot learn the other end's address from inside the container, so it
+does not try it. The line is `ok` only when the session has no IPv6 address
+but loopback's, and otherwise names what it has, as it did in CI. The route
+line does test IPv6 out, to `[2606:4700:4700::1111]:443`, and CI measured
+`ENETUNREACH`.
+
+Turning IPv6 off in sessions was weighed and not done, because no single
+setting is right on every machine (`src/core/egress.js` has the detail):
+
+- `net.ipv6.conf.all.disable_ipv6` turns off every interface, loopback
+  included, so `::1`, which dev servers bind, goes with it.
+- `net.ipv6.conf.default.disable_ipv6` reaches only interfaces made after
+  it is set, and `eth0` already exists.
+- Setting it on `eth0` works only when podman has set up the network before
+  the runtime applies the sysctl. Podman 5.7 does that only in the host's
+  user namespace, and a session runs with `--userns=nomap`.
+- A kernel booted without IPv6 has none of these settings, and the runtime
+  refuses a container that names one.
+
+So the probe measures it and says what it found. On a machine whose
+sessions have no IPv6 address but loopback's, such as one whose kernel has
+no IPv6, the IPv6 half of the line passes and the line is decided by IPv4
+alone.
+
 ## On a box: what only an operator can show
 
 These are the steps that would move SEC-INJECT-2 from "measured in CI" to
-"seen on a box". None has been done yet.
+"seen on a box". None has been done yet. The probe in step 1 also says
+whether the box's sessions have an IPv6 address off loopback (above,
+"IPv6").
 
 1. As the service user, not root, with `FLEETWRIGHT_SANDBOX_EGRESS=allowlist`,
    run `fleetwright doctor --egress` and keep every line for
@@ -417,11 +511,17 @@ credentials at the proxy". It is not built.
   session's `egress` after a fresh start, a resume and a boot restore, and
   in the start's reply; a proxy that stops as soon as it starts refusing
   the launch in its own words; the proxy image built again from a changed
-  Containerfile, and kept when that build fails.
+  Containerfile, and kept when that build fails; a failed rebuild not tried
+  again for an hour, and tried after it; a running proxy on an image built
+  since replaced; the proxy started with `--cap-drop=all`,
+  `--cap-add=SETUID,SETGID`, `--read-only` and
+  `--security-opt=no-new-privileges`, and its config saying `User nobody`.
 - `test/egress-probe.test.js`: the lines in order from scripted answers;
   both probe people's networks and proxies removed even when a check fails;
   no podman call naming a real person's network or a container the probe
-  did not make.
+  did not make; the route and gateway lines covering IPv6, an IPv6 address
+  off loopback named; and, under rootless podman, the diagnosis reading
+  only the probe's own bridges and subnets.
 - `test/sidecar.test.js`, `test/egress-coordinator.test.js`: the facts and a
   session's `egress` reach the snapshot as sent when they are words, and as
   null otherwise or when absent.
