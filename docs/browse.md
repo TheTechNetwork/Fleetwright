@@ -100,10 +100,83 @@ them for anybody it does not pin.
 **A session's port has more checks, on the hub.** The session must be
 running, must be the person's (`createdBy`), and the box must contain its
 sessions: on a box that runs them as plain panes a session's `localhost` is
-the box's own, so its ports are not opened from a phone. The hub runs one
-short `podman exec` into that container per connection, which connects to the
-port inside it and pumps bytes. The sidecar never touches podman, because it
-runs as its own user (#270) and the container is the hub's.
+the box's own, so its ports are not opened from a phone. The sidecar never
+touches podman, because it runs as its own user (#270) and the container is
+the hub's.
+
+**Nothing runs inside the session.** For each connection the hub starts one
+helper container of its own (`src/core/session-port.js`, `dialArgv`), and the
+helper's `node` connects to the port on the session's loopback, IPv4 and then
+IPv6, says in one byte whether it connected, and pumps bytes. The helper is:
+
+- made from **the image the session's container was made from**, as podman
+  reports it, and never pulled (`--pull=never`), so a box moved to another
+  image since does not fetch one for a phone;
+- joined to **the session's network namespace and nothing else** of it
+  (`--network container:agent-<name>`);
+- **read-only** at its root, with **every capability dropped**, **no new
+  privileges** and **nothing mounted**;
+- in the session's user namespace (`--userns=nomap` where the box sets it,
+  `src/core/sandbox-userns.js`);
+- run with the image's own **tini in front of `node`**, so a SIGTERM ends it,
+  which a `node` that is its container's first process would ignore;
+- given **no log** (`--log-driver=none`): what crosses its output is the page,
+  and podman would otherwise keep every byte of it in the box's journal.
+
+It used to be a `podman exec` into the session's container, which ran the
+session's own `node`, from a root filesystem the session can write: a session
+that replaced it was handed every connection a phone made into it, and the hub
+ran a program of the session's choosing whenever somebody opened a page. Exec
+is also the way runtime escapes have come into a container, and under a
+runtime that gives a session a virtual machine of its own, an exec'd process
+runs on the far side of the boundary the machine is for. Under the default
+runtime this is defence in depth rather than a hole closed: the exec'd `node`
+ran in the session's own namespaces either way
+([security.md](./security.md), SEC-SESSION-7).
+
+**Podman is asked first, and the record again after.** The hub's record
+trails a session that ended by up to a reconcile, and podman starts whatever a
+new container shares a namespace with, so a dial into a container that had
+exited would start the session again with no pane on it. So before a helper
+starts, the hub asks podman whether the session's container is running (and
+what it was made from), and once podman has answered it reads its own record
+again, so a stop that ran while it asked starts no helper. What is left is a
+session that ends by itself in the fraction of a second between podman's
+answer and the helper's start: the record still says running until the next
+reconcile, so the second reading does not catch it, and podman can start the
+session's container again for the helper. Joining a helper by the namespace's
+path, which podman records no dependency for, would close that; the CI smoke
+below reports whether it works, as information for a later choice.
+
+**A helper ends with its connection.** When the caller goes, the hub ends the
+helper's input, the script closes its side of the connection, and the helper
+exits once the session's server closes the other. Ending the hub's own
+`podman run` does not end the container it started, so a helper that has not
+gone **two seconds** after its caller is removed by name, with no grace
+(`podman rm -f -t 0`). Without that, a session's server that held on to a
+connection its caller had ended kept the helper running, while its place
+went to the next dial.
+
+**A session's stop removes its helpers first**, by their name prefix,
+`agent-<name>.port-` (a dot, because a session's name cannot hold one, so the
+stop of `web` never touches a session called `web-port-1`), and then the
+session's container with its dependents (`podman rm -f --depend`), for a
+helper a dial started after the list was read. Podman will not remove a
+container another shares a namespace with, so without that one open page
+would leave the session's container behind to refuse the session's next
+start its name. A helper left by a hub that died goes the same way
+(`src/core/podman.js`, `removePortHelpers` and `removeSessionContainer`).
+
+**Tested against a podman that records what it is asked, and checked against
+the real one in CI.** `test/browse.test.js` runs the hub's own podman line
+against a stand-in, which proves the line and never that Podman does what it
+says. `scripts/runtime-smoke.mjs --runtime crun --only port`, in
+`.github/workflows/sandbox.yml`, makes containers of its own (`fw-probe-*`)
+under rootless Podman and reaches a listener through the hub's own handler:
+helpers gone with their connections, one removed when its caller goes and the
+server holds on, a stopped container not started again by a dial, a stop with
+a helper connected, and a dial racing a stop. It writes the median time a
+connection took into the job's summary.
 
 **Off by default.** A box opens its listed names and the web only when its
 owner wrote them in its env file, which is the same trust as everything else
@@ -114,7 +187,16 @@ person's own.
 MiB at most, 32 connections open at once on it, two sockets per person and 16
 in the fleet. On the box: 64 connections at once across every socket, ten
 seconds to resolve a name and fifteen to connect, and a connection quiet for
-thirty minutes is closed.
+thirty minutes is closed. On the hub, for a session's port: 64 connections
+into sessions at once and 16 into any one session, each counted until podman
+says its helper is gone, not when its caller leaves; fifteen seconds for the
+connection inside to be made, and a connection quiet for thirty minutes
+closed. A helper may run 16 processes in 128 MiB, given only where the box
+limits its sessions (`FLEETWRIGHT_SANDBOX_PIDS_LIMIT`,
+`FLEETWRIGHT_SANDBOX_MEMORY`), because a box whose podman cannot set a limit
+for its user would refuse a helper given one. Removing a helper podman will
+not remove is tried again every thirty seconds, ten times in all, and after
+that its place stays counted until the hub restarts.
 
 **How fast.** A connection's bytes toward the phone are acknowledged by the
 phone as it hands them to the web view (`ack`), and the box reads no more
