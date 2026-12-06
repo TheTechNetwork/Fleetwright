@@ -303,10 +303,11 @@ export function portHelperPrefix(name) {
  *
  * BEFORE THE SESSION'S CONTAINER, because podman will not remove a container
  * that another shares a namespace with. One helper still there, a page open
- * now or one left by a hub that died or a connection the hub had to kill,
- * and the session's container would stay, to refuse the session's next
- * start its name. Podman reads the filter as a pattern, where the dot
- * matches anything, so what it lists is held to the prefix here.
+ * now or one left by a hub that died, and the session's container would
+ * stay, to refuse the session's next start its name. With no grace (`-t 0`):
+ * this runs on the hub's event loop, and podman's default is ten seconds a
+ * container. Podman reads the filter as a pattern, where the dot matches
+ * anything, so what it lists is held to the prefix here.
  *
  * @param {import('../config.js').Config} cfg @param {string} name
  */
@@ -314,7 +315,26 @@ function removePortHelpers(cfg, name) {
   const prefix = portHelperPrefix(name);
   const listed = podman(cfg, ['ps', '-a', '--filter', `name=${prefix}`, '--format', '{{.Names}}']);
   const helpers = listed.stdout.split('\n').map((n) => n.trim()).filter((n) => n.startsWith(prefix));
-  if (helpers.length) podman(cfg, ['rm', '-f', ...helpers]);
+  if (helpers.length) podman(cfg, ['rm', '-f', '-t', '0', ...helpers]);
+}
+
+/**
+ * Remove a session's container, helpers first.
+ *
+ * `--depend` AS WELL, for the helper a dial started after the list above was
+ * read: podman would refuse the session's container for it ("has dependent
+ * containers"), and that refusal used to go unread. Podman's alone, as
+ * `--userns=nomap` is: docker has no such option, and no helpers either,
+ * since a box on docker does not contain its sessions (http.js uncontained).
+ *
+ * @param {import('../config.js').Config} cfg @param {string} name
+ */
+function removeSessionContainer(cfg, name) {
+  const { container } = sandboxNames(name);
+  removePortHelpers(cfg, name);
+  const depend = path.basename(cfg.podmanBin) === 'docker' ? [] : ['--depend'];
+  const r = podman(cfg, ['rm', '-f', ...depend, container]);
+  if (r.status !== 0) log.warn(`sandbox: ${container} was not removed: ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
 }
 
 /**
@@ -1332,8 +1352,7 @@ export function retireSandboxContainer(cfg, name) {
       log.warn(`sandbox: could not keep what ${name} printed: ${/** @type {Error} */ (e).message}`);
     }
   }
-  removePortHelpers(cfg, name);
-  podman(cfg, ['rm', '-f', container]);
+  removeSessionContainer(cfg, name);
   return true;
 }
 
@@ -1367,7 +1386,7 @@ export function forgetLastOutput(cfg, name) {
  * container exits; it is removed here, because it runs without `--rm` so a
  * session that dies on its own keeps its output (retireSandboxContainer).
  * Also the path for a container that outlived its pane. A helper still
- * reaching one of its ports goes first (removePortHelpers).
+ * reaching one of its ports goes first (removeSessionContainer).
  *
  * @param {import('../config.js').Config} cfg
  * @param {string} name
@@ -1375,7 +1394,6 @@ export function forgetLastOutput(cfg, name) {
 export function stopSandboxContainer(cfg, name) {
   const { container } = sandboxNames(name);
   if (!exists(cfg, 'container', container)) return false;
-  removePortHelpers(cfg, name);
-  podman(cfg, ['rm', '-f', container]);
+  removeSessionContainer(cfg, name);
   return true;
 }

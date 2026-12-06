@@ -11,16 +11,22 @@
 //
 // ONE CHECK SO FAR, `port`: a session's port reached the way the hub reaches it
 // (session-port.js), through `answerSessionPort` and the helper it starts,
-// into a listener standing where a session's container would. Then the two
-// things the hub leans on Podman for: a stopped session is not started again
-// by a dial into it, and a helper still connected does not stop the session's
-// container being removed. The runtime setting adds its own checks here.
+// into a listener standing where a session's container would. Then what the
+// hub leans on Podman for: a helper goes with its connection, and is removed
+// when its caller goes and the session's server does not let go; a stopped
+// session is not started again by a dial into it; a stop with a helper still
+// connected is quick and leaves nothing; and a dial racing a stop does not
+// bring the session back. One line more is information for later: whether a
+// helper joined by the namespace's path, which podman records no dependency
+// for, reaches the same listener. It warns and never fails. The runtime
+// setting adds its own checks here.
 //
-// IT TOUCHES NOTHING OF ANYBODY'S. The listener is the container of a session
+// IT TOUCHES NOTHING OF ANYBODY'S. A listener is the container of a session
 // called `fw-probe-` and a random tail, which no session on this box has, and
-// it is made, stopped and removed here and nowhere else: a hub's own names,
-// so the hub's own derivations (sandboxNames, portHelperPrefix) are the ones
-// exercised. Its network is podman's default, never a person's.
+// one podman refuses to create (the name taken) is never adopted: only what
+// this made is stopped or removed, by the hub's own stop, so the hub's own
+// derivations (sandboxNames, portHelperPrefix) are the ones exercised. Its
+// network is podman's default, never a person's.
 //
 // Each check prints one line in `fleetwright doctor`'s format: ` ok `, `FAIL`
 // or `warn`, two spaces, what was found.
@@ -28,7 +34,7 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 
-import { answerSessionPort, isSessionPortUpgrade, SESSION_PORT_UPGRADE } from './session-port.js';
+import { answerSessionPort, DIAL_SCRIPT, isSessionPortUpgrade, SESSION_PORT_UPGRADE } from './session-port.js';
 import { podmanAsync, portHelperPrefix, sandboxNames, stopSandboxContainer } from './podman.js';
 import { sessionImage } from './sandbox-variant.js';
 import { usernsArgs } from './sandbox-userns.js';
@@ -40,20 +46,27 @@ export const SMOKE_CHECKS = Object.freeze(['port']);
 /** The runtimes it can be asked about. crun is podman's default: nothing is passed. */
 export const SMOKE_RUNTIMES = Object.freeze(['crun']);
 
-/** Where the listener listens, inside its own network namespace. */
+/** Where the listener answers, inside its own network namespace. */
 const LISTEN_PORT = 8080;
+/** Where it takes a connection and never lets go of it. */
+const HOLD_PORT = 8081;
 /** Connections timed, for the median. */
 const ROUNDS = 5;
+/** How long a stop with a helper connected may take. */
+const STOP_MS = 2_000;
 /** The owner the stand-in record names; a domain that cannot be anybody's (RFC 6761). */
 const OWNER = 'probe@fleetwright.invalid';
 
 /**
- * A listener where a session would be: it answers each connection with what
- * it heard, says when it is up, and stops when it is told to.
+ * A listener where a session would be: on one port it answers each
+ * connection with what it heard; on the other it takes the caller's end,
+ * never closes, and keeps talking, as a server holding a connection does.
+ * It says when it is up, and stops when it is told to.
  */
 const LISTENER = [
   "const net=require('net');",
   `net.createServer((s)=>{s.on('data',(d)=>s.end('inside: '+d));s.on('error',()=>{});}).listen(${LISTEN_PORT},'127.0.0.1',()=>console.log('listening'));`,
+  `net.createServer({allowHalfOpen:true},(s)=>{s.on('error',()=>{});const t=setInterval(()=>s.write('x'),200);s.on('close',()=>clearInterval(t));}).listen(${HOLD_PORT},'127.0.0.1');`,
   "process.on('SIGTERM',()=>process.exit(0));",
 ].join('');
 
@@ -64,28 +77,28 @@ const LISTENER = [
 /**
  * One connection through the hub's upgrade, as the sidecar makes it: says
  * `ping` and reads to the end. Resolves with what came back, or the refusal.
- *
  * Held open instead, with `hold`: resolves at the upgrade, with the socket.
  *
- * @param {number} hubPort @param {string} name @param {{ hold?: boolean }} [opts]
+ * @param {number} hubPort @param {string} name @param {{ hold?: boolean, port?: number }} [opts]
  * @returns {Promise<{ ok: true, heard: string, ms: number, socket?: import('node:stream').Duplex } | { ok: false, status: number, text: string }>}
  */
-function dial(hubPort, name, { hold = false } = {}) {
+function dial(hubPort, name, { hold = false, port = LISTEN_PORT } = {}) {
   const t0 = performance.now();
   return new Promise((resolve) => {
     const req = http.request({
       host: '127.0.0.1',
       port: hubPort,
-      path: `/api/session-port?${new URLSearchParams({ name, port: String(LISTEN_PORT), owner: OWNER })}`,
+      path: `/api/session-port?${new URLSearchParams({ name, port: String(port), owner: OWNER })}`,
       headers: { connection: 'Upgrade', upgrade: SESSION_PORT_UPGRADE },
       timeout: 60_000,
     });
     req.on('upgrade', (_res, socket, head) => {
+      socket.on('error', () => {});
       if (hold) return resolve({ ok: true, heard: '', ms: performance.now() - t0, socket });
       let heard = head?.length ? String(head) : '';
       socket.on('data', (d) => (heard += d));
       socket.on('end', () => resolve({ ok: true, heard, ms: performance.now() - t0 }));
-      socket.on('error', () => resolve({ ok: true, heard, ms: performance.now() - t0 }));
+      socket.on('close', () => resolve({ ok: true, heard, ms: performance.now() - t0 }));
       socket.end('ping');
     });
     req.on('response', (res) => {
@@ -122,6 +135,9 @@ async function until(test, ms) {
   }
 }
 
+/** @param {{ stderr: string, stdout: string }} r */
+const lastLine = (r) => (r.stderr || r.stdout).trim().split('\n').pop() || 'it said nothing';
+
 /**
  * The `port` check.
  *
@@ -130,12 +146,11 @@ async function until(test, ms) {
  * @returns {Promise<{ medianMs: number|null }>}
  */
 async function portCheck(cfg, say) {
-  const name = `${PROBE_PREFIX}${randomBytes(4).toString('hex')}`;
-  const { container } = sandboxNames(name);
-  const helpers = portHelperPrefix(name);
   const image = sessionImage(cfg);
-  const running = async () => (await podmanAsync(cfg, ['container', 'inspect', '--format', '{{.State.Running}}', container])).stdout.trim() === 'true';
-  const leftHelpers = async () => (await podmanAsync(cfg, ['ps', '-a', '--filter', `name=${helpers}`, '--format', '{{.Names}}'])).stdout.split('\n').filter((n) => n.trim().startsWith(helpers));
+  /** The record the stand-in hub reads, per session, as sessions.js keeps it. @type {Map<string, string>} */
+  const status = new Map();
+  /** The listeners this made, and so may stop. @type {Set<string>} */
+  const made = new Set();
 
   const hub = http.createServer((_req, res) => res.end());
   hub.on('upgrade', (req, socket, head) => {
@@ -143,24 +158,45 @@ async function portCheck(cfg, say) {
     answerSessionPort(req, socket, head, {
       principal: 'sidecar',
       contained: true,
-      record: (n) => (n === name ? { status: 'running', createdBy: `fleet:${OWNER}` } : undefined),
+      record: (n) => (status.has(n) ? { status: status.get(n), createdBy: `fleet:${OWNER}` } : undefined),
       cfg,
     });
   });
   await new Promise((r) => hub.listen(0, '127.0.0.1', () => r(null)));
   const hubPort = /** @type {import('node:net').AddressInfo} */ (hub.address()).port;
+
+  /** @param {string} name */
+  const containerOf = (name) => sandboxNames(name).container;
+  /** @param {string} name */
+  const running = async (name) => (await podmanAsync(cfg, ['container', 'inspect', '--format', '{{.State.Running}}', containerOf(name)])).stdout.trim() === 'true';
+  /** @param {string} name */
+  const exists = async (name) => (await podmanAsync(cfg, ['container', 'inspect', containerOf(name)])).status === 0;
+  /** @param {string} name */
+  const helpersOf = async (name) => (await podmanAsync(cfg, ['ps', '-a', '--filter', `name=${portHelperPrefix(name)}`, '--format', '{{.Names}}'])).stdout.split('\n').map((n) => n.trim()).filter((n) => n.startsWith(portHelperPrefix(name)));
+  /** A session's stop, as sessions.js runs it: the container, then the record. @param {string} name */
+  const stop = (name) => {
+    stopSandboxContainer(cfg, name);
+    status.set(name, 'stopped');
+  };
+  /** A listener of this smoke's own, or null with the reason said. @returns {Promise<string|null>} */
+  const listener = async () => {
+    const name = `${PROBE_PREFIX}${randomBytes(4).toString('hex')}`;
+    const up = await podmanAsync(cfg, ['run', '-d', '--name', containerOf(name), ...usernsArgs(cfg), '--entrypoint', 'node', image, '-e', LISTENER], { timeout: 120_000 });
+    if (up.status !== 0) {
+      say({ mark: 'FAIL', label: `port: a listener could not be started from ${image}: ${lastLine(up)}` });
+      return null;
+    }
+    made.add(name);
+    status.set(name, 'running');
+    if (await until(async () => /listening/.test((await podmanAsync(cfg, ['logs', containerOf(name)])).stdout), 30_000)) return name;
+    say({ mark: 'FAIL', label: 'port: the listener did not say it was listening within 30 seconds' });
+    return null;
+  };
+
   let medianMs = null;
   try {
-    const up = await podmanAsync(cfg, ['run', '-d', '--name', container, ...usernsArgs(cfg), '--entrypoint', 'node', image, '-e', LISTENER], { timeout: 120_000 });
-    if (up.status !== 0) {
-      say({ mark: 'FAIL', label: `port: a listener could not be started from ${image}: ${(up.stderr || up.stdout).trim().split('\n').pop()}` });
-      return { medianMs };
-    }
-    const listening = await until(async () => /listening/.test((await podmanAsync(cfg, ['logs', container])).stdout), 30_000);
-    if (!listening) {
-      say({ mark: 'FAIL', label: 'port: the listener did not say it was listening within 30 seconds' });
-      return { medianMs };
-    }
+    const name = await listener();
+    if (!name) return { medianMs };
 
     // THROUGH THE HELPER, as a phone's page goes.
     /** @type {number[]} */
@@ -175,34 +211,69 @@ async function portCheck(cfg, say) {
     }
     medianMs = Math.round(median(times));
     say({ mark: ' ok ', label: `port: a helper joined to the listener's network reached it ${ROUNDS} times (median ${medianMs} ms a connection)` });
+    const gone = await until(async () => (await helpersOf(name)).length === 0, 15_000);
+    say(gone ? { mark: ' ok ', label: 'port: each helper went with its connection' } : { mark: 'FAIL', label: `port: helpers were still there 15 seconds after their connections closed: ${(await helpersOf(name)).join(', ')}` });
 
-    const gone = await until(async () => (await leftHelpers()).length === 0, 15_000);
-    say(gone ? { mark: ' ok ', label: 'port: each helper went with its connection' } : { mark: 'FAIL', label: `port: helpers were still there 15 seconds after their connections closed: ${(await leftHelpers()).join(', ')}` });
+    // A SERVER THAT DOES NOT LET GO: the caller goes, and the helper is removed.
+    const held = /** @type {any} */ (await dial(hubPort, name, { hold: true, port: HOLD_PORT }));
+    const there = held.ok ? (await helpersOf(name)).length : 0;
+    held.socket?.destroy();
+    const dropped = await until(async () => (await helpersOf(name)).length === 0, 8_000);
+    say(held.ok && there > 0 && dropped
+      ? { mark: ' ok ', label: 'port: a helper whose caller went is removed though the server holds its connection' }
+      : { mark: 'FAIL', label: held.ok ? `port: a helper whose caller went was still there 8 seconds later (${there} were running before)` : `port: a connection to a holding server was refused: ${held.text}` });
 
-    // STOPPED, AND NOT STARTED AGAIN BY A DIAL.
-    await podmanAsync(cfg, ['stop', '-t', '5', container], { timeout: 30_000 });
+    // FOR LATER: joined by the namespace's path, there is no dependency for
+    // podman to start a stopped session through. Information, never a failure.
+    const key = (await podmanAsync(cfg, ['container', 'inspect', '--format', '{{.NetworkSettings.SandboxKey}}', containerOf(name)])).stdout.trim();
+    const byPath = key
+      ? await podmanAsync(cfg, ['run', '--rm', '-i', '--pull=never', ...usernsArgs(cfg), '--network', `ns:${key}`, '--read-only', '--cap-drop=all', '--security-opt=no-new-privileges', '--log-driver=none', '--entrypoint', '["/usr/bin/tini","--","node"]', image, '-e', DIAL_SCRIPT, String(LISTEN_PORT)], { input: 'ping', timeout: 60_000 })
+      : null;
+    say(byPath && byPath.stdout.includes('inside: ping')
+      ? { mark: ' ok ', label: `port: (for later) a helper joined by the namespace's path also reaches it (${key})` }
+      : { mark: 'warn', label: `port: (for later) a helper joined by the namespace's path did not reach it: ${byPath ? lastLine(byPath) : 'podman named no path'}` });
+
+    // STOPPED, AND NOT STARTED AGAIN BY A DIAL, though the record still says
+    // running: that is the window between a session ending and a reconcile.
+    await podmanAsync(cfg, ['stop', '-t', '5', containerOf(name)], { timeout: 30_000 });
     const refused = await dial(hubPort, name);
-    const still = await running();
+    const still = await running(name);
     say(!refused.ok && !still
       ? { mark: ' ok ', label: `port: a dial into a stopped container is refused (HTTP ${refused.status}) and does not start it` }
       : { mark: 'FAIL', label: `port: a dial into a stopped container ${refused.ok ? 'was answered' : 'was refused'}${still ? ', and the container is running again' : ''}` });
-    await podmanAsync(cfg, ['start', container], { timeout: 60_000 });
+    await podmanAsync(cfg, ['start', containerOf(name)], { timeout: 60_000 });
     await until(async () => {
       const r = await dial(hubPort, name);
       return r.ok && r.heard === 'inside: ping';
     }, 30_000);
 
-    // A HELPER STILL CONNECTED, AND THE SESSION'S STOP.
-    const held = /** @type {any} */ (await dial(hubPort, name, { hold: true }));
-    const holding = held.ok ? (await leftHelpers()).length : 0;
-    const removed = stopSandboxContainer(cfg, name);
-    const after = (await podmanAsync(cfg, ['container', 'inspect', container])).status === 0;
-    held.socket?.destroy();
-    say(held.ok && holding > 0 && removed && !after && (await leftHelpers()).length === 0
-      ? { mark: ' ok ', label: 'port: stopping a session removes a helper still connected to it, and then the session' }
-      : { mark: 'FAIL', label: `port: with a helper connected, the stop ${after ? 'left the container in place' : 'left a helper behind'}${held.ok ? '' : ` (the held dial was refused: ${held.text})`}` });
+    // A HELPER STILL CONNECTED, AND THE SESSION'S STOP: quick, and nothing left.
+    const holding = /** @type {any} */ (await dial(hubPort, name, { hold: true }));
+    const before = holding.ok ? (await helpersOf(name)).length : 0;
+    const t0 = performance.now();
+    stop(name);
+    const took = Math.round(performance.now() - t0);
+    const after = await exists(name);
+    holding.socket?.destroy();
+    const left = await helpersOf(name);
+    say(holding.ok && before > 0 && !after && left.length === 0 && took < STOP_MS
+      ? { mark: ' ok ', label: `port: a stop with a helper connected removed both in ${took} ms` }
+      : { mark: 'FAIL', label: `port: a stop with a helper connected took ${took} ms${after ? ', and left the container' : ''}${left.length ? `, and left ${left.join(', ')}` : ''}${holding.ok ? '' : ` (the held dial was refused: ${holding.text})`}` });
+
+    // A DIAL RACING A STOP: whichever wins, the session stays stopped.
+    const racer = await listener();
+    if (!racer) return { medianMs };
+    const racing = dial(hubPort, racer, { hold: true, port: HOLD_PORT });
+    const caught = await until(async () => (await helpersOf(racer)).length > 0, 5_000);
+    stop(racer);
+    /** @type {any} */ (await racing).socket?.destroy();
+    await new Promise((r) => setTimeout(r, 3_000));
+    const back = await exists(racer);
+    say(!back && (await helpersOf(racer)).length === 0
+      ? { mark: ' ok ', label: `port: a dial racing a stop left the session's container gone (${caught ? 'its helper was up as the stop ran' : 'the stop ran before its helper was up'})` }
+      : { mark: 'FAIL', label: `port: a dial racing a stop left the session's container ${(await running(racer)) ? 'running again' : 'in place'}` });
   } finally {
-    stopSandboxContainer(cfg, name);
+    for (const name of made) if (await exists(name)) stopSandboxContainer(cfg, name);
     await new Promise((r) => hub.close(() => r(null)));
   }
   return { medianMs };

@@ -45,24 +45,35 @@
 //     included, so its ports are not opened at all.
 //   - THE SESSION is running and was started by the person named.
 //   - ITS CONTAINER IS RUNNING, asked of podman and not only of the record,
-//     which trails a session that ended by up to a reconcile. Podman starts
-//     whatever a new container shares a namespace with, so a dial into one
-//     that had exited would start the session again with no pane on it, and
-//     a page whose server went away asks again every second.
+//     which trails a session that ended by up to a reconcile, and the record
+//     again once podman has answered. Podman starts whatever a new container
+//     shares a namespace with, so a dial into one that had exited would start
+//     the session again with no pane on it, and a page whose server went away
+//     asks again every second. What is left is a session that ends by itself
+//     between podman's answer and the helper's start, a fraction of a second.
 //
 // Nothing about the container but its name is taken from the caller: the
 // name is checked against the hub's own registry and the container is derived
 // from it (podman.js sandboxNames), as files.js derives the volume. The image
 // is the one podman says that container was made from, so a box moved to
-// another variant since does not pull one for a phone.
+// another variant since does not pull one for a phone, and it is never
+// pulled at all (`--pull=never`).
 //
-// A HELPER LEFT BEHIND, by a hub that died with a connection open or by one
-// the hub had to kill (its `node` is the container's first process, which a
-// signal it does not handle does not stop), holds the session's network and
-// would stop podman removing the session's container. It is removed with the
-// session's container, by name (podman.js removePortHelpers).
+// A HELPER ENDS WITH ITS CONNECTION, and is not counted gone until it has.
+// Ending the hub's `podman run` does not end the container it started, and
+// a `node` that is its container's first process ignores a signal it has no
+// handler for, so the first version left a helper running whenever a
+// session's server held a connection the caller had ended, and gave its
+// place in the 64 to the next one: 90 were measured running at once. Now the
+// image's own tini is first, so the signal podman passes on when the hub is
+// stopped ends it; a helper that has not gone two seconds after its caller
+// is removed by name with no grace (`rm -f -t 0`); and a connection counts
+// against the 64, and against its session's 16, until podman has said its
+// helper is gone. One left by a hub that died goes with the session's
+// container (podman.js removePortHelpers).
 
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 
 import { isValidName } from './names.js';
 import { podmanAsync, portHelperPrefix, sandboxNames } from './podman.js';
@@ -73,10 +84,27 @@ import { emailFromActor } from './accounts.js';
 export const SESSION_PORT_UPGRADE = 'fleetwright-port';
 /** Ports opened at once into sessions on this box: the box's own bound on connections. */
 export const MAX_SESSION_PORTS = 64;
+/**
+ * Into one session at once. A browser opens six connections to a server and
+ * a dev server's reload socket is a seventh, so two pages of one session fit;
+ * the rest of the 64 stays for the box's other sessions, since every one of
+ * these is a container of its own.
+ */
+export const MAX_PORTS_PER_SESSION = 16;
 /** How long a connection inside the container may take to be made. */
 const CONNECT_MS = 15_000;
 /** How long podman may take to say whether the session's container runs. */
 const ASK_MS = 10_000;
+/** How long the hub waits for a helper to go by itself once its caller has. */
+const GRACE_MS = 2_000;
+/**
+ * A connection that has carried nothing for this long is closed: the
+ * sidecar's own (src/fleet/host/browse.js), for a caller that is not it.
+ */
+const IDLE_MS = 30 * 60_000;
+/** How often, and how many times, removing a helper podman would not remove is tried again. */
+const REMOVE_RETRY_MS = 30_000;
+const REMOVE_TRIES = 10;
 /** What a helper may hold, where the box limits its sessions at all. */
 const HELPER_PIDS = '16';
 const HELPER_MEMORY = '128m';
@@ -96,14 +124,23 @@ export const DIAL_SCRIPT = [
   "s.on('close',()=>process.stdin.destroy());})();",
 ].join('');
 
-/** Connections dialled by this hub, so two at once never share a name. */
-let dials = 0;
+/**
+ * A new helper's name: the session's prefix and a random tail, so two at once
+ * never share one, nor one left by a hub that has since gone.
+ *
+ * @param {string} session
+ */
+function helperName(session) {
+  return `${portHelperPrefix(session)}${randomBytes(4).toString('hex')}`;
+}
 
 /**
- * The podman command line for one connection: a helper made from `image`,
- * joined to the session's network namespace. Named after the session, with
- * this hub's process id in it, so one started by a hub that has since gone
- * does not refuse the next one its name.
+ * The podman command line for one connection: a helper called `helper`, made
+ * from `image`, joined to the session's network namespace.
+ *
+ * TINI FIRST, the image's own (sandbox/Containerfile), so `node` is not the
+ * container's first process and a SIGTERM ends it; and no grace when it is
+ * stopped, because it holds nothing worth a wait.
  *
  * A LIMIT ONLY WHERE THE BOX SETS ONE. An empty FLEETWRIGHT_SANDBOX_MEMORY or
  * _PIDS_LIMIT takes that limit off the box's sessions (config.js), which is
@@ -111,24 +148,43 @@ let dials = 0;
  * given one there would be refused, closing every page into every session.
  *
  * @param {import('../config.js').Config} cfg @param {string} session
- * @param {number} port @param {string} image
+ * @param {number} port @param {string} image @param {string} helper
  * @returns {[string, string[]]}
  */
-export function dialArgv(cfg, session, port, image) {
-  dials += 1;
+export function dialArgv(cfg, session, port, image, helper) {
   const { container } = sandboxNames(session);
   return [
     cfg.podmanBin,
     [
-      'run', '--rm', '-i', '--name', `${portHelperPrefix(session)}${process.pid}-${dials}`,
+      'run', '--rm', '-i', '--name', helper, '--pull=never',
       ...usernsArgs(cfg), '--network', `container:${container}`,
       '--read-only', '--cap-drop=all', '--security-opt=no-new-privileges',
       ...(cfg.sandboxPidsLimit ? [`--pids-limit=${HELPER_PIDS}`] : []),
       ...(cfg.sandboxMemory ? [`--memory=${HELPER_MEMORY}`] : []),
-      '--log-driver=none', '--entrypoint', 'node',
+      '--stop-timeout=0', '--log-driver=none', '--entrypoint', '["/usr/bin/tini","--","node"]',
       image, '-e', DIAL_SCRIPT, String(port),
     ],
   ];
+}
+
+/**
+ * Remove a helper by its name, at once, and resolve once podman says it is
+ * not there. A podman that will not is asked again, a few times, before the
+ * hub gives up and leaves it counted: a place in the 64 held by a helper that
+ * may still be running is the bound doing its job.
+ *
+ * @param {import('../config.js').Config} cfg @param {string} helper
+ * @param {{ warn?: Function }} [log]
+ * @returns {Promise<boolean>} whether it is gone
+ */
+async function removeHelper(cfg, helper, log) {
+  for (let tries = 1; ; tries++) {
+    const r = await podmanAsync(cfg, ['rm', '-f', '-i', '-t', '0', helper], { timeout: ASK_MS });
+    if (r.status === 0) return true;
+    if (tries === 1) log?.warn?.(`session-port: ${helper} was not removed: ${(r.stderr || r.stdout).trim().split('\n').pop()}`);
+    if (tries >= REMOVE_TRIES) return false;
+    await new Promise((done) => setTimeout(done, REMOVE_RETRY_MS).unref?.());
+  }
 }
 
 /**
@@ -160,12 +216,13 @@ export function isSessionPortUpgrade(req) {
  * @property {'operator'|'sidecar'|null} principal  who the request's token says it is
  * @property {boolean} contained  whether this box contains its sessions (http.js uncontained is empty)
  * @property {(name: string) => { status?: string, createdBy?: string|null, startedBy?: string|null }|undefined} record  the hub's own record of a session
- * @property {import('../config.js').Config} [cfg]  podman, the user namespace and the limits a helper is started with
- * @property {(session: string, port: number) => import('node:child_process').ChildProcessWithoutNullStreams} [exec]  a dial in place of the helper, for a test with no podman
+ * @property {import('../config.js').Config} cfg  podman, the user namespace and the limits a helper is started with
  * @property {{ info: Function, warn: Function }} [log]
  */
 
 let open = 0;
+/** Connections counted per session, for MAX_PORTS_PER_SESSION. @type {Map<string, number>} */
+const perSession = new Map();
 
 /**
  * Answer one upgrade: refuse it with a status and a sentence, or switch
@@ -219,36 +276,46 @@ export function answerSessionPort(req, socket, head, deps) {
   if (rec.status !== 'running') return refuse(409, `${name} is not running, so nothing is listening in it.`);
   if (open >= MAX_SESSION_PORTS) return refuse(429, `This machine already has ${MAX_SESSION_PORTS} connections open into sessions.`);
 
-  // COUNTED FROM HERE, the question to podman included: the bound is on what
-  // this box starts, and a check in flight is on its way to starting one.
+  if ((perSession.get(name) ?? 0) >= MAX_PORTS_PER_SESSION) return refuse(429, `${name} already has ${MAX_PORTS_PER_SESSION} connections open into it.`);
+
+  // COUNTED FROM HERE until podman says the helper is gone: the bound is on
+  // what this box runs, and a check in flight is on its way to running one.
   open += 1;
+  perSession.set(name, (perSession.get(name) ?? 0) + 1);
   let counted = true;
   const release = () => {
     if (!counted) return;
     counted = false;
     open -= 1;
+    const left = (perSession.get(name) ?? 1) - 1;
+    if (left > 0) perSession.set(name, left);
+    else perSession.delete(name);
   };
-  const asked = deps.exec ? Promise.resolve(null) : askContainer(/** @type {any} */ (deps.cfg), name);
-  asked.then(
+  const cfg = deps.cfg;
+  askContainer(cfg, name).then(
     (answer) => {
       if (gone) return release();
-      if (answer && 'status' in answer) {
+      if ('status' in answer) {
         release();
         return refuse(answer.status, answer.text);
       }
+      // AGAIN, after podman: a stop runs whole while this waited (it is
+      // synchronous, sessions.js), so the record says so by now if one did.
+      if (deps.record(name)?.status !== 'running') {
+        release();
+        return refuse(409, `${name} is not running, so nothing is listening in it.`);
+      }
+      const helper = helperName(name);
       /** @type {import('node:child_process').ChildProcessWithoutNullStreams} */
       let child;
       try {
-        if (deps.exec) child = deps.exec(name, port);
-        else {
-          const [bin, args] = dialArgv(/** @type {any} */ (deps.cfg), name, port, /** @type {{ image: string }} */ (answer).image);
-          child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
-        }
+        const [bin, args] = dialArgv(cfg, name, port, answer.image, helper);
+        child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
       } catch {
         release();
         return refuse(502, `This machine could not reach inside ${name}.`);
       }
-      join(child);
+      join(child, helper);
     },
     () => {
       release();
@@ -256,17 +323,32 @@ export function answerSessionPort(req, socket, head, deps) {
     },
   );
 
-  /** @param {import('node:child_process').ChildProcessWithoutNullStreams} child */
-  function join(child) {
+  /**
+   * @param {import('node:child_process').ChildProcessWithoutNullStreams} child
+   * @param {string} helper
+   */
+  function join(child, helper) {
     let settled = false;
     /** @type {any} */
     let timer = null;
+    /** @type {Promise<boolean>|null} */
+    let removing = null;
+    let started = true;
+    // BY NAME, with no grace, and the client after it: the client is the
+    // hub's, the helper is podman's, and only removing the helper ends both.
+    const remove = () => {
+      removing ??= removeHelper(cfg, helper, deps.log).then((goneNow) => {
+        try {
+          child.kill('SIGKILL');
+        } catch { /* already gone */ }
+        return goneNow;
+      });
+      return removing;
+    };
     // THE CALLER WENT: stdin ends first, which podman passes to the helper, so
-    // the script sees its end, closes the connection it made and exits, and
-    // the container goes with it (`--rm`). Podman is signalled only if it has
-    // not gone in a few seconds; it passes the signal on, and a `node` that is
-    // its container's first process and has not connected yet ignores it, so
-    // such a helper is left for the session's stop (removePortHelpers).
+    // the script sees its end, closes its side of the connection and exits
+    // when the session's server closes the other. One that holds it open is
+    // removed after a moment.
     let stopping = false;
     const stopChild = () => {
       if (stopping) return;
@@ -274,14 +356,9 @@ export function answerSessionPort(req, socket, head, deps) {
       try {
         child.stdin.end();
       } catch { /* already closed */ }
-      const term = setTimeout(() => child.kill('SIGTERM'), 2_000);
-      const kill = setTimeout(() => child.kill('SIGKILL'), 5_000);
-      term.unref?.();
-      kill.unref?.();
-      child.once('close', () => {
-        clearTimeout(term);
-        clearTimeout(kill);
-      });
+      const grace = setTimeout(() => void remove(), GRACE_MS);
+      grace.unref?.();
+      child.once('close', () => clearTimeout(grace));
     };
     onGone = () => {
       if (!settled) {
@@ -294,26 +371,32 @@ export function answerSessionPort(req, socket, head, deps) {
     timer = setTimeout(() => {
       if (settled) return;
       settled = true;
-      child.kill('SIGKILL');
-      release();
+      void remove();
       refuse(504, `Nothing answered on port ${port} in ${name} within ${CONNECT_MS / 1000} seconds.`);
     }, CONNECT_MS);
     timer.unref?.();
     child.stderr.resume();
     child.on('error', () => {
+      // Podman did not start, so neither did a helper.
+      started = false;
+      release();
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      release();
       refuse(502, `This machine could not reach inside ${name}.`);
     });
-    child.on('close', () => {
-      release();
+    child.on('close', (code) => {
+      // GONE WHEN PODMAN SAYS SO: a `run --rm` that returned the script's own
+      // status removed its container first; anything else is removed by name.
+      if (started) {
+        const done = removing ?? (code === 0 || code === 3 ? Promise.resolve(true) : remove());
+        void done.then((goneNow) => { if (goneNow) release(); });
+      }
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        const code = first.length > 1 && first[0] === 0 ? first.subarray(1).toString('latin1').replace(/[^A-Z_]/g, '').slice(0, 32) : '';
-        refuse(502, code === 'ECONNREFUSED' ? `Nothing is listening on port ${port} in ${name}.` : `Port ${port} in ${name} could not be reached${code ? ` (${code})` : ''}.`);
+        const code_ = first.length > 1 && first[0] === 0 ? first.subarray(1).toString('latin1').replace(/[^A-Z_]/g, '').slice(0, 32) : '';
+        refuse(502, code_ === 'ECONNREFUSED' ? `Nothing is listening on port ${port} in ${name}.` : `Port ${port} in ${name} could not be reached${code_ ? ` (${code_})` : ''}.`);
         return;
       }
       // END, not destroy: what the helper wrote last is still in the
@@ -336,6 +419,7 @@ export function answerSessionPort(req, socket, head, deps) {
       child.stdout.pipe(/** @type {any} */ (socket));
       socket.pipe(child.stdin);
       child.stdin.on('error', () => socket.destroy());
+      /** @type {any} */ (socket).setTimeout?.(IDLE_MS, () => socket.destroy());
       deps.log?.info?.(`session-port: ${name}:${port} opened for ${owner}`);
     };
     child.stdout.on('data', onFirst);
