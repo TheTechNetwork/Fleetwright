@@ -54,8 +54,13 @@ const CAPS = '["CAP_CHOWN","CAP_KILL","CAP_SETUID"] ["CAP_CHOWN","CAP_KILL","CAP
  * does at every start then: `podman run -d` answers 0, and the container is
  * found exited and restarted once, as both of CI's were on rootless podman 5.7.
  *
+ * `gateway` is what `podman network inspect` names as a network's gateway:
+ * its first address (`first`), as podman gives a network that has one, the
+ * last (`last`), or none (`none`), as podman 5 gives an `--internal` network
+ * made with `--disable-dns`.
+ *
  * @param {import('node:test').TestContext} t
- * @param {{ found?: object, caps?: string, huser?: string, failRun?: string, unbound?: string, proxyDies?: string }} [answers]
+ * @param {{ found?: object, caps?: string, huser?: string, failRun?: string, unbound?: string, proxyDies?: string, gateway?: 'first'|'last'|'none' }} [answers]
  */
 function recordingPodman(t, answers = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'egress-probe-'));
@@ -72,7 +77,7 @@ function recordingPodman(t, answers = {}) {
 const args = String(process.env.PODMAN_ARGS || '').split('\\x1f').slice(0, -1);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
-const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, huser: '100000', failRun: '', unbound: '', proxyDies: '', ...answers })};
+const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, huser: '100000', failRun: '', unbound: '', proxyDies: '', gateway: 'first', ...answers })};
 const save = () => fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s));
 const done = (code, out = '', err = '') => { save(); if (out) process.stdout.write(out); if (err) process.stderr.write(err); process.exit(code); };
 const last = args[args.length - 1];
@@ -81,7 +86,9 @@ const [one, two] = args;
 if (one === 'version') done(0, '5.4.2\\n');
 if (one === 'network' && two === 'inspect' && after('--format') === '{{json .}}') {
   const n = s.networks[last];
-  n ? done(0, JSON.stringify([{ name: last, network_interface: 'podman9', internal: true, dns_enabled: n.dns, subnets: [{ subnet: n.subnet }] }]) + '\\n') : done(125, '', 'Error: unable to find network ' + last + '\\n');
+  if (!n) done(125, '', 'Error: unable to find network ' + last + '\\n');
+  const gateway = a.gateway === 'none' ? {} : { gateway: n.subnet.replace(/\\.0\\/\\d+$/, a.gateway === 'last' ? '.254' : '.1') };
+  done(0, JSON.stringify([{ name: last, network_interface: 'podman9', internal: true, dns_enabled: n.dns, subnets: [{ subnet: n.subnet, ...gateway }] }]) + '\\n');
 }
 if (one === 'network' && two === 'inspect') s.networks[last] ? done(0, s.networks[last].subnet + ' \\n') : done(125, '', 'Error: unable to find network ' + last + '\\n');
 if (one === 'network' && two === 'create') {
@@ -105,7 +112,8 @@ if (one === 'container' && two === 'inspect') {
   if (format.includes('log driver')) done(0, 'log driver k8s-file; restart unless-stopped; image localhost/agent-egress:latest 5eed; entrypoint ["tinyproxy","-d","-c","/etc/tinyproxy/tinyproxy.conf"] cmd null\\n');
   done(0, (c.dead ? 'false|' : 'true|') + c.label + '\\n');
 }
-// A proxy run again in the foreground (egress-probe.js diagnostics): attached, removed when it ends.
+// A proxy run again with a shell for its program, and then in the foreground (egress-probe.js diagnostics): attached, removed when it ends.
+if (one === 'run' && after('--entrypoint') === 'sh') done(0, 'uid=0(root) gid=0(root) groups=0(root)\\nattr unconfined\\n^api\\\\.anthropic\\\\.com$ allow.list rc=0\\n');
 if (one === 'run' && !args.includes('-d')) done(a.proxyDies ? 71 : 0, '', a.proxyDies ? a.proxyDies + '\\n' : '');
 if (one === 'run') {
   const name = after('--name');
@@ -358,7 +366,7 @@ test('a failure says how the probe’s networks looked, and a probe that passed 
   assert.ok(said.length > 0);
   assert.ok(said.every((l) => l.status === 'egress'), 'diagnostics decide nothing');
   const by = Object.fromEntries(said.map((l) => [l.label.replace(/ agent-egress-[0-9a-f]{16}/, ' <net>').replace(/ agent-egress-proxy-[0-9a-f]{16}/, ' <proxy>'), l.detail]));
-  assert.match(String(by['diagnosis: network <net>']), /^bridge podman9; internal true; dns false; subnet 10\.89\.\d+\.0\/24 gateway none$/);
+  assert.match(String(by['diagnosis: network <net>']), /^bridge podman9; internal true; dns false; subnet 10\.89\.\d+\.0\/24 gateway 10\.89\.\d+\.1$/);
   assert.match(String(by['diagnosis: proxy <proxy>']), /^running restarts=0; agent-egress-[0-9a-f]{16}=10\.89\.\d+\.10\/24 gw none mac 0a:00:00:00:00:01$/);
   assert.equal(by['diagnosis: probe container, from inside: addresses'], 'eth0 10.89.202.1/24');
   assert.equal(by['diagnosis: probe container, from inside: routes'], '10.89.202.0/24 via 0.0.0.0 dev eth0');
@@ -391,17 +399,59 @@ test('a proxy that does not stay up fails the probe in its own words, and is run
   assert.equal(by.log, 'stderr: tinyproxy: Could not create listening sockets.', 'both streams, where it said nothing on stdout');
   assert.match(String(by.events), /container died .*containerExitCode=71/);
   assert.equal(by['run again in the foreground'], 'exit 71; stderr: tinyproxy: Could not create listening sockets.');
+  // WHAT IT COULD READ: its two files as this machine has them, after this
+  // process's umask and account; what its own container reads of them with a
+  // shell for its program; and this machine's profiles for tinyproxy.
+  const dir = `${p.stateDir}/egress/${ownerTag(first)}`;
+  assert.match(String(by['files on this machine']), new RegExp(`^this process Umask: 0\\d{3}; Uid: [\\d ]+; Gid: [\\d ]+; Groups:[\\d ]*; d[rwx-]{9} \\d+:\\d+ \\d+ ${dir}; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/tinyproxy\\.conf; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/allow\\.list$`));
+  assert.equal(by['from inside, as sh'], 'exit 0; uid=0(root) gid=0(root) groups=0(root) | attr unconfined | ^api\\.anthropic\\.com$ allow.list rc=0');
+  assert.match(String(r.lines.find((l) => l.label === 'diagnosis: AppArmor on this machine')?.detail), /^loaded profiles naming tinyproxy: .+; in \/etc\/apparmor\.d: .+$/);
 
-  // THE RERUN IS THE PROXY'S OWN LINE (egress.js proxyRunArgs): its network
-  // at its address, the default one, forwarding off, its two files and its
-  // image, attached and removed when it ends.
+  // BOTH RERUNS ARE THE PROXY'S OWN LINE (egress.js proxyRunArgs): its
+  // network at its address, the default one, forwarding off, its two files
+  // and its image, attached and removed when it ends. The one with a shell
+  // goes first, since the two take the proxy's one address in turn.
   const runs = p.calls().filter((c) => c[0] === 'run');
   const started = runs.find((c) => c.includes('-d') && c[c.indexOf('--name') + 1] === proxy);
-  const again = runs.find((c) => !c.includes('-d'));
-  assert.ok(started && again, runs.map((c) => c.join(' ')).join('\n'));
-  assert.deepEqual(again.slice(0, 2), ['run', '--rm']);
-  assert.ok(again[again.indexOf('--name') + 1].startsWith(PROBE_PREFIX), 'a name the probe made');
-  const tail = (/** @type {string[]} */ c) => c.slice(c.indexOf('--network'));
-  assert.deepEqual(tail(again), tail(started));
+  const look = runs.findIndex((c) => c[c.indexOf('--entrypoint') + 1] === 'sh');
+  const again = runs.findIndex((c) => !c.includes('-d') && !c.includes('--entrypoint'));
+  assert.ok(started && look >= 0 && again > look, runs.map((c) => c.join(' ')).join('\n'));
+  const tail = (/** @type {string[]} */ c) => c.slice(c.indexOf('--network'), c.indexOf('localhost/agent-egress:latest') + 1);
+  for (const rerun of [runs[look], runs[again]]) {
+    assert.deepEqual(rerun.slice(0, 2), ['run', '--rm']);
+    assert.ok(rerun[rerun.indexOf('--name') + 1].startsWith(PROBE_PREFIX), 'a name the probe made');
+    assert.deepEqual(tail(rerun), tail(started));
+  }
+  assert.equal(runs[again].at(-1), 'localhost/agent-egress:latest', 'run as its image runs it');
   touchedNobody(p);
+});
+
+// THE GATEWAY PODMAN NAMES, NOT ONE WORKED OUT (CI, rootless podman 5.7).
+// The probe took the address before the proxy's, the subnet's first; podman
+// 5 gives an internal network made without DNS no gateway, so that address
+// was the probe container's own, its own refusal on port 22 read as ok, and
+// the line passed having measured nothing.
+test('the gateway line tries only the gateway podman names, and with none tries nothing and says what there is', async (t) => {
+  const defaultRoute = 'eth0\t00000000\t01CA590A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n';
+  const cases = /** @type {Array<[ 'last'|'none', object, string, RegExp ]>} */ ([
+    ['last', HOLDS, ' ok ', /^10\.89\.\d+\.254:22: EHOSTUNREACH$/],
+    ['none', HOLDS, ' ok ', /^no gateway on agent-egress-[0-9a-f]{16}: podman names none, and the probe container’s routes go through none$/],
+    ['none', { ...HOLDS, inside: { ...HOLDS.inside, route: HOLDS.inside.route + defaultRoute } }, 'warn',
+      /^podman names no gateway on agent-egress-[0-9a-f]{16}, so none was tried, but the probe container’s routes go through 10\.89\.202\.1$/],
+  ]);
+  for (const [gateway, found, status, detail] of cases) {
+    const p = recordingPodman(t, { gateway, found });
+    const r = await probeEgress(p.cfg());
+    const run = p.calls().find((c) => c[0] === 'run' && String(c[c.indexOf('--name') + 1]).startsWith(`${PROBE_PREFIX}1-`));
+    const asked = JSON.parse(String(run?.at(-1))).gateway;
+    const network = run?.[run.indexOf('--network') + 1];
+    // Told an address only when podman names one, and then that one, not the subnet's first.
+    if (gateway === 'none') assert.equal(asked, '');
+    else assert.match(String(asked), /^10\.89\.\d+\.254$/);
+    const line = r.lines.find((l) => l.label === LABELS[4]);
+    assert.equal(line?.status, status, `${gateway}: ${line?.detail}`);
+    assert.match(String(line?.detail), detail);
+    if (gateway === 'none') assert.ok(String(line?.detail).includes(String(network)), 'names the network it read');
+    touchedNobody(p);
+  }
 });
