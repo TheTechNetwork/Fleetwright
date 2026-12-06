@@ -9870,7 +9870,7 @@ export class CoordinatorCore {
       // Credentials can say "Signed in on ops-box" and nobody else is shown
       // it.
       hosts: this.registry.list().map((h) => ({
-        ...withTreeFacts(visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor)),
+        ...withEgressFacts(withTreeFacts(visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor))),
         takesSessions: takesSessions(h, requester, this.registry.hosts.get(h.hostId)),
         administers: administers(this.registry.hosts.get(h.hostId), requester),
         ...(runsNoSessions(h.hostId) ? { holder: true, ...holdsFor(this.registry.hosts.get(h.hostId), requester) } : {}),
@@ -11617,6 +11617,31 @@ export function signinsSeenBy(list, protocol, requester, entry, members) {
 function withTreeFacts(host) {
   if (!host?.health) return host;
   return { ...host, health: { ...host.health, startsSessions: host.health.startsSessions ?? null, spawnEngines: host.health.spawnEngines ?? null } };
+}
+
+/**
+ * A host as the phones read it, with what its sessions can reach on the
+ * internet always said: the machine's mode, where it came from and why it is
+ * open, and what each session started with, each null where the box has not
+ * said (registry.js egressFacts). Null is Unknown, and a phone says so and
+ * asks for an update (C-5): absent must not read as open, which is what a
+ * field a phone defaults would say. Only on a host with a report at all.
+ *
+ * @param {any} host
+ */
+function withEgressFacts(host) {
+  if (!host?.health) return host;
+  const { health } = host;
+  return {
+    ...host,
+    health: {
+      ...health,
+      egress: health.egress ?? null, egressSource: health.egressSource ?? null, egressWhy: health.egressWhy ?? null,
+      ...(Array.isArray(health.sessions)
+        ? { sessions: health.sessions.map((/** @type {any} */ s) => (s && typeof s === 'object' ? { ...s, egress: s.egress ?? null } : s)) }
+        : {}),
+    },
+  };
 }
 
 /**

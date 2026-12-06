@@ -23,6 +23,7 @@ import { PROTOCOL_VERSION, PROTOCOL_MIN } from '../protocol/intents.js';
 import { HOLDER_ID_RE } from '../protocol/holder-join.js';
 import { ENGINE_IDS, API_PROVIDER_IDS, decodeEngines } from '../protocol/engines.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, TREE_PARENT_RE } from '../protocol/spawn.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS } from '../protocol/egress.js';
 import { believedCreator } from './hosts.js';
 import { LABEL_RE, oneLine } from '../../core/text.js';
 
@@ -153,6 +154,13 @@ export function poolMachineReason(host) {
  * @property {string|null} [spawnEngines]  protocol 26: what this machine's
  *   admins set for sessions started by sessions, `""` for not set here, null
  *   for cannot tell (treeFacts)
+ * @property {string|null} [egress]  what this machine's sessions start with
+ *   on the internet: `allowlist`, `observe`, `open` or `none` (no container),
+ *   or null, which is Unknown (egressFacts). Absent from an older box.
+ * @property {string|null} [egressSource]  where that came from: `env`,
+ *   `admins` or `default`
+ * @property {string|null} [egressWhy]  beside `open` that nobody chose, why:
+ *   `docker`, `args` or `machines`
  * @property {Platform} [platform]  what the machine under the box is and what
  *   it can do from the fleet: its operating system and service manager,
  *   whether it restarts itself to apply an update and puts back one that
@@ -244,6 +252,10 @@ export function poolMachineReason(host) {
  * EACH SESSION IS IN ITS TREE (treeFacts). Placement of a child reads all
  * three, so each is the box's word in its shape or cannot tell.
  *
+ * AND WHAT ITS SESSIONS CAN REACH ON THE INTERNET, the machine's and each
+ * session's (egressFacts, egressSession), because both phones decode them
+ * strictly and say a different sentence for each word.
+ *
  * @param {{ actsFor?: string|null }} host
  * @param {HostHealth} health
  * @returns {HostHealth}
@@ -270,6 +282,7 @@ export function attributed(host, health) {
     ...('browse' in health ? { browse: browseShape(/** @type {any} */ (health).browse) } : {}),
     ...engineFacts(/** @type {Record<string, unknown>} */ (health)),
     ...treeFacts(/** @type {Record<string, unknown>} */ (health)),
+    ...egressFacts(/** @type {Record<string, unknown>} */ (health)),
   };
   // A SESSION'S PLACE IN A TREE, from a box that speaks 26 and from no other:
   // an older box has no tree, and one that says it has is not believed.
@@ -281,6 +294,11 @@ export function attributed(host, health) {
       const { tree, treeDepth, treeParent, ...rest } = s;
       return rest;
     });
+  }
+  // WHAT EACH SESSION STARTED WITH ON THE INTERNET, from any box that says,
+  // held to its words as the machine's is (egressSession).
+  if (Array.isArray(held.sessions)) {
+    held.sessions = held.sessions.map((/** @type {any} */ s) => (s && typeof s === 'object' && 'egress' in s ? { ...s, ...egressSession(s) } : s));
   }
   for (const [field, value] of Object.entries(held)) {
     if (value === undefined) delete /** @type {Record<string, unknown>} */ (held)[field];
@@ -364,6 +382,52 @@ function sessionTree(s) {
     treeDepth: Number.isSafeInteger(depth) && /** @type {number} */ (depth) >= 1 && /** @type {number} */ (depth) <= SPAWN_MAX_DEPTH ? depth : null,
     treeParent: typeof s.treeParent === 'string' && TREE_PARENT_RE.test(s.treeParent) ? s.treeParent : null,
   };
+}
+
+/**
+ * What a box says its sessions can reach on the internet (protocol/egress.js),
+ * each field held to its words: one that is not, a number, `"list"`, an
+ * object, becomes null, which the phones say as Unknown. Never repaired to a
+ * word, because the nearest word to a value this fleet cannot read is not
+ * "open" or "limited" but cannot tell (C-5). Absent stays absent here, and
+ * the snapshot says it as null (core.js withEgressFacts).
+ *
+ * NOT PROTOCOL-GATED, unlike treeFacts: these change no verb and place no
+ * session. Each is a box's word about itself, and a box that says it has
+ * said it, whatever protocol it speaks.
+ *
+ * @param {Record<string, unknown>} health
+ */
+function egressFacts(health) {
+  /** @type {Record<string, string|null>} */
+  const out = {};
+  for (const [field, words] of /** @type {Array<[string, readonly string[]]>} */ ([
+    ['egress', EGRESS_FACTS], ['egressSource', EGRESS_SOURCES], ['egressWhy', EGRESS_WHY],
+  ])) {
+    if (field in health) out[field] = egressWord(words, health[field]);
+  }
+  return out;
+}
+
+/**
+ * What one session started with on the internet, as its box reports it, in
+ * its words or null. A session that does not say is left as it is: the
+ * snapshot says that as null, and a reply that does not say must not blank
+ * what the last frame said (noteSessions).
+ *
+ * @param {Record<string, unknown>} s
+ */
+function egressSession(s) {
+  return { egress: egressWord(EGRESS_SESSION_FACTS, s.egress) };
+}
+
+/**
+ * `said` when it is one of `words`, else null.
+ *
+ * @param {readonly string[]} words @param {unknown} said
+ */
+function egressWord(words, said) {
+  return typeof said === 'string' && words.includes(said) ? said : null;
 }
 
 /**
@@ -990,6 +1054,9 @@ export class HostRegistry {
         ...(Number(host.health.protocol) >= SPAWN_PROTOCOL ? sessionTree(s) : {}),
         ...(Number(host.health.protocol) >= SPAWN_PROTOCOL && typeof s.member === 'string'
           ? { member: s.member, startedBy: typeof s.startedBy === 'string' ? s.startedBy : null } : {}),
+        // And what it started with on the internet, when the reply says, so
+        // a session just started does not read Unknown until the next frame.
+        ...('egress' in s ? egressSession(s) : {}),
       };
       if (at >= 0) known[at] = { ...known[at], ...row };
       else known.push(row);
