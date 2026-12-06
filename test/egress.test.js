@@ -150,9 +150,12 @@ test('the launch line carries the egress arguments under an allowlist and none w
  * answers 0, as the real one did on rootless podman 5.7, and the container is
  * then found exited and restarted once, having said why on stderr only, as
  * tinyproxy does before its log is open. `heal()` lets the next one live.
- * @param {{ networks?: Record<string, string>, imageExists?: boolean, proxyDies?: boolean }} [opts]
+ * AN IMAGE BUILT BEFORE carries `imageLabel` as the Containerfile it was
+ * built from, and `buildFails` refuses a build as a box with no way to the
+ * registry would.
+ * @param {{ networks?: Record<string, string>, imageExists?: boolean, proxyDies?: boolean, imageLabel?: string, buildFails?: boolean }} [opts]
  */
-function stubPodman(t, { networks = { podman: '10.88.0.0/16' }, imageExists = true, proxyDies = false } = {}) {
+function stubPodman(t, { networks = { podman: '10.88.0.0/16' }, imageExists = true, proxyDies = false, imageLabel = '', buildFails = false } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'egress-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const log = path.join(dir, 'calls.log');
@@ -176,7 +179,7 @@ case "$1 $2" in
     echo "$subnet " > "${net}/$last"; exit 0 ;;
   "network ls") ls ${net}; exit 0 ;;
   "network disconnect") exit 0 ;;
-  "image inspect") ${imageExists ? 'exit 0' : `grep -q '^build' ${log} && exit 0; exit 1`} ;;
+  "image inspect") ${imageExists ? `echo '${imageLabel}'; exit 0` : `grep -q '^build' ${log} && exit 0; exit 1`} ;;
   "container inspect")
     [ -f "${dir}/c-$last.label" ] || exit 125
     running=true; [ -f "${dir}/c-$last.dead" ] && running=false
@@ -208,6 +211,7 @@ case "$1" in
     [ -f "${dies}" ] && : > "${dir}/c-$name.dead"
     exit 0 ;;
   rm) rm -f "${dir}/c-$last.label" "${dir}/c-$last.dead"; exit 0 ;;
+  build) ${buildFails ? 'echo "Error: initializing source docker://alpine:3.24: no route to host" >&2; exit 125' : 'exit 0'} ;;
 esac
 exit 0
 `,
@@ -415,6 +419,39 @@ test('a missing local image is built before the proxy is started, and a hostname
   assert.ok(build >= 0 && run > build, 'built, then started');
   assert.ok(listed(r.hosts, 'ok.example'));
   assert.ok(!listed(r.hosts, 'nope nope'));
+});
+
+// A BOX'S IMAGE FROM BEFORE THE CONTAINERFILE CHANGED is built again. A box
+// builds the proxy image once and kept it, so one built before tinyproxy left
+// /usr/bin, where Ubuntu 26.04's AppArmor profile refuses it its filter
+// file, kept failing however often the box upgraded
+// (sandbox/egress/Containerfile). The image says which file it came from;
+// one from another is built again before the proxy starts, one from this
+// file is not, and a build that fails keeps the image there was.
+test('a proxy image built from an earlier Containerfile is built again before its proxy starts, and kept if that build fails', async (t) => {
+  const builds = (/** @type {string[]} */ calls) => calls.filter((c) => c.startsWith('build -t localhost/agent-egress:latest'));
+  const earlier = stubPodman(t, { imageLabel: '0123456789abcdef' });
+  writeFileSync(path.join(earlier.dir, 'Containerfile'), 'FROM docker.io/library/alpine:3.24\n');
+  const r = await ensureEgress(earlier.cfg(), null);
+  assert.equal(r.ok, true, r.message);
+  const [build] = builds(earlier.calls());
+  const label = /--label agent-egress-containerfile=([0-9a-f]{16}) /.exec(build ?? '')?.[1];
+  assert.ok(label && label !== '0123456789abcdef', `built again, labelled with this Containerfile: ${build}`);
+  assert.ok(earlier.calls().findIndex((c) => c.startsWith('run -d')) > earlier.calls().indexOf(build), 'before its proxy starts');
+
+  // Built from this Containerfile: kept as it is.
+  const current = stubPodman(t, { imageLabel: label });
+  writeFileSync(path.join(current.dir, 'Containerfile'), 'FROM docker.io/library/alpine:3.24\n');
+  assert.equal((await ensureEgress(current.cfg(), null)).ok, true);
+  assert.deepEqual(builds(current.calls()), []);
+
+  // A build that fails, on a box that has an image: that one is used.
+  const offline = stubPodman(t, { imageLabel: '0123456789abcdef', buildFails: true });
+  writeFileSync(path.join(offline.dir, 'Containerfile'), 'FROM docker.io/library/alpine:3.24\n');
+  const kept = await ensureEgress(offline.cfg(), null);
+  assert.equal(kept.ok, true, kept.message);
+  assert.equal(builds(offline.calls()).length, 1);
+  assert.ok(offline.calls().some((c) => c.startsWith('run -d')), 'its proxy started from the image there was');
 });
 
 test('with egress open, nothing is asked of podman at all', async (t) => {

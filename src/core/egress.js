@@ -711,24 +711,51 @@ function usableNetwork(network, subnet) {
   }
 }
 
+/** The label a proxy image built here carries: the digest of the Containerfile it was built from. */
+const IMAGE_LABEL = 'agent-egress-containerfile';
+
 /**
  * The proxy image: built from sandbox/egress/Containerfile when it names
  * `localhost/`, pulled otherwise — the same rule the session image follows.
+ *
+ * BUILT FROM THIS CONTAINERFILE, NOT ONLY BUILT. A box builds the image the
+ * first time it is asked for and kept it after: one built before the
+ * Containerfile moved tinyproxy off /usr/bin (sandbox/egress/Containerfile,
+ * the AppArmor paragraph) kept failing on a host whose profile refuses it,
+ * however often the box upgraded. So the image carries the digest of the
+ * file it came from, and one from another file is built again. A build that
+ * fails then keeps the one there was: a box with no way to the registry
+ * still has a proxy, and one whose old image cannot run says so when it
+ * starts it (proxyStayedUp).
+ *
  * @param {import('../config.js').Config} cfg
  */
 async function ensureProxyImage(cfg) {
   const image = cfg.sandboxEgressImage;
-  if (podman(cfg, ['image', 'inspect', image]).status === 0) return { ok: true };
-  if (!image.startsWith('localhost/')) {
+  const local = image.startsWith('localhost/');
+  const file = cfg.sandboxEgressContainerfile;
+  let want = '';
+  if (local && existsSync(file)) {
+    try {
+      want = createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16);
+    } catch { /* unreadable: an image already built is kept, and a build says why */ }
+  }
+  const have = podman(cfg, ['image', 'inspect', '--format', `{{index .Config.Labels "${IMAGE_LABEL}"}}`, image]);
+  const built = have.status === 0;
+  if (built && (!want || have.stdout.trim() === want)) return { ok: true };
+  if (!local) {
     const pulled = await podmanAsync(cfg, ['pull', image]);
     return pulled.status === 0 ? { ok: true } : { ok: false, message: `could not pull ${image}: ${pulled.stderr.trim().slice(0, 300)}` };
   }
-  const file = cfg.sandboxEgressContainerfile;
   if (!existsSync(file)) return { ok: false, message: `the egress proxy image ${image} is not built and ${file} does not exist` };
-  log.warn(`egress: ${image} is not built — building it now`);
-  const built = await podmanAsync(cfg, ['build', '-t', image, '-f', file, path.dirname(file)], { timeout: 10 * 60_000 });
-  if (built.status !== 0) {
-    const tail = String(built.stderr || built.stdout || '').trim().split('\n').slice(-6).join('\n');
+  log.warn(built ? `egress: ${image} was built from an earlier ${file} — building it again` : `egress: ${image} is not built — building it now`);
+  const made = await podmanAsync(cfg, ['build', '-t', image, '--label', `${IMAGE_LABEL}=${want}`, '-f', file, path.dirname(file)], { timeout: 10 * 60_000 });
+  if (made.status !== 0) {
+    const tail = String(made.stderr || made.stdout || '').trim().split('\n').slice(-6).join('\n');
+    if (built) {
+      log.warn(`egress: could not build ${image} again, so the one built before is used:\n${tail}`);
+      return { ok: true };
+    }
     return { ok: false, message: `could not build ${image}:\n${tail}` };
   }
   return { ok: true };
