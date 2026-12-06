@@ -480,7 +480,9 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   const image = await ensureProxyImage(cfg);
   if (!image.ok) return image;
   if (seen.status === 0) {
-    log.info(`egress: the list for ${leg.network} changed (${label || 'none'} → ${digest}) — replacing its proxy`);
+    log.info(label === digest
+      ? `egress: the proxy for ${leg.network} is not running — starting it again`
+      : `egress: the list for ${leg.network} changed (${label || 'none'} → ${digest}) — replacing its proxy`);
     podman(cfg, ['rm', '-f', container]);
   } else if (!own.made) {
     // THE SHARED PROXY OFF THIS PERSON'S NETWORK, so their own takes the
@@ -493,16 +495,8 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   const run = () => podman(cfg, [
     'run', '-d', '--name', container,
     '--label', `${CONFIG_LABEL}=${digest}`,
-    // This person's internal network, at the address their sessions are
-    // told, and the default one, which is the only way out.
-    '--network', `${leg.network}:ip=${leg.ip}`,
-    '--network', 'podman',
-    // See "THE PROXY DOES NOT JOIN THEM UP" above.
-    '--sysctl', 'net.ipv4.ip_forward=0',
     '--restart', 'unless-stopped',
-    '-v', `${conf}:/etc/tinyproxy/tinyproxy.conf:ro`,
-    '-v', `${allow}:/etc/tinyproxy/allow.list:ro`,
-    cfg.sandboxEgressImage,
+    ...proxyRunArgs(cfg, owner, leg.ip),
   ]);
   let started = run();
   // THE NAME IN USE: another process for this person (another hub, or one
@@ -518,8 +512,113 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   if (started.status !== 0) {
     return { ok: false, message: `could not start the egress proxy for ${leg.network}: ${started.stderr.trim().slice(0, 300)}` };
   }
+  // STARTED IS NOT UP. `podman run -d` answers once the process is started,
+  // and a proxy that dies a moment later still answered 0: on rootless
+  // podman 5.7 both of the CI probe's proxies were reported up here and found
+  // exited, restarted once, a few seconds after, and every session on such a
+  // network starts with no way out at all. So the launch fails here, closed
+  // and with the proxy's own words, rather than after it.
+  const stayed = await proxyStayedUp(cfg, container);
+  if (!stayed.ok) {
+    // Stopped, not removed: what it said stays readable (`podman logs`,
+    // `fleetwright doctor --egress`), and `unless-stopped` no longer starts it
+    // over and over. The next launch for this person replaces it.
+    podman(cfg, ['stop', '-t', '0', container], { timeout: 30_000 });
+    return { ok: false, message: `the egress proxy for ${leg.network} did not stay up: ${stayed.why}` };
+  }
   log.info(`egress: proxy ${container} up on ${leg.network} at ${leg.ip}, ${hosts.length} hosts allowed`);
   return { ok: true, ...route, hosts };
+}
+
+/**
+ * EVERYTHING A PERSON'S PROXY RUNS WITH BUT ITS LIFE: the networks, the
+ * sysctl, its two files and the image, in the order `podman run` takes them.
+ * One list, for ensureEgress's detached start and for the probe's foreground
+ * rerun of a proxy that did not stay up (egress-probe.js), so the rerun is
+ * the same container and not a copy of its line.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {string|null} owner
+ * @param {string} ip  the proxy's address on the owner's network (proxyAddress)
+ * @returns {string[]}
+ */
+export function proxyRunArgs(cfg, owner, ip) {
+  const dir = path.join(cfg.stateDir, 'egress', ownerTag(owner));
+  return [
+    // This person's internal network, at the address their sessions are
+    // told, and the default one, which is the only way out.
+    '--network', `${egressNetworkFor(owner)}:ip=${ip}`,
+    '--network', 'podman',
+    // See "THE PROXY DOES NOT JOIN THEM UP" above.
+    '--sysctl', 'net.ipv4.ip_forward=0',
+    '-v', `${path.join(dir, 'tinyproxy.conf')}:/etc/tinyproxy/tinyproxy.conf:ro`,
+    '-v', `${path.join(dir, 'allow.list')}:/etc/tinyproxy/allow.list:ro`,
+    cfg.sandboxEgressImage,
+  ];
+}
+
+/** How long a proxy that has just been started is watched before it counts as up. */
+const SETTLE_MS = 5_000;
+/** How often it is looked at in that time. */
+const SETTLE_EVERY_MS = 200;
+/**
+ * What tinyproxy prints once it is listening, at the `LogLevel Info` its
+ * config sets (main.c: "Starting main loop. Accepting connections."). Seen,
+ * the proxy is up at once; not seen, it is up once it has run the whole
+ * SETTLE_MS without stopping, which is what a box whose log driver keeps
+ * nothing readable gets.
+ */
+const LISTENING = /Accepting connections/;
+/** A container's state in one line; the error last, because it is free text. */
+const STATE_FORMAT = '{{.State.Running}}|{{.RestartCount}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.State.Error}}';
+
+/**
+ * Whether a proxy just started is still running, and has not been restarted,
+ * until it says it is listening or SETTLE_MS has passed. A restart counts as
+ * stopping: under `unless-stopped` a proxy that dies at once is running again
+ * a moment later, and is no more a way out for it.
+ *
+ * WHY IT DID NOT STAY UP is said in the words podman and tinyproxy have for
+ * it: the state, the exit code, podman's error, and the last lines it printed
+ * on BOTH streams. tinyproxy keeps its log in memory until its log is open
+ * and writes every failure before that to stderr (main.c, log.c), so a proxy
+ * that died early has said why on stderr and nothing at all on stdout.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {string} container
+ * @returns {Promise<{ ok: true } | { ok: false, why: string }>}
+ */
+async function proxyStayedUp(cfg, container) {
+  for (const until = Date.now() + SETTLE_MS; ;) {
+    const seen = podman(cfg, ['container', 'inspect', '--format', STATE_FORMAT, container], { timeout: 30_000 });
+    const [running, restarts, status, code, oom, ...error] = seen.stdout.trim().split('|');
+    const logs = podman(cfg, ['logs', '--tail', '12', container], { timeout: 30_000 });
+    if (seen.status !== 0 || running !== 'true' || restarts !== '0') {
+      const state = seen.status === 0
+        ? `${status}, exit code ${code}${oom === 'true' ? ', killed for memory' : ''}${restarts !== '0' ? `, restarted ${restarts} time${restarts === '1' ? '' : 's'}` : ''}${error.join('|').trim() ? `, podman: ${error.join('|').trim()}` : ''}`
+        : `podman could not say how it is: ${(seen.stderr || seen.stdout).trim().slice(0, 200) || 'it said nothing'}`;
+      // When `podman logs` itself failed, its stderr is podman's, not the proxy's.
+      const said = logs.status === 0 ? `it printed ${printed(logs)}` : `podman logs said: ${(logs.stderr || logs.stdout).trim().slice(0, 200) || 'nothing'}`;
+      return { ok: false, why: `${state}; ${said}` };
+    }
+    if (LISTENING.test(`${logs.stdout}\n${logs.stderr}`) || Date.now() >= until) return { ok: true };
+    await new Promise((r) => setTimeout(r, SETTLE_EVERY_MS));
+  }
+}
+
+/**
+ * What a container printed, from `podman logs`, which hands its stdout and
+ * its stderr back on the same two streams: both, labelled, joined onto one
+ * line and cut short. The same for a container run in the foreground, whose
+ * streams podman hands back the same way.
+ *
+ * @param {{ stdout: string, stderr: string }} r
+ */
+export function printed(r) {
+  const one = (/** @type {string} */ s) => s.trim().split('\n').map((l) => l.trim()).filter(Boolean).join(' | ');
+  const [out, err] = [one(r.stdout), one(r.stderr)];
+  if (!out && !err) return 'nothing on either stream';
+  return [err && `stderr: ${err}`, out && `stdout: ${out}`].filter(Boolean).join('; ').slice(0, 600);
 }
 
 /**

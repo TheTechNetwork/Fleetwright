@@ -16,7 +16,8 @@
 // through the same ensureEgress a session's launch calls, with the limit
 // forced on and the box's own extra sites left out, so "a site not on the
 // list" is the same site on every box. Its containers are named
-// agent-egress-probe-<n>-<random>, and at the end it removes them, both
+// agent-egress-probe-<n>-<random>, and a proxy it runs again to see why it
+// stopped agent-egress-probe-proxy-<random>; at the end it removes them, both
 // proxies, both networks and both people's directories, whatever happened
 // before. No podman call here names a real person's network, proxy or
 // session (test/egress-probe.test.js holds it to that).
@@ -43,7 +44,7 @@ import { rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ownerTag } from './accounts.js';
-import { egressFact, egressNetworkFor, ensureEgress, proxyContainerFor, sessionReachArgs } from './egress.js';
+import { egressFact, egressNetworkFor, ensureEgress, printed, proxyAddress, proxyContainerFor, proxyRunArgs, sessionReachArgs } from './egress.js';
 import { hostOs } from './platform.js';
 import { podman, podmanAsync } from './podman.js';
 import { egressBypassArgs, unsafeSandboxArgs } from './sandbox-args.js';
@@ -60,6 +61,8 @@ const PEER_PORT = 8080;
 const HOLD_MS = 120_000;
 /** How long the host waits for that line: the script's own timeouts add up to a little over a minute. */
 const RESULT_MS = 90_000;
+/** How long a proxy that did not stay up is run again in the foreground: one that dies says so in well under a second, and one still running then is answering. */
+const RERUN_MS = 15_000;
 
 /**
  * What the container is asked to reach. The same on every box: the probe's
@@ -435,11 +438,20 @@ function routesFrom(text) {
 
 /**
  * The lines that say how the probe's networks looked (measure). Every
- * command here only reads, and names only what the probe made.
+ * command here reads, but for one rerun of a proxy that is not running
+ * (below), and names only what the probe made.
+ *
+ * A PROXY THAT IS NOT RUNNING is said in full, because that is the failure
+ * a probe whose proxies were reported up and found exited could not explain
+ * (CI on rootless podman 5.7: both proxies exited, restarted once, and their
+ * log read "nothing"). Its state and exit, how it was created, what it
+ * printed on both streams, podman's events for it, and the same container
+ * run once more in the foreground, from the line ensureEgress starts it with
+ * (egress.js proxyRunArgs), under a name the probe made and removes.
  *
  * @param {import('../config.js').Config} cfg
- * @param {Array<{ network: string, proxy: string, name: string }>} people
- * @param {string[]} started  the probe containers that were started
+ * @param {Array<{ owner: string, network: string, proxy: string, name: string }>} people
+ * @param {string[]} started  the probe containers that were started; a rerun is added, so the caller removes it
  * @param {Record<string, any>|null} found  what the probe container printed, if it did
  * @param {string} heardText  what the listener printed
  * @returns {ProbeLine[]}
@@ -447,9 +459,12 @@ function routesFrom(text) {
 function diagnostics(cfg, people, started, found, heardText) {
   /** @type {ProbeLine[]} */
   const out = [];
+  const probes = [...started];
   const say = (/** @type {string} */ what, /** @type {unknown} */ text) => out.push({ status: 'egress', label: `diagnosis: ${what}`, detail: oneLine(text) });
+  /** What podman answered, or what it said when it would not. @param {string[]} args @param {number} [timeout] */
+  const run = (args, timeout = 30_000) => podman(cfg, args, { timeout });
   const ask = (/** @type {string[]} */ args) => {
-    const r = podman(cfg, args, { timeout: 30_000 });
+    const r = run(args);
     return r.status === 0 ? r.stdout : `${args.slice(0, 2).join(' ')} said: ${(r.stderr || r.stdout).trim()}`;
   };
   /** A container's networks, as name=address/prefix gw mac. @param {string} name */
@@ -465,19 +480,47 @@ function diagnostics(cfg, people, started, found, heardText) {
     }
   };
   say('network backend', ask(['info', '--format', '{{.Host.NetworkBackend}} {{.Host.NetworkBackendInfo.Version}} rootless-netns {{.Host.RootlessNetworkCmd}}']));
+  say(`proxy image ${cfg.sandboxEgressImage}`, ask(['image', 'inspect', '--format', '{{.Id}} entrypoint {{json .Config.Entrypoint}} cmd {{json .Config.Cmd}}', cfg.sandboxEgressImage]));
   for (const p of people) {
     const raw = ask(['network', 'inspect', '--format', '{{json .}}', p.network]);
     let text = raw;
+    let subnet = '';
     try {
       const n = JSON.parse(raw);
       const net = Array.isArray(n) ? n[0] : n;
+      subnet = String(net.subnets?.[0]?.subnet ?? '');
       text = `bridge ${net.network_interface}; internal ${net.internal}; dns ${net.dns_enabled}; ${(net.subnets ?? []).map((/** @type {any} */ x) => `subnet ${x.subnet} gateway ${x.gateway || 'none'}`).join('; ')}`;
     } catch { /* said as podman said it */ }
     say(`network ${p.network}`, text);
     say(`proxy ${p.proxy}`, seat(p.proxy));
-    say(`proxy ${p.proxy} log`, ask(['logs', '--tail', '8', p.proxy]));
+    // Each its own question, so a field one podman lacks costs that line only.
+    const state = run(['container', 'inspect', '--format', '{{.State.Status}} exit {{.State.ExitCode}} oom {{.State.OOMKilled}} restarts {{.RestartCount}} started {{.State.StartedAt}} finished {{.State.FinishedAt}} error {{.State.Error}}', p.proxy]);
+    say(`proxy ${p.proxy} state`, state.status === 0 ? state.stdout : `container inspect said: ${(state.stderr || state.stdout).trim()}`);
+    say(`proxy ${p.proxy} created with`, ask(['container', 'inspect', '--format', 'log driver {{.HostConfig.LogConfig.Type}}; restart {{.HostConfig.RestartPolicy.Name}}; image {{.ImageName}} {{.Image}}; entrypoint {{json .Config.Entrypoint}} cmd {{json .Config.Cmd}}', p.proxy]));
+    // BOTH STREAMS: tinyproxy writes every failure before its log is open to
+    // stderr, which this read as stdout alone and reported as "nothing".
+    const logs = run(['logs', '--tail', '20', p.proxy]);
+    say(`proxy ${p.proxy} log`, logs.status === 0 ? printed(logs) : `logs said: ${(logs.stderr || logs.stdout).trim()}`);
+    const events = ask(['events', '--stream=false', '--since', '15m', '--filter', `container=${p.proxy}`]);
+    say(`proxy ${p.proxy} events`, events.trim().split('\n').slice(-12).join('\n'));
+    // THE DIRECT REPRODUCTION, for a proxy that exists and is not running:
+    // the same networks, sysctl, files and image, attached, so what it says
+    // comes back here, and removed when it ends.
+    if (state.status !== 0 || state.stdout.trim().startsWith('running ')) continue;
+    let ip = '';
+    try { ip = proxyAddress(subnet); } catch { /* said below */ }
+    if (!ip) {
+      say(`proxy ${p.proxy} run again in the foreground`, `not run: its network has no subnet to put it on (${subnet || 'none'})`);
+      continue;
+    }
+    const name = `${PROBE_PREFIX}proxy-${randomBytes(3).toString('hex')}`;
+    started.push(name);
+    const began = Date.now();
+    const again = run(['run', '--rm', '--name', name, ...proxyRunArgs(cfg, p.owner, ip)], RERUN_MS);
+    const ran = Date.now() - began >= RERUN_MS;
+    say(`proxy ${p.proxy} run again in the foreground`, `${ran ? `still running after ${RERUN_MS / 1000} s, so it stays up when run this way` : `exit ${again.status}`}; ${printed(again)}`);
   }
-  for (const name of started) say(`container ${name}`, seat(name));
+  for (const name of probes) say(`container ${name}`, seat(name));
   if (found?.inside) {
     say('probe container, from inside: addresses', (found.inside.addresses ?? []).join('; '));
     say('probe container, from inside: routes', routesFrom(found.inside.route));
