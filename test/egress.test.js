@@ -463,6 +463,25 @@ test('a proxy image built from an earlier Containerfile is built again before it
   assert.ok(offline.calls().some((c) => c.startsWith('run -d')), 'its proxy started from the image there was');
 });
 
+// A REBUILD THAT FAILED IS NOT RUN AT EVERY PROXY START. A box that cannot
+// reach Alpine's mirrors ran the build, up to ten minutes, before each one,
+// for ever. It keeps the image there was and tries again an hour later.
+test('a proxy image rebuild that failed is not tried again for an hour, and is then', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const builds = (/** @type {string[]} */ calls) => calls.filter((c) => c.startsWith('build -t localhost/agent-egress:latest'));
+  const offline = stubPodman(t, { imageLabel: '0123456789abcdef', buildFails: true });
+  writeFileSync(path.join(offline.dir, 'Containerfile'), 'FROM docker.io/library/alpine:3.24\n');
+  // Three people's first starts, each a proxy start that asks for the image.
+  assert.equal((await ensureEgress(offline.cfg(), 'fleet:eli@example.com')).ok, true);
+  t.mock.timers.tick(59 * 60_000);
+  assert.equal((await ensureEgress(offline.cfg(), 'fleet:sam@example.com')).ok, true);
+  assert.equal(builds(offline.calls()).length, 1, 'not tried again within the hour, and the image there was is used');
+  assert.equal(offline.calls().filter((c) => c.startsWith('run -d')).length, 2);
+  t.mock.timers.tick(2 * 60_000);
+  assert.equal((await ensureEgress(offline.cfg(), 'fleet:ana@example.com')).ok, true);
+  assert.equal(builds(offline.calls()).length, 2, 'and tried again once the hour has passed');
+});
+
 test('with egress open, nothing is asked of podman at all', async (t) => {
   const s = stubPodman(t);
   const r = await ensureEgress(s.cfg({ sandboxEgress: 'open' }), 'fleet:eli@example.com');

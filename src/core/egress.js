@@ -745,6 +745,15 @@ function usableNetwork(network, subnet) {
 
 /** The label a proxy image built here carries: the digest of the Containerfile it was built from. */
 const IMAGE_LABEL = 'agent-egress-containerfile';
+/** How long a rebuild that failed, with an image to fall back on, is not tried again. */
+const REBUILD_RETRY_MS = 60 * 60_000;
+/**
+ * When a rebuild last failed while an image built before was kept, by the
+ * podman, the image and the Containerfile digest it was built for
+ * (ensureProxyImage). In memory: a hub that restarts tries once more.
+ * @type {Map<string, number>}
+ */
+const failedRebuilds = new Map();
 
 /**
  * The proxy image: built from sandbox/egress/Containerfile when it names
@@ -759,6 +768,13 @@ const IMAGE_LABEL = 'agent-egress-containerfile';
  * fails then keeps the one there was: a box with no way to the registry
  * still has a proxy, and one whose old image cannot run says so when it
  * starts it (proxyStayedUp).
+ *
+ * AND IS NOT TRIED AGAIN AT EVERY START. A box that cannot reach Alpine's
+ * mirrors ran the failing build, up to its ten minutes, before every proxy
+ * start, for ever. A rebuild that failed with an image to keep is tried
+ * again an hour later at the soonest (REBUILD_RETRY_MS), and said once for
+ * that hour. With no image to keep there is nothing to start meanwhile, so
+ * that build is still tried each time.
  *
  * @param {import('../config.js').Config} cfg
  */
@@ -780,15 +796,20 @@ async function ensureProxyImage(cfg) {
     return pulled.status === 0 ? { ok: true } : { ok: false, message: `could not pull ${image}: ${pulled.stderr.trim().slice(0, 300)}` };
   }
   if (!existsSync(file)) return { ok: false, message: `the egress proxy image ${image} is not built and ${file} does not exist` };
+  const key = `${cfg.podmanBin}\n${image}\n${want}`;
+  const failedAt = failedRebuilds.get(key);
+  if (built && failedAt !== undefined && Date.now() - failedAt < REBUILD_RETRY_MS) return { ok: true };
   log.warn(built ? `egress: ${image} was built from an earlier ${file} — building it again` : `egress: ${image} is not built — building it now`);
   const made = await podmanAsync(cfg, ['build', '-t', image, '--label', `${IMAGE_LABEL}=${want}`, '-f', file, path.dirname(file)], { timeout: 10 * 60_000 });
   if (made.status !== 0) {
     const tail = String(made.stderr || made.stdout || '').trim().split('\n').slice(-6).join('\n');
     if (built) {
-      log.warn(`egress: could not build ${image} again, so the one built before is used:\n${tail}`);
+      failedRebuilds.set(key, Date.now());
+      log.warn(`egress: could not build ${image} again, so the one built before is used, and it is not tried again for ${REBUILD_RETRY_MS / 60_000} minutes:\n${tail}`);
       return { ok: true };
     }
     return { ok: false, message: `could not build ${image}:\n${tail}` };
   }
+  failedRebuilds.delete(key);
   return { ok: true };
 }
