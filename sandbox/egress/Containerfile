@@ -13,8 +13,25 @@
 # injected anywhere.
 FROM docker.io/library/alpine:3.24
 
-RUN apk add --no-cache tinyproxy
+# NOT AT /usr/bin/tinyproxy, WHERE A HOST'S APPARMOR PROFILE FINDS IT.
+# AppArmor attaches a profile to a program by the path it is run from, read
+# inside the container's own filesystem, and rootless podman gives a
+# container no profile of its own, so the host's profile for
+# /usr/bin/tinyproxy is the one it gets. Ubuntu 26.04 ships one, enforcing
+# (apparmor 5, profiles/apparmor.d/tinyproxy), written for a tinyproxy
+# installed on the host: it may read /etc/tinyproxy/tinyproxy.conf and no
+# other file there. On a 26.04 runner the config was read, the filter file
+# was refused, and the proxy exited 65, "filter file: Permission denied", at
+# every start (CI, rootless podman 5.7). What that profile guards here is the
+# container's own two read-only files, nothing of the host's, so the program
+# lives where no host's profile is written for, and nothing is left at the
+# old path to be run by it. src/core/egress.js builds a box's image again
+# when this file changes, so a box that built the old one gets this.
+RUN apk add --no-cache tinyproxy \
+ && mkdir -p /opt/agent-egress \
+ && mv "$(command -v tinyproxy)" /opt/agent-egress/tinyproxy \
+ && /opt/agent-egress/tinyproxy -v
 
 # Foreground, with the config the host mounted. `-d` keeps it in the
 # foreground so podman owns the process; logs go to the container's stdout.
-ENTRYPOINT ["tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]
+ENTRYPOINT ["/opt/agent-egress/tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]
