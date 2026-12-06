@@ -20,7 +20,10 @@
 // why it stopped agent-egress-probe-proxy-<random>; at the end it removes
 // them, both proxies, both networks and both people's directories,
 // whatever happened before. No podman call here names a real person's
-// network, proxy or session (test/egress-probe.test.js holds it to that).
+// network, proxy or session (test/egress-probe.test.js holds it to that),
+// and what it says of how the networks looked is of its own bridges and
+// subnets only (diagnostics). What it does read of everybody's is which
+// internal networks still answer names, by name (resolvingNetworks).
 //
 // WHAT RUNS WHERE. A container of the session image on probe person 1's
 // network, put there by the session line's own arguments (probeRunArgs,
@@ -572,7 +575,9 @@ const inet6Text = (rows) => rows.map((r) => `${r.dev} ${r.address}/${r.prefix}`)
 /**
  * The lines that say how the probe's networks looked (measure). Every
  * command here reads, but for two reruns of a proxy that is not running
- * (below), and names only what the probe made.
+ * (below), and names and reads only what the probe made: under rootless
+ * podman its namespace is every person's, so what is read there is its own
+ * two bridges and the firewall rules naming them or its two subnets.
  *
  * A PROXY THAT IS NOT RUNNING is said in full, because that is the failure
  * a probe whose proxies were reported up and found exited could not explain
@@ -625,6 +630,10 @@ function diagnostics(cfg, people, started, found, heardText) {
   };
   say('network backend', ask(['info', '--format', '{{.Host.NetworkBackend}} {{.Host.NetworkBackendInfo.Version}} rootless-netns {{.Host.RootlessNetworkCmd}}']));
   say(`proxy image ${cfg.sandboxEgressImage}`, ask(['image', 'inspect', '--format', '{{.Id}} entrypoint {{json .Config.Entrypoint}} cmd {{json .Config.Cmd}}', cfg.sandboxEgressImage]));
+  /** The probe's own bridges and subnets, as podman named them: what the rootless namespace is read for. @type {string[]} */
+  const bridges = [];
+  /** @type {string[]} */
+  const subnets = [];
   for (const p of people) {
     const raw = ask(['network', 'inspect', '--format', '{{json .}}', p.network]);
     let text = raw;
@@ -633,6 +642,9 @@ function diagnostics(cfg, people, started, found, heardText) {
       const n = JSON.parse(raw);
       const net = Array.isArray(n) ? n[0] : n;
       subnet = String(net.subnets?.[0]?.subnet ?? '');
+      // Checked before they go into a shell's line below.
+      if (/^[A-Za-z0-9_.-]{1,15}$/.test(String(net.network_interface ?? ''))) bridges.push(String(net.network_interface));
+      if (/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(subnet)) subnets.push(subnet);
       text = `bridge ${net.network_interface}; internal ${net.internal}; dns ${net.dns_enabled}; ${(net.subnets ?? []).map((/** @type {any} */ x) => `subnet ${x.subnet} gateway ${x.gateway || 'none'}`).join('; ')}`;
     } catch { /* said as podman said it */ }
     say(`network ${p.network}`, text);
@@ -661,6 +673,11 @@ function diagnostics(cfg, people, started, found, heardText) {
       say(`proxy ${p.proxy} run again in the foreground`, `not run: its network has no subnet to put it on (${subnet || 'none'})`);
       continue;
     }
+    // ITS OWN PROXY STOPPED FIRST. Both reruns take the address this proxy
+    // has, and `unless-stopped` may be starting it again as they do, which
+    // would refuse one of them for an address in use, or leave the two
+    // answering on one. It is the probe's own (people), never a person's.
+    run(['stop', '-t', '0', p.proxy]);
     // THE SAME CONTAINER WITH A SHELL FOR ITS PROGRAM: the same line, files
     // and image, so what it reads of its own files is what tinyproxy was
     // given, by a program no profile for tinyproxy attaches to. First, since
@@ -696,14 +713,23 @@ function diagnostics(cfg, people, started, found, heardText) {
       say('listener, from inside', `${(inside.addresses ?? []).join('; ')}; routes ${routesFrom(inside.route)}`);
     } catch { /* not the listener's line */ }
   }
-  // ROOTLESS PODMAN'S OWN NETWORK NAMESPACE, where its bridges are: their
-  // addresses, routes and neighbours, and whether bridged packets go through
-  // the firewall there.
+  // ROOTLESS PODMAN'S OWN NETWORK NAMESPACE, where its bridges are: the
+  // probe's two bridges' addresses, routes and neighbours, whether bridged
+  // packets go through the firewall there, and the firewall's rules that
+  // name those bridges or the probe's subnets. ONLY THOSE: the namespace is
+  // the account's, so every person's bridges, neighbours and rules are in
+  // it, and this listed them all.
   if (typeof process.getuid === 'function' && process.getuid() !== 0) {
-    say('rootless network namespace', ask(['unshare', '--rootless-netns', 'sh', '-c',
-      'ip -br addr; ip route; ip neigh; for f in /proc/sys/net/bridge/bridge-nf-call-iptables /proc/sys/net/ipv4/ip_forward; do echo "$f=$(cat $f 2>&1)"; done']));
-    say('rootless network namespace firewall', ask(['unshare', '--rootless-netns', 'sh', '-c',
-      'nft list ruleset 2>&1 | grep -i -e "table" -e "chain" -e drop -e reject -e "10\\.89\\." | head -60']));
+    if (!bridges.length) {
+      say('rootless network namespace', 'not read: podman named no bridge for the probe’s networks');
+    } else {
+      const quote = (/** @type {string} */ x) => `'${x}'`;
+      say('rootless network namespace', ask(['unshare', '--rootless-netns', 'sh', '-c',
+        `for d in ${bridges.map(quote).join(' ')}; do ip -br addr show dev "$d"; ip route show dev "$d"; ip neigh show dev "$d"; done; for f in /proc/sys/net/bridge/bridge-nf-call-iptables /proc/sys/net/ipv4/ip_forward; do echo "$f=$(cat $f 2>&1)"; done`]));
+      const names = [...bridges.map((b) => `"${b}"`), ...subnets].map((x) => `-e ${quote(x)}`).join(' ');
+      say('rootless network namespace firewall', ask(['unshare', '--rootless-netns', 'sh', '-c',
+        `rules=$(nft list ruleset 2>&1) || echo "nft: $rules" | head -3; printf '%s\\n' "$rules" | grep -F ${names} | head -60`]));
+    }
   }
   return out;
 }
