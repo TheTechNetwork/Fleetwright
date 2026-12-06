@@ -180,6 +180,95 @@ export function unsafeSandboxMessage(found) {
 }
 
 /**
+ * Options that give a session a way out that is not its person's proxy, when
+ * the box limits where sessions may reach (core/egress.js, docs/security.md
+ * G18).
+ *
+ * A LIMIT IS A ROUTING FACT, and these change the routing. The limit puts a
+ * session on its person's internal network and nowhere else, so its only path
+ * out is the proxy; FLEETWRIGHT_SANDBOX_ARGS is appended after that on the
+ * launch line, so a `--network` here put the session on a second network
+ * beside it with a route of its own, while the box went on saying its
+ * sessions were limited. An address or a MAC chosen here lets a session take
+ * another's place on its network, and NET_ADMIN or NET_RAW lets it add a
+ * route or forge a source address, where the proxy knows a session by its
+ * address.
+ *
+ * NOT IN UNSAFE ABOVE, on purpose. None of these ends containment: a box
+ * with `--network mynet` still contains its sessions, and saying otherwise
+ * would bar every member from it (docs/security.md G8). They end the LIMIT,
+ * so config.js resolveEgress refuses them only where there is a limit to end,
+ * and a box whose operator says so is open and says why (`egressWhy: args`).
+ *
+ * `--cap-add all` and `--privileged` are here as well as there: both hold
+ * NET_ADMIN, and with the unsafe escape hatch typed they would otherwise pass
+ * this list while the box called its sessions limited.
+ *
+ * @type {Array<[(arg: string, next: string|undefined) => boolean, string, boolean]>}
+ *   matcher, what it does to a person, and whether it takes a value
+ */
+const BYPASS = [
+  [
+    (a) => /^--(net|network)(=|$)/.test(a),
+    'puts the session on a second network, which is a route around the limit on where it may reach',
+    true,
+  ],
+  [
+    (a) => /^--(ip|ip6|mac-address)(=|$)/.test(a),
+    'chooses the session’s own address, so it can take another session’s place on its network, and the proxy knows a session by its address',
+    true,
+  ],
+  [
+    (a, next) => /^--cap-add(=|$)/.test(a) && String(val(a, next) ?? '').split(',').some((c) => /^(cap_)?(net_admin|net_raw|all)$/i.test(c.trim())),
+    'lets the session add a route of its own or forge the address it sends from, which is a way around the proxy',
+    true,
+  ],
+  [(a) => a === '--privileged', 'holds every network capability, so the session can add a route of its own around the proxy', false],
+];
+
+/**
+ * The options in FLEETWRIGHT_SANDBOX_ARGS that would route a session around a
+ * limit on where it may reach (BYPASS, above).
+ *
+ * @param {string[]} args
+ * @returns {Array<{ arg: string, why: string }>} empty when nothing would
+ */
+export function egressBypassArgs(args) {
+  const found = [];
+  for (let i = 0; i < args.length; i++) {
+    for (const [matches, why, takesValue] of BYPASS) {
+      if (matches(args[i], args[i + 1])) {
+        const joined = takesValue && args[i + 1] !== undefined && !args[i].includes('=');
+        found.push({ arg: joined ? `${args[i]} ${args[i + 1]}` : args[i], why });
+        break;
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * The message a box with a limit refuses to start with when its
+ * FLEETWRIGHT_SANDBOX_ARGS would route sessions around it: the shape of
+ * unsafeSandboxMessage, every option and what it does, then the ways on.
+ *
+ * @param {Array<{ arg: string, why: string }>} found
+ * @param {string} mode  the limit asked for, as FLEETWRIGHT_SANDBOX_EGRESS says it
+ */
+export function egressBypassMessage(found, mode) {
+  return [
+    `FLEETWRIGHT_SANDBOX_EGRESS=${mode} limits where sessions may reach, and FLEETWRIGHT_SANDBOX_ARGS contains ${found.length === 1 ? 'an option that gives' : 'options that give'} them a way around it:`,
+    ...found.map((f) => `  ${f.arg}\n    ${f.why}`),
+    '',
+    'Refusing to start rather than report sessions here as limited while they are not.',
+    '',
+    'Take the option out, or set FLEETWRIGHT_SANDBOX_EGRESS=open. If it is deliberate, say so explicitly:',
+    '  FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS=1',
+    'and sessions here reach any site, which this machine then tells the fleet.',
+  ].join('\n');
+}
+
+/**
  * Split FLEETWRIGHT_SANDBOX_ARGS the way a shell would, minus the shell.
  *
  * It was `split(/\s+/)`, which is right until a mount path has a space in it

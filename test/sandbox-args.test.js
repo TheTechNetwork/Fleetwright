@@ -4,7 +4,7 @@ import { existsSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { unsafeSandboxArgs, unsafeSandboxMessage } from '../src/core/sandbox-args.js';
+import { unsafeSandboxArgs, unsafeSandboxMessage, egressBypassArgs } from '../src/core/sandbox-args.js';
 
 test('the options that end containment are refused', () => {
   const cases = [
@@ -64,6 +64,37 @@ test('the ordinary uses of the escape hatch still work', () => {
   for (const argv of fine) {
     assert.deepEqual(unsafeSandboxArgs(argv), [], `should allow ${argv.join(' ')}`);
   }
+});
+
+// A ROUTE AROUND A LIMIT ON WHERE SESSIONS REACH (docs/security.md G18). Not
+// containment, so not refused above: `--network=slirp4netns` and
+// `--cap-add=NET_ADMIN` are fine there, and found here, where a box with a
+// limit refuses them (config.js resolveEgress). Each comes back as typed, so
+// the refusal names the option the operator wrote.
+test('the options that would route a session around a limit are found, and the rest are not', () => {
+  /** @type {Array<[string[], string]>} */
+  const found = [
+    [['--network', 'mynet'], '--network mynet'],
+    [['--network=slirp4netns'], '--network=slirp4netns'],
+    [['--net=pasta'], '--net=pasta'],
+    [['--network=host'], '--network=host'],
+    [['--ip', '10.89.201.9'], '--ip 10.89.201.9'],
+    [['--ip6=fd00::9'], '--ip6=fd00::9'],
+    [['--mac-address', '92:d0:c6:0a:29:33'], '--mac-address 92:d0:c6:0a:29:33'],
+    [['--cap-add=NET_ADMIN'], '--cap-add=NET_ADMIN'],
+    [['--cap-add', 'cap_net_raw'], '--cap-add cap_net_raw'],
+    [['--cap-add=CHOWN,NET_RAW'], '--cap-add=CHOWN,NET_RAW'],
+    [['--cap-add=all'], '--cap-add=all'],
+    [['--privileged', '-v', '/srv:/srv'], '--privileged'],
+  ];
+  for (const [argv, arg] of found) {
+    assert.deepEqual(egressBypassArgs(argv).map((f) => f.arg), [arg], argv.join(' '));
+  }
+  for (const argv of [['-v', '/srv/code:/work'], ['--device=/dev/kvm'], ['--dns=1.1.1.1'], ['--cap-add=CHOWN'], ['--security-opt', 'no-new-privileges']]) {
+    assert.deepEqual(egressBypassArgs(argv), [], argv.join(' '));
+  }
+  // The host network is both: it ends containment, and it routes around a limit.
+  assert.equal(unsafeSandboxArgs(['--network=host']).length, 1);
 });
 
 test('the separated form is matched as well as the joined one', () => {

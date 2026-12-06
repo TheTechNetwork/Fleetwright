@@ -95,16 +95,19 @@
 // would make the feature one nobody turns on. FLEETWRIGHT_SANDBOX_EGRESS_ALLOW
 // extends it; nothing removes the required four.
 //
-// NOT MEASURED ON HARDWARE. Every podman call below is one the manual
-// documents, and the proxy config is tinyproxy's own grammar, but this box has
-// no podman and the container that would prove it does not run in CI. The
-// test is a session on a box with the setting on: `curl https://example.com`
-// refused by the proxy, `claude` signing in and answering. security.md
-// SEC-INJECT-2 stays marked until that has been seen. For G9 add two people's
-// sessions on one box, one listening on 0.0.0.0, and the other unable to
-// reach it while both still reach their own proxy; and for the per-person
-// lists, one person's Codex session reaching chatgpt.com while the other's
-// proxy refuses it.
+// MEASURED BY THE PROBE, IN CI AND ON A BOX THAT ASKS (egress-probe.js).
+// `fleetwright doctor --egress` makes two throwaway people through this file,
+// with their networks and proxies, and checks from a container on each what
+// the paragraphs above claim: a site off the list refused, one on it reached,
+// no route around the proxy, no names resolved, no network capability, one
+// person unable to reach the other's session or to be let through to it by
+// their own proxy. CI runs the same probe on rootless Podman on every change
+// to these files (scripts/egress-smoke.mjs, .github/workflows/sandbox.yml).
+// What it cannot show is a real person's session: `claude` signing in and
+// answering through the proxy, and Remote Control opening, are seen on a box
+// (docs/egress.md); security.md SEC-INJECT-2 stays marked until they have
+// been. For the per-person lists, one person's Codex session reaching
+// chatgpt.com while the other's proxy refuses it is seen there too.
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -112,6 +115,7 @@ import path from 'node:path';
 import { log } from '../log.js';
 import { ownerTag } from './accounts.js';
 import { podman, podmanAsync } from './podman.js';
+import { hostOs } from './platform.js';
 
 /** Every person's internal network is this and their ownerTag. Each is created
  * once and never removed by this code. */
@@ -196,7 +200,7 @@ export function proxyAddress(subnet) {
  * The internal network one person's sessions join.
  * @param {string|null} owner  an actor (`fleet:<email>`) or an email
  */
-function egressNetworkFor(owner) {
+export function egressNetworkFor(owner) {
   return `${NETWORK_PREFIX}${ownerTag(owner)}`;
 }
 
@@ -303,6 +307,23 @@ export function proxyConfig(hosts, { port = PROXY_PORT } = {}) {
  */
 export function allowListText(hosts) {
   return hosts.map((h) => `^${h.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}$\n`).join('');
+}
+
+/**
+ * What this box says its sessions start with on the internet, in the words
+ * of protocol/egress.js: the mode config.js resolveEgress applied, or `none`
+ * where there is no container to limit, which is the sandbox off or a Mac
+ * (the same test http.js uncontained makes for `platform`). The machine's
+ * health and every session's record say it from here, so the two cannot
+ * disagree about a session started now.
+ *
+ * @param {{ sandbox?: boolean, sandboxEgress?: string }} cfg
+ * @param {'linux'|'darwin'} [os]
+ * @returns {'allowlist'|'open'|'none'}
+ */
+export function egressFact(cfg, os = hostOs()) {
+  if (os === 'darwin' || cfg.sandbox !== true) return 'none';
+  return cfg.sandboxEgress === 'allowlist' ? 'allowlist' : 'open';
 }
 
 /**
@@ -442,9 +463,12 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   if (seen.status === 0) {
     log.info(`egress: the list for ${leg.network} changed (${label || 'none'} → ${digest}) — replacing its proxy`);
     podman(cfg, ['rm', '-f', container]);
-  } else {
+  } else if (!own.made) {
     // THE SHARED PROXY OFF THIS PERSON'S NETWORK, so their own takes the
     // address (header). It says so when it was not on it, or is not there.
+    // Not asked of a network this call has just made, which nothing from
+    // before can be on: the probe's people are made that way, and the probe
+    // names no container it did not create (egress-probe.js).
     podman(cfg, ['network', 'disconnect', '-f', leg.network, PROXY_CONTAINER]);
   }
   const run = () => podman(cfg, [
@@ -513,7 +537,8 @@ function subnetOf(cfg, network) {
  *
  * @param {import('../config.js').Config} cfg
  * @param {string} network
- * @returns {{ ok: true, network: string, subnet: string } | { ok: false, message: string }}
+ * @returns {{ ok: true, network: string, subnet: string, made?: boolean } | { ok: false, message: string }}
+ *   `made` when this call created it, so nothing from before can be on it
  */
 function ensureOwnerNetwork(cfg, network) {
   const have = subnetOf(cfg, network);
@@ -523,10 +548,20 @@ function ensureOwnerNetwork(cfg, network) {
   for (let i = 0; i < SUBNET_TRIES; i++) {
     const subnet = candidateSubnet(first, i);
     if (!subnet) break;
-    const made = podman(cfg, ['network', 'create', '--internal', '--subnet', subnet, network]);
+    // WITHOUT DNS (docs/egress.md). Podman gives a network a resolver of
+    // its own, and on an internal network that resolver still asks the
+    // host's for any name a session gives it: a way out that needs no route,
+    // since the question itself is the message (DNS exfiltration). Nothing
+    // in a session needs a name answered there: it reaches its proxy by
+    // address, and the proxy resolves the sites on the list. A network made
+    // before this keeps its resolver until it is removed and made again,
+    // which the probe reports (egress-probe.js) and nothing here does on its
+    // own, since sessions may be on it.
+    const made = podman(cfg, ['network', 'create', '--internal', '--disable-dns', '--subnet', subnet, network]);
     if (made.status === 0) {
       log.info(`egress: created the internal network ${network} (${subnet})`);
-      return usableNetwork(network, subnet);
+      const usable = usableNetwork(network, subnet);
+      return usable.ok ? { ...usable, made: true } : usable;
     }
     // Two launches for one person at once: the other one made it.
     const raced = subnetOf(cfg, network);

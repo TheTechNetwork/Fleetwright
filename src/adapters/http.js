@@ -43,6 +43,7 @@ import { readHouseRules } from '../core/rules.js';
 import { unsafeSandboxArgs } from '../core/sandbox-args.js';
 import { noteHealth } from '../core/update-confirm.js';
 import { hostOs, platformFacts } from '../core/platform.js';
+import { egressFact } from '../core/egress.js';
 import { renewProviderTokens } from '../core/keepalive.js';
 import { Machines } from '../core/machines.js';
 import { runnerAuthKind, saveRunnerLogin } from '../core/runner-login.js';
@@ -927,7 +928,7 @@ export class HttpAdapter {
    * apps already render null as "not reported". Caught per field rather than
    * around the whole object so one bad file does not blank the others.
    *
-   * @returns {{ labels: { auto: string[], set: string[] }|null, channel: 'stable'|'rolling'|null, channelPinned: boolean|null, sandbox: { variant: string, image: string, pinned: boolean }|null, sandboxed: boolean, sandboxedWhy: UncontainedWhy|null, sandboxedAlso: UncontainedWhy[], houseRules: number|null, permissions: 'asks'|'bypassed', platform: ReturnType<typeof platformFacts> }}
+   * @returns {{ labels: { auto: string[], set: string[] }|null, channel: 'stable'|'rolling'|null, channelPinned: boolean|null, sandbox: { variant: string, image: string, pinned: boolean }|null, sandboxed: boolean, sandboxedWhy: UncontainedWhy|null, sandboxedAlso: UncontainedWhy[], houseRules: number|null, permissions: 'asks'|'bypassed', platform: ReturnType<typeof platformFacts>, egress: 'allowlist'|'open'|'none', egressSource: 'env'|'admins'|'default'|null, egressWhy: 'docker'|'args'|null }}
    */
   #hostFacts() {
     const cfg = this.cfg;
@@ -994,6 +995,19 @@ export class HttpAdapter {
       // and "Restart to apply" and "puts it back on its own" only where it
       // says so. Read from the environment and two stats, so never null.
       platform: platformFacts(cfg),
+      // WHAT THIS BOX'S SESSIONS CAN REACH ON THE INTERNET (docs/egress.md):
+      // `allowlist`, `open`, or `none` where there is no container to limit
+      // (egress.js egressFact). From configuration that cannot fail, so never
+      // null here; a hub too old to say is the sidecar's null, which every
+      // phone says as Unknown and never as open.
+      egress: egressFact(cfg),
+      // Where that came from (`env` or the release's `default`), and why it is
+      // open when nobody chose open (`docker`, or FLEETWRIGHT_SANDBOX_ARGS that
+      // route around a limit and were let through: config.js resolveEgress).
+      // Null beside `none`, which no setting decided: there is no container
+      // for one to apply to.
+      egressSource: egressFact(cfg) === 'none' ? null : (cfg.sandboxEgressSource ?? null),
+      egressWhy: egressFact(cfg) === 'open' ? (cfg.sandboxEgressWhy ?? null) : null,
     };
   }
 

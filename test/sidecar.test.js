@@ -837,9 +837,11 @@ test('a fleetwright that does not publish the facts leaves them null, never defa
   // NULL IS CANNOT TELL. A stub with none of the fields is a fleetwright from
   // before it published them, and the frame must not say "stable", "minimal"
   // or "no rules" about a box it was not told about.
-  const { sidecar } = await setup(t);
+  const { sidecar } = await setup(t, { sessions: [{ name: 'old', status: 'running', createdAt: 1 }] });
   const r = await sidecar.handle(intent({ verb: 'health' }));
   assert.equal(r.health.houseRules, null);
+  // What its sessions can reach: Unknown on every phone, never open.
+  assert.deepEqual([r.health.egress, r.health.egressSource, r.health.egressWhy, r.health.sessions[0].egress], [null, null, null, null]);
   assert.equal(r.health.channel, null);
   assert.equal(r.health.channelPinned, null);
   assert.equal(r.health.sandbox, null);
@@ -857,9 +859,15 @@ test('the facts fleetwright publishes ride the frame in the shape the apps read'
     sandbox: { variant: 'browser', image: 'ghcr.io/x/fleetwright-session:web', pinned: false },
     sandboxed: true,
     houseRules: 42,
+    egress: 'open',
+    egressSource: 'env',
+    egressWhy: 'args',
   };
-  const { sidecar } = await setup(t, { facts });
+  const { sidecar } = await setup(t, { facts, sessions: [{ name: 'api', status: 'running', createdAt: 1, egress: 'allowlist' }] });
   const r = await sidecar.handle(intent({ verb: 'health' }));
+  assert.deepEqual([r.health.egress, r.health.egressSource, r.health.egressWhy], ['open', 'env', 'args']);
+  // A session keeps what it was launched with, which can differ from the box's now.
+  assert.equal(r.health.sessions[0].egress, 'allowlist');
   assert.equal(r.health.channel, 'rolling');
   assert.equal(r.health.channelPinned, false);
   assert.deepEqual(r.health.sandbox, facts.sandbox);
@@ -876,9 +884,11 @@ test('a fact of the wrong shape is dropped rather than forwarded', async (t) => 
   // frame will say. A string where a number belongs is not "cannot tell" in
   // a different font; it is refused.
   const { sidecar } = await setup(t, {
-    facts: { labels: { auto: 'amd64', set: [] }, channel: 'nightly', channelPinned: 'yes', sandbox: { variant: 1 }, sandboxed: 'yes', houseRules: '42' },
+    facts: { labels: { auto: 'amd64', set: [] }, channel: 'nightly', channelPinned: 'yes', sandbox: { variant: 1 }, sandboxed: 'yes', houseRules: '42', egress: 'list', egressSource: 1, egressWhy: 'because' },
+    sessions: [{ name: 'api', status: 'running', createdAt: 1, egress: 'limited' }],
   });
   const r = await sidecar.handle(intent({ verb: 'health' }));
+  assert.deepEqual([r.health.egress, r.health.egressSource, r.health.egressWhy, r.health.sessions[0].egress], [null, null, null, null]);
   assert.equal(r.health.channel, null);
   assert.equal(r.health.channelPinned, null);
   assert.equal(r.health.sandbox, null);

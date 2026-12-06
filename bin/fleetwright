@@ -10,6 +10,7 @@
 //   fleetwright serve            run the service (what systemd starts)
 //   fleetwright doctor           check this box can actually run sessions
 //   fleetwright doctor --repair  and fix what can be fixed safely
+//   fleetwright doctor --egress  measure the limit on where sessions reach
 //   fleetwright hook             SessionStart hook — reads Claude's JSON on stdin
 //   fleetwright <command...>     any chat command, e.g. `fleetwright list`
 
@@ -98,7 +99,10 @@ if (owner !== null) {
     console.error(`fleetwright: not serving as root. ${envFile} is ${owner}'s, and so is the service: systemctl start fleetwright`);
     process.exit(1);
   }
-  if (!['doctor', 'grant', 'help', '--help', '-h'].includes(sub)) asOwner(owner);
+  // THE EGRESS PROBE RUNS AS THE OWNER TOO: it makes networks and
+  // containers with the podman sessions run under, which is theirs, and a
+  // root podman beside it would measure a box nobody's sessions are on.
+  if (!['doctor', 'grant', 'help', '--help', '-h'].includes(sub) || (sub === 'doctor' && argv.includes('--egress'))) asOwner(owner);
   const theirs = cfg;
   // Also puts root's environment back as process.env, for every child below.
   const roots = loadConfig({ ...givenEnv });
@@ -118,6 +122,16 @@ switch (sub) {
     await runHook();
     break;
   case 'doctor':
+    // `--egress` IS ITS OWN QUESTION, and only that is asked: the probe makes
+    // two throwaway people, their networks, proxies and two containers, and
+    // takes a minute or more, which nobody running plain doctor asked for
+    // (src/core/egress-probe.js). Exit 1 on any FAIL, as doctor does.
+    if (argv.includes('--egress')) {
+      const { probeEgress, formatProbeLine } = await import('../src/core/egress-probe.js');
+      const probed = await probeEgress(cfg);
+      for (const line of probed.lines) console.log(formatProbeLine(line));
+      process.exit(probed.ok ? 0 : 1);
+    }
     await doctor({ repair: argv.includes('--repair') });
     break;
   case 'grant': {
@@ -161,6 +175,9 @@ function usage() {
   fleetwright serve              run the service (systemd calls this)
   fleetwright doctor             check this box can run sessions
   fleetwright doctor --repair    and fix what can be fixed safely
+  fleetwright doctor --egress    measure the limit on where sessions reach:
+                                 two throwaway people's networks, proxies and
+                                 containers, removed at the end
   fleetwright grant              what this box allows from chat
   sudo fleetwright grant reboot on
                                  allow /reboot from chat (or: upgrades on|off,

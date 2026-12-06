@@ -15,11 +15,14 @@ on:
   push:
     branches: [main]
     paths: ['sandbox/**', '!sandbox/machine/**', '.github/workflows/sandbox.yml']
-  # AND THE ONE SCRIPT OF OURS THE SMOKE RUNS IN THE IMAGE, on a pull request
+  # AND THE SCRIPTS OF OURS THE SMOKE RUNS IN THE IMAGE, on a pull request
   # only: a change to what is asked of the engine must be seen to pass, and
-  # is no reason to publish an image nothing in which changed.
+  # is no reason to publish an image nothing in which changed. The egress
+  # probe and the hub code it measures are watched the same way: a change to
+  # the limit on where sessions reach is seen on a real Podman before it
+  # merges.
   pull_request:
-    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', '.github/workflows/sandbox.yml']
+    paths: ['sandbox/**', '!sandbox/machine/**', 'scripts/opencode-safe-check.mjs', 'scripts/reverse-api-smoke.mjs', 'src/core/egress*.js', 'scripts/egress-smoke.mjs', '.github/workflows/sandbox.yml']
   workflow_dispatch:
 
 concurrency:
@@ -488,6 +491,23 @@ jobs:
           # A name with its registry in it, so nothing is looked up anywhere.
           podman tag "$image" localhost/fleetwright-session:engines-smoke
           podman image exists localhost/fleetwright-session:engines-smoke
+
+      # THE PROBE A BOX RUNS, `fleetwright doctor --egress`, ON ROOTLESS PODMAN
+      # (src/core/egress-probe.js, scripts/egress-smoke.mjs). Two throwaway
+      # people, their internal networks and proxies made by the hub's own
+      # code, and a session container on each: a site off the list refused,
+      # one Claude needs reached, no route and no names outside, no network
+      # capability and container root not this account (read from the host),
+      # and neither person able to reach the other. Every line is printed;
+      # these are the lines docs/security.md quotes for G9 and G16, measured
+      # here and not on a box. The proxy image is built from this checkout,
+      # as a box builds it. Node for the script, at the version CI runs.
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '26.14.0'
+      - name: "Egress: the probe a box runs, on rootless Podman"
+        timeout-minutes: 15
+        run: node scripts/egress-smoke.mjs --image localhost/fleetwright-session:engines-smoke
 
       # WHAT A BOX RUNS TO SIGN AN ENGINE IN, AS IT RUNS IT: the image's own
       # entrypoint, a volume at /engine-home, `fleetwright-engine --signin`.

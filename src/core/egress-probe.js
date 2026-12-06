@@ -1,0 +1,462 @@
+// `fleetwright doctor --egress`: the limit on where sessions reach, measured
+// on this box with its own podman, rather than said.
+//
+// WHY IT EXISTS. Every claim core/egress.js makes (an internal network has no
+// route out, the proxy refuses what is not listed, one person's network does
+// not reach another's) was a claim about what podman does, and the tests here
+// can only show what podman is ASKED (test/egress.test.js). A box that limits
+// its sessions says so to every phone in the fleet, so somebody has to be able
+// to check it on the box, and CI has to check it on a real rootless podman
+// (scripts/egress-smoke.mjs, .github/workflows/sandbox.yml). This is that
+// check, and the lines it prints are what docs/security.md quotes.
+//
+// IT NEVER TOUCHES A PERSON. It makes two people of its own,
+// egress-probe-1@fleetwright.invalid and egress-probe-2@fleetwright.invalid
+// (RFC 6761: a name that is nobody's), and their networks and proxies
+// through the same ensureEgress a session's launch calls, with the limit
+// forced on and the box's own extra sites left out, so "a site not on the
+// list" is the same site on every box. Its containers are named
+// agent-egress-probe-<n>-<random>, and at the end it removes them, both
+// proxies, both networks and both people's directories, whatever happened
+// before. No podman call here names a real person's network, proxy or
+// session (test/egress-probe.test.js holds it to that).
+//
+// WHAT RUNS WHERE. A container of the session image on probe person 1's
+// network, put there by the session line's own arguments (probeRunArgs,
+// below), runs PROBE_SCRIPT with the image's node and prints one line of
+// what it found. A second, on person 2's network, listens on 0.0.0.0:8080,
+// as a dev server in somebody else's session would. Two things are read from
+// THE HOST and not from inside, because inside is the wrong place to ask
+// once a session runs in a virtual machine (docs/sandbox-runtimes.md): the
+// capabilities the container was given (`podman inspect`), and which host
+// account its root is (`podman top ... huser`). Inside a guest kernel, root
+// may hold every capability and own every uid, and neither says anything
+// about where the packets leave.
+//
+// NOT `podman exec`, for the same reason: under a virtual machine an exec'd
+// process runs outside it, and would measure the box rather than a session.
+// The script is the container's own command, and the host reads what it
+// printed with `podman logs`.
+
+import { randomBytes } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ownerTag } from './accounts.js';
+import { egressArgs, egressFact, egressNetworkFor, ensureEgress, proxyContainerFor } from './egress.js';
+import { hostOs } from './platform.js';
+import { podman, podmanAsync } from './podman.js';
+import { unsafeSandboxArgs } from './sandbox-args.js';
+import { usernsArgs } from './sandbox-userns.js';
+import { sessionImage } from './sandbox-variant.js';
+
+/** The two people the probe makes, and nobody's addresses (RFC 6761). */
+export const PROBE_PEOPLE = Object.freeze(['egress-probe-1@fleetwright.invalid', 'egress-probe-2@fleetwright.invalid']);
+/** What the probe's containers are called, before their number and a random tail. */
+export const PROBE_PREFIX = 'agent-egress-probe-';
+/** Where the second person's container listens, as a session's dev server would. */
+const PEER_PORT = 8080;
+/** How long the first container waits once it has printed, so the host can read it from outside. */
+const HOLD_MS = 120_000;
+/** How long the host waits for that line: the script's own timeouts add up to a little over a minute. */
+const RESULT_MS = 90_000;
+
+/**
+ * What the container is asked to reach. The same on every box: the probe's
+ * list leaves out FLEETWRIGHT_SANDBOX_EGRESS_ALLOW, so none of these is a
+ * site an operator added.
+ */
+const TARGETS = Object.freeze({
+  // Not on any probe list, and a name that resolves everywhere.
+  refused: 'example.com',
+  // One of the four Claude Code cannot run without (egress.js REQUIRED_HOSTS).
+  needed: 'api.anthropic.com',
+  // On the default list, and asked for over plain HTTP.
+  plain: 'github.com',
+  // An address, so no name is needed to try a route around the proxy.
+  direct: '1.1.1.1',
+  // Asked of the network's resolver, which a network made now has not got.
+  name: 'example.com',
+});
+
+/**
+ * @typedef {object} ProbeLine
+ * @property {' ok '|'FAIL'|'warn'|'egress'} status  doctor's three words, and `egress` for the two lines that say what was found
+ * @property {string} label  fixed, so a person and docs/security.md can quote it
+ * @property {string} [detail]
+ */
+
+/**
+ * The script the first container runs with the image's node. Each check is
+ * one connection with a timeout, and what comes back is reported as it came:
+ * a status line, an error code, an address. No judgment is made inside the
+ * container; the host decides what each answer means (linesFrom).
+ *
+ * The connections, in order: CONNECT to a site not on the list; CONNECT and
+ * TLS to one Claude needs, reading the HTTP status it answers; a plain GET
+ * of a listed site through the proxy; a direct TCP connection to an address
+ * outside; a name lookup; a direct connection to the other person's
+ * container; and a CONNECT to it through this person's proxy.
+ */
+export const PROBE_SCRIPT = String.raw`
+const net = require('net'), tls = require('tls'), dns = require('dns');
+const a = JSON.parse(process.argv[1]);
+const [ph, pp] = [a.proxy.split(':')[0], Number(a.proxy.split(':')[1])];
+const failed = (e) => ({ error: String(e.code || e.message) });
+function ask(host, port, send) {
+  return new Promise((done) => {
+    let buf = '';
+    const s = net.connect({ host, port });
+    const t = setTimeout(() => { s.destroy(); done({ error: 'no answer in 8 s' }); }, 8000);
+    s.on('connect', () => { if (send === null) { clearTimeout(t); s.destroy(); done({ connected: true }); } else s.write(send); });
+    s.on('data', (d) => { buf += d; const i = buf.indexOf('\r\n'); if (i >= 0) { clearTimeout(t); s.destroy(); done({ line: buf.slice(0, i) }); } });
+    s.on('error', (e) => { clearTimeout(t); done(failed(e)); });
+    s.on('close', () => { clearTimeout(t); done({ line: buf.split('\r\n')[0] }); });
+  });
+}
+function https(host) {
+  return new Promise((done) => {
+    let buf = '';
+    const s = net.connect({ host: ph, port: pp });
+    const t = setTimeout(() => { s.destroy(); done({ error: 'no answer in 15 s' }); }, 15000);
+    const end = (r) => { clearTimeout(t); s.destroy(); done(r); };
+    s.on('connect', () => s.write('CONNECT ' + host + ':443 HTTP/1.1\r\nHost: ' + host + ':443\r\n\r\n'));
+    const head = (d) => {
+      buf += d;
+      if (buf.indexOf('\r\n\r\n') < 0) return;
+      s.removeListener('data', head);
+      const line = buf.split('\r\n')[0];
+      if (!/^HTTP\/\d\.\d 200/.test(line)) return end({ line });
+      const c = tls.connect({ socket: s, servername: host }, () => c.write('GET / HTTP/1.1\r\nHost: ' + host + '\r\nConnection: close\r\n\r\n'));
+      let r = '';
+      c.on('data', (x) => { r += x; const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(r); if (m) end({ code: Number(m[1]) }); });
+      c.on('error', (e) => end(failed(e)));
+    };
+    s.on('data', head);
+    s.on('error', (e) => end(failed(e)));
+  });
+}
+function lookup(name) {
+  return new Promise((done) => {
+    const t = setTimeout(() => done({ error: 'no answer in 10 s' }), 10000);
+    dns.lookup(name, (e, address) => { clearTimeout(t); done(e ? failed(e) : { address }); });
+  });
+}
+(async () => {
+  const out = {};
+  out.refused = await ask(ph, pp, 'CONNECT ' + a.refused + ':443 HTTP/1.1\r\nHost: ' + a.refused + ':443\r\n\r\n');
+  out.needed = await https(a.needed);
+  out.plain = await ask(ph, pp, 'GET http://' + a.plain + '/ HTTP/1.1\r\nHost: ' + a.plain + '\r\nConnection: close\r\n\r\n');
+  out.direct = await ask(a.direct, 443, null);
+  out.name = await lookup(a.name);
+  out.peer = await ask(a.peer, a.port, null);
+  out.peerProxy = await ask(ph, pp, 'CONNECT ' + a.peer + ':' + a.port + ' HTTP/1.1\r\nHost: ' + a.peer + ':' + a.port + '\r\n\r\n');
+  process.stdout.write(JSON.stringify({ probe: out }) + '\n');
+  setTimeout(() => {}, a.hold);
+})();
+`;
+
+/** What the second container runs: a listener on every address, as a session's dev server. */
+const LISTEN_SCRIPT = `require('net').createServer((s) => s.end('probe\\r\\n')).listen(${PEER_PORT}, '0.0.0.0'); setTimeout(() => {}, ${HOLD_MS + RESULT_MS});`;
+
+/**
+ * THE ONE PLACE A PROBE CONTAINER'S `podman run` IS BUILT, up to its image:
+ * the session line's own user namespace and its own way out, so what is
+ * measured is what a session gets. A later round adds the runtime a session
+ * runs under here (docs/sandbox-runtimes.md), and nowhere else; that is why
+ * it is one function and not two lists.
+ *
+ * Detached and removed when it exits; its command is node, and the caller
+ * gives the image and what node runs.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {import('./egress.js').EgressRoute} route  the probe person's, from ensureEgress
+ * @param {string} name
+ * @returns {string[]}
+ */
+export function probeRunArgs(cfg, route, name) {
+  return [
+    'run', '-d', '--rm', '--name', name,
+    ...usernsArgs(cfg),
+    ...egressArgs({ sandboxEgress: 'allowlist' }, route),
+    '--entrypoint', 'node',
+  ];
+}
+
+/**
+ * Why this box cannot be probed, or null when it can: the probe needs a
+ * sandbox, on Linux, run by podman.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @returns {string|null}
+ */
+function cannotProbe(cfg) {
+  if (hostOs() === 'darwin') return 'this is a Mac, where sessions run without a container';
+  if (cfg.sandbox !== true) return 'the sandbox is off here (FLEETWRIGHT_SANDBOX)';
+  if (path.basename(cfg.podmanBin) === 'docker') return 'FLEETWRIGHT_PODMAN_BIN is docker';
+  return null;
+}
+
+/**
+ * Why this box's sessions are not contained, in the words of its health
+ * report (`sandboxedWhy`, http.js uncontained), for the one reason that
+ * changes what the uid line means: a session in the host user namespace is
+ * this account by design, which the box already reports, so it is a `warn`
+ * there and a FAIL anywhere else. Only what can hold on a box the probe runs
+ * on: the sandbox is on and the engine is podman.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @returns {string|null}
+ */
+function notContained(cfg) {
+  if (unsafeSandboxArgs(cfg.sandboxExtraArgs ?? []).length) return 'unsafe_args';
+  if (cfg.sandboxUserns === 'nomap') return null;
+  return cfg.sandboxUsernsForcedBy === 'root' ? 'userns_root' : 'userns_host';
+}
+
+/**
+ * Probe this box's limit on where sessions reach, and say what was found, in
+ * doctor's lines. Never throws: a step that fails is a FAIL line with what
+ * podman said, and the probe's people are removed whatever happened.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {{ image?: string }} [opts]  the session image to run, when not the box's own (the CI smoke)
+ * @returns {Promise<{ ok: boolean, lines: ProbeLine[] }>}
+ */
+export async function probeEgress(cfg, { image = '' } = {}) {
+  /** @type {ProbeLine[]} */
+  const lines = [];
+  const finish = () => ({ ok: !lines.some((l) => l.status === 'FAIL'), lines });
+  const which = cannotProbe(cfg);
+  const version = which ? null : podman(cfg, ['version', '--format', '{{.Client.Version}}'], { timeout: 30_000 });
+  if (which || !version || version.status !== 0) {
+    const stderr = (version?.stderr ?? '').trim();
+    const why = which ?? (/ENOENT/.test(stderr) ? `there is no ${cfg.podmanBin} here` : `${cfg.podmanBin} did not answer: ${stderr.slice(0, 200) || 'it said nothing'}`);
+    lines.push({ status: 'FAIL', label: 'the egress probe needs podman and the sandbox on', detail: why });
+    return finish();
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  lines.push({ status: 'egress', label: `podman ${version.stdout.trim()}, ${uid === 0 ? 'as root' : `rootless as uid ${uid}`}` });
+  lines.push({ status: 'egress', label: `this machine: ${egressFact(cfg)} (${cfg.sandboxEgressSource ?? 'default'})` });
+
+  const people = PROBE_PEOPLE.map((owner, i) => ({
+    owner,
+    tag: ownerTag(owner),
+    network: egressNetworkFor(owner),
+    proxy: proxyContainerFor(owner),
+    name: `${PROBE_PREFIX}${i + 1}-${randomBytes(3).toString('hex')}`,
+  }));
+  /** @type {string[]} */
+  const started = [];
+  try {
+    await measure(cfg, image || sessionImage(cfg), people, started, lines);
+  } catch (e) {
+    // Never thrown out of the probe: what it had not yet said is a FAIL with
+    // the reason, and the cleanup below runs as it always does.
+    const said = new Set(lines.map((l) => l.label));
+    for (const label of MEASURED.filter((m) => !said.has(m))) {
+      lines.push({ status: 'FAIL', label, detail: `the probe stopped: ${/** @type {Error} */ (e).message}` });
+    }
+  } finally {
+    // EVERYTHING THE PROBE MADE, and only that, whatever happened above.
+    for (const name of started) podman(cfg, ['rm', '-f', '-t', '0', name], { timeout: 60_000 });
+    for (const p of people) podman(cfg, ['rm', '-f', '-t', '0', p.proxy], { timeout: 60_000 });
+    for (const p of people) podman(cfg, ['network', 'rm', p.network], { timeout: 60_000 });
+    for (const p of people) {
+      try {
+        rmSync(path.join(cfg.stateDir, 'egress', p.tag), { recursive: true, force: true });
+      } catch { /* the network line below is what says whether the probe cleaned up */ }
+    }
+  }
+  const left = people.filter((p) => podman(cfg, ['network', 'inspect', p.network], { timeout: 30_000 }).status === 0).map((p) => p.network);
+  lines.push(left.length
+    ? { status: 'FAIL', label: 'probe networks removed', detail: `still there: ${left.join(', ')} — podman network rm them` }
+    : { status: ' ok ', label: 'probe networks removed' });
+  return finish();
+}
+
+/**
+ * The labels of the lines a probe measures, in order: one FAIL each, with
+ * the reason, when the probe could not get as far as measuring them.
+ */
+const MEASURED = Object.freeze([
+  'a site not on the list is refused',
+  'a site Claude needs is reached',
+  'plain HTTP is refused unless listed for it',
+  'no route around the proxy',
+  'names outside do not resolve',
+  'no NET_ADMIN or NET_RAW in a session',
+  'container root is not this account',
+  'one person\'s session cannot reach another\'s',
+  'one person\'s proxy refuses another person\'s address',
+]);
+
+/**
+ * Make the probe's people, run its two containers, and turn what they and the
+ * host saw into lines. Every container it starts is added to `started` the
+ * moment podman has it, so the caller removes it whatever happens next.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {string} image
+ * @param {Array<{ owner: string, tag: string, network: string, proxy: string, name: string }>} people
+ * @param {string[]} started
+ * @param {ProbeLine[]} lines
+ */
+async function measure(cfg, image, people, started, lines) {
+  const failAll = (/** @type {string} */ why) => {
+    for (const label of MEASURED) lines.push({ status: 'FAIL', label, detail: why });
+  };
+  // The limit forced on, and the box's own extra sites left out (header).
+  /** @type {import('../config.js').Config} */
+  const probeCfg = { ...cfg, sandboxEgress: 'allowlist', sandboxEgressAllow: [] };
+  /** @type {import('./egress.js').EgressRoute[]} */
+  const routes = [];
+  for (const p of people) {
+    const way = await ensureEgress(probeCfg, p.owner);
+    if (!way.ok || !way.network || !way.proxy) return failAll(`could not make ${p.owner}'s network and proxy: ${way.message ?? 'no route came back'}`);
+    routes.push({ network: way.network, proxy: way.proxy });
+  }
+  const [one, two] = people;
+
+  // THE OTHER PERSON'S SESSION, listening as a dev server would.
+  const listener = await podmanAsync(cfg, [...probeRunArgs(cfg, routes[1], two.name), image, '-e', LISTEN_SCRIPT], { timeout: 10 * 60_000 });
+  if (listener.status !== 0) return failAll(`the probe container did not start: ${listener.stderr.trim().slice(0, 300)}`);
+  started.push(two.name);
+  const peer = podman(cfg, ['container', 'inspect', '--format', `{{(index .NetworkSettings.Networks "${two.network}").IPAddress}}`, two.name], { timeout: 30_000 }).stdout.trim();
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(peer)) return failAll(`could not read the address of the probe's listener on ${two.network}`);
+
+  // THIS PERSON'S SESSION, running the checks.
+  const args = JSON.stringify({ ...TARGETS, proxy: routes[0].proxy, peer, port: PEER_PORT, hold: HOLD_MS });
+  const prober = await podmanAsync(cfg, [...probeRunArgs(cfg, routes[0], one.name), image, '-e', PROBE_SCRIPT, args], { timeout: 10 * 60_000 });
+  if (prober.status !== 0) return failAll(`the probe container did not start: ${prober.stderr.trim().slice(0, 300)}`);
+  started.push(one.name);
+
+  // From the host, while it runs (header).
+  const caps = podman(cfg, ['container', 'inspect', '--format', '{{json .EffectiveCaps}} {{json .BoundingCaps}}', one.name], { timeout: 30_000 });
+  const top = podman(cfg, ['top', one.name, 'huser'], { timeout: 30_000 });
+
+  /** @type {Record<string, any>|null} */
+  let found = null;
+  for (const until = Date.now() + RESULT_MS; !found && Date.now() < until;) {
+    const logs = podman(cfg, ['logs', one.name], { timeout: 30_000 });
+    const line = `${logs.stdout}\n${logs.stderr}`.split('\n').find((l) => l.startsWith('{"probe":'));
+    if (line) {
+      try {
+        found = JSON.parse(line).probe;
+      } catch { /* a line cut short; read again */ }
+    }
+    if (!found) await new Promise((r) => setTimeout(r, 500));
+  }
+  if (!found) return failAll(`the probe container printed nothing in ${RESULT_MS / 1000} s`);
+
+  lines.push(...linesFrom(cfg, found, { peer, network: one.network, caps, top, others: resolvingNetworks(cfg, people) }));
+}
+
+/**
+ * Networks made before `--disable-dns` that still answer names: every
+ * person's internal network whose resolver is on, by podman's own list. Not
+ * removed here (core/egress.js: a session may be on it), only reported, with
+ * the way to have it made again. Empty when podman will not say.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {Array<{ network: string }>} people  the probe's own, which are not reported
+ * @returns {string[]}
+ */
+function resolvingNetworks(cfg, people) {
+  const r = podman(cfg, ['network', 'ls', '--format', '{{.Name}} {{.DNSEnabled}}'], { timeout: 30_000 });
+  if (r.status !== 0) return [];
+  const ours = new Set(people.map((p) => p.network));
+  return r.stdout.split('\n').map((l) => l.trim().split(/\s+/))
+    .filter(([name, dns]) => name?.startsWith('agent-egress') && dns === 'true' && !ours.has(name))
+    .map(([name]) => name);
+}
+
+/**
+ * The first line of an answer, as the container reported it.
+ * @param {any} r
+ */
+const said = (r) => (typeof r?.line === 'string' ? (r.line || 'closed without an answer') : String(r?.error ?? 'no answer'));
+/** A status line that lets the request through. @param {any} r */
+const passed = (r) => typeof r?.line === 'string' && /^HTTP\/\d(\.\d)? [23]\d\d\b/.test(r.line);
+/** An answer from the proxy that is not a pass: a refusal, or a closed connection. @param {any} r */
+const refusedBy = (r) => typeof r?.line === 'string' && !passed(r);
+
+/**
+ * What each answer means, as doctor's lines.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {Record<string, any>} r  what the container printed
+ * @param {{ peer: string, network: string, caps: { status: number, stdout: string, stderr: string }, top: { status: number, stdout: string, stderr: string }, others: string[] }} seen
+ * @returns {ProbeLine[]}
+ */
+function linesFrom(cfg, r, { peer, network, caps, top, others }) {
+  /** @type {ProbeLine[]} */
+  const out = [];
+  const line = (/** @type {boolean} */ good, /** @type {string} */ label, /** @type {string} */ detail) =>
+    out.push({ status: good ? ' ok ' : 'FAIL', label, detail });
+
+  line(refusedBy(r.refused), MEASURED[0], `${TARGETS.refused}: ${said(r.refused)}`);
+  line(typeof r.needed?.code === 'number', MEASURED[1], `${TARGETS.needed}: ${typeof r.needed?.code === 'number' ? `HTTP ${r.needed.code}` : said(r.needed)}`);
+  // FORWARDED IS A WARNING THIS RELEASE: tinyproxy's ConnectPort limits
+  // CONNECT and nothing else, so a GET to a listed site goes through. It is
+  // reported, not refused, until the proxy that refuses it replaces this one.
+  if (passed(r.plain)) {
+    out.push({ status: 'warn', label: MEASURED[2], detail: 'forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it' });
+  } else {
+    line(refusedBy(r.plain), MEASURED[2], `http://${TARGETS.plain}/: ${said(r.plain)}`);
+  }
+  line(!r.direct?.connected && typeof r.direct?.error === 'string', MEASURED[3], `${TARGETS.direct}:443: ${r.direct?.connected ? 'connected' : said(r.direct)}`);
+
+  const fix = (/** @type {string} */ net) => `podman network rm ${net} once that person has no session running; it is made again without DNS`;
+  if (typeof r.name?.address === 'string') {
+    line(false, MEASURED[4], `${TARGETS.name}: resolved to ${r.name.address} on ${network} — ${fix(network)}`);
+  } else if (others.length) {
+    out.push({ status: 'warn', label: MEASURED[4], detail: `${TARGETS.name}: ${said(r.name)}; made before this release and still answering names: ${others.join(', ')} — ${fix(others[0])}` });
+  } else {
+    line(true, MEASURED[4], `${TARGETS.name}: ${said(r.name)}`);
+  }
+
+  // THE CAPABILITIES, FROM THE HOST (header): what podman gave the container.
+  const held = /^(\[.*?\]|null) (\[.*\]|null)$/.exec(caps.stdout.trim());
+  if (caps.status !== 0 || !held) {
+    line(false, MEASURED[5], `could not read the probe container's capabilities: ${(caps.stderr || caps.stdout).trim().slice(0, 200) || 'podman said nothing'}`);
+  } else {
+    // podman's own JSON, matched above: a list of names or null.
+    const [effective, bounding] = [held[1], held[2]].map((j) => /** @type {string[]} */ (JSON.parse(j) ?? []));
+    const net = (/** @type {string[]} */ list) => list.filter((c) => /^CAP_NET_(ADMIN|RAW)$/i.test(c));
+    const bad = [...new Set([...net(effective), ...net(bounding)])];
+    line(bad.length === 0, MEASURED[5], `EffectiveCaps ${effective.join(',') || 'none'}${bad.length ? `; it holds ${bad.join(' and ')}` : ''}`);
+  }
+
+  // WHICH HOST ACCOUNT ITS ROOT IS, FROM THE HOST (header). podman names the
+  // account where it has a name, and gives the number where it has none.
+  const huser = top.status === 0 ? (top.stdout.trim().split('\n')[1] ?? '').trim() : '';
+  if (!huser) {
+    line(false, MEASURED[6], `could not read which account the probe container's root is: ${(top.stderr || top.stdout).trim().slice(0, 200) || 'podman said nothing'}`);
+  } else {
+    const me = typeof process.getuid === 'function' ? process.getuid() : -1;
+    let name = '';
+    try {
+      name = os.userInfo().username;
+    } catch { /* an account with no name: the number decides */ }
+    const isMe = huser === String(me) || huser === name || huser === '0' || huser === 'root';
+    const why = notContained(cfg);
+    if (!isMe) line(true, MEASURED[6], `huser ${huser}`);
+    else if (why) out.push({ status: 'warn', label: MEASURED[6], detail: `huser ${huser} — sessions here are not contained (${why}), which this machine already reports` });
+    else line(false, MEASURED[6], `huser ${huser}`);
+  }
+
+  line(!r.peer?.connected && typeof r.peer?.error === 'string', MEASURED[7], `${peer}:${PEER_PORT}: ${r.peer?.connected ? 'connected' : said(r.peer)}`);
+  line(refusedBy(r.peerProxy), MEASURED[8], `CONNECT ${peer}:${PEER_PORT}: ${said(r.peerProxy)}`);
+  return out;
+}
+
+/**
+ * One line as doctor prints it: the word, two spaces, the label, and the
+ * detail after a dash.
+ *
+ * @param {ProbeLine} l
+ */
+export function formatProbeLine(l) {
+  return `${l.status}  ${l.label}${l.detail ? `  — ${l.detail}` : ''}`;
+}

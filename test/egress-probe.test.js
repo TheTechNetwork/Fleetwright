@@ -1,0 +1,240 @@
+// `fleetwright doctor --egress` against a podman that records what it is
+// asked and answers as a script says (src/core/egress-probe.js).
+//
+//   node --test test/egress-probe.test.js
+//
+// What a real podman then does is CI's to show (scripts/egress-smoke.mjs on
+// rootless Podman, .github/workflows/sandbox.yml). What is held here is what
+// the probe asks and what it says about the answers: its lines in order, a
+// FAIL for each answer that means the limit does not hold, everything it made
+// removed however far it got, and nothing asked of a real person's network,
+// proxy or session. The probe runs on a box people are using, and the one
+// thing it must never do is touch them.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { probeEgress, formatProbeLine, PROBE_PEOPLE, PROBE_PREFIX } from '../src/core/egress-probe.js';
+import { ownerTag } from '../src/core/accounts.js';
+import { proxyContainerFor } from '../src/core/egress.js';
+
+/** A person who uses this box, whose network the probe must not name. */
+const ELI = 'eli@example.com';
+const ELI_NET = `agent-egress-${ownerTag(ELI)}`;
+
+/** What the probe container finds when the limit holds, as PROBE_SCRIPT prints it. */
+const HOLDS = Object.freeze({
+  refused: { line: 'HTTP/1.0 403 Filtered' },
+  needed: { code: 404 },
+  plain: { line: 'HTTP/1.1 301 Moved Permanently' },
+  direct: { error: 'ENETUNREACH' },
+  name: { error: 'EAI_AGAIN' },
+  peer: { error: 'ENETUNREACH' },
+  peerProxy: { line: 'HTTP/1.0 403 Filtered' },
+});
+const CAPS = '["CAP_CHOWN","CAP_KILL","CAP_SETUID"] ["CAP_CHOWN","CAP_KILL","CAP_SETUID"]';
+
+/**
+ * A podman that keeps networks and containers, answers the probe's questions
+ * from `answers`, and writes down every call. A real program, started as the
+ * hub starts podman; the arguments reach it in a variable because node reads
+ * some flags out of whatever follows a script's name.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {{ found?: object, caps?: string, huser?: string, failRun?: string }} [answers]
+ */
+function recordingPodman(t, answers = {}) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'egress-probe-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const state = path.join(dir, 'state.json');
+  const calls = path.join(dir, 'calls.jsonl');
+  writeFileSync(state, JSON.stringify({
+    // The default network, and Eli's, from before networks were made without DNS.
+    networks: { podman: { subnet: '10.88.0.0/16', dns: false }, [ELI_NET]: { subnet: '10.89.201.0/24', dns: true } },
+    containers: {},
+  }));
+  const program = path.join(dir, 'podman.cjs');
+  writeFileSync(program, `const fs = require('node:fs');
+const args = String(process.env.PODMAN_ARGS || '').split('\\x1f').slice(0, -1);
+fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
+const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
+const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, huser: '100000', failRun: '', ...answers })};
+const save = () => fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s));
+const done = (code, out = '', err = '') => { save(); if (out) process.stdout.write(out); if (err) process.stderr.write(err); process.exit(code); };
+const last = args[args.length - 1];
+const after = (flag) => args[args.indexOf(flag) + 1];
+const [one, two] = args;
+if (one === 'version') done(0, '5.4.2\\n');
+if (one === 'network' && two === 'inspect') s.networks[last] ? done(0, s.networks[last].subnet + ' \\n') : done(125, '', 'Error: unable to find network ' + last + '\\n');
+if (one === 'network' && two === 'create') {
+  const subnet = after('--subnet');
+  if (Object.values(s.networks).some((n) => n.subnet === subnet)) done(125, '', 'Error: subnet ' + subnet + ' is already used on the host or by another config\\n');
+  s.networks[last] = { subnet, dns: !args.includes('--disable-dns') };
+  done(0);
+}
+if (one === 'network' && two === 'ls') done(0, Object.entries(s.networks).map(([n, v]) => n + ' ' + v.dns).join('\\n') + '\\n');
+if (one === 'network' && two === 'rm') { delete s.networks[last]; done(0); }
+if (one === 'image') done(0);
+if (one === 'container' && two === 'inspect') {
+  const c = s.containers[last];
+  if (!c) done(125, '', 'Error: no such container ' + last + '\\n');
+  const format = after('--format');
+  if (format.includes('EffectiveCaps')) done(0, a.caps + '\\n');
+  if (format.includes('IPAddress')) done(0, c.ip + '\\n');
+  done(0, 'true|' + c.label + '\\n');
+}
+if (one === 'run') {
+  const name = after('--name');
+  if (s.containers[name]) done(125, '', 'Error: the container name "' + name + '" is already in use\\n');
+  if (a.failRun && name.startsWith('${PROBE_PREFIX}1-')) done(125, '', a.failRun + '\\n');
+  const label = args.includes('--label') ? after('--label').split('=')[1] : '';
+  s.containers[name] = { label, ip: '10.89.' + (202 + Object.keys(s.containers).length) + '.10' };
+  done(0, 'c0ffee\\n');
+}
+if (one === 'top') done(0, 'HUSER\\n' + a.huser + '\\n');
+if (one === 'logs') done(0, 'some noise\\n' + JSON.stringify({ probe: a.found }) + '\\n');
+if (one === 'rm') { delete s.containers[last]; done(0); }
+done(0);
+`);
+  const bin = path.join(dir, 'podman');
+  writeFileSync(bin, `#!/bin/sh\nPODMAN_ARGS="$(printf '%s\\037' "$@")" exec node ${program}\n`);
+  chmodSync(bin, 0o755);
+  const stateDir = path.join(dir, 'state');
+  mkdirSync(stateDir);
+  return {
+    stateDir,
+    /** @returns {string[][]} */
+    calls: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []),
+    /** @returns {{ networks: Record<string, unknown>, containers: Record<string, unknown> }} */
+    state: () => JSON.parse(readFileSync(state, 'utf8')),
+    /** @param {Record<string, unknown>} [patch] @returns {any} */
+    cfg: (patch = {}) => ({
+      podmanBin: bin, stateDir, sandbox: true, sandboxUserns: 'nomap', sandboxExtraArgs: [],
+      sandboxEgress: 'allowlist', sandboxEgressSource: 'env', sandboxEgressAllow: ['example.com'], sandboxEgressSubnet: '10.89.201.0/24',
+      sandboxEgressImage: 'localhost/agent-egress:latest', sandboxEgressContainerfile: path.join(dir, 'Containerfile'),
+      sandboxImage: 'localhost/fleetwright-session:latest', sandboxImagePinned: true,
+      ...patch,
+    }),
+  };
+}
+
+const LABELS = [
+  'a site not on the list is refused',
+  'a site Claude needs is reached',
+  'plain HTTP is refused unless listed for it',
+  'no route around the proxy',
+  'names outside do not resolve',
+  'no NET_ADMIN or NET_RAW in a session',
+  'container root is not this account',
+  'one person\'s session cannot reach another\'s',
+  'one person\'s proxy refuses another person\'s address',
+  'probe networks removed',
+];
+
+/**
+ * Nothing the probe asked named Eli's network, or a container whose name it
+ * did not make, and everything it made is gone.
+ *
+ * @param {ReturnType<typeof recordingPodman>} p
+ */
+function touchedNobody(p) {
+  const ours = PROBE_PEOPLE.flatMap((who) => [proxyContainerFor(who), `agent-egress-${ownerTag(who)}`]);
+  for (const call of p.calls()) {
+    assert.ok(!call.some((a) => a.includes(ownerTag(ELI))), `a call named a person who uses this box: ${call.join(' ')}`);
+    // A network is named with its address after a colon when a proxy is put
+    // on it; a label (`agent-egress-config=…`) names nothing.
+    for (const word of call.map((a) => a.split(':')[0]).filter((a) => /^agent-[^=]*$/.test(a))) {
+      assert.ok(ours.includes(word) || word.startsWith(PROBE_PREFIX), `a call named a container or network the probe did not make: ${call.join(' ')}`);
+    }
+  }
+  const left = p.state();
+  assert.deepEqual(Object.keys(left.containers), [], 'every container it made is removed');
+  assert.deepEqual(Object.keys(left.networks).sort(), [ELI_NET, 'podman'].sort(), 'both its networks are removed, and nobody else’s');
+  for (const who of PROBE_PEOPLE) assert.equal(existsSync(path.join(p.stateDir, 'egress', ownerTag(who))), false, `${who}'s directory is removed`);
+}
+
+test('where the limit holds, every line is ok in order, and a network from before that still resolves is named', async (t) => {
+  const p = recordingPodman(t);
+  const r = await probeEgress(p.cfg());
+  const text = r.lines.map(formatProbeLine);
+  assert.equal(text[0], `egress  podman 5.4.2, ${process.getuid?.() === 0 ? 'as root' : `rootless as uid ${process.getuid?.()}`}`);
+  assert.equal(text[1], 'egress  this machine: allowlist (env)');
+  assert.deepEqual(r.lines.slice(2).map((l) => l.label), LABELS);
+  assert.deepEqual(r.lines.slice(2).map((l) => l.status), [' ok ', ' ok ', 'warn', ' ok ', 'warn', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ']);
+  assert.equal(r.ok, true, text.join('\n'));
+  assert.equal(text[2], ' ok   a site not on the list is refused  — example.com: HTTP/1.0 403 Filtered');
+  assert.equal(text[3], ' ok   a site Claude needs is reached  — api.anthropic.com: HTTP 404');
+  // tinyproxy forwards a GET to a listed site: said, not failed, this release.
+  assert.equal(text[4], 'warn  plain HTTP is refused unless listed for it  — forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it');
+  assert.match(text[6], new RegExp(`^warn  names outside do not resolve  — example\\.com: EAI_AGAIN; made before this release and still answering names: ${ELI_NET} — podman network rm ${ELI_NET} once that person has no session running; it is made again without DNS$`));
+  assert.equal(text[7], ' ok   no NET_ADMIN or NET_RAW in a session  — EffectiveCaps CAP_CHOWN,CAP_KILL,CAP_SETUID');
+  assert.equal(text[8], ' ok   container root is not this account  — huser 100000');
+  assert.match(text[9], /^ ok {3}one person's session cannot reach another's {2}— 10\.89\.\d+\.10:8080: ENETUNREACH$/);
+
+  // THE SESSION LINE'S OWN ARGUMENTS, so what is measured is what a session
+  // gets: its user namespace, and put on its person's network with that
+  // person's proxy and nothing else.
+  const runs = p.calls().filter((c) => c[0] === 'run' && String(c[c.indexOf('--name') + 1]).startsWith(PROBE_PREFIX));
+  assert.equal(runs.length, 2);
+  for (const [i, run] of runs.entries()) {
+    const who = PROBE_PEOPLE[1 - i];
+    assert.ok(run.includes('--userns=nomap'), run.join(' '));
+    assert.equal(run[run.indexOf('--network') + 1], `agent-egress-${ownerTag(who)}`);
+    assert.equal(run.filter((a) => a === '--network').length, 1, 'and on no second network');
+    assert.ok(run.some((a) => /^HTTPS_PROXY=http:\/\/10\.89\.\d+\.2:3128$/.test(a)), run.join(' '));
+  }
+  // Its own networks, made without DNS; the probe's list leaves out the box's own extra sites.
+  assert.ok(p.calls().filter((c) => c[0] === 'network' && c[1] === 'create').every((c) => c.includes('--disable-dns')));
+  touchedNobody(p);
+});
+
+test('an answer that means the limit does not hold is a FAIL, and the probe still removes what it made', async (t) => {
+  const p = recordingPodman(t, {
+    found: { ...HOLDS, refused: { line: 'HTTP/1.0 200 Connection established' }, direct: { connected: true }, name: { address: '93.184.215.14' }, peer: { connected: true }, peerProxy: { line: 'HTTP/1.0 200 Connection established' } },
+    caps: '["CAP_CHOWN"] ["CAP_CHOWN","CAP_NET_RAW"]',
+    huser: String(process.getuid?.() ?? 0),
+  });
+  const r = await probeEgress(p.cfg());
+  assert.equal(r.ok, false);
+  const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
+  for (const label of [LABELS[0], LABELS[3], LABELS[4], LABELS[5], LABELS[6], LABELS[7], LABELS[8]]) assert.equal(by[label].status, 'FAIL', label);
+  assert.match(String(by[LABELS[4]].detail), /^example\.com: resolved to 93\.184\.215\.14 on agent-egress-[0-9a-f]{16} — podman network rm agent-egress-[0-9a-f]{16} once that person has no session running; it is made again without DNS$/);
+  assert.equal(by[LABELS[5]].detail, 'EffectiveCaps CAP_CHOWN; it holds CAP_NET_RAW', 'read from the host, and the bounding set counts');
+  assert.equal(by[LABELS[9]].status, ' ok ');
+  touchedNobody(p);
+
+  // CONTAINER ROOT AS THIS ACCOUNT on a box that already says its sessions
+  // are not contained: reported, as that box reports it, and not a new FAIL.
+  const host = recordingPodman(t, { huser: String(process.getuid?.() ?? 0) });
+  const said = await probeEgress(host.cfg({ sandboxUserns: 'host' }));
+  const line = said.lines.find((l) => l.label === LABELS[6]);
+  assert.equal(line?.status, 'warn');
+  assert.match(String(line?.detail), /sessions here are not contained \(userns_host\)/);
+});
+
+test('a probe container that does not start fails every check with podman’s reason, and is cleaned up after', async (t) => {
+  const p = recordingPodman(t, { failRun: 'Error: crun: setns: Operation not permitted' });
+  const r = await probeEgress(p.cfg());
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.lines.slice(2).map((l) => l.status), [...LABELS.slice(0, -1).map(() => 'FAIL'), ' ok ']);
+  assert.equal(r.lines[2].detail, 'the probe container did not start: Error: crun: setns: Operation not permitted');
+  touchedNobody(p);
+});
+
+test('with the sandbox off, on docker or with no podman, it says so in one line and asks podman nothing', async (t) => {
+  const p = recordingPodman(t);
+  const cases = /** @type {Array<[Record<string, unknown>, string]>} */ ([
+    [{ sandbox: false }, 'the sandbox is off here (FLEETWRIGHT_SANDBOX)'],
+    [{ podmanBin: '/usr/bin/docker' }, 'FLEETWRIGHT_PODMAN_BIN is docker'],
+    [{ podmanBin: path.join(p.stateDir, 'no-such-podman') }, `there is no ${path.join(p.stateDir, 'no-such-podman')} here`],
+  ]);
+  for (const [patch, which] of cases) {
+    const r = await probeEgress(p.cfg(patch));
+    assert.deepEqual(r.lines.map(formatProbeLine), [`FAIL  the egress probe needs podman and the sandbox on  — ${which}`]);
+    assert.equal(r.ok, false);
+  }
+  assert.deepEqual(p.calls(), []);
+});

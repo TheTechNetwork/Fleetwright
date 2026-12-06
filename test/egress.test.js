@@ -200,7 +200,7 @@ exit 0
     calls,
     /** The subnet a network was created with: its last create, the one podman
      * did not refuse. @param {string|undefined} name */
-    subnetOf: (name) => calls().findLast((c) => c.startsWith('network create') && c.endsWith(` ${name}`))?.split(' ')[4],
+    subnetOf: (name) => /--subnet (\S+)/.exec(calls().findLast((c) => c.startsWith('network create') && c.endsWith(` ${name}`)) ?? '')?.[1],
     /** @param {Partial<any>} patch @returns {any} */
     cfg: (patch = {}) => ({
       podmanBin: bin,
@@ -223,9 +223,12 @@ test('a first start creates the person\'s network and runs their own proxy on it
   assert.equal(r.proxy, '10.89.201.2:3128');
   const tag = ownerTag('eli@example.com');
   const calls = s.calls();
-  assert.ok(calls.includes(`network create --internal --subnet 10.89.201.0/24 ${r.network}`), calls.join('\n'));
-  // The shared proxy from before is taken off this person's network, so their own takes the address.
-  assert.ok(calls.includes(`network disconnect -f ${r.network} ${PROXY_CONTAINER}`), calls.join('\n'));
+  // INTERNAL AND WITHOUT DNS (D10): a resolver on an internal network asks
+  // the host's for any name a session gives it, which is a way out with no
+  // route at all.
+  assert.ok(calls.includes(`network create --internal --disable-dns --subnet 10.89.201.0/24 ${r.network}`), calls.join('\n'));
+  // A network made just now has nothing from before on it, so no shared proxy is asked off it.
+  assert.ok(!calls.some((c) => c.startsWith('network disconnect')), calls.join('\n'));
   const run = calls.find((c) => c.startsWith('run -d'));
   assert.ok(run, 'the proxy was started');
   assert.match(run, new RegExp(`--name ${proxyContainerFor('fleet:eli@example.com')} `));
@@ -319,6 +322,18 @@ test('the hosts an owner\'s engines reach go on their own proxy\'s list, and cha
   assert.equal(pypi.ok, true, pypi.message);
   assert.ok(has(allow('sam@example.com'), 'pypi.org'));
   assert.deepEqual([pypi.network, pypi.proxy], [sam.network, sam.proxy]);
+});
+
+// A PERSON WHOSE NETWORK IS FROM BEFORE their own proxy: the shared proxy that
+// sat on it at the address their sessions are told is taken off it, so their
+// own takes the address. Only then: a network made now never had it.
+test('a person’s network from before their own proxy has the shared proxy taken off it', async (t) => {
+  const net = `agent-egress-${ownerTag('eli@example.com')}`;
+  const s = stubPodman(t, { networks: { podman: '10.88.0.0/16', [net]: '10.89.201.0/24' } });
+  const r = await ensureEgress(s.cfg(), 'fleet:eli@example.com');
+  assert.equal(r.ok, true, r.message);
+  assert.ok(s.calls().includes(`network disconnect -f ${net} ${PROXY_CONTAINER}`), s.calls().join('\n'));
+  assert.ok(!s.calls().some((c) => c.startsWith('network create')), 'and it is not made again');
 });
 
 test('a box that already has the one shared network leaves it alone and counts past its subnet', async (t) => {
@@ -542,6 +557,40 @@ test('resuming a Codex session says its conversation was not resumed', async (t)
   assert.deepEqual([r.ok, r.message], [true, `Restarted "${name}" in ${s.dir} on Codex; its conversation was not resumed.`]);
   assert.equal(registry.get(name)?.detail, 'restarted on Codex; its conversation was not resumed');
   assert.ok(!(await launched(s, name)).includes('--resume'));
+});
+
+// WHAT A SESSION WAS LAUNCHED WITH ON THE INTERNET is on its record after every
+// launch, which is what its page on a phone says (docs/egress.md). A fresh
+// start writes it in the record's first upsert, which builds the record from a
+// named list (registry.js) and dropped anything not on it; a resume and a boot
+// restore write what the box gives now, over what an earlier launch had.
+test('a session’s record says what it was launched with on the internet, at a start, a resume and a boot restore', async (t) => {
+  const { Registry } = await import('../src/core/registry.js');
+  const { SessionManager } = await import('../src/core/sessions.js');
+  const { s, cfg } = engineBox(t, { sandboxEgress: 'allowlist' });
+  const registry = new Registry({ stateFile: path.join(s.dir, 'state.json'), spoolFile: path.join(s.dir, 'spool') });
+  const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
+  sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
+  const fresh = `a2n${process.pid}`;
+  const resumed = `a2r${process.pid}x`;
+  const restored = `a2b${process.pid}`;
+  const before = { status: 'stopped', cwd: s.dir, createdBy: 'fleet:eli@example.com', engines: [{ engine: 'codex' }], engineAt: 0, egress: 'open' };
+
+  const started = await sm.start({ name: fresh, actor: 'fleet:eli@example.com', engines: [{ engine: 'codex' }], task: 'look' });
+  assert.equal(started.ok, true, started.message);
+  assert.equal(registry.get(fresh)?.egress, 'allowlist');
+  // And the start's reply carries it, so the fleet has it before the next report.
+  assert.equal(/** @type {any} */ (started).session?.egress, 'allowlist');
+
+  registry.upsert(resumed, { ...before, uuid: '00000000-0000-4000-8000-000000000031' });
+  const r = await sm.resume({ name: resumed, actor: 'fleet:eli@example.com' });
+  assert.equal(r.ok, true, r.message);
+  assert.equal(registry.get(resumed)?.egress, 'allowlist');
+
+  registry.upsert(restored, { ...before, uuid: '00000000-0000-4000-8000-000000000032', resumeOnBoot: true });
+  await sm.restore();
+  assert.equal(registry.get(restored)?.status, 'running', registry.get(restored)?.detail ?? '');
+  assert.equal(registry.get(restored)?.egress, 'allowlist');
 });
 
 // A SESSION THAT WILL NOT BE BROUGHT BACK puts nothing on its owner's proxy:
