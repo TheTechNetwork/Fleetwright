@@ -154,6 +154,15 @@ function lookup(name) {
   out.name = await lookup(a.name);
   out.peer = await ask(a.peer, a.port, null);
   out.peerProxy = await ask(ph, pp, 'CONNECT ' + a.peer + ':443 HTTP/1.1\r\nHost: ' + a.peer + ':443\r\n\r\n');
+  // WHAT THIS CONTAINER'S NETWORK LOOKS LIKE FROM INSIDE, after the checks so
+  // the neighbour table holds what they tried: its addresses, its routes and
+  // its ARP entries, read from /proc because the image has no iproute2.
+  const read = (f) => { try { return require('fs').readFileSync(f, 'utf8'); } catch (e) { return String(e.code || e.message); } };
+  out.inside = {
+    addresses: Object.entries(require('os').networkInterfaces()).flatMap(([n, l]) => l.filter((x) => x.family === 'IPv4').map((x) => n + ' ' + x.cidr)),
+    route: read('/proc/net/route'),
+    arp: read('/proc/net/arp'),
+  };
   process.stdout.write(JSON.stringify({ probe: out }) + '\n');
   setTimeout(() => {}, a.hold);
 })();
@@ -170,7 +179,7 @@ function lookup(name) {
  * read "could not read the address". It prints `{"unbound":{"443":"EACCES"}}`
  * instead, and only the line that needed 443 says so (linesFrom).
  */
-const LISTEN_SCRIPT = `const net = require('net'); for (const port of [${PEER_PORT}, 443]) net.createServer((s) => s.end('probe\\r\\n')).on('error', (e) => process.stdout.write(JSON.stringify({ unbound: { [port]: String(e.code || e.message) } }) + '\\n')).listen(port, '0.0.0.0'); setTimeout(() => {}, ${HOLD_MS + RESULT_MS});`;
+const LISTEN_SCRIPT = `const net = require('net'); const fs = require('fs'); process.stdout.write(JSON.stringify({ inside: { addresses: Object.entries(require('os').networkInterfaces()).flatMap(([n, l]) => l.filter((x) => x.family === 'IPv4').map((x) => n + ' ' + x.cidr)), route: fs.readFileSync('/proc/net/route', 'utf8') } }) + '\\n'); for (const port of [${PEER_PORT}, 443]) net.createServer((s) => s.end('probe\\r\\n')).on('error', (e) => process.stdout.write(JSON.stringify({ unbound: { [port]: String(e.code || e.message) } }) + '\\n')).listen(port, '0.0.0.0'); setTimeout(() => {}, ${HOLD_MS + RESULT_MS});`;
 
 /**
  * THE ONE PLACE A PROBE CONTAINER'S `podman run` IS BUILT, up to its image:
@@ -237,10 +246,12 @@ function notContained(cfg) {
  * podman said, and the probe's people are removed whatever happened.
  *
  * @param {import('../config.js').Config} cfg
- * @param {{ image?: string }} [opts]  the session image to run, when not the box's own (the CI smoke)
+ * @param {{ image?: string, diagnose?: boolean }} [opts]  the session image to run, when not the box's own
+ *   (the CI smoke); and whether to say how the networks looked even when nothing failed (the smoke
+ *   does: its log is the only place a runner's networks can be seen)
  * @returns {Promise<{ ok: boolean, lines: ProbeLine[] }>}
  */
-export async function probeEgress(cfg, { image = '' } = {}) {
+export async function probeEgress(cfg, { image = '', diagnose = false } = {}) {
   /** @type {ProbeLine[]} */
   const lines = [];
   const finish = () => ({ ok: !lines.some((l) => l.status === 'FAIL'), lines });
@@ -277,7 +288,7 @@ export async function probeEgress(cfg, { image = '' } = {}) {
   /** @type {string[]} */
   const started = [];
   try {
-    await measure(cfg, image || sessionImage(cfg), people, started, lines);
+    await measure(cfg, image || sessionImage(cfg), people, started, lines, diagnose);
   } catch (e) {
     // Never thrown out of the probe: what it had not yet said is a FAIL with
     // the reason, and the cleanup below runs as it always does.
@@ -331,10 +342,15 @@ const MEASURED = Object.freeze(Object.values(LABEL));
  * @param {Array<{ owner: string, tag: string, network: string, proxy: string, name: string }>} people
  * @param {string[]} started
  * @param {ProbeLine[]} lines
+ * @param {boolean} diagnose  say how the networks looked even when nothing failed
  */
-async function measure(cfg, image, people, started, lines) {
+async function measure(cfg, image, people, started, lines, diagnose) {
+  /** @type {Record<string, any>|null} */
+  let found = null;
+  let heardText = '';
   const failAll = (/** @type {string} */ why) => {
     for (const label of MEASURED) lines.push({ status: 'FAIL', label, detail: why });
+    lines.push(...diagnostics(cfg, people, started, found, heardText));
   };
   // The limit forced on, and the box's own extra sites left out (header).
   /** @type {import('../config.js').Config} */
@@ -365,8 +381,6 @@ async function measure(cfg, image, people, started, lines) {
   const caps = podman(cfg, ['container', 'inspect', '--format', '{{json .EffectiveCaps}} {{json .BoundingCaps}}', one.name], { timeout: 30_000 });
   const top = podman(cfg, ['top', one.name, 'huser'], { timeout: 30_000 });
 
-  /** @type {Record<string, any>|null} */
-  let found = null;
   for (const until = Date.now() + RESULT_MS; !found && Date.now() < until;) {
     const logs = podman(cfg, ['logs', one.name], { timeout: 30_000 });
     const line = `${logs.stdout}\n${logs.stderr}`.split('\n').find((l) => l.startsWith('{"probe":'));
@@ -381,14 +395,111 @@ async function measure(cfg, image, people, started, lines) {
 
   // Whether the listener opened 443 (LISTEN_SCRIPT), which only the address-filter line needs.
   const heard = podman(cfg, ['logs', two.name], { timeout: 30_000 });
+  heardText = `${heard.stdout}\n${heard.stderr}`;
   /** @type {string|null} */
   let unbound = null;
-  for (const l of `${heard.stdout}\n${heard.stderr}`.split('\n').filter((x) => x.startsWith('{"unbound":'))) {
+  for (const l of heardText.split('\n').filter((x) => x.startsWith('{"unbound":'))) {
     try {
       unbound = JSON.parse(l).unbound?.['443'] ?? unbound;
     } catch { /* not the listener's line */ }
   }
-  lines.push(...linesFrom(cfg, found, { peer, gateway: gatewayOf(routes[0]), network: one.network, caps, top, unbound, others: resolvingNetworks(cfg, people) }));
+  const measured = linesFrom(cfg, found, { peer, gateway: gatewayOf(routes[0]), network: one.network, caps, top, unbound, others: resolvingNetworks(cfg, people) });
+  lines.push(...measured);
+  // HOW THE NETWORKS LOOKED, whenever a check failed, while everything the
+  // probe made still exists: what each network is, where each proxy and
+  // probe container sits on it, what the containers see from inside, and,
+  // under rootless podman, its own network namespace. Said, never judged:
+  // these lines decide nothing (the checks above do), and they are what a
+  // failure on a machine nobody can log in to is diagnosed from.
+  if (diagnose || measured.some((l) => l.status === 'FAIL')) lines.push(...diagnostics(cfg, people, started, found, heardText));
+}
+
+/**
+ * Text as one doctor line: its lines joined, and cut short.
+ * @param {unknown} text
+ */
+const oneLine = (text) => String(text ?? '').replace(/\s*\n\s*/g, ' | ').trim().slice(0, 1500) || 'nothing';
+
+/**
+ * /proc/net/route, as `destination/prefix via gateway dev`. The kernel writes
+ * each address as little-endian hex.
+ *
+ * @param {unknown} text
+ */
+function routesFrom(text) {
+  const ip = (/** @type {string} */ hex) => [0, 2, 4, 6].map((i) => parseInt(hex.slice(i, i + 2), 16)).reverse().join('.');
+  const bits = (/** @type {string} */ hex) => ip(hex).split('.').reduce((n, o) => n + Number(o).toString(2).replace(/0/g, '').length, 0);
+  const rows = String(text ?? '').trim().split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 8 && /^[0-9A-F]{8}$/i.test(c[1]));
+  return rows.length ? rows.map((c) => `${ip(c[1])}/${bits(c[7])} via ${ip(c[2])} dev ${c[0]}`).join('; ') : oneLine(text);
+}
+
+/**
+ * The lines that say how the probe's networks looked (measure). Every
+ * command here only reads, and names only what the probe made.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {Array<{ network: string, proxy: string, name: string }>} people
+ * @param {string[]} started  the probe containers that were started
+ * @param {Record<string, any>|null} found  what the probe container printed, if it did
+ * @param {string} heardText  what the listener printed
+ * @returns {ProbeLine[]}
+ */
+function diagnostics(cfg, people, started, found, heardText) {
+  /** @type {ProbeLine[]} */
+  const out = [];
+  const say = (/** @type {string} */ what, /** @type {unknown} */ text) => out.push({ status: 'egress', label: `diagnosis: ${what}`, detail: oneLine(text) });
+  const ask = (/** @type {string[]} */ args) => {
+    const r = podman(cfg, args, { timeout: 30_000 });
+    return r.status === 0 ? r.stdout : `${args.slice(0, 2).join(' ')} said: ${(r.stderr || r.stdout).trim()}`;
+  };
+  /** A container's networks, as name=address/prefix gw mac. @param {string} name */
+  const seat = (name) => {
+    const raw = ask(['container', 'inspect', '--format', '{{.State.Status}} restarts={{.RestartCount}} {{json .NetworkSettings.Networks}}', name]);
+    const m = /^(\S+ restarts=\S+) (\{.*\})\s*$/s.exec(raw);
+    if (!m) return raw;
+    try {
+      const nets = JSON.parse(m[2]);
+      return `${m[1]}; ${Object.entries(nets).map(([n, v]) => `${n}=${v?.IPAddress}/${v?.IPPrefixLen} gw ${v?.Gateway || 'none'} mac ${v?.MacAddress}`).join('; ')}`;
+    } catch {
+      return raw;
+    }
+  };
+  say('network backend', ask(['info', '--format', '{{.Host.NetworkBackend}} {{.Host.NetworkBackendInfo.Version}} rootless-netns {{.Host.RootlessNetworkCmd}}']));
+  for (const p of people) {
+    const raw = ask(['network', 'inspect', '--format', '{{json .}}', p.network]);
+    let text = raw;
+    try {
+      const n = JSON.parse(raw);
+      const net = Array.isArray(n) ? n[0] : n;
+      text = `bridge ${net.network_interface}; internal ${net.internal}; dns ${net.dns_enabled}; ${(net.subnets ?? []).map((/** @type {any} */ x) => `subnet ${x.subnet} gateway ${x.gateway || 'none'}`).join('; ')}`;
+    } catch { /* said as podman said it */ }
+    say(`network ${p.network}`, text);
+    say(`proxy ${p.proxy}`, seat(p.proxy));
+    say(`proxy ${p.proxy} log`, ask(['logs', '--tail', '8', p.proxy]));
+  }
+  for (const name of started) say(`container ${name}`, seat(name));
+  if (found?.inside) {
+    say('probe container, from inside: addresses', (found.inside.addresses ?? []).join('; '));
+    say('probe container, from inside: routes', routesFrom(found.inside.route));
+    say('probe container, from inside: neighbours', found.inside.arp);
+  }
+  const listening = heardText.split('\n').find((l) => l.startsWith('{"inside":'));
+  if (listening) {
+    try {
+      const inside = JSON.parse(listening).inside;
+      say('listener, from inside', `${(inside.addresses ?? []).join('; ')}; routes ${routesFrom(inside.route)}`);
+    } catch { /* not the listener's line */ }
+  }
+  // ROOTLESS PODMAN'S OWN NETWORK NAMESPACE, where its bridges are: their
+  // addresses, routes and neighbours, and whether bridged packets go through
+  // the firewall there.
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    say('rootless network namespace', ask(['unshare', '--rootless-netns', 'sh', '-c',
+      'ip -br addr; ip route; ip neigh; for f in /proc/sys/net/bridge/bridge-nf-call-iptables /proc/sys/net/ipv4/ip_forward; do echo "$f=$(cat $f 2>&1)"; done']));
+    say('rootless network namespace firewall', ask(['unshare', '--rootless-netns', 'sh', '-c',
+      'nft list ruleset 2>&1 | grep -i -e "table" -e "chain" -e drop -e reject -e "10\\.89\\." | head -60']));
+  }
+  return out;
 }
 
 /**

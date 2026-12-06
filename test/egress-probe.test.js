@@ -27,6 +27,12 @@ const ELI_NET = `agent-egress-${ownerTag(ELI)}`;
 
 /** What the probe container finds when the limit holds, as PROBE_SCRIPT prints it. */
 const HOLDS = Object.freeze({
+  // What the container sees of its own network, as PROBE_SCRIPT reads /proc.
+  inside: {
+    addresses: ['eth0 10.89.202.1/24'],
+    route: 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\neth0\t00CA590A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n',
+    arp: 'IP address HW type Flags HW address Mask Device\n10.89.202.2 0x1 0x0 00:00:00:00:00:00 * eth0\n',
+  },
   refused: { line: 'HTTP/1.0 403 Filtered' },
   needed: { code: 404 },
   plain: { line: 'HTTP/1.1 301 Moved Permanently' },
@@ -69,6 +75,10 @@ const last = args[args.length - 1];
 const after = (flag) => args[args.indexOf(flag) + 1];
 const [one, two] = args;
 if (one === 'version') done(0, '5.4.2\\n');
+if (one === 'network' && two === 'inspect' && after('--format') === '{{json .}}') {
+  const n = s.networks[last];
+  n ? done(0, JSON.stringify([{ name: last, network_interface: 'podman9', internal: true, dns_enabled: n.dns, subnets: [{ subnet: n.subnet }] }]) + '\\n') : done(125, '', 'Error: unable to find network ' + last + '\\n');
+}
 if (one === 'network' && two === 'inspect') s.networks[last] ? done(0, s.networks[last].subnet + ' \\n') : done(125, '', 'Error: unable to find network ' + last + '\\n');
 if (one === 'network' && two === 'create') {
   const subnet = after('--subnet');
@@ -85,6 +95,7 @@ if (one === 'container' && two === 'inspect') {
   const format = after('--format');
   if (format.includes('EffectiveCaps')) done(0, a.caps + '\\n');
   if (format.includes('IPAddress')) done(0, c.ip + '\\n');
+  if (format.includes('.NetworkSettings.Networks}}')) done(0, 'running restarts=0 ' + JSON.stringify({ [c.net]: { IPAddress: c.ip, IPPrefixLen: 24, Gateway: '', MacAddress: '0a:00:00:00:00:01' } }) + '\\n');
   done(0, 'true|' + c.label + '\\n');
 }
 if (one === 'run') {
@@ -94,7 +105,7 @@ if (one === 'run') {
   const label = args.includes('--label') ? after('--label').split('=')[1] : '';
   // What a proxy was started with, read as it was handed over: the probe removes the file after.
   const list = args.find((x) => x.endsWith(':/etc/tinyproxy/allow.list:ro'));
-  s.containers[name] = { label, ip: '10.89.' + (202 + Object.keys(s.containers).length) + '.10' };
+  s.containers[name] = { label, net: String(after('--network')).split(':')[0], ip: '10.89.' + (202 + Object.keys(s.containers).length) + '.10' };
   if (list) (s.allowed ??= {})[name] = fs.readFileSync(list.split(':')[0], 'utf8');
   done(0, 'c0ffee\\n');
 }
@@ -240,7 +251,8 @@ test('a probe container that does not start fails every check with podman’s re
   const p = recordingPodman(t, { failRun: 'Error: crun: setns: Operation not permitted' });
   const r = await probeEgress(p.cfg());
   assert.equal(r.ok, false);
-  assert.deepEqual(r.lines.slice(2).map((l) => l.status), [...LABELS.slice(0, -1).map(() => 'FAIL'), ' ok ']);
+  assert.deepEqual(r.lines.slice(2).filter((l) => l.status !== 'egress').map((l) => l.status), [...LABELS.slice(0, -1).map(() => 'FAIL'), ' ok ']);
+  assert.ok(r.lines.some((l) => l.label.startsWith('diagnosis: network ')), 'a failure says how the networks looked');
   assert.equal(r.lines[2].detail, 'the probe container did not start: Error: crun: setns: Operation not permitted');
   touchedNobody(p);
 });
@@ -322,4 +334,29 @@ test('on a machine that does not limit, the probe says it measures the limit, an
   assert.equal(formatProbeLine(r.lines[2]), 'egress  this machine is not limited, so the probe measures what the limit would give; its FLEETWRIGHT_SANDBOX_ARGS would be refused under it: -dP');
   const plain = await probeEgress(recordingPodman(t).cfg({ sandboxEgress: 'open' }));
   assert.equal(plain.lines[2].label, 'this machine is not limited, so the probe measures what the limit would give');
+});
+
+// HOW THE NETWORKS LOOKED, said whenever a check fails and whenever the CI
+// smoke asks, while the probe's networks and containers still exist: lines a
+// failure on a runner nobody can log in to is diagnosed from. They decide
+// nothing (status `egress`), and name only what the probe made.
+test('a failure says how the probe’s networks looked, and a probe that passed says nothing more unless asked', async (t) => {
+  const failing = recordingPodman(t, { found: { ...HOLDS, refused: { error: 'EHOSTUNREACH' } } });
+  const r = await probeEgress(failing.cfg());
+  const said = r.lines.filter((l) => l.label.startsWith('diagnosis: '));
+  assert.ok(said.length > 0);
+  assert.ok(said.every((l) => l.status === 'egress'), 'diagnostics decide nothing');
+  const by = Object.fromEntries(said.map((l) => [l.label.replace(/ agent-egress-[0-9a-f]{16}/, ' <net>').replace(/ agent-egress-proxy-[0-9a-f]{16}/, ' <proxy>'), l.detail]));
+  assert.match(String(by['diagnosis: network <net>']), /^bridge podman9; internal true; dns false; subnet 10\.89\.\d+\.0\/24 gateway none$/);
+  assert.match(String(by['diagnosis: proxy <proxy>']), /^running restarts=0; agent-egress-[0-9a-f]{16}=10\.89\.\d+\.10\/24 gw none mac 0a:00:00:00:00:01$/);
+  assert.equal(by['diagnosis: probe container, from inside: addresses'], 'eth0 10.89.202.1/24');
+  assert.equal(by['diagnosis: probe container, from inside: routes'], '10.89.202.0/24 via 0.0.0.0 dev eth0');
+  // Read the probe's own networks and containers only, as every other call does.
+  touchedNobody(failing);
+
+  const quiet = await probeEgress(recordingPodman(t).cfg());
+  assert.equal(quiet.lines.filter((l) => l.label.startsWith('diagnosis: ')).length, 0);
+  const asked = await probeEgress(recordingPodman(t).cfg(), { diagnose: true });
+  assert.equal(asked.ok, true);
+  assert.ok(asked.lines.some((l) => l.label.startsWith('diagnosis: ')));
 });

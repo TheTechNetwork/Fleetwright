@@ -49,7 +49,9 @@ const cfg = loadConfig({
 });
 let ok = false;
 try {
-  const probed = await probeEgress(cfg, { image });
+  // Every line of how the networks looked, failed or not: a runner's log is
+  // the only place its networks can be seen.
+  const probed = await probeEgress(cfg, { image, diagnose: true });
   for (const line of probed.lines) console.log(formatProbeLine(line));
   ok = probed.ok;
 } finally {
