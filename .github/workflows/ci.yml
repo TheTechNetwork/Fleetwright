@@ -90,7 +90,7 @@ jobs:
     name: test (node ${{ matrix.node }})
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ matrix.node }}
           # The only dependency is the TypeScript used to check the JSDoc, but
@@ -150,7 +150,7 @@ jobs:
           # nothing and passes — a lint that silently checks zero commits is
           # worse than no lint, because the green tick says it looked.
           fetch-depth: 0
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           # The current release, not the floor. These checks are about this
           # repository rather than about the range it supports, and the floor is
@@ -348,7 +348,7 @@ jobs:
     name: root-only tests (node ${{ matrix.node }})
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm

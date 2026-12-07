@@ -83,7 +83,7 @@ jobs:
           ref: ${{ needs.changes.outputs.base }}
           path: before
       # The machine image is built from a release, which the packager makes.
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: '26.14.0'
       - name: Build it at the merge base and at the head
