@@ -64,7 +64,7 @@ set -euo pipefail
 # writes that line, naming the commit it hashed. Until it has run the two
 # disagree and test/pin-homebrew-install.test.js is red.
 # renovate: datasource=github-digest depName=homebrew-install packageName=Homebrew/install branch=main
-HOMEBREW_INSTALL_COMMIT=e09ddecb4d4f4a3e776c00c62e010276133d1eed
+HOMEBREW_INSTALL_COMMIT=1ab2a262b99a9ad41ad610719358647902ede66a
 HOMEBREW_INSTALL_SHA256=34090c61925f5d5c4caca7f1f7089efac33056b1603b4d62b4671d8d22f28fb3 # install.sh at e09ddecb4d4f4a3e776c00c62e010276133d1eed
 
 # WHERE THE PAYLOAD IS — beside this script, unless told otherwise.
