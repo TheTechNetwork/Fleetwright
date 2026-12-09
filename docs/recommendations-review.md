@@ -162,6 +162,10 @@ from the phone afterwards.
 **Verdict.** Withdrawn as a plan; stands as an experiment with a clear pass
 condition and most of its parts on the shelf.
 
+[security.md](./security.md) SEC-CRED-2 now says so: provider refresh tokens
+never reach a session, and the Claude login's does, until this experiment
+closes it (G19).
+
 Sources: [Authentication](https://code.claude.com/docs/en/iam),
 [Remote Control](https://code.claude.com/docs/en/remote-control).
 
