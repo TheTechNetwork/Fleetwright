@@ -427,6 +427,15 @@ struct StartSheet: View {
         permission == "safe" || (permission == "dangerous" && bypassAllowed) ? permission : nil
     }
 
+    /// What the machine chosen under Where says its sessions reach, said
+    /// under the permission mode (EgressWords.startLine). Nil while the
+    /// fleet picks, since the machine is not known yet, and toward a new
+    /// machine or one from a hypervisor, which has said nothing (C-5).
+    private var internetLine: String? {
+        guard !host.isEmpty, let machine = offeredHosts.first(where: { $0.hostId == host }) else { return nil }
+        return EgressWords.startLine(machine.health?.egress, machine: machine.hostId)
+    }
+
     /// The chosen machine, when it has a setting of its own for its
     /// sessions' sessions, which narrows the grant's there (U7b).
     private var machineWithOwnSpawn: String? {
@@ -864,9 +873,18 @@ struct StartSheet: View {
                 } header: {
                     SectionHead("Permissions")
                 } footer: {
-                    Text(permissionLine)
-                        .fleetType(.label)
-                        .foregroundStyle(Design.Palette.inkDim)
+                    VStack(alignment: .leading, spacing: Design.Space.hair) {
+                        Text(permissionLine)
+                        // WHAT IT WILL REACH ON THE INTERNET, beside how it
+                        // runs, once a machine is chosen (Egress.swift).
+                        if let internet = internetLine {
+                            Text(internet)
+                                .animation(Design.Motion.change, value: internet)
+                        }
+                    }
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
 
                 // OTHER SESSIONS, after Permissions because the mode chosen
