@@ -134,6 +134,20 @@
             ],
             "description": "Protocol 26: the session that started this one, as `<machine>/<name>`; `null` for a session no session started."
           },
+          "egress": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "allowlist",
+              "observe",
+              "open",
+              "none",
+              null
+            ],
+            "description": "What this session started with on the internet, in the words of its machine's `egress`, and kept until it restarts: a session started before its machine was limited, or opened, says so here while the machine says what new ones get. `null` is Unknown: a machine too old to say, or a word this coordinator does not know."
+          },
           "hostId": {
             "type": [
               "string",
@@ -418,6 +432,46 @@
                   "null"
                 ],
                 "description": "Protocol 26: what this machine's admins set for sessions started by sessions that land on it, as an engines line like a member's (`claude-code,codex=<model>`), which wins there over the fleet's setting (`GET /api/spawning`). An empty string is not set here, so the fleet's applies. `null` is cannot tell: a machine older than 26, or one that cannot read its own setting, and a session started by a session is never placed on one. Set by its admins with `boxengines`."
+              },
+              "egress": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "allowlist",
+                  "observe",
+                  "open",
+                  "none",
+                  null
+                ],
+                "description": "What this machine's sessions start with on the internet: `allowlist`, each reaches only the sites allowed for it, through its person's proxy; `observe`, through that proxy with nothing refused yet; `open`, any site; `none`, no container, so nothing on the machine limits a session (the sandbox off, or macOS). `null` is Unknown, never open: a machine too old to say, which the phones ask to be updated. A word this coordinator does not know is null (docs/egress.md)."
+              },
+              "egressSource": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "env",
+                  "admins",
+                  "default",
+                  null
+                ],
+                "description": "Where `egress` came from: the machine's own configuration (`FLEETWRIGHT_SANDBOX_EGRESS`), its admins' setting, or the release's default. `null` where the machine has not said."
+              },
+              "egressWhy": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "docker",
+                  "args",
+                  "machines",
+                  null
+                ],
+                "description": "Beside an `open` nobody chose, why: `docker`, the machine runs its containers with docker and the limit needs podman; `args`, its `FLEETWRIGHT_SANDBOX_ARGS` give sessions network access of their own and its operator allowed that; `machines`, reserved. `null` beside anything else, and where the machine has not said."
               },
               "engineSignins": {
                 "type": "array",
