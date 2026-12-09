@@ -94,5 +94,5 @@ test('a stop discards the container and keeps nothing, as a stop always has', (t
   assert.equal(stopped.ok, true, stopped.message);
   assert.ok(b.removed(), 'a container that runs without --rm is removed by the stop');
   assert.equal(existsSync(lastOutputPath(b.cfg, 'asked')), false);
-  assert.match(b.calls(), /^rm -f agent-asked$/m);
+  assert.match(b.calls(), /^rm -f --depend agent-asked$/m);
 });

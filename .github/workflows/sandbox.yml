@@ -560,6 +560,29 @@ jobs:
           done
           echo "--- Codex ran a command in its own sandbox, in both namespaces ---"
 
+      # A SESSION'S PORT, REACHED AS THE HUB REACHES IT: a helper container
+      # from this image, joined to a listener's network namespace under
+      # `--userns=nomap`, started by the hub's own code (session-port.js)
+      # through scripts/runtime-smoke.mjs, which says what else it checks and
+      # that it makes and removes only containers of its own. The only proof
+      # that Podman takes that line; every test of it records podman instead.
+      # The hub's Node, because the script is the hub's code.
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '26.14.0'
+      - name: A session's port is reached from a helper container, never by exec into the session
+        timeout-minutes: 10
+        env:
+          FLEETWRIGHT_SANDBOX_IMAGE: localhost/fleetwright-session:engines-smoke
+        run: |
+          set -eu
+          set +e
+          out=$(node scripts/runtime-smoke.mjs --runtime crun --only port --limits-if-granted 2>&1); rc=$?
+          set -e
+          printf '%s\n' "$out"
+          { printf '### A session port through a helper container (crun, %s)\n\n' "${{ matrix.arch }}"; printf '%s\n' "$out" | sed 's/^/    /'; } >> "$GITHUB_STEP_SUMMARY"
+          test "$rc" = 0 || { echo "a session's port could not be reached through a helper under rootless Podman"; exit 1; }
+
       # A SESSION THAT ASKS FIRST, ASKED OF THE REAL OPENCODE. In such a
       # session the runner writes OpenCode's machine settings and starts it
       # reading no project's (sandbox/engine.mjs, askFirst). The first was

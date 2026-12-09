@@ -15,8 +15,8 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import tls from 'node:tls';
 import http from 'node:http';
-import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -24,7 +24,8 @@ import { CoordinatorCore } from '../src/fleet/coordinator/core.js';
 import { Browses, BROWSE_MAX_STREAMS, MAX_BROWSES_EACH, browseTarget } from '../src/fleet/coordinator/browse.js';
 import { browseShape } from '../src/fleet/coordinator/registry.js';
 import { BrowseCarrier, BROWSE_WINDOW, decideBrowse, isPublicAddress, parseBrowseHosts, plainAddress } from '../src/fleet/host/browse.js';
-import { answerSessionPort, DIAL_SCRIPT, isSessionPortUpgrade } from '../src/core/session-port.js';
+import { answerSessionPort, DIAL_SCRIPT, isSessionPortUpgrade, MAX_PORTS_PER_SESSION } from '../src/core/session-port.js';
+import { retireSandboxContainer, stopSandboxContainer } from '../src/core/podman.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
 import { loadSidecarConfig, validateSidecarConfig } from '../src/fleet/host/config.js';
 
@@ -434,13 +435,88 @@ test('a box’s settings: a bad entry or a web switch that is not on or off stop
 // --- the hub's door into a session --------------------------------------------
 
 /**
- * A hub that answers only the session-port upgrade, with the real handler,
- * whose `podman exec` is Node on this machine running the same script the
- * container would.
+ * The podman the hub runs, recording every call. `agent-web` is a container
+ * made from `sha256:feed`, running while `running` is there and removed by
+ * `rm` (refused, while `dependent` is there, unless `--depend` is asked).
+ * `run` is a helper: it runs what follows the image with this machine's
+ * Node, which is the script the helper's `node` runs, except into port 9,
+ * where it runs a dial that never answers and ignores everything but a kill,
+ * as a helper's first process does. `rm` kills a helper by name, as podman's
+ * `rm -f -t 0` does. `ps` answers whatever was left in `listed`.
+ *
+ * @param {import('node:test').TestContext} t
  */
-async function hub({ contained = true, record = /** @type {(n: string) => any} */ ((n) => (n === 'web' ? { status: 'running', createdBy: `fleet:${OWNER}` } : undefined)) } = {}) {
-  /** @type {Array<[string, number]>} */
-  const execs = [];
+function recordingPodman(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'session-port-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'podman');
+  const log = path.join(dir, 'calls');
+  const at = (/** @type {string} */ f) => JSON.stringify(path.join(dir, f));
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+echo "$*" >> ${JSON.stringify(log)}
+for last; do :; done
+case "$1" in
+  container|inspect)
+    [ "$last" = agent-web ] && [ ! -e ${at('removed')} ] || { echo "Error: no such container $last" >&2; exit 125; }
+    if [ -e ${at('running')} ]; then echo "true sha256:feed"; else echo "false sha256:feed"; fi
+    exit 0 ;;
+  run)
+    prev=""; name=""
+    for a; do [ "$prev" = --name ] && name=$a; prev=$a; done
+    echo $$ > "${dir}/h-$name"
+    while [ "$1" != --entrypoint ]; do shift; done
+    shift 3
+    [ "$last" = 9 ] && exec ${JSON.stringify(process.execPath)} -e 'process.stdin.resume(); setInterval(() => {}, 1000)'
+    exec ${JSON.stringify(process.execPath)} "$@" ;;
+  rm)
+    for a; do [ -f "${dir}/h-$a" ] && kill -9 "$(cat "${dir}/h-$a")" 2>/dev/null; done
+    if [ "$last" = agent-web ]; then
+      case " $* " in *" --depend "*) ;; *) [ -e ${at('dependent')} ] && { echo "Error: container agent-web has dependent containers which must be removed before it" >&2; exit 125; } ;; esac
+      touch ${at('removed')}
+    fi
+    exit 0 ;;
+  ps) [ -e ${at('listed')} ] && cat ${at('listed')}; exit 0 ;;
+  logs) echo "it printed this"; exit 0 ;;
+esac
+exit 0
+`,
+    { mode: 0o755 },
+  );
+  writeFileSync(path.join(dir, 'running'), '');
+  const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []);
+  return {
+    cfg: /** @type {any} */ ({ podmanBin: bin, stateDir: dir, sandboxUserns: 'nomap', sandboxMemory: '8g', sandboxPidsLimit: '512' }),
+    calls,
+    /** The helpers started, by name, in order. */
+    helpers: () => calls().filter((c) => c.startsWith('run ')).map((c) => String(c.match(/--name (\S+)/)?.[1])),
+    /** @param {string} helper */
+    running: (helper) => {
+      try {
+        process.kill(Number(readFileSync(path.join(dir, `h-${helper}`), 'utf8')), 0);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    stop: () => rmSync(path.join(dir, 'running')),
+    removed: () => existsSync(path.join(dir, 'removed')),
+    /** A helper a dial started after the stop read the list. */
+    dependent: () => writeFileSync(path.join(dir, 'dependent'), ''),
+    /** @param {string[]} names */
+    leave: (names) => writeFileSync(path.join(dir, 'listed'), `${names.join('\n')}\n`),
+  };
+}
+
+/**
+ * A hub that answers only the session-port upgrade, with the real handler
+ * and a podman that records what it is asked.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function hub(t, { contained = true, cfg = /** @type {any} */ (null), record = /** @type {(n: string) => any} */ ((n) => (n === 'web' ? { status: 'running', createdBy: `fleet:${OWNER}` } : undefined)) } = {}) {
+  const podman = recordingPodman(t);
   const server = http.createServer((_req, res) => res.end());
   server.on('upgrade', (req, socket, head) => {
     if (!isSessionPortUpgrade(req)) return void socket.destroy();
@@ -449,20 +525,23 @@ async function hub({ contained = true, record = /** @type {(n: string) => any} *
       principal: bearer === 'Bearer sidecar-token' ? 'sidecar' : null,
       contained,
       record,
-      exec: (session, port) => {
-        execs.push([session, port]);
-        return spawn(process.execPath, ['-e', DIAL_SCRIPT, String(port)], { stdio: ['pipe', 'pipe', 'pipe'] });
-      },
+      cfg: { ...podman.cfg, ...cfg },
     });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', () => r(null)));
   const port = /** @type {any} */ (server.address()).port;
-  return { execs, client: (token = 'sidecar-token') => new HubClient({ baseUrl: `http://127.0.0.1:${port}`, token }), close: () => new Promise((r) => server.close(() => r(null))) };
+  return { podman, port, client: (token = 'sidecar-token') => new HubClient({ baseUrl: `http://127.0.0.1:${port}`, token }), close: () => new Promise((r) => server.close(() => r(null))) };
 }
 
-test('the hub opens a session’s port for the sidecar, and says why when it will not', async () => {
+/** @param {() => boolean} test @param {number} ms */
+async function until(test, ms) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 25))) if (test()) return true;
+  return test();
+}
+
+test('the hub opens a session’s port for the sidecar, and says why when it will not', async (t) => {
   const server = await standIn((heard) => `inside: ${heard}`);
-  const h = await hub();
+  const h = await hub(t);
   try {
     const opened = await h.client().dialSessionPort('web', server.port, OWNER);
     assert.equal(opened.ok, true, /** @type {any} */ (opened).text);
@@ -474,7 +553,7 @@ test('the hub opens a session’s port for the sidecar, and says why when it wil
       wire.on('end', () => r(all));
     });
     assert.equal(back, 'inside: ping');
-    assert.deepEqual(h.execs, [['web', server.port]]);
+    assert.equal(h.podman.helpers().length, 1);
 
     // NOTHING LISTENING is an answer with a sentence.
     const free = await new Promise((r) => {
@@ -488,24 +567,152 @@ test('the hub opens a session’s port for the sidecar, and says why when it wil
     assert.match(/** @type {any} */ (none).text, new RegExp(`Nothing is listening on port ${free} in web`));
 
     // Not theirs, no token, no such session: refused before anything runs.
-    const before = h.execs.length;
+    const before = h.podman.calls().length;
     assert.match(/** @type {any} */ (await h.client().dialSessionPort('web', server.port, OTHER)).text, /no session of yours called web/);
     assert.match(/** @type {any} */ (await h.client('wrong').dialSessionPort('web', server.port, OWNER)).text, /sidecar/);
     assert.match(/** @type {any} */ (await h.client().dialSessionPort('nope', server.port, OWNER)).text, /no session of yours called nope/);
     assert.match(/** @type {any} */ (await h.client().dialSessionPort('../etc', server.port, OWNER)).text, /Say which session/);
-    assert.equal(h.execs.length, before);
+    assert.equal(h.podman.calls().length, before);
   } finally {
     await h.close();
     await server.close();
   }
   // A box that runs its sessions as plain panes opens none of their ports.
-  const loose = await hub({ contained: false });
+  const loose = await hub(t, { contained: false });
   try {
     assert.match(/** @type {any} */ (await loose.client().dialSessionPort('web', 3000, OWNER)).text, /does not run sessions in containers/);
-    assert.equal(loose.execs.length, 0);
+    assert.deepEqual(loose.podman.calls(), []);
   } finally {
     await loose.close();
   }
+});
+
+// SEC-SESSION-7: nothing is run from a session's container. The regression is
+// a return to `podman exec`, which ran the session's own `node`.
+test('a session’s port is reached from a container of its own, made from the session’s image and joined only to its network', async (t) => {
+  const server = await standIn((heard) => `inside: ${heard}`);
+  const h = await hub(t);
+  try {
+    const opened = await h.client().dialSessionPort('web', server.port, OWNER);
+    assert.equal(opened.ok, true, /** @type {any} */ (opened).text);
+    /** @type {any} */ (opened).wire.end('ping');
+    await new Promise((r) => /** @type {any} */ (opened).wire.resume().on('close', r));
+
+    const calls = h.podman.calls();
+    assert.ok(!calls.some((c) => c.startsWith('exec')), calls.join('\n'));
+    const run = String(calls.find((c) => c.startsWith('run ')));
+    assert.match(run, /^run --rm -i --name agent-web\.port-[0-9a-f]{8} /);
+    for (const flag of ['--pull=never', '--userns=nomap', '--network container:agent-web', '--read-only', '--cap-drop=all', '--security-opt=no-new-privileges', '--pids-limit=16', '--memory=128m', '--stop-timeout=0', '--log-driver=none']) {
+      assert.ok(run.includes(` ${flag} `), `${flag} missing from: ${run.slice(0, 300)}`);
+    }
+    assert.ok(run.includes(` --entrypoint ["/usr/bin/tini","--","node"] sha256:feed -e ${DIAL_SCRIPT} ${server.port}`), 'the image’s own tini and node, from the image the session runs');
+    assert.doesNotMatch(run, / (-v|--volume|--mount|--runtime|--privileged)[ =]/);
+    assert.equal(run.match(/--network /g)?.length, 1);
+
+    // ENDED BEFORE THE RECORD SAYS SO: podman would start the session again
+    // to give a helper its network, so nothing is started.
+    h.podman.stop();
+    const ended = await h.client().dialSessionPort('web', server.port, OWNER);
+    assert.match(/** @type {any} */ (ended).text, /web is not running/);
+    assert.equal(h.podman.helpers().length, 1);
+  } finally {
+    await h.close();
+  }
+
+  // STOPPED WHILE PODMAN WAS ASKED: a stop runs whole while the hub waits,
+  // and the record it leaves is read again before anything is started.
+  let asked = 0;
+  const racing = await hub(t, { record: () => ({ status: asked++ === 0 ? 'running' : 'stopped', createdBy: `fleet:${OWNER}` }) });
+  try {
+    assert.match(/** @type {any} */ (await racing.client().dialSessionPort('web', server.port, OWNER)).text, /web is not running/);
+    assert.ok(racing.podman.calls().some((c) => c.startsWith('container inspect')), 'refused before podman was asked');
+    assert.deepEqual(racing.podman.helpers(), []);
+  } finally {
+    await racing.close();
+  }
+
+  // A box whose podman cannot limit its sessions for it runs them with no
+  // limit, and a helper given one there would be refused every time.
+  const loose = await hub(t, { cfg: { sandboxMemory: '', sandboxPidsLimit: '' } });
+  try {
+    const opened = await loose.client().dialSessionPort('web', server.port, OWNER);
+    assert.equal(opened.ok, true, /** @type {any} */ (opened).text);
+    /** @type {any} */ (opened).wire.end('ping');
+    await new Promise((r) => /** @type {any} */ (opened).wire.resume().on('close', r));
+    assert.doesNotMatch(String(loose.podman.calls().find((c) => c.startsWith('run '))), /--memory|--pids-limit/);
+  } finally {
+    await loose.close();
+    await server.close();
+  }
+});
+
+// THE REVIEW'S 90 HELPERS against a bound of 64: a session's server that
+// holds a connection the caller has ended kept its helper running, after the
+// hub had ended only its own `podman run`, and the place it had was given to
+// the next one.
+test('a helper whose caller has gone is removed by name, and holds its place until it has', async (t) => {
+  /** @type {net.Socket[]} */
+  const held = [];
+  // It takes the caller's end and never closes, and keeps talking, so the hub
+  // learns the caller has gone when it next writes to it.
+  const holder = net.createServer({ allowHalfOpen: true }, (s) => {
+    held.push(s);
+    s.on('error', () => {});
+    const talk = setInterval(() => s.write('x'), 200);
+    s.on('close', () => clearInterval(talk));
+  });
+  await new Promise((r) => holder.listen(0, '127.0.0.1', () => r(null)));
+  const port = /** @type {any} */ (holder.address()).port;
+  const h = await hub(t);
+  /** @type {any[]} */
+  const wires = [];
+  try {
+    for (let i = 0; i < MAX_PORTS_PER_SESSION; i++) {
+      const opened = /** @type {any} */ (await h.client().dialSessionPort('web', port, OWNER));
+      assert.equal(opened.ok, true, opened.text);
+      wires.push(opened.wire);
+    }
+    const full = /** @type {any} */ (await h.client().dialSessionPort('web', port, OWNER));
+    assert.equal(full.text, `web already has ${MAX_PORTS_PER_SESSION} connections open into it.`);
+
+    // The caller goes; the server does not, so neither does the helper by itself.
+    const [first] = h.podman.helpers();
+    wires[0].destroy();
+    assert.match(/** @type {any} */ (await h.client().dialSessionPort('web', port, OWNER)).text, /already has 16 connections/, 'its place is kept while it runs');
+    assert.ok(await until(() => !h.podman.running(first), 5_000), 'the helper was left running');
+    assert.ok(h.podman.calls().includes(`rm -f -i -t 0 ${first}`), h.podman.calls().filter((c) => c.startsWith('rm')).join('\n'));
+    assert.ok(await until(() => h.podman.calls().filter((c) => c.startsWith('run ')).length === MAX_PORTS_PER_SESSION, 100));
+    const again = /** @type {any} */ (await h.client().dialSessionPort('web', port, OWNER));
+    assert.equal(again.ok, true, again.text);
+    wires.push(again.wire);
+    for (const w of wires) w.destroy();
+    const all = h.podman.helpers();
+    assert.ok(await until(() => all.every((n) => !h.podman.running(n)), 8_000), 'helpers were left running');
+  } finally {
+    for (const w of wires) w.destroy();
+    for (const s of held) s.destroy();
+    holder.close();
+    await h.close();
+  }
+});
+
+test('a helper left behind goes before the session’s container, and nothing of another session’s goes with it', async (t) => {
+  for (const [how, remove] of /** @type {const} */ ([['stop', stopSandboxContainer], ['retire', retireSandboxContainer]])) {
+    const p = recordingPodman(t);
+    // Podman reads the filter as a pattern: `agent-web-port-1`, the container
+    // of a session called web-port-1, matches it too.
+    p.leave(['agent-web.port-4242aaaa', 'agent-web-port-1']);
+    assert.equal(remove(p.cfg, 'web'), true, how);
+    const removed = p.calls().filter((c) => c.startsWith('rm '));
+    assert.deepEqual(removed, ['rm -f -t 0 agent-web.port-4242aaaa', 'rm -f --depend agent-web'], how);
+    assert.ok(p.removed(), how);
+  }
+  // A helper started after the list was read: podman refuses the session's
+  // container for it unless its dependents go too.
+  const p = recordingPodman(t);
+  p.dependent();
+  stopSandboxContainer(p.cfg, 'web');
+  assert.ok(p.removed(), 'the session’s container was left for a helper the list did not show');
 });
 
 // --- what the review found ---------------------------------------------------
@@ -644,37 +851,20 @@ test('the coordinator carries an acknowledgement only for an open stream, and on
   b.close(id, 'done');
 });
 
-test('a caller that leaves before the connection inside is made leaves nothing running', async () => {
-  // Nothing listens, and the dial is made to wait: the caller goes first.
-  /** @type {import('node:child_process').ChildProcess|null} */
-  let child = null;
-  const server = http.createServer((_req, res) => res.end());
-  server.on('upgrade', (req, socket, head) => {
-    answerSessionPort(req, socket, head, {
-      principal: 'sidecar',
-      contained: true,
-      record: () => ({ status: 'running', createdBy: `fleet:${OWNER}` }),
-      // A dial that would never answer on its own: it waits on stdin.
-      exec: () => {
-        child = spawn(process.execPath, ['-e', 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));'], { stdio: ['pipe', 'pipe', 'pipe'] });
-        return /** @type {any} */ (child);
-      },
-    });
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', () => r(null)));
+test('a caller that leaves before the connection inside is made leaves nothing running', async (t) => {
+  // Port 9 is a dial that never answers and ignores its stdin's end.
+  const h = await hub(t);
+  const raw = net.connect({ host: '127.0.0.1', port: h.port });
   try {
-    const port = /** @type {any} */ (server.address()).port;
-    const raw = net.connect({ host: '127.0.0.1', port });
     raw.on('error', () => {});
-    raw.write(`GET /api/session-port?name=web&port=3000&owner=${OWNER} HTTP/1.1\r\nhost: x\r\nconnection: Upgrade\r\nupgrade: fleetwright-port\r\n\r\n`);
-    for (let i = 0; i < 50 && !child; i++) await new Promise((r) => setTimeout(r, 10));
-    assert.ok(child, 'the dial never started');
-    const exited = new Promise((r) => /** @type {any} */ (child).once('exit', r));
+    raw.write(`GET /api/session-port?name=web&port=9&owner=${OWNER} HTTP/1.1\r\nhost: x\r\nauthorization: Bearer sidecar-token\r\nconnection: Upgrade\r\nupgrade: fleetwright-port\r\n\r\n`);
+    assert.ok(await until(() => h.podman.helpers().length === 1 && h.podman.running(h.podman.helpers()[0]), 3_000), 'the dial never started');
+    const [helper] = h.podman.helpers();
     raw.resetAndDestroy();
-    // Its stdin is ended at once, so it goes well inside the grace period.
-    const how = await Promise.race([exited.then(() => 'exited'), new Promise((r) => setTimeout(() => r('still running'), 1500))]);
-    assert.equal(how, 'exited');
+    assert.ok(await until(() => !h.podman.running(helper), 5_000), 'the helper was left running');
+    assert.ok(h.podman.calls().includes(`rm -f -i -t 0 ${helper}`));
   } finally {
-    await new Promise((r) => server.close(() => r(null)));
+    raw.destroy();
+    await h.close();
   }
 });
