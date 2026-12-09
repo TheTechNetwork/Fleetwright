@@ -187,7 +187,7 @@ RUN if [ "$WITH_ENGINES" = "1" ]; then \
 # each one for real.
 #
 # renovate: datasource=npm depName=@openai/codex
-ARG CODEX_VERSION=0.172.0
+ARG CODEX_VERSION=0.174.0
 # renovate: datasource=npm depName=opencode-ai
 ARG OPENCODE_VERSION=1.19.6
 RUN if [ "$WITH_ENGINES" = "1" ]; then \
