@@ -1239,6 +1239,11 @@ on, and each child holds the same bound as its parent. A session nobody
 let start sessions is answered that it was not, by its hook socket, which
 judges by the session's record and not by anything it says.
 
+**A session that rewrites its own container gains nothing from the hub by
+it.** No hub action runs a program from a session's container: a phone's page
+into one of its ports is carried by a helper container made from the image,
+not by anything the session could have replaced (SEC-SESSION-7).
+
 ### 4.5 Stolen phone
 
 **Bound:** the member's full authority until the credential is revoked. If the
@@ -1525,7 +1530,9 @@ into one port of one session's container, for a phone's page through the box
 refuses a box whose sessions are not contained (on such a box a session's
 `localhost` is the box's own), and opens only a running session the hub's own
 record says the named person started. The container is derived from the
-session name, never taken from the caller (`src/core/session-port.js`).
+session name, never taken from the caller (`src/core/session-port.js`). The
+connection inside is made by a helper container the hub starts, never by a
+program in the session's container (SEC-SESSION-7).
 
 ---
 
@@ -1726,6 +1733,36 @@ seen, and a box whose service runs as root falls back to `host`, where container
 root IS that uid.
 *Falsify:* read `/proc/<pid>/uid_map` of a session from the host: a line
 `0 <service uid> 1` means container root is the service user.
+
+**SEC-SESSION-7** — No hub action runs a program from a session's container. A
+session's port is reached by a helper container started from the image,
+joined to the session's network namespace and nothing else; nothing `podman
+exec`s into a session. The image is the one the session's container was made
+from, never pulled; a helper does not outlive its connection, and none is
+started for a session whose container is not running. It was a `podman exec`,
+which ran the session's own `node` from a root filesystem the session can
+write, so a session that replaced it was handed every connection a phone made
+into it; exec is also the path runtime escapes have come through, and under a
+runtime that gives a session a virtual machine an exec'd process runs outside
+it. The helper has a read-only root, no capabilities, no new privileges,
+nothing mounted, the session's user namespace, tini in front of `node`, and no
+log ([browse.md](./browse.md), "A session's port has more checks").
+*Falsify:* `session-port.js` `dialArgv` and `answerSessionPort`;
+`test/browse.test.js`: the recorded podman line (a `run` with
+`--network container:`, never an `exec`), a helper whose caller has gone
+removed by name and counted until it is, a caller that leaves before the
+connection inside is made, a stop that lands while podman is asked starting no
+helper, and a stop that removes a dependent the list did not show;
+`scripts/runtime-smoke.mjs --only port` in `sandbox.yml`, the one check
+against real Podman.
+*Open:* a session that ends by itself between podman's answer and the
+helper's start can be started again by podman, since the record still says
+running until the next reconcile. Joining a helper by the namespace's path,
+which podman records no dependency for, would close it; the smoke's
+namespace-path line says whether that works and is the evidence for doing it.
+And a helper podman refuses to remove ten times keeps its place in the box's
+64 (and its session's 16) until the hub restarts: a place held by a helper
+that may still be running is the bound doing its job.
 
 ---
 
@@ -2443,6 +2480,7 @@ a `secret`-typed param appears in `SECRET_FROM`.
 | SEC-SESSION-3 | Not isolation between distrusting users on one host |
 | SEC-SESSION-4 | Egress is open; say so wherever containment is claimed |
 | SEC-SESSION-5 | (Measured in a lab) rootless maps escape to an unprivileged user |
+| SEC-SESSION-7 | No hub action runs a program from a session's container; its port is reached by a helper from the image |
 | SEC-CRED-1 | Coordinator holds no secret that derives a session credential |
 | SEC-CRED-2 | Refresh tokens never reach a session |
 | SEC-CRED-3 | Credential files 0600/0700, re-checked on load |

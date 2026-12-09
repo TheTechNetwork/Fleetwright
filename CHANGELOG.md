@@ -16,6 +16,11 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **A session's port opened from a phone no longer runs anything inside the
+  session.** The machine reaches it from a container of its own, made from the
+  session image and joined only to the session's network, instead of running a
+  program in the session's container. Nothing changes on a phone.
+
 - **Both phones and the console are on one design, and only what is asking
   you is a card.** A session with a question up, a machine that needs a look
   or has stopped reporting, an approval waiting on you: those are cards.
