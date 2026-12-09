@@ -21,37 +21,131 @@
 // months ago and nobody re-read.
 
 /**
+ * The spellings a boolean flag is on in, as podman's flag parser takes them
+ * (pflag, through Go's strconv.ParseBool): `--flag` alone, or `--flag=` one of
+ * these. `--privileged=true` is `--privileged`, and a check that knew only
+ * the bare form passed it (review of R1-H); `--privileged=false` is not.
+ */
+const TRUE_WORDS = new Set(['1', 't', 'T', 'TRUE', 'true', 'True']);
+
+/** Is this argument the boolean flag `name`, set on? @param {string} arg @param {string} name */
+function flagOn(arg, name) {
+  if (arg === name) return true;
+  return arg.startsWith(`${name}=`) && TRUE_WORDS.has(arg.slice(name.length + 1));
+}
+
+/**
+ * The capabilities a `--cap-add` value names, as podman reads it: a CSV
+ * record (a string slice flag, so quotes are stripped and commas separate),
+ * each name case-insensitive with or without `CAP_`. Upper case, without the
+ * prefix. One reading for both lists below, because two had drifted:
+ * `--cap-add=sys_admin,chown` and `--cap-add=CAP_SYS_ADMIN` passed the
+ * containment check, and `--cap-add='"NET_ADMIN"'` the limit's.
+ *
+ * @param {string} value
+ * @returns {string[]}
+ */
+export function capsNamed(value) {
+  /** @type {string[]} */
+  const out = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (quoted) {
+      if (c === '"' && value[i + 1] === '"') { field += '"'; i++; }
+      else if (c === '"') quoted = false;
+      else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') { out.push(field); field = ''; }
+    else field += c;
+  }
+  out.push(field);
+  return out.map((f) => f.trim().toUpperCase().replace(/^CAP_/, '')).filter(Boolean);
+}
+
+/** Does this `--cap-add` (either spelling) add one of `caps`? @param {string} a @param {string|undefined} next @param {string[]} caps */
+const addsCap = (a, next, caps) => /^--cap-add(=|$)/.test(a) && capsNamed(val(a, next) ?? '').some((c) => caps.includes(c));
+
+/**
+ * The short flags of `podman run` a cluster may hold, as its flag parser
+ * reads one (pflag): `-dP`, `-itP` and `-tp2222:22` are `-d -P`, `-i -t -P`
+ * and `-t -p 2222:22`. Booleans go on; the first flag that takes a value
+ * takes the rest of the token (after an `=`, if one follows it) or, when
+ * there is no rest, the next argument, and ends the cluster. A letter that is
+ * neither is not read at all, so a token this does not know is never taken
+ * for one it does (review of R1-H: `-dP` published every port unflagged).
+ */
+const SHORT_BOOLEANS = new Set(['d', 'i', 't', 'q', 'P']);
+const SHORT_VALUED = new Set(['a', 'c', 'e', 'h', 'l', 'm', 'p', 'u', 'v', 'w']);
+
+/**
+ * A single-dash cluster of short flags, read: the booleans it sets, and the
+ * flag that takes a value with that value and whether it came from the next
+ * argument. Null for a long option or a letter this does not know.
+ *
+ * @param {string} a @param {string|undefined} next
+ * @returns {{ on: Set<string>, flag: string|null, value: string|undefined, fromNext: boolean }|null}
+ */
+function shortFlags(a, next) {
+  if (!/^-[A-Za-z]/.test(a)) return null;
+  const on = new Set();
+  for (let i = 1; i < a.length; i++) {
+    const c = a[i];
+    if (SHORT_VALUED.has(c)) {
+      const rest = a.slice(i + 1).replace(/^=/, '');
+      return rest ? { on, flag: c, value: rest, fromNext: false } : { on, flag: c, value: next, fromNext: true };
+    }
+    if (!SHORT_BOOLEANS.has(c)) return null;
+    on.add(c);
+  }
+  return { on, flag: null, value: undefined, fromNext: false };
+}
+
+/** Does this flag take its value from the next argument, `--flag value`? @param {string} a */
+const valueNext = (a) => !a.includes('=');
+/** A flag that takes no value: nothing after it is its. */
+const noValue = () => false;
+
+/**
  * Options that end containment rather than adjust it.
  *
- * Each entry is [matcher, why]. `why` is shown to a person, so it says what the
- * option does to this system, not what the manual says it does.
+ * Each entry is [matcher, why, whether its value is the next argument]. `why`
+ * is shown to a person, so it says what the option does to this system, not
+ * what the manual says it does.
  *
- * @type {Array<[(arg: string, next: string|undefined) => boolean, string]>}
+ * @type {Array<[(arg: string, next: string|undefined) => boolean, string, (arg: string) => boolean]>}
  */
 const UNSAFE = [
-  [(a) => a === '--privileged', 'gives the session every capability on the host — the container stops being a boundary'],
+  [(a) => flagOn(a, '--privileged'), 'gives the session every capability on the host — the container stops being a boundary', noValue],
   [
     (a, next) => /^--(net|network)(=|$)/.test(a) && val(a, next) === 'host',
     'puts the session on the host network: it can reach 127.0.0.1:8790, the hub\'s own loopback API — tokened, but a session should not have a route to it at all',
+    valueNext,
   ],
-  [(a, next) => /^--pid(=|$)/.test(a) && val(a, next) === 'host', 'lets the session see and signal every process on the box, including fleetwright'],
-  [(a, next) => /^--ipc(=|$)/.test(a) && val(a, next) === 'host', 'shares the host IPC namespace with the session'],
-  [(a, next) => /^--uts(=|$)/.test(a) && val(a, next) === 'host', 'shares the host UTS namespace with the session'],
+  [(a, next) => /^--pid(=|$)/.test(a) && val(a, next) === 'host', 'lets the session see and signal every process on the box, including fleetwright', valueNext],
+  [(a, next) => /^--ipc(=|$)/.test(a) && val(a, next) === 'host', 'shares the host IPC namespace with the session', valueNext],
+  [(a, next) => /^--uts(=|$)/.test(a) && val(a, next) === 'host', 'shares the host UTS namespace with the session', valueNext],
   [
     (a, next) => /^--userns(=|$)/.test(a) && val(a, next) === 'host',
     'turns off the user namespace, so container root IS host root — this is the single line that makes IS_SANDBOX a lie',
+    valueNext,
   ],
   [
-    (a, next) => /^--cap-add(=|$)/.test(a) && /^(all|sys_admin|sys_ptrace|sys_module|sys_rawio)$/i.test(val(a, next) || ''),
+    (a, next) => addsCap(a, next, ['ALL', 'SYS_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'SYS_RAWIO']),
     'adds a capability that is equivalent to host root from inside a container',
+    valueNext,
   ],
   [
     (a, next) => /^--security-opt(=|$)/.test(a) && /^(seccomp=unconfined|apparmor=unconfined|label=disable)$/i.test(val(a, next) || ''),
     'removes the kernel-level confinement the container runtime applies by default',
+    valueNext,
   ],
   [
-    (a, next) => /^(-v|--volume|--mount)(=|$)/.test(a) && mountsSensitiveHostPath(val(a, next) || ''),
+    (a, next) => (/^(--volume|--mount)(=|$)/.test(a) && mountsSensitiveHostPath(val(a, next) || ''))
+      || (shortFlags(a, next)?.flag === 'v' && mountsSensitiveHostPath(shortFlags(a, next)?.value || '')),
     'bind-mounts a host path that hands the session the box itself — the root, the container socket, /etc, a credential directory',
+    (a) => /^--(volume|mount)$/.test(a) || Boolean(shortFlags(a, undefined)?.fromNext),
   ],
 ];
 
@@ -144,11 +238,23 @@ function mountsSensitiveHostPath(spec) {
  * @returns {Array<{ arg: string, why: string }>} empty when nothing is wrong
  */
 export function unsafeSandboxArgs(args) {
+  return matching(UNSAFE, args);
+}
+
+/**
+ * Every argument one of `list` matches, as typed: with its value when the
+ * value is the next argument, so a refusal names what the operator wrote.
+ *
+ * @param {Array<[(arg: string, next: string|undefined) => boolean, string, (arg: string) => boolean]>} list
+ * @param {string[]} args
+ * @returns {Array<{ arg: string, why: string }>}
+ */
+function matching(list, args) {
   const found = [];
   for (let i = 0; i < args.length; i++) {
-    for (const [matches, why] of UNSAFE) {
+    for (const [matches, why, takesNext] of list) {
       if (matches(args[i], args[i + 1])) {
-        found.push({ arg: args[i + 1] && !args[i].includes('=') ? `${args[i]} ${args[i + 1]}` : args[i], why });
+        found.push({ arg: args[i + 1] !== undefined && takesNext(args[i]) ? `${args[i]} ${args[i + 1]}` : args[i], why });
         break;
       }
     }
@@ -176,6 +282,102 @@ export function unsafeSandboxMessage(found) {
     'If this is deliberate, say so explicitly:',
     '  FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS=1',
     'It stays in the log on every start, so nobody inherits it by accident.',
+  ].join('\n');
+}
+
+/**
+ * Options that give a session a way out that is not its person's proxy, when
+ * the box limits where sessions may reach (core/egress.js, docs/security.md
+ * G18).
+ *
+ * A LIMIT IS A ROUTING FACT, and these change the routing. The limit puts a
+ * session on its person's internal network and nowhere else, so its only path
+ * out is the proxy; FLEETWRIGHT_SANDBOX_ARGS is appended after that on the
+ * launch line, so a `--network` here put the session on a second network
+ * beside it with a route of its own, while the box went on saying its
+ * sessions were limited. An address or a MAC chosen here lets a session take
+ * another's place on its network, and NET_ADMIN or NET_RAW lets it add a
+ * route or forge a source address, where the proxy knows a session by its
+ * address.
+ *
+ * NOT IN UNSAFE ABOVE, on purpose. None of these ends containment: a box
+ * with `--network mynet` still contains its sessions, and saying otherwise
+ * would bar every member from it (docs/security.md G8). They end the LIMIT,
+ * so config.js resolveEgress refuses them only where there is a limit to end,
+ * and a box whose operator says so is open and says why (`egressWhy: args`).
+ *
+ * `--cap-add all` and `--privileged` are here as well as there: both hold
+ * NET_ADMIN, and with the unsafe escape hatch typed they would otherwise pass
+ * this list while the box called its sessions limited. (config.js
+ * resolveEgress counts every unsafe option as a route around the limit as
+ * well: a session that is not contained is not limited either.)
+ *
+ * A PUBLISHED PORT is a way IN rather than out: whatever a session listens on
+ * is reachable from outside the box, past the network the limit put it on.
+ *
+ * @type {Array<[(arg: string, next: string|undefined) => boolean, string, (arg: string) => boolean]>}
+ *   matcher, what it does to a person, and whether its value is the next argument
+ */
+const BYPASS = [
+  [
+    (a) => /^--(net|network)(=|$)/.test(a),
+    'puts the session on a second network, which is a route around the limit on where it may reach',
+    valueNext,
+  ],
+  [
+    (a) => /^--(ip|ip6|mac-address)(=|$)/.test(a),
+    'chooses the session’s own address, so it can take another session’s place on its network, and the proxy knows a session by its address',
+    valueNext,
+  ],
+  [
+    (a, next) => addsCap(a, next, ['NET_ADMIN', 'NET_RAW', 'ALL']),
+    'lets the session add a route of its own or forge the address it sends from, which is a way around the proxy',
+    valueNext,
+  ],
+  [(a) => flagOn(a, '--privileged'), 'holds every network capability, so the session can add a route of its own around the proxy', noValue],
+  [
+    // `-p 8080:80`, `-p8080:80`, `-p=…`, `-tp2222:22`, `--publish …`; never `--pid`.
+    (a, next) => shortFlags(a, next)?.flag === 'p' || /^--publish(=|$)/.test(a),
+    'publishes a port of the session’s on this machine, a way in from outside past the network the limit puts it on',
+    (a) => a === '--publish' || Boolean(shortFlags(a, undefined)?.fromNext),
+  ],
+  [
+    // `-P`, and inside a cluster: `-dP`, `-itP`.
+    (a, next) => Boolean(shortFlags(a, next)?.on.has('P')) || flagOn(a, '--publish-all'),
+    'publishes every port the session’s image declares on this machine, a way in from outside past the network the limit puts it on',
+    noValue,
+  ],
+];
+
+/**
+ * The options in FLEETWRIGHT_SANDBOX_ARGS that would route a session around a
+ * limit on where it may reach (BYPASS, above).
+ *
+ * @param {string[]} args
+ * @returns {Array<{ arg: string, why: string }>} empty when nothing would
+ */
+export function egressBypassArgs(args) {
+  return matching(BYPASS, args);
+}
+
+/**
+ * The message a box with a limit refuses to start with when its
+ * FLEETWRIGHT_SANDBOX_ARGS would route sessions around it: the shape of
+ * unsafeSandboxMessage, every option and what it does, then the ways on.
+ *
+ * @param {Array<{ arg: string, why: string }>} found
+ * @param {string} mode  the limit asked for, as FLEETWRIGHT_SANDBOX_EGRESS says it
+ */
+export function egressBypassMessage(found, mode) {
+  return [
+    `FLEETWRIGHT_SANDBOX_EGRESS=${mode} limits where sessions may reach, and FLEETWRIGHT_SANDBOX_ARGS contains ${found.length === 1 ? 'an option that gives' : 'options that give'} them a way around it:`,
+    ...found.map((f) => `  ${f.arg}\n    ${f.why}`),
+    '',
+    'Refusing to start rather than report sessions here as limited while they are not.',
+    '',
+    'Take the option out, or set FLEETWRIGHT_SANDBOX_EGRESS=open. If it is deliberate, say so explicitly:',
+    '  FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS=1',
+    'and sessions here reach any site, which this machine then tells the fleet.',
   ].join('\n');
 }
 

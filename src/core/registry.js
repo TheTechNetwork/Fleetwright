@@ -56,6 +56,7 @@ import { log } from '../log.js';
  * @property {boolean|null} [archiveOk]    whether it landed
  * @property {string|null} [archiveText]   what happened, in a sentence
  * @property {string|null} [archiveCommit] the commit the branch points at after the last push that landed
+ * @property {'allowlist'|'open'|'none'|null} [egress]  what it was last launched with on the internet (egress.js egressFact), written at every launch; null for a record from before it was
  * @property {string|null} createdBy      e.g. "telegram:12345", "web", "cli"
  * @property {number} createdAt
  * @property {number} updatedAt
@@ -192,6 +193,11 @@ export class Registry {
           // FIRST upsert may carry: this branch builds the record from a list,
           // and a field left off it is dropped on a fresh start without a word.
           archive: patch.archive ?? null,
+          // What it was launched with on the internet (docs/egress.md),
+          // named here for the reason `archive` is: a fresh start writes it
+          // in its first upsert, and dropped there the session read Unknown
+          // until it was launched again.
+          egress: patch.egress ?? null,
           // The member's engines and which one the pane is on, when the
           // start named them (docs/engines.md). Named here for the reason
           // `archive` is: dropped on a fresh start, the session would read

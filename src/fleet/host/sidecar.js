@@ -79,6 +79,7 @@ import { composeTaskMessage, TASK_BRANCH_RE } from '../protocol/tasks.js';
 import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, mintRepoToken } from '../../core/repo-tokens.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
 import { TREE_ID_RE, signedEngines } from '../protocol/spawn.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS } from '../protocol/egress.js';
 import { SpawnCount } from './spawn-count.js';
 import { FLEET_OPS, FLEET_WORDS, answerShape } from '../../core/hook-socket.js';
 import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
@@ -107,6 +108,9 @@ const SILENT = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {
  * @property {number|null} houseRules
  * @property {'asks'|'bypassed'|null} permissions
  * @property {PlatformFacts|null} platform
+ * @property {string|null} egress  what its sessions start with on the internet (protocol/egress.js EGRESS_FACTS)
+ * @property {string|null} egressSource  where that came from (EGRESS_SOURCES)
+ * @property {string|null} egressWhy  why it is open when nobody chose open (EGRESS_WHY)
  */
 
 /**
@@ -296,7 +300,24 @@ export function factsFrom(state) {
     // WHAT THIS OPERATING SYSTEM ALLOWS HERE, shape-checked (platformFrom).
     // Null from a hub too old to send it: cannot tell, never "available".
     platform: platformFrom(state?.platform),
+    // WHAT ITS SESSIONS CAN REACH ON THE INTERNET, each held to its words
+    // (protocol/egress.js) and null otherwise: a hub too old to say, or one
+    // that said something this sidecar cannot read, is Unknown on every
+    // phone, never open.
+    egress: oneOf(EGRESS_FACTS, state?.egress),
+    egressSource: oneOf(EGRESS_SOURCES, state?.egressSource),
+    egressWhy: oneOf(EGRESS_WHY, state?.egressWhy),
   };
+}
+
+/**
+ * `said` when it is one of `words`, else null (factsFrom).
+ *
+ * @param {readonly string[]} words @param {unknown} said
+ * @returns {string|null}
+ */
+function oneOf(words, said) {
+  return typeof said === 'string' && words.includes(said) ? said : null;
 }
 
 // A replayed /stop is harmless; a replayed /new is not — it burns a slot
@@ -3841,6 +3862,10 @@ export class Sidecar {
             tree: s.tree ?? null,
             treeDepth: s.treeDepth ?? null,
             treeParent: s.treeParent ?? null,
+            // WHAT IT STARTED WITH ON THE INTERNET (docs/egress.md), which can
+            // differ from the machine's now: a session keeps its way out until
+            // it restarts. Null from a hub too old to record it, and Unknown.
+            egress: oneOf(EGRESS_SESSION_FACTS, s.egress),
             // WHICH ENGINE IT IS ON, of the ones its member names, and how
             // its last turn ended (docs/engines.md).
             ...(Array.isArray(s.engines) ? { engines: s.engines, engineAt: s.engineAt ?? 0, engineLog: s.engineLog ?? [] } : {}),
@@ -4025,6 +4050,15 @@ export class Sidecar {
         // health as it arrives, and an older one or an older phone ignores it.
         // Null from a hub too old to say, which is cannot tell.
         platform: this.facts?.platform ?? null,
+        // WHAT ITS SESSIONS CAN REACH ON THE INTERNET, where that came from,
+        // and why it is open when nobody chose open (http.js #hostFacts,
+        // docs/egress.md). Additive, no protocol change: the coordinator
+        // holds each to its words (registry.js egressFacts), and an older
+        // one stores them as they came. Null from a hub too old to say,
+        // which every phone says as Unknown.
+        egress: this.facts?.egress ?? null,
+        egressSource: this.facts?.egressSource ?? null,
+        egressWhy: this.facts?.egressWhy ?? null,
         // WHAT THIS BOX OPENS FOR A PHONE'S WEB VIEW (docs/browse.md):
         // `sessions`, whether a session's own ports can be opened, which is
         // whether its sessions are contained; `web` and `hosts`, what its

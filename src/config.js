@@ -10,7 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBin } from './core/which.js';
-import { unsafeSandboxArgs, unsafeSandboxMessage, splitArgs } from './core/sandbox-args.js';
+import { unsafeSandboxArgs, unsafeSandboxMessage, splitArgs, egressBypassArgs, egressBypassMessage } from './core/sandbox-args.js';
+import { hostOs } from './core/platform.js';
 import { INSTALL_ROOT } from './core/resources.js';
 import { adoptLegacyEnv } from './fleet/legacy-names.js';
 import { preferExisting } from './fleet/legacy-paths.js';
@@ -114,6 +115,100 @@ export function resolveUserns(requested, podmanBin, { uid = typeof process.getui
   return { mode: 'nomap', note: '', forcedBy: null, blockedBy };
 }
 
+/**
+ * The limits on where a session may reach that this release builds, as
+ * FLEETWRIGHT_SANDBOX_EGRESS takes them: `open`, anywhere; `allowlist`, only
+ * the sites on its person's proxy's list (core/egress.js). `observe` comes
+ * with the proxy that can watch without refusing, and not before it: a word
+ * this hub cannot do is one it does not claim to understand.
+ */
+export const EGRESS_MODES = Object.freeze(/** @type {const} */ (['open', 'allowlist']));
+
+/**
+ * What this box's sessions may reach, where that came from, and why it is
+ * open when nobody chose open: the one place it is worked out, so the launch
+ * line, the health frame and the probe can never disagree about it
+ * (docs/egress.md).
+ *
+ * IN ORDER, and each step is a reason a person can read:
+ *
+ *  1. No sandbox, or a Mac: there is no container to limit. Open inside, and
+ *     the machine says `none` (egress.js egressFact), never "open", because
+ *     a person reading "open" would look for a limit to turn on.
+ *  2. FLEETWRIGHT_SANDBOX_EGRESS, when it is a mode; a word that is not is
+ *     ignored, and said so, as FLEETWRIGHT_SANDBOX_USERNS is.
+ *  3. The admins' setting (a later release; `admins` is taken already so
+ *     that nothing between here and there changes shape).
+ *  4. The release's default, which is `open` for now.
+ *  5. DOCKER CANNOT LIMIT: the limit is a podman network per person. Asked
+ *     for, the hub refuses to start rather than run open while the operator
+ *     believes otherwise. (Once the default limits, docker reached by default
+ *     is open and says why, `docker`; while it is `open` there is nothing to
+ *     say.)
+ *  6. FLEETWRIGHT_SANDBOX_ARGS THAT ROUTE AROUND IT (sandbox-args.js
+ *     egressBypassArgs, and every unsafeSandboxArgs option; docs/security.md
+ *     G18): those are appended after the limit on the launch line, so a box
+ *     with them was limited in name only.
+ *     Refused like an unsafe argument, and with the same typed escape hatch
+ *     open, said in a warning and in `why: 'args'`.
+ *
+ * AN ERROR KEEPS THE MODE ASKED FOR. The hub does not start with one
+ * (validateConfig), and nothing anywhere reads an error as permission to be
+ * open.
+ *
+ * @param {{ requested?: string, podmanBin?: string, extraArgs?: string[], allowUnsafe?: boolean, sandbox?: boolean, admins?: string|null, os?: 'linux'|'darwin' }} given
+ *   `os` is the operating system's word, exposed so a Mac is testable off one
+ * @returns {{ mode: 'open'|'allowlist', source: 'env'|'admins'|'default', why: 'docker'|'args'|null, note: string, error: string }}
+ */
+export function resolveEgress({ requested = '', podmanBin = 'podman', extraArgs = [], allowUnsafe = false, sandbox = false, admins = null, os = hostOs() } = {}) {
+  /** @param {string} m @returns {m is 'open'|'allowlist'} */
+  const isMode = (m) => /** @type {readonly string[]} */ (EGRESS_MODES).includes(m);
+  const asked = String(requested ?? '').trim();
+  const note = asked && !isMode(asked)
+    ? `FLEETWRIGHT_SANDBOX_EGRESS=${asked} is not a mode this understands (${EGRESS_MODES.slice(0, -1).join(', ')} or ${EGRESS_MODES.at(-1)}); ignoring it.`
+    : '';
+  /** @type {'open'|'allowlist'} */
+  let mode = 'open';
+  /** @type {'env'|'admins'|'default'} */
+  let source = 'default';
+  if (isMode(asked)) [mode, source] = [asked, 'env'];
+  else if (typeof admins === 'string' && isMode(admins)) [mode, source] = [admins, 'admins'];
+  if (sandbox !== true || os === 'darwin') return { mode: 'open', source, why: null, note, error: '' };
+
+  // Only a mode somebody chose reaches this while the default is `open`; a
+  // default that limits is open on docker, with `why: 'docker'`, from the
+  // release that makes it one.
+  if (path.basename(podmanBin) === 'docker' && mode !== 'open') {
+    return {
+      mode, source, why: null, note,
+      error: `FLEETWRIGHT_SANDBOX_EGRESS=${mode} needs podman: the limit puts each person's sessions on a podman network of their own, and FLEETWRIGHT_PODMAN_BIN is docker. Set it to open, or run podman.`,
+    };
+  }
+
+  // EVERY UNSAFE OPTION COUNTS AS A ROUTE AROUND IT TOO: a session that is
+  // not contained (the container runtime's socket, the host's process or
+  // user namespace, a root-equivalent capability) can do what this account
+  // does, which includes starting a container on any network it likes. With
+  // the unsafe escape hatch typed those pass validateConfig's own check, so
+  // without this the box went on saying `allowlist` (review of R1-H).
+  /** @type {Set<string>} */
+  const named = new Set();
+  const bypass = mode === 'open'
+    ? []
+    : [...egressBypassArgs(extraArgs), ...unsafeSandboxArgs(extraArgs)].filter((f) => !named.has(f.arg) && named.add(f.arg));
+  if (bypass.length) {
+    if (!allowUnsafe) return { mode, source, why: null, note, error: egressBypassMessage(bypass, mode) };
+    return {
+      mode: 'open', source, why: 'args',
+      note: [note, `FLEETWRIGHT_SANDBOX_EGRESS=${mode} is not applied: FLEETWRIGHT_SANDBOX_ARGS gives sessions a way around it ` +
+        `(${bypass.map((b) => b.arg).join(', ')}), and FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS=1 says that is deliberate. ` +
+        'Sessions here reach any site, and this machine tells the fleet so.'].filter(Boolean).join(' '),
+      error: '',
+    };
+  }
+  return { mode, source, why: null, note, error: '' };
+}
+
 /** Comma/whitespace separated list → trimmed non-empty strings. */
 /** @param {string} name */
 function list(name) {
@@ -144,6 +239,13 @@ export function loadConfig(env = process.env) {
   const home = os.homedir();
   const stateDir = str('FLEETWRIGHT_STATE_DIR', preferExisting('/var/lib/fleetwright', '/var/lib/agent-hub'));
   const userns = resolveUserns(str('FLEETWRIGHT_SANDBOX_USERNS', 'nomap'), str('FLEETWRIGHT_PODMAN_BIN', 'podman'));
+  const egress = resolveEgress({
+    requested: str('FLEETWRIGHT_SANDBOX_EGRESS'),
+    podmanBin: str('FLEETWRIGHT_PODMAN_BIN', 'podman'),
+    extraArgs: splitArgs(str('FLEETWRIGHT_SANDBOX_ARGS')),
+    allowUnsafe: bool('FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS', false),
+    sandbox: bool('FLEETWRIGHT_SANDBOX', false),
+  });
 
   const cfg = {
     // --- where state lives -------------------------------------------------
@@ -371,7 +473,17 @@ export function loadConfig(env = process.env) {
     // internal network per person — SEC-INJECT-2 in docs/security.md, built
     // and opt-in. The subnet is the first person's network and the size of
     // every one counted up from it (core/egress.js, "THE SUBNETS").
-    sandboxEgress: str('FLEETWRIGHT_SANDBOX_EGRESS', 'open') === 'allowlist' ? 'allowlist' : 'open',
+    //
+    // WHAT IS APPLIED, NOT WHAT WAS TYPED (resolveEgress): a box on docker,
+    // or whose FLEETWRIGHT_SANDBOX_ARGS route around the limit, is either
+    // refused at start or open and says why. The source and the reason ride
+    // on the health frame beside the mode (http.js #hostFacts), and the note
+    // and the error are validateConfig's to say.
+    sandboxEgress: egress.mode,
+    sandboxEgressSource: egress.source,
+    sandboxEgressWhy: egress.why,
+    sandboxEgressNote: egress.note,
+    sandboxEgressError: egress.error,
     sandboxEgressAllow: list('FLEETWRIGHT_SANDBOX_EGRESS_ALLOW'),
     sandboxEgressSubnet: str('FLEETWRIGHT_SANDBOX_EGRESS_SUBNET', '10.89.201.0/24'),
     sandboxEgressImage: str('FLEETWRIGHT_SANDBOX_EGRESS_IMAGE', 'localhost/agent-egress:latest'),
@@ -605,6 +717,13 @@ export function validateConfig(cfg) {
     // for. A warning and not an error: the box still works, it just works the
     // way it did before nomap existed, and somebody should be able to read why.
     if (cfg.sandboxUsernsNote) warnings.push(cfg.sandboxUsernsNote);
+    // A LIMIT ON WHERE SESSIONS REACH THAT IS NOT THE ONE ASKED FOR, said
+    // here as the namespace is; and one that cannot be had at all (docker,
+    // or arguments that route around it) stops the box, as unsafe arguments
+    // do, because a box reporting its sessions as limited while they are not
+    // is the thing the report exists to rule out (resolveEgress).
+    if (cfg.sandboxEgressError) errors.push(cfg.sandboxEgressError);
+    if (cfg.sandboxEgressNote) warnings.push(cfg.sandboxEgressNote);
     // AND WHAT THE FLEET DOES ABOUT IT, which changed under a running box. In
     // the host namespace container root is this account (or root itself), so
     // the box reports its sessions as not contained and the coordinator

@@ -49,6 +49,24 @@
 // a CONNECT to another network's address is refused like any other name
 // that is not on the list.
 //
+// IPv6 IS LEFT ON, AND MEASURED, NOT TURNED OFF. The networks have no IPv6
+// subnet, but netavark turns off only autoconf on a container's interface
+// (netavark src/network/sysctl.rs, disable_ipv6_autoconf), so it keeps a
+// link-local fe80:: address, over which the other end of the network is on
+// its link with no route and no gateway: under rootful podman, this machine.
+// Turning IPv6 off with a `--sysctl` here was weighed and not done, because
+// no one setting is right on every box: `net.ipv6.conf.all.disable_ipv6`
+// turns off every interface there is, loopback included (the kernel's
+// addrconf_disable_change), so `::1`, which dev servers bind, goes with it;
+// `default` reaches only interfaces made after it is set; and `eth0` exists
+// at that moment only when podman sets up the network before the runtime
+// applies the sysctls, which podman 5.7 does only in the host user
+// namespace (needPostConfigureNetNS), and a session runs with
+// `--userns=nomap`. A kernel booted without IPv6 has none of those paths,
+// and the runtime refuses a container that names one. So the probe reads a
+// session's IPv6 addresses and tries a route out over IPv6
+// (egress-probe.js), and says what it found rather than this file claiming it.
+//
 // THE SHARED PROXY FROM BEFORE, `agent-egress-proxy`, sat on every person's
 // network at the address their sessions were told, which is the address a
 // person's own proxy now takes. So when a person's own proxy is first
@@ -95,16 +113,21 @@
 // would make the feature one nobody turns on. FLEETWRIGHT_SANDBOX_EGRESS_ALLOW
 // extends it; nothing removes the required four.
 //
-// NOT MEASURED ON HARDWARE. Every podman call below is one the manual
-// documents, and the proxy config is tinyproxy's own grammar, but this box has
-// no podman and the container that would prove it does not run in CI. The
-// test is a session on a box with the setting on: `curl https://example.com`
-// refused by the proxy, `claude` signing in and answering. security.md
-// SEC-INJECT-2 stays marked until that has been seen. For G9 add two people's
-// sessions on one box, one listening on 0.0.0.0, and the other unable to
-// reach it while both still reach their own proxy; and for the per-person
-// lists, one person's Codex session reaching chatgpt.com while the other's
-// proxy refuses it.
+// MEASURED BY THE PROBE, IN CI AND ON A BOX THAT ASKS (egress-probe.js).
+// `fleetwright doctor --egress` makes two throwaway people through this file,
+// with their networks and proxies, and checks from a container on each what
+// the paragraphs above claim: a site off the list refused, one on it reached,
+// no route around the proxy, no names resolved, no network capability, one
+// person unable to reach the other's session or to be let through to it by
+// their own proxy. CI runs the same probe on rootless Podman on every pull
+// request that changes it or what it runs on: these files, config.js and the
+// argument, user-namespace, podman and account code they call
+// (scripts/egress-smoke.mjs, .github/workflows/sandbox.yml).
+// What it cannot show is a real person's session: `claude` signing in and
+// answering through the proxy, and Remote Control opening, are seen on a box
+// (docs/egress.md); security.md SEC-INJECT-2 stays marked until they have
+// been. For the per-person lists, one person's Codex session reaching
+// chatgpt.com while the other's proxy refuses it is seen there too.
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -112,6 +135,7 @@ import path from 'node:path';
 import { log } from '../log.js';
 import { ownerTag } from './accounts.js';
 import { podman, podmanAsync } from './podman.js';
+import { hostOs } from './platform.js';
 
 /** Every person's internal network is this and their ownerTag. Each is created
  * once and never removed by this code. */
@@ -196,7 +220,7 @@ export function proxyAddress(subnet) {
  * The internal network one person's sessions join.
  * @param {string|null} owner  an actor (`fleet:<email>`) or an email
  */
-function egressNetworkFor(owner) {
+export function egressNetworkFor(owner) {
   return `${NETWORK_PREFIX}${ownerTag(owner)}`;
 }
 
@@ -261,6 +285,17 @@ export function allowlistFor(cfg, more = []) {
  * forever, so no allowlisted session had a way out; and each next launch saw
  * it not running and replaced it.
  *
+ * NOBODY ONCE IT IS LISTENING. tinyproxy started as root drops to `User` and
+ * `Group` itself (main.c change_user), after it has read this file, opened
+ * its filter and bound its port, and before it answers anybody, so what
+ * parses a session's bytes is a user that owns nothing in the container and,
+ * under rootless podman, a subordinate uid on the host rather than the
+ * service account container root is there. `nobody` is Alpine's own
+ * (alpine-baselayout, 65534), inside the subordinate range install.sh gives
+ * the service user. The two files are 0644 (ensureEgressNow), so a reload
+ * as nobody still reads them. See proxyRunArgs for what it may do before it
+ * drops.
+ *
  * @param {string[]} hosts
  * @param {{ port?: number }} [opts]
  */
@@ -269,6 +304,8 @@ export function proxyConfig(hosts, { port = PROXY_PORT } = {}) {
     '# Written by fleetwright. Edit FLEETWRIGHT_SANDBOX_EGRESS_ALLOW instead; this file is regenerated.',
     `Port ${port}`,
     'Listen 0.0.0.0',
+    'User nobody',
+    'Group nobody',
     'Timeout 600',
     'MaxClients 64',
     'DisableViaHeader Yes',
@@ -306,6 +343,23 @@ export function allowListText(hosts) {
 }
 
 /**
+ * What this box says its sessions start with on the internet, in the words
+ * of protocol/egress.js: the mode config.js resolveEgress applied, or `none`
+ * where there is no container to limit, which is the sandbox off or a Mac
+ * (the same test http.js uncontained makes for `platform`). The machine's
+ * health and every session's record say it from here, so the two cannot
+ * disagree about a session started now.
+ *
+ * @param {{ sandbox?: boolean, sandboxEgress?: string }} cfg
+ * @param {'linux'|'darwin'} [os]
+ * @returns {'allowlist'|'open'|'none'}
+ */
+export function egressFact(cfg, os = hostOs()) {
+  if (os === 'darwin' || cfg.sandbox !== true) return 'none';
+  return cfg.sandboxEgress === 'allowlist' ? 'allowlist' : 'open';
+}
+
+/**
  * The network a session joins and the environment it gets, so every HTTPS
  * client in it goes through its owner's proxy. `NO_PROXY` keeps loopback
  * direct, which is where nothing listens in a session anyway; the CLI never
@@ -334,6 +388,23 @@ export function egressArgs(cfg, route = null) {
     '-e', 'NO_PROXY=localhost,127.0.0.1,::1',
     '-e', 'no_proxy=localhost,127.0.0.1,::1',
   ];
+}
+
+/**
+ * EVERYTHING ON A SESSION'S LINE THAT DECIDES WHERE IT CAN REACH: its way out
+ * (egressArgs) and the box's FLEETWRIGHT_SANDBOX_ARGS, which come after it and
+ * can add a network, an address, a capability or a published port. One list,
+ * built here for the session's line (claude.js sandboxArgv) and for the
+ * egress probe's (egress-probe.js probeRunArgs), so what the probe measures
+ * is what a session gets: it ran without the box's arguments, and measured a
+ * container no session was (review of R1-H).
+ *
+ * @param {{ sandboxEgress?: string, sandboxExtraArgs?: readonly string[] }} cfg
+ * @param {EgressRoute|null} [route]
+ * @returns {string[]}
+ */
+export function sessionReachArgs(cfg, route = null) {
+  return [...egressArgs(cfg, route), ...(cfg.sandboxExtraArgs ?? [])];
 }
 
 /**
@@ -424,8 +495,10 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   const allowText = allowListText(hosts);
   const digest = createHash('sha256').update(confText).update('\n--\n').update(allowText).digest('hex').slice(0, 16);
   try {
-    // Readable by the proxy's own user inside the container, which is not the
-    // service user: nothing here is secret — it is a list of public hostnames.
+    // Readable by anybody: tinyproxy reads them as container root, which
+    // under rootless podman is the service account itself, and reads them
+    // again as nobody on a reload (proxyConfig). Nothing here is secret: it
+    // is a list of public hostnames.
     mkdirSync(dir, { recursive: true, mode: 0o755 });
     if (!existsSync(conf) || readFileSync(conf, 'utf8') !== confText) writeFileSync(conf, confText, { mode: 0o644 });
     if (!existsSync(allow) || readFileSync(allow, 'utf8') !== allowText) writeFileSync(allow, allowText, { mode: 0o644 });
@@ -433,33 +506,43 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
     return { ok: false, message: `could not write the egress config under ${dir}: ${/** @type {Error} */ (e).message}` };
   }
 
-  // Their proxy, if it is already the one this config describes.
-  const seen = podman(cfg, ['container', 'inspect', '--format', `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}`, container]);
-  const [running = '', label = ''] = seen.stdout.trim().split('|');
-  if (seen.status === 0 && running === 'true' && label === digest) return { ok: true, ...route, hosts };
+  // Their proxy, if it is already the one this config describes, on the
+  // image this box would start it from now.
+  //
+  // THE IMAGE TOO, NOT ONLY RUNNING AND THE LIST. A proxy started from an
+  // image that has since been built again (sandbox/egress/Containerfile
+  // changed, ensureProxyImage) was kept for as long as it ran, which under
+  // `unless-stopped` is until the box restarts, and the rebuild never
+  // happened at all, because it was asked for only when a proxy had to be
+  // started. So the image is made current first, and a running proxy on
+  // another image is replaced. One that is running while the image cannot be
+  // had or its id cannot be read is kept, as it was before.
+  const seen = podman(cfg, ['container', 'inspect', '--format', PROXY_NOW, container]);
+  const [running = '', label = '', ranImage = ''] = seen.stdout.trim().split('|');
+  const listed = seen.status === 0 && running === 'true' && label === digest;
   const image = await ensureProxyImage(cfg);
+  if (listed && (!image.ok || !image.id || image.id === ranImage)) return { ok: true, ...route, hosts };
   if (!image.ok) return image;
   if (seen.status === 0) {
-    log.info(`egress: the list for ${leg.network} changed (${label || 'none'} → ${digest}) — replacing its proxy`);
+    log.info(listed
+      ? `egress: the proxy for ${leg.network} runs an image from before (${ranImage.slice(0, 12) || 'none'} → ${image.id.slice(0, 12)}) — replacing it`
+      : label === digest
+        ? `egress: the proxy for ${leg.network} is not running — starting it again`
+        : `egress: the list for ${leg.network} changed (${label || 'none'} → ${digest}) — replacing its proxy`);
     podman(cfg, ['rm', '-f', container]);
-  } else {
+  } else if (!own.made) {
     // THE SHARED PROXY OFF THIS PERSON'S NETWORK, so their own takes the
     // address (header). It says so when it was not on it, or is not there.
+    // Not asked of a network this call has just made, which nothing from
+    // before can be on: the probe's people are made that way, and the probe
+    // names no container it did not create (egress-probe.js).
     podman(cfg, ['network', 'disconnect', '-f', leg.network, PROXY_CONTAINER]);
   }
   const run = () => podman(cfg, [
     'run', '-d', '--name', container,
     '--label', `${CONFIG_LABEL}=${digest}`,
-    // This person's internal network, at the address their sessions are
-    // told, and the default one, which is the only way out.
-    '--network', `${leg.network}:ip=${leg.ip}`,
-    '--network', 'podman',
-    // See "THE PROXY DOES NOT JOIN THEM UP" above.
-    '--sysctl', 'net.ipv4.ip_forward=0',
     '--restart', 'unless-stopped',
-    '-v', `${conf}:/etc/tinyproxy/tinyproxy.conf:ro`,
-    '-v', `${allow}:/etc/tinyproxy/allow.list:ro`,
-    cfg.sandboxEgressImage,
+    ...proxyRunArgs(cfg, owner, leg.ip),
   ]);
   let started = run();
   // THE NAME IN USE: another process for this person (another hub, or one
@@ -467,16 +550,149 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   // it is the one this config describes; otherwise it goes, and this one is
   // started in its place.
   if (started.status !== 0 && /already in use/i.test(started.stderr)) {
-    const now = podman(cfg, ['container', 'inspect', '--format', `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}`, container]);
-    if (now.status === 0 && now.stdout.trim() === `true|${digest}`) return { ok: true, ...route, hosts };
+    const now = podman(cfg, ['container', 'inspect', '--format', PROXY_NOW, container]);
+    const [nowRunning, nowLabel, nowImage] = now.stdout.trim().split('|');
+    if (now.status === 0 && nowRunning === 'true' && nowLabel === digest && (!image.id || nowImage === image.id)) return { ok: true, ...route, hosts };
     podman(cfg, ['rm', '-f', container]);
     started = run();
   }
   if (started.status !== 0) {
     return { ok: false, message: `could not start the egress proxy for ${leg.network}: ${started.stderr.trim().slice(0, 300)}` };
   }
+  // STARTED IS NOT UP. `podman run -d` answers once the process is started,
+  // and a proxy that dies a moment later still answered 0: on rootless
+  // podman 5.7 both of the CI probe's proxies were reported up here and found
+  // exited, restarted once, a few seconds after, and every session on such a
+  // network starts with no way out at all. So the launch fails here, closed
+  // and with the proxy's own words, rather than after it.
+  //
+  // WATCHED BY THE ID `podman run -d` PRINTED, not by its name. Two hubs of
+  // one person's (two boxes' services on one account, or one restarting)
+  // can each replace the container under that name, and by name this one
+  // read, and on a failure stopped, the other's proxy. A podman that printed
+  // no id is watched by name, as before.
+  const id = /^[0-9a-f]{12,64}$/.test(started.stdout.trim()) ? started.stdout.trim() : container;
+  const stayed = await proxyStayedUp(cfg, id);
+  if (!stayed.ok) {
+    // Stopped, not removed: what it said stays readable (`podman logs` with
+    // its name), and `unless-stopped` no longer starts it over and over. The
+    // next launch for this person replaces it. `fleetwright doctor --egress`
+    // does not read it: the probe looks only at proxies of its own.
+    podman(cfg, ['stop', '-t', '0', id], { timeout: 30_000 });
+    return { ok: false, message: `the egress proxy for ${leg.network} did not stay up: ${stayed.why}` };
+  }
   log.info(`egress: proxy ${container} up on ${leg.network} at ${leg.ip}, ${hosts.length} hosts allowed`);
   return { ok: true, ...route, hosts };
+}
+
+/**
+ * EVERYTHING A PERSON'S PROXY RUNS WITH BUT ITS LIFE: the networks, the
+ * sysctl, what it may do, its two files and the image, in the order `podman
+ * run` takes them.
+ * One list, for ensureEgress's detached start and for the probe's foreground
+ * rerun of a proxy that did not stay up (egress-probe.js), so the rerun is
+ * the same container and not a copy of its line.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {string|null} owner
+ * @param {string} ip  the proxy's address on the owner's network (proxyAddress)
+ * @returns {string[]}
+ */
+export function proxyRunArgs(cfg, owner, ip) {
+  const dir = path.join(cfg.stateDir, 'egress', ownerTag(owner));
+  return [
+    // This person's internal network, at the address their sessions are
+    // told, and the default one, which is the only way out.
+    '--network', `${egressNetworkFor(owner)}:ip=${ip}`,
+    '--network', 'podman',
+    // See "THE PROXY DOES NOT JOIN THEM UP" above.
+    '--sysctl', 'net.ipv4.ip_forward=0',
+    // THE ONE PROGRAM THAT PARSES SESSIONS' BYTES AND SITS ON THEIR ONLY WAY
+    // OUT, so it starts with as little as it can run on. Without a user
+    // namespace of its own, container root under rootless podman IS the
+    // service account, with podman's default capabilities. Now it holds
+    // SETUID and SETGID and nothing else, which is what it needs to become
+    // nobody (proxyConfig): its port is above 1024, and both its files are
+    // readable by anybody, so it needs no NET_BIND_SERVICE and no
+    // DAC_OVERRIDE. Its filesystem is read-only, because it writes nothing:
+    // no PidFile and no LogFile are configured, and it logs to podman. Podman
+    // still mounts a tmpfs on /tmp, /run and /dev/shm of a read-only
+    // container (--read-only-tmpfs, on by default), and nothing here asks
+    // for more. And nothing it runs can gain a privilege by exec.
+    '--cap-drop=all',
+    '--cap-add=SETUID,SETGID',
+    '--read-only',
+    '--security-opt=no-new-privileges',
+    '-v', `${path.join(dir, 'tinyproxy.conf')}:/etc/tinyproxy/tinyproxy.conf:ro`,
+    '-v', `${path.join(dir, 'allow.list')}:/etc/tinyproxy/allow.list:ro`,
+    cfg.sandboxEgressImage,
+  ];
+}
+
+/** A proxy container's state as ensureEgressNow decides on it: running, its config label, and its image's id. */
+const PROXY_NOW = `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}|{{.Image}}`;
+/** How long a proxy that has just been started is watched before it counts as up. */
+const SETTLE_MS = 5_000;
+/** How often it is looked at in that time. */
+const SETTLE_EVERY_MS = 200;
+/**
+ * What tinyproxy prints once it is listening, at the `LogLevel Info` its
+ * config sets (main.c: "Starting main loop. Accepting connections."). Seen,
+ * the proxy is up at once; not seen, it is up once it has run the whole
+ * SETTLE_MS without stopping, which is what a box whose log driver keeps
+ * nothing readable gets.
+ */
+const LISTENING = /Accepting connections/;
+/** A container's state in one line; the error last, because it is free text. */
+const STATE_FORMAT = '{{.State.Running}}|{{.RestartCount}}|{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.State.Error}}';
+
+/**
+ * Whether a proxy just started is still running, and has not been restarted,
+ * until it says it is listening or SETTLE_MS has passed. A restart counts as
+ * stopping: under `unless-stopped` a proxy that dies at once is running again
+ * a moment later, and is no more a way out for it.
+ *
+ * WHY IT DID NOT STAY UP is said in the words podman and tinyproxy have for
+ * it: the state, the exit code, podman's error, and the last lines it printed
+ * on BOTH streams. tinyproxy keeps its log in memory until its log is open
+ * and writes every failure before that to stderr (main.c, log.c), so a proxy
+ * that died early has said why on stderr and nothing at all on stdout.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {string} container  its id, as `podman run -d` printed it
+ * @returns {Promise<{ ok: true } | { ok: false, why: string }>}
+ */
+async function proxyStayedUp(cfg, container) {
+  for (const until = Date.now() + SETTLE_MS; ;) {
+    const seen = podman(cfg, ['container', 'inspect', '--format', STATE_FORMAT, container], { timeout: 30_000 });
+    const [running, restarts, status, code, oom, ...error] = seen.stdout.trim().split('|');
+    const logs = podman(cfg, ['logs', '--tail', '12', container], { timeout: 30_000 });
+    if (seen.status !== 0 || running !== 'true' || restarts !== '0') {
+      const state = seen.status === 0
+        ? `${status}, exit code ${code}${oom === 'true' ? ', killed for memory' : ''}${restarts !== '0' ? `, restarted ${restarts} time${restarts === '1' ? '' : 's'}` : ''}${error.join('|').trim() ? `, podman: ${error.join('|').trim()}` : ''}`
+        : `podman could not say how it is: ${(seen.stderr || seen.stdout).trim().slice(0, 200) || 'it said nothing'}`;
+      // When `podman logs` itself failed, its stderr is podman's, not the proxy's.
+      const said = logs.status === 0 ? `it printed ${printed(logs)}` : `podman logs said: ${(logs.stderr || logs.stdout).trim().slice(0, 200) || 'nothing'}`;
+      return { ok: false, why: `${state}; ${said}` };
+    }
+    if (LISTENING.test(`${logs.stdout}\n${logs.stderr}`) || Date.now() >= until) return { ok: true };
+    await new Promise((r) => setTimeout(r, SETTLE_EVERY_MS));
+  }
+}
+
+/**
+ * What a container printed, from `podman logs`, which hands its stdout and
+ * its stderr back on the same two streams: both, labelled, joined onto one
+ * line and cut short. The same for a container run in the foreground, whose
+ * streams podman hands back the same way.
+ *
+ * @param {{ stdout: string, stderr: string }} r
+ */
+export function printed(r) {
+  const one = (/** @type {string} */ s) => s.trim().split('\n').map((l) => l.trim()).filter(Boolean).join(' | ');
+  const [out, err] = [one(r.stdout), one(r.stderr)];
+  if (!out && !err) return 'nothing on either stream';
+  return [err && `stderr: ${err}`, out && `stdout: ${out}`].filter(Boolean).join('; ').slice(0, 600);
 }
 
 /**
@@ -513,7 +729,8 @@ function subnetOf(cfg, network) {
  *
  * @param {import('../config.js').Config} cfg
  * @param {string} network
- * @returns {{ ok: true, network: string, subnet: string } | { ok: false, message: string }}
+ * @returns {{ ok: true, network: string, subnet: string, made?: boolean } | { ok: false, message: string }}
+ *   `made` when this call created it, so nothing from before can be on it
  */
 function ensureOwnerNetwork(cfg, network) {
   const have = subnetOf(cfg, network);
@@ -523,10 +740,23 @@ function ensureOwnerNetwork(cfg, network) {
   for (let i = 0; i < SUBNET_TRIES; i++) {
     const subnet = candidateSubnet(first, i);
     if (!subnet) break;
-    const made = podman(cfg, ['network', 'create', '--internal', '--subnet', subnet, network]);
+    // WITHOUT DNS (docs/egress.md), as a defence and not a fix for a known
+    // hole. Podman gives a network a resolver of its own (aardvark-dns).
+    // Current versions answer NXDOMAIN for outside names on an `--internal`
+    // network, but a version that forwards them to the host's resolver
+    // gives a session a way out that needs no route, since the question
+    // itself is the message (DNS exfiltration), and which version a box has
+    // is not this code's to choose. Nothing in a session needs a name
+    // answered there: it reaches its proxy by address, and the proxy
+    // resolves the sites on the list. A network made before this keeps its
+    // resolver until it is removed and made again, which the probe reports
+    // (egress-probe.js) and nothing here does on its own, since sessions may
+    // be on it.
+    const made = podman(cfg, ['network', 'create', '--internal', '--disable-dns', '--subnet', subnet, network]);
     if (made.status === 0) {
       log.info(`egress: created the internal network ${network} (${subnet})`);
-      return usableNetwork(network, subnet);
+      const usable = usableNetwork(network, subnet);
+      return usable.ok ? { ...usable, made: true } : usable;
     }
     // Two launches for one person at once: the other one made it.
     const raced = subnetOf(cfg, network);
@@ -555,25 +785,81 @@ function usableNetwork(network, subnet) {
   }
 }
 
+/** The label a proxy image built here carries: the digest of the Containerfile it was built from. */
+const IMAGE_LABEL = 'agent-egress-containerfile';
+/** How long a rebuild that failed, with an image to fall back on, is not tried again. */
+const REBUILD_RETRY_MS = 60 * 60_000;
+/**
+ * When a rebuild last failed while an image built before was kept, by the
+ * podman, the image and the Containerfile digest it was built for
+ * (ensureProxyImage). In memory: a hub that restarts tries once more.
+ * @type {Map<string, number>}
+ */
+const failedRebuilds = new Map();
+
 /**
  * The proxy image: built from sandbox/egress/Containerfile when it names
  * `localhost/`, pulled otherwise — the same rule the session image follows.
+ *
+ * BUILT FROM THIS CONTAINERFILE, NOT ONLY BUILT. A box builds the image the
+ * first time it is asked for and kept it after: one built before the
+ * Containerfile moved tinyproxy off /usr/bin (sandbox/egress/Containerfile,
+ * the AppArmor paragraph) kept failing on a host whose profile refuses it,
+ * however often the box upgraded. So the image carries the digest of the
+ * file it came from, and one from another file is built again. A build that
+ * fails then keeps the one there was: a box with no way to the registry
+ * still has a proxy, and one whose old image cannot run says so when it
+ * starts it (proxyStayedUp).
+ *
+ * AND IS NOT TRIED AGAIN AT EVERY START. A box that cannot reach Alpine's
+ * mirrors ran the failing build, up to its ten minutes, before every proxy
+ * start, for ever. A rebuild that failed with an image to keep is tried
+ * again an hour later at the soonest (REBUILD_RETRY_MS), and said once for
+ * that hour. With no image to keep there is nothing to start meanwhile, so
+ * that build is still tried each time.
+ *
  * @param {import('../config.js').Config} cfg
+ * @returns {Promise<{ ok: true, id: string } | { ok: false, message: string }>}
+ *   `id` the image's, '' when podman would not say
  */
 async function ensureProxyImage(cfg) {
   const image = cfg.sandboxEgressImage;
-  if (podman(cfg, ['image', 'inspect', image]).status === 0) return { ok: true };
-  if (!image.startsWith('localhost/')) {
-    const pulled = await podmanAsync(cfg, ['pull', image]);
-    return pulled.status === 0 ? { ok: true } : { ok: false, message: `could not pull ${image}: ${pulled.stderr.trim().slice(0, 300)}` };
-  }
+  const local = image.startsWith('localhost/');
   const file = cfg.sandboxEgressContainerfile;
+  let want = '';
+  if (local && existsSync(file)) {
+    try {
+      want = createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16);
+    } catch { /* unreadable: an image already built is kept, and a build says why */ }
+  }
+  const have = podman(cfg, ['image', 'inspect', '--format', `{{.Id}}|{{index .Config.Labels "${IMAGE_LABEL}"}}`, image]);
+  const built = have.status === 0;
+  const [haveId = '', haveLabel = ''] = have.stdout.trim().split('|');
+  if (built && (!want || haveLabel === want)) return { ok: true, id: haveId };
+  /** The image's id now, once it has been pulled or built: '' when podman will not say. */
+  const idNow = () => {
+    const r = podman(cfg, ['image', 'inspect', '--format', '{{.Id}}', image]);
+    return r.status === 0 ? r.stdout.trim() : '';
+  };
+  if (!local) {
+    const pulled = await podmanAsync(cfg, ['pull', image]);
+    return pulled.status === 0 ? { ok: true, id: idNow() } : { ok: false, message: `could not pull ${image}: ${pulled.stderr.trim().slice(0, 300)}` };
+  }
   if (!existsSync(file)) return { ok: false, message: `the egress proxy image ${image} is not built and ${file} does not exist` };
-  log.warn(`egress: ${image} is not built — building it now`);
-  const built = await podmanAsync(cfg, ['build', '-t', image, '-f', file, path.dirname(file)], { timeout: 10 * 60_000 });
-  if (built.status !== 0) {
-    const tail = String(built.stderr || built.stdout || '').trim().split('\n').slice(-6).join('\n');
+  const key = `${cfg.podmanBin}\n${image}\n${want}`;
+  const failedAt = failedRebuilds.get(key);
+  if (built && failedAt !== undefined && Date.now() - failedAt < REBUILD_RETRY_MS) return { ok: true, id: haveId };
+  log.warn(built ? `egress: ${image} was built from an earlier ${file} — building it again` : `egress: ${image} is not built — building it now`);
+  const made = await podmanAsync(cfg, ['build', '-t', image, '--label', `${IMAGE_LABEL}=${want}`, '-f', file, path.dirname(file)], { timeout: 10 * 60_000 });
+  if (made.status !== 0) {
+    const tail = String(made.stderr || made.stdout || '').trim().split('\n').slice(-6).join('\n');
+    if (built) {
+      failedRebuilds.set(key, Date.now());
+      log.warn(`egress: could not build ${image} again, so the one built before is used, and it is not tried again for ${REBUILD_RETRY_MS / 60_000} minutes:\n${tail}`);
+      return { ok: true, id: haveId };
+    }
     return { ok: false, message: `could not build ${image}:\n${tail}` };
   }
-  return { ok: true };
+  failedRebuilds.delete(key);
+  return { ok: true, id: idNow() };
 }

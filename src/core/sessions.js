@@ -26,7 +26,7 @@ import { directConfigDir, ensureDirectConfig, removeDirectConfig } from './direc
 import { noRemoteControl } from './runner-auth-words.js';
 import { onRunner } from './runner-login.js';
 import { ensureSandboxVolumes, removeSandboxVolumes, stopSandboxContainer, retireSandboxContainer, forgetLastOutput } from './podman.js';
-import { ensureEgress } from './egress.js';
+import { ensureEgress, egressFact } from './egress.js';
 import { Profiles } from './profiles.js';
 import { boxSecretsFor } from './secret-store.js';
 import { readSessionLogs } from './logs.js';
@@ -896,6 +896,12 @@ export class SessionManager {
         // WITH THE FIRST WRITE, so no report from the pane can find a record
         // that does not yet say whose session this is or which task it is on.
         ...(onRecord ?? {}),
+        // WHAT IT STARTED WITH ON THE INTERNET, at every launch: a fresh
+        // start, a resume and a hand-on alike (docs/egress.md). A session
+        // keeps the way out it was launched with until it is launched again,
+        // so this is said of the launch, never read off the box's setting
+        // now, and a phone says so when the two differ.
+        egress: egressFact(this.cfg),
         detail: `${verb}`,
         stoppedAt: null,
         ...creator,
@@ -1846,6 +1852,9 @@ export class SessionManager {
         this.registry.upsert(rec.name, {
           status: 'running',
           resumeOnBoot: false,
+          // And brought back at boot is launched again: what it reaches now
+          // is what the box gives it now, as a launch records it.
+          egress: egressFact(this.cfg),
           detail: fresh ? notResumed(fresh) : `restored (--resume ${rec.uuid})`,
         });
         restored.push(rec.name);
