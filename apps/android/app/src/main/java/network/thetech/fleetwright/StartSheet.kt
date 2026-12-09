@@ -906,6 +906,14 @@ fun StartSheet(
                 permissionLine(permission, boxPermissions, askedBypass && !bypassAllowed),
                 style = MaterialTheme.typography.bodySmall,
             )
+            // WHAT IT WILL REACH ON THE INTERNET, beside how it runs, as the
+            // machine chosen under Where says (docs/egress.md): Unknown where
+            // it has not said, never open (C-5). Nothing while the fleet
+            // places it or toward a new machine, where nobody can say yet
+            // which machine that is. Same words as iOS (Egress.kt).
+            if (host.isNotEmpty() && platform.isEmpty()) {
+                Hint(EgressWords.startLine(host, chosenHost?.egress))
+            }
         }
         // OTHER SESSIONS, after Permissions because the mode chosen there is
         // the one its sessions run in. Drawn only where it can do something;

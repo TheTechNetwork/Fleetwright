@@ -91,6 +91,12 @@ fun SessionSheet(
     initial: Fleet.Session,
     /** Why Resume is not offered, as the list last read the session's machine (Fleet.FleetHost.resumeKept), or null where it is. */
     resumeKept: String? = null,
+    /**
+     * What the session's machine says its sessions reach on the internet now
+     * (Fleet.FleetHost.egress), as the list last read it, or null where it
+     * has not said, and then the page draws no internet line (Egress.kt).
+     */
+    machineEgress: String? = null,
     onDismiss: () -> Unit,
     onChanged: () -> Unit,
     /** Its workspace. Here and not on the card, where it sat beside the same row of actions twice. */
@@ -259,6 +265,14 @@ fun SessionSheet(
                 // WHICH SESSION STARTED IT, for one a session started
                 // (protocol 26, docs/session-trees.md). Nothing for any other.
                 SessionTreesWords.startedBy(session.treeParent)?.let {
+                    Text(it, style = Design.Style.micro, color = Design.Palette.inkDim.now)
+                }
+                // WHAT IT STARTED WITH ON THE INTERNET (docs/egress.md), and
+                // which way it goes when it restarts where its machine has
+                // changed since. Only where the machine says at all; a
+                // session the machine's record predates is Unknown (C-5).
+                // Same words as iOS (Egress.kt).
+                EgressWords.sessionLine(session.egress, machineEgress)?.let {
                     Text(it, style = Design.Style.micro, color = Design.Palette.inkDim.now)
                 }
             }

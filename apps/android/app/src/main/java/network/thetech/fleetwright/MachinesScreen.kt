@@ -1270,6 +1270,14 @@ private fun MachinePage(
                 Hint("Browser includes Chromium. Running sessions keep the image they started in.")
             }
 
+            // WHAT ITS SESSIONS CAN REACH ON THE INTERNET (docs/egress.md),
+            // after the image they run in: limited to a list, open, or no
+            // sandbox, and Unknown with the update that fixes it where the
+            // machine has not said, never Open (C-5). On every machine with a
+            // report, a Mac included. Nothing to change here yet, so no
+            // control (C-2). Same words as iOS (Egress.kt).
+            MachineEgressSection(egress = h.egress, why = h.egressWhy)
+
             // WHAT RUNS HERE, ENGINE BY ENGINE (docs/engines.md): the image
             // decides what can run and the machine's own setting may turn
             // some off. Drawn on every machine, a Mac included, where each

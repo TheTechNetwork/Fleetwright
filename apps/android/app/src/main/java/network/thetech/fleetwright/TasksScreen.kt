@@ -658,6 +658,7 @@ internal fun TaskPage(
             fleet = fleet,
             initial = session,
             resumeKept = hosts.firstOrNull { it.hostId == session.hostId }?.resumeKept,
+            machineEgress = hosts.firstOrNull { it.hostId == session.hostId }?.egress,
             onDismiss = { inspecting = null },
             onChanged = { asked++ },
             onFiles = { browsing = session },
