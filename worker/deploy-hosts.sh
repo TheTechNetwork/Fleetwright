@@ -50,8 +50,10 @@ deploy_hosts() {
 
 # What Cloudflare says of a zone of that name in this account: its status
 # ("active", "pending", ...), or nothing when it lists none or cannot be asked.
+# Twenty seconds at most: deploy_zone_of asks once per suffix, and a hung
+# connection here used to hold the deploy until the job's own timeout.
 deploy_zone_status() {
-  curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+  curl -fsS --max-time 20 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
       "https://api.cloudflare.com/client/v4/zones?name=$1&account.id=$CLOUDFLARE_ACCOUNT_ID" 2>/dev/null \
     | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{try{const z=(JSON.parse(s).result??[])[0];if(z)console.log(z.status||"listed")}catch{}})' \
     || true
