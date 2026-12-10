@@ -120,14 +120,25 @@ const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 1
  * below, so one fleet cannot spend another's; but the money is the
  * deployment's, and DECIDE_NEURONS_PER_DAY is what the deployment will spend
  * on all of them together. That sum is kept in one place, the directory of
- * fleets, and asked before every call: `spend(n)` adds `n` to the day's sum
+ * fleets, and asked before every call once the fleet's own limits have
+ * taken it: `spend(n)` adds `n` to the day's sum
  * when it fits under the ceiling and answers whether it did. A negative `n`
  * gives back what a call did not cost, and always fits.
  *
  * Absent on a deployment with one fleet, where the fleet's budget is the
  * deployment's.
  *
- * @typedef {{ spend: (neurons: number) => Promise<boolean> }} Ceiling
+ * `day` is the UTC day the neurons belong to. A correction for a day that is
+ * over changes nothing: yesterday's spend is not given back out of today's.
+ *
+ * @typedef {{ spend: (neurons: number, day: string) => Promise<boolean> }} Ceiling
+ */
+
+/**
+ * One call's charge, as admit() or charge() made it: the day it was made on,
+ * its estimate, and how to take it back when the call is not made after all.
+ *
+ * @typedef {{ day: string, estimate: number, undo: () => void }} Charge
  */
 
 /**
@@ -195,15 +206,16 @@ export class DecideLimits {
 
   /**
    * Whether a call of this size may be made now for this session, and if so,
-   * spend its windows and pre-charge its estimate. Returns the refusal's
-   * `why`, or null when the call may go ahead.
+   * spend its windows and pre-charge its estimate. The refusal's `why`, or
+   * the charge it made, which the caller hands back to undo it or to
+   * reconcile it (Charge).
    *
    * @param {string} hostId @param {string} session @param {number} bytes
-   * @returns {'ratelimited'|'budget'|null}
+   * @returns {{ ok: false, why: 'ratelimited'|'budget' } | { ok: true, charge: Charge }}
    */
   admit(hostId, session, bytes) {
     const why = this.blocked(hostId, session, bytes);
-    if (why) return why;
+    if (why) return { ok: false, why };
     const now = this.now();
     const key = `${hostId}\n${session}`;
     const recent = (this.hosts.get(hostId) || []).filter((t) => now - t < DECIDE_HOST_WINDOW_MS);
@@ -211,13 +223,33 @@ export class DecideLimits {
     const estimate = estimateNeurons(bytes);
     for (const [k, at] of this.sessions) if (now - at >= DECIDE_SESSION_QUIET_MS) this.sessions.delete(k);
     for (const [k, times] of this.hosts) if (now - times[times.length - 1] >= DECIDE_HOST_WINDOW_MS) this.hosts.delete(k);
+    const before = this.sessions.get(key);
     this.sessions.set(key, now);
     recent.push(now);
     this.hosts.set(hostId, recent);
     spend.neurons += estimate;
     spend.calls++;
     this.#warnOnce();
-    return null;
+    return {
+      ok: true,
+      charge: {
+        day: spend.day,
+        estimate,
+        undo: () => {
+          this.#unspend(spend.day, estimate);
+          if (this.sessions.get(key) === now) {
+            if (before === undefined) this.sessions.delete(key);
+            else this.sessions.set(key, before);
+          }
+          const times = this.hosts.get(hostId);
+          const at = times ? times.lastIndexOf(now) : -1;
+          if (times && at >= 0) {
+            times.splice(at, 1);
+            if (!times.length) this.hosts.delete(hostId);
+          }
+        },
+      },
+    };
   }
 
   /**
@@ -227,69 +259,83 @@ export class DecideLimits {
    * session and per host, and a task is neither.
    *
    * @param {number} bytes
-   * @returns {'budget'|null} the refusal, or null when it was charged and may go ahead
+   * @returns {{ ok: false, why: 'budget' } | { ok: true, charge: Charge }}
    */
   charge(bytes) {
     const spend = this.#today();
     const estimate = estimateNeurons(bytes);
-    if (spend.neurons + estimate > this.budget) return 'budget';
+    if (spend.neurons + estimate > this.budget) return { ok: false, why: 'budget' };
     spend.neurons += estimate;
     spend.calls++;
     this.#warnOnce();
-    return null;
+    return { ok: true, charge: { day: spend.day, estimate, undo: () => this.#unspend(spend.day, estimate) } };
   }
 
   /**
-   * Whether the deployment's ceiling has room for a call of this size, its
-   * estimate spent from the day's sum when it does. Asked after this fleet's
-   * own walls and the rate limit, and before the call, so a fleet over its
-   * own budget never spends the deployment's. A ceiling that cannot be asked
-   * is a no: the day's money is not spent on a guess.
+   * Take back a charge from the day it was made on, and never from another:
+   * a call charged before midnight UTC and undone after it was yesterday's.
    *
-   * @param {number} bytes
+   * @param {string} day @param {number} estimate
+   */
+  #unspend(day, estimate) {
+    const spend = this.#today();
+    if (spend.day !== day) return;
+    spend.neurons = Math.max(0, spend.neurons - estimate);
+    spend.calls = Math.max(0, spend.calls - 1);
+  }
+
+  /**
+   * Whether the deployment's ceiling has room for a call this fleet has
+   * already admitted, its estimate spent from that day's sum when it does.
+   *
+   * ASKED AFTER THIS FLEET'S OWN WALLS HAVE TAKEN THE CALL, never before. A
+   * fleet over its own budget or its own windows then never spends the
+   * deployment's, and a refusal here is undone by the caller in this
+   * object (charge.undo), exactly and at once, rather than by a second
+   * message to the directory that could fail or arrive on the next day. A
+   * ceiling that cannot be asked is a no: the day's money is not spent on a
+   * guess.
+   *
+   * @param {Charge} charge what admit() or charge() took
    * @returns {Promise<'ceiling'|null>} the refusal, or null when the ceiling took it
    */
-  async withinCeiling(bytes) {
+  async withinCeiling(charge) {
     if (!this.ceiling) return null;
     try {
-      return (await this.ceiling.spend(estimateNeurons(bytes))) === true ? null : 'ceiling';
+      return (await this.ceiling.spend(charge.estimate, charge.day)) === true ? null : 'ceiling';
     } catch {
       return 'ceiling';
     }
   }
 
   /**
-   * Give the ceiling back what it was charged for a call that was not made
-   * after all (this fleet's own walls refused it in the meantime).
+   * Correct the deployment's sum for one call, on the day it was charged.
    *
-   * @param {number} bytes
+   * @param {number} neurons @param {string} day
    */
-  unspendCeiling(bytes) {
-    this.#toCeiling(-estimateNeurons(bytes));
-  }
-
-  /** @param {number} neurons */
-  #toCeiling(neurons) {
+  #toCeiling(neurons, day) {
     const ceiling = this.ceiling;
     if (!ceiling || !neurons) return;
     // Not awaited: the answer is already given, and a sum that missed a
     // correction errs by one call's estimate, on the high side or the low.
-    Promise.resolve().then(() => ceiling.spend(neurons)).catch(() => {});
+    Promise.resolve().then(() => ceiling.spend(neurons, day)).catch(() => {});
   }
 
   /**
-   * Replace a call's estimate with what it actually cost. A call whose usage
-   * did not come back keeps its estimate, which over-charges rather than under.
+   * Replace a call's estimate with what it actually cost, on the day it was
+   * charged: a call that came back after midnight UTC corrects the day it
+   * was made on, which is over, and not the new one. A call whose usage did
+   * not come back keeps its estimate, which over-charges rather than under.
    *
-   * @param {number} bytes  the size admit() was charged for
+   * @param {Charge} charge  what admit() or charge() took
    * @param {number|null} inputTokens  `usage.input_tokens`, when there was one
    */
-  reconcile(bytes, inputTokens) {
+  reconcile(charge, inputTokens) {
     if (!Number.isInteger(inputTokens) || /** @type {number} */ (inputTokens) < 0) return;
-    const spend = this.#today();
     const actual = /** @type {number} */ (inputTokens) * NEURONS_PER_INPUT_TOKEN;
-    spend.neurons = Math.max(0, spend.neurons - estimateNeurons(bytes) + actual);
-    this.#toCeiling(actual - estimateNeurons(bytes));
+    const spend = this.#today();
+    if (spend.day === charge.day) spend.neurons = Math.max(0, spend.neurons - charge.estimate + actual);
+    this.#toCeiling(actual - charge.estimate, charge.day);
   }
 
   #warnOnce() {

@@ -58,8 +58,21 @@ export class SpentTokens {
    * @returns {Promise<boolean>}
    */
   async spend(token, expiresAt) {
+    return this.spendDigest(await tokenDigest(token), expiresAt);
+  }
+
+  /**
+   * The same, for a token already hashed with tokenDigest: synchronous, so a
+   * Durable Object can read the table, spend and write it back with nothing
+   * between to let a second request with the same token in (worker/src/
+   * tenants-do.js, the operator's tokens).
+   *
+   * @param {string} hash  tokenDigest(token)
+   * @param {number} expiresAt
+   * @returns {boolean}
+   */
+  spendDigest(hash, expiresAt) {
     this.#sweep();
-    const hash = await digest(String(token || ''));
     if (this.spent.has(hash)) return false;
     while (this.spent.size >= MAX_SPENT) {
       const oldest = this.spent.keys().next().value;
@@ -98,8 +111,12 @@ export class SpentTokens {
   }
 }
 
-/** @param {string} s */
-async function digest(s) {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+/**
+ * What the table keeps for a token: its SHA-256, in hex.
+ *
+ * @param {unknown} token
+ */
+export async function tokenDigest(token) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(token || ''))));
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
