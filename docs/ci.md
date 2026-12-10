@@ -641,6 +641,84 @@ deploys the coordinator without the lines between the `push-apn-relay
 binding` markers and says so in a warning. A binding to a Worker that does
 not exist would fail the whole deploy.
 
+**Invites to push-apn-relay** need one secret, `PUSH_RELAY_INVITE_KEY`: the
+owner's P-256 private key, as PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`).
+It signs every invite, and an HTTPS sender exists only because of one
+([`push.md`](./push.md), "Your own coordinator: an invite for its key").
+It is a secret of the **`production` environment**, not of the repository:
+a repository secret can be read by any workflow that anybody with write
+access runs from any branch, and `production` runs from `main` only and
+waits for the owner. The owner set it on 10 December 2026, the same key on
+`TheTechNetwork/Fleetwright` and on `TheTechNetwork/push-apn-relay`, where it
+waits for the relay to move there. **Nothing else is configured**: the
+public half is not stored anywhere. Two jobs read the secret, each through
+`env:` only:
+
+- **The relay's deploy step** ("Deploy push-apn-relay" in `worker.yml`) runs
+  `node scripts/invite.mjs public`, which prints the public half and its kid,
+  and deploys with `--var RELAY_INVITE_KEY:<public half>`. Its notice names
+  the kid, and `https://push.consultinc.group/v2/status` shows the same one
+  under `invites`. With the secret unset, the notice says invites are off and
+  every registration is refused `invites_not_configured`; senders already
+  registered keep working, and the step does not fail. A secret that is not a
+  key the script can read stops the step before it deploys, so the relay
+  keeps the key it had, and, like any failure of that step, it stops nothing
+  after it.
+- **"Mint relay invite"** (`relay-invite.yml`), which the owner runs from
+  **Actions → Mint relay invite → Run workflow** on `main`, with four inputs:
+  `app` (`fleetwright` unless said), `domain` (the sender's host, which
+  Fleetwright's app requires), `key` (the sender's public key, 87
+  characters, from `https://<domain>/.well-known/push-apn-relay`) and `days`
+  (7 unless said, at most 30). The job runs in `production`, so it waits for
+  the owner's approval, and a run from any other branch is skipped. It writes the invite,
+  `invite1.…`, to the run's summary, with what it says and when it expires,
+  and warns, without failing, when the host's page shows a different key or
+  cannot be read yet. The owner sends that line to the sender's operator.
+  Printing it in a public run is harmless: it binds the sender's public key,
+  and only the holder of the private half can register with it, once. **What
+  the run does make public is the domain**, as an input and in the summary,
+  which says that host's operator asked to use the relay; `push.md` tells
+  self-hosters so before they ask. The inputs reach the script through `env:`
+  and never through `${{ }}` in `run:`, so a typed input cannot become a
+  shell command in a job that holds the key. `test/relay-workflows.test.js`
+  holds both jobs to what this paragraph and the one before it say, and runs
+  the mint step with a crafted input.
+
+**Rotating the invite key** is replacing the secret and letting the next
+deploy from `main` run. Invites signed with the old key and not yet used then
+fail with `invite_invalid`, whose text names both kids; registered senders
+are not affected, because their own keys prove them and the owner key is not
+consulted again. A lost key is the same as a rotation. While both
+repositories hold it, set the new key on both, from one generation. With
+`openssl`:
+
+```sh
+key=$(openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256)
+```
+
+or, with only Node:
+
+```sh
+key=$(node -e "process.stdout.write(require('node:crypto').generateKeyPairSync('ec',{namedCurve:'P-256'}).privateKey.export({type:'pkcs8',format:'pem'}))")
+```
+
+then, with `gh` signed in as an admin of each repository:
+
+```sh
+printf '%s\n' "$key" | gh secret set PUSH_RELAY_INVITE_KEY -R TheTechNetwork/Fleetwright --env production
+printf '%s\n' "$key" | gh secret set PUSH_RELAY_INVITE_KEY -R TheTechNetwork/push-apn-relay --env production
+unset key
+```
+
+No file is written, and GitHub cannot show the secret back, so nothing else
+needs deleting. In the web UI the same is **Settings → Environments →
+production → Environment secrets**, with the whole PEM, `BEGIN` and `END`
+lines included, as the value. To check the new key before the deploy, put it
+in a file only you can read and run
+`PUSH_RELAY_INVITE_KEY_FILE=<file> node push-relay/scripts/invite.mjs public`,
+which prints the kid the next deploy's notice should name. Taking the secret
+away instead turns invites off at the next deploy.
+
 **The push credentials leave this repository**, by hand, a week after the
 coordinator has sent through push-apn-relay (CONTRACT-T §9 step 8). Until
 then they are the way back: a deploy without the binding sends with them.

@@ -288,12 +288,12 @@ before ("Live Activities", below).
 
 **Two doors, one request.** The body is the same either way, `{ app, items }`,
 one item a device, each the provider's payload and nothing more
-(`push-relay/contract/v1.json`):
+(`push-relay/contract/v2.json`, and `v1.json` before it):
 
 | Who | How | Who it is to the relay |
 |---|---|---|
-| Our coordinator | a service binding, `PUSH`, to push-apn-relay's `Sender` entrypoint (`wrangler.production.toml`); both Workers are in one Cloudflare account | `fltwrt-central`, named in the binding's props, which only somebody who can deploy our coordinator can set. No secret |
-| Every other coordinator | HTTPS, `POST https://push.consultinc.group/v1/push` | a sender, by `Authorization: Bearer <sender>.<secret>` |
+| Our coordinator | a service binding, `PUSH`, to push-apn-relay's `Sender` entrypoint (`wrangler.production.toml`); both Workers are in one Cloudflare account | `fltwrt-central`, named in the binding's props, which only somebody who can deploy our coordinator can set. No secret, no invite and no signature |
+| Every other coordinator | HTTPS, `POST https://push.consultinc.group/v2/push` | a sender the relay's owner invited: the coordinator's own public key, and `Authorization: Signed <sender>.<ts>.<nonce>.<signature>` on every request ("Your own coordinator: an invite for its key", below). A v1 sender, by `Authorization: Bearer <sender>.<secret>` on `/v1/push`, until 10 March 2027 |
 
 **Which one a coordinator uses**, in `pusherFromEnv`, and nothing sends at all
 until `FLEETWRIGHT_PUSH` is set:
@@ -302,8 +302,10 @@ until `FLEETWRIGHT_PUSH` is set:
 2. credentials of its own, `FLEETWRIGHT_APNS_*` and
    `FLEETWRIGHT_FCM_SERVICE_ACCOUNT` (the sections below), for a fork with
    apps of its own, and for ours as the way back;
-3. push-apn-relay over HTTPS, with `FLEETWRIGHT_PUSH_RELAY_URL`, `_SENDER` and
-   `_SECRET`.
+3. push-apn-relay over HTTPS: signed, once the coordinator has registered
+   with the invite in `FLEETWRIGHT_PUSH_RELAY_INVITE`; until then a v1
+   sender's `FLEETWRIGHT_PUSH_RELAY_SENDER` and `_SECRET`, up to 10 March
+   2027; and the log when it has neither.
 
 **What the relay refuses is not lost while there is another way.** For a
 week after the move our coordinator is deployed with the binding and its own
@@ -365,41 +367,13 @@ address, and a coordinator with only the old names keeps speaking the old
 relay's own words in both states, so it is never refused for a registration
 that has not been copied yet.
 
-**A self-hosted coordinator keeps its old settings until push-apn-relay is
-live and its registration has been copied**: until the owner's announcement
-that the move is done, or until `https://push.consultinc.group/v1/contract.json`
-answers and the import has run. Pointed at the new address before the
-import, a fleet registered on the old one is refused there (401), with
-nothing to fall back to. **A new one cannot register yet.** Since 10 December
-2026 push-apn-relay takes no new senders for Fleetwright's app (its
-`apps.json` says `invite`), so the call below answers `403
-registration_closed` until invites, a domain check and signed requests ship
-as its `/v2/`. Until then a new coordinator's notifications are logged, not
-sent, and the apps still work by pulling. Before that date, a new one
-registered a sender once,
-
-```sh
-node scripts/relay-register.mjs
-```
-
-which prints the three values to set, beside `FLEETWRIGHT_PUSH=1`. It is the
-open registration in push-apn-relay's contract, `POST /v1/senders`, capped
-across everybody, and nothing more, so without this repository it is one
-call:
-
-```sh
-curl -sS https://push.consultinc.group/v1/senders \
-  -H 'content-type: application/json' -d '{"app":"fleetwright"}'
-```
-
-whose answer is `{ "ok": true, "sender": …, "secret": … }`: the sender is
-`FLEETWRIGHT_PUSH_RELAY_SENDER`, the secret, shown once, is
-`FLEETWRIGHT_PUSH_RELAY_SECRET`, and `FLEETWRIGHT_PUSH_RELAY_URL` is
-`https://push.consultinc.group`. push-apn-relay's own command makes the same
-call, from a checkout of this repository: `node
-push-relay/bin/push-apn-relay.mjs sender register --relay
-https://push.consultinc.group --app fleetwright`. **One registered before 10 December 2026** registers nothing:
-its `FLEETWRIGHT_RELAY_FLEET` and `_SECRET` are copied to push-apn-relay as a
+**A self-hosted coordinator registered before 10 December 2026 keeps its old
+settings until push-apn-relay is live and its registration has been
+copied**: until the owner's announcement that the move is done, or until
+`https://push.consultinc.group/v1/contract.json` answers and the import has
+run. Pointed at the new address before the import, a fleet registered on the
+old one is refused there (401), with nothing to fall back to. Its
+`FLEETWRIGHT_RELAY_FLEET` and `_SECRET` are copied to push-apn-relay as a v1
 sender with the same secret's hash by the import above, and are read for
 push when the new names are not set. Once the import has run, it sets one
 line and keeps the rest:
@@ -421,15 +395,27 @@ into the contract's request by the same functions, so its phones get the same
 notification, and a refusal comes back with the relay's words in `text`, where
 a coordinator from before Round A reads them.
 
+**All of that is v1, and v1 ends on 10 March 2027**, the `v1Until` of
+Fleetwright's app in push-apn-relay's `apps.json`. From that day the relay
+answers a v1 sender `410 version_retired`, the old address passes the same
+answer on, and the relay's next hourly sweep deletes every v1 sender, its
+secret's hash included. No new v1 sender can be made in the meantime:
+`POST /v1/senders` has answered `403 registration_closed` for Fleetwright's
+app since 10 December 2026. A coordinator that is to send after 10 March 2027
+needs an invite, as a new one does ("Your own coordinator: an invite for its
+key", below), and moves over by itself once the invite is set.
+
 **One contract, checked from both ends.** push-apn-relay publishes its
-contract, `push-relay/contract/v1.json`, and this side imports nothing of the
-relay's code, so the move to its own repository stays a copy.
+contract, `push-relay/contract/v2.json` and `v1.json` before it, and this side
+imports nothing of the relay's code, so the move to its own repository stays a
+copy.
 `test/push-relay-contract.test.js`
 builds every request this repository can send (an iPhone with and without a
 key, a category, a wake, both kinds of Live Activity update, an Android phone
 with and without a key, setup progress, both kinds at once, through the
 binding and over HTTPS, and what the old relay hands on), checks each against
-the contract, and compares them with `test/fixtures/push-apn-relay/v1/`. It
+the contract, and compares them with `test/fixtures/push-apn-relay/v1/` and
+`v2/`, where `signing.json` holds the exact strings a v2 sender signs. It
 fails when they differ from what is committed, and touches nothing; a
 deliberate change runs it with `UPDATE_FIXTURES=1`, which writes them, and the
 diff is read and committed. push-apn-relay's own fixture check
@@ -437,13 +423,123 @@ diff is read and committed. push-apn-relay's own fixture check
 each of those files to pass the contract and the relay's own validator, so a
 change on either side that breaks the other fails in the same run. When the
 relay moves out, it reads them from this public repository instead, and a
-copy of its contract comes back here with its checksum. A breaking change is a `/v2/`,
-served beside `/v1/` until no sender uses it.
+copy of its contract comes back here with its checksum. A breaking change is a new
+version served beside the old one: signing was the first, `/v2/` beside `/v1/`
+until 10 March 2027.
 
 **What the relay answers** is `{ ok, sent, dead }`, the tokens a provider says
 are gone for good coming back to be forgotten as before; or, over a cap,
 `429` with the cap and when it resets, which the coordinator says in its log;
 or a refusal with a code and a sentence, said the same way.
+
+### Your own coordinator: an invite for its key
+
+Since push-apn-relay's contract v2, a coordinator that is not ours is a
+sender only because the relay's owner invited it. The coordinator makes a
+P-256 key pair and keeps it; the owner signs an invite for that key and the
+coordinator's host; and every request after that is signed with the key.
+There is no secret to copy and nothing to register by hand.
+[`push-relay/CONTRACT.md`](../push-relay/CONTRACT.md) is the relay's side of
+it.
+
+**It works once push-apn-relay's v2 is deployed with an owner key.**
+`curl https://push.consultinc.group/v2/status` shows that key's kid under
+`invites`. While `invites` is null, every registration is refused with
+`invites_not_configured`, and there is nothing to do on your side.
+
+1. **Deploy with `FLEETWRIGHT_PUSH=1`** and no APNs or Firebase credentials
+   of your own. On its first start the coordinator makes its relay key and
+   keeps it in its Durable Object, in one row, `pushRelay`. Nothing that
+   answers a request returns the private half. Until it is registered, every
+   start logs once, at info:
+
+   ```
+   push: this coordinator's relay key is <key>. Ask the relay's owner for an invite for it and for <host>, then set FLEETWRIGHT_PUSH_RELAY_INVITE (docs/push.md).
+   ```
+
+   The host is the one in `FLEETWRIGHT_PUBLIC_ORIGIN`; without it the line
+   says "this coordinator's host". The same key is public at
+   `https://<host>/.well-known/push-apn-relay`, which anybody can read with no
+   credential:
+
+   ```json
+   {"app":"fleetwright","key":"<87 characters>","kid":"<16 hex characters>","v":1}
+   ```
+
+2. **Send the relay's owner the host and the key.** Both are public.
+   `node scripts/relay-register.mjs` prints these steps too; its push half
+   registers nothing.
+3. **The owner mints an invite** in this repository's GitHub Actions ("Mint
+   relay invite", [`ci.md`](./ci.md)) and sends back one line that starts
+   `invite1.`. It registers that key at that host once, within 7 days unless
+   the owner chose another number, 30 at most. It is not a secret: it names
+   your public key, and using it takes a signature only your coordinator's
+   private key can make.
+4. **Set `FLEETWRIGHT_PUSH_RELAY_INVITE`** to that line and deploy. A `[vars]`
+   entry and `npx wrangler secret put` both work; use one, not both, since
+   Cloudflare keeps the two in one namespace. Nothing else changes.
+   `FLEETWRIGHT_PUSH_RELAY_URL` defaults to `https://push.consultinc.group`
+   and is only for another relay.
+5. **The coordinator registers by itself**: on the first notification after a
+   start, when a phone sends a test notification, and from its alarm at most
+   every ten minutes while an invite is set and nothing is registered. It
+   never holds a notification up. In the middle, the relay fetches
+   `https://<host>/.well-known/push-apn-relay/<challenge>` once, and the
+   coordinator answers it. That URL has to reach the coordinator at the root
+   of the host the invite names, over HTTPS with a publicly valid
+   certificate, at a public address, and **with no redirect**: the relay
+   follows none. When it is done, the log says
+   `push: registered with push-apn-relay as sender <id>, for <host>`, and
+   every request from then on is signed.
+
+**Before you ask, know what becomes public.** The owner mints in this public
+repository, so the run's inputs and its summary show your host, your public
+key and the invite. Anybody reading the repository's Actions runs can see
+that whoever runs that host asked to use the relay. The relay itself keeps the
+key and not the host ([`relay-terms.md`](./relay-terms.md)). If that is not
+acceptable, the other way is the one `relay-terms.md` starts from: apps of
+your own, with credentials of your own.
+
+**What a test notification says.** A test from a phone tries the
+registration first, and the answer to it carries
+`pushRelay: { registered, lastError }`, where `lastError` is the last refusal,
+`{ code, reason?, text, at }`, or null. The apps show the test's own result
+and not this field; the log says the same at warn whenever it changes,
+`push: not registered with push-apn-relay (<code>): <text>`, with the reason
+after the code when there is one.
+
+| `code` | What it means, and what to do |
+|---|---|
+| `invite_wrong_key` | The invite is for another key. Ask for one for the key the page shows. The coordinator finds this itself, before it asks the relay |
+| `invite_wrong_domain` | The invite names another host. With `FLEETWRIGHT_PUBLIC_ORIGIN` set, the coordinator finds this itself |
+| `invite_unreadable` | `FLEETWRIGHT_PUSH_RELAY_INVITE` is not the `invite1.…` line as the owner sent it |
+| `invite_expired`, `invite_used`, `invite_invalid` | Ask for a new invite. `invite_invalid` is expected for one minted before the owner changed their key |
+| `domain_check_failed` | `reason` says which part failed: `redirect`, `status`, `mismatch`, `timeout`, `tls`, `private_address`, `unresolvable` or `too_large`. Fix the route. A failed check does not use the invite up, and the coordinator tries again by itself |
+| `invites_not_configured` | The relay has no owner key yet. Nothing to do on your side |
+
+A refusal the same invite would meet again is not tried again until
+`FLEETWRIGHT_PUSH_RELAY_INVITE` changes.
+
+**What starts over.** The relay forgets a sender unused for 180 days. The
+next signed request is then answered `401`, and the coordinator clears its
+sender, keeps its key, and logs a request for a new invite for the same key.
+If the owner revokes the key, the answer is `401 revoked`, and that needs a
+new key: set `FLEETWRIGHT_PUSH_RELAY_RESET` to any value it has not had
+before, today's date for instance, and deploy. The coordinator asks the relay
+to forget its sender, makes a new key, and you start again from step 2. The
+value is read once, so leaving it set makes no more keys, and a later reset
+takes a different value. A key you think has leaked is reset the same way.
+
+**A coordinator with a v1 sender keeps it while it waits.** With
+`FLEETWRIGHT_PUSH_RELAY_SENDER` and `_SECRET` set, or the old
+`FLEETWRIGHT_RELAY_FLEET` and `_SECRET` the import carried over, notifications
+go on v1 until the invite has registered, up to 10 March 2027, so none is lost
+in between. Once it registers, the coordinator sends signed from the next
+notification and asks the relay, once, to forget the v1 sender, which lowers
+the count the owner closes v1 by. The log then says
+`FLEETWRIGHT_PUSH_RELAY_SENDER and _SECRET can be deleted`. On the old names,
+keep `FLEETWRIGHT_RELAY_FLEET` and `_SECRET` if the sign-in relay uses them:
+they are its registration too.
 
 ## iOS: APNs, directly
 
@@ -511,8 +607,8 @@ registration is gone for good, and it is pruned.
 
 This is the coordinator's own credentials: step 2 above, for a fork with apps
 of its own and for ours until the week after the move is over. Through
-push-apn-relay a coordinator configures the three values in the section
-before.
+push-apn-relay a coordinator sets one value, `FLEETWRIGHT_PUSH_RELAY_INVITE`
+("Your own coordinator: an invite for its key", above).
 
 Two things, not one. **`FLEETWRIGHT_PUSH` is the switch** — until it is set to
 `1`/`true`/`yes`/`on`, nothing is sent at all and the coordinator logs that it
