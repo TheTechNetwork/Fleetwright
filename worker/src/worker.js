@@ -32,6 +32,8 @@ import { SPEC_ORIGIN } from '../../src/fleet/coordinator/spec.js';
 import { normaliseOrigin } from '../../src/fleet/coordinator/oauth.js';
 import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader } from '../../src/fleet/coordinator/tenants.js';
 import { overLimit, noFleet, SINGLE_FLEET } from './limit-key.js';
+import { OPERATOR_HEADER } from '../../src/fleet/coordinator/operator.js';
+import { answerOps, isOpsHost } from './ops.js';
 
 // THE DURABLE OBJECT REPORTS TOO, and it is where the interesting failures
 // live: the socket handling, the intent routing, the storage. An unhandled
@@ -127,9 +129,13 @@ function neverCached(path, res) {
  * @param {Request} request @param {FleetRoute} fleet
  */
 function toObject(request, fleet) {
-  if (fleet.header === null && !request.headers.has(FLEET_HEADER)) return request;
+  if (fleet.header === null && !request.headers.has(FLEET_HEADER) && !request.headers.has(OPERATOR_HEADER)) return request;
   const headers = new Headers(request.headers);
   headers.delete(FLEET_HEADER);
+  // And never the operator's: only the operator's own routes set it
+  // (ops.js), on requests they make, so an object that sees it knows the
+  // operator is asking and who. From outside it is somebody claiming to be.
+  headers.delete(OPERATOR_HEADER);
   if (fleet.header !== null) headers.set(FLEET_HEADER, fleet.header);
   return new Request(request, { headers });
 }
@@ -272,6 +278,14 @@ const handler = {
       return json({ ok: true, protocol: PROTOCOL_VERSION });
     }
 
+    // THE OPERATOR'S PATHS ARE NOT A FLEET'S. In tenant mode they answer on
+    // `ops.<domain>` (ops.js) and nowhere else, so on a fleet's own address
+    // they are not found, whoever asks and whatever they hold: an operator
+    // signed in is nobody here.
+    if (fleet.header !== null && /^\/ops(?:\/|$)/.test(url.pathname)) {
+      return json({ ok: false, error: { code: 'not_found' } }, 404);
+    }
+
     // The second deliberately unauthenticated surface, and it exists for a
     // dull reason: App Store Connect will not accept an app for external
     // testing without a privacy policy at a public URL. Serving it from the
@@ -295,7 +309,11 @@ const handler = {
     // object exactly as they do from a phone.
     if (isMemberPath(url.pathname)) {
       const answer = memberRoutes({ method: request.method, path: url.pathname }, {
-        fleet: env.FLEETWRIGHT_NAME || 'this Fleetwright fleet',
+        // In tenant mode, the fleet's own address: its name is the fleet's
+        // to keep (fleet-settings.js), in its object, and this page is
+        // answered without one. FLEETWRIGHT_NAME is one value for every
+        // fleet on the deployment, so it is read only in single mode.
+        fleet: fleet.origin ? new URL(fleet.origin).host : env.FLEETWRIGHT_NAME || 'this Fleetwright fleet',
         signIn: signInClients({
           audiences: String(env.FLEETWRIGHT_AUTH_AUDIENCES || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean),
           appleService: env.FLEETWRIGHT_AUTH_APPLE_SERVICE || null,
@@ -682,6 +700,10 @@ const guarded = {
     // is exactly the class that must not be aliased. Hosts still read old
     // names (src/fleet/legacy-names.js); a Worker does not.
     try {
+      // THE OPERATOR'S HOST FIRST, in tenant mode: it is no fleet, and its
+      // routes read the directory and nothing else (ops.js).
+      const mode = tenantMode(env);
+      if (mode && !mode.refusal && isOpsHost(request, mode)) return await answerOps(request, env);
       // WHICH FLEET, decided here and nowhere below, before any route runs,
       // so no route can answer for a fleet it was not asked about or build a
       // rate-limit key without one (limit-key.js). One fleet in single mode;
@@ -4488,6 +4510,121 @@ const OPENAPI = JSON.stringify({
           },
           "409": {
             "description": "the task already has a member, is not open, is being worked on, or routing is off for it"
+          }
+        }
+      }
+    },
+    "/api/settings": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Who may sign in to the fleet, and what it is called",
+        "description": "A fleet admin only: the allowlist is a list of colleagues, like the invitations. `from` says where both are read from: `environment` on a coordinator with one fleet, where they are `FLEETWRIGHT_AUTH_ALLOW` and `FLEETWRIGHT_NAME` and are changed by whoever deploys it; `fleet` on a coordinator that holds several, where each fleet keeps its own and its admins change them here. The legacy fleet copied the environment's once, the first time it was one of several.",
+        "responses": {
+          "200": {
+            "description": "`{ settings: { allow: [\"@example.com\", \"someone@elsewhere.example\"], name, from: \"environment\" | \"fleet\" } }`"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          }
+        }
+      }
+    },
+    "/api/settings/allow": {
+      "put": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Set who may sign in to the fleet",
+        "description": "A fleet admin only, on a fleet that keeps its own (`from: fleet`). The whole list, replacing the one there: whole addresses, or `@domain` for everybody at one. The people invited, and the first or recovery admin named, may sign in whatever it says. Recorded in the fleet's activity.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "allow"
+                ],
+                "properties": {
+                  "allow": {
+                    "type": "array",
+                    "maxItems": 200,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 254
+                    },
+                    "description": "Whole addresses, or `@domain`."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "the settings, as they are now"
+          },
+          "400": {
+            "description": "an entry that is neither a whole address nor `@domain`, or more than 200"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "this fleet reads `FLEETWRIGHT_AUTH_ALLOW`, which is changed where it is set"
+          }
+        }
+      }
+    },
+    "/api/settings/name": {
+      "put": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Name the fleet",
+        "description": "A fleet admin only, on a fleet that keeps its own (`from: fleet`). The name an invitation gives the fleet. Recorded in the fleet's activity.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60,
+                    "description": "Spaces and line breaks in it are one space each."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "the settings, as they are now"
+          },
+          "400": {
+            "description": "empty, or longer than 60 characters"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "this fleet reads `FLEETWRIGHT_NAME`, which is changed where it is set"
           }
         }
       }

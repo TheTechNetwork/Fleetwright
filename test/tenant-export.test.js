@@ -20,10 +20,10 @@ import { generateKeyPair } from '../src/fleet/crypto.js';
 const MAY_CONTAIN = [
   'tenant:self', 'hostIds', 'clients', 'firstAdminUsed', 'runnerRepos', 'linkedRepos', 'runnerStarts', 'routing',
   'spawning', 'budgetSettings', 'approvalSeq', 'taskSeq', 'custodyAt', 'vmStandby', 'pushLimits', 'xoWatchdogs',
-  'removals', 'delegations', 'decide', 'invites', 'mcpClients', 'events',
+  'removals', 'delegations', 'decide', 'invites', 'mcpClients', 'events', 'settings', 'recoveryAdmin', 'opauditSeq',
 ];
-/** And the prefixes of the kinds kept one row a key: members, tasks, spend, approvals, custodians. */
-const MAY_CONTAIN_PREFIXED = /^(members:|tasks:|spend:|approvals:|custody:)/;
+/** And the prefixes of the kinds kept one row a key: members, tasks, spend, approvals, custodians, what the operator did. */
+const MAY_CONTAIN_PREFIXED = /^(members:|tasks:|spend:|approvals:|custody:|opaudit:)/;
 
 test('every row the fleet\'s object writes is named by the export as copied or left out', () => {
   // The other half of a list of what may be copied: a new kind of row nobody
@@ -51,7 +51,16 @@ async function fleet() {
     setAlarm: () => {},
     waitUntil: () => {},
   };
-  const f = new Fleet(/** @type {any} */ (state), /** @type {any} */ ({ FLEETWRIGHT_FIRST_ADMIN: 'admin@example.com' }));
+  // In tenant mode, as the legacy fleet: so it keeps an allowlist of its own,
+  // and the operator can have done something to it.
+  const f = new Fleet(/** @type {any} */ (state), /** @type {any} */ ({
+    FLEETWRIGHT_FIRST_ADMIN: 'admin@example.com',
+    FLEETWRIGHT_AUTH_ALLOW: '@example.com',
+    FLEETWRIGHT_TENANT_DOMAIN: 'fltwrt.com',
+    FLEETWRIGHT_LEGACY_HOST: 'fleet.thetech.network',
+    FLEETWRIGHT_LEGACY_TENANT: 'bbb',
+    FLEETWRIGHT_LEGACY_OBJECT: 'fleet',
+  }));
   await new Promise((r) => setImmediate(r));
   return { f, rows };
 }
@@ -78,7 +87,14 @@ test('the copy holds people, machines and settings, and no credential, no hash o
     body: JSON.stringify({ email: 'friend@example.com' }),
   }));
   // Rows the object writes that hold only secrets, put as it puts them.
-  await f.fetch(new Request('https://fleet.example/api/me', { headers: { authorization: `Bearer ${adminToken}`, 'x-fleetwright-fleet': JSON.stringify({ id: 'aaaaaaaaaaaaaaaaaaaa', slug: 'bbb', origin: 'https://fleet.thetech.network' }) } }));
+  const told = JSON.stringify({ id: 'aaaaaaaaaaaaaaaaaaaa', slug: 'bbb', origin: 'https://fleet.thetech.network' });
+  await f.fetch(new Request('https://fleet.example/api/me', { headers: { authorization: `Bearer ${adminToken}`, 'x-fleetwright-fleet': told } }));
+  // The operator naming a recovery admin, as the Worker asks it on ops.
+  await f.fetch(new Request('https://fleet.thetech.network/ops/recovery-admin', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-fleetwright-fleet': told, 'x-fleetwright-operator': JSON.stringify({ email: 'op@example.net' }) },
+    body: JSON.stringify({ email: 'rescue@example.com' }),
+  }));
   rows.set('clients', f.core.clients.serialise());
   rows.set('spentTokens', [{ hash: 'f'.repeat(64), until: Date.now() + 60_000 }]);
   rows.set('enrollment', f.core.enrollment.serialise());
@@ -103,6 +119,10 @@ test('the copy holds people, machines and settings, and no credential, no hash o
   assert.deepEqual(body.rows.clients.map((/** @type {any} */ c) => [c.email, c.admin]), [['admin@example.com', true]]);
   assert.ok(body.rows.hostIds.some((/** @type {any} */ h) => h.hostId === 'kept-box'));
   assert.ok(JSON.stringify(body.rows.invites).includes('friend@example.com'));
+  // And what the fleet keeps for itself: who may sign in, and what the operator did to it.
+  assert.deepEqual(body.rows.settings.allow, ['@example.com']);
+  assert.equal(body.rows.recoveryAdmin, 'rescue@example.com');
+  assert.deepEqual(kinds.filter((k) => k.startsWith('opaudit:')).map((k) => body.rows[k].target), ['rescue@example.com']);
 
   for (const secret of [adminToken, ...clientHashes, pin, 'f'.repeat(64), 'apns-device-token-0123456789', 'relay-private-key-material', 'unclassified-secret-value']) {
     assert.ok(!text.includes(secret), `the copy holds ${secret.slice(0, 12)}…`);

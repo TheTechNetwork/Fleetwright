@@ -19,9 +19,14 @@
 // NO ROUTE REACHES THIS OBJECT. The Worker never forwards a request here; it
 // asks over the stub, on paths that exist only between the two. Making a fleet
 // is the operator's, from a control plane that is not built yet (Round D);
-// until then `create` is called by tests.
+// until then `create` is called by tests. The operator's list of fleets
+// (worker/src/ops.js) is read from here, and only from here: counts and
+// times each fleet's object reports, never anything from inside a fleet.
+// And the decision model's spend for every fleet together is summed here, so
+// DECIDE_NEURONS_PER_DAY stays what the deployment pays for in a day.
 
 import { tenantMode, slugRefusal, newFleetId } from '../../src/fleet/coordinator/tenants.js';
+import { decideBudget } from '../../src/fleet/coordinator/decide.js';
 
 /** @typedef {import('../../src/fleet/coordinator/tenants.js').TenantRow} TenantRow */
 
@@ -30,6 +35,28 @@ const ROW = 'row:';
 
 /** What a fleet's status may be. A deleted one is a tombstone and stays one. */
 const STATUSES = new Set(['active', 'suspended', 'deleted']);
+
+/**
+ * What a fleet's object last said about itself: how many machines and phones
+ * it has, and when it was last asked anything. Counts and a time, never a
+ * name, an address or anything a fleet holds: this is what the operator's
+ * list shows (CONTRACT-T §4.1), and the operator never opens a fleet's object
+ * to find it out. One row a fleet, beside its directory row, so the row that
+ * says which object is a fleet's is never rewritten for a count.
+ */
+const SEEN = 'seen:';
+
+/**
+ * The day's spend on the decision model by every fleet together, under one
+ * key: `{ day, neurons }`, a new day starting from nothing.
+ */
+const DECIDE = 'decide';
+
+/** 'YYYY-MM-DD' in UTC, the day Cloudflare's free allowance resets on. */
+const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 10);
+
+/** A count a fleet reports, or null for anything that is not one. @param {unknown} n */
+const count = (n) => (Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0 ? /** @type {number} */ (n) : null);
 
 export class Tenants {
   /**
@@ -124,8 +151,73 @@ export class Tenants {
   }
 
   /**
-   * The three calls, over the stub. Never reached from outside: no route in
-   * the Worker forwards here.
+   * Every fleet, as the operator may see it (CONTRACT-T §4.1): its slug, its
+   * status, when it was made, when it was last asked anything and how many
+   * machines and phones it has. Nothing else in the row (its id, its object,
+   * its first admin) and nothing from inside the fleet: what is not here is
+   * what the operator may not know without the fleet's say.
+   *
+   * @returns {Promise<Array<{ slug: string, status: string, createdAt: number, lastActivity: number|null, hosts: number|null, devices: number|null }>>}
+   */
+  async list() {
+    const rows = /** @type {Map<string, TenantRow>} */ (await this.state.storage.list({ prefix: ROW }));
+    const seen = /** @type {Map<string, any>} */ (await this.state.storage.list({ prefix: SEEN }));
+    const out = [];
+    for (const [key, row] of rows) {
+      if (!key.startsWith(ROW)) continue;
+      const s = seen.get(SEEN + row.slug);
+      out.push({
+        slug: row.slug,
+        status: row.status,
+        createdAt: row.createdAt,
+        // Null is cannot tell (a fleet that has not reported since this was
+        // built), never none.
+        lastActivity: count(s?.at),
+        hosts: count(s?.hosts),
+        devices: count(s?.devices),
+      });
+    }
+    return out.sort((a, b) => a.slug.localeCompare(b.slug));
+  }
+
+  /**
+   * A fleet's object saying how many machines and phones it has. Only counts
+   * are kept, whatever else arrives; a slug with no row is nobody's.
+   *
+   * @param {string} slug @param {{ hosts?: unknown, devices?: unknown }} seen
+   */
+  async seen(slug, seen) {
+    if (!(await this.get(slug))) return { ok: false, code: 'unknown', text: `There is no fleet "${slug}".` };
+    await this.state.storage.put(SEEN + slug, { at: Date.now(), hosts: count(seen?.hosts), devices: count(seen?.devices) });
+    return { ok: true };
+  }
+
+  /**
+   * Spend `neurons` of the day's decision-model budget for every fleet
+   * together, when it fits under DECIDE_NEURONS_PER_DAY (src/fleet/coordinator/
+   * decide.js, Ceiling). Read here, from the deployment's own settings, never
+   * from the fleet that asks. A negative amount is a call that cost less than
+   * it was charged, given back.
+   *
+   * @param {unknown} neurons
+   * @returns {Promise<{ ok: true, admitted: boolean, spent: number, ceiling: number } | { ok: false, code: string, text: string }>}
+   */
+  async decide(neurons) {
+    if (typeof neurons !== 'number' || !Number.isFinite(neurons)) return { ok: false, code: 'bad_params', text: 'Neurons are a number.' };
+    const ceiling = decideBudget(this.env.DECIDE_NEURONS_PER_DAY);
+    const day = utcDay(Date.now());
+    /** @type {{ day: string, neurons: number }|undefined} */
+    const kept = await this.state.storage.get(DECIDE);
+    const spent = kept?.day === day && Number.isFinite(kept.neurons) ? kept.neurons : 0;
+    if (neurons > 0 && spent + neurons > ceiling) return { ok: true, admitted: false, spent, ceiling };
+    const now = Math.max(0, spent + neurons);
+    await this.state.storage.put(DECIDE, { day, neurons: now });
+    return { ok: true, admitted: true, spent: now, ceiling };
+  }
+
+  /**
+   * The calls, over the stub. Never reached from outside: no route in the
+   * Worker forwards here.
    *
    * @param {Request} request
    */
@@ -137,7 +229,10 @@ export class Tenants {
       pathname === '/get' ? { ok: true, row: await this.get(String(ask.slug)) }
         : pathname === '/create' ? await this.create(ask.slug, ask.firstAdmin)
           : pathname === '/status' ? await this.setStatus(String(ask.slug), String(ask.status))
-            : null;
+            : pathname === '/list' ? { ok: true, tenants: await this.list() }
+              : pathname === '/seen' ? await this.seen(String(ask.slug), ask)
+                : pathname === '/decide' ? await this.decide(ask.neurons)
+                  : null;
     if (!answer) return new Response('{"ok":false}', { status: 404, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } });
   }
@@ -155,7 +250,7 @@ export function directory(env) {
 /**
  * Ask the directory something, over its stub.
  *
- * @param {any} env @param {'get'|'create'|'status'} what @param {Record<string, unknown>} ask
+ * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'} what @param {Record<string, unknown>} ask
  */
 export async function askDirectory(env, what, ask) {
   const res = await directory(env).fetch(`https://directory.internal/${what}`, {

@@ -39,13 +39,19 @@ import { emailOf, installCommand, canInstall, runAsRefusal, PINS_FULL, RUN_AS_DE
 import { mcpRoutes, isMcpPath } from '../../src/mcp/routes.js';
 import { HEARTBEAT_PING, HEARTBEAT_PONG } from '../../src/fleet/protocol/heartbeat.js';
 import { decideRequest, DECIDE_MODEL, DECIDE_MODEL_FIELD } from '../../src/core/decide-questions.js';
-import { FLEET_HEADER, readFleetHeader } from '../../src/fleet/coordinator/tenants.js';
+import { FLEET_HEADER, readFleetHeader, tenantMode } from '../../src/fleet/coordinator/tenants.js';
+import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
+import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_SWEEP, auditKey, auditSweep, readOperatorHeader } from '../../src/fleet/coordinator/operator.js';
+import { askDirectory } from './tenants-do.js';
 import { exportRows, TENANT_SELF } from '../../src/fleet/coordinator/tenant-export.js';
 import * as Sentry from '@sentry/cloudflare';
 import { tagFleet } from './sentry.js';
 
 /** How often to ask hosts for health if they have gone quiet. */
 const ALARM_MS = 30_000;
+
+/** How often a fleet in tenant mode tells the directory its counts for the operator's list (#reportSeen). */
+const SEEN_EVERY_MS = 10 * 60_000;
 
 /** The most one stored event may weigh: a host's largest is about 1,100 (#saveEvents). */
 const EVENT_MAX_CHARS = 4_000;
@@ -133,6 +139,13 @@ export class Fleet {
     // the Worker tells it nothing and it is the deployment's one fleet.
     /** @type {{ id: string, slug: string, origin: string, firstAdmin?: string, since: number }|null|undefined} */
     this.tenant = undefined;
+    // A RECOVERY ADMIN THE OPERATOR NAMED, at this fleet's request, from
+    // `ops.<domain>` (#operator): an address whose next verified sign-in is
+    // made admin once, as FLEETWRIGHT_FIRST_ADMIN's is. Null when none.
+    /** @type {string|null} */
+    this.recoveryAdmin = null;
+    // When this fleet last told the directory its counts (#reportSeen).
+    this.seenReportedAt = 0;
     const logger = {
       info: (/** @type {any[]} */ ...a) => console.log(...a),
       warn: (/** @type {any[]} */ ...a) => console.warn(...a),
@@ -151,7 +164,16 @@ export class Fleet {
       // and on a fleet that has had one it recovers an admin, once
       // (CoordinatorCore#issueClient).
       firstAdmin: env.FLEETWRIGHT_FIRST_ADMIN || null,
-      push: pusherFromEnv(env, logger),
+      // WHO MAY SIGN IN AND WHAT THIS FLEET IS CALLED, as the deployment's
+      // settings say. Read as they are in single mode; a fleet that is one of
+      // several copies them once if it is the legacy fleet, and otherwise
+      // starts with its own (#adopt, fleet-settings.js).
+      settings: { allow: split(env.FLEETWRIGHT_AUTH_ALLOW), name: env.FLEETWRIGHT_NAME || null },
+      // WHOSE NOTIFICATIONS THESE ARE, to the push relay: the fleet's id on a
+      // coordinator that holds several, so one fleet cannot spend the
+      // central sender's hour for all of them (CONTRACT-T §8.4). None with
+      // one fleet: the sender is the fleet.
+      push: pusherFromEnv(env, logger, { scope: () => this.#scope() }),
       // A Worker request cannot outlive its invocation the way a Node process
       // can, so an intent waits far less long here than on a box.
       intentTimeoutMs: 60_000,
@@ -222,6 +244,13 @@ export class Fleet {
               ask: (/** @type {string} */ state) => this.#askModel(decideRequest(state)),
               rateLimit: async () => (await /** @type {any} */ (env.DECIDE_RATE_LIMIT).limit({ key: limitKey(this.fleet, 'decide', 'all') }))?.success === true,
               budget: env.DECIDE_NEURONS_PER_DAY,
+              // EVERY FLEET TOGETHER, where there are several: this fleet's
+              // day is its own, and DECIDE_NEURONS_PER_DAY is the
+              // deployment's ceiling on the sum, kept by the directory
+              // (decide.js, Ceiling; tenants-do.js, decide).
+              ceiling: tenantMode(env) && env.TENANTS
+                ? { spend: async (/** @type {number} */ neurons) => (await askDirectory(env, 'decide', { neurons }))?.admitted === true }
+                : null,
             }
           : null,
       // THE MODEL'S PICK AMONG MEMBERS (docs/routing.md), a switch of its own
@@ -268,6 +297,9 @@ export class Fleet {
         // The fleet's routing record and the day's count of asks put to a
         // model, when either moved (org-routing.js).
         ...(this.core.routing.takeChange() ? [this.state.storage.put('routing', this.core.routing.serialise())] : []),
+        // Who may sign in and the fleet's name, where it keeps its own, when
+        // an admin changed one (fleet-settings.js).
+        ...(this.core.settings.takeChange() ? [this.state.storage.put('settings', this.core.settings.serialise())] : []),
         // What sessions started by sessions run on, and each live tree's
         // day's count and root, when any of it moved (org-spawning.js).
         ...(this.core.spawning.takeChange() ? [this.state.storage.put('spawning', this.core.spawning.serialise())] : []),
@@ -369,9 +401,15 @@ export class Fleet {
       // Which first-admin setting has already made somebody admin, so one left
       // in place does not do it again after an eviction.
       this.core.firstAdminUsed = /** @type {string|null} */ ((await this.state.storage.get('firstAdminUsed')) ?? null);
+      // The fleet's own allowlist and name, when it keeps them, and a
+      // recovery admin the operator named at its request: both before it
+      // knows which fleet it is, because knowing reads them.
+      this.core.settings.restore(await this.state.storage.get('settings'));
+      this.recoveryAdmin = /** @type {string|null} */ ((await this.state.storage.get('recoveryAdmin')) ?? null);
       // Which fleet this is, when it has been told: before anything that
       // reads its first admin or spends a rate limit.
       this.#adopt((await this.state.storage.get(TENANT_SELF)) ?? null);
+      await this.#saveSettings();
       // Separate store, separate key. A runner token that did not survive a
       // deploy would break every repository holding one, silently.
       this.core.runnerTokens.restore(/** @type {any[]} */ ((await this.state.storage.get('runnerTokens')) || []));
@@ -473,14 +511,15 @@ export class Fleet {
   }
 
   /**
-   * Who may sign in by this deployment's settings: FLEETWRIGHT_AUTH_ALLOW,
-   * and the address FLEETWRIGHT_FIRST_ADMIN names, which is allowed by being
-   * named. Naming somebody the first admin and then refusing their sign-in
-   * because the allowlist was left empty would make the setting a trap.
+   * Who may sign in: this fleet's allowlist, which is FLEETWRIGHT_AUTH_ALLOW
+   * in single mode and the fleet's own in tenant mode (fleet-settings.js),
+   * and the address named as first or recovery admin, which is allowed by
+   * being named. Naming somebody the first admin and then refusing their
+   * sign-in because the allowlist was left empty would make the setting a trap.
    */
   #allowed() {
     const first = this.#firstAdmin();
-    return [...split(this.env.FLEETWRIGHT_AUTH_ALLOW), ...(first ? [first] : [])];
+    return [...this.core.settings.allow(), ...(first ? [first] : [])];
   }
 
   /**
@@ -493,7 +532,7 @@ export class Fleet {
    * setting as it always did.
    */
   #firstAdmin() {
-    return this.tenant?.firstAdmin || String(this.env.FLEETWRIGHT_FIRST_ADMIN || '').toLowerCase().trim() || null;
+    return this.recoveryAdmin || this.tenant?.firstAdmin || String(this.env.FLEETWRIGHT_FIRST_ADMIN || '').toLowerCase().trim() || null;
   }
 
   /**
@@ -508,6 +547,42 @@ export class Fleet {
     if (!tenant) return;
     this.fleet = tenant.id;
     this.core.firstAdmin = this.#firstAdmin();
+    // ITS OWN ALLOWLIST AND NAME, in tenant mode only: a fleet that is one of
+    // several reads nothing of the deployment's, past the legacy fleet's one
+    // copy of what it had. Single mode with a stored identity (tenant mode
+    // switched off again) reads the environment, as it did before.
+    const mode = tenantMode(this.env);
+    if (mode) this.core.settings.adopt({ slug: tenant.slug, legacy: mode.legacy?.slug === tenant.slug, now: Date.now() });
+  }
+
+  /** Write this fleet's own settings when they were made or changed (fleet-settings.js). */
+  async #saveSettings() {
+    if (this.core.settings.takeChange()) await this.state.storage.put('settings', this.core.settings.serialise());
+  }
+
+  /**
+   * The push relay's `scope` for this fleet's notifications: its id, in
+   * tenant mode, where one sender sends for every fleet on the coordinator
+   * and the relay caps each scope as it capped a whole fleet. Null otherwise.
+   */
+  #scope() {
+    return tenantMode(this.env) && this.tenant ? this.tenant.id : null;
+  }
+
+  /**
+   * Tell the directory how many machines and phones this fleet has, at most
+   * every ten minutes, so the operator's list (CONTRACT-T §4.1) is read from
+   * the directory and never from here. Counts and a time only. Not awaited:
+   * a directory that cannot be told costs a stale count, never the request.
+   */
+  #reportSeen() {
+    if (!this.tenant || !tenantMode(this.env) || !this.env.TENANTS) return;
+    const now = Date.now();
+    if (now - this.seenReportedAt < SEEN_EVERY_MS) return;
+    this.seenReportedAt = now;
+    const report = askDirectory(this.env, 'seen', { slug: this.tenant.slug, hosts: this.core.hostIds.list().length, devices: this.core.devices.size })
+      .catch((/** @type {any} */ e) => console.warn(`fleet: could not tell the directory this fleet's counts: ${e?.message || e}`));
+    this.state.waitUntil?.(report);
   }
 
   /**
@@ -552,6 +627,8 @@ export class Fleet {
       const self = { id: told.id, slug: told.slug, origin: told.origin, ...(told.firstAdmin ? { firstAdmin: told.firstAdmin } : {}), since: Date.now() };
       await this.state.storage.put(TENANT_SELF, self);
       this.#adopt(self);
+      // Its own allowlist and name, made now if this is the first time.
+      await this.#saveSettings();
     } else if (this.tenant.slug !== told.slug || this.tenant.origin !== told.origin) {
       // The directory's row is the authority on a fleet's name and address
       // (a fleet moves to its own address when the legacy one retires); the
@@ -562,6 +639,72 @@ export class Fleet {
     }
     tagFleet(Sentry, this.tenant?.slug);
     return null;
+  }
+
+  /**
+   * WHAT THE OPERATOR MAY DO TO THIS FLEET, which is one thing: name a
+   * recovery admin, on the fleet's own request (CONTRACT-T §3.9, §4.1). It is
+   * written into this fleet's record of operator actions and told to its
+   * admins' phones, and it grants the operator nothing: the person named is
+   * made admin only by signing in through a real issuer, once, as the first
+   * admin named at deploy is (core.js issueClient). Anything else the
+   * operator asks is not found, and recorded too.
+   *
+   * @param {Request} request @param {URL} url
+   */
+  async #operator(request, url) {
+    const operator = readOperatorHeader(request.headers.get(OPERATOR_HEADER));
+    if (!operator || !this.tenant) return json({ ok: false, error: { code: 'not_found' } }, 404);
+    const route = `${request.method} ${url.pathname}`;
+    if (route !== 'POST /ops/recovery-admin') {
+      await this.#audit({ operator: operator.email, route, target: null, result: 'not_found' });
+      return json({ ok: false, error: { code: 'not_found' } }, 404);
+    }
+    const body = await readJson(request);
+    const email = String(body?.email ?? '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      await this.#audit({ operator: operator.email, route: 'recovery-admin', target: null, result: 'bad_params' });
+      return json({ ok: false, error: { code: 'bad_params' }, text: 'Name the recovery admin by the address they will sign in with.' }, 400);
+    }
+    const already = this.core.clients.emailHasAdmin(email);
+    if (!already) {
+      this.recoveryAdmin = email;
+      await this.state.storage.put('recoveryAdmin', email);
+      this.core.firstAdmin = this.#firstAdmin();
+    }
+    await this.#audit({ operator: operator.email, route: 'recovery-admin', target: email, result: already ? 'already_admin' : 'named' });
+    const text = already
+      ? `The operator (${operator.email}) named ${email} as a recovery admin of this fleet; they are an admin already, so nothing changed.`
+      : `The operator (${operator.email}) named ${email} as a recovery admin of this fleet. They become an admin the next time they sign in, and not before.`;
+    this.core.record({ event: 'operator.recovery-admin', actor: operator.email, text });
+    let told = 0;
+    try {
+      told = await this.core.tellAdmins({ title: 'The operator named a recovery admin', body: text, event: 'operator.recovery-admin' });
+    } catch (e) {
+      console.warn(`fleet: could not tell the admins about a recovery admin: ${/** @type {any} */ (e)?.message || e}`);
+    }
+    return json({ ok: true, named: email, alreadyAdmin: already, adminsTold: told, text });
+  }
+
+  /**
+   * One row of this fleet's record of what the operator did to it
+   * (CONTRACT-T §4.4): when, who, the route, what it was about and how it
+   * ended. Append-only: nothing here rewrites a row, and the oldest go only
+   * past 5,000 rows or 400 days (operator.js).
+   *
+   * @param {{ operator: string, route: string, target: string|null, result: string }} row
+   */
+  async #audit({ operator, route, target, result }) {
+    const seq = (Number(await this.state.storage.get('opauditSeq')) || 0) + 1;
+    const now = Date.now();
+    await this.state.storage.put(auditKey(seq), { seq, at: now, operator, level: null, route, target, result });
+    await this.state.storage.put('opauditSeq', seq);
+    if (!this.state.storage.list || !this.state.storage.delete) return;
+    const oldest = [...(await this.state.storage.list({ prefix: OPAUDIT_PREFIX, limit: OPAUDIT_SWEEP }))]
+      .filter(([key]) => key.startsWith(OPAUDIT_PREFIX))
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .slice(0, OPAUDIT_SWEEP);
+    for (const key of auditSweep(oldest, seq, now)) await this.state.storage.delete(key);
   }
 
   /**
@@ -662,6 +805,14 @@ export class Fleet {
     const url = new URL(request.url);
     const wrongFleet = await this.#knowTenant(request);
     if (wrongFleet) return wrongFleet;
+    this.#reportSeen();
+
+    // THE OPERATOR, asking through the Worker on `ops.<domain>` and never from
+    // outside: the Worker deletes this header from every request that arrives
+    // (worker.js toObject) and sets it only on the requests its operator
+    // routes make (ops.js). Nothing else is answered for a request that
+    // carries it.
+    if (request.headers.has(OPERATOR_HEADER)) return this.#operator(request, url);
 
     // --- the remote MCP endpoint --------------------------------------------
     //
@@ -1126,7 +1277,10 @@ export class Fleet {
       const posted = r.ok
         ? await sendInvite(this.#mailer(), {
           email: r.invite?.email ?? '',
-          fleet: this.env.FLEETWRIGHT_NAME || 'this Fleetwright fleet',
+          // This fleet's name: the deployment's FLEETWRIGHT_NAME in single
+          // mode, its own in tenant mode, so one fleet's invitation never
+          // goes out in another's name (fleet-settings.js).
+          fleet: this.core.settings.name(),
           invitedBy: client?.email || 'admin',
           note: r.invite?.note ?? null,
           apps: {
@@ -1304,6 +1458,17 @@ export class Fleet {
     if (url.pathname === '/api/budgets' || url.pathname.startsWith('/api/budgets/') || url.pathname === '/api/approvals' || url.pathname.startsWith('/api/approvals/')) {
       const answer = await budgetsRoute(this.core, request.method, url.pathname, requesterFor(client), () => readJson(request));
       if (answer) return json(answer.body, answer.status);
+    }
+
+    // WHO MAY SIGN IN, AND WHAT THIS FLEET IS CALLED (fleet-settings.js): its
+    // admins read both, and change them where the fleet keeps its own. The
+    // same on the Node coordinator.
+    if (url.pathname === '/api/settings' || url.pathname.startsWith('/api/settings/')) {
+      const answer = await settingsRoute(this.core, request.method, url.pathname, requesterFor(client), () => readJson(request));
+      if (answer) {
+        await this.#saveSettings();
+        return json(answer.body, answer.status);
+      }
     }
 
     // WHICH MEMBER A TASK GOES TO (docs/routing.md): the fleet's mode and its

@@ -63,6 +63,21 @@ export const PUSH_RELAY_ORIGIN = 'https://push.consultinc.group';
 export const PUSH_RELAY_APP = 'fleetwright';
 
 /**
+ * A push-apn-relay request's body (contract v1, `POST /v1/push`), over the
+ * binding and over HTTPS alike: the app, the items, and `scope` when this
+ * coordinator sends for one fleet of several. The relay counts a scope as it
+ * counted a whole fleet, so one fleet cannot spend the hour of a sender that
+ * sends for all of them (CONTRACT-T §8.4). The scope is the fleet's id, never
+ * its slug or its address: it is a counter key to the relay, and says nothing
+ * about whose fleet it is.
+ *
+ * @param {unknown[]} items @param {string|null} [scope]
+ */
+export function pushBody(items, scope = null) {
+  return { app: PUSH_RELAY_APP, ...(scope ? { scope } : {}), items };
+}
+
+/**
  * The push relay over HTTPS in this environment, or null when there is none.
  * `url` is the base the contract's paths go under (`${url}/v1/push`), and
  * `legacy` says it is the old relay on our coordinator's address, spoken to

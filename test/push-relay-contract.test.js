@@ -62,6 +62,8 @@ const schema = (/** @type {string} */ name) => ({ $ref: `#/components/schemas/${
 const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
 const SENDER = 'F'.repeat(22);
 const SECRET = 'S'.repeat(43);
+/** A fleet's id, as a coordinator that holds several names the fleet it sends for (CONTRACT-T §8.4). */
+const FLEET = 'f1eet0id0of0twenty0x';
 
 async function phoneKey() {
   const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
@@ -110,11 +112,12 @@ async function everyRequest() {
    * @param {string} name @param {string} about
    * @param {(p: import('../src/fleet/push.js').Pusher) => Promise<unknown>} act
    * @param {'https'|'binding'} [via]
+   * @param {string|null} [scope] the fleet sent for, on a coordinator that holds several
    */
-  const record = async (name, about, act, via = 'https') => {
+  const record = async (name, about, act, via = 'https', scope = null) => {
     const { requests, fetchImpl, binding } = capture();
     const door = via === 'binding' ? { binding } : { url: PUSH_RELAY_ORIGIN, sender: SENDER, secret: SECRET };
-    await act(relayPusher(door, { fetchImpl, now: () => NOW }));
+    await act(relayPusher(door, { fetchImpl, now: () => NOW, scope: () => scope }));
     assert.equal(requests.length, 1, `${name} made ${requests.length} requests`);
     const [r] = requests;
     out.set(name, r.transport === 'https'
@@ -140,8 +143,12 @@ async function everyRequest() {
     (p) => p.send([android(ANDROID)], { title: 'Setting up pve-2', body: 'Step 2 of 5', data: { name: 'pve-2' }, drawnByApp: true }));
   await record('mixed', 'Both kinds of phone in one request.',
     (p) => p.send([ios(IOS, true), android(ANDROID, true)], { ...asked, category: 'answer.yesno' }));
-  await record('binding-mixed', 'The same, through the Sender entrypoint of the central coordinator\'s binding.',
-    (p) => p.send([ios(IOS, true), android(ANDROID, true)], { ...asked, category: 'answer.yesno' }), 'binding');
+  await record('binding-mixed', 'The same, through the Sender entrypoint of the central coordinator\'s binding, for one of its fleets.',
+    (p) => p.send([ios(IOS, true), android(ANDROID, true)], { ...asked, category: 'answer.yesno' }), 'binding', FLEET);
+  await record('binding-live-activity', 'A Live Activity update through the binding, for one of the central coordinator\'s fleets.',
+    (p) => /** @type {any} */ (p).activity([IOS], { event: 'update', state: { step: 2, of: 5, key: 'pull' }, priority: 5 }), 'binding', FLEET);
+  await record('scoped-https', 'A coordinator holding several fleets, over HTTPS: the request names the fleet it is for.',
+    (p) => p.send([ios(IOS)], { title: 'build-server', body: 'Finished.', data: { name: 'build-server' } }), 'https', FLEET);
 
   // THE OLD ADDRESS, HANDED ON: what a coordinator from before Round A posts
   // to /relay/v1/push and /activity, as the old relay forwards it once its

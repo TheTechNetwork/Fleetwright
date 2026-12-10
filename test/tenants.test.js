@@ -238,7 +238,7 @@ test('a fleet is made only with a name it may have, a name nobody had, and a fir
   // Over the stub, the paths the Worker uses and nothing else.
   assert.equal((await tenants.fetch(new Request('https://directory.internal/status', { method: 'POST', body: '{"slug":"bbb","status":"suspended"}' }))).status, 200);
   assert.equal((await tenants.get('bbb'))?.status, 'suspended');
-  assert.equal((await tenants.fetch(new Request('https://directory.internal/list'))).status, 404);
+  assert.equal((await tenants.fetch(new Request('https://directory.internal/delete', { method: 'POST', body: '{"slug":"bbb"}' }))).status, 404);
 });
 
 test('an object is asked for only by a directory row, and with none there is no object', () => {
@@ -341,15 +341,29 @@ test('a new fleet\'s first admin is the one it was made with, never the deployme
   assert.equal(/** @type {any} */ (recovered).client.admin, true);
 });
 
-test('isolation 13: an invitation names the fleet\'s own address, never another\'s, and never the one it was asked on', async () => {
+test('isolation 13: an invitation names the fleet\'s own name and address, never another\'s, and never the one it was asked on', async () => {
+  // A is the legacy fleet, which keeps the deployment's name as its own; B is
+  // a new one, called by its slug until an admin names it, and then by that.
+  const DEPLOYMENT = 'the Fleetwright fleet';
+  /** @param {any} fleet @param {any} other @param {string} name @param {{ subject: string, text: string }} mail */
+  const holds = (fleet, other, name, mail) => {
+    const said = `${mail.subject}\n${mail.text}`;
+    assert.ok(said.includes(fleet.origin), `${fleet.slug}'s invitation does not name ${fleet.origin}`);
+    assert.ok(mail.subject.includes(name), `${fleet.slug}'s invitation is not in its own name: ${mail.subject}`);
+    for (const wrong of [other.origin, 'https://configured.example', 'https://whatever.example', ...(name === DEPLOYMENT ? [] : [DEPLOYMENT])]) {
+      assert.ok(!said.includes(wrong), `${fleet.slug}'s invitation names ${wrong}`);
+    }
+  };
   for (const [fleet, other] of [[A, B], [B, A]]) {
-    const { ask, mail } = await object({ FLEETWRIGHT_PUBLIC_ORIGIN: 'https://configured.example' });
-    const r = await ask('/api/invites', { method: 'POST', body: { email: 'friend@example.com' }, header: JSON.stringify(fleet) });
-    assert.equal(r.status, 200);
+    const { ask, mail } = await object({ ...TENANT_MODE, FLEETWRIGHT_NAME: DEPLOYMENT, FLEETWRIGHT_PUBLIC_ORIGIN: 'https://configured.example' });
+    const header = JSON.stringify(fleet);
+    assert.equal((await ask('/api/invites', { method: 'POST', body: { email: 'friend@example.com' }, header })).status, 200);
     assert.equal(mail.length, 1);
-    assert.ok(mail[0].text.includes(fleet.origin), `${fleet.slug}'s invitation does not name ${fleet.origin}`);
-    for (const wrong of [other.origin, 'https://configured.example', 'https://whatever.example']) {
-      assert.ok(!mail[0].text.includes(wrong), `${fleet.slug}'s invitation names ${wrong}`);
+    holds(fleet, other, fleet === A ? DEPLOYMENT : 'the yumi fleet', mail[0]);
+    if (fleet === B) {
+      assert.equal((await ask('/api/settings/name', { method: 'PUT', body: { name: 'Yumi’s fleet' }, header })).status, 200);
+      assert.equal((await ask('/api/invites', { method: 'POST', body: { email: 'other@example.com' }, header })).status, 200);
+      holds(fleet, other, 'Yumi’s fleet', mail[1]);
     }
   }
 });

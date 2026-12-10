@@ -62,9 +62,10 @@ test('every rate limit under worker/src is keyed by limitKey, with the demo Work
     }
   }
   // The Worker's anonymous POSTs, all spent in the one call; the bucket for
-  // addresses that name no fleet (L10); and the decision model. Fewer would
-  // mean the scan stopped finding them, not that they went.
-  assert.deepEqual(keyed.sort(), ['fleet-do.js', 'limit-key.js', 'limit-key.js']);
+  // addresses that name no fleet (L10); the decision model; and the
+  // operator's sign-ins, in a bucket that is no fleet's. Fewer would mean the
+  // scan stopped finding them, not that they went.
+  assert.deepEqual(keyed.sort(), ['fleet-do.js', 'limit-key.js', 'limit-key.js', 'ops.js']);
 });
 
 test('a key with no fleet is refused, never quietly the shared bucket', () => {

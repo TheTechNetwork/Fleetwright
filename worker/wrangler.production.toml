@@ -291,7 +291,15 @@ enabled = true
 #   FLEETWRIGHT_AUTH_AUDIENCES        which app the ID token must be for — the
 #                                     iOS bundle id, the Android web client id
 #   FLEETWRIGHT_AUTH_ALLOW            who is allowed in: whole addresses, or
-#                                     @domain. EMPTY ALLOWS NOBODY, on purpose
+#                                     @domain. EMPTY ALLOWS NOBODY, on purpose.
+#                                     Read while this holds one fleet; once it
+#                                     holds several, each keeps its own and the
+#                                     legacy fleet copies this once
+#   FLEETWRIGHT_OPERATORS             whole addresses of whoever runs this
+#                                     coordinator: who may sign in on
+#                                     ops.<FLEETWRIGHT_TENANT_DOMAIN> to list the
+#                                     fleets and name a recovery admin for one
+#                                     (worker/src/ops.js). Unset is nobody
 #
 # FLEETWRIGHT_FIRST_ADMIN IS NOT SET HERE, deliberately: this fleet has had
 # admins for as long as it has existed, and on such a fleet the setting does

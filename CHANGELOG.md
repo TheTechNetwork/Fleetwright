@@ -16,6 +16,11 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **A fleet's admins can read who may sign in to it.** `GET /api/settings`
+  answers the allowlist and the fleet's name, and says they come from the
+  coordinator's configuration. Nothing changes for a coordinator that holds
+  one fleet, which is every self-hosted one: `FLEETWRIGHT_AUTH_ALLOW` and
+  `FLEETWRIGHT_NAME` are read as before, and changed where they are set.
 - **An admin can take a copy of their whole fleet.** `GET /api/tenant/export`,
   with an admin's credential, returns every row the coordinator keeps for the
   fleet as JSON: people, machines, invitations and settings. It leaves out

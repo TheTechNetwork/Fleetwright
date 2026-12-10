@@ -36,7 +36,7 @@
  */
 
 import { sealTo } from './push-crypto.js';
-import { PUSH_RELAY_APP, pushRelayFromEnv } from './relay/client.js';
+import { pushBody, pushRelayFromEnv } from './relay/client.js';
 
 /**
  * @typedef {object} Pusher
@@ -804,11 +804,16 @@ function pages(entries, itemOf) {
  * instead, and the log says so: a relay that stopped taking our notifications
  * must not stop the notifications while the old way to send them still exists.
  *
+ * WHOSE NOTIFICATIONS, when the coordinator holds several fleets: `scope`
+ * answers the fleet's id at the moment of sending (an object learns which
+ * fleet it is after its pusher is made), and each request names it
+ * (relay/client.js, pushBody). Null names none.
+ *
  * @param {RelayDoor} relay
- * @param {{ logger?: { info: Function, warn: Function }, fetchImpl?: typeof fetch, now?: () => number, fallback?: Pusher }} [opts]
+ * @param {{ logger?: { info: Function, warn: Function }, fetchImpl?: typeof fetch, now?: () => number, fallback?: Pusher, scope?: () => string|null }} [opts]
  * @returns {Pusher}
  */
-export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), fallback } = {}) {
+export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), fallback, scope = () => null } = {}) {
   const log = logger || { info() {}, warn() {} };
   const doFetch = fetchImpl || globalThis.fetch;
   const legacy = 'url' in relay && relay.legacy === true;
@@ -916,7 +921,7 @@ export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), 
             ...(message.drawnByApp ? { drawnByApp: true } : {}),
             ...(message.wake ? { wake: true } : {}),
           }
-          : { app: PUSH_RELAY_APP, items: page.map((e) => e.item) }),
+          : pushBody(page.map((e) => e.item), scope())),
         (page) => (fallback ? fallback.send(page.map((e) => e.device), message) : null),
       );
     },
@@ -928,7 +933,7 @@ export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), 
       const entries = fine.map((token, i) => ({ token, item: items[i] }));
       return each(
         pages(entries, (e) => e.item),
-        (page) => post('/activity', legacy ? { tokens: page.map((e) => e.token), update } : { app: PUSH_RELAY_APP, items: page.map((e) => e.item) }),
+        (page) => post('/activity', legacy ? { tokens: page.map((e) => e.token), update } : pushBody(page.map((e) => e.item), scope())),
         (page) => (fallback?.activity ? fallback.activity(page.map((e) => e.token), update) : null),
       );
     },
@@ -949,12 +954,14 @@ export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), 
  *
  * @param {Record<string, any>} env  the Worker's env, bindings and all, or process.env
  * @param {{ info: Function, warn: Function }} logger
- * @param {{ apnsDeliver?: Deliver }} [opts] the APNs transport, injected by the
- *   Node coordinator because push.js also runs in a Worker
+ * @param {{ apnsDeliver?: Deliver, scope?: () => string|null }} [opts] the APNs
+ *   transport, injected by the Node coordinator because push.js also runs in
+ *   a Worker; and the fleet a coordinator that holds several sends for, which
+ *   the relay is told (relayPusher)
  * @returns {Pusher}
  */
 export function pusherFromEnv(env, logger, opts = {}) {
-  const { apnsDeliver } = opts;
+  const { apnsDeliver, scope } = opts;
 
   // OFF UNLESS ASKED FOR, and the credentials are not the switch.
   //
@@ -989,7 +996,7 @@ export function pusherFromEnv(env, logger, opts = {}) {
   if (binding && (typeof binding === 'object' || typeof binding === 'function')) {
     const own = apns || fcm ? routingPusher({ ios: apns ?? logPusher(logger), other: fcm ?? logPusher(logger), logger }) : undefined;
     logger.info(`push: through push-apn-relay, by its service binding${own ? ', with this coordinator\'s own credentials for what it refuses' : ''}`);
-    return relayPusher({ binding }, { logger, ...(own ? { fallback: own } : {}) });
+    return relayPusher({ binding }, { logger, ...(own ? { fallback: own } : {}), ...(scope ? { scope } : {}) });
   }
 
   if (apns && fcm) {
@@ -1008,7 +1015,7 @@ export function pusherFromEnv(env, logger, opts = {}) {
   const relay = pushRelayFromEnv(env, logger);
   if (relay) {
     logger.info(`push: through the relay at ${relay.url}`);
-    return relayPusher(relay, { logger });
+    return relayPusher(relay, { logger, ...(scope ? { scope } : {}) });
   }
 
   // SWITCHED ON AND UNABLE TO SEND, which is the one combination that used to

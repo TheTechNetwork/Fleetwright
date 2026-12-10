@@ -58,6 +58,7 @@ import { RUNNER_WORKFLOWS, DEFAULT_MINUTES as DEFAULT_RUNNER_MINUTES } from '../
 import { SpentTokens } from './spent-tokens.js';
 import { HolderJoins } from './holder-joins.js';
 import { DecideLimits, refuseUnlessMasked, DECIDE_TIMEOUT_MS } from './decide.js';
+import { FleetSettings } from './fleet-settings.js';
 import { readDecideAnswer } from '../../core/decide-questions.js';
 
 /**
@@ -547,9 +548,10 @@ export class CoordinatorCore {
    *     vault?: (route: 'device'|'box'|'keys', ask: Record<string, unknown>) => Promise<any> }|null,
    *   oauthRelay?: { url: string, fleet: string, privateJwk: import('node:crypto').webcrypto.JsonWebKey, publicKey: string }|null,
    *   signingOrigin?: string|null,
-   *   decide?: { ask: (state: string) => Promise<any>, rateLimit: () => Promise<boolean>, budget?: unknown }|null,
+   *   decide?: { ask: (state: string) => Promise<any>, rateLimit: () => Promise<boolean>, budget?: unknown, ceiling?: import('./decide.js').Ceiling|null }|null,
    *   route?: { pick: (question: { state: string, questions: Record<string, any> }) => Promise<any> }|null,
    *   firstAdmin?: string|null,
+   *   settings?: { allow?: string[], name?: string|null },
    * }} [opts]
    */
   constructor({
@@ -622,8 +624,14 @@ export class CoordinatorCore {
     // WHO THIS FLEET'S FIRST ADMIN IS: FLEETWRIGHT_FIRST_ADMIN, an address.
     // Absent, nobody is ever made admin by being first (issueClient).
     firstAdmin = null,
+    // WHO MAY SIGN IN AND WHAT THE FLEET IS CALLED, as the deployment's
+    // settings say (FLEETWRIGHT_AUTH_ALLOW, FLEETWRIGHT_NAME). A fleet that is
+    // one of several keeps its own instead (fleet-settings.js).
+    settings = {},
   } = {}) {
     this.now = now;
+    /** Who may sign in and the fleet's name: the deployment's, or this fleet's own (fleet-settings.js). */
+    this.settings = new FleetSettings(settings);
     /**
      * The first admin's address, lower-cased, or null when none is named.
      * Only this address's verified sign-in is made admin by being first
@@ -660,7 +668,7 @@ export class CoordinatorCore {
     this.signingOrigin = typeof signingOrigin === 'string' && signingOrigin.startsWith('https://') ? normaliseOrigin(signingOrigin) : null;
     this.decide = typeof decide?.ask === 'function' && typeof decide?.rateLimit === 'function' ? decide : null;
     /** The day's spend on the decision model and its two windows, stored as `decide` (decide.js). */
-    this.decideLimits = new DecideLimits({ now: () => this.now(), budget: decide?.budget, log: this.log });
+    this.decideLimits = new DecideLimits({ now: () => this.now(), budget: decide?.budget, ceiling: decide?.ceiling ?? null, log: this.log });
     this.router = this.decide && typeof route?.pick === 'function' ? route : null;
     // Single-use, minutes-long, and minted only when this coordinator itself
     // dispatches a run — so a runner's owner is decided before the job exists
@@ -6930,6 +6938,55 @@ export class CoordinatorCore {
     return { ok: true, approval: { ...this.#approvalShown(a, a.reasons), mayAnswer: true, words }, text: words };
   }
 
+  // ── Who may sign in, and the fleet's name (fleet-settings.js) ─────────────
+
+  /**
+   * The fleet's allowlist and name, and whether they are its own or the
+   * deployment's. Admins only: the allowlist is a list of colleagues.
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null} requester
+   */
+  settingsFor(requester) {
+    if (!this.#who(requester).admin) return { ok: false, error: { code: 'not_admin' }, text: 'Who may sign in to this fleet is for its admins.' };
+    return { ok: true, settings: this.settings.view() };
+  }
+
+  /**
+   * Change who may sign in, or what the fleet is called, where the fleet keeps
+   * its own (tenant mode). Recorded, because the allowlist is who can get in.
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null} requester
+   * @param {'allow'|'name'} what @param {unknown} input
+   */
+  setSetting(requester, what, input) {
+    const who = this.#who(requester);
+    if (!who.admin) return { ok: false, error: { code: 'not_admin' }, text: 'Who may sign in to this fleet is for its admins.' };
+    const r = this.settings.set(what, input);
+    if (r.ok === false) return { ok: false, error: { code: r.code }, text: r.text };
+    const settings = this.settings.view();
+    const text = what === 'allow'
+      ? (settings.allow.length ? `Who may sign in: ${settings.allow.join(', ')}.` : 'Nobody is on the list now; only the people invited can sign in.')
+      : `This fleet is called ${settings.name}.`;
+    this.record({ event: `settings.${what}`, actor: who.email || 'an admin', text: `${who.email || 'An admin'} changed ${what === 'allow' ? 'who may sign in' : 'the fleet’s name'}. ${text}` });
+    this.onStateChanged?.();
+    return { ok: true, settings, text };
+  }
+
+  /**
+   * Tell this fleet's admins something on their phones: what the operator
+   * did to the fleet, which they hear from the fleet itself and not only from
+   * the operator (CONTRACT-T §4.4).
+   *
+   * @param {{ title: string, body: string, event: string }} what
+   * @returns {Promise<number>} how many phones it went to
+   */
+  async tellAdmins({ title, body, event }) {
+    const devices = this.#devicesOf(null);
+    if (!this.push || !devices.length) return 0;
+    const r = await this.push.send(devices, { title, body, data: { event, kind: 'operator', name: '', hostId: '', url: '' } });
+    return r?.sent ?? 0;
+  }
+
   // ── Routing (docs/routing.md) ─────────────────────────────────────────────
 
   /** Can a pick among several members be a model's on this fleet? */
@@ -7099,7 +7156,11 @@ export class CoordinatorCore {
     } catch { /* a rate limit that cannot be asked is a no */ }
     if (!allowed) return person('The model is being asked too often just now.', false);
     if (!this.routing.admitAsk()) return person('The day’s routing asks to the model are spent.', false);
-    if (this.decideLimits.charge(bytes)) return person('The model’s budget for the day is spent.', false);
+    if (await this.decideLimits.withinCeiling(bytes)) return person('The model’s budget for every fleet on this coordinator is spent for the day.', false);
+    if (this.decideLimits.charge(bytes)) {
+      this.decideLimits.unspendCeiling(bytes);
+      return person('The model’s budget for the day is spent.', false);
+    }
     // Counted and charged before the call, so a rebuild during it forgets neither.
     this.onStateChanged?.();
     /** @type {ReturnType<typeof readRouteAnswer>} */
@@ -8968,8 +9029,17 @@ export class CoordinatorCore {
       allowed = (await this.decide.rateLimit()) === true;
     } catch { /* a rate limit that cannot be asked is a no */ }
     if (!allowed) return answer({ ok: false, why: 'ratelimited' });
+    // THE DEPLOYMENT'S CEILING, where there are several fleets: this fleet
+    // may have its whole day left while the fleets together have spent what
+    // the deployment will pay for (decide.js, Ceiling).
+    const over = await this.decideLimits.withinCeiling(bytes);
+    if (over) {
+      this.log.warn(`coordinator: decide refused from ${hostId}: the deployment's budget for every fleet together is spent for the day`);
+      return answer({ ok: false, why: over });
+    }
     const held = this.decideLimits.admit(hostId, session, bytes);
     if (held) {
+      this.decideLimits.unspendCeiling(bytes);
       if (held === 'budget') this.log.warn(`coordinator: decide refused from ${hostId}: the day's budget of ${this.decideLimits.budget} neurons is spent`);
       return answer({ ok: false, why: held });
     }

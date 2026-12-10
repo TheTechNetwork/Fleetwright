@@ -115,6 +115,22 @@ export function refuseUnlessMasked(msg) {
 const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 10);
 
 /**
+ * THE DEPLOYMENT'S CEILING, on a coordinator that holds several fleets
+ * (CONTRACT-T §3.3, L5). Each fleet's object keeps its own day of spend
+ * below, so one fleet cannot spend another's; but the money is the
+ * deployment's, and DECIDE_NEURONS_PER_DAY is what the deployment will spend
+ * on all of them together. That sum is kept in one place, the directory of
+ * fleets, and asked before every call: `spend(n)` adds `n` to the day's sum
+ * when it fits under the ceiling and answers whether it did. A negative `n`
+ * gives back what a call did not cost, and always fits.
+ *
+ * Absent on a deployment with one fleet, where the fleet's budget is the
+ * deployment's.
+ *
+ * @typedef {{ spend: (neurons: number) => Promise<boolean> }} Ceiling
+ */
+
+/**
  * The day's spend and the two windows, with storage in mind.
  *
  * `neurons` is what the day has cost as far as the coordinator can tell:
@@ -125,11 +141,12 @@ const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 1
  */
 export class DecideLimits {
   /**
-   * @param {{ now?: () => number, budget?: unknown, log?: { warn: Function } }} [opts]
+   * @param {{ now?: () => number, budget?: unknown, ceiling?: Ceiling|null, log?: { warn: Function } }} [opts]
    */
-  constructor({ now = () => Date.now(), budget = DEFAULT_DECIDE_NEURONS_PER_DAY, log = { warn() {} } } = {}) {
+  constructor({ now = () => Date.now(), budget = DEFAULT_DECIDE_NEURONS_PER_DAY, ceiling = null, log = { warn() {} } } = {}) {
     this.now = now;
     this.budget = decideBudget(budget);
+    this.ceiling = ceiling;
     this.log = log;
     /** @type {{ day: string, neurons: number, calls: number, refused: number, warned: boolean }} */
     this.spend = { day: utcDay(now()), neurons: 0, calls: 0, refused: 0, warned: false };
@@ -223,6 +240,44 @@ export class DecideLimits {
   }
 
   /**
+   * Whether the deployment's ceiling has room for a call of this size, its
+   * estimate spent from the day's sum when it does. Asked after this fleet's
+   * own walls and the rate limit, and before the call, so a fleet over its
+   * own budget never spends the deployment's. A ceiling that cannot be asked
+   * is a no: the day's money is not spent on a guess.
+   *
+   * @param {number} bytes
+   * @returns {Promise<'ceiling'|null>} the refusal, or null when the ceiling took it
+   */
+  async withinCeiling(bytes) {
+    if (!this.ceiling) return null;
+    try {
+      return (await this.ceiling.spend(estimateNeurons(bytes))) === true ? null : 'ceiling';
+    } catch {
+      return 'ceiling';
+    }
+  }
+
+  /**
+   * Give the ceiling back what it was charged for a call that was not made
+   * after all (this fleet's own walls refused it in the meantime).
+   *
+   * @param {number} bytes
+   */
+  unspendCeiling(bytes) {
+    this.#toCeiling(-estimateNeurons(bytes));
+  }
+
+  /** @param {number} neurons */
+  #toCeiling(neurons) {
+    const ceiling = this.ceiling;
+    if (!ceiling || !neurons) return;
+    // Not awaited: the answer is already given, and a sum that missed a
+    // correction errs by one call's estimate, on the high side or the low.
+    Promise.resolve().then(() => ceiling.spend(neurons)).catch(() => {});
+  }
+
+  /**
    * Replace a call's estimate with what it actually cost. A call whose usage
    * did not come back keeps its estimate, which over-charges rather than under.
    *
@@ -232,7 +287,9 @@ export class DecideLimits {
   reconcile(bytes, inputTokens) {
     if (!Number.isInteger(inputTokens) || /** @type {number} */ (inputTokens) < 0) return;
     const spend = this.#today();
-    spend.neurons = Math.max(0, spend.neurons - estimateNeurons(bytes) + /** @type {number} */ (inputTokens) * NEURONS_PER_INPUT_TOKEN);
+    const actual = /** @type {number} */ (inputTokens) * NEURONS_PER_INPUT_TOKEN;
+    spend.neurons = Math.max(0, spend.neurons - estimateNeurons(bytes) + actual);
+    this.#toCeiling(actual - estimateNeurons(bytes));
   }
 
   #warnOnce() {

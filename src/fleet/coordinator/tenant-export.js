@@ -20,6 +20,7 @@ import { MEMBERS_PREFIX } from './org-members.js';
 import { TASKS_PREFIX } from './org-tasks.js';
 import { SPEND_PREFIX, APPROVALS_PREFIX } from './org-budgets.js';
 import { CUSTODY_PREFIX } from './org-custody.js';
+import { OPAUDIT_PREFIX } from './operator.js';
 
 /** The row a fleet's object keeps about which fleet it is (worker/src/fleet-do.js). */
 export const TENANT_SELF = 'tenant:self';
@@ -60,10 +61,19 @@ const EXPORTED = {
   // MCP clients that registered: public clients, with PKCE, holding no secret.
   mcpClients: true,
   events: true,
+  // Who may sign in and the fleet's name, where it keeps its own
+  // (fleet-settings.js): addresses and domains, the list the admins edit.
+  settings: true,
+  // The address the operator named as a recovery admin: a name, never a
+  // credential (operator.js).
+  recoveryAdmin: true,
+  // How many things the operator has done to this fleet; each is a row of its
+  // own under `opaudit:`, exported for the admins to keep (CONTRACT-T §4.4).
+  opauditSeq: true,
 };
 
 /** Row kinds kept one key each, under a prefix. */
-const EXPORTED_PREFIXES = [MEMBERS_PREFIX, TASKS_PREFIX, SPEND_PREFIX, APPROVALS_PREFIX, CUSTODY_PREFIX];
+const EXPORTED_PREFIXES = [MEMBERS_PREFIX, TASKS_PREFIX, SPEND_PREFIX, APPROVALS_PREFIX, CUSTODY_PREFIX, OPAUDIT_PREFIX];
 
 /**
  * Rows left out, and why: each is a credential, the hash of one, or a

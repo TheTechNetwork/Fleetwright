@@ -326,6 +326,11 @@ enabled = true
 # starts life knowing who its admin is. The push secrets below stay out of it:
 # optional.
 #
+# FLEETWRIGHT_OPERATORS, whole addresses, is read only by a coordinator that
+# holds several fleets (FLEETWRIGHT_TENANT_DOMAIN set): who may sign in on
+# ops.<that domain> to list the fleets and name a recovery admin for one
+# (worker/src/ops.js). A fork with one fleet has no operator and needs none.
+#
 # THERE IS NO ADMIN TOKEN. A shared break-glass secret was removed on
 # 2026-12-10, and a coordinator that still holds one ignores it:
 # `wrangler secret delete` it. Recovery is FLEETWRIGHT_FIRST_ADMIN, above.
