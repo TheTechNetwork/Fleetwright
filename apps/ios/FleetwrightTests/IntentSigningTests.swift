@@ -63,6 +63,146 @@ final class IntentSigningTests: XCTestCase {
         }
     }
 
+    /// `parity/intent-signing-fleet.json`: the same intents and delegations
+    /// signed with the fleet's id (protocol 27, v2) and without it (v1), as
+    /// intent-signature.js makes both. `test/intent-signing-fleet.test.js`
+    /// keeps the file what that function makes; the host builds against it
+    /// too, so a byte apart here is a signature a box at 27 refuses.
+    private func fleetFixture() throws -> [String: Any] {
+        let bundle = Bundle(for: type(of: self))
+        guard let url = bundle.url(forResource: "intent-signing-fleet", withExtension: "json", subdirectory: "parity")
+            ?? bundle.url(forResource: "intent-signing-fleet", withExtension: "json")
+        else {
+            XCTFail("parity/intent-signing-fleet.json is not in the test bundle")
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    }
+
+    /// JSONSerialization hands numbers back as NSNumber; the phone builds from Int.
+    private func native(_ v: Any) -> Any {
+        if let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
+        if let m = v as? [String: Any] { return m.mapValues(native) }
+        if let a = v as? [Any] { return a.map(native) }
+        return v
+    }
+
+    func testSignsAnIntentForTheFleetInTheBytesABoxAt27Checks() throws {
+        let cases = try XCTUnwrap(fleetFixture()["cases"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(cases.count, 4, "the fixture lost its cases")
+        for c in cases {
+            let intent = try XCTUnwrap(c["intent"] as? [String: Any])
+            func made(_ fleet: String?) throws -> String {
+                IntentSigning.input(
+                    actor: try XCTUnwrap(intent["actor"] as? String),
+                    id: try XCTUnwrap(intent["id"] as? String),
+                    issuedAt: try XCTUnwrap((intent["issuedAt"] as? NSNumber)?.intValue),
+                    params: try XCTUnwrap(intent["params"] as? [String: Any]),
+                    verb: try XCTUnwrap(intent["verb"] as? String),
+                    host: try XCTUnwrap(c["host"] as? String),
+                    fleet: fleet
+                )
+            }
+            let why = c["why"] as? String ?? ""
+            XCTAssertEqual(try made(try XCTUnwrap(c["fleet"] as? String)), c["v2"] as? String, why)
+            // Without the fleet the bytes are v1's to the byte, which every box takes.
+            XCTAssertEqual(try made(nil), c["v1"] as? String, why)
+        }
+    }
+
+    func testSignsADelegationForTheFleetInTheBytesABoxAt27Checks() throws {
+        let delegations = try XCTUnwrap(fleetFixture()["delegations"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(delegations.count, 2, "the fixture lost its delegations")
+        for d in delegations {
+            let grant = try XCTUnwrap(d["grant"] as? [String: Any]).mapValues(native)
+            let why = d["why"] as? String ?? ""
+            XCTAssertEqual(IntentSigning.delegationInput(grant), d["v1"] as? String, why)
+            var withFleet = grant
+            withFleet["fleet"] = try XCTUnwrap(d["fleet"] as? String)
+            XCTAssertEqual(IntentSigning.delegationInput(withFleet), d["v2"] as? String, why)
+        }
+    }
+
+    /// Two fleets' boxes of the same name are two sets of bytes, so a
+    /// signature made for one holds at neither the other nor a v1 check.
+    func testTheSameIntentInTwoFleetsIsTwoSetsOfBytes() throws {
+        let fixture = try fleetFixture()
+        let fleets = try XCTUnwrap(fixture["fleets"] as? [String: String])
+        let a = try XCTUnwrap(fleets["a"]), b = try XCTUnwrap(fleets["b"])
+        let one = IntentSigning.input(actor: "nina@example.test", id: "app-1", issuedAt: 1, params: [:], verb: "stop", host: "pi", fleet: a)
+        let other = IntentSigning.input(actor: "nina@example.test", id: "app-1", issuedAt: 1, params: [:], verb: "stop", host: "pi", fleet: b)
+        let none = IntentSigning.input(actor: "nina@example.test", id: "app-1", issuedAt: 1, params: [:], verb: "stop", host: "pi")
+        XCTAssertNotEqual(one, other)
+        XCTAssertNotEqual(one, none)
+        XCTAssertTrue(SigningFleet.isFleetId(a))
+        XCTAssertTrue(SigningFleet.isFleetId(b))
+    }
+
+    /// WHEN THE PHONE SIGNS FOR THE FLEET (SigningFleet): only with an id the
+    /// fleet gave, and only where every box the signature can reach checks
+    /// v2. Each line here is a way of getting that wrong: an id made up or
+    /// mangled, a box that has not said what it speaks taken as new, an
+    /// empty list taken as "all of them are new", one older box among many.
+    func testSignsForTheFleetOnlyWhereEveryBoxItCanReachChecksIt() {
+        let fleet = "k3v9q2m7x4t8w1p6r5zc"
+        XCTAssertEqual(SigningFleet.choose(fleet: fleet, boxes: [27]), fleet)
+        XCTAssertEqual(SigningFleet.choose(fleet: fleet, boxes: [27, 28, 30]), fleet)
+        XCTAssertNil(SigningFleet.choose(fleet: fleet, boxes: [26]), "a box below 27 rebuilds the bytes without the fleet")
+        XCTAssertNil(SigningFleet.choose(fleet: fleet, boxes: [27, 26]), "a grant to * can land on the older box")
+        XCTAssertNil(SigningFleet.choose(fleet: fleet, boxes: [nil]), "a box that has not said is not a box at 27")
+        XCTAssertNil(SigningFleet.choose(fleet: fleet, boxes: []), "no boxes is no answer")
+        XCTAssertNil(SigningFleet.choose(fleet: nil, boxes: [27]), "no fleet, no v2: C-5")
+        XCTAssertNil(SigningFleet.choose(fleet: "", boxes: [27]))
+        XCTAssertNil(SigningFleet.choose(fleet: "bbb", boxes: [27]), "a slug is not a fleet id")
+        XCTAssertNil(SigningFleet.choose(fleet: "K3V9Q2M7X4T8W1P6R5ZC", boxes: [27]), "an id is lower case")
+        XCTAssertNil(SigningFleet.choose(fleet: fleet + "x", boxes: [27]))
+    }
+
+    /// The boxes a signature can reach, from what the fleet last listed:
+    /// `*` is every one, a name is that one, and a name the list does not
+    /// hold is a box that has not said.
+    func testReadsWhatTheBoxesItCanReachSpeak() {
+        let here = "https://signing-fleet.test"
+        XCTAssertEqual(SigningFleet.speaks(["*"], at: here), [], "nothing listed yet is no answer")
+        SigningFleet.heard(boxes: ["pi": 27, "mac": 26, "new": nil], at: here)
+        XCTAssertEqual(SigningFleet.speaks(["pi"], at: here), [27])
+        XCTAssertEqual(SigningFleet.speaks(["gone"], at: here), [nil])
+        XCTAssertEqual(SigningFleet.speaks(["*"], at: here).sorted { ($0 ?? -1) < ($1 ?? -1) }, [nil, 26, 27])
+        SigningFleet.heard(fleet: "not an id", at: here)
+        XCTAssertTrue(SigningFleet.knowsFleet(at: here))
+        XCTAssertNil(SigningFleet.fleet(at: here), "a malformed id is kept as none")
+        SigningFleet.heard(fleet: "k3v9q2m7x4t8w1p6r5zc", at: here)
+        XCTAssertEqual(SigningFleet.fleet(at: here), "k3v9q2m7x4t8w1p6r5zc")
+    }
+
+    /// A LIST OF ANY AGE IS NOT AN ANSWER. Read eleven minutes ago, it may
+    /// not hold a box added or updated since, so nothing is signed for the
+    /// fleet on it: it was used whenever reading the list again failed.
+    func testAnOldListOfBoxesIsNoAnswer() {
+        let here = "https://signing-fleet-old.test"
+        SigningFleet.heard(boxes: ["pi": 27], at: here, when: Date().addingTimeInterval(-(SigningFleet.freshFor + 60)))
+        XCTAssertFalse(SigningFleet.knowsBoxes(at: here))
+        XCTAssertEqual(SigningFleet.speaks(["*"], at: here), [], "a list older than ten minutes was read as current")
+        XCTAssertNil(SigningFleet.choose(fleet: "k3v9q2m7x4t8w1p6r5zc", boxes: SigningFleet.speaks(["pi"], at: here)))
+        SigningFleet.heard(boxes: ["pi": 27], at: here)
+        XCTAssertEqual(SigningFleet.speaks(["pi"], at: here), [27])
+    }
+
+    /// A GRANT TO EVERY BOX, MADE EACH WAY THE BOXES NEED: with the fleet,
+    /// for the boxes at 27 that check it, and without, for the ones below,
+    /// while both are in the fleet. Made only without, it was refused by
+    /// every box pinned to the fleet. The same lines on Android.
+    func testAGrantToEveryBoxIsMadeEachWayTheBoxesNeed() {
+        let fleet = "k3v9q2m7x4t8w1p6r5zc"
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [27, 28]), [fleet])
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [27, 26]), [fleet, nil])
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [27, nil]), [fleet, nil], "a box that has not said may be older")
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [26]), [fleet, nil])
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: []), [nil], "no answer about the boxes is v1 alone")
+        XCTAssertEqual(SigningFleet.forms(fleet: nil, boxes: [27]), [nil], "no fleet, no v2: C-5")
+        XCTAssertEqual(SigningFleet.forms(fleet: "bbb", boxes: [27]), [nil])
+    }
+
     func testNamesItsKeyAsTheMinterFilesIt() throws {
         let key = try XCTUnwrap(fixture()["key"] as? [String: Any])
         let jwk = try XCTUnwrap(key["jwk"] as? [String: String])
