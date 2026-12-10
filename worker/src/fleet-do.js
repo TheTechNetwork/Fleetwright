@@ -2049,8 +2049,13 @@ export class Fleet {
     // listed for their app, kept, and withdrawn. Withdrawing here stops this
     // coordinator carrying it; a box stops taking it when the minter lists it
     // as revoked, which the phone asks for itself.
+    //
+    // `?pairs=1` FROM A PHONE THAT REVOKES BOTH FORMS of a grant made both
+    // ways: listed as one row with `twin`, and withdrawn together. Without
+    // it, each form is its own row and is withdrawn by itself, which is all
+    // an app from before pairs can revoke at the minter.
     if (url.pathname === '/api/delegations' && request.method === 'GET') {
-      return json({ ok: true, delegations: this.core.delegationsFor(requesterFor(client)) });
+      return json({ ok: true, delegations: this.core.delegationsFor(requesterFor(client), { pairs: url.searchParams.get('pairs') === '1' }) });
     }
     if (url.pathname === '/api/delegations' && request.method === 'POST') {
       const email = requesterFor(client)?.email;
@@ -2060,7 +2065,7 @@ export class Fleet {
       return json(r, r.ok ? 200 : 400);
     }
     if (url.pathname.startsWith('/api/delegations/') && request.method === 'DELETE') {
-      const r = this.core.dropDelegation(requesterFor(client), decodeURIComponent(url.pathname.slice('/api/delegations/'.length)));
+      const r = this.core.dropDelegation(requesterFor(client), decodeURIComponent(url.pathname.slice('/api/delegations/'.length)), { pairs: url.searchParams.get('pairs') === '1' });
       return json(r, r.ok ? 200 : 404);
     }
 

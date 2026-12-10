@@ -499,7 +499,7 @@ test('a delegation is kept only for this fleet, and one made for it goes only to
 // kept ready took six, and a request the fleet placed, whose other form is
 // kept a round trip ahead of it, pushed that other form out to make room for
 // itself, or was refused. The list showed the two as identical rows.
-test('one grant made both ways is one delegation: counted once, listed once, revoked together, and never pushed out by its own other form', async () => {
+test('one grant made both ways is one delegation: counted once, listed once and revoked together for a phone that asks in pairs, and never pushed out by its own other form', async () => {
   const { MAX_DELEGATIONS_PER_PERSON } = await import('../src/fleet/coordinator/delegations.js');
   const now = Date.now();
   let n = 0;
@@ -535,8 +535,8 @@ test('one grant made both ways is one delegation: counted once, listed once, rev
     assert.equal(core.keepDelegation(NINA, request.without).ok, true);
     assert.equal(core.keepDelegation(NINA, request.made).ok, true);
     assert.deepEqual([request.without, request.made].map((d) => ids().includes(d.grant.id)), [true, true], 'a grant pushed out its own other form');
-    // LISTED ONCE: the form made for the fleet, with the other beside it for the phone to revoke at the minter.
-    const rows = core.delegationsFor({ email: NINA });
+    // LISTED ONCE, to a phone that asks in pairs: the form made for the fleet, with the other beside it for the phone to revoke at the minter.
+    const rows = core.delegationsFor({ email: NINA }, { pairs: true });
     assert.equal(rows.length, MAX_DELEGATIONS_PER_PERSON);
     assert.deepEqual(rows.find((g) => g.id === request.made.grant.id)?.twin, { id: request.without.grant.id, expires: request.without.grant.expires });
     assert.equal(rows.some((g) => g.id === request.without.grant.id), false, 'the other form was listed as a row of its own');
@@ -553,18 +553,18 @@ test('one grant made both ways is one delegation: counted once, listed once, rev
   for (let i = 3; i < MAX_DELEGATIONS_PER_PERSON - 1; i++) assert.equal(core.keepDelegation(NINA, await signed({ match: { template: `t-${i}` } })).ok, true, `standing ${i}`);
   const request = await placed();
   for (const d of [request.without, request.made]) assert.equal(core.keepDelegation(NINA, d).ok, true, 'a placed request had no room');
-  assert.equal(core.delegationsFor({ email: NINA }).length, MAX_DELEGATIONS_PER_PERSON);
+  assert.equal(core.delegationsFor({ email: NINA }, { pairs: true }).length, MAX_DELEGATIONS_PER_PERSON);
 
   // A NINTH: the short one gives way, both forms of it, and the standing ones stay.
   assert.equal(core.keepDelegation(NINA, await signed({ match: { template: 't-ninth' } })).ok, true);
   assert.deepEqual([request.without, request.made].map((d) => ids().includes(d.grant.id)), [false, false]);
-  assert.equal(core.delegationsFor({ email: NINA }).length, MAX_DELEGATIONS_PER_PERSON);
+  assert.equal(core.delegationsFor({ email: NINA }, { pairs: true }).length, MAX_DELEGATIONS_PER_PERSON);
   assert.equal(/** @type {any} */ (core.keepDelegation(NINA, await signed({ match: { template: 't-tenth' } }))).error?.code, 'too_many');
 
-  // REVOKED TOGETHER, by either id.
-  assert.equal(core.dropDelegation({ email: NINA }, pairs[0].without.grant.id).ok, true);
+  // REVOKED TOGETHER, by either id, for a phone that asks in pairs.
+  assert.equal(core.dropDelegation({ email: NINA }, pairs[0].without.grant.id, { pairs: true }).ok, true);
   assert.deepEqual([pairs[0].without, pairs[0].made].map((d) => ids().includes(d.grant.id)), [false, false]);
-  assert.equal(core.dropDelegation({ email: NINA }, pairs[1].made.grant.id).ok, true);
+  assert.equal(core.dropDelegation({ email: NINA }, pairs[1].made.grant.id, { pairs: true }).ok, true);
   assert.deepEqual([pairs[1].without, pairs[1].made].map((d) => ids().includes(d.grant.id)), [false, false]);
 
   // NOT EVERY GRANT ALIKE BUT FOR THE FLEET IS THE OTHER FORM OF IT: two
@@ -572,9 +572,112 @@ test('one grant made both ways is one delegation: counted once, listed once, rev
   const earlier = await signed({ match: { template: 't-week' }, issuedAt: now - 7 * 86_400_000, expires: now + 23 * 86_400_000 });
   const fresh = await signed({ match: { template: 't-week' }, fleet: FLEET_A });
   for (const d of [earlier, fresh]) assert.equal(core.keepDelegation(NINA, d).ok, true);
-  assert.equal(core.delegationsFor({ email: NINA }).length, MAX_DELEGATIONS_PER_PERSON);
-  assert.equal(core.dropDelegation({ email: NINA }, fresh.grant.id).ok, true);
+  assert.equal(core.delegationsFor({ email: NINA }, { pairs: true }).length, MAX_DELEGATIONS_PER_PERSON);
+  assert.equal(core.dropDelegation({ email: NINA }, fresh.grant.id, { pairs: true }).ok, true);
   assert.equal(ids().includes(earlier.grant.id), true, 'a grant signed a week apart was revoked with it');
+});
+
+// AN APP FROM BEFORE PAIRS reads no `twin`. Listed one row for a grant made
+// both ways, it revoked one id at the minter, the coordinator stopped
+// carrying both, and the other form stayed good at every box for as long as
+// it was signed for, with no row left to revoke it from.
+test('to an app that does not ask in pairs, each form of a grant made both ways is a row of its own, and is withdrawn by itself', async () => {
+  const f = await fleet();
+  f.core.fleetId = FLEET_A;
+  const at = Date.now();
+  /** @param {string} id @param {Record<string, any>} over */
+  const signed = async (id, over = {}) => {
+    const grant = { v: 1, id, actor: NINA, verbs: ['provision'], hosts: ['*'], match: {}, issuedAt: at, expires: at + 30 * 86_400_000, ...over };
+    return { grant, sig: await sign(f.privateJwk, delegationSigningInput(grant)), kid: f.kid };
+  };
+  const without = await signed('older-app-without-0001');
+  const made = await signed('older-app-made-000001', { fleet: FLEET_A, issuedAt: at + 400, expires: at + 400 + 30 * 86_400_000 });
+  for (const d of [without, made]) assert.equal(f.core.keepDelegation(NINA, d).ok, true);
+  const rows = f.core.delegationsFor({ email: NINA });
+  assert.deepEqual(rows.map((g) => [g.id, g.twin ?? null]).sort(), [[made.grant.id, null], [without.grant.id, null]]);
+  // Revoking the first row withdraws that form alone; the second row is still there to revoke.
+  assert.equal(f.core.dropDelegation({ email: NINA }, made.grant.id).ok, true);
+  assert.deepEqual(f.core.delegationsFor({ email: NINA }).map((g) => g.id), [without.grant.id]);
+  assert.equal(f.core.dropDelegation({ email: NINA }, without.grant.id).ok, true);
+  assert.deepEqual(f.core.delegationsFor({ email: NINA }), []);
+});
+
+// RENEWING ONE FORM OF A PAIR. Renewed an hour after the pair was made, the
+// fleet form was no longer the other form of anything left, so a person at
+// eight had nine; and a restart re-ran every grant through the rules for
+// taking one in, refused the ninth, the renewal itself, with nobody told, and
+// kept the form a box pinned to its fleet refuses.
+test('renewing one form of a grant made both ways takes the other form with it, and a restart keeps every grant it was holding', async () => {
+  const { Delegations, MAX_DELEGATIONS_PER_PERSON } = await import('../src/fleet/coordinator/delegations.js');
+  let clock = Date.now();
+  const store = new Delegations({ now: () => clock });
+  const { privateJwk, publicJwk } = await generateKeyPair();
+  const kid = await keyId({ kty: 'EC', crv: 'P-256', x: String(publicJwk.x), y: String(publicJwk.y) });
+  let n = 0;
+  /** @param {Record<string, any>} over */
+  const signed = async (over) => {
+    const at = clock + ++n;
+    const grant = { v: 1, id: `renew-grant-${String(n).padStart(8, '0')}`, actor: NINA, verbs: ['provision'], hosts: ['*'], match: { template: 't-kept' }, issuedAt: at, expires: at + 30 * 86_400_000, ...over };
+    return { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid };
+  };
+  for (let i = 0; i < MAX_DELEGATIONS_PER_PERSON - 1; i++) assert.equal(store.put(NINA, await signed({ match: { template: `t-${i}` } })).ok, true, `standing ${i}`);
+  const without = await signed({});
+  const made = await signed({ fleet: FLEET_A });
+  for (const d of [without, made]) assert.equal(store.put(NINA, d).ok, true);
+  assert.equal(store.listFor(NINA).length, MAX_DELEGATIONS_PER_PERSON + 1, 'the pair was not kept both ways');
+
+  // An hour on, the fleet form alone is renewed.
+  clock += 3_600_000;
+  const renewed = await signed({ fleet: FLEET_A });
+  assert.equal(store.put(NINA, renewed).ok, true);
+  const held = store.listFor(NINA).map((g) => g.id);
+  assert.equal(held.includes(renewed.grant.id), true);
+  assert.equal(held.includes(without.grant.id), false, 'the form the renewal parted from its pair was kept, as one more of the eight');
+  assert.equal(held.length, MAX_DELEGATIONS_PER_PERSON);
+  // And a restart now keeps the renewal, and eight.
+  const probe = new Delegations({ now: () => clock, log: { error: (line) => assert.fail(line) } });
+  probe.restore(JSON.parse(JSON.stringify(store.serialise())));
+  assert.deepEqual(probe.listFor(NINA).map((g) => g.id).sort(), [...held].sort());
+
+  // Its other form renewed after it is its pair again, and needs no room.
+  const renewedWithout = await signed({});
+  assert.equal(store.put(NINA, renewedWithout).ok, true);
+  assert.equal(store.listFor(NINA).length, MAX_DELEGATIONS_PER_PERSON + 1);
+
+  // A restart keeps what was held, all of it.
+  const errors = /** @type {string[]} */ ([]);
+  const back = new Delegations({ now: () => clock, log: { error: (line) => errors.push(line) } });
+  back.restore(JSON.parse(JSON.stringify(store.serialise())));
+  assert.deepEqual(back.listFor(NINA).map((g) => g.id), store.listFor(NINA).map((g) => g.id));
+  assert.deepEqual(errors, []);
+});
+
+test('a restart keeps a grant the rules for taking one in would refuse now, and says so when the byte bound drops one', async () => {
+  const { Delegations, MAX_DELEGATIONS_PER_PERSON, MAX_DELEGATION_STORE_BYTES } = await import('../src/fleet/coordinator/delegations.js');
+  const { privateJwk, publicJwk } = await generateKeyPair();
+  const kid = await keyId({ kty: 'EC', crv: 'P-256', x: String(publicJwk.x), y: String(publicJwk.y) });
+  const now = Date.now();
+  /** @param {string} actor @param {number} i @param {number} [lives] */
+  const signed = async (actor, i, lives = 30 * 86_400_000) => {
+    const grant = { v: 1, id: `restore-grant-${String(i).padStart(8, '0')}`, actor, verbs: ['provision'], hosts: ['*'], match: { template: `t-${i}` }, issuedAt: now, expires: now + lives };
+    return { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid };
+  };
+  // Nine standing ones, as a store written before a rule tightened would hold.
+  const nine = [];
+  for (let i = 0; i < MAX_DELEGATIONS_PER_PERSON + 1; i++) nine.push(await signed(NINA, i));
+  const errors = /** @type {string[]} */ ([]);
+  const store = new Delegations({ log: { error: (line) => errors.push(line) } });
+  store.restore([[NINA, nine]]);
+  assert.equal(store.listFor(NINA).length, MAX_DELEGATIONS_PER_PERSON + 1, 'a grant that was held was dropped on restore');
+  assert.deepEqual(errors, []);
+
+  // Wider than the bound: the ones nearest their end go, each said.
+  const rows = [];
+  for (let i = 0; JSON.stringify(rows).length <= MAX_DELEGATION_STORE_BYTES; i++) rows.push([`${String(i).padStart(5, '0')}${'e'.repeat(50)}@example.test`, [await signed(`${String(i).padStart(5, '0')}${'e'.repeat(50)}@example.test`, 1000 + i, 86_400_000 + i)]]);
+  store.restore(rows);
+  assert.ok(JSON.stringify(store.serialise()).length <= MAX_DELEGATION_STORE_BYTES);
+  assert.ok(errors.length >= 1, 'a grant was dropped on restore with nothing said');
+  assert.match(errors[0], /^delegations: dropped 00000e+@example\.test's restore-grant-00001000 on restore: the store came back wider than 100000 bytes/);
 });
 
 test('a full delegation store still fits in one Durable Object value', async () => {
@@ -754,6 +857,57 @@ test('while a box waits to be told its fleet, a request signed for it still goes
   const plain = await signedTo('box-a', 'stop', { name: 'build' });
   assert.equal(plain.r.ok, true, plain.r.text);
   assert.deepEqual(plain.frames.map((f) => f.sig ?? null), [null]);
+});
+
+// A BOX PINNED TO ITS FLEET ON DISK dials again, and until its first report
+// it has not been told the fleet on this connection. A request the person
+// signed for the fleet was stripped and sent under a grant made without the
+// fleet for every box, which such a box refuses as made without its fleet,
+// though the person had signed for it. One that names the box it takes.
+test('while a box waits to be told its fleet, a grant made without it for every box is not carried there, and the request is asked for again', async () => {
+  const { core, sent, privateJwk, kid, tell } = await fleet();
+  core.fleetId = FLEET_A;
+  await tell('box-strict');
+  core.hostConnected('box-strict', (/** @type {any} */ msg) => {
+    sent['box-strict'].push(msg);
+    if (msg.kind === 'intent') queueMicrotask(() => void core.onHostMessage('box-strict', { v: PROTOCOL_VERSION, kind: 'reply', id: msg.id, ok: true, text: 'done' }));
+  });
+  const now = Date.now();
+  /** @param {string} id @param {string[]} hosts */
+  const keep = async (id, hosts) => {
+    const grant = { v: 1, id, actor: NINA, verbs: ['stop'], hosts, match: {}, issuedAt: now, expires: now + 86_400_000 };
+    assert.equal(core.keepDelegation(NINA, { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid }).ok, true);
+    return grant;
+  };
+  let n = 0;
+  const stop = async () => {
+    const id = `untold-every-${String(++n).padStart(6, '0')}`;
+    const issuedAt = Date.now();
+    const params = { name: 'build' };
+    const sig = await sign(privateJwk, intentSigningInput({ actor: NINA, id, issuedAt, params, verb: 'stop' }, 'box-strict', FLEET_A));
+    const before = sent['box-strict'].length;
+    const r = await core.send(core.registry.hosts.get('box-strict'), { verb: 'stop', params, actor: NINA, id, sig, kid, issuedAt, signedOver: { id, actor: NINA, host: 'box-strict', params, fleet: FLEET_A } });
+    return { r, frames: sent['box-strict'].slice(before).filter((m) => m.kind === 'intent') };
+  };
+
+  await keep('v1-every-box-untold-01', ['*']);
+  const held = await stop();
+  assert.equal(held.r.error?.code, 'host_not_ready', held.r.text);
+  assert.deepEqual(held.frames, [], 'a grant for every box went to a box that may be pinned to its fleet');
+  // An unsigned one the same way, said as the box not yet told.
+  const unsigned = await core.send(core.registry.hosts.get('box-strict'), { verb: 'stop', params: { name: 'build' }, actor: NINA, id: 'untold-every-bare-0001' });
+  assert.equal(unsigned.error?.code, 'host_not_ready', unsigned.text);
+
+  // One that names the box is carried.
+  const named = await keep('v1-named-box-untold-01', ['box-strict']);
+  const carried = await stop();
+  assert.equal(carried.r.ok, true, carried.r.text);
+  assert.deepEqual(carried.frames.map((f) => f.delegation?.grant.id), [named.id]);
+
+  // Told, the request goes signed as it was made.
+  await tell('box-strict');
+  const told = await stop();
+  assert.equal(told.frames[0]?.sig !== undefined, true);
 });
 
 test('a box whose own report names another fleet is sent nothing made for this one, and a refusal says which fleet is the trouble', async () => {
