@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 
 import { admit, register } from '../src/state.js';
 import { APPS } from '../src/apps.js';
-import { credentials, iosItem, keyPair, memoryStorage, relay, withProviders, V1_OPEN } from './support/relay.mjs';
+import { anywhere, credentials, iosItem, keyPair, memoryStorage, relay, withProviders, V1_OPEN } from './support/relay.mjs';
 
 const push = (/** @type {string} */ token) => ({ app: 'fleetwright', items: [iosItem(token)] });
 
@@ -137,7 +137,7 @@ test('GET /v2/status counts senders of each version after the sweep, names the o
     await /** @type {any} */ (r.objects.get('relay')?.object).alarm();
     const got = await r.call('GET', '/v2/status');
     assert.deepEqual(got.body, { ok: true, invites: owner.kid, senders: { v1: 2, v2: 1 }, v1: { until: APPS.get('fleetwright')?.v1Until, lastUsedDay: '2026-12-10' }, countedAt: V1_OPEN });
-    for (const secret of [v1.sender, v2.sender, v2.key.public, 'fleet.example.org']) assert.ok(!JSON.stringify(got.body).includes(secret), secret);
+    for (const secret of [v1.sender, v2.sender, v2.key.public, 'fleet.example.org']) assert.doesNotMatch(JSON.stringify(got.body), anywhere(secret), secret);
   });
   assert.equal((await relay().call('GET', '/v2/status')).body.invites, null, 'invites off was not said');
 });

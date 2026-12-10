@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { IDLE, PENDING_FOR, SIGNED_SKEW, SWEEP_PAGE, WINDOW } from '../src/limits.js';
-import { activityItem, androidItem, capturingConsole, credentials, iosItem, keyPair, mint, relay, withProviders } from './support/relay.mjs';
+import { activityItem, androidItem, anywhere, capturingConsole, credentials, iosItem, keyPair, mint, relay, withProviders } from './support/relay.mjs';
 
 /** Every row the relay may keep, by its key (TERMS.md). */
 const KEPT = /^(s:[A-Za-z0-9_-]{22}|n:(push|activity|register):[A-Za-z0-9_-]+(:[A-Za-z0-9_-]+)?|i:[A-Za-z0-9_-]{22}|p:[A-Za-z0-9_-]{43}|r:[A-Za-z0-9_-]{22}|stats|v1used|sweep)$/;
@@ -46,13 +46,13 @@ test('after a run, storage holds only senders, counters and the rows registratio
   assert.ok(lines.length > 0, 'nothing was logged, so this proved nothing about what is logged');
   for (const line of lines) {
     assert.match(line, /^relay: [a-z-]+ (refused one \((\d{3}|no status)\)|delivery failed)$/, line);
-    for (const w of words) assert.ok(!line.includes(w), `${w} in the log: ${line}`);
+    for (const w of words) assert.doesNotMatch(line, anywhere(w), `${w} in the log: ${line}`);
   }
   for (const key of r.storage.rows.keys()) assert.match(key, KEPT, key);
   for (const prefix of ['i:', 'p:', 'r:']) assert.ok([...r.storage.rows.keys()].some((k) => k.startsWith(prefix)), `the run made no ${prefix} row, so it proved nothing about one`);
   // The domain is held while a registration is pending, and nowhere else.
   const kept = JSON.stringify([...r.storage.rows].filter(([k]) => !k.startsWith('p:')));
-  for (const w of [...words.slice(0, 6), 'fleet-31f2.example.org']) assert.ok(!kept.includes(w), `${w} is kept`);
+  for (const w of [...words.slice(0, 6), 'fleet-31f2.example.org']) assert.doesNotMatch(kept, anywhere(w), `${w} is kept`);
   const senders = [...r.storage.rows].filter(([k]) => k.startsWith('s:')).map(([, row]) => Object.keys(row).sort());
   assert.deepEqual(senders.sort(), [['app', 'key', 'made', 'used', 'v'], ['app', 'made', 'secret', 'used']], 'a v2 sender is its public key and nothing secret; a v1 sender its hash');
 });

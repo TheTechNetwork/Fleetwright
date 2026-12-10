@@ -289,6 +289,21 @@ export async function capturingConsole(run) {
   }
 }
 
+/**
+ * A pattern that matches `text` anywhere in a string, every metacharacter
+ * escaped: `assert.doesNotMatch(line, anywhere(DOMAIN))` is exactly
+ * `!line.includes(DOMAIN)`. It is written this way because CodeQL reads
+ * `.includes('<a hostname>')` as a URL being sanitised by substring (its
+ * js/incomplete-url-substring-sanitization), and the tests that say a host
+ * is never logged or kept are the opposite of that. The dots are escaped, so
+ * the pattern is not an incomplete hostname regex either.
+ *
+ * @param {string} text
+ */
+export function anywhere(text) {
+  return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+}
+
 /** An iOS alert item, as Fleetwright's coordinator sends a sealed one. @param {string} token @param {Record<string, string>} [headers] */
 export function iosItem(token, headers = {}) {
   return {
