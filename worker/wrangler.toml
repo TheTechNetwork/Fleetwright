@@ -285,6 +285,18 @@ name = "SIGNIN_RATE_LIMIT"
 namespace_id = "1002"
 simple = { limit = 10, period = 60 }
 
+# Looking a fleet up by its address, on a coordinator that holds more than one
+# (tenant mode; nothing spends it in single mode). One directory object
+# answers every lookup, so an address is allowed sixty a minute of names this
+# isolate has not looked up lately, spent before the directory is asked, and a
+# flood of made-up names stops there. Sixty rather than sign-in's ten because
+# people spend it too, the first time an isolate serves each fleet they use,
+# and one address can be a whole office (worker/src/limit-key.js, mayLookUp).
+[[ratelimits]]
+name = "DIRECTORY_RATE_LIMIT"
+namespace_id = "1004"
+simple = { limit = 60, period = 60 }
+
 # THE MINTING WORKER, which holds the GitHub App key so this Worker never does.
 # Identical to the production config's, on purpose (test/fork-safe-config.test.js):
 # a fork needs the boundary as much as we do. Holding no key, it mints nothing.

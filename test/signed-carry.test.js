@@ -79,7 +79,9 @@ async function fleet() {
     const frames = Object.entries(sent).flatMap(([h, all]) => all.slice(before[h]).filter((m) => m.kind === 'intent').map((m) => ({ host: h, ...m })));
     return { r, frames, sig };
   };
-  return { ask, core, sent, privateJwk, kid };
+  /** A box's report, which tells it the fleet once the fleet has an id (#tellFleet). @param {string} id */
+  const tell = (id) => core.onHostMessage(id, { v: PROTOCOL_VERSION, kind: 'health', hostId: id, health: health(id) });
+  return { ask, core, sent, privateJwk, kid, tell };
 }
 
 test('a signature reaches the box with what it was made over, and goes nowhere else', async () => {
@@ -423,8 +425,9 @@ test('a signature made for this fleet goes to a box that can check it, and one m
   // hold, which is the count that means somebody tampered with it: one for
   // another fleet holds at none of this one's boxes, and a box from before
   // 27 rebuilds the bytes without the fleet.
-  const { ask, core } = await fleet();
+  const { ask, core, tell } = await fleet();
   core.fleetId = FLEET_A;
+  await tell('box-a');
   await core.onHostMessage('box-b', { v: 26, kind: 'health', hostId: 'box-b', health: health('box-b', 26) });
   const carried = async (/** @type {string} */ host, /** @type {string|undefined} */ fleetId) => {
     const { r, frames, sig } = await ask('start', { name: 'build' }, host, fleetId ? { fleet: fleetId } : {});
@@ -458,8 +461,9 @@ test('the list of machines says what each last said it speaks, for a signer choo
 });
 
 test('a delegation is kept only for this fleet, and one made for it goes only to a box that can read it', async () => {
-  const { ask, core, privateJwk, kid } = await fleet();
+  const { ask, core, privateJwk, kid, tell } = await fleet();
   core.fleetId = FLEET_A;
+  await tell('box-strict');
   const now = Date.now();
   /** @param {string} id @param {Record<string, any>} [over] */
   const delegation = async (id, over = {}) => {
@@ -554,4 +558,110 @@ test('a grant to start sessions is carried only for its own tree, and has an all
   const week = await signed({ ...spawnOf(98), issuedAt: Date.now(), expires: Date.now() + SPAWN_GRANT_MAX_MS + 1 });
   const long = store.put(NINA, week);
   assert.deepEqual([long.ok === false && long.error.code, long.ok === false && long.text], ['bad_params', 'A grant to start sessions lasts seven days at most.']);
+});
+
+test('a box that has dialled again is sent nothing made for this fleet until it has been told the fleet again', async () => {
+  // Its report from the last connection is still on the books after it
+  // dials again, saying 27, and what it was told then it may not hold now:
+  // a box whose pin was cleared by hand would check a v2 signature against
+  // no fleet and call it forged. So nothing made for the fleet goes until it
+  // has been told on this connection (#tellFleet). Asked of `send` itself:
+  // a placement waits for the box's first report anyway, and that report is
+  // when it is told; this is the rule every other way to a box relies on.
+  const { core, sent, privateJwk, kid, tell } = await fleet();
+  core.fleetId = FLEET_A;
+  await tell('box-a');
+  await tell('box-strict');
+  assert.ok(sent['box-a'].some((m) => m.kind === 'config' && m.values?.fleet === FLEET_A), 'the box was never told its fleet');
+  let n = 0;
+  const signedTo = async (/** @type {string} */ hostId) => {
+    const id = `redial-intent-${String(++n).padStart(4, '0')}`;
+    const issuedAt = Date.now();
+    const params = { name: 'build' };
+    const sig = await sign(privateJwk, intentSigningInput({ actor: NINA, id, issuedAt, params, verb: 'stop' }, hostId, FLEET_A));
+    const before = sent[hostId].length;
+    await core.send(core.registry.hosts.get(hostId), { verb: 'stop', params, actor: NINA, id, sig, kid, issuedAt, signedOver: { id, actor: NINA, host: hostId, params, fleet: FLEET_A } });
+    const frame = sent[hostId].slice(before).find((m) => m.kind === 'intent');
+    return frame?.sig === sig;
+  };
+  assert.equal(await signedTo('box-a'), true, 'told on this connection, and still not carried');
+
+  // It dials again: the same report on the books, and nothing said since.
+  const answering = (/** @type {string} */ id) => (/** @type {any} */ msg) => {
+    sent[id].push(msg);
+    if (msg.kind === 'intent') queueMicrotask(() => void core.onHostMessage(id, { v: PROTOCOL_VERSION, kind: 'reply', id: msg.id, ok: true, text: 'done' }));
+  };
+  core.hostConnected('box-a', answering('box-a'));
+  assert.equal(core.registry.hosts.get('box-a')?.health?.protocol, PROTOCOL_VERSION, 'the last report was not kept, so this asks nothing');
+  assert.equal(await signedTo('box-a'), false, 'a signature made for the fleet went to a box not told it since it dialled again');
+  await tell('box-a');
+  assert.equal(await signedTo('box-a'), true);
+
+  // The same for a grant made for the fleet, at a box that takes only signed requests.
+  const now = Date.now();
+  const grant = { v: 1, id: 'mcp-grant-redial-0001', actor: NINA, verbs: ['start'], hosts: ['*'], match: {}, issuedAt: now, expires: now + 86_400_000, fleet: FLEET_A };
+  assert.equal(core.keepDelegation(NINA, { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid }).ok, true);
+  core.hostConnected('box-strict', answering('box-strict'));
+  const before = sent['box-strict'].length;
+  const waiting = await core.send(core.registry.hosts.get('box-strict'), { verb: 'start', params: { name: 'job' }, actor: NINA, id: 'redial-start-0001' });
+  assert.equal(waiting.error?.code, 'host_not_ready', waiting.text);
+  assert.match(waiting.text, /^box-strict has just connected and has not yet been told which fleet it is in/);
+  assert.deepEqual(sent['box-strict'].slice(before).filter((m) => m.kind === 'intent'), []);
+});
+
+test('a box whose own report names another fleet is sent nothing made for this one, and a refusal says which fleet is the trouble', async () => {
+  const { ask, core, privateJwk, kid, tell } = await fleet();
+  core.fleetId = FLEET_A;
+  await tell('box-a');
+  await tell('box-strict');
+  // Pinned to fleet b on the box, and refusing this fleet's word for it.
+  const elsewhere = { id: FLEET_B, pinnedIn: 'state', refused: { id: FLEET_A, at: Date.now(), code: 'fleet_changed' } };
+  for (const id of ['box-a', 'box-strict']) {
+    await core.onHostMessage(id, { v: PROTOCOL_VERSION, kind: 'health', hostId: id, health: { ...health(id), fleet: elsewhere } });
+  }
+  const a = await ask('start', { name: 'build' }, 'box-a', { fleet: FLEET_A });
+  assert.equal(a.r.ok, true, a.r.text);
+  assert.equal(a.frames[0].sig, undefined, 'a signature made for this fleet went to a box pinned to another');
+
+  // At a box that takes only signed requests, the refusal names it: signing
+  // again will not change the fleet a box is pinned to.
+  const strict = await ask('start', { name: 'build' }, 'box-strict', { fleet: FLEET_A });
+  assert.equal(strict.r.error?.code, 'signature_required');
+  assert.match(strict.r.text, /box-strict says it belongs to another fleet, and only whoever runs it can change that/);
+  assert.deepEqual(strict.frames, []);
+
+  // A grant made for this fleet is not carried there either, and is said as the fleet.
+  const now = Date.now();
+  const grant = { v: 1, id: 'mcp-grant-pinned-0001', actor: NINA, verbs: ['start'], hosts: ['*'], match: {}, issuedAt: now, expires: now + 86_400_000, fleet: FLEET_A };
+  assert.equal(core.keepDelegation(NINA, { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid }).ok, true);
+  const granted = await ask('start', { name: 'job' }, 'box-strict', { unsigned: true });
+  assert.equal(granted.r.error?.code, 'fleet_mismatch', granted.r.text);
+  assert.deepEqual(granted.frames, []);
+
+  // Its report naming this fleet again, without the refusal, it is this fleet's box once more.
+  await core.onHostMessage('box-a', { v: PROTOCOL_VERSION, kind: 'health', hostId: 'box-a', health: { ...health('box-a'), fleet: { id: FLEET_A, pinnedIn: 'state' } } });
+  const back = await ask('start', { name: 'build' }, 'box-a', { fleet: FLEET_A });
+  assert.equal(back.frames[0].sig, back.sig);
+});
+
+test('to a box that can check it, the grant made for the fleet is carried before one made without, whichever was kept first', async () => {
+  // A phone that still sees a box below 27 sends a grant both ways, and the
+  // one without the fleet is for those boxes alone: carried to a box pinned
+  // to the fleet, it is the one such a box may refuse (host/intent-keys.js).
+  const { ask, core, privateJwk, kid, tell } = await fleet();
+  core.fleetId = FLEET_A;
+  await tell('box-strict');
+  const now = Date.now();
+  /** @param {string} id @param {Record<string, any>} [over] */
+  const delegation = async (id, over = {}) => {
+    const grant = { v: 1, id, actor: NINA, verbs: ['start'], hosts: ['*'], match: {}, issuedAt: now, expires: now + 86_400_000, ...over };
+    return { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid };
+  };
+  const without = await delegation('mcp-grant-v1-first-001');
+  const made = await delegation('mcp-grant-v2-second-01', { fleet: FLEET_A });
+  assert.equal(core.keepDelegation(NINA, without).ok, true);
+  assert.equal(core.keepDelegation(NINA, made).ok, true);
+  assert.deepEqual((await ask('start', { name: 'job' }, 'box-strict', { unsigned: true })).frames.map((f) => f.delegation?.grant.id), [made.grant.id]);
+  await core.onHostMessage('box-strict', { v: 26, kind: 'health', hostId: 'box-strict', health: health('box-strict', 26) });
+  assert.deepEqual((await ask('start', { name: 'job' }, 'box-strict', { unsigned: true })).frames.map((f) => f.delegation?.grant.id), [without.grant.id]);
 });

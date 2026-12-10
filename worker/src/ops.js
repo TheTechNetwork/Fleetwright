@@ -7,7 +7,8 @@
 // as a fleet's sign-in is (identity.js), and nothing is issued for it. There
 // is no operator token, for the reason there is no admin token (§3.9): a
 // credential that names nobody is the one that cannot be revoked from one
-// person.
+// person. Each ID token is good for one request and is spent by it, so every
+// request needs a fresh sign-in (tenants-do.js, spendOperatorToken).
 //
 // WHAT. Two things, and nothing that opens a fleet:
 //
@@ -30,6 +31,7 @@ import { credentialFrom } from '../../src/fleet/coordinator/credential.js';
 import { FLEET_HEADER, fleetHeader, slugRefusal } from '../../src/fleet/coordinator/tenants.js';
 import { OPERATOR_HEADER, operatorsFrom } from '../../src/fleet/coordinator/operator.js';
 import { askDirectory, objectOf } from './tenants-do.js';
+import { tokenDigest } from '../../src/fleet/coordinator/spent-tokens.js';
 import { limitKey, noFleet } from './limit-key.js';
 
 /** The bucket the operator's sign-ins spend: not a fleet, and never a real fleet id, which is twenty characters. */
@@ -80,6 +82,15 @@ async function operator(request, env) {
     allow: operatorsFrom(env.FLEETWRIGHT_OPERATORS),
     // Nobody is invited to be an operator.
     invites: { has: () => false },
+    // ONE REQUEST A SIGN-IN. Nothing is issued here, so the token is
+    // presented every time, and a token that could be presented again was
+    // the operator for the rest of its life to whoever saw it once
+    // (tenants-do.js, spendOperatorToken). Spent last, once it has passed
+    // every other check, as a fleet's sign-in spends its own.
+    spent: {
+      spend: async (token, expiresAt) =>
+        (await askDirectory(env, 'spend', { hash: await tokenDigest(token), expiresAt }))?.first === true,
+    },
   });
   if (who.ok === false) {
     // NOT ON THE LIST is a 403 that says only that: whose list it is, and
@@ -118,7 +129,14 @@ export async function answerOps(request, env) {
     return json({ ok: true, tenants: Array.isArray(tenants) ? tenants : [] });
   }
 
-  const slug = decodeURIComponent(/** @type {RegExpExecArray} */ (recovery)[1]);
+  // A malformed escape is no fleet's name. decodeURIComponent throws on one,
+  // which answered the operator a 500 for a typo.
+  let slug;
+  try {
+    slug = decodeURIComponent(/** @type {RegExpExecArray} */ (recovery)[1]);
+  } catch {
+    return json({ ok: false, error: { code: 'unknown' }, text: 'That is not the name of a fleet.' }, 404);
+  }
   const row = slugRefusal(slug) ? null : (await askDirectory(env, 'get', { slug }))?.row;
   if (!row || row.status === 'deleted') return json({ ok: false, error: { code: 'unknown' }, text: `There is no fleet "${slug}".` }, 404);
   const body = await request.text();

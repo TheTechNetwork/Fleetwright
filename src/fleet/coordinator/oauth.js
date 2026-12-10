@@ -528,21 +528,29 @@ export const DEVICE_STATE_RE = /^d\.[A-Za-z0-9_-]{22,128}$/;
  * a moment before the auth host was switched on comes back to this
  * fleet's own callback, and its state is still in the store or it is not.
  *
+ * AND THE OTHER WAY ROUND. A phone's or the signing page's sign-in started
+ * a moment before the auth host was switched off carries its route
+ * (`d.<slug>.<nonce>`, `s.<slug>.<nonce>`) and comes back here with no
+ * route to read it by. It is still theirs, and still goes back whole: each
+ * checks it against the state it made, and the code is worthless without
+ * the verifier it holds. Read as a box's, it was looked up, not found, and
+ * the person was told their link had expired.
+ *
  * @param {unknown} state
  * @param {import('./auth-host.js').AuthRoute|null} via
  * @returns {{ kind: 'device'|'signer'|'box', state: string }|null}
  */
 export function arrivedState(state, via) {
   const raw = typeof state === 'string' ? state : '';
-  const route = via ? routeOf(raw) : null;
-  if (route) {
-    if (route.slug !== via?.slug) return null;
+  const route = routeOf(raw);
+  if (route && via) {
+    if (route.slug !== via.slug) return null;
     if (route.marker === 'd') return { kind: 'device', state: raw };
     if (route.marker === 's') return { kind: 'signer', state: raw };
     return { kind: 'box', state: route.nonce };
   }
-  if (DEVICE_STATE_RE.test(raw)) return { kind: 'device', state: raw };
-  if (SIGNER_STATE_RE.test(raw)) return { kind: 'signer', state: raw };
+  if (ofKind(raw, DEVICE_STATE_RE, 'd')) return { kind: 'device', state: raw };
+  if (ofKind(raw, SIGNER_STATE_RE, 's')) return { kind: 'signer', state: raw };
   return { kind: 'box', state: raw };
 }
 

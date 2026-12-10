@@ -909,6 +909,19 @@ jobs:
           deploy_tenant_zone quiet
           hosts=$fleet_host
           [ -n "$tenant_zone" ] && [ -n "$tenant_slug" ] && hosts="$hosts $tenant_slug.$tenant_zone"
+          # NOTHING TO ASK IS NOT A PASS. A config in tenant mode that names
+          # no legacy fleet has no address here to ask, and a loop over none
+          # used to end green with the zone's routes never checked.
+          if [ -z "${hosts// /}" ]; then
+            if [ -n "$tenant_zone" ]; then
+              echo "::error::$tenant_zone is active, but this config names no legacy fleet (FLEETWRIGHT_LEGACY_HOST and FLEETWRIGHT_LEGACY_TENANT), so there is no fleet's address to ask for the minter's key and its route is unchecked."
+              exit 1
+            fi
+            echo "::notice::This config names no legacy fleet and $tenant_domain has no active zone yet, so no fleet answers anywhere for the minter's key to be checked."
+            exit 0
+          fi
+          # Not routed by this round: say so where the routes are checked.
+          [ -n "$tenant_zone" ] && echo "::notice::www.$tenant_zone has no route of its own yet: it falls under the coordinator's wildcard, which answers it 404, until its redirect to $tenant_zone is added (Round C, CONTRACT-T §2.2)."
           seen=""
           for host in $hosts; do
             key=""
