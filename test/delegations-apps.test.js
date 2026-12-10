@@ -109,6 +109,15 @@ test('a grant carries members only when it names some, and what is signed is wha
 // phone signs for that one request. It names the member, or a box that takes
 // a member start only from a grant that names it refuses the phone's own.
 test('a start as a member that the fleet places names that member in its grant, and nothing else names any', () => {
-  assert.match(iosSources(), /let (\w+) = verb == "start" \? \(params\["member"\] \?\? ""\) : ""[\s\S]{0,200}?members: \1\.isEmpty \? \[\] : \[\1\]\)/);
-  assert.match(androidSources(), /val (\w+) = if \(verb == "start"\) params\["member"\]\.orEmpty\(\) else ""[\s\S]{0,260}?if \(\1\.isEmpty\(\)\) emptyList\(\) else listOf\(\1\),/);
+  // The member is worked out where the request is, and named in the grants
+  // made for it, which each phone makes in one place for each way it signs
+  // them (with the fleet and without, SigningFleet.forms).
+  const ios = iosSources();
+  const iosMember = /let (\w+) = verb == "start" \? \(params\["member"\] \?\? ""\) : ""/.exec(ios)?.[1];
+  assert.ok(iosMember, 'iOS no longer works out the member a placed start names');
+  assert.ok(ios.includes(`members: ${iosMember}.isEmpty ? [] : [${iosMember}])`), 'iOS no longer names the member in a placed start\'s grant');
+  const android = androidSources();
+  const androidMember = /val (\w+) = if \(verb == "start"\) params\["member"\]\.orEmpty\(\) else ""/.exec(android)?.[1];
+  assert.ok(androidMember, 'Android no longer works out the member a placed start names');
+  assert.ok(android.includes(`if (${androidMember}.isEmpty()) emptyList() else listOf(${androidMember}),`), 'Android no longer names the member in a placed start\'s grant');
 });

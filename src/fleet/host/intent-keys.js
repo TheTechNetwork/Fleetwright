@@ -184,6 +184,8 @@ export class IntentKeys {
     /** What every intent checked so far was found to be. */
     this.counts = {
       signed: 0, delegated: 0, 'not-needed': 0, unsigned: 0, 'unknown-key': 0, 'bad-signature': 0, 'no-directory': 0, 'not-covered': 0, revoked: 0,
+      // Signed without this box's fleet, where it will not take that (FLEETWRIGHT_FLEET_SIGNATURES).
+      'fleet-required': 0,
     };
     /**
      * WHICH BYTES THE SIGNATURES THAT HELD WERE MADE OVER (protocol 27): `v2`
@@ -389,22 +391,29 @@ export class IntentKeys {
    * one made for a box of this name in another fleet holds as neither. Null,
    * a box no coordinator has named a fleet to, tries the bytes without.
    *
+   * AND WHAT IT TAKES WITHOUT ITS FLEET (FLEETWRIGHT_FLEET_SIGNATURES, from
+   * the box's own env file): `required`, nothing; `transition`, a v1
+   * signature and a v1 grant that names this box, never one for every box,
+   * which is the one a grant made in another fleet could be carried here as.
+   * Either way only on a box with a fleet: one with none takes v1 as before.
+   *
    * @param {{ actor?: string, id: string, issuedAt: number, params?: Record<string, unknown>, verb: string, sig?: string, kid?: string, delegation?: unknown }} intent
    * @param {string} host  this box's id
    * @param {string|null} [fleet]  the fleet this box is pinned to
+   * @param {{ requireFleet?: boolean }} [opts]  `requireFleet`, FLEETWRIGHT_FLEET_SIGNATURES=required
    * @returns {Promise<{ verdict: import('../protocol/intent-signature.js').Verdict | import('../protocol/intent-signature.js').DelegationVerdict, label?: string, gap?: string,
-   *   askedAgain?: 'taken'|'failed'|'held', members?: string[] }>}
+   *   askedAgain?: 'taken'|'failed'|'held', members?: string[], why?: 'required'|'any-host' }>}
    *   `askedAgain`, for an unknown key: whether the box asked again and took a
    *   list, asked and got none, or held back because it asked moments ago;
    *   `members`, for a delegation that covers a start in everything but the
    *   member it names: the members the grant does name (checkDelegation)
    */
-  async check(intent, host, fleet = null) {
+  async check(intent, host, fleet = null, { requireFleet = false } = {}) {
     const once = async () => {
       const fresh = this.current;
       return !intent.sig && intent.delegation
-        ? checkDelegation({ intent, delegation: intent.delegation, host, directory: fresh, revoked: this.revoked, now: this.now(), fleet })
-        : checkIntentSignature({ intent, sig: intent.sig, kid: intent.kid, host, directory: fresh, fleet });
+        ? checkDelegation({ intent, delegation: intent.delegation, host, directory: fresh, revoked: this.revoked, now: this.now(), fleet, requireFleet })
+        : checkIntentSignature({ intent, sig: intent.sig, kid: intent.kid, host, directory: fresh, fleet, requireFleet });
     };
     /** @type {any} */
     let r = await once();
@@ -414,7 +423,8 @@ export class IntentKeys {
       if (r.verdict === 'unknown-key') r = { ...r, askedAgain };
     }
     this.counts[/** @type {keyof IntentKeys['counts']} */ (r.verdict)] += 1;
-    if (r.held === 'v1' || r.held === 'v2') this.held[/** @type {'v1'|'v2'} */ (r.held)] += 1;
+    // A v1 this box would not take is counted as that (`fleet-required`), not as v1 taken.
+    if ((r.held === 'v1' || r.held === 'v2') && r.verdict !== 'fleet-required') this.held[/** @type {'v1'|'v2'} */ (r.held)] += 1;
     return r;
   }
 

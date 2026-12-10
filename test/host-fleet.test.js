@@ -6,9 +6,9 @@
 // A real sidecar in front of a stand-in hub, with real P-256 signatures over
 // the bytes in test/fixtures/parity/intent-signing-fleet.json, the file both
 // phones build against: what a phone signs there is what this box checks
-// here. The pin is read back through the path a restarted box takes, the env
-// file through loadEnvFile and loadSidecarConfig; and the installer's own
-// section that keeps that file is run against one.
+// here. The pin is read back through the path a restarted box takes, an
+// operator's line in the env file through loadEnvFile and loadSidecarConfig;
+// and the installer's own section that keeps that file is run against one.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +23,7 @@ import { IntentKeys } from '../src/fleet/host/intent-keys.js';
 import { loadSidecarConfig, validateSidecarConfig } from '../src/fleet/host/config.js';
 import { loadEnvFile } from '../src/core/env-file.js';
 import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
-import { keyId } from '../src/fleet/protocol/intent-signature.js';
+import { delegationSigningInput, intentSigningInput, keyId } from '../src/fleet/protocol/intent-signature.js';
 import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { startStubHub } from './helpers/stub-hub.js';
 
@@ -44,14 +44,16 @@ function tempDir(t) {
 }
 
 /**
- * Box `pi`, taking only what a person signed, pinned to `fleet` (or nothing)
- * as a restarted box is from FLEETWRIGHT_FLEET_ID, with Nina's phone on its
- * key list. `envFile` and `dir` are where it pins a fleet it is told.
+ * Box `pi`, taking only what a person signed (or as `requireSigned` says),
+ * pinned to `fleet` (or nothing) as a restarted box is by an operator's
+ * FLEETWRIGHT_FLEET_ID, with Nina's phone on its key list. `dir` is its state
+ * directory, where it pins a fleet it is told; `fleetSignatures` its
+ * FLEETWRIGHT_FLEET_SIGNATURES.
  *
  * @param {import('node:test').TestContext} t
- * @param {{ fleet?: string|null, envFile?: string|null, dir?: string|null, now?: number }} [opts]
+ * @param {{ fleet?: string|null, dir?: string|null, now?: number, fleetSignatures?: 'transition'|'required', requireSigned?: 'all'|'off' }} [opts]
  */
-async function box(t, { fleet = null, envFile = null, dir = null, now = Date.now() } = {}) {
+async function box(t, { fleet = null, dir = null, now = Date.now(), fleetSignatures = 'transition', requireSigned = 'all' } = {}) {
   const stub = await startStubHub();
   t.after(() => stub.close());
   let stopped = 0;
@@ -63,10 +65,10 @@ async function box(t, { fleet = null, envFile = null, dir = null, now = Date.now
     watch: false,
     // The fixture's intents were signed at one moment, long gone; freshness is not what this is about.
     maxSkewMs: 0,
-    requireSigned: 'all',
+    requireSigned,
     xoStateDir: dir,
     fleet,
-    fleetFile: envFile,
+    fleetSignatures,
   });
   t.after(() => sidecar.stop());
   const { publicJwk, privateJwk } = await generateKeyPair();
@@ -128,73 +130,152 @@ test('isolation 12: a day’s grant a phone made in fleet a covers nothing at a 
 
 // --- the pin -------------------------------------------------------------------
 
-test('a box with no pin takes the first fleet it is told, in its env file, and refuses another after, staying connected', async (t) => {
+test('a box with no pin takes the first fleet it is told, in its state directory, and refuses another after, staying connected', async (t) => {
   const dir = tempDir(t);
-  const envFile = path.join(dir, 'fleetwright-sidecar.env');
-  // No newline at the end, as a hand-edited file often has none: the pin must not glue onto the last line.
-  const before = 'FLEETWRIGHT_COORDINATOR_URL=https://fleet.example.com\n#   FLEETWRIGHT_FLEET_ID=k3v9q2m7x4t8w1p6r5zc\nFLEETWRIGHT_HUB_TOKEN=abc';
-  writeFileSync(envFile, before, { mode: 0o600 });
-  const { sidecar, stopped } = await box(t, { envFile, dir });
-  assert.deepEqual((await sidecar.health()).fleet, { id: null, pinnedIn: null });
+  const { sidecar, stopped } = await box(t, { dir });
+  assert.deepEqual((await sidecar.health()).fleet, { id: null, pinnedIn: null, signatures: 'transition' });
 
   assert.deepEqual(await sidecar.handle(told(A)), { kind: 'none' });
-  assert.equal(readFileSync(envFile, 'utf8'), `${before}\nFLEETWRIGHT_FLEET_ID=${A}\n`, 'everything that was there is kept, and the pin is a line of its own');
-  assert.deepEqual((await sidecar.health()).fleet, { id: A, pinnedIn: envFile });
+  assert.equal(readFileSync(path.join(dir, 'fleet-id'), 'utf8'), `${A}\n`);
+  assert.deepEqual((await sidecar.health()).fleet, { id: A, pinnedIn: 'state', signatures: 'transition' });
   // Told again, as on every connection: nothing changes.
   await sidecar.handle(told(A));
-  assert.equal(readFileSync(envFile, 'utf8'), `${before}\nFLEETWRIGHT_FLEET_ID=${A}\n`);
+  assert.equal(readFileSync(path.join(dir, 'fleet-id'), 'utf8'), `${A}\n`);
 
   // ANOTHER FLEET, LATER: refused, said, and the connection kept.
   assert.deepEqual(await sidecar.handle(told(B)), { kind: 'none' });
   const { fleet } = await sidecar.health();
-  assert.deepEqual({ ...fleet, refused: { ...fleet.refused, at: 0 } }, { id: A, pinnedIn: envFile, refused: { id: B, at: 0, code: 'fleet_changed' } });
-  assert.equal(readFileSync(envFile, 'utf8'), `${before}\nFLEETWRIGHT_FLEET_ID=${A}\n`, 'the pin was rewritten');
+  assert.deepEqual({ ...fleet, refused: { ...fleet.refused, at: 0 } }, { id: A, pinnedIn: 'state', signatures: 'transition', refused: { id: B, at: 0, code: 'fleet_changed' } });
+  assert.equal(readFileSync(path.join(dir, 'fleet-id'), 'utf8'), `${A}\n`, 'the pin was rewritten');
   assert.equal(stopped(), 0, 'the box hung up');
   // And not kept beside the settings a frame supplies, for anything else to read.
   assert.equal(sidecar.config.has('fleet'), false);
 });
 
-test('the pin survives a restart: read back from the env file, a box pinned to a refuses a frame naming b', async (t) => {
+test('the pin survives a restart, and an operator’s line in the env file wins over it', async (t) => {
   const dir = tempDir(t);
+  const first = await box(t, { dir });
+  await first.sidecar.handle(told(A));
+  // Restarted with no line of the operator's: the state directory's pin, and a frame naming b refused.
+  const again = await box(t, { dir });
+  await again.sidecar.handle(told(B));
+  const kept = (await again.sidecar.health()).fleet;
+  assert.deepEqual([kept?.id, kept?.pinnedIn, kept?.refused?.id, kept?.refused?.code], [A, 'state', B, 'fleet_changed']);
+
+  // THE OPERATOR MOVES IT: FLEETWRIGHT_FLEET_ID set by hand to b, read as a restarted box reads it.
   const envFile = path.join(dir, 'fleetwright-sidecar.env');
-  writeFileSync(envFile, `FLEETWRIGHT_COORDINATOR_URL=https://fleet.example.com\nFLEETWRIGHT_FLEET_ID=${A}\n`, { mode: 0o600 });
+  const text = `FLEETWRIGHT_COORDINATOR_URL=https://fleet.example.com\nFLEETWRIGHT_FLEET_ID=${B}\n`;
+  writeFileSync(envFile, text, { mode: 0o600 });
   /** @type {NodeJS.ProcessEnv} */
   const env = {};
   loadEnvFile(envFile, env);
   const cfg = loadSidecarConfig(env);
   assert.deepEqual(validateSidecarConfig(cfg).errors, []);
-  const { sidecar } = await box(t, { fleet: cfg.fleetId, envFile, dir });
-
-  await sidecar.handle(told(B));
-  const { fleet } = await sidecar.health();
-  assert.deepEqual([fleet?.id, fleet?.pinnedIn, fleet?.refused?.id, fleet?.refused?.code], [A, envFile, B, 'fleet_changed']);
-  assert.equal(readFileSync(envFile, 'utf8'), `FLEETWRIGHT_COORDINATOR_URL=https://fleet.example.com\nFLEETWRIGHT_FLEET_ID=${A}\n`);
+  const moved = await box(t, { fleet: cfg.fleetId, dir });
+  await moved.sidecar.handle(told(A));
+  const now = (await moved.sidecar.health()).fleet;
+  assert.deepEqual([now?.id, now?.pinnedIn, now?.refused?.id], [B, 'env', A]);
+  assert.equal(readFileSync(envFile, 'utf8'), text, 'the sidecar wrote its env file');
 
   // A line that is not a fleet's id stops the box, rather than being read as no pin and taking the next fleet named.
   const typo = validateSidecarConfig(loadSidecarConfig({ FLEETWRIGHT_COORDINATOR_URL: 'https://fleet.example.com', FLEETWRIGHT_FLEET_ID: 'bbb' })).errors;
   assert.ok(typo.some((e) => e.startsWith('FLEETWRIGHT_FLEET_ID is bbb, which is not a fleet’s id')), typo.join('\n'));
 });
 
-test('where the env file cannot be written the pin is kept beside the key, says so, and holds across a restart', async (t) => {
+test('where the state directory cannot be written the pin is held in memory, and health says so in a word, never with a path', async (t) => {
   const dir = tempDir(t);
-  // A box whose file is not where it was looked for: none is made there.
-  const envFile = path.join(dir, 'missing', 'fleetwright-sidecar.env');
-  const first = await box(t, { envFile, dir });
-  await first.sidecar.handle(told(A));
-  const { fleet } = await first.sidecar.health();
-  assert.deepEqual([fleet?.id, fleet?.pinnedIn], [A, path.join(dir, 'fleet-id')]);
-  assert.match(String(fleet?.problem), /could not be written in the env file/);
-  assert.equal(existsSync(envFile), false, 'an env file was made where there was none');
+  // A state directory that is a file: nothing can be made under it.
+  const blocked = path.join(dir, 'not-a-directory');
+  writeFileSync(blocked, '');
+  const { sidecar } = await box(t, { dir: blocked });
+  await sidecar.handle(told(A));
+  const { fleet } = await sidecar.health();
+  assert.deepEqual(fleet, { id: A, pinnedIn: 'memory', signatures: 'transition' });
+  assert.doesNotMatch(JSON.stringify(fleet), new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'health, which every member reads, named a path on the box');
+});
 
-  const again = await box(t, { envFile, dir });
-  await again.sidecar.handle(told(B));
-  const after = (await again.sidecar.health()).fleet;
-  assert.deepEqual([after?.id, after?.refused?.code], [A, 'fleet_changed']);
+// --- what a box pinned to a fleet takes that was signed without it -------------
+
+test('transition: a pinned box takes a v1 signature and a v1 grant naming it, counted, and never a v1 grant for every box', async (t) => {
+  // The grant for every box names no box and no fleet, so the coordinator of
+  // any fleet Nina is in could carry it to a box called pi: it is the one
+  // that let isolation hold only for what was signed with the fleet.
+  const now = GRANT.grant.issuedAt + 60_000;
+  const stop = { id: 'idem-host-fleet-0101', actor: NINA, issuedAt: now, verb: 'stop', params: { name: 'build' } };
+  const grant = (/** @type {string[]} */ hosts, /** @type {string} */ id) => ({ ...GRANT.grant, id, hosts });
+  /** @type {Array<[string, string|null, any, boolean]>} */
+  const cases = [
+    ['a v1 grant for every box, at a box pinned to a', A, grant(['*'], 'mcp-day-anyhost-0101'), false],
+    ['a v1 grant naming pi, at a box pinned to a', A, grant(['pi'], 'mcp-day-named-00101'), true],
+    ['a v1 grant for every box, at a box pinned to nothing', null, grant(['*'], 'mcp-day-anyhost-0102'), true],
+  ];
+  for (const [name, fleet, g, runs] of cases) {
+    const { sidecar, stub, signed } = await box(t, { fleet, now });
+    const { sig, kid } = await signed(delegationSigningInput(g));
+    const r = await sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', ...stop, id: `${stop.id}-${g.id}`, delegation: { grant: g, sig, kid } });
+    if (runs) {
+      assert.equal(r.ok, true, `${name}: ${r.text}`);
+      assert.equal(stub.commands.length, 1, name);
+    } else {
+      assert.deepEqual([r.ok, r.error?.code], [false, 'fleet_signature_required'], `${name}: ${r.text}`);
+      assert.match(r.text, /^pi did not take this stop: what nina@example\.test delegated for it was made for every box and names no fleet, and this box, pinned to its fleet, does not take such a grant \(FLEETWRIGHT_FLEET_SIGNATURES=transition\)\. Allow it again in an up-to-date Fleetwright app/);
+      assert.deepEqual(stub.commands, [], name);
+      const { signatures } = await sidecar.health();
+      assert.deepEqual([signatures.checked['fleet-required'], signatures.v1], [1, 0], name);
+    }
+  }
+  // A v1 signature is still taken there, and counted: what an operator watches before turning on `required`.
+  const { sidecar, signed } = await box(t, { fleet: A });
+  assert.equal((await sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', ...IN_A.intent, ...(await signed(IN_A.v1)) })).ok, true);
+  const health = await sidecar.health();
+  assert.equal(health.signatures.v1, 1);
+  assert.equal(health.fleet.signatures, 'transition');
+});
+
+test('required: a pinned box takes only what names its fleet, and says which setting refused the rest', async (t) => {
+  const now = GRANT.grant.issuedAt + 60_000;
+  const stop = { id: 'idem-host-fleet-0201', actor: NINA, issuedAt: now, verb: 'stop', params: { name: 'build' } };
+  const named = { ...GRANT.grant, id: 'mcp-day-named-00201', hosts: ['pi'] };
+  const { sidecar, stub, signed } = await box(t, { fleet: A, now, fleetSignatures: 'required' });
+  assert.equal((await sidecar.health()).fleet.signatures, 'required');
+
+  const v1 = await sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', ...IN_A.intent, ...(await signed(IN_A.v1)) });
+  assert.deepEqual([v1.ok, v1.error?.code], [false, 'fleet_signature_required']);
+  assert.match(v1.text, /^pi did not take this start: it was signed without this box's fleet, and this box takes only what names its fleet \(FLEETWRIGHT_FLEET_SIGNATURES=required\)\. Send it again from an up-to-date Fleetwright app/);
+  const grant = await sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', ...stop, delegation: { grant: named, ...(await signed(delegationSigningInput(named))) } });
+  assert.deepEqual([grant.ok, grant.error?.code], [false, 'fleet_signature_required']);
+  assert.match(grant.text, /FLEETWRIGHT_FLEET_SIGNATURES=required/);
+  assert.deepEqual(stub.commands, []);
+
+  // What names its fleet runs.
+  const v2 = await sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', ...IN_A.intent, ...(await signed(IN_A.v2)) });
+  assert.equal(v2.ok, true, v2.text);
+  const { signatures } = await sidecar.health();
+  assert.deepEqual([signatures.v1, signatures.v2, signatures.checked['fleet-required']], [0, 1, 2]);
+
+  // A box pinned to no fleet takes v1 as it always did, whatever the setting.
+  const unpinned = await box(t, { fleetSignatures: 'required' });
+  assert.equal((await unpinned.sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', ...IN_A.intent, ...(await unpinned.signed(IN_A.v1)) })).ok, true);
+
+  // And a box that takes unsigned work runs a v1 one as it runs an unsigned
+  // one, counted: refusing the signature would refuse nothing it lets in.
+  const open = await box(t, { fleet: A, fleetSignatures: 'required', requireSigned: 'off' });
+  const taken = await open.sidecar.handle({ v: PROTOCOL_VERSION, kind: 'intent', ...IN_A.intent, ...(await open.signed(IN_A.v1)) });
+  assert.equal(taken.ok, true, taken.text);
+  assert.equal((await open.sidecar.health()).signatures.checked['fleet-required'], 1);
+});
+
+test('FLEETWRIGHT_FLEET_SIGNATURES is transition unless it says required, and anything else stops the box', () => {
+  const base = { FLEETWRIGHT_COORDINATOR_URL: 'https://fleet.example.com' };
+  assert.equal(loadSidecarConfig(base).fleetSignatures, 'transition');
+  assert.equal(loadSidecarConfig({ ...base, FLEETWRIGHT_FLEET_SIGNATURES: 'Required' }).fleetSignatures, 'required');
+  const typo = validateSidecarConfig(loadSidecarConfig({ ...base, FLEETWRIGHT_FLEET_SIGNATURES: 'strict' })).errors;
+  assert.ok(typo.some((e) => e.startsWith('FLEETWRIGHT_FLEET_SIGNATURES is not transition or required')), typo.join('\n'));
 });
 
 // --- the installer ---------------------------------------------------------------
 
-test('an upgrade keeps the pin: the installer leaves the line as the sidecar wrote it', (t) => {
+test('an upgrade keeps an operator’s pin: the installer leaves the line as it was written', (t) => {
   const SH = readFileSync(path.join(ROOT, 'install/install.sh'), 'utf8');
   const start = SH.indexOf('# --- 3b. sidecar configuration');
   const end = SH.indexOf('# --- 4. service units');
@@ -218,11 +299,14 @@ test('an upgrade keeps the pin: the installer leaves the line as the sidecar wro
   assert.match(after, new RegExp(`^FLEETWRIGHT_FLEET_ID=${A}$`, 'm'), 'the pin was lost');
 });
 
-test('the sidecar’s unit lets it write its own env file, and nothing else in /etc', () => {
+test('the sidecar’s unit leaves all of /etc read-only to it, its own env file included', () => {
+  // That file holds FLEETWRIGHT_REQUIRE_SIGNED and FLEETWRIGHT_ADMINS, which
+  // exist so that nothing reaching the sidecar can choose them. It was opened
+  // for writing so the sidecar could pin a fleet in it; the pin is in its
+  // state directory now, and nothing under /etc is writable to it.
   const unit = readFileSync(path.join(ROOT, 'install/fleetwright-sidecar.service'), 'utf8');
   const directive = (/** @type {string} */ k) => unit.split('\n').filter((l) => l.startsWith(`${k}=`)).map((l) => l.slice(k.length + 1));
-  // ProtectSystem=full leaves /etc read-only to it; the pin is written in place into the file systemd hands it.
   assert.deepEqual(directive('ProtectSystem'), ['full']);
-  assert.deepEqual(directive('ReadWritePaths'), directive('EnvironmentFile').map((f) => `-${f}`));
+  assert.deepEqual(directive('ReadWritePaths').filter((p) => p.replace(/^-/, '').startsWith('/etc')), []);
   assert.deepEqual(directive('EnvironmentFile'), ['/etc/fleetwright-sidecar.env']);
 });

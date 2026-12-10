@@ -3138,9 +3138,11 @@ class Fleet(
             val body = JSONObject().put("provider", provider).put("state", state)
             if (sealed != null) body.put("sealed", sealed) else if (code != null) body.put("code", code)
             val hosts = listOf(host?.takeIf { it.isNotBlank() } ?: "*")
-            DeviceSigning(settings, signingFleet(hosts)).delegation(
-                listOf("exchange", "link", "renew"), hosts, mapOf("provider" to provider), 600_000L,
-            )?.let { body.put("delegation", it) }
+            val made = signingFleets(hosts).mapNotNull {
+                DeviceSigning(settings, it).delegation(listOf("exchange", "link", "renew"), hosts, mapOf("provider" to provider), 600_000L)
+            }
+            keepBeside(made.drop(1))
+            made.firstOrNull()?.let { body.put("delegation", it) }
             runCatching {
                 val json = post("/api/oauth/finish", body)
                 Reply(ok = json.optBoolean("ok", false), text = json.optString("text"), sessions = emptyList())
@@ -4003,8 +4005,10 @@ class Fleet(
         val now = System.currentTimeMillis()
         if (now - settings.keepReadyRenewedAt < 24 * 3600 * 1000L) return
         var sent = false
-        for (d in keepReadyDelegations(standby.template, signingFleet(listOf("*")))) {
-            if (runCatching { post("/api/delegations", JSONObject().put("delegation", d)) }.isSuccess) sent = true
+        for (signedFor in signingFleets(listOf("*"))) {
+            for (d in keepReadyDelegations(standby.template, signedFor)) {
+                if (runCatching { post("/api/delegations", JSONObject().put("delegation", d)) }.isSuccess) sent = true
+            }
         }
         if (sent) settings.keepReadyRenewedAt = now
     }
@@ -4040,7 +4044,9 @@ class Fleet(
             if (template != null) body.put("template", template)
             // The fleet makes and ends those machines with nobody holding the
             // phone, so this phone delegates that, for a month (keepReadyDelegations).
-            val delegations = keepReadyDelegations(if (count > 0) template else null, signingFleet(listOf("*")))
+            val forms = signingFleets(listOf("*"))
+            val delegations = keepReadyDelegations(if (count > 0) template else null, forms.first())
+            for (other in forms.drop(1)) keepBeside(keepReadyDelegations(if (count > 0) template else null, other))
             if (delegations.isNotEmpty()) body.put("delegations", JSONArray(delegations))
             val json = send("PUT", "/api/vm-standby", body)
             Reply(ok = json.optBoolean("ok", false), text = json.optString("text", ""), sessions = emptyList())
@@ -4513,8 +4519,12 @@ class Fleet(
      * them, and then they are in what this phone signs.
      */
     suspend fun allowMcp(days: Int, members: List<String> = emptyList()): Reply = withContext(Dispatchers.IO) {
-        val d = DeviceSigning(settings, signingFleet(listOf("*"))).delegation(MCP_DELEGATED_VERBS, listOf("*"), emptyMap(), days * 24L * 3600 * 1000, members)
+        val made = signingFleets(listOf("*")).mapNotNull {
+            DeviceSigning(settings, it).delegation(MCP_DELEGATED_VERBS, listOf("*"), emptyMap(), days * 24L * 3600 * 1000, members)
+        }
+        val d = made.firstOrNull()
             ?: return@withContext Reply(false, "This phone signs once its key is listed, which happens after you sign in to GitHub under Runners.", emptyList())
+        keepBeside(made.drop(1))
         runCatching {
             val json = post("/api/delegations", JSONObject().put("delegation", d))
             Reply(json.optBoolean("ok", false), json.optString("text"), emptyList())
@@ -4769,19 +4779,14 @@ class Fleet(
                 // the parameter it must match: a box takes a delegated start
                 // as a member only from a grant that names it. Any other
                 // request names none, and signs what it always did.
-                val signing = DeviceSigning(settings, signingFleet(listOf("*")))
-                val delegations = JSONArray()
+                //
+                // EACH WAY THE FLEET NEEDS (signingFleets): the first carried,
+                // the other kept for this person ahead of it (keepBeside).
                 val startsAs = if (verb == "start") params["member"].orEmpty() else ""
-                signing.delegation(
-                    listOf(verb), listOf("*"), buildMap<String, Any> { putAll(params); putAll(numeric) }, 600_000L,
-                    if (startsAs.isEmpty()) emptyList() else listOf(startsAs),
-                )?.let { delegations.put(it) }
-                val start = extra["start"] as? JSONObject
-                if (verb == "provision" && start != null) {
-                    val kept = listOf("title", "brief", "mode", "task")
-                        .mapNotNull { k -> start.optString(k).takeIf { it.isNotEmpty() && start.has(k) }?.let { k to it } }.toMap()
-                    signing.delegation(listOf("start"), listOf("*"), kept, 3_600_000L)?.let { delegations.put(it) }
-                }
+                val match = buildMap<String, Any> { putAll(params); putAll(numeric) }
+                val forms = signingFleets(listOf("*"))
+                for (other in forms.drop(1)) keepBeside(placedGrants(other, verb, match, startsAs, extra))
+                val delegations = JSONArray(placedGrants(forms.first(), verb, match, startsAs, extra))
                 // AND THE GRANT FOR A TREE'S SESSIONS beside the placed one:
                 // the fleet keeps two a request carries, and these are the two.
                 if (spawnGrant != null) delegations.put(spawnGrant)
@@ -5258,6 +5263,54 @@ class Fleet(
         val fleet = SigningFleet.fleet(here) ?: return null
         if (!SigningFleet.knowsBoxes(here)) fleetHosts()
         return SigningFleet.choose(fleet, SigningFleet.speaks(boxes, here))
+    }
+
+    /**
+     * The fleets a grant to [boxes] is made for, one grant each
+     * ([SigningFleet.forms]): for every box, both ways while any is older than
+     * 27; for boxes named, the one way [signingFleet] chooses for them.
+     */
+    suspend fun signingFleets(boxes: List<String>): List<String?> {
+        if ("*" !in boxes) return listOf(signingFleet(boxes))
+        val here = settings.coordinatorUrl
+        if (!SigningFleet.knowsFleet(here) && me().isFailure && !SigningFleet.knowsFleet(here)) SigningFleet.heardFleet(here, null)
+        val fleet = SigningFleet.fleet(here) ?: return listOf(null)
+        if (!SigningFleet.knowsBoxes(here)) fleetHosts()
+        return SigningFleet.forms(fleet, SigningFleet.speaks(boxes, here))
+    }
+
+    /**
+     * What a request the fleet places is delegated with, signed for [fleet]
+     * (null is v1): exactly this verb with exactly these parameters, to
+     * whichever box it lands on, for ten minutes; and a start held until the
+     * machine a provision makes has joined, for an hour, over the fields the
+     * coordinator keeps of it. A start as a member names that member.
+     */
+    private fun placedGrants(fleet: String?, verb: String, match: Map<String, Any>, startsAs: String, extra: Map<String, Any>): List<JSONObject> {
+        val signing = DeviceSigning(settings, fleet)
+        val made = mutableListOf<JSONObject>()
+        signing.delegation(
+            listOf(verb), listOf("*"), match, 600_000L,
+            if (startsAs.isEmpty()) emptyList() else listOf(startsAs),
+        )?.let { made.add(it) }
+        val start = extra["start"] as? JSONObject
+        if (verb == "provision" && start != null) {
+            val kept = listOf("title", "brief", "mode", "task")
+                .mapNotNull { k -> start.optString(k).takeIf { it.isNotEmpty() && start.has(k) }?.let { k to it } }.toMap()
+            signing.delegation(listOf("start"), listOf("*"), kept, 3_600_000L)?.let { made.add(it) }
+        }
+        return made
+    }
+
+    /**
+     * Grants made the other way beside the ones a request carries, kept for
+     * this person ahead of it (`POST /api/delegations`), so the request stays
+     * within the two grants the fleet keeps from one. A grant that is not
+     * kept, the fleet's allowance being full, leaves the boxes it was for to
+     * refuse what it would have carried, as before it was made.
+     */
+    private fun keepBeside(grants: List<JSONObject>) {
+        for (d in grants) runCatching { post("/api/delegations", JSONObject().put("delegation", d)) }
     }
 
     /**

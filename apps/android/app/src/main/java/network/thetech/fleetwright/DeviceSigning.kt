@@ -211,6 +211,26 @@ object SigningFleet {
     fun choose(fleet: String?, boxes: List<Int?>): String? =
         if (isFleetId(fleet) && boxes.isNotEmpty() && boxes.all { (it ?: 0) >= FIRST_PROTOCOL }) fleet else null
 
+    /**
+     * The fleets a grant to every box is made for, one grant each: the fleet
+     * alone when every box is at 27 or above; the fleet and null (v1) when any
+     * is older or has not said; null alone with no id or no answer about the
+     * boxes.
+     *
+     * BOTH WAYS WHILE SOME BOX IS OLDER: made only without the fleet, a grant
+     * to every box was refused by every box pinned to the fleet, which takes
+     * no grant for every box that names no fleet (host intent-keys.js,
+     * FLEETWRIGHT_FLEET_SIGNATURES). The coordinator keeps both and carries
+     * each to the boxes that read it. A tree's grant is made one way, by
+     * [choose]: a tree is bound to the one grant it was started with. The
+     * same on iOS (SigningFleet.forms).
+     */
+    fun forms(fleet: String?, boxes: List<Int?>): List<String?> = when {
+        !isFleetId(fleet) || boxes.isEmpty() -> listOf(null)
+        boxes.all { (it ?: 0) >= FIRST_PROTOCOL } -> listOf(fleet)
+        else -> listOf(fleet, null)
+    }
+
     private class Heard<T>(val value: T, val at: Long)
 
     private val fleets = java.util.concurrent.ConcurrentHashMap<String, Heard<String?>>()
@@ -221,9 +241,9 @@ object SigningFleet {
         fleets[coordinator] = Heard(fleet.takeIf { isFleetId(it) }, System.currentTimeMillis())
     }
 
-    /** What each box at [coordinator] said it speaks, from /api/hosts. */
-    fun heardBoxes(coordinator: String, boxes: Map<String, Int?>) {
-        speaking[coordinator] = Heard(boxes, System.currentTimeMillis())
+    /** What each box at [coordinator] said it speaks, from /api/hosts, read [at] (now, but for a test that cannot wait ten minutes). */
+    fun heardBoxes(coordinator: String, boxes: Map<String, Int?>, at: Long = System.currentTimeMillis()) {
+        speaking[coordinator] = Heard(boxes, at)
     }
 
     /** Whether [coordinator] has said which fleet it is in the last ten minutes. */
@@ -238,10 +258,13 @@ object SigningFleet {
     /**
      * What the boxes a signature can reach speak: `["*"]` is every box
      * [coordinator] listed, anything else those boxes by name. Empty when the
-     * list has never been read.
+     * list has never been read, or was read more than ten minutes ago: a box
+     * updated or added since may be in it no longer or not yet, so an old
+     * list is no answer, and nothing is signed for the fleet on it.
      */
     fun speaks(hosts: List<String>, coordinator: String): List<Int?> {
-        val boxes = speaking[coordinator]?.value ?: return emptyList()
+        val kept = speaking[coordinator]?.takeIf { System.currentTimeMillis() - it.at < FRESH_FOR_MS } ?: return emptyList()
+        val boxes = kept.value
         return if ("*" in hosts) boxes.values.toList() else hosts.map { boxes[it] }
     }
 }
