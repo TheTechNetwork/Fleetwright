@@ -99,3 +99,48 @@ test('a grant whose fleet is not a fleet’s id is refused whole, not read as on
   }
   assert.equal(grantShape(grant)?.fleet, undefined);
 });
+
+test('a checker may take only what was signed for its fleet, and is told so by name when v1 is all there is', async () => {
+  const nina = await phone();
+  const intent = { actor: NINA, id: 'intent-0027', issuedAt: 1_800_000_000_000, verb: 'stop', params: { name: 'build' } };
+  const v1 = await sign(nina.privateJwk, intentSigningInput(intent, 'pi'));
+  const v2 = await sign(nina.privateJwk, intentSigningInput(intent, 'pi', FLEET_A));
+  const at = (/** @type {string} */ sig, /** @type {string|null} */ fleet, requireFleet = true) =>
+    checkIntentSignature({ intent, sig, kid: nina.kid, host: 'pi', directory: nina.directory, fleet, requireFleet });
+  assert.deepEqual(await at(v1, FLEET_A), { verdict: 'fleet-required', label: 'Nina’s iPhone', held: 'v1' });
+  assert.deepEqual(await at(v2, FLEET_A), { verdict: 'signed', label: 'Nina’s iPhone', held: 'v2' });
+  // Asked of a checker with no fleet to check by, it cannot be required, and v1 is v1.
+  assert.equal((await at(v1, null)).verdict, 'signed');
+  assert.equal((await at(v1, FLEET_A, false)).verdict, 'signed', 'without the option, v1 still holds as it did');
+
+  const now = 1_800_000_000_000;
+  const grant = { v: 1, id: 'deleg-require-00027', actor: NINA, verbs: ['stop'], hosts: ['pi'], match: {}, issuedAt: now, expires: now + 3_600_000 };
+  const old = { grant, sig: await sign(nina.privateJwk, delegationSigningInput(grant)), kid: nina.kid };
+  const required = await checkDelegation({ intent, delegation: old, host: 'pi', directory: nina.directory, now, fleet: FLEET_A, requireFleet: true });
+  assert.deepEqual([required.verdict, required.why, required.held], ['fleet-required', 'required', 'v1']);
+});
+
+test('a v1 grant for every box holds at a box with a fleet only where the box says it takes one', async () => {
+  // It names no box and no fleet, so the same grant holds at a box of any
+  // name in any fleet its maker belongs to: the one a coordinator could
+  // carry to another fleet's box. A grant that names the box is still v1's
+  // to hold, as it always was.
+  const nina = await phone();
+  const now = 1_800_000_000_000;
+  const intent = { actor: NINA, verb: 'stop', params: { name: 'build' } };
+  const signed = async (/** @type {any} */ grant) => ({ grant, sig: await sign(nina.privateJwk, delegationSigningInput(grant)), kid: nina.kid });
+  const base = { v: 1, actor: NINA, verbs: ['stop'], match: {}, issuedAt: now, expires: now + 3_600_000 };
+  const everywhere = await signed({ ...base, id: 'deleg-anyhost-00027', hosts: ['*'] });
+  const named = await signed({ ...base, id: 'deleg-named-000027', hosts: ['pi'] });
+  const at = (/** @type {any} */ delegation, /** @type {string|null} */ fleet, more = {}) =>
+    checkDelegation({ intent, delegation, host: 'pi', directory: nina.directory, now, fleet, ...more });
+
+  const refused = await at(everywhere, FLEET_B);
+  assert.deepEqual([refused.verdict, refused.why, refused.held], ['fleet-required', 'any-host', 'v1']);
+  assert.equal((await at(everywhere, FLEET_B, { v1AnyHost: true })).verdict, 'delegated');
+  assert.equal((await at(everywhere, null)).verdict, 'delegated', 'a box with no fleet is a box from before 27, and takes it as it did');
+  assert.equal((await at(named, FLEET_B)).verdict, 'delegated');
+  // The same grant made for the fleet holds there, every box or not.
+  const forFleet = await signed({ ...base, id: 'deleg-anyhost-v2-027', hosts: ['*'], fleet: FLEET_B });
+  assert.deepEqual(await at(forFleet, FLEET_B), { verdict: 'delegated', label: 'Nina’s iPhone', id: 'deleg-anyhost-v2-027', held: 'v2' });
+});
