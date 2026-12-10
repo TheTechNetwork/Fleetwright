@@ -3405,6 +3405,25 @@ struct Fleet {
             let expires: Double
         }
 
+        /// READ AS IT WAS, BUT `twin` LENIENTLY: one that is not an object
+        /// with an id and an expiry is left out, and the row is kept. It
+        /// failed the whole list before, where Android kept the row; the two
+        /// now agree (parseDelegation). Every other field as decoding would
+        /// have read it.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            verbs = try c.decode([String].self, forKey: .verbs)
+            hosts = try c.decode([String].self, forKey: .hosts)
+            issuedAt = try c.decode(Double.self, forKey: .issuedAt)
+            expires = try c.decode(Double.self, forKey: .expires)
+            members = try c.decodeIfPresent([String].self, forKey: .members)
+            spawn = try c.decodeIfPresent(Spawn.self, forKey: .spawn)
+            session = try c.decodeIfPresent(Where.self, forKey: .session)
+            let other = (try? c.decodeIfPresent(Form.self, forKey: .twin)) ?? nil
+            twin = other.flatMap { $0.id.isEmpty ? nil : $0 }
+        }
+
         /// What revoking it asks the minter to list as revoked: this grant,
         /// and its other form when there is one. Either alone leaves a box
         /// taking the other. The same on Android (Fleet.Delegation.forms).
@@ -3423,8 +3442,19 @@ struct Fleet {
         }
     }
 
+    /// Where this phone lists and withdraws delegations, `?pairs=1` on both:
+    /// it revokes both forms of a grant made both ways at the minter
+    /// (`Delegation.forms`), so it asks the fleet for one row with `twin` and
+    /// to withdraw both. Without it the fleet lists each form as a row and
+    /// withdraws only the one named, for an app that revokes one id at a
+    /// time. The same on Android (Fleet.delegationPath).
+    static func delegationPath(_ id: String? = nil) -> String {
+        guard let id else { return "/api/delegations?pairs=1" }
+        return "/api/delegations/\(id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? id)?pairs=1"
+    }
+
     func delegations() async throws -> [Delegation] {
-        let data = try await get("/api/delegations")
+        let data = try await get(Self.delegationPath())
         struct Reply: Codable { let delegations: [Delegation]? }
         return try JSONDecoder().decode(Reply.self, from: data).delegations ?? []
     }
@@ -3496,8 +3526,7 @@ struct Fleet {
             let text = try await vault.revokeDelegation(self, id: form.id, until: form.expires)
             if said == nil { said = text }
         }
-        let path = "/api/delegations/\(d.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? d.id)"
-        _ = try? await send("DELETE", path, body: nil)
+        _ = try? await send("DELETE", Self.delegationPath(d.id), body: nil)
         return Reply(ok: true, text: said, sessions: nil)
     }
 
