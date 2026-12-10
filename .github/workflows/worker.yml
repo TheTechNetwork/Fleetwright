@@ -583,21 +583,39 @@ jobs:
           # push-apn-relay is there to bind to. A service binding to a script
           # that does not exist fails the whole deploy, and push-apn-relay is
           # deployed only once the owner sets FLEETWRIGHT_PUSH_RELAY (the step
-          # before this one). So the account is asked first, and a coordinator deployed before the
-          # relay goes out without the lines between the markers and keeps
-          # sending with its own credentials (src/fleet/push.js,
-          # pusherFromEnv). A token that cannot list the account's Workers
-          # cannot tell, and gets the same: a deploy without the binding, said.
+          # before this one, which may also have failed without stopping this
+          # one). So two things are asked first, and a coordinator deployed
+          # before the relay goes out without the lines between the markers and
+          # keeps sending with its own credentials (src/fleet/push.js,
+          # pusherFromEnv):
+          #
+          #   the account has a Worker named push-apn-relay, which the binding
+          #   needs to deploy at all; and
+          #
+          #   push.consultinc.group answers its contract as push-apn-relay,
+          #   which says the relay's own code is deployed there. A name in the
+          #   account's list proves only that a script by that name exists,
+          #   and an empty one is made by a `wrangler secret put` to a Worker
+          #   that was never deployed; bound to that, the coordinator would
+          #   call a `Sender` that is not there. The script list does not say
+          #   which entrypoints a script exports, so the answer at its address
+          #   is the cheap proof there is. A relay whose code is deployed and
+          #   whose address is not yet is bound later, when it answers.
+          #
+          # A token that cannot list the account's Workers cannot tell, and
+          # gets the same as a relay that is not there: no binding, said.
           coordinator_config="${WRANGLER_CONFIG:-wrangler.toml}"
           if grep -q '^# push-apn-relay binding: begin$' "$coordinator_config"; then
             if curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
                 "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts" \
-              | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>process.exit((JSON.parse(s).result??[]).some((w)=>w.id==="push-apn-relay")?0:1))'; then
+              | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>process.exit((JSON.parse(s).result??[]).some((w)=>w.id==="push-apn-relay")?0:1))' \
+              && curl -fsS --max-time 20 https://push.consultinc.group/v1/contract.json \
+              | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>process.exit(JSON.parse(s)?.info?.title==="push-apn-relay"?0:1))'; then
               echo "The coordinator sends notifications through push-apn-relay's binding."
             else
               sed '/^# push-apn-relay binding: begin$/,/^# push-apn-relay binding: end$/d' "$coordinator_config" > .wrangler.unbound.toml
               coordinator_config=.wrangler.unbound.toml
-              echo "::warning::push-apn-relay was not found in this Cloudflare account, or this token cannot list its Workers, so the coordinator is deployed without its PUSH binding and sends notifications with its own credentials. See docs/push.md."
+              echo "::warning::push-apn-relay is not in this Cloudflare account, does not answer its contract at push.consultinc.group, or this token cannot list the account's Workers, so the coordinator is deployed without its PUSH binding and sends notifications with its own credentials. See docs/push.md."
             fi
           fi
           npx wrangler deploy --config "$coordinator_config" ${coordinator_vars[@]+"${coordinator_vars[@]}"}
@@ -735,7 +753,9 @@ jobs:
       # (src/fleet/relay/relay.js). Unset, nothing about push changes for a
       # fleet registered here. The order is in docs/push.md.
       # A step of its own, so a relay that fails to deploy is said by name and
-      # does not take the coordinator's deploy with it.
+      # does not take the coordinator's deploy with it; push-apn-relay's step
+      # before the coordinator's carries on past its own failure for the same
+      # reason, so this one still runs when that one fails.
       - name: Deploy the relays
         if: steps.creds.outputs.have == 'true' && vars.FLEETWRIGHT_RELAY == '1'
         working-directory: worker
@@ -808,9 +828,18 @@ jobs:
   # whatever happened. Each end also closes itself after the hour. Only
   # hashes and dates move, and push-apn-relay keeps a sender it already has,
   # so running it twice is how a fleet registered in between is caught.
+  #
+  # ONLY BETWEEN TWO WORKERS THAT ARE THERE: both repository variables set
+  # (FLEETWRIGHT_RELAY for our relay, FLEETWRIGHT_PUSH_RELAY for
+  # push-apn-relay), and both Workers in the account before any secret is put.
+  # A `wrangler secret put` to a Worker that does not exist makes an empty one
+  # of that name, which the coordinator's deploy would then take for the
+  # relay. And a dispatched run waits in this workflow's queue like any run on
+  # main, so a newer push can replace it while it waits: if it shows as
+  # cancelled, dispatch it again.
   push-relay-import:
     needs: deploy
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.push_relay_import
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.push_relay_import && vars.FLEETWRIGHT_PUSH_RELAY == '1' && vars.FLEETWRIGHT_RELAY == '1'
     runs-on: ubuntu-26.04
     environment: production
     steps:
@@ -836,6 +865,16 @@ jobs:
             echo "::error::The coordinator's config has no custom domain, so there is no relay of ours to copy from."
             exit 1
           fi
+          # BOTH WORKERS ALREADY THERE, before anything is put on either.
+          scripts=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts" \
+            | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{for(const w of JSON.parse(s).result??[])console.log(w.id)})')
+          for worker in fleetwright-relay push-apn-relay; do
+            if ! printf '%s\n' "$scripts" | grep -qx "$worker"; then
+              echo "::error::$worker is not deployed in this account, so nothing was opened and nothing was copied. Deploy it first (FLEETWRIGHT_RELAY and FLEETWRIGHT_PUSH_RELAY, then a push to main)."
+              exit 1
+            fi
+          done
           key=$(openssl rand -hex 32)
           echo "::add-mask::$key"
           opened="$(date +%s)000"

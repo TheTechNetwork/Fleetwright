@@ -255,6 +255,19 @@ test('the deploy button asks for the two required secrets, and every copy agrees
   }
 });
 
+test('the coordinator binds to push-apn-relay only when its own code answers there, not merely its name', () => {
+  // A Worker of that name can exist with no code in it: a secret put to one
+  // that was never deployed makes it. Bound to that, the coordinator would
+  // call a Sender that is not there, so the deploy also asks the relay's
+  // address for its contract before keeping the binding.
+  const yml = read('.github/workflows/worker.yml');
+  const guard = yml.slice(yml.indexOf("if grep -q '^# push-apn-relay binding: begin$'"), yml.indexOf('npx wrangler deploy --config "$coordinator_config"'));
+  assert.match(guard, /w\.id==="push-apn-relay"/);
+  assert.match(guard, /https:\/\/push\.consultinc\.group\/v1\/contract\.json/);
+  assert.match(guard, /info\?\.title==="push-apn-relay"/);
+  assert.match(guard, /sed '\/\^# push-apn-relay binding: begin\$\/,\/\^# push-apn-relay binding: end\$\/d'/);
+});
+
 test('CI deploys the production config, and it is a variable rather than a constant', () => {
   // A fork running this workflow must not deploy OUR config. The path comes
   // from a repository variable that our repository sets and a fork does not, so

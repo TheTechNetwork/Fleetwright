@@ -182,6 +182,34 @@ test('with forwarding on, a coordinator from before Round A notifies through thi
   assert.deepEqual([...store.rows.keys()], [], 'the hand-on kept something');
 });
 
+test('with forwarding on, a notification push-apn-relay would refuse is left out of what is handed on, and the rest go', async () => {
+  // push-apn-relay refuses a request with one item over its limits whole, so
+  // handing such an item on cost every other phone in the request its
+  // notification. The coordinator's own sender leaves it out; so does this.
+  /** @type {any[]} */
+  const forwarded = [];
+  const fetchImpl = /** @type {any} */ (async (/** @type {string} */ _url, /** @type {any} */ init) => {
+    forwarded.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ ok: true, sent: 1, dead: [] }), { status: 200 });
+  });
+  const deps = { store: memory(), env: FORWARD, fetchImpl, now: () => Date.UTC(2026, 11, 10, 12) };
+  const auth = `${'F'.repeat(22)}.${'S'.repeat(43)}`;
+  const items = [
+    // Over Apple's 4,096 bytes once it is an APNs payload.
+    { token: 'too-big-ios', platform: 'ios', wire: wire('x'.repeat(5000)) },
+    { token: 'fine-ios', platform: 'ios', wire: { encrypted: false, title: 'build-server', body: 'Done.', data: { name: 'bygg-ö-server' } } },
+  ];
+  const got = await call(deps, '/push', { items }, { auth });
+  assert.equal(got.status, 200);
+  assert.deepEqual(forwarded[0].items.map((/** @type {any} */ i) => i.token), ['fine-ios']);
+  // A collapse id it would refuse is taken off rather than the notification.
+  assert.equal(forwarded[0].items[0].apns.headers['apns-collapse-id'], undefined);
+  // With nothing left, nothing is sent and nothing is refused.
+  const none = await call(deps, '/push', { items: items.slice(0, 1) }, { auth });
+  assert.deepEqual(none.body, { ok: true, sent: 0, dead: [] });
+  assert.equal(forwarded.length, 1);
+});
+
 test('with forwarding off, the same notification is delivered here as before Round A, and nothing is forwarded', async () => {
   // THE DEFAULT, from the deploy that brings the hand-on until the owner
   // switches it on after the import: a fleet whose registration is not yet

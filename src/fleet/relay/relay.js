@@ -61,7 +61,7 @@
 // forwards only ciphertext. relay-terms.md names the version that forwards
 // the token in the clear, so it is not written by accident: this is not it.
 
-import { apnsPusher, fcmPusher, logPusher, parseServiceAccount, relayActivityItems, relayItem, routingPusher } from '../push.js';
+import { apnsPusher, fcmPusher, logPusher, parseServiceAccount, relayActivityItems, relayItem, relayItemProblem, routingPusher } from '../push.js';
 import { checkPublicKey, sealTo, toBase64Url } from '../push-crypto.js';
 import { PUSH_RELAY_APP, PUSH_RELAY_ORIGIN } from './client.js';
 
@@ -363,10 +363,17 @@ async function proxyPush(request, path, body, deps) {
       ? `A push is 1 to ${MAX_ITEMS} items, each a token, a platform and an envelope.`
       : `An activity update is 1 to ${MAX_ITEMS} tokens and an update.` });
   }
+  // AN ITEM THE RELAY WOULD REFUSE IS LEFT OUT, as the coordinator's own sender
+  // leaves it out (push.js, relayItemProblem): push-apn-relay refuses a request
+  // with one such item whole, so forwarding it would cost every other phone in
+  // the request its notification. Nothing about which is said, here or in a
+  // log. With none left there is nothing to send.
+  const fine = items.filter((item) => relayItemProblem(item) === null);
+  if (!fine.length) return reply(200, { ok: true, sent: 0, dead: [] });
   const res = await (deps.fetchImpl ?? fetch)(`${PUSH_RELAY_ORIGIN}/v1/push`, {
     method: 'POST',
     headers: { authorization: request.headers.get('authorization') ?? '', 'content-type': 'application/json' },
-    body: JSON.stringify({ app: PUSH_RELAY_APP, items }),
+    body: JSON.stringify({ app: PUSH_RELAY_APP, items: fine }),
   });
   const retryAfter = res.headers.get('retry-after');
   // IN THE WORDS A COORDINATOR FROM BEFORE ROUND A READS. It logs `text`,
@@ -414,7 +421,8 @@ function activityItems(body, deps) {
   const update = body?.update;
   if (!tokens || !tokens.length || tokens.length > MAX_ITEMS || !tokens.every((/** @type {any} */ t) => isToken(t))
     || (update?.event !== 'update' && update?.event !== 'end') || !update.state || typeof update.state !== 'object') return null;
-  return relayActivityItems(tokens, update, (deps.now ?? Date.now)());
+  // One object per token, so leaving one out or changing one changes no other.
+  return relayActivityItems(tokens, update, (deps.now ?? Date.now)()).map((i) => structuredClone(i));
 }
 
 /**

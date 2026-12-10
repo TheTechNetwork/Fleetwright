@@ -24,8 +24,12 @@
 //
 // THE FIXTURES ARE WRITTEN BY THIS FILE, from the requests it just built, and
 // it fails when they differ from what is committed. So they are always the
-// shape this code sends, never a hand-kept copy of it that drifted. A
-// deliberate change re-runs this, reads the diff, and commits it.
+// shape this code sends, never a hand-kept copy of it that drifted. It writes
+// them only when asked, and otherwise touches nothing:
+//
+//   UPDATE_FIXTURES=1 node --test test/push-relay-contract.test.js
+//
+// and a deliberate change runs that, reads the diff, and commits it.
 //
 // Each fixture is one request, in the shape push-apn-relay's
 // scripts/check-fixtures.mjs reads (its CONTRACT.md, "Fixtures"):
@@ -168,8 +172,15 @@ async function everyRequest() {
 
 test('every request sent to push-apn-relay is one contract v1 accepts, and is the fixture the relay checks', async () => {
   const requests = await everyRequest();
-  mkdirSync(FIXTURES, { recursive: true });
-  const committed = new Set(readdirSync(FIXTURES).filter((f) => f.endsWith('.json')));
+  const update = process.env.UPDATE_FIXTURES === '1';
+  if (update) mkdirSync(FIXTURES, { recursive: true });
+  /** @type {Set<string>} */
+  let committed;
+  try {
+    committed = new Set(readdirSync(FIXTURES).filter((f) => f.endsWith('.json')));
+  } catch {
+    committed = new Set();
+  }
   /** @type {string[]} */
   const changed = [];
   for (const [name, fixture] of requests) {
@@ -190,13 +201,13 @@ test('every request sent to push-apn-relay is one contract v1 accepts, and is th
       // Not committed yet: written below, and counted as changed.
     }
     if (was !== text) {
-      writeFileSync(file, text);
+      if (update) writeFileSync(file, text);
       changed.push(name);
     }
     committed.delete(`${name}.json`);
   }
   assert.deepEqual([...committed], [], 'fixtures for requests this repository no longer makes; delete them');
-  assert.deepEqual(changed, [], 'the requests changed and the fixtures were rewritten; read the diff and commit it');
+  if (!update) assert.deepEqual(changed, [], 'the requests this repository sends changed: run UPDATE_FIXTURES=1 node --test test/push-relay-contract.test.js, read the diff and commit it');
 });
 
 test('the client reads every answer the contract allows, through either door', async () => {

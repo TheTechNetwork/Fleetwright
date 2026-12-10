@@ -102,9 +102,13 @@ test('the deploy puts exactly the app\'s four secrets, each from stdin', () => {
 
 test('the import runs only when dispatched, from main, with a key made for the run, and closes what it opened', () => {
   const job = workflow.jobs['push-relay-import'];
-  assert.equal(job.if, "github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.push_relay_import");
+  // Only once both Workers are meant to exist, and only once they do: a
+  // secret put to a Worker that is not there makes an empty one of its name.
+  assert.equal(job.if, "github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.push_relay_import && vars.FLEETWRIGHT_PUSH_RELAY == '1' && vars.FLEETWRIGHT_RELAY == '1'");
   assert.equal(job.environment, 'production');
   const run = job.steps.map((/** @type {any} */ s) => s.run ?? '').join('\n');
+  assert.match(run, /for worker in fleetwright-relay push-apn-relay; do/);
+  assert.ok(run.indexOf('grep -qx "$worker"') > 0 && run.indexOf('grep -qx "$worker"') < run.indexOf('wrangler secret put'), 'a secret is put before both Workers are known to be there');
   // No stored key: one made for the run and masked, never echoed.
   assert.match(run, /key=\$\(openssl rand -hex 32\)/);
   assert.match(run, /::add-mask::\$key/);

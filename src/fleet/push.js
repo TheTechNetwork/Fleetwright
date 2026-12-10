@@ -738,10 +738,12 @@ export const RELAY_LIMITS = Object.freeze({
  * off and the notification goes without it, because losing the collapse is
  * better than losing the notification.
  *
+ * The old relay applies it too, to what it hands on (relay.js, `proxyPush`).
+ *
  * @param {any} item  relayItem's answer, changed in place for the collapse id
  * @returns {string|null}
  */
-function relayItemProblem(item) {
+export function relayItemProblem(item) {
   if (item.token.length > RELAY_LIMITS.token) return `its token is ${item.token.length} characters and the relay takes ${RELAY_LIMITS.token}`;
   const headers = item.apns?.headers;
   if (headers?.['apns-collapse-id'] !== undefined && !/^[\x20-\x7e]{1,64}$/.test(headers['apns-collapse-id'])) delete headers['apns-collapse-id'];

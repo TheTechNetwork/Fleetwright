@@ -52,7 +52,9 @@ enabled = false
 #                                     only while forwarding is off
 #   FLEETWRIGHT_FCM_SERVICE_ACCOUNT   SECRET. The same Firebase service account,
 #                                     JSON or base64 of it. Unset → Android
-#                                     devices are not delivered to. The same
+#                                     devices are not delivered to. Read
+#                                     only while forwarding is off, like
+#                                     the key
 #   FLEETWRIGHT_GITHUB_CLIENT_ID      the App's client id. Public; the deploy
 #                                     passes it with --var
 #   FLEETWRIGHT_GITHUB_CLIENT_SECRET  SECRET. The App's client secret, for the
