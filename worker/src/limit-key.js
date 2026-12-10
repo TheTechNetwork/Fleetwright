@@ -124,9 +124,10 @@ const PLAIN = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'n
  * SPENT ONCE THE ADDRESS IS KNOWN TO NAME NOTHING, and not before the
  * directory is asked. Spending it first would refuse a flooding address its
  * sign-in to a fleet this isolate had not looked up yet, which is the one
- * thing this bucket exists not to do; the directory is asked about a name at
- * most once a minute per isolate either way (tenants-do.js, rowFor), and a
- * name that cannot be a fleet is never asked about at all.
+ * thing this bucket exists not to do. What bounds the asking is the lookup
+ * allowance below (mayLookUp), spent before the directory is asked about a
+ * name this isolate knows nothing of; a name that cannot be a fleet is never
+ * asked about at all.
  *
  * @param {Request} request
  * @param {{ SIGNIN_RATE_LIMIT?: { limit: (o: { key: string }) => Promise<{ success: boolean }> } }} env
@@ -137,4 +138,46 @@ export async function noFleet(request, env) {
     return new Response('Too many requests for addresses that are not a fleet. Try again in a minute.\n', { status: 429, headers: PLAIN });
   }
   return new Response('Not found.\n', { status: 404, headers: PLAIN });
+}
+
+/**
+ * ASKING THE DIRECTORY COSTS AN ALLOWANCE OF ITS OWN, spent before it is
+ * asked about a name this isolate holds nothing on (tenants-do.js, rowFor).
+ *
+ * There is one directory object for the whole deployment, so every request to
+ * a name nobody has looked up lately is a request to it. The no-fleet bucket
+ * above is spent only once the directory has said a name is nobody's, which
+ * is too late to protect it: an address that had already run that bucket out
+ * still had the directory asked about every new made-up name it sent, a
+ * thousand of them in a thousand requests. This is spent first, so a flood
+ * runs out of lookups and stops reaching the directory at all.
+ *
+ * ITS OWN BINDING, DIRECTORY_RATE_LIMIT, and a larger number than sign-in's
+ * ten. It is spent by people too, the first time an isolate serves each
+ * fleet they use, and one address can be a whole office behind one router:
+ * ten a minute would refuse real people their own fleet on a busy morning.
+ * A fleet whose row this isolate holds costs nothing, so a person who keeps
+ * using one fleet spends this once a minute at most. Keyed to no fleet,
+ * because until the directory answers there is no fleet to key it to.
+ *
+ * @param {Request} request
+ * @param {{ DIRECTORY_RATE_LIMIT?: { limit: (o: { key: string }) => Promise<{ success: boolean }> } }} env
+ * @returns {Promise<boolean>} whether this request may ask the directory
+ */
+export async function mayLookUp(request, env) {
+  if (!env.DIRECTORY_RATE_LIMIT) return true;
+  const address = request.headers.get('cf-connecting-ip') || 'unknown';
+  return (await env.DIRECTORY_RATE_LIMIT.limit({ key: limitKey(NO_FLEET, 'lookup', address) })).success;
+}
+
+/**
+ * The answer when the directory was not asked: 429, because whether this
+ * name is a fleet was never found out, so a 404 would be a claim nobody can
+ * back. Retry-After, because the allowance is a minute's.
+ */
+export function tooManyLookups() {
+  return new Response('Too many requests from this address for fleets this coordinator has not looked up lately. Try again in a minute.\n', {
+    status: 429,
+    headers: { ...PLAIN, 'retry-after': '60' },
+  });
 }

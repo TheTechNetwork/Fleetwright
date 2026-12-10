@@ -200,9 +200,25 @@ test('a child under a grant made for this fleet goes to no box from before 27, w
   await f.core.onHostMessage('box-26', { v: 26, kind: 'health', hostId: 'box-26', health: health('box-26', { protocol: 26, sessions: f.sessions['box-26'] }) });
   const { answer, intents } = await f.ask('box-26', { session: root.sessions[0].name });
   assert.equal(answer.ok, false);
-  assert.match(answer.text, /^box-26 is too old to read what nina@example\.test allowed for this start: it speaks protocol 26, and a delegation made for this fleet needs 27\./);
+  // Not placed there at all (#spawnable), so nothing names it as the box to update.
+  assert.equal(answer.text, 'No machine that runs sessions in a container, speaks protocol 27 and has been told it is in this fleet takes sessions for nina@example.test now, so nothing was started.');
   assert.deepEqual(intents, []);
   assert.equal(f.core.spawning.count(NINA, grant.grant.id), 0, 'a child that went nowhere was counted');
+});
+
+test('a child under a grant made for this fleet is placed only on a box that can check it, though an older one has more room', async () => {
+  // Placement used to ask only for 26, so the box at 26 with nine free
+  // was chosen, and the child was refused there as a grant it could not
+  // read, with a box at 27 standing idle beside it.
+  const f = await fleet({ 'box-27': {}, 'box-26': { protocol: 26, free: 9 } });
+  f.core.fleetId = 'k3v9q2m7x4t8w1p6r5zc';
+  await f.report('box-27');
+  const grant = await f.spawnGrant({ fleet: f.core.fleetId });
+  const root = await f.startRoot({ tree: TREE }, grant, 'box-27');
+  assert.equal(root.ok, true, root.text);
+  const { answer, intents } = await f.ask('box-27', { session: root.sessions[0].name });
+  assert.equal(answer.ok, true, answer.text);
+  assert.deepEqual(intents.map((i) => [i.host, i.delegation?.grant.id]), [['box-27', grant.grant.id]]);
 });
 
 test('depth holds at three below the person’s session, however shallow the box says the asker is', async () => {

@@ -178,6 +178,17 @@ test('with FLEETWRIGHT_AUTH_HOST unset, every sign-in comes back to the fleet’
   // read as it always was, which is a state this fleet never minted.
   const page = await d.call(`alpha.${DOMAIN}`, `/oauth/github/callback?code=c0de1234&state=alpha.${NONCE}`);
   assert.equal(await handedBack(page), null);
+  // But a phone's sign-in that set off through the auth host a moment
+  // before the setting was taken away is still the phone's: it goes back to
+  // the app whole, which checks it against the state it made. Read as a
+  // box's, it was told its link had expired.
+  const phone = 'd.alpha.0123456789abcdefghijklmnop';
+  for (const p of ['github', 'cloudflare']) {
+    const back = await d.call(`alpha.${DOMAIN}`, `/oauth/${p}/callback?code=c0de1234&state=${phone}`);
+    const said = await back.text();
+    assert.ok(said.includes(`fleetwright://${p}?code=c0de1234&amp;state=${phone}`) || said.includes(`fleetwright://${p}?code=c0de1234&state=${phone}`), `${p}: ${said.slice(0, 300)}`);
+    assert.doesNotMatch(said, /expired/i, p);
+  }
   // And its people sign in on its own page, with Google's own script.
   const me = await (await d.call(`alpha.${DOMAIN}`, '/me')).text();
   assert.match(me, /accounts\.google\.com\/gsi\/client/);

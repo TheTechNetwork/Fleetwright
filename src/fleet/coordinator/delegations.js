@@ -224,8 +224,9 @@ export class Delegations {
    * grant that covers is one it cannot read (core.js, `send`).
    *
    * NOR ONE MADE FOR THE FLEET (`fleet` on the grant, protocol 27), TO A BOX
- * FROM BEFORE 27 (`readsFleet` false), for the same reason: the fleet is in
- * the bytes, and such a box checks them without it.
+   * THAT CANNOT CHECK IT (`readsFleet` false: from before 27, or not told
+   * this fleet, or pinned to another), for the same reason: the fleet is in
+   * the bytes. And to one that can, that one before any made without.
  *
  * AND FIRST ONE THAT NAMES THE MEMBER A SESSION RUNS AS (`asMember`), when
    * the intent is about such a session: a box that takes only signed requests
@@ -250,7 +251,13 @@ export class Delegations {
     const t = this.now();
     const covering = (this.byPerson.get(who) ?? []).filter((d) => (tree ? d.grant.spawn?.tree === tree : !d.grant.spawn)
       && delegationGap(d.grant, intent, host, t) === null && (readsMembers || d.grant.members === undefined) && (readsFleet || d.grant.fleet === undefined));
-    return (asMember ? covering.find((d) => (d.grant.members ?? []).includes(asMember)) : null) ?? covering[0] ?? null;
+    // THE ONE MADE FOR THE FLEET FIRST, to a box that can check it. A phone
+    // that still sees a box below 27 sends a grant both ways (with the fleet
+    // and without), and the coordinator keeps both (sameCover); the one
+    // without is for those boxes, and is what a box pinned to a fleet may
+    // refuse (host/intent-keys.js). Order otherwise as kept.
+    const ordered = readsFleet ? [...covering.filter((d) => d.grant.fleet !== undefined), ...covering.filter((d) => d.grant.fleet === undefined)] : covering;
+    return (asMember ? ordered.find((d) => (d.grant.members ?? []).includes(asMember)) : null) ?? ordered[0] ?? null;
   }
 
   serialise() {
