@@ -267,6 +267,24 @@ class IntentSigningTest {
         // Made one way, or listed by a fleet from before the field: the one.
         row.remove("twin")
         assertEquals(listOf(Fleet.Delegation.Form("made-for-the-fleet", 2000)), parseDelegation(row).forms)
+        // A `twin` in another shape is left out and the row kept, as iOS reads it.
+        for (odd in listOf("\"made-without-it\"", "{\"id\":7,\"expires\":2400}", "{\"id\":\"made-without-it\"}", "{\"id\":\"\",\"expires\":2400}")) {
+            val read = parseDelegation(JSONObject(row.toString().dropLast(1) + ",\"twin\":" + odd + "}"))
+            assertEquals(odd, listOf(Fleet.Delegation.Form("made-for-the-fleet", 2000)), read.forms)
+        }
+    }
+
+    /**
+     * THE LIST AND A WITHDRAWAL ASK IN PAIRS (`?pairs=1`), because this phone
+     * revokes both forms at the minter: without it the fleet lists each form
+     * as a row and withdraws only the one named, which is right only for an
+     * app that revokes one id at a time. IntentSigningTests.swift asks the
+     * same of iOS.
+     */
+    @Test
+    fun listsAndWithdrawsDelegationsInPairs() {
+        assertEquals("/api/delegations?pairs=1", delegationPath())
+        assertEquals("/api/delegations/grant%201%2Fa?pairs=1", delegationPath("grant 1/a"))
     }
 
     @Test
