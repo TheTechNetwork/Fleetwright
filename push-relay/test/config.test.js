@@ -28,7 +28,9 @@ const workflow = /** @type {any} */ (load(read('../.github/workflows/worker.yml'
 /** Every step of a job, as written. @param {string} job @returns {any[]} */
 const steps = (job) => workflow.jobs[job].steps;
 /** The deploy job's step that deploys this relay. */
-const deployStep = steps('deploy').find((s) => s['working-directory'] === 'push-relay');
+const deployStep = steps('deploy').find((s) => s.name === 'Deploy push-apn-relay');
+/** And the one before it that derives the owner's public key, the only step the private one reaches. */
+const inviteStep = steps('deploy').find((s) => s.id === 'invite');
 
 test('observability is off, so no request URL or log line is kept by the platform', () => {
   assert.match(settings, /^\[observability\]\nenabled = false$/m);
@@ -63,6 +65,7 @@ test('it is deployed only from main, only once the owner turns it on, and instal
   assert.equal(workflow.jobs.deploy.if, "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'");
   assert.equal(workflow.jobs.deploy.environment, 'production');
   assert.ok(deployStep, 'no deploy step works in push-relay/');
+  assert.equal(deployStep['working-directory'], 'push-relay');
   assert.match(deployStep.if, /vars\.FLEETWRIGHT_PUSH_RELAY == '1'/, 'deployed without the owner turning it on');
   assert.match(deployStep.run, /npm ci --ignore-scripts/);
   // No other step of the workflow touches this Worker.
@@ -92,11 +95,14 @@ test('the deploy puts exactly the app\'s four secrets, each from stdin', () => {
   assert.deepEqual(names, ['FLEETWRIGHT_APNS_KEY', 'FLEETWRIGHT_APNS_KEY_ID', 'FLEETWRIGHT_APNS_TEAM_ID', 'FLEETWRIGHT_FCM_SERVICE_ACCOUNT']);
   assert.match(deployStep.run, /printf '%s' "\$\{!name\}" \| npx wrangler secret put "\$name"/);
   assert.doesNotMatch(deployStep.run, /set -x|echo "\$\{!name/);
-  // Each named secret reaches the step, and nothing else of the repository's
-  // does but the owner's invite key, whose public half alone goes to the
-  // Worker (--var RELAY_INVITE_KEY), and which is not one of the four put.
+  // Each named secret reaches the step, and nothing else of the repository's.
+  // Not the owner's invite key: a step before derives its public half, the
+  // only thing the Worker gets (--var RELAY_INVITE_KEY), so the private key
+  // never meets `npm ci`, wrangler or this loop.
   const handed = Object.entries(deployStep.env).filter(([, v]) => /secrets\./.test(String(v))).map(([k]) => k).sort();
-  assert.deepEqual(handed, ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'PUSH_RELAY_INVITE_KEY', ...names.filter((n) => n !== 'FLEETWRIGHT_APNS_TEAM_ID')].sort());
+  assert.deepEqual(handed, ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', ...names.filter((n) => n !== 'FLEETWRIGHT_APNS_TEAM_ID')].sort());
+  assert.equal(deployStep.env.RELAY_INVITE_KEY, '${{ steps.invite.outputs.pub }}');
+  assert.deepEqual(Object.entries(inviteStep.env).filter(([, v]) => /secrets\./.test(String(v))), [['PUSH_RELAY_INVITE_KEY', '${{ secrets.PUSH_RELAY_INVITE_KEY }}']]);
   // The team id is public: the variable the iOS build signs with.
   assert.equal(deployStep.env.FLEETWRIGHT_APNS_TEAM_ID, '${{ vars.APPLE_TEAM_ID }}');
   assert.doesNotMatch(deployStep.run, /RELAY_IMPORT_KEY/, 'the deploy puts the import key');

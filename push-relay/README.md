@@ -193,7 +193,7 @@ What it uses, all of which Fleetwright's `production` environment already has:
 | `CLOUDFLARE_ACCOUNT_ID` | the account that also runs `agent-fleet-coordinator` | the binding works only within one account |
 | `FLEETWRIGHT_APNS_KEY`, `_APNS_KEY_ID`; `APPLE_TEAM_ID` (a variable) | the APNs key, its id, the team id | iOS delivery |
 | `FLEETWRIGHT_FCM_SERVICE_ACCOUNT` | the Firebase service-account JSON | Android delivery |
-| `PUSH_RELAY_INVITE_KEY` | the owner's P-256 private key, PKCS#8 PEM, in the `production` environment and nowhere else | the deploy derives its public half with `node scripts/invite.mjs public` and passes it as the variable `RELAY_INVITE_KEY` (`wrangler deploy --var`, so `wrangler.toml` has no `[vars]`); unset, invites are off and every registration is `503 invites_not_configured`, and existing senders are unaffected. The mint workflow signs invites with it |
+| `PUSH_RELAY_INVITE_KEY` | the owner's P-256 private key, PKCS#8 PEM, in the `production` environment and nowhere else | a step of its own before the deploy derives its public half with `node scripts/invite.mjs public`, and only that step holds the secret; the deploy gets the public half and passes it as the variable `RELAY_INVITE_KEY` (`wrangler deploy --var`, so `wrangler.toml` has no `[vars]`). Unset, invites are off and every registration is `503 invites_not_configured`, and existing senders are unaffected; set but not a PKCS#8 P-256 key, the relay is not deployed at all and keeps the key it had, with a warning naming the secret. The mint workflow signs invites with it |
 
 The custom domain `push.consultinc.group` is in `wrangler.toml`, so
 `consultinc.group` has to be a zone in that account.
