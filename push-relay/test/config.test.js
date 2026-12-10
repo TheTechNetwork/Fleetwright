@@ -92,9 +92,11 @@ test('the deploy puts exactly the app\'s four secrets, each from stdin', () => {
   assert.deepEqual(names, ['FLEETWRIGHT_APNS_KEY', 'FLEETWRIGHT_APNS_KEY_ID', 'FLEETWRIGHT_APNS_TEAM_ID', 'FLEETWRIGHT_FCM_SERVICE_ACCOUNT']);
   assert.match(deployStep.run, /printf '%s' "\$\{!name\}" \| npx wrangler secret put "\$name"/);
   assert.doesNotMatch(deployStep.run, /set -x|echo "\$\{!name/);
-  // Each named secret reaches the step, and nothing else of the repository's does.
+  // Each named secret reaches the step, and nothing else of the repository's
+  // does but the owner's invite key, whose public half alone goes to the
+  // Worker (--var RELAY_INVITE_KEY), and which is not one of the four put.
   const handed = Object.entries(deployStep.env).filter(([, v]) => /secrets\./.test(String(v))).map(([k]) => k).sort();
-  assert.deepEqual(handed, ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', ...names.filter((n) => n !== 'FLEETWRIGHT_APNS_TEAM_ID')].sort());
+  assert.deepEqual(handed, ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'PUSH_RELAY_INVITE_KEY', ...names.filter((n) => n !== 'FLEETWRIGHT_APNS_TEAM_ID')].sort());
   // The team id is public: the variable the iOS build signs with.
   assert.equal(deployStep.env.FLEETWRIGHT_APNS_TEAM_ID, '${{ vars.APPLE_TEAM_ID }}');
   assert.doesNotMatch(deployStep.run, /RELAY_IMPORT_KEY/, 'the deploy puts the import key');
