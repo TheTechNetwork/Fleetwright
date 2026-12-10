@@ -330,10 +330,14 @@ export class EngineSignins {
    */
   #record(key, change, volume = null) {
     // OWED HOLDS NOTHING BUT CHANGES THIS PUT THERE, and one is still called
-    // only once it is seen to be a function: a key read back from the file
-    // (recover, report) is not held to signinKey, and reaches here and #entry.
+    // only once it is seen to be a function, at the call: a key read back from
+    // the file (recover, report) is not held to signinKey, and reaches here
+    // and #entry. Nothing owed, and this is the change alone.
     const before = this.owed.get(key);
-    const both = typeof before === 'function' ? (/** @type {Entry} */ e) => (before(e), change(e)) : change;
+    const both = (/** @type {Entry} */ e) => {
+      if (typeof before === 'function') before(e);
+      change(e);
+    };
     try {
       this.#write(key, both, volume);
       this.owed.delete(key);
