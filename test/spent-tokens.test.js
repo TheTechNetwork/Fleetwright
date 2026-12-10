@@ -9,6 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { SpentTokens } from '../src/fleet/coordinator/spent-tokens.js';
+import { CLOCK_TOLERANCE_S } from '../src/fleet/coordinator/oidc.js';
 
 const T0 = 1_800_000_000_000;
 
@@ -20,16 +21,24 @@ test('a token spends once', async () => {
   assert.equal(await spent.spend('a.b.d', T0 + 600_000), true);
 });
 
-test('a spent token is forgotten when it would have expired anyway', async () => {
+test('a spent token is kept until it would no longer verify, which is a minute past its exp', async () => {
+  // oidc.js takes a token for CLOCK_TOLERANCE_S past its `exp`. Forgotten at
+  // `exp`, a captured token could be spent again in that minute: the Worker
+  // reads the operator's table afresh for every request, so through a restart.
   let now = T0;
-  const spent = new SpentTokens({ now: () => now });
-  await spent.spend('a.b.c', T0 + 600_000);
-  now = T0 + 599_000;
-  assert.equal(await spent.spend('a.b.c', T0 + 600_000), false, 'still live, still spent');
-  now = T0 + 600_001;
-  // The provider would refuse it now, so there is nothing left to protect
-  // and no reason to keep the hash. This is what bounds the table.
-  assert.equal(spent.serialise().length, 0);
+  const exp = T0 + 600_000;
+  const first = new SpentTokens({ now: () => now });
+  await first.spend('a.b.c', exp);
+  now = exp - 1000;
+  assert.equal(await first.spend('a.b.c', exp), false, 'still live, still spent');
+  now = exp + 30_000;
+  const restarted = new SpentTokens({ now: () => now });
+  restarted.restore(first.serialise());
+  assert.equal(await restarted.spend('a.b.c', exp), false, 'past exp but still verifying, and spent again');
+  now = exp + CLOCK_TOLERANCE_S * 1000 + 1;
+  // The provider's token would be refused now, so there is nothing left to
+  // protect and no reason to keep the hash. This is what bounds the table.
+  assert.equal(restarted.serialise().length, 0);
 });
 
 test('a token cannot make the table remember it for a year', async () => {
