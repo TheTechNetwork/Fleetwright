@@ -646,6 +646,17 @@ export class CoordinatorCore {
      * @type {string|null}
      */
     this.firstAdminUsed = null;
+    /**
+     * A RECOVERY ADMIN THE OPERATOR NAMED for a fleet that has lost its
+     * admins (worker/src/fleet-do.js #operator), kept apart from firstAdmin
+     * so naming one never stands in for the founder: both may sign in, and
+     * each is judged by its own rule (issueClient). Cleared once that
+     * address has signed in as an admin, so it is used once and a name left
+     * over from last year cannot make anybody admin later. The object
+     * stores it; null when none is named.
+     * @type {string|null}
+     */
+    this.recoveryAdmin = null;
     this.newId = newId;
     /** A pool's own machine asking to join, kept until its owner answers (holder-joins.js). */
     this.holderJoins = new HolderJoins({ now: () => this.now() });
@@ -3225,12 +3236,21 @@ export class CoordinatorCore {
     // asks for what the token never did: a real sign-in by a named person.
     // Spent when used, so a setting left in place does nothing further;
     // naming a different address is a new act and is honoured once more.
+    //
+    // THE OPERATOR'S RECOVERY ADMIN is a second name beside that one, never
+    // in its place. It makes an admin only of a fleet that HAS had one and
+    // lost them: a fleet still waiting for its founder is founded by its
+    // founder, and a name the operator gave first would otherwise have
+    // become the founder with nobody told. Used once, and then forgotten
+    // (recoveryAdmin above), and recorded as a recovery, never a founding.
     const email = String(who.email || '').toLowerCase().trim();
     const named = this.firstAdmin !== null && email === this.firstAdmin && this.firstAdminUsed !== this.firstAdmin;
     const already = this.clients.emailHasAdmin(email);
     const founding = named && !this.clients.everHadAdmin();
     const recovering = named && !founding && !already;
-    const admin = already || founding || recovering;
+    const rescue = this.recoveryAdmin !== null && email === this.recoveryAdmin;
+    const restored = rescue && !already && !founding && this.clients.everHadAdmin();
+    const admin = already || founding || recovering || restored;
     const issued = await this.clients.issue(`${label} (${who.email})`, { admin, email: who.email });
     // A FULL STORE REFUSES THE SIGN-IN RATHER THAN HALF-COMPLETING IT. The
     // caller already spent their ID token to get here, so this is the one
@@ -3254,9 +3274,18 @@ export class CoordinatorCore {
     // Spent only once the credential exists, so a refused sign-in leaves the
     // named address its one go. Stored with the clients (worker/src/fleet-do.js).
     if (founding || recovering) this.firstAdminUsed = this.firstAdmin;
-    this.log.info(`coordinator: issued a credential to ${who.email} for ${label}${founding ? ' (admin, named as first)' : recovering ? ' (admin, recovered)' : ''}`);
+    // The operator's name, spent by this sign-in. Its address goes on the
+    // fleet's own allowlist, where its admins can see it and take it off: it
+    // was allowed only by being named, and an admin who could not sign in a
+    // second time would be no recovery at all.
+    if (rescue && admin) {
+      this.recoveryAdmin = null;
+      if (restored) this.settings.admit(email);
+    }
+    this.log.info(`coordinator: issued a credential to ${who.email} for ${label}${founding ? ' (admin, named as first)' : recovering || restored ? ' (admin, recovered)' : ''}`);
     if (founding) this.record({ event: 'client.admin', actor: who.email, text: `${who.email} was named as this fleet's first admin, and is its admin` });
     if (recovering) this.record({ event: 'admin.recovered', actor: who.email, text: `${who.email} was named by whoever deploys this fleet, and is now an admin` });
+    if (restored) this.record({ event: 'admin.recovered', actor: who.email, text: `${who.email} was named a recovery admin by the operator, at this fleet's request, and is now an admin` });
     if (admin) this.#retier();
     return { token, client: { id: client.id, name: client.name, createdAt: client.createdAt, admin: client.admin } };
   }
@@ -7156,10 +7185,13 @@ export class CoordinatorCore {
     } catch { /* a rate limit that cannot be asked is a no */ }
     if (!allowed) return person('The model is being asked too often just now.', false);
     if (!this.routing.admitAsk()) return person('The day’s routing asks to the model are spent.', false);
-    if (await this.decideLimits.withinCeiling(bytes)) return person('The model’s budget for every fleet on this coordinator is spent for the day.', false);
-    if (this.decideLimits.charge(bytes)) {
-      this.decideLimits.unspendCeiling(bytes);
-      return person('The model’s budget for the day is spent.', false);
+    const charged = this.decideLimits.charge(bytes);
+    if (!charged.ok) return person('The model’s budget for the day is spent.', false);
+    // The deployment's ceiling once this fleet's own day has taken the call
+    // (decide.js, withinCeiling), and given back here if it will not.
+    if (await this.decideLimits.withinCeiling(charged.charge)) {
+      charged.charge.undo();
+      return person('The model’s budget for every fleet on this coordinator is spent for the day.', false);
     }
     // Counted and charged before the call, so a rebuild during it forgets neither.
     this.onStateChanged?.();
@@ -7180,7 +7212,7 @@ export class CoordinatorCore {
       this.clearTimer(timer);
     }
     if (!read) return person('The fleet’s model was asked and did not name one of them with enough confidence.', true);
-    this.decideLimits.reconcile(bytes, read.inputTokens);
+    this.decideLimits.reconcile(charged.charge, read.inputTokens);
     const now = this.tasks.get(task.id);
     if (!now || now.assignee) return { task: now ?? task, text: now?.assignee ? `${task.id} was given to ${this.#memberSays(now.assignee)} in the meantime.` : '' };
     const wrote = this.tasks.route(who, task.id, {
@@ -9029,19 +9061,21 @@ export class CoordinatorCore {
       allowed = (await this.decide.rateLimit()) === true;
     } catch { /* a rate limit that cannot be asked is a no */ }
     if (!allowed) return answer({ ok: false, why: 'ratelimited' });
+    const held = this.decideLimits.admit(hostId, session, bytes);
+    if (!held.ok) {
+      if (held.why === 'budget') this.log.warn(`coordinator: decide refused from ${hostId}: the day's budget of ${this.decideLimits.budget} neurons is spent`);
+      return answer({ ok: false, why: held.why });
+    }
     // THE DEPLOYMENT'S CEILING, where there are several fleets: this fleet
     // may have its whole day left while the fleets together have spent what
-    // the deployment will pay for (decide.js, Ceiling).
-    const over = await this.decideLimits.withinCeiling(bytes);
+    // the deployment will pay for (decide.js, Ceiling). Asked once this
+    // fleet's own walls have taken the call, so a fleet over its own never
+    // spends the deployment's; a refusal gives this fleet's charge back here.
+    const over = await this.decideLimits.withinCeiling(held.charge);
     if (over) {
+      held.charge.undo();
       this.log.warn(`coordinator: decide refused from ${hostId}: the deployment's budget for every fleet together is spent for the day`);
       return answer({ ok: false, why: over });
-    }
-    const held = this.decideLimits.admit(hostId, session, bytes);
-    if (held) {
-      this.decideLimits.unspendCeiling(bytes);
-      if (held === 'budget') this.log.warn(`coordinator: decide refused from ${hostId}: the day's budget of ${this.decideLimits.budget} neurons is spent`);
-      return answer({ ok: false, why: held });
     }
     // Charged before the call, so a rebuild during it cannot forget the spend.
     this.onStateChanged?.();
@@ -9062,7 +9096,7 @@ export class CoordinatorCore {
       this.clearTimer(timer);
     }
     if (!read) return answer({ ok: false, why: 'error' });
-    this.decideLimits.reconcile(bytes, read.inputTokens);
+    this.decideLimits.reconcile(held.charge, read.inputTokens);
     this.onStateChanged?.();
     return answer({
       ok: true,

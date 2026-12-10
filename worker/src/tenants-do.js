@@ -26,6 +26,7 @@
 // DECIDE_NEURONS_PER_DAY stays what the deployment pays for in a day.
 
 import { tenantMode, slugRefusal, newFleetId } from '../../src/fleet/coordinator/tenants.js';
+import { SpentTokens } from '../../src/fleet/coordinator/spent-tokens.js';
 import { decideBudget } from '../../src/fleet/coordinator/decide.js';
 
 /** @typedef {import('../../src/fleet/coordinator/tenants.js').TenantRow} TenantRow */
@@ -51,6 +52,12 @@ const SEEN = 'seen:';
  * key: `{ day, neurons }`, a new day starting from nothing.
  */
 const DECIDE = 'decide';
+
+/**
+ * The operator's ID tokens that have been used, as hashes, each until the
+ * token itself would have expired (spendOperatorToken).
+ */
+const OPSPENT = 'opspent';
 
 /** 'YYYY-MM-DD' in UTC, the day Cloudflare's free allowance resets on. */
 const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 10);
@@ -199,20 +206,53 @@ export class Tenants {
    * from the fleet that asks. A negative amount is a call that cost less than
    * it was charged, given back.
    *
-   * @param {unknown} neurons
+   * ON THE DAY IT IS FOR. `day` is the UTC day the fleet charged the call
+   * on; a correction that arrives once that day is over is about money
+   * already spent and changes nothing, rather than coming out of the new
+   * day's sum: a refund that crossed midnight used to be taken off the new
+   * day, giving it room it never had, and a late correction upward spent
+   * today's allowance on yesterday's call. Without a day, today.
+   *
+   * @param {unknown} neurons @param {unknown} [forDay]
    * @returns {Promise<{ ok: true, admitted: boolean, spent: number, ceiling: number } | { ok: false, code: string, text: string }>}
    */
-  async decide(neurons) {
+  async decide(neurons, forDay) {
     if (typeof neurons !== 'number' || !Number.isFinite(neurons)) return { ok: false, code: 'bad_params', text: 'Neurons are a number.' };
     const ceiling = decideBudget(this.env.DECIDE_NEURONS_PER_DAY);
     const day = utcDay(Date.now());
     /** @type {{ day: string, neurons: number }|undefined} */
     const kept = await this.state.storage.get(DECIDE);
     const spent = kept?.day === day && Number.isFinite(kept.neurons) ? kept.neurons : 0;
+    if (forDay !== undefined && forDay !== day) return { ok: true, admitted: neurons <= 0, spent, ceiling };
     if (neurons > 0 && spent + neurons > ceiling) return { ok: true, admitted: false, spent, ceiling };
     const now = Math.max(0, spent + neurons);
     await this.state.storage.put(DECIDE, { day, neurons: now });
     return { ok: true, admitted: true, spent: now, ceiling };
+  }
+
+  /**
+   * AN OPERATOR'S SIGN-IN IS GOOD FOR ONE REQUEST. The control plane issues
+   * nothing for it (ops.js): the ID token from Apple or Google is presented
+   * with each request, and until this was kept, one captured anywhere along
+   * the way was the operator for the rest of its hour, able to name a
+   * recovery admin for any fleet. Each one is spent here, by its hash, until
+   * it would have expired, as a fleet's own sign-in spends the token that
+   * buys a credential (spent-tokens.js); the next request needs a new one.
+   *
+   * Read, spent and written with nothing awaited between but storage, which
+   * the object's input gate holds other requests out of, so two requests
+   * carrying the same token cannot both be first.
+   *
+   * @param {unknown} hash tokenDigest of the token @param {unknown} expiresAt
+   * @returns {Promise<{ ok: true, first: boolean } | { ok: false, code: string, text: string }>}
+   */
+  async spendOperatorToken(hash, expiresAt) {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return { ok: false, code: 'bad_params', text: 'A token is spent by its hash.' };
+    const table = new SpentTokens();
+    table.restore(/** @type {any} */ (await this.state.storage.get(OPSPENT)) ?? []);
+    const first = table.spendDigest(hash, Number(expiresAt));
+    if (first) await this.state.storage.put(OPSPENT, table.serialise());
+    return { ok: true, first };
   }
 
   /**
@@ -231,8 +271,9 @@ export class Tenants {
           : pathname === '/status' ? await this.setStatus(String(ask.slug), String(ask.status))
             : pathname === '/list' ? { ok: true, tenants: await this.list() }
               : pathname === '/seen' ? await this.seen(String(ask.slug), ask)
-                : pathname === '/decide' ? await this.decide(ask.neurons)
-                  : null;
+                : pathname === '/decide' ? await this.decide(ask.neurons, ask.day)
+                  : pathname === '/spend' ? await this.spendOperatorToken(ask.hash, ask.expiresAt)
+                    : null;
     if (!answer) return new Response('{"ok":false}', { status: 404, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } });
   }
@@ -250,7 +291,7 @@ export function directory(env) {
 /**
  * Ask the directory something, over its stub.
  *
- * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'} what @param {Record<string, unknown>} ask
+ * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'} what @param {Record<string, unknown>} ask
  */
 export async function askDirectory(env, what, ask) {
   const res = await directory(env).fetch(`https://directory.internal/${what}`, {
