@@ -11,13 +11,15 @@
 //
 // THE PUSH RELAY is push-apn-relay, https://push.consultinc.group (--push to
 // name another address, --no-push to skip it). Nothing is registered there
-// from here any more: since contract v2 a sender is the coordinator's own key,
-// which the coordinator makes and keeps itself, and the relay takes it only
-// with an invite its owner mints for that key and the coordinator's host. So
-// this prints where to read the key, https://<host>/.well-known/push-apn-relay
-// (on the --callback host, when the sign-in relay is registered too), and the
-// two values to set once the owner has sent the invite. The coordinator
-// registers by itself after that.
+// from here any more. Until 10 December 2026 this made a v1 sender with one
+// call, `POST /v1/senders`; the relay has refused that for Fleetwright since,
+// `403 registration_closed`. Since contract v2 a sender is the coordinator's
+// own key, which the coordinator makes and keeps itself, and the relay takes
+// it only with an invite its owner mints for that key and the coordinator's
+// host. So this prints where to read the key,
+// https://<host>/.well-known/push-apn-relay (on the --callback host, when the
+// sign-in relay is registered too), and the two values to set once the owner
+// has sent the invite. The coordinator registers by itself after that.
 //
 // THE SIGN-IN RELAY is the one on our coordinator's address (--relay), for a
 // coordinator that signs people in to GitHub with our App. With --callback,

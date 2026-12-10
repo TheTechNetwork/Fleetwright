@@ -106,8 +106,8 @@ test('a refused call writes nothing, not even the sweep\'s', async () => {
 });
 
 test('every secret sender of an app together has an hourly ceiling, so registering many does not multiply the cap', async (t) => {
-  // Registering is open, so one actor with many senders would otherwise have
-  // many senders' caps. The ceiling is the app's, shared by all of them.
+  // Where registering is open, one actor with many senders would otherwise
+  // have many senders' caps. The ceiling is the app's, shared by all of them.
   t.mock.timers.enable({ apis: ['Date'], now: NOON });
   const r = relay();
   const ceiling = APP_CEILING.push;

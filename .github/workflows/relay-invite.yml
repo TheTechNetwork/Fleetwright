@@ -1,0 +1,77 @@
+name: Mint relay invite
+
+# The relay owner signs one invite for one sender's key, and nothing else.
+#
+# A v2 sender of push-apn-relay exists only because the owner signed an
+# invite for its public key (push-relay/CONTRACT.md, "Invites"). This is
+# where that signature is made: push-relay/scripts/invite.mjs, with the
+# owner's private key PUSH_RELAY_INVITE_KEY, which is a secret of the
+# `production` environment and nowhere else. The invite goes to the run's
+# summary, for the owner to send to the sender's operator.
+#
+# WHO CAN GET ONE SIGNED. Dispatching needs write access to the repository;
+# the `production` environment then holds the job until the owner approves
+# it, and refuses any ref but main. A collaborator can ask for an invite and
+# cannot get one without the owner. The job-level `if` says the same about
+# main, so a dispatch from a branch is skipped rather than left waiting.
+#
+# THE INPUTS REACH THE SCRIPT ONLY THROUGH `env:`. An input is text a person
+# typed, and `${{ }}` inside `run:` is pasted into the shell before it runs,
+# so a domain such as `$(curl …)` would be a command in a job holding the
+# key. Through `env:` it is a value the script checks and refuses
+# (test/relay-workflows.test.js runs this step with one).
+#
+# PRINTING THE INVITE IN A PUBLIC LOG IS HARMLESS: it names one public key,
+# and registering with it needs a signature by that key's private half over
+# the relay's own challenge, once. What does become public is the domain in
+# the inputs and the summary, which says that host's operator asked to use
+# the relay. The private key is never printed: the script does not print it,
+# and nothing here echoes it.
+#
+# No `npm install`: invite.mjs uses `node:` built-ins and the relay's own
+# src/ only. It also fetches the sender's /.well-known/push-apn-relay page to
+# warn about a mistyped key; a host that is not up yet is a warning, not a
+# failure.
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'App id in push-relay/apps.json'
+        required: true
+        default: fleetwright
+      domain:
+        description: "The sender's host, e.g. fleet.example.org (required for an invite+domain app)"
+        required: false
+      key:
+        description: "The sender's PUBLIC key, 87 characters, from https://<domain>/.well-known/push-apn-relay"
+        required: true
+      days:
+        description: 'Days the invite stays usable (1 to 30)'
+        required: true
+        default: '7'
+
+permissions: {}
+
+jobs:
+  mint:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.0'
+      - name: Mint the invite
+        env:
+          PUSH_RELAY_INVITE_KEY: ${{ secrets.PUSH_RELAY_INVITE_KEY }}
+          INVITE_APP: ${{ inputs.app }}
+          INVITE_DOMAIN: ${{ inputs.domain }}
+          INVITE_KEY: ${{ inputs.key }}
+          INVITE_DAYS: ${{ inputs.days }}
+        run: node push-relay/scripts/invite.mjs mint >> "$GITHUB_STEP_SUMMARY"
