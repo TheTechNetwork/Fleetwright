@@ -20,7 +20,7 @@
 // (tenant mode, resolveTenant below).
 
 import { Fleet as FleetObject } from './fleet-do.js';
-import { Tenants as TenantsObject, objectOf, rowFor } from './tenants-do.js';
+import { Tenants as TenantsObject, objectOf, rowFor, NOT_ASKED } from './tenants-do.js';
 import { credentialFrom, isClientCredential } from '../../src/fleet/coordinator/credential.js';
 import { PROTOCOL_VERSION } from '../../src/fleet/protocol/intents.js';
 import { isMcpPath } from '../../src/mcp/routes.js';
@@ -32,7 +32,7 @@ import { PRIVACY, NOT_FRAMED } from './pages.js';
 import { SPEC_ORIGIN } from '../../src/fleet/coordinator/spec.js';
 import { normaliseOrigin } from '../../src/fleet/coordinator/oauth.js';
 import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader } from '../../src/fleet/coordinator/tenants.js';
-import { overLimit, noFleet, SINGLE_FLEET } from './limit-key.js';
+import { overLimit, noFleet, mayLookUp, tooManyLookups, SINGLE_FLEET } from './limit-key.js';
 import { OPERATOR_HEADER } from '../../src/fleet/coordinator/operator.js';
 import { answerOps, isOpsHost } from './ops.js';
 
@@ -94,7 +94,8 @@ async function resolveTenant(request, env) {
   }
   const at = fleetAt(new URL(request.url).host, mode);
   if (!at) return noFleet(request, env);
-  const row = await rowFor(env, at.slug);
+  const row = await rowFor(env, at.slug, Date.now(), () => mayLookUp(request, env));
+  if (row === NOT_ASKED) return tooManyLookups();
   // A suspended or deleted fleet answers what a fleet that never existed
   // does, from here, until the object enforces suspension itself with words
   // of its own (CONTRACT-T §6).
@@ -262,7 +263,7 @@ function isObjectReset(e) {
 const handler = {
   /**
    * @param {Request} request
-   * @param {{ FLEET: DurableObjectNamespace, TENANTS?: DurableObjectNamespace, FLEETWRIGHT_DOCS_URL?: string, FLEETWRIGHT_INSTALL_URL?: string, FLEETWRIGHT_PUBLIC_ORIGIN?: string, SIGNIN_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> } }} env
+   * @param {{ FLEET: DurableObjectNamespace, TENANTS?: DurableObjectNamespace, FLEETWRIGHT_DOCS_URL?: string, FLEETWRIGHT_INSTALL_URL?: string, FLEETWRIGHT_PUBLIC_ORIGIN?: string, SIGNIN_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> }, DIRECTORY_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> } }} env
    * @param {FleetRoute} fleet which fleet the request is for (resolveTenant): its id is the first part of every rate-limit key (limit-key.js), and its origin, when it has one, is the address every URL below is built from
    */
   async fetch(request, env, fleet) {

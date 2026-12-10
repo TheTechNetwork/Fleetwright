@@ -84,15 +84,12 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=full
-# BUT FOR ITS OWN ENV FILE, which it writes one line into, once: the fleet a
-# coordinator first says this box is in, pinned as FLEETWRIGHT_FLEET_ID so a
-# later coordinator cannot change it (src/fleet/host/fleet-pin.js). That file
-# and nothing else in /etc; written in place, never replaced, because a file
-# opened up this way cannot be renamed over. `-` so a box without one starts.
-# Not measured on a box, and fleetwright.service records a ReadWritePaths=
-# that systemd took and did not honour: where this does not take, the pin
-# goes beside the key in StateDirectory= and health names the file.
-ReadWritePaths=-/etc/fleetwright-sidecar.env
+# ALL OF /etc STAYS READ-ONLY TO IT, its own env file included. That file holds
+# FLEETWRIGHT_REQUIRE_SIGNED and FLEETWRIGHT_ADMINS, which exist so that
+# nothing reaching the sidecar can choose them, so the sidecar never writes
+# it. The fleet a coordinator first says this box is in is pinned in
+# StateDirectory= instead, as `fleet-id` beside the key
+# (src/fleet/host/fleet-pin.js).
 ProtectHome=yes
 ProtectProc=invisible
 ProtectClock=yes

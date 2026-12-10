@@ -379,7 +379,7 @@ export function delegationGap(grant, intent, host, now) {
 }
 
 /**
- * @typedef {'delegated'|'unknown-key'|'bad-signature'|'no-directory'|'not-covered'|'revoked'} DelegationVerdict
+ * @typedef {'delegated'|'unknown-key'|'bad-signature'|'no-directory'|'not-covered'|'revoked'|'fleet-required'} DelegationVerdict
  */
 
 /**
@@ -396,13 +396,26 @@ export function delegationGap(grant, intent, host, now) {
  * whatever it claims to be for. `held` says which held, on every verdict
  * after the signature was checked.
  *
+ *   fleet-required  signed with a listed key, without the checker's fleet
+ *                   in it (v1), where the checker will not take that (`why`):
+ *                   `required`, a checker that takes v2 alone; or
+ *                   `any-host`, a grant for every box (`hosts: ['*']`), which
+ *                   names no box and no fleet, so it holds at a box of that
+ *                   name in any fleet its maker belongs to. A checker with a
+ *                   fleet of its own takes such a grant only when it says so
+ *                   (`v1AnyHost`); one naming the box by name is still taken
+ *                   as v1 unless the checker requires v2.
+ *
  * @param {{ intent: { actor?: string, verb: string, params?: Record<string, unknown> }, delegation: unknown, host: string,
- *   directory: Map<string, DirectoryKey[]>|null, revoked?: Map<string, Set<string>>|null, now: number, fleet?: string|null }} args
- * @returns {Promise<{ verdict: DelegationVerdict, label?: string, gap?: string, id?: string, members?: string[], held?: 'v1'|'v2' }>}
+ *   directory: Map<string, DirectoryKey[]>|null, revoked?: Map<string, Set<string>>|null, now: number, fleet?: string|null,
+ *   requireFleet?: boolean, v1AnyHost?: boolean }} args
+ *   `requireFleet`, take v2 alone (with a fleet to check it by); `v1AnyHost`,
+ *   take a v1 grant for every box although this checker has a fleet
+ * @returns {Promise<{ verdict: DelegationVerdict, label?: string, gap?: string, id?: string, members?: string[], held?: 'v1'|'v2', why?: 'required'|'any-host' }>}
  *   `members`, on a `not-covered` whose only gap is the member a start names:
  *   the members the grant does name, which may be none
  */
-export async function checkDelegation({ intent, delegation, host, directory, revoked = null, now, fleet = null }) {
+export async function checkDelegation({ intent, delegation, host, directory, revoked = null, now, fleet = null, requireFleet = false, v1AnyHost = false }) {
   const d = delegationShape(delegation);
   if (!d) return { verdict: 'bad-signature' };
   if (!directory) return { verdict: 'no-directory', id: d.grant.id };
@@ -411,6 +424,12 @@ export async function checkDelegation({ intent, delegation, host, directory, rev
   if (!listed) return { verdict: 'unknown-key', id: d.grant.id };
   const held = await whichHeld(listed.key, d.sig, (f) => delegationSigningInput({ ...d.grant, fleet: f ?? undefined }), fleet);
   if (!held) return { verdict: 'bad-signature', label: listed.label, id: d.grant.id };
+  // A v1 GRANT, TO A CHECKER THAT HAS A FLEET: refused outright where it
+  // asks for v2, and for every box where it does not say it takes those.
+  if (held === 'v1' && hasFleet(fleet)) {
+    if (requireFleet) return { verdict: 'fleet-required', why: 'required', label: listed.label, id: d.grant.id, held };
+    if (d.grant.hosts.includes('*') && !v1AnyHost) return { verdict: 'fleet-required', why: 'any-host', label: listed.label, id: d.grant.id, held };
+  }
   if (person && revoked?.get(person)?.has(d.grant.id)) return { verdict: 'revoked', label: listed.label, id: d.grant.id, held };
   const gap = delegationGap(d.grant, intent, host, now);
   if (!gap) return { verdict: 'delegated', label: listed.label, id: d.grant.id, held };
@@ -430,8 +449,13 @@ export async function checkDelegation({ intent, delegation, host, directory, rev
  * @returns {Promise<'v1'|'v2'|null>}
  */
 async function whichHeld(key, sig, bytes, fleet) {
-  if (fleet && FLEET_ID_RE.test(fleet) && (await verify(key, sig, bytes(fleet)))) return 'v2';
+  if (hasFleet(fleet) && (await verify(key, sig, bytes(fleet)))) return 'v2';
   return (await verify(key, sig, bytes(null))) ? 'v1' : null;
+}
+
+/** Whether a checker has a fleet of its own to check by. @param {string|null|undefined} fleet */
+function hasFleet(fleet) {
+  return typeof fleet === 'string' && FLEET_ID_RE.test(fleet);
 }
 
 /**
@@ -453,7 +477,7 @@ export async function keyId(key) {
  */
 
 /**
- * @typedef {'signed'|'unsigned'|'not-needed'|'unknown-key'|'bad-signature'|'no-directory'} Verdict
+ * @typedef {'signed'|'unsigned'|'not-needed'|'unknown-key'|'bad-signature'|'no-directory'|'fleet-required'} Verdict
  */
 
 /**
@@ -470,11 +494,15 @@ export async function keyId(key) {
  * then v1, and a `signed` verdict says which held (`held`). A signature made
  * for the same box name in another fleet holds as neither.
  *
+ *   fleet-required  signed by a listed key over this intent with no fleet in
+ *                   it (v1), to a checker that takes v2 alone (`requireFleet`,
+ *                   with a fleet of its own to check by)
+ *
  * @param {{ intent: { actor?: string, id: string, issuedAt: number, params?: Record<string, unknown>, verb: string }, sig?: string, kid?: string,
- *   host: string, directory: Map<string, DirectoryKey[]>|null, fleet?: string|null }} args
+ *   host: string, directory: Map<string, DirectoryKey[]>|null, fleet?: string|null, requireFleet?: boolean }} args
  * @returns {Promise<{ verdict: Verdict, label?: string, held?: 'v1'|'v2' }>}
  */
-export async function checkIntentSignature({ intent, sig, kid, host, directory, fleet = null }) {
+export async function checkIntentSignature({ intent, sig, kid, host, directory, fleet = null, requireFleet = false }) {
   if (!sig || !kid) return { verdict: UNSIGNED_VERBS.includes(intent.verb) ? 'not-needed' : 'unsigned' };
   if (!SIG_RE.test(sig) || !KID_RE.test(kid)) return { verdict: 'bad-signature' };
   if (!directory) return { verdict: 'no-directory' };
@@ -482,6 +510,7 @@ export async function checkIntentSignature({ intent, sig, kid, host, directory, 
   const listed = person ? (directory.get(person) ?? []).find((k) => k.kid === kid) : undefined;
   if (!listed) return { verdict: 'unknown-key' };
   const held = await whichHeld(listed.key, sig, (f) => intentSigningInput(intent, host, f), fleet);
+  if (held === 'v1' && requireFleet && hasFleet(fleet)) return { verdict: 'fleet-required', label: listed.label, held };
   return held ? { verdict: 'signed', label: listed.label, held } : { verdict: 'bad-signature', label: listed.label };
 }
 

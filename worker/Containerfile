@@ -17,9 +17,10 @@
 # week under real hosts, and three things on Cloudflare have no counterpart
 # here and are simply absent:
 #
-#   SIGNIN_RATE_LIMIT   the ratelimit binding. worker.js guards every use, so
-#                       sign-in is unmetered here rather than broken. Put a
-#                       reverse proxy with a rate limit in front.
+#   SIGNIN_RATE_LIMIT   the ratelimit bindings. worker.js guards every use, so
+#   DIRECTORY_RATE_LIMIT  sign-in, and with tenant mode looking a fleet up,
+#                       are unmetered here rather than broken. Put a reverse
+#                       proxy with a rate limit in front.
 #   EMAIL               send_email. fleet-do.js says "no mailer configured"
 #                       and an invite carries no email.
 #   Sentry              instrumented, with no DSN unless you set SENTRY_DSN.

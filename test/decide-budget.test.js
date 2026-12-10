@@ -18,7 +18,7 @@ const ANSWER = { answers: { asked: { type: 'noul', noul: 0.94 }, kind: { type: '
 /**
  * A coordinator with one connected host and a model that counts its calls.
  *
- * @param {{ budget?: unknown, ask?: (s: string) => Promise<any>, rateLimit?: () => Promise<boolean>, decide?: boolean, clock?: { t: number }, timers?: Function[] }} [o]
+ * @param {{ budget?: unknown, ask?: (s: string) => Promise<any>, rateLimit?: () => Promise<boolean>, decide?: boolean, clock?: { t: number }, timers?: Function[], ceiling?: import('../src/fleet/coordinator/decide.js').Ceiling }} [o]
  */
 function fleet(o = {}) {
   const clock = o.clock ?? { t: Date.UTC(2026, 9, 31, 12) };
@@ -37,6 +37,7 @@ function fleet(o = {}) {
             ask: o.ask ?? (async (s) => (asked.push(s), ANSWER)),
             rateLimit: o.rateLimit ?? (async () => true),
             budget: o.budget,
+            ceiling: o.ceiling ?? null,
           },
   });
   const replies = /** @type {any[]} */ ([]);
@@ -170,4 +171,69 @@ test('a model that does not answer is an error after eight seconds, once, and st
   assert.equal(calls, 1, 'retried');
   assert.ok(f.core.decideLimits.snapshot().today > 0, 'a call that never came back was refunded');
   assert.equal(DECIDE_TIMEOUT_MS, 8000);
+});
+
+test('the deployment\'s ceiling is asked only once this fleet\'s own walls have taken the call, and never charged for one they refuse', async () => {
+  // Two frames for one session at once. The second is this fleet's own
+  // refusal (one decision per session per ten minutes), so the ceiling for
+  // every fleet together must never see it: it used to be charged first,
+  // while the first frame's charge was still being asked about, and then
+  // given back by a second message that could fail.
+  /** @type {Array<[number, string]>} */
+  const spent = [];
+  /** @type {Array<() => void>} */
+  const waiting = [];
+  const ceiling = {
+    spend: (/** @type {number} */ n, /** @type {string} */ day) => {
+      spent.push([n, day]);
+      return new Promise((r) => waiting.push(() => r(true)));
+    },
+  };
+  const f = fleet({ ceiling });
+  const first = f.ask();
+  const second = f.ask();
+  await new Promise((r) => setImmediate(r));
+  while (waiting.length) /** @type {() => void} */ (waiting.shift())();
+  const [a, b] = await Promise.all([first, second]);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(a.ok, true);
+  assert.deepEqual([b.ok, b.why], [false, 'ratelimited']);
+  assert.equal(spent.filter(([n]) => n > 0).length, 1, 'the ceiling was charged for a call this fleet refused');
+  assert.equal(spent[0][1], '2026-10-31', 'the ceiling was not told which day the call was charged on');
+
+  // A ceiling that refuses gives this fleet's own charge back at once.
+  const refusing = fleet({ ceiling: { spend: async () => false } });
+  const r = await refusing.ask();
+  assert.deepEqual([r.ok, r.why], [false, 'ceiling']);
+  assert.deepEqual([refusing.core.decideLimits.snapshot().today, refusing.core.decideLimits.snapshot().calls], [0, 0]);
+  assert.equal((await refusing.ask()).why, 'ceiling', 'the session\'s ten minutes were spent on a call that was never made');
+});
+
+test('a call charged before midnight UTC and reconciled after it corrects the day it was made on, not the new one', async () => {
+  const clock = { t: Date.UTC(2026, 9, 31, 23, 59, 59) };
+  /** @type {Array<(a: any) => void>} */
+  const pending = [];
+  /** @type {Array<[number, string]>} */
+  const told = [];
+  const f = fleet({
+    clock,
+    ask: () => new Promise((r) => pending.push(r)),
+    ceiling: { spend: async (n, day) => (told.push([n, day]), true) },
+  });
+  const yesterday = f.ask({ name: 'before-midnight' });
+  await new Promise((r) => setImmediate(r));
+  clock.t = Date.UTC(2026, 10, 1, 0, 0, 10);
+  const today = f.ask({ name: 'after-midnight' });
+  await new Promise((r) => setImmediate(r));
+  const estimate = estimateNeurons(new TextEncoder().encode(STATE).length);
+  assert.equal(f.core.decideLimits.snapshot().today, Math.round(estimate * 100) / 100);
+  // Yesterday's call comes back costing far less than its estimate.
+  /** @type {(a: any) => void} */ (pending.shift())({ ...ANSWER, usage: { input_tokens: 1, output_tokens: 0 } });
+  await yesterday;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(f.core.decideLimits.snapshot().today, Math.round(estimate * 100) / 100, 'yesterday\'s refund came out of today');
+  const correction = told.find(([n]) => n < 0);
+  assert.deepEqual(correction?.[1], '2026-10-31', 'the ceiling\'s correction was not for the day the call was charged on');
+  /** @type {(a: any) => void} */ (pending.shift())(ANSWER);
+  await today;
 });
