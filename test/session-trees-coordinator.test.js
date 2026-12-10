@@ -238,8 +238,8 @@ test('a child under a grant made without the fleet, where the coordinator holds 
   assert.equal(answer.ok, true, answer.text);
   assert.deepEqual(intents.map((i) => [i.host, i.delegation?.grant.id]), [['box-26', grant.grant.id]]);
 
-  // With every box pinned, nothing is placed, and the refusal says which
-  // machines could take it and what makes the grant one they all check.
+  // With every box pinned, nothing is placed, and the refusal says why the
+  // grant is one they cannot check and what to do about it.
   const only = await fleet({ 'box-pinned': pinned });
   only.core.fleetId = FLEET;
   const theirs = await only.spawnGrant();
@@ -247,7 +247,10 @@ test('a child under a grant made without the fleet, where the coordinator holds 
   assert.equal(top.ok, true, top.text);
   const refused = await only.ask('box-pinned', { session: top.sessions[0].name });
   assert.deepEqual([refused.answer.ok, refused.answer.error?.code], [false, 'no_machine']);
-  assert.equal(refused.answer.text, 'No machine that could take this child can check the grant its session was started with, so nothing was started. That grant was made without this fleet, which the app does while any machine speaks below protocol 27, and a machine pinned to the fleet takes no grant made that way, so the machines still able to take a child under it are the ones not yet on protocol 27. Once they are updated, and both apps, a session’s grant is made for this fleet and every machine can check it.');
+  // Every machine here is pinned and speaks 27, so the refusal blames no
+  // machine below 27: all the coordinator knows is that the app could not
+  // tell, and that is the reason given.
+  assert.equal(refused.answer.text, 'No machine that could take this child can check the grant its session was started with, so nothing was started. That grant was made without this fleet, which the app does when it cannot tell that every machine speaks protocol 27: one is older, or the app had not heard from them all. A machine pinned to the fleet takes no grant made that way. Start the session again once the app lists every machine at protocol 27, or remove a machine that is enrolled but gone.');
   assert.deepEqual(refused.intents, []);
   assert.equal(only.core.spawning.count(NINA, theirs.grant.id), 0, 'a child that went nowhere was counted');
 });

@@ -21,6 +21,14 @@
 // in all, refused past either rather than dropping a live one to make room, and
 // a delegation that has run out is swept on every change.
 //
+// ONE GRANT MADE BOTH WAYS IS ONE DELEGATION (protocol 27, `twins`). A
+// phone that cannot tell that every box speaks 27 signs a grant twice, once
+// for the fleet and once without it, and sends both. The two are counted as
+// one of the eight, listed as one row (`rowsFor`), revoked together
+// (`remove`), and never parted to make room: counted apart, a person with an
+// MCP client and machines kept ready had six of eight gone, and a request
+// the fleet placed could push out the other form of its own grant.
+//
 // A SESSION'S GRANT TO START SESSIONS (`spawn`, protocol 26) is kept here
 // too, under rules of its own: an allowance of MAX_SPAWN_GRANTS_PER_PERSON
 // beside the other eight, never given way to make room, seven days at most,
@@ -37,6 +45,12 @@ export const MAX_DELEGATIONS_PER_PERSON = 8;
 export const MAX_DELEGATION_STORE_BYTES = 100_000;
 /** One that runs this long or less was signed for a moment, and gives way when a person's allowance is full. */
 export const SHORT_DELEGATION_MS = 60 * 60_000;
+/**
+ * How far apart the two forms of one grant may have been signed (`twins`).
+ * Each is signed in its own moment, and the form a placed request does not
+ * carry is kept a round trip ahead of the one it does.
+ */
+export const TWIN_SIGNED_WITHIN_MS = 60_000;
 
 /**
  * Do two grants cover the same thing: the same verbs, boxes and parameters,
@@ -75,8 +89,54 @@ function sameCover(a, b) {
 }
 
 /**
+ * Are these the two forms of one grant: one made for the fleet and one made
+ * without it (protocol 27), and otherwise the same permission? The same
+ * verbs, boxes and parameters, the same members or none, as long a life,
+ * and signed within TWIN_SIGNED_WITHIN_MS of each other. Never a spawn grant,
+ * which a phone makes one way only, for one tree. The person is the same
+ * because both are in that person's list.
+ *
+ * NOT `sameCover` WITHOUT THE FLEET. That keeps a renewal from piling up
+ * beside what it renews; this is narrower on purpose, because two of these
+ * are revoked as one: a month's grant made a week apart from another, one
+ * of them with the fleet, is two delegations, each revoked by itself.
+ *
+ * @param {import('../protocol/intent-signature.js').Grant} a @param {import('../protocol/intent-signature.js').Grant} b
+ */
+function twins(a, b) {
+  if (a.spawn || b.spawn || (a.fleet === undefined) === (b.fleet === undefined)) return false;
+  const key = (/** @type {import('../protocol/intent-signature.js').Grant} */ g) => JSON.stringify([
+    [...g.verbs].sort(), [...g.hosts].sort(), Object.entries(g.match).sort(([x], [y]) => (x < y ? -1 : 1)),
+    g.members === undefined ? null : [...g.members].sort(), g.expires - g.issuedAt,
+  ]);
+  return key(a) === key(b) && Math.abs(a.issuedAt - b.issuedAt) <= TWIN_SIGNED_WITHIN_MS;
+}
+
+/**
  * @typedef {{ grant: import('../protocol/intent-signature.js').Grant, sig: string, kid: string }} Delegation
  */
+
+/**
+ * The other form of `d` among `list`, or null (`twins`). There is at most
+ * one: two forms alike enough to be twins of `d` would be the same cover,
+ * and the newer takes the older's place (`put`).
+ *
+ * @param {Delegation[]} list @param {Delegation} d
+ */
+function twinIn(list, d) {
+  return list.find((x) => x !== d && twins(x.grant, d.grant)) ?? null;
+}
+
+/**
+ * How many of a person's eight these take: each grant but a spawn grant,
+ * the two forms of one grant once.
+ *
+ * @param {Delegation[]} list
+ */
+function counted(list) {
+  const plain = list.filter((x) => !x.grant.spawn);
+  return plain.length - plain.filter((x) => x.grant.fleet !== undefined && twinIn(plain, x)).length;
+}
 
 export class Delegations {
   /** @param {{ now?: () => number }} [opts] */
@@ -100,7 +160,8 @@ export class Delegations {
    *
    * @param {string} email  who is asking, as their credential says
    * @param {unknown} raw
-   * @returns {{ ok: true, id: string } | { ok: false, error: { code: string }, text: string }}
+   * @returns {{ ok: true, id: string, twin?: true } | { ok: false, error: { code: string }, text: string }}
+   *   `twin` when it is the other form of a grant kept already (`twins`)
    */
   put(email, raw) {
     const who = actorEmail(email);
@@ -121,7 +182,13 @@ export class Delegations {
     // boxes and parameters as one kept already is the same permission for
     // longer, and keeping both would only fill the person's allowance. So
     // does one that names other members than the one it follows (sameCover).
-    let others = (this.byPerson.get(who) ?? []).filter((x) => x.grant.id !== d.grant.id && !sameCover(x.grant, d.grant));
+    const kept = this.byPerson.get(who) ?? [];
+    let others = kept.filter((x) => x.grant.id !== d.grant.id && !sameCover(x.grant, d.grant));
+    // AND IT NEEDS NO ROOM, ever. Renewing one form of a grant kept both
+    // ways parts it from the other form until that is renewed too, which
+    // counts one more for a moment; refused for that, the daily renewal of
+    // machines kept ready failed at a full allowance.
+    const renews = others.length < kept.length;
     // ITS OWN ALLOWANCE, AND IT NEVER GIVES WAY (C15): a spawn grant is what
     // a running session may start children under, and dropping one to make
     // room would strand that session's work mid-tree.
@@ -129,16 +196,20 @@ export class Delegations {
       if (others.filter((x) => x.grant.spawn).length >= MAX_SPAWN_GRANTS_PER_PERSON) {
         return { ok: false, error: { code: 'too_many' }, text: `You have ${MAX_SPAWN_GRANTS_PER_PERSON} sessions that may start others already. Revoke one under You › Delegations first.` };
       }
-    } else if (others.filter((x) => !x.grant.spawn).length >= MAX_DELEGATIONS_PER_PERSON) {
+    } else if (!renews && !twinIn(others, d) && counted(others) >= MAX_DELEGATIONS_PER_PERSON) {
       // A SHORT ONE GIVES WAY: a phone signs one for each request the fleet
       // places, for ten minutes, and the one nearest its end costs at worst a
       // request sent again. A standing one is never dropped to make room.
+      // Both forms of it go, which is what makes the room; and the other
+      // form of the one being kept is never among them, because one whose
+      // other form is kept already needs no room at all.
       const short = others.filter((x) => !x.grant.spawn && x.grant.expires - x.grant.issuedAt <= SHORT_DELEGATION_MS);
       if (!short.length) {
         return { ok: false, error: { code: 'too_many' }, text: `You keep ${MAX_DELEGATIONS_PER_PERSON} delegations already. Revoke one you no longer need first.` };
       }
       const nearest = short.reduce((a, b) => (a.grant.expires <= b.grant.expires ? a : b));
-      others = others.filter((x) => x !== nearest);
+      const its = twinIn(others, nearest);
+      others = others.filter((x) => x !== nearest && x !== its);
     }
     const next = [...others, d].sort((a, b) => a.grant.expires - b.grant.expires);
     const prior = this.byPerson.get(who);
@@ -148,12 +219,14 @@ export class Delegations {
       else this.byPerson.delete(who);
       return { ok: false, error: { code: 'full' }, text: 'The fleet keeps as many delegations as it has room for. Ask whoever runs it, or revoke one first.' };
     }
-    return { ok: true, id: d.grant.id };
+    return { ok: true, id: d.grant.id, ...(twinIn(next, d) ? { twin: true } : {}) };
   }
 
   /**
-   * Stop carrying one. The box stops taking it only when the minter lists it as
-   * revoked, which the phone asks for itself: this is the honest half.
+   * Stop carrying one, and the other form of it when it was made both ways
+   * (`twins`): the person revoked a delegation, and it is one. The box stops
+   * taking either only when the minter lists it as revoked, which the phone
+   * asks for itself, for both (`rowsFor`): this is the honest half.
    *
    * @param {string} email @param {string} id
    */
@@ -161,8 +234,10 @@ export class Delegations {
     const who = actorEmail(email);
     const list = who ? this.byPerson.get(who) : undefined;
     if (!who || !list) return false;
-    const left = list.filter((d) => d.grant.id !== id);
-    if (left.length === list.length) return false;
+    const named = list.find((d) => d.grant.id === id);
+    if (!named) return false;
+    const its = twinIn(list, named);
+    const left = list.filter((d) => d !== named && d !== its);
     if (left.length) this.byPerson.set(who, left);
     else this.byPerson.delete(who);
     return true;
@@ -175,7 +250,8 @@ export class Delegations {
   }
 
   /**
-   * A person's, for their app to list.
+   * Every grant a person keeps, each form of one made both ways by itself:
+   * what the coordinator looks a grant up in by its id.
    *
    * @param {string} email
    */
@@ -183,6 +259,28 @@ export class Delegations {
     this.#sweep();
     const who = actorEmail(email);
     return who ? (this.byPerson.get(who) ?? []).map((d) => ({ ...d.grant })) : [];
+  }
+
+  /**
+   * A person's delegations, for their app to list: one row each, the form
+   * made for the fleet standing for a grant made both ways (`twins`), with
+   * `twin`, unsigned, beside it: the other form's id and when it runs out,
+   * for the phone to revoke at the minter too. Either id withdraws both here
+   * (`remove`). A phone that reads no `twin` still lists one row, and
+   * revokes the one at the minter it names.
+   *
+   * @param {string} email
+   * @returns {Array<import('../protocol/intent-signature.js').Grant & { twin?: { id: string, expires: number } }>}
+   */
+  rowsFor(email) {
+    this.#sweep();
+    const who = actorEmail(email);
+    const list = who ? this.byPerson.get(who) ?? [] : [];
+    return list.flatMap((d) => {
+      const its = twinIn(list, d);
+      if (!its) return [{ ...d.grant }];
+      return d.grant.fleet === undefined ? [] : [{ ...d.grant, twin: { id: its.grant.id, expires: its.grant.expires } }];
+    });
   }
 
   /**
