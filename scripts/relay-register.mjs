@@ -10,12 +10,14 @@
 // either or both. docs/relay-terms.md says what each is told and keeps.
 //
 // THE PUSH RELAY is push-apn-relay, https://push.consultinc.group (--push to
-// name another address, --no-push to skip it). Registering there makes a
-// sender for the Fleetwright app, which is open to anybody and capped across
-// everybody, and prints the three values the coordinator sends with. It is
-// one call of push-apn-relay's contract, `POST /v1/senders`
-// (push-relay/contract/v1.json), the same call its own command makes
-// (push-relay/bin/push-apn-relay.mjs), so it needs nothing installed.
+// name another address, --no-push to skip it). Nothing is registered there
+// from here any more: since contract v2 a sender is the coordinator's own key,
+// which the coordinator makes and keeps itself, and the relay takes it only
+// with an invite its owner mints for that key and the coordinator's host. So
+// this prints where to read the key, https://<host>/.well-known/push-apn-relay
+// (on the --callback host, when the sign-in relay is registered too), and the
+// two values to set once the owner has sent the invite. The coordinator
+// registers by itself after that.
 //
 // THE SIGN-IN RELAY is the one on our coordinator's address (--relay), for a
 // coordinator that signs people in to GitHub with our App. With --callback,
@@ -54,13 +56,24 @@ if (!push && !relay) fail(2, 'Nothing to register: --no-push and no --relay.');
 /** @type {string[]} */
 const lines = [];
 
+/** @type {string[]} */
+const pushSteps = [];
 if (push) {
-  const answer = await post(`${push}/v1/senders`, { app: 'fleetwright' });
-  if (!answer.ok) fail(1, `The push relay did not register a sender (${answer.status}): ${answer.body?.error?.text ?? answer.body?.text ?? 'no answer'}`);
-  lines.push(
-    `FLEETWRIGHT_PUSH_RELAY_URL=${push}`,
-    `FLEETWRIGHT_PUSH_RELAY_SENDER=${answer.body.sender}`,
-    `FLEETWRIGHT_PUSH_RELAY_SECRET=${answer.body.secret}`,
+  const page = values.callback ? `${origin(values.callback)}/.well-known/push-apn-relay` : 'https://<your coordinator>/.well-known/push-apn-relay';
+  pushSteps.push(
+    'The push relay takes a sender only with an invite from its owner, for the',
+    "coordinator's own key and its host. The coordinator makes that key the first",
+    'time it starts with FLEETWRIGHT_PUSH=1, and shows it at',
+    '',
+    `  ${page}`,
+    '',
+    "Send that page's key and your coordinator's host to the relay's owner. The",
+    'owner mints the invite and sends it back; it is not a secret. Then set',
+    '',
+    `  FLEETWRIGHT_PUSH_RELAY_URL=${push}`,
+    '  FLEETWRIGHT_PUSH_RELAY_INVITE=<the invite1.… the owner sent>',
+    '',
+    'and deploy. The coordinator registers by itself (docs/push.md).',
   );
 }
 
@@ -78,10 +91,16 @@ if (relay) {
   );
 }
 
-console.log('Set these on the coordinator. Every _SECRET and _KEY is a secret.\n');
-for (const line of lines) console.log(line);
-if (relay) console.log('\nAnd FLEETWRIGHT_GITHUB_CLIENT_ID to the App\'s public client id, with no client secret.');
-if (push) console.log('\nPush also needs FLEETWRIGHT_PUSH=1, as it does with credentials of your own.');
+if (lines.length) {
+  console.log('Set these on the coordinator. Every _SECRET and _KEY is a secret.\n');
+  for (const line of lines) console.log(line);
+  console.log('\nAnd FLEETWRIGHT_GITHUB_CLIENT_ID to the App\'s public client id, with no client secret.');
+}
+if (pushSteps.length) {
+  if (lines.length) console.log('');
+  for (const line of pushSteps) console.log(line);
+  console.log('\nPush also needs FLEETWRIGHT_PUSH=1, as it does with credentials of your own.');
+}
 
 /** @param {string} url @param {unknown} body */
 async function post(url, body) {
