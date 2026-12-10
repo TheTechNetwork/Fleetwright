@@ -4314,8 +4314,14 @@ export class Sidecar {
     // WHICH FLEET THIS BOX IS IN is not a setting to hold beside the others:
     // the first one named is pinned and any other refused (fleet-pin.js).
     // The connection is kept either way, and health says what happened.
+    //
+    // PINNED IS SAID AT ONCE. The coordinator tells a box its fleet on the
+    // box's first report and places work by what reports say since, and
+    // the next report was up to a health interval away: a child under a
+    // grant made without the fleet could be placed here in that time, by a
+    // report that still said no fleet, and be refused on arrival.
     if (read.values.fleet !== undefined) {
-      this.fleet.told(read.values.fleet);
+      if (this.fleet.told(read.values.fleet) === 'pinned') setImmediate(() => void this.#pushHealth());
       delete read.values.fleet;
     }
     // ONLY WHAT CHANGED IS NEWS. The coordinator sends the frame on every

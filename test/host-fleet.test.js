@@ -57,9 +57,11 @@ async function box(t, { fleet = null, dir = null, now = Date.now(), fleetSignatu
   const stub = await startStubHub();
   t.after(() => stub.close());
   let stopped = 0;
+  /** What the box sent its coordinator. @type {any[]} */
+  const sent = [];
   const sidecar = new Sidecar({
     hub: new HubClient({ baseUrl: stub.baseUrl, token: null, readTimeoutMs: 2000 }),
-    transport: /** @type {any} */ ({ origin: 'https://coord.example.workers.dev', onMessage() {}, send() {}, start: async () => true, stop: async () => { stopped += 1; return true; } }),
+    transport: /** @type {any} */ ({ origin: 'https://coord.example.workers.dev', onMessage() {}, send(/** @type {any} */ m) { sent.push(m); }, start: async () => true, stop: async () => { stopped += 1; return true; } }),
     hostId: 'pi',
     healthIntervalMs: 0,
     watch: false,
@@ -83,7 +85,7 @@ async function box(t, { fleet = null, dir = null, now = Date.now(), fleetSignatu
   sidecar.intentKeys = keys;
   /** @param {string} bytes  exactly what a phone signs */
   const signed = async (bytes) => ({ sig: await sign(privateJwk, bytes), kid });
-  return { sidecar, stub, signed, stopped: () => stopped };
+  return { sidecar, stub, signed, sent, stopped: () => stopped };
 }
 
 /** @param {string} fleet */
@@ -150,6 +152,27 @@ test('a box with no pin takes the first fleet it is told, in its state directory
   assert.equal(stopped(), 0, 'the box hung up');
   // And not kept beside the settings a frame supplies, for anything else to read.
   assert.equal(sidecar.config.has('fleet'), false);
+});
+
+test('a box that pins the fleet it is told reports it at once, and not again when told the same', async (t) => {
+  // The coordinator tells a box its fleet on its first report and places
+  // work by its reports since. With the pin said only at the next one, up to
+  // a health interval later, a child under a grant made without the fleet
+  // could be placed here on a report that still said no fleet, and refused
+  // on arrival.
+  const { sidecar, sent } = await box(t, { dir: tempDir(t) });
+  const reports = () => sent.filter((m) => m.kind === 'health').map((m) => m.health.fleet?.id ?? null);
+  /** A report takes a hub round trip to build; this box sends none on a timer (healthIntervalMs 0). @param {number} ms */
+  const settle = async (ms) => {
+    for (const end = Date.now() + ms; Date.now() < end && !reports().length;) await new Promise((r) => setTimeout(r, 10));
+  };
+  await sidecar.handle(told(A));
+  await settle(2000);
+  assert.deepEqual(reports(), [A], 'the pin waited for the next report');
+  // Told again, as on every connection, and nothing has changed to report.
+  await sidecar.handle(told(A));
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(reports(), [A]);
 });
 
 test('the pin survives a restart, and an operator’s line in the env file wins over it', async (t) => {
