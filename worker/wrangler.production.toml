@@ -99,6 +99,29 @@ routes = [
 # with a comment there saying what happens when it is unset — a fork sets its
 # own or gets a defined, honest behaviour, rather than inheriting these.
 [vars]
+# ONE COORDINATOR, A FLEET PER ADDRESS (CONTRACT-T §3), and the fleet this
+# coordinator has always held is the first of them. With the domain set, the
+# Worker picks a fleet by the Host: <slug>.fltwrt.com is that fleet's row in
+# the directory, and fleet.thetech.network is the legacy fleet `bbb`, whose
+# object is the one named `fleet` that single mode always used. Same object,
+# same hosts, devices and people; what changes is that the Worker asks the
+# directory first, and each fleet keeps its own allowlist and name, which the
+# legacy fleet copies from this Worker's settings the first time it is seen.
+#
+# THE ROUTES FOR fltwrt.com ARE NOT HERE. The deploy adds them in a copy of
+# this file, and only once Cloudflare holds the zone, active, in this account
+# (.github/workflows/worker.yml, worker/deploy-hosts.sh). Until then the
+# Custom Domain above is the only address, as it always was.
+#
+# ROLLING BACK is deleting these four lines and deploying: single mode, the
+# same object, which serves a request with no fleet header. The four go
+# together; the Worker refuses half of them out loud (tenantMode in
+# src/fleet/coordinator/tenants.js).
+FLEETWRIGHT_TENANT_DOMAIN = "fltwrt.com"
+FLEETWRIGHT_LEGACY_HOST = "fleet.thetech.network"
+FLEETWRIGHT_LEGACY_TENANT = "bbb"
+FLEETWRIGHT_LEGACY_OBJECT = "fleet"
+
 # WHERE THE PRODUCT PAGE IS. /docs on the coordinator is a 302 to this and
 # nothing else — a coordinator holds the fleet and should not also be the
 # surface a stranger loads HTML from.

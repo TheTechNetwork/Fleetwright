@@ -94,7 +94,10 @@ EXPOSE 8787
 # workerd.capnp maps each one with `fromEnvironment`. Unset means unset, which
 # the code already handles: no sign-in pair is the 503 that names it, exactly
 # as on Cloudflare. FLEETWRIGHT_FIRST_ADMIN names who becomes admin; restarting
-# with it set to an address that is not admin recovers one, once.
+# with it set to an address that is not admin recovers one, once. The four
+# tenant settings (FLEETWRIGHT_TENANT_DOMAIN and the three LEGACY_ ones) are
+# empty, which is one fleet: a container is somebody's own coordinator, and
+# holding several fleets is our deployment's, set in wrangler.production.toml.
 ENV FLEETWRIGHT_ACTIONS_AUDIENCE="" \
     FLEETWRIGHT_ACTIONS_REPOS="" \
     FLEETWRIGHT_ACTIONS_WORKFLOW="" \
@@ -116,11 +119,15 @@ ENV FLEETWRIGHT_ACTIONS_AUDIENCE="" \
     FLEETWRIGHT_GITHUB_CLIENT_SECRET="" \
     FLEETWRIGHT_INSTALL_URL="" \
     FLEETWRIGHT_INVITE_FROM="" \
+    FLEETWRIGHT_LEGACY_HOST="" \
+    FLEETWRIGHT_LEGACY_OBJECT="" \
+    FLEETWRIGHT_LEGACY_TENANT="" \
     FLEETWRIGHT_NAME="" \
     FLEETWRIGHT_PUBLIC_ORIGIN="" \
     FLEETWRIGHT_PUSH="" \
     FLEETWRIGHT_RUNNER_LARGE="" \
     FLEETWRIGHT_RUNNER_REPO="" \
+    FLEETWRIGHT_TENANT_DOMAIN="" \
     SENTRY_DSN="" \
     SENTRY_ENVIRONMENT="" \
     SENTRY_TRACES_SAMPLE_RATE=""

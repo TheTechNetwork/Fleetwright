@@ -1,0 +1,131 @@
+# Where the deploy puts each Worker, read from the coordinator's config.
+#
+# Sourced by the deploy steps in .github/workflows/worker.yml, and run by
+# test/deploy-hosts.test.js through those same steps with Cloudflare stubbed.
+# Not executable and not a command: a set of functions the steps share, so the
+# hostname is found one way in every step rather than three.
+#
+# THE FLEET'S OWN HOSTNAME used to be found by a regex over the first
+# `custom_domain = true` route in the config. That is still how a fork's is
+# found, and only a fork's. A coordinator that holds several fleets
+# (FLEETWRIGHT_TENANT_DOMAIN, CONTRACT-T §3) names its legacy host in
+# FLEETWRIGHT_LEGACY_HOST instead, and its tenants answer on a wildcard route,
+# which no regex for a Custom Domain finds. Reading the pattern there would go
+# on working right up to the day the routes changed shape, and then deploy the
+# minter's key path and the relays nowhere, with nothing failing (risk 4).
+#
+# THE TENANT DOMAIN'S ROUTES are added at deploy, in copies of the configs,
+# only when Cloudflare says the zone is in this account and active. Committed,
+# they would fail every deploy until the owner has moved the domain (CONTRACT-T
+# §9 steps 9 and 10); added here, the first deploy after that move adds them
+# with nobody editing a file, and every deploy before it is the one it was.
+
+# A `NAME = "value"` line from a wrangler config, comments ignored: the first,
+# which is the [vars] entry in every config this repository ships.
+deploy_var() {
+  { grep -v '^[[:space:]]*#' "$1" || true; } \
+    | sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" \
+    | head -1 \
+    | tr 'A-Z' 'a-z'
+}
+
+# Sets fleet_host, tenant_domain and tenant_slug from a coordinator config.
+#
+# fleet_host is the one hostname every phone and box already has: the legacy
+# host in tenant mode, a fork's Custom Domain otherwise, or nothing (a fork on
+# workers.dev, or tenant mode with no legacy fleet). The regex is read only
+# when neither tenant setting is there, which is every fork and no config of
+# ours.
+deploy_hosts() {
+  tenant_domain=$(deploy_var "$1" FLEETWRIGHT_TENANT_DOMAIN)
+  fleet_host=$(deploy_var "$1" FLEETWRIGHT_LEGACY_HOST)
+  tenant_slug=$(deploy_var "$1" FLEETWRIGHT_LEGACY_TENANT)
+  if [ -z "$fleet_host" ] && [ -z "$tenant_domain" ]; then
+    fleet_host=$({ grep -v '^[[:space:]]*#' "$1" || true; } \
+      | sed -n 's/.*pattern *= *"\([^"/*]*\)", *custom_domain *= *true.*/\1/p' \
+      | head -1)
+  fi
+  return 0
+}
+
+# What Cloudflare says of a zone of that name in this account: its status
+# ("active", "pending", ...), or nothing when it lists none or cannot be asked.
+deploy_zone_status() {
+  curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+      "https://api.cloudflare.com/client/v4/zones?name=$1&account.id=$CLOUDFLARE_ACCOUNT_ID" 2>/dev/null \
+    | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{try{const z=(JSON.parse(s).result??[])[0];if(z)console.log(z.status||"listed")}catch{}})' \
+    || true
+}
+
+# The zone a hostname is in, asked of Cloudflare longest suffix first, so a
+# name under a two-part suffix finds its own zone rather than a guess. A token
+# that cannot list zones still gets an answer: the last two labels, which is
+# the zone for every name this project deploys under.
+deploy_zone_of() {
+  local candidate=$1
+  while [ -n "$candidate" ] && [ "${candidate#*.}" != "$candidate" ]; do
+    if [ -n "$(deploy_zone_status "$candidate")" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+    candidate=${candidate#*.}
+  done
+  printf '%s' "$1" | awk -F. 'NF>=2 {print $(NF-1)"."$NF}'
+}
+
+# Sets tenant_zone to the tenant domain when Cloudflare holds it, active, in
+# this account, and to nothing otherwise. A zone still waiting for its
+# nameservers has no certificate yet (CONTRACT-T §7, preconditions), so routes
+# on it would answer nobody. Says why when there is a domain and no zone,
+# unless asked to be quiet: the deploy step says it once for every step.
+deploy_tenant_zone() {
+  tenant_zone=""
+  [ -n "$tenant_domain" ] || return 0
+  local status
+  status=$(deploy_zone_status "$tenant_domain")
+  if [ "$status" = active ]; then
+    tenant_zone=$tenant_domain
+  elif [ "${1:-}" != quiet ]; then
+    if [ -n "$status" ]; then
+      echo "::notice::$tenant_domain is in this Cloudflare account but $status, not active, so only ${fleet_host:-the committed} routes were deployed. Its routes are added by the first deploy after it is active (CONTRACT-T §9, step 9)."
+    else
+      echo "::notice::$tenant_domain is not a zone this token can see in this Cloudflare account, so only ${fleet_host:-the committed} routes were deployed. Its routes are added by the first deploy after the zone is there and CLOUDFLARE_API_TOKEN can read it (CONTRACT-T §9, steps 9 and 10)."
+    fi
+  fi
+  return 0
+}
+
+# The tenant domain's routes for one Worker (CONTRACT-T §2.2), as TOML inline
+# tables, or nothing while there is no tenant zone. The minter's signing page
+# is added beside its own, because it depends on a repository variable.
+#
+#   coordinator  every fleet, *.<domain>/*, and the operator's ops.<domain>/*,
+#                named as well so a route added later under the wildcard
+#                cannot take it
+#   minter       the deposit key's one public path on every fleet's address,
+#                more specific than the coordinator's wildcard, so it wins
+#   demo         demo.<domain>/*, a route and not a Custom Domain, because a
+#                route beats a Custom Domain on the same name and the
+#                wildcard would otherwise swallow it
+#   auth         auth.<domain>/*, the sign-in relay's script (CONTRACT-T §3.6)
+deploy_tenant_routes() {
+  [ -n "$tenant_zone" ] || return 0
+  local z="zone_name = \"$tenant_zone\""
+  case $1 in
+    coordinator) printf '{ pattern = "*.%s/*", %s }, { pattern = "ops.%s/*", %s }' "$tenant_zone" "$z" "$tenant_zone" "$z" ;;
+    minter) printf '{ pattern = "*.%s/.well-known/fleetwright-minter", %s }' "$tenant_zone" "$z" ;;
+    demo) printf '{ pattern = "demo.%s/*", %s }' "$tenant_zone" "$z" ;;
+    auth) printf '{ pattern = "auth.%s/*", %s }' "$tenant_zone" "$z" ;;
+  esac
+}
+
+# Writes a copy of a config with routes added to the front of its `routes`
+# array, or with a `routes` array of its own when it has none. The committed
+# file is never edited, so it stays one a fork deploys as it is.
+deploy_add_routes() {
+  if grep -q '^routes = \[' "$1"; then
+    sed "s|^routes = \[|routes = [ $3,|" "$1" > "$2"
+  else
+    sed "/^main = /a routes = [ $3 ]" "$1" > "$2"
+  fi
+}

@@ -416,11 +416,22 @@ jobs:
           npm --prefix "$GITHUB_WORKSPACE" install --no-audit --no-fund
           npm install --no-audit --no-fund
 
+          # WHERE EACH WORKER GOES, read once for every Worker below
+          # (worker/deploy-hosts.sh): fleet_host, the one name every phone and
+          # box already has, from FLEETWRIGHT_LEGACY_HOST, or from a fork's
+          # Custom Domain when the config names no tenant setting at all; and
+          # tenant_zone, the tenant domain, only once Cloudflare holds it
+          # active in this account. Without it every Worker gets the routes it
+          # had, and the notice says why.
+          config="${WRANGLER_CONFIG:-wrangler.toml}"
+          . "$GITHUB_WORKSPACE/worker/deploy-hosts.sh"
+          deploy_hosts "$config"
+          deploy_tenant_zone
+
           # THE MINTING WORKER FIRST, because the coordinator's config binds it
           # and a service binding has to have something to point at when the
           # coordinator deploys. Both committed configs bind it; the check is
           # for a config of somebody's own that does not.
-          config="${WRANGLER_CONFIG:-wrangler.toml}"
           if grep -q '^service = "fleetwright-minter"' "$config"; then
             minter_vars=()
             # THE APP'S CLIENT ID: the repository variable when one is set,
@@ -445,37 +456,24 @@ jobs:
             # key's public half, which phones and fleetwright-claude-login look
             # up there instead of anyone pasting a pin (worker/src/minter.js,
             # KEY_PATH). A route runs before the coordinator's Custom Domain,
-            # so the coordinator never answers it. The hostname is the
-            # coordinator's custom domain; a config with none (wrangler.toml,
-            # a fork on workers.dev) gets no route, and its people paste the
-            # pin as before. A token that cannot write routes costs the route,
-            # not the deploy.
+            # so the coordinator never answers it. The hostname is fleet_host
+            # (above); a config with none (wrangler.toml, a fork on
+            # workers.dev) gets no route, and its people paste the pin as
+            # before. With the tenant domain's zone, every fleet's address
+            # gets the same path, more specific than the coordinator's
+            # wildcard. A token that cannot write routes costs the routes, not
+            # the deploy, and in tenant mode the check after the deploy fails
+            # the job for it.
             #
             # THE ROUTE NAMES ITS ZONE. An account with SSL for SaaS refuses a
             # route without one ("you must specify the zone per route", 10082),
-            # and `wrangler deploy --route` has no way to give it, so the route
-            # goes into a copy of the minter's config beside the original. The
-            # zone is asked of Cloudflare, longest suffix of the hostname first,
-            # so a name under a two-part suffix finds its own zone rather than a
-            # guess.
-            minter_host=$(grep -v '^[[:space:]]*#' "$config" | sed -n 's/.*pattern *= *"\([^"/*]*\)", *custom_domain *= *true.*/\1/p' | head -1)
+            # and `wrangler deploy --route` has no way to give it, so the routes
+            # go into a copy of the minter's config beside the original. The
+            # zone is asked of Cloudflare (deploy_zone_of).
+            minter_host=$fleet_host
             minter_route=${minter_host:+$minter_host/.well-known/fleetwright-minter}
             minter_zone=""
-            candidate=$minter_host
-            while [ -n "$candidate" ] && [ "${candidate#*.}" != "$candidate" ]; do
-              if curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-                  "https://api.cloudflare.com/client/v4/zones?name=$candidate&account.id=$CLOUDFLARE_ACCOUNT_ID" \
-                | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>process.exit(JSON.parse(s).result?.length?0:1))'; then
-                minter_zone=$candidate
-                break
-              fi
-              candidate=${candidate#*.}
-            done
-            # A token that cannot list zones still gets a route: the last two
-            # labels are the zone for every name this project deploys under.
-            if [ -n "$minter_host" ] && [ -z "$minter_zone" ]; then
-              minter_zone=$(printf '%s' "$minter_host" | awk -F. 'NF>=2 {print $(NF-1)"."$NF}')
-            fi
+            [ -n "$minter_host" ] && minter_zone=$(deploy_zone_of "$minter_host")
             # THE BROWSER'S SIGNING PAGE (src/fleet/minter/sign-page.js), on a
             # hostname of its own, when the repository variable
             # FLEETWRIGHT_SIGNING_HOST names one: a Custom Domain, for which
@@ -492,12 +490,29 @@ jobs:
               signing_host=""
             fi
             [ "$signing_host" = "$minter_host" ] && signing_host=""
+            # A SIGNING PAGE UNDER THE TENANT DOMAIN waits for its zone: a
+            # Custom Domain in a zone this account does not hold fails the
+            # routed deploy, which would cost the key path its route too. With
+            # the zone, it also gets a route of its own to the minter, because
+            # a route beats a Custom Domain on the same name and the
+            # coordinator's wildcard would otherwise take it (CONTRACT-T §2.2).
+            signing_route=""
+            if [ -n "$signing_host" ] && [ -n "$tenant_domain" ] && [ "${signing_host%".$tenant_domain"}" != "$signing_host" ]; then
+              if [ -n "$tenant_zone" ]; then
+                signing_route="{ pattern = \"$signing_host/*\", zone_name = \"$tenant_zone\" }"
+              else
+                echo "::notice::FLEETWRIGHT_SIGNING_HOST is $signing_host, under $tenant_domain, which is not an active zone in this account yet, so there is no signing page until it is."
+                signing_host=""
+              fi
+            fi
             fleet_name=$(sed -n 's/^FLEETWRIGHT_NAME *= *"\(.*\)"/\1/p' "$config" | head -1)
             [ -n "$fleet_name" ] && minter_vars+=(--var "FLEETWRIGHT_NAME:$fleet_name")
             routes=""
             [ -n "$minter_route" ] && [ -n "$minter_zone" ] && routes="{ pattern = \"$minter_route\", zone_name = \"$minter_zone\" }"
-            if [ -n "$routes" ] && [ -n "$signing_host" ]; then
-              routes="$routes, { pattern = \"$signing_host\", custom_domain = true }"
+            tenant_minter=$(deploy_tenant_routes minter)
+            [ -n "$tenant_minter" ] && routes="${routes:+$routes, }$tenant_minter"
+            if [ -n "$routes" ] && [ -n "$signing_host" ] && [ -n "$minter_host" ]; then
+              routes="$routes, { pattern = \"$signing_host\", custom_domain = true }${signing_route:+, $signing_route}"
               minter_vars+=(--var "FLEETWRIGHT_SIGNING_HOST:$signing_host" --var "FLEETWRIGHT_FLEET_ORIGIN:https://$minter_host")
             fi
             # ITS SECOND COPY (src/fleet/minter/backup.js), added to a copy of
@@ -543,13 +558,14 @@ jobs:
             fi
             signing_origin=""
             if [ -n "$routed" ] && npx wrangler deploy --config "$routed" ${minter_vars[@]+"${minter_vars[@]}"}; then
-              echo "The minting Worker answers https://$minter_route"
+              [ -n "$minter_route" ] && echo "The minting Worker answers https://$minter_route"
+              [ -n "$tenant_minter" ] && echo "The minting Worker answers https://*.$tenant_zone/.well-known/fleetwright-minter"
               if [ -n "$signing_host" ] && [ -n "$minter_host" ]; then
                 signing_origin="https://$signing_host"
                 echo "The browser's signing page is $signing_origin"
               fi
             else
-              [ -n "$minter_route" ] && echo "::warning::The minting Worker could not be given $minter_route${minter_zone:+ in zone $minter_zone}, so phones on this fleet need the pin pasted. Check that CLOUDFLARE_API_TOKEN can read that zone and edit its Workers Routes."
+              [ -n "$routes" ] && echo "::warning::The minting Worker could not be given its routes (${minter_route:-}${tenant_minter:+ and *.$tenant_zone}), so phones on this fleet need the pin pasted. Check that CLOUDFLARE_API_TOKEN can read those zones and edit their Workers Routes."
               npx wrangler deploy --config "$minter_config" ${minter_vars[@]+"${minter_vars[@]}"}
             fi
             rm -f .wrangler.minter.routed.toml "$minter_config"
@@ -618,17 +634,37 @@ jobs:
               echo "::warning::push-apn-relay is not in this Cloudflare account, does not answer its contract at push.consultinc.group, or this token cannot list the account's Workers, so the coordinator is deployed without its PUSH binding and sends notifications with its own credentials. See docs/push.md."
             fi
           fi
+          # EVERY FLEET'S ADDRESS, once the tenant domain's zone is here: the
+          # wildcard, and ops.<domain> named on its own (CONTRACT-T §2.2), in a
+          # copy beside whichever config the guard above left. The committed
+          # routes keep only the legacy Custom Domain, so before the zone, and
+          # on every fork, the coordinator is deployed with exactly those.
+          coordinator_routes=$(deploy_tenant_routes coordinator)
+          if [ -n "$coordinator_routes" ]; then
+            deploy_add_routes "$coordinator_config" .wrangler.routed.toml "$coordinator_routes"
+            coordinator_config=.wrangler.routed.toml
+            echo "The coordinator answers every fleet at https://<slug>.$tenant_zone"
+          fi
           npx wrangler deploy --config "$coordinator_config" ${coordinator_vars[@]+"${coordinator_vars[@]}"}
-          rm -f .wrangler.unbound.toml
+          rm -f .wrangler.unbound.toml .wrangler.routed.toml
 
           # The demo and the product page, on their own script. Deployed after
           # the coordinator and in the same step on purpose: they are one
           # commit's worth of change, and a page that describes a coordinator
           # older than itself is the drift this split was meant to avoid.
+          # With the tenant domain's zone it answers demo.<domain> as well, a
+          # route more specific than the coordinator's wildcard.
           #
           # It has no secrets to sync — see the step below, which is entirely
           # about the coordinator's.
-          npx wrangler deploy --config wrangler.demo.toml
+          demo_config=wrangler.demo.toml
+          demo_routes=$(deploy_tenant_routes demo)
+          if [ -n "$demo_routes" ]; then
+            deploy_add_routes wrangler.demo.toml .wrangler.demo.routed.toml "$demo_routes"
+            demo_config=.wrangler.demo.routed.toml
+          fi
+          npx wrangler deploy --config "$demo_config"
+          rm -f .wrangler.demo.routed.toml
 
       # The Worker's RUNTIME secrets are a different thing from the credentials
       # used to deploy it: they live in Cloudflare, not in GitHub, and
@@ -780,26 +816,24 @@ jobs:
         run: |
           set -u
           config="${WRANGLER_CONFIG:-wrangler.toml}"
-          host=$(grep -v '^[[:space:]]*#' "$config" | sed -n 's/.*pattern *= *"\([^"/*]*\)", *custom_domain *= *true.*/\1/p' | head -1)
+          # The fleet's hostname as the deploy step found it, not by a regex
+          # over the routes (worker/deploy-hosts.sh), and with the tenant
+          # domain's zone, the auth host too (CONTRACT-T §3.6): this script
+          # is the one that answers it.
+          . "$GITHUB_WORKSPACE/worker/deploy-hosts.sh"
+          deploy_hosts "$config"
+          deploy_tenant_zone quiet
+          host=$fleet_host
           if [ -z "$host" ]; then
-            echo "::warning::The coordinator's config has no custom domain, so the relays have nowhere to be routed. Not deployed."
+            echo "::warning::The coordinator's config names no hostname, so the relays have nowhere to be routed. Not deployed."
             exit 0
           fi
-          # The zone, asked of Cloudflare, longest suffix first, as the minter's is.
-          zone=""
-          candidate=$host
-          while [ -n "$candidate" ] && [ "${candidate#*.}" != "$candidate" ]; do
-            if curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-                "https://api.cloudflare.com/client/v4/zones?name=$candidate&account.id=$CLOUDFLARE_ACCOUNT_ID" \
-              | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>process.exit(JSON.parse(s).result?.length?0:1))'; then
-              zone=$candidate
-              break
-            fi
-            candidate=${candidate#*.}
-          done
-          [ -z "$zone" ] && zone=$(printf '%s' "$host" | awk -F. 'NF>=2 {print $(NF-1)"."$NF}')
+          zone=$(deploy_zone_of "$host")
+          relay_routes="{ pattern = \"$host/relay/*\", zone_name = \"$zone\" }"
+          auth_route=$(deploy_tenant_routes auth)
+          [ -n "$auth_route" ] && relay_routes="$relay_routes, $auth_route"
           routed=.wrangler.relay.routed.toml
-          sed "/^preview_urls = false\$/a routes = [ { pattern = \"$host/relay/*\", zone_name = \"$zone\" } ]" wrangler.relay.toml > "$routed"
+          sed "/^preview_urls = false\$/a routes = [ $relay_routes ]" wrangler.relay.toml > "$routed"
           client_id=${MINT_CLIENT_ID:-$(sed -n 's/^FLEETWRIGHT_GITHUB_CLIENT_ID *= *"\(.*\)"/\1/p' "$config" | head -1)}
           vars=()
           [ -n "$client_id" ] && vars+=(--var "FLEETWRIGHT_GITHUB_CLIENT_ID:$client_id")
@@ -816,7 +850,62 @@ jobs:
           done
           rm -f "$routed"
           [ -n "$missing" ] && echo "::warning::The relays are deployed without:$missing"
+          [ -n "$auth_route" ] && echo "The sign-in relay's script answers https://auth.$tenant_zone"
           echo "::notice::The relays answer https://$host/relay/v1"
+
+      # THE MINTER'S KEY, ASKED FOR WHERE BOXES ASK FOR IT, in tenant mode.
+      # A box in `signers` mode pins the minter's key from
+      # /.well-known/fleetwright-minter on its fleet's address and refuses
+      # every intent without it (docs/signed-intents.md), and the route that
+      # sends that path to the minter is the one thing above that can go
+      # missing with the deploy still green: a token that cannot write routes
+      # costs the route, not the deploy. Here that is a failed job instead
+      # (CONTRACT-T §12, risk 4): the legacy host, and the legacy fleet's
+      # tenant address once the zone is there, must each answer the minter's
+      # key, and the same one. A route takes a few seconds to reach every
+      # location, so each is asked a few times before it counts as missing.
+      #
+      # Single mode, every fork, is not checked: there a missing route has
+      # always been a warning and a pasted pin, and still is.
+      - name: The minter's key answers on the fleet's addresses
+        if: steps.creds.outputs.have == 'true'
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_CONFIG: ${{ vars.WRANGLER_CONFIG }}
+        run: |
+          set -u
+          config="${WRANGLER_CONFIG:-wrangler.toml}"
+          . "$GITHUB_WORKSPACE/worker/deploy-hosts.sh"
+          deploy_hosts "$config"
+          if [ -z "$tenant_domain" ] || ! grep -q '^service = "fleetwright-minter"' "$config"; then
+            echo "One fleet on this coordinator, or no minting Worker bound: the key's route is not checked."
+            exit 0
+          fi
+          deploy_tenant_zone quiet
+          hosts=$fleet_host
+          [ -n "$tenant_zone" ] && [ -n "$tenant_slug" ] && hosts="$hosts $tenant_slug.$tenant_zone"
+          seen=""
+          for host in $hosts; do
+            key=""
+            for attempt in 1 2 3 4 5 6; do
+              key=$(curl -fsS --max-time 20 "https://$host/.well-known/fleetwright-minter" 2>/dev/null \
+                | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>{try{const a=JSON.parse(s);if(a.ok===true&&a.v===1&&typeof a.key==="string"&&a.key)console.log(JSON.stringify(a.key))}catch{}})' || true)
+              [ -n "$key" ] && break
+              [ "$attempt" = 6 ] || sleep 10
+            done
+            if [ -z "$key" ]; then
+              echo "::error::https://$host/.well-known/fleetwright-minter does not answer the minting Worker's key, so boxes in signers mode on this fleet refuse every intent. Either the minter's route on $host is missing (see the deploy step's warnings, and check that CLOUDFLARE_API_TOKEN can edit Workers Routes in that zone), or, for a name under ${tenant_domain}, the zone has no proxied wildcard DNS record (* AAAA 100::, CONTRACT-T §2.2) for the route to answer on."
+              exit 1
+            fi
+            if [ -n "$seen" ] && [ "$key" != "$seen" ]; then
+              echo "::error::https://$host/.well-known/fleetwright-minter answers a different key from $fleet_host, so a box would pin a key the minter does not sign with."
+              exit 1
+            fi
+            seen=$key
+            echo "https://$host/.well-known/fleetwright-minter answers the minting Worker's key."
+          done
 
       - name: Where it landed
         if: steps.creds.outputs.have == 'true'
@@ -867,9 +956,12 @@ jobs:
         run: |
           set -euo pipefail
           config="worker/${WRANGLER_CONFIG:-wrangler.toml}"
-          host=$(grep -v '^[[:space:]]*#' "$config" | sed -n 's/.*pattern *= *"\([^"/*]*\)", *custom_domain *= *true.*/\1/p' | head -1)
+          # Where the relays were routed, found as the deploy found it.
+          . "$GITHUB_WORKSPACE/worker/deploy-hosts.sh"
+          deploy_hosts "$config"
+          host=$fleet_host
           if [ -z "$host" ]; then
-            echo "::error::The coordinator's config has no custom domain, so there is no relay of ours to copy from."
+            echo "::error::The coordinator's config names no hostname, so there is no relay of ours to copy from."
             exit 1
           fi
           # BOTH WORKERS ALREADY THERE, before anything is put on either.
