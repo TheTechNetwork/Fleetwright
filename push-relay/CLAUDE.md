@@ -13,17 +13,27 @@ credentials, delivers, and answers `sent` and `dead`. It does not compose,
 read, edit or understand a notification, and it has **no app-specific logic**:
 nothing here knows what Fleetwright, or any app, is for. A field the relay
 would have to interpret belongs in the sender. Onboarding an app is an
-`apps.json` entry and its secrets; onboarding a sender is one registration or
-one binding. If a change needs more than that for one app, it is the wrong
+`apps.json` entry and its secrets; onboarding a sender is one owner's invite
+and one registration, or one binding. If a change needs more than that for one app, it is the wrong
 change.
 
-**It keeps nothing.** One Durable Object holds a SHA-256 per sender and a
-counter per hour, and that is all ([`TERMS.md`](TERMS.md) maps each promise to
-its test). Never log a token, a payload, a provider's words, a sender or a
+**It keeps nothing.** One Durable Object holds a public key per sender (a
+SHA-256 for a v1 sender, until its app's `v1Until`), a counter per hour, and
+the short-lived rows registration and signing need, and that is all
+([`TERMS.md`](TERMS.md) maps each promise to its test, and `src/state.js`
+lists the rows). Never log a token, a payload, a provider's words, a sender or a
 scope: the logger is `quiet` in `src/relay.js` and it says a provider and a
 status. Never add a binding (KV, R2, D1, queues, analytics, AI, vars):
 `test/config.test.js` fails, and a new place to keep something is a change to
-Fleetwright's `docs/relay-terms.md` **first**, dated, then here.
+Fleetwright's `docs/relay-terms.md` **first**, dated, then here. The one
+variable, `RELAY_INVITE_KEY`, is the owner's **public** key, which the deploy
+derives and passes with `wrangler deploy --var`; it is not in `wrangler.toml`.
+
+**Who may be a sender is the owner's call, never a stranger's.** A v2 sender
+exists only because the owner signed an invite for its key, and signs every
+request; the only URL the relay ever fetches is the one host an owner signed
+into an invite (`src/domain.js`). Do not add a way round either: no admin
+route, no bearer secret in v2, no fetch of a URL a sender names.
 
 **It lives in Fleetwright for now**, in `push-relay/`, and moves to its own
 repository later. Keep it self-contained so that move stays a copy: nothing
@@ -60,15 +70,16 @@ app's secrets is a pull request naming them in the deploy step (and
 
 ## The contract
 
-`contract/v1.json` is the published API. A change to a request or reply
-changes it in the same pull request, with `info.version` and an entry in
+`contract/v2.json` is the published API, and `contract/v1.json` is v1's
+until every app's `v1Until`. A change to a request or reply changes the
+contract in the same pull request, with `info.version` and an entry in
 `contract/CHANGELOG.md` (`npm run contract` fails without one). Re-record the
 fixtures with `UPDATE_FIXTURES=1 npm test -- test/contract.test.js` and read the
 diff: it is what Fleetwright's tests will pin. **Anything a working sender
 would be refused for is `/v2/`**, served beside `/v1/`, never an edit to v1.
 `npm run check` also checks the requests Fleetwright records in
-`../test/fixtures/push-apn-relay/v1/`; when that fails, the change here broke a
-real sender.
+`../test/fixtures/push-apn-relay/v1/` and `v2/`, and the exact signed strings
+in `v2/signing.json`; when that fails, the change here broke a real sender.
 
 ## Tests
 

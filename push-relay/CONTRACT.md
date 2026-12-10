@@ -1,20 +1,23 @@
-# The contract, v1
+# The contract, v2
 
 What a sender may send and what it is answered, in words.
-[`contract/v1.json`](contract/v1.json) says the same in OpenAPI 3.1 and is the
-one that is checked: `npm run contract` holds it to OpenAPI, and
-`test/contract.test.js` holds the relay to it both ways. When this page and
-that file disagree, the file is right and this page is a bug.
+[`contract/v2.json`](contract/v2.json) says the same in OpenAPI 3.1 and is the
+one that is checked: `npm run contract` holds it to OpenAPI, and every v2
+answer any test gets is held to it (`test/support/relay.mjs`). v1 is
+[`contract/v1.json`](contract/v1.json), unchanged, and `test/contract.test.js`
+holds the relay to it both ways. When this page and those files disagree, the
+files are right and this page is a bug.
 
-Version **1.0.0** ([changelog](contract/CHANGELOG.md)). Served at
-`https://push.consultinc.group/v1/contract.json`.
+Version **2.0.0** ([changelog](contract/CHANGELOG.md)). Served at
+`https://push.consultinc.group/v2/contract.json`, beside v1's at
+`/v1/contract.json` until every app's `v1Until` (below, "v1").
 
 ## Two ways in, one handler
 
 | Caller | Transport | Authenticated by | Sender |
 |---|---|---|---|
-| A Worker on the relay's Cloudflare account (the central fltwrt.com coordinator) | Service binding to the entrypoint `Sender` | The binding: callable only by Workers on the same account, with no public URL | The `sender` in the binding's `[services.props]`, which must be listed under the app's `bindingSenders` in [`apps.json`](apps.json) |
-| Anybody else (a self-hosted coordinator, another app's backend) | HTTPS, `https://push.consultinc.group` | `Authorization: Bearer <sender>.<secret>` | The registered sender; its secret is kept as a SHA-256 |
+| A Worker on the relay's Cloudflare account (the central fltwrt.com coordinator) | Service binding to the entrypoint `Sender` | The binding: callable only by Workers on the same account, with no public URL | The `sender` in the binding's `[services.props]`, which must be listed under the app's `bindingSenders` in [`apps.json`](apps.json). No invite, no domain and no signature: none would add anything to an identity the deployer fixes |
+| Anybody else (a self-hosted coordinator, another app's backend) | HTTPS, `https://push.consultinc.group` | `Authorization: Signed <sender>.<ts>.<nonce>.<signature>`, by the sender's own key | A sender the relay's owner invited (below); the relay keeps its public key and nothing secret |
 
 Both are answered by the same code (`src/relay.js`), with the same body and
 the same reply objects. Over the binding a refusal's HTTP status is not
@@ -23,15 +26,205 @@ returned; its `error.code` says what it was.
 ## Calls
 
 All bodies are JSON, at most 64 KiB. Every reply has `ok`; every refusal is
-`{ "ok": false, "error": { "code", "text" } }`.
+`{ "ok": false, "error": { "code", "text" } }`. A v2 path takes no query
+string (`400 invalid_request`).
 
 | Call | Who | Request | Reply |
 |---|---|---|---|
-| `POST /v1/senders` | anybody, for an app whose `senders` is `open`; 100 new senders an hour across everybody | `{ "app" }` | `201 { ok, sender, secret, text }`. The secret is shown once |
-| `DELETE /v1/senders/self` | a sender | none | `200 { ok, text }`. Its row and every counter it has are deleted |
-| `POST /v1/push` | a sender | `{ "app", "scope"?, "items": [ … ] }` | `200 { ok, sent, dead }` |
-| `Sender.push(body)` | a binding sender | the same body as `POST /v1/push` | the same objects |
+| `POST /v2/senders` | the holder of an invited key | `{ "app", "invite", "key", "domain"? }` | `202 { ok, challenge, expiresAt }` |
+| `POST /v2/senders/verify` | the same | `{ "challenge", "ts", "proof" }` | `201 { ok, sender, text }` |
+| `DELETE /v2/senders/self` | a sender, signed | none | `200 { ok, text }`. Its row, its nonces and every counter it has are deleted |
+| `POST /v2/push` | a sender, signed | `{ "app", "scope"?, "items": [ … ] }` | `200 { ok, sent, dead }` |
+| `Sender.push(body)` | a binding sender | the same body as `POST /v2/push` | the same objects |
+| `GET /v2/status` | anybody | none | `200 { ok, invites, senders, v1, countedAt }` (below) |
+| `GET /v2/contract.json` | anybody | none | `contract/v2.json` |
+
+## Who may be a sender
+
+Each app's `senders` in [`apps.json`](apps.json) says:
+
+| `senders` | v2 registration | v1 registration |
+|---|---|---|
+| `invite` | an owner's invite naming this app and the sender's key | refused, `registration_closed` |
+| `invite+domain` | the same, and the invite names a host, which must show the key (below) | refused, `registration_closed` |
+| `open` | refused, `registration_closed` | anybody, capped. **No app keeps this value** |
+
+Fleetwright's app is `invite+domain`. Whatever the policy, every v2 HTTPS
+request after registration is signed; there is no unsigned v2 call but
+`GET /v2/contract.json` and `GET /v2/status`. An app may also list
+`revokedKeys`: sender keys the relay refuses from the deploy that lists them
+(`401 revoked`), at registration and on every request. That is how the owner
+revokes a sender, with no admin route.
+
+### Keys and signatures
+
+ECDSA P-256 with SHA-256. A public key is the uncompressed point `0x04‖x‖y`,
+base64url without padding: **87 characters**. A signature is raw `r‖s` (64
+bytes, IEEE P1363, not DER), base64url: **86 characters**. A key's `kid` is 16
+hex characters of SHA-256 over the canonical `{"crv","kty","x","y"}`. Nonces
+are 16 random bytes and a challenge 32, base64url (22 and 43 characters).
+
+A signature covers a context line, a newline, and the payload as **canonical
+JSON**: keys sorted, `undefined` left out, no whitespace. The prefix is
+`push-apn-relay/v1/`, which is the signing format's version and not the API's.
+The three signed strings, exactly (`domain` is left out where the app proves
+none):
+
+```
+push-apn-relay/v1/invite
+{"app":"fleetwright","domain":"fleet.example.org","expires":1797512400000,"issuedAt":1796907600000,"key":"<sender key, 87>","kid":"<owner kid>","nonce":"<22>","v":1}
+
+push-apn-relay/v1/register
+{"app":"fleetwright","challenge":"<43>","domain":"fleet.example.org","host":"push.consultinc.group","invite":"<the invite's nonce>","key":"<sender key>","ts":1796907660000}
+
+push-apn-relay/v1/request
+{"body":"<sha256 hex of the exact body bytes>","host":"push.consultinc.group","method":"POST","nonce":"<22>","path":"/v2/push","sender":"<22>","ts":1796907700000}
+```
+
+`host` is the relay's host as it was asked, so a signature for one deployment
+of the relay does not verify on another. Fleetwright's
+`test/fixtures/push-apn-relay/v2/signing.json` holds these strings for a fixed
+test key pair, with signatures; `npm run fixtures` rebuilds every one here and
+Fleetwright's tests rebuild them there.
+
+### Invites
+
+The relay's owner signs an invite, in GitHub Actions, with a private key that
+exists only as the secret `PUSH_RELAY_INVITE_KEY` (`scripts/invite.mjs mint`).
+The relay holds the public half as `RELAY_INVITE_KEY`, which the deploy
+derives from the same secret (`scripts/invite.mjs public`). On the wire:
+
+```
+invite1.<base64url(payload bytes)>.<base64url(signature)>
+```
+
+where the payload is `{ v: 1, app, domain?, key, kid, nonce, issuedAt, expires }`
+and `key` is the **sender's** public key; `kid` is the owner key's. An invite
+is not a secret: using it needs the invited key's signature over the relay's
+fresh challenge.
+
+`POST /v2/senders` checks, in this order, before anything is kept:
+
+| # | Check | Refusal |
+|---|---|---|
+| 1 | `RELAY_INVITE_KEY` is set to a public key | `503 invites_not_configured` |
+| 2 | The request is `{ app, invite, key, domain? }`, `key` is a P-256 point, `domain` (in the request and the invite) is a host the relay checks (below), and the invite is `invite1.<p>.<s>` whose payload is JSON with exactly the fields above, `v` 1 | `400 invalid_request` |
+| 3 | `kid` is `RELAY_INVITE_KEY`'s, the payload bytes are exactly the canonical JSON of what they parse to, and the signature verifies | `403 invite_invalid`, the text naming both kids |
+| 4 | `issuedAt ≤ now + 5 min`, `now < expires`, `expires − issuedAt ≤ 30 days` | `403 invite_expired` |
+| 5 | The invite's `app` is the request's; the app exists and is not `open` | `403 invite_wrong_app`; `404 unknown_app`; `403 registration_closed` |
+| 6 | The invite's `key` is the request's | `403 invite_wrong_key` |
+| 7 | `invite+domain`: the invite names a domain and the request names the same; `invite`: neither names one | `403 invite_wrong_domain` |
+| 8 | The key is not in the app's `revokedKeys` | `401 revoked` |
+| 9 | The invite has not registered a sender | `409 invite_used` |
+| 10 | 100 registrations an hour across everybody | `429 limited` |
+
+Then the relay keeps the registration for **10 minutes** under a new
+challenge and answers `202 { ok, challenge, expiresAt }`.
+
+`POST /v2/senders/verify` `{ challenge, ts, proof }` finishes it. `proof` is
+the invited key's signature over the `register` string above. Checked: the
+challenge is pending (`404 challenge_unknown`); `|now − ts| ≤ 5 minutes`
+(`401 stale`); the proof verifies (`401 proof_invalid`); the key is not
+revoked (`401 revoked`); for an `invite+domain` app, the domain check
+(`422 domain_check_failed`); the invite is still unused (`409 invite_used`).
+Then, in one step, the invite is marked used, the sender is made and the
+challenge is dropped: `201 { ok, sender }`. A failed domain check leaves the
+registration pending and **does not use the invite**, so the sender can fix
+its host and verify again until the challenge expires.
+
+### The domain check
+
+For an `invite+domain` app the relay fetches, once:
+
+```
+GET https://<domain>/.well-known/push-apn-relay/<challenge>
+→ 200, the body exactly {"challenge":"<challenge>","key":"<key>","v":1}
+```
+
+At the origin's root, which RFC 8615 reserves for the origin's owner, and only
+the host the owner signed into the invite. The domain is lower-case ASCII
+(IDNA A-labels), at least two labels, no port, no trailing dot; not an IPv4
+or IPv6 address; not `localhost` or under `localhost`, `local`, `internal`,
+`lan`, `home`, `arpa`, `test`, `example`, `invalid` or `onion`; not the
+relay's own `consultinc.group`. Before fetching, the name's A and AAAA records
+are read over DNS over HTTPS (`cloudflare-dns.com`, 3 seconds); any private,
+loopback, link-local, shared, benchmarking, multicast or reserved address,
+IPv4-mapped ones included, fails the check. The fetch follows **no redirect**,
+the same host's included, sends no credentials, and has 5 seconds and 1,024
+bytes for the whole exchange. `error.reason` says which way it failed:
+`private_address`, `unresolvable`, `redirect`, `status`, `too_large`,
+`timeout`, `mismatch` or `tls`. Nothing from the answer is kept, logged or
+returned but that.
+
+A passed check proves that, at that moment, whatever answers HTTPS at the
+root of exactly that host, with a publicly valid certificate, served the key
+the invite names under a challenge only the relay knew. It does not prove
+ownership of the domain (the owner judges that when minting), ongoing control
+(the check runs once), or that later requests come from that host: after
+registration only the key is checked, and the relay does not keep the domain.
+
+### Signed requests
+
+`POST /v2/push` and `DELETE /v2/senders/self` carry
+
+```
+Authorization: Signed <sender>.<ts>.<nonce>.<signature>
+```
+
+with `ts` in milliseconds since the epoch, in decimal, and the signature over
+the `request` string above: `body` is the SHA-256, in hex, of exactly the
+bytes sent (of zero bytes for a DELETE); `path` is the exact path; `method` is
+upper case. In order:
+
+1. The header parses; otherwise `401 unauthorised`. A `Bearer` header on a v2
+   path is `401 unauthorised` too: there is no secret in v2.
+2. The sender is a v2 sender (`401 unauthorised`) of the body's `app`
+   (`403 app_mismatch`).
+3. `|now − ts| ≤ 5 minutes`, otherwise `401 stale`.
+4. Its key is not in the app's `revokedKeys`, otherwise `401 revoked`.
+5. The signature verifies, otherwise `401 unauthorised`. A request refused
+   here records nothing, so a forger cannot use up a sender's nonces.
+6. In one step: the nonce has not been seen in the last five minutes
+   (`401 replayed`), and is remembered **even when a cap then refuses the
+   call**, so a refused request cannot be sent again once the hour turns;
+   then the caps. At most 1,024 nonces are kept per sender; past that,
+   `429 limited`.
+
+`scope` is read only from the signed body.
+
+### Status
+
+`GET /v2/status` is public:
+
+```json
+{ "ok": true, "invites": "<owner kid>", "senders": { "v1": 3, "v2": 12 },
+  "v1": { "until": "2027-03-10", "lastUsedDay": "2026-12-11" }, "countedAt": 1796911200000 }
+```
+
+`invites` is null when invites are off. `senders` is counted by the relay's
+hourly sweep and is null until it has run. `v1.until` is the latest `v1Until`
+of any app, or null; `v1.lastUsedDay` is the last UTC day any v1 call was
+admitted. No sender id, key or domain.
+
+## v1
+
+Served beside v2 until each app's `v1Until`, a day in `apps.json`
+(`fleetwright`: `2027-03-10`). Until then an existing v1 sender keeps working
+exactly as [`contract/v1.json`](contract/v1.json) says, with
+`Authorization: Bearer <sender>.<secret>`:
+
+| Call | Who | Request | Reply |
+|---|---|---|---|
+| `POST /v1/senders` | anybody, for an app whose `senders` is `open`, which none is: `403 registration_closed` | `{ "app" }` | `201 { ok, sender, secret, text }` |
+| `DELETE /v1/senders/self` | a v1 sender | none | `200 { ok, text }` |
+| `POST /v1/push` | a v1 sender | `{ "app", "scope"?, "items": [ … ] }` | `200 { ok, sent, dead }` |
 | `GET /v1/contract.json` | anybody | none | `contract/v1.json` |
+
+**From the start (UTC) of an app's `v1Until`**, `POST /v1/push` and
+`DELETE /v1/senders/self` for its senders answer `410 version_retired`, and the
+next hourly sweep deletes every v1 sender of that app, its secret's hash with
+it. No v1 sender is upgraded in place: each one registers again with an
+invite.
 
 ### A push
 
@@ -102,16 +295,18 @@ before anything is counted or delivered:
 
 The other refusals. A well-formed call is checked for its app, then (through
 the binding) its sender's name, then the app's credentials, then, in one step,
-the secret, the app and the caps:
+the signature (or v1's secret), the app and the caps:
 
 | Refusal | Status | Code |
 |---|---|---|
 | The app is not in `apps.json` | 404 | `unknown_app` |
-| No sender, a wrong secret, a forgotten sender, or a binding whose props name nobody `apps.json` lists for the app | 401 | `unauthorised` |
+| No sender, a signature that does not verify (or a wrong v1 secret), a forgotten sender, or a binding whose props name nobody `apps.json` lists for the app | 401 | `unauthorised` |
+| A signed request too far from now, its key revoked, or sent before | 401 | `stale`, `revoked`, `replayed` |
+| v1, from the app's `v1Until` | 410 | `version_retired` |
 | A sender naming an app other than its own | 403 | `app_mismatch` |
 | The app has no APNs credentials on this relay and the call has an iOS item (and the same for FCM and Android). Refused before it is counted, and before the sender is proved | 422 | `app_has_no_apns`, `app_has_no_fcm` |
 | A cap would be passed | 429 | `limited` |
-| Registering for an app whose `senders` is `invite` | 403 | `registration_closed` |
+| Registering through v1 for an app whose `senders` is not `open`, or through v2 for one that is | 403 | `registration_closed` |
 | Not JSON; over 64 KiB; not a path; not a method that path takes | 400, 413, 404, 405 | `invalid_json`, `too_large`, `not_found`, `method_not_allowed` |
 | Something in the relay threw. Nothing was kept | 500 | `failed` |
 
@@ -128,8 +323,9 @@ credentials themselves, and it is no more than the app's store listing says.
 | Notifications, per sender | 600, or the sender's `push` in `bindingSenders` | today's per-fleet cap |
 | Notifications, per (sender, scope), when a scope is sent | 600 | today's per-fleet cap, so one tenant cannot spend another's |
 | Live Activity updates, per sender and per (sender, scope) | 1,200, or the sender's `activity` in `bindingSenders` | today's |
-| Every HTTPS sender of one app together | 12,000 notifications and 24,000 Live Activity updates | twenty senders' worth, so that registering many senders does not multiply the cap. Binding senders are not counted in it |
-| New senders, across everybody | 100 | today's |
+| Every HTTPS sender of one app together, v1 and v2 | 12,000 notifications and 24,000 Live Activity updates | twenty senders' worth, so that many senders do not multiply the cap. Binding senders are not counted in it |
+| Registrations begun, across everybody | 100 | today's |
+| Nonces a v2 sender's signed requests use, per five minutes | 1,024 | more than the caps let a sender make |
 
 A call over **any** cap that applies is refused whole and nothing in it is
 counted:
@@ -148,12 +344,12 @@ refused until the hour turns, however little each has sent, with the same
 of 12000 notifications an hour. It resets at …"*. For a self-hosted
 coordinator that is a notification not delivered, said in its log with when
 it resets, as any other cap is; nothing it does differently helps before then.
-The ceiling is there because registering is open: without it, one actor with
-many registrations would hold many senders' caps.
+The ceiling was there because registering was open, and stays: without it,
+one actor holding many senders would hold many senders' caps.
 
 ## Fixtures
 
-Recorded requests and the relay's real answers, one per file, in
+Recorded v1 requests and the relay's real answers, one per file, in
 [`contract/fixtures/v1/`](contract/fixtures/v1). They are what Fleetwright's
 tests can pin: each `response` is written by `test/contract.test.js` from what
 the relay answered (`UPDATE_FIXTURES=1`), and that test fails when the relay
@@ -181,8 +377,8 @@ unavailable (`stateUnavailable`); and, for an answer the committed
 
 | Fixture | Shows |
 |---|---|
-| `register.json`, `register-unknown-app.json` | registering, and an app the relay does not have |
-| `register-closed.json` | registering for an app whose `senders` is `invite` |
+| `register.json`, `register-unknown-app.json` | registering, for an `open` app of the fixture's own registry, and for an app the relay does not have |
+| `register-closed.json` | registering through v1 for an app whose `senders` is `invite` |
 | `register-failed.json` | the relay's state unavailable: `500 failed`, nothing kept |
 | `push-app-mismatch.json` | a sender of one app naming another |
 | `push-ios-alert.json` | a sealed alert with a scope, an expiry and a collapse id |
@@ -203,11 +399,18 @@ contract and against `src/validate.js` (`scripts/check-fixtures.mjs`), so a
 change here that would refuse a request Fleetwright sends fails before it
 merges.
 
+v2 has no recorded fixtures: a signed request is good once and for five
+minutes, so a recording could not be replayed. Instead every v2 answer that
+any test receives is validated against `contract/v2.json`
+(`test/support/relay.mjs`, `call`), and the signing fixture above pins the
+signed bytes.
+
 ## Versions
 
 Versioned by path and by `info.version`. Additive changes are a minor version;
-anything a working sender would be refused for is `/v2/`, served beside `/v1/`
-until no sender uses v1. While this lives in Fleetwright, Fleetwright's own
+anything a working sender would be refused for is a new path version, served
+beside the old one until no sender uses it. v2 is that for v1: a v1 sender
+cannot sign. While this lives in Fleetwright, Fleetwright's own
 tests read this file directly; a copy with its sha256 comes back when the
 relay moves to its own repository.
 
