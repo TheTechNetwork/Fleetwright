@@ -237,6 +237,25 @@ final class IntentSigningTests: XCTestCase {
         XCTAssertEqual(refused?.text, full.text)
     }
 
+    /// A GRANT MADE BOTH WAYS IS ONE ROW, and revoking it revokes both forms
+    /// at the minter. The fleet lists the form made for the fleet with the
+    /// other beside it as `twin`; revoked by the row's id alone, the other
+    /// form stayed good at every box for a coordinator that kept carrying it.
+    /// `IntentSigningTest.kt` asks the same of Android.
+    func testAGrantMadeBothWaysIsRevokedAtTheMinterInBothForms() throws {
+        let both = #"{"id":"made-for-the-fleet","verbs":["provision"],"hosts":["*"],"issuedAt":1000,"expires":2000,"fleet":"k3v9q2m7x4t8w1p6r5zc","twin":{"id":"made-without-it","expires":2400}}"#
+        let row = try JSONDecoder().decode(Fleet.Delegation.self, from: Data(both.utf8))
+        XCTAssertEqual(row.forms, [
+            Fleet.Delegation.Form(id: "made-for-the-fleet", expires: 2000),
+            Fleet.Delegation.Form(id: "made-without-it", expires: 2400),
+        ])
+        // Made one way, or listed by a fleet from before the field: the one.
+        let one = #"{"id":"made-for-the-fleet","verbs":["provision"],"hosts":["*"],"issuedAt":1000,"expires":2000}"#
+        XCTAssertEqual(try JSONDecoder().decode(Fleet.Delegation.self, from: Data(one.utf8)).forms, [
+            Fleet.Delegation.Form(id: "made-for-the-fleet", expires: 2000),
+        ])
+    }
+
     func testNamesItsKeyAsTheMinterFilesIt() throws {
         let key = try XCTUnwrap(fixture()["key"] as? [String: Any])
         let jwk = try XCTUnwrap(key["jwk"] as? [String: String])
