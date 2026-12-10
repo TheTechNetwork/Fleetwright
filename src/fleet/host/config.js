@@ -8,7 +8,7 @@
 
 import os from 'node:os';
 import { REPLAY_TTL_MS } from './sidecar.js';
-import { PIN_EMAIL_RE } from '../protocol/intents.js';
+import { PIN_EMAIL_RE, FLEET_ID_RE } from '../protocol/intents.js';
 import { readApiToken, readSidecarToken } from '../../core/api-token.js';
 import { adoptLegacyEnv } from '../legacy-names.js';
 import { preferExisting } from '../legacy-paths.js';
@@ -140,6 +140,15 @@ export function loadSidecarConfig(env = process.env) {
     // coordinator must never be able to choose.
     admins: list(env, 'FLEETWRIGHT_ADMINS'),
 
+    // WHICH FLEET THIS BOX IS IN (protocol 27, src/fleet/host/fleet-pin.js):
+    // the id a person's device signs beside this box's name, so a signature
+    // made for a box of the same name in another fleet does not hold here.
+    // Written into this file by the sidecar itself, the first time a
+    // coordinator names a fleet, and never again: a later coordinator naming
+    // another is refused, and only an operator editing this line changes it.
+    // Empty is a box no coordinator has named a fleet to.
+    fleetId: str(env, 'FLEETWRIGHT_FLEET_ID').trim(),
+
     // May a notification quote the session — a path, a command line — or only
     // the question this fleet wrote? Off by default: the fuller form reaches a
     // lock screen through somebody else's servers, and the fleet may not belong
@@ -224,6 +233,11 @@ export function validateSidecarConfig(cfg) {
   const unpinnable = cfg.admins.filter((a) => !PIN_EMAIL_RE.test(a.toLowerCase()));
   if (unpinnable.length) {
     errors.push(`FLEETWRIGHT_ADMINS names ${unpinnable.join(', ')}, which is not a fleet address. It takes the addresses of the people to pin, separated by commas.`);
+  }
+  // Refused rather than skipped: read as no pin, the box would take whatever
+  // fleet the next coordinator names, which is the one thing the pin is for.
+  if (cfg.fleetId && !FLEET_ID_RE.test(cfg.fleetId)) {
+    errors.push(`FLEETWRIGHT_FLEET_ID is ${cfg.fleetId.slice(0, 40)}, which is not a fleet’s id: twenty lower-case letters and digits. Put back the one this box was pinned to, or remove the line to have it take the next fleet it is told.`);
   }
   // Refused rather than skipped, for the reason FLEETWRIGHT_ADMINS is: an
   // entry that is not one would open less than the owner wrote, quietly.

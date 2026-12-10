@@ -71,12 +71,14 @@ import { OwnPools, OWN_PROVIDER } from './own-pools.js';
 import { Pools } from './pools.js';
 import { EdgeWatch } from './edge-watch.js';
 import { IntentKeys, MINTER_KEY_FILE } from './intent-keys.js';
+import { FleetPin } from './fleet-pin.js';
 import { decideBoxWide, decidePin, forgetPinned, isBoxWide, ownerOf, pinReport, readPins, updatePins } from './pinned-admins.js';
 import { actorEmail, needsSignature, keyId, signinAnswerInput, delegationShape, SESSION_VERBS } from '../protocol/intent-signature.js';
 import { accountOfMember, memberOfAccount, composeFirstMessage, MEMBER_ID_RE } from '../protocol/members.js';
 import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES, API_PROVIDER_IDS, decodeEngines, encodeEngines, enginesOn, enginesWords } from '../protocol/engines.js';
 import { composeTaskMessage, TASK_BRANCH_RE } from '../protocol/tasks.js';
 import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, mintRepoToken } from '../../core/repo-tokens.js';
+import { audienceOf } from '../minter/answer.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
 import { TREE_ID_RE, signedEngines } from '../protocol/spawn.js';
 import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS } from '../protocol/egress.js';
@@ -484,6 +486,8 @@ export class Sidecar {
    *   vmLogin?: { email: string, token: string|null }|null,
    *   onVmLoginHanded?: (() => void)|null,
    *   browse?: { hosts?: string[], web?: boolean }|null,
+   *   fleet?: string|null,
+   *   fleetFile?: string|null,
    * }} opts
    */
   constructor({ hub, transport, hostId, labels = [], machine = null, maxSkewMs = 300_000, requireSigned = false, logger = SILENT, healthIntervalMs = 15_000, watch = true, updates = null,
@@ -547,6 +551,13 @@ export class Sidecar {
     // How long one collection of this box's sessions' asks may wait at the
     // hub for one to arrive (#listenForAsks). The hub holds it at most 25 s.
     askPollMs = 25_000,
+    // WHICH FLEET THIS BOX IS IN (protocol 27, fleet-pin.js): FLEETWRIGHT_FLEET_ID
+    // as this process started with it, and the env file that came from, which
+    // is where the first fleet a coordinator names is pinned when there is
+    // none. Null and null: a box pinned to nothing, with nowhere but its
+    // state directory to pin one.
+    fleet = null,
+    fleetFile = null,
   }) {
     // The acceptance window must be shorter than the replay cache's memory.
     // Otherwise there is a band — older than the cache, younger than the skew
@@ -617,6 +628,8 @@ export class Sidecar {
     /** @type {'off'|'signers'|'all'} */
     this.requireSigned = requireSigned === true || requireSigned === 'all' ? 'all' : requireSigned === 'signers' ? 'signers' : 'off';
     this.log = logger;
+    /** Which fleet this box is in, and where that is pinned (fleet-pin.js). */
+    this.fleet = new FleetPin({ id: fleet, envFile: fleetFile, dir: xoStateDir, log: this.log });
     const sandboxNames = sandboxProviders.map((p) => String(p).trim().toLowerCase());
     // A BOX SET UP FOR E2B, which this release does not include (machines
     // rented from a sandbox provider; the work is kept on the branch
@@ -1191,7 +1204,7 @@ export class Sidecar {
     let gap;
     if (this.intentKeys) {
       try {
-        ({ verdict, askedAgain, members: grantNames, gap } = await this.intentKeys.check(intent, this.hostId));
+        ({ verdict, askedAgain, members: grantNames, gap } = await this.intentKeys.check(intent, this.hostId, this.fleet.id));
         if (verdict === 'bad-signature' || verdict === 'unknown-key' || verdict === 'revoked') {
           const what = intent.sig ? 'a signature' : 'a delegation';
           this.log.warn(`sidecar: ${intent.verb} ${intent.id} from ${intent.actor ?? 'nobody'} carries ${what} that does not hold (${verdict})${this.requireSigned !== 'off' ? '' : '; not refused, as this box does not enforce'}`);
@@ -2626,7 +2639,16 @@ export class Sidecar {
     }
     if (!intent.actor) return refuse('no_actor', 'Nobody was named as the runner’s owner, so there is no one to mint for.');
 
-    const audience = await bindingFor({ repo, key });
+    // WHICH AUDIENCE THE JOB MAY HAVE (seal.js, bindingFor): bound to this
+    // box's fleet, as a runner at protocol 27 binds it, or to none, as a
+    // runner from before does. A runner of another fleet binds that one and
+    // holds as neither. The job's own claim only chooses which of the two to
+    // verify against, so a refusal says what was wrong; GitHub's signature
+    // over the one chosen is what is checked.
+    const unbound = await bindingFor({ repo, key });
+    const own = this.fleet.id ? await bindingFor({ fleet: this.fleet.id, repo, key }) : null;
+    const said = audienceOf(String(intent.params.job));
+    const audience = own && said.includes(own) ? own : unbound;
     let job;
     try {
       job = await verifyRunnerJob(String(intent.params.job), { audience });
@@ -2739,7 +2761,11 @@ export class Sidecar {
       return /** @type {const} */ ({ ok: false, error, message });
     };
     const { privateKey, publicKey } = await newSealKey();
-    const audience = await bindingFor({ repo, key: publicKey });
+    // WITH THIS BOX'S FLEET, once a coordinator has named one (protocol 27):
+    // the minter reads whose list to mint from out of GitHub's signature over
+    // it, not out of what the coordinator says (minter/answer.js). Before any
+    // fleet is named, none, as a runner from before 27 binds it.
+    const audience = await bindingFor({ fleet: this.fleet.id, repo, key: publicKey });
     let job;
     try {
       job = await /** @type {(a: string) => Promise<string>} */ (this.jobToken)(audience);
@@ -3723,6 +3749,12 @@ export class Sidecar {
       // coordinator shapes it per person before anybody sees the addresses
       // (core.js adminsSeenBy).
       ...this.#adminsReport(),
+      // WHICH FLEET THIS BOX IS IN (protocol 27, fleet-pin.js): the id it
+      // checks signatures against, the file that pins it, and `refused`
+      // with `fleet_changed` when a coordinator has since named another,
+      // which only an operator editing that file can change. `id` null is a
+      // box no coordinator has named a fleet to: it checks v1 alone.
+      fleet: this.fleet.report(),
       // WHICH SERVICE LOGS THIS BOX CAN READ, so a screen offers a button for
       // exactly those. The chat surface already checks — logButtons in
       // commands.js filters on unitInstalled, because "no log entries for
@@ -4247,6 +4279,13 @@ export class Sidecar {
     if (!read.ok) {
       this.log.warn(`sidecar: ignored a config frame — ${read.error}`);
       return { kind: 'none' };
+    }
+    // WHICH FLEET THIS BOX IS IN is not a setting to hold beside the others:
+    // the first one named is pinned and any other refused (fleet-pin.js).
+    // The connection is kept either way, and health says what happened.
+    if (read.values.fleet !== undefined) {
+      this.fleet.told(read.values.fleet);
+      delete read.values.fleet;
     }
     // ONLY WHAT CHANGED IS NEWS. The coordinator sends the frame on every
     // connect and again every fifteen seconds, and this logged every one of
