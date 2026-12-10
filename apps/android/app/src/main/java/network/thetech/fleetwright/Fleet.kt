@@ -4046,7 +4046,11 @@ class Fleet(
             // phone, so this phone delegates that, for a month (keepReadyDelegations).
             val forms = signingFleets(listOf("*"))
             val delegations = keepReadyDelegations(if (count > 0) template else null, forms.first())
-            for (other in forms.drop(1)) keepBeside(keepReadyDelegations(if (count > 0) template else null, other))
+            // THE OTHER WAY, AFTER THE ONES ASKED FOR (keepAskedFirst), and both
+            // kept before the setting, which makes the first machine at once:
+            // the request below keeps the first ones again, which changes nothing.
+            val beside = forms.drop(1).flatMap { keepReadyDelegations(if (count > 0) template else null, it) }
+            if (beside.isNotEmpty()) keepAskedFirst(delegations, beside) { keepGrant(it) }
             if (delegations.isNotEmpty()) body.put("delegations", JSONArray(delegations))
             val json = send("PUT", "/api/vm-standby", body)
             Reply(ok = json.optBoolean("ok", false), text = json.optString("text", ""), sessions = emptyList())
@@ -4524,9 +4528,9 @@ class Fleet(
         }
         val d = made.firstOrNull()
             ?: return@withContext Reply(false, "This phone signs once its key is listed, which happens after you sign in to GitHub under Runners.", emptyList())
-        keepBeside(made.drop(1))
         runCatching {
-            val json = post("/api/delegations", JSONObject().put("delegation", d))
+            // The one asked for first, and the other way beside it after.
+            val json = keepAskedFirst(listOf(d), made.drop(1)) { keepGrant(it) } ?: JSONObject()
             Reply(json.optBoolean("ok", false), json.optString("text"), emptyList())
         }.getOrElse { Reply(false, it.message ?: "could not reach your fleet", emptyList()) }
     }
@@ -5312,6 +5316,9 @@ class Fleet(
     private fun keepBeside(grants: List<JSONObject>) {
         for (d in grants) runCatching { post("/api/delegations", JSONObject().put("delegation", d)) }
     }
+
+    /** Keep one grant for this person (`POST /api/delegations`), with what the fleet said. */
+    private fun keepGrant(d: JSONObject): JSONObject = post("/api/delegations", JSONObject().put("delegation", d))
 
     /**
      * Never throws and never half-parses: a malformed row is dropped, because a
@@ -6106,3 +6113,33 @@ internal val MCP_DELEGATED_VERBS = listOf(
     "peek", "start", "channel", "sandbox", "secrets", "resume", "stop", "logs", "files", "readfile",
     "forget", "verify", "provision", "vmctl", "endrunner", "runnerrepo", "linkrepo", "xoprobe",
 )
+
+/**
+ * GRANTS THAT STAND ON THEIR OWN, NOT CARRIED WITH A REQUEST ([Fleet.allowMcp],
+ * [Fleet.setVmStandby]): the ones asked for kept first, and the other way
+ * beside them after, once those are kept. The other way round, an allowance
+ * with room for one more kept the grant made without the fleet and refused the
+ * one asked for (`too_many`), which left an MCP client with a grant only the
+ * boxes below 27 read. Now what was asked for stands whatever happens to the
+ * other, which is kept if there is room.
+ *
+ * A grant carried with a request (`keepBeside`) is the other way round on
+ * purpose: the other form has to be kept before the request it is for
+ * arrives, and both are short, which make room by giving way rather than
+ * being refused (delegations.js `put`).
+ *
+ * [keep] keeps one and returns what the fleet answered. The answer here is the
+ * first refusal of what was asked for, or what keeping the last of it said;
+ * nothing beside is kept after a refusal. The same on iOS
+ * (Fleet.keepAskedFirst).
+ */
+internal fun keepAskedFirst(asked: List<JSONObject>, beside: List<JSONObject>, keep: (JSONObject) -> JSONObject): JSONObject? {
+    var said: JSONObject? = null
+    for (d in asked) {
+        val answer = keep(d)
+        if (!answer.optBoolean("ok", false)) return answer
+        said = answer
+    }
+    for (d in beside) runCatching { keep(d) }
+    return said
+}

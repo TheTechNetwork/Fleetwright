@@ -214,8 +214,14 @@ object SigningFleet {
     /**
      * The fleets a grant to every box is made for, one grant each: the fleet
      * alone when every box is at 27 or above; the fleet and null (v1) when any
-     * is older or has not said; null alone with no id or no answer about the
-     * boxes.
+     * is older or has not said, or when the boxes are not known (no list, or
+     * one older than ten minutes); null alone with no id.
+     *
+     * NOT KNOWING THE BOXES IS BOTH WAYS, NOT V1 ALONE. A grant made before
+     * any box was listed, or while /api/hosts did not answer, was made only
+     * without the fleet, and a month's grant made so was refused by every box
+     * pinned to the fleet until it was allowed again. Both ways, each box is
+     * carried the one it reads, whatever the list turns out to say.
      *
      * BOTH WAYS WHILE SOME BOX IS OLDER: made only without the fleet, a grant
      * to every box was refused by every box pinned to the fleet, which takes
@@ -226,8 +232,8 @@ object SigningFleet {
      * same on iOS (SigningFleet.forms).
      */
     fun forms(fleet: String?, boxes: List<Int?>): List<String?> = when {
-        !isFleetId(fleet) || boxes.isEmpty() -> listOf(null)
-        boxes.all { (it ?: 0) >= FIRST_PROTOCOL } -> listOf(fleet)
+        !isFleetId(fleet) -> listOf(null)
+        boxes.isNotEmpty() && boxes.all { (it ?: 0) >= FIRST_PROTOCOL } -> listOf(fleet)
         else -> listOf(fleet, null)
     }
 
