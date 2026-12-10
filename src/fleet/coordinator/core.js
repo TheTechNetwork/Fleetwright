@@ -9551,15 +9551,22 @@ export class CoordinatorCore {
     // coordinator of several is a box below 27: a box at 27 pins the first
     // fleet it is told (host fleet-pin.js). Said when a machine that would
     // otherwise have taken the child was left out for that alone.
+    //
+    // WITHOUT NAMING A CAUSE IT CANNOT KNOW. The phones make a tree's grant
+    // without the fleet whenever they cannot tell that every machine speaks
+    // 27: one is older, or the list of machines was empty, stale or did not
+    // load, or one listed has said nothing. This blamed machines "not yet on
+    // protocol 27" in a fleet of nothing but pinned 27 boxes, whose tree was
+    // started while the list blipped.
     if (pinned) {
       return {
         ok: false,
         error: { code: 'no_machine' },
         text:
           `No machine that could take this child can check the grant its session was started with, so nothing was started. ` +
-          `That grant was made without this fleet, which the app does while any machine speaks below protocol ${FLEET_PROTOCOL}, ` +
-          `and a machine pinned to the fleet takes no grant made that way, so the machines still able to take a child under it are the ones not yet on protocol ${FLEET_PROTOCOL}. ` +
-          `Once they are updated, and both apps, a session’s grant is made for this fleet and every machine can check it.`,
+          `That grant was made without this fleet, which the app does when it cannot tell that every machine speaks protocol ${FLEET_PROTOCOL}: ` +
+          `one is older, or the app had not heard from them all. A machine pinned to the fleet takes no grant made that way. ` +
+          `Start the session again once the app lists every machine at protocol ${FLEET_PROTOCOL}, or remove a machine that is enrolled but gone.`,
       };
     }
     return {
