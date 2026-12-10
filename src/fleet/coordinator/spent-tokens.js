@@ -13,6 +13,12 @@
 // token's hash is kept until the token itself would have expired, and a second
 // presentation is refused by name.
 //
+// "WOULD HAVE EXPIRED" IS WHEN VERIFICATION STOPS TAKING IT, which is a
+// minute after its `exp`: oidc.js allows that much for a clock that is out
+// (CLOCK_TOLERANCE_S). Kept only until `exp`, a spent token was forgotten
+// while it still verified, and could be presented once more in that minute
+// and buy a second credential, or a second operator request.
+//
 // WHAT THIS IS NOT. It is not the OIDC nonce, which binds a token to the
 // sign-in attempt that asked for it and would refuse a captured token even on
 // its FIRST presentation here. That needs both apps and the sign-in page to
@@ -24,6 +30,8 @@
 // THE HASH, NOT THE TOKEN. A token in the state file is a token in a backup,
 // and the point of this store is that a token seen once is worthless — which
 // is only true if seeing the store is not seeing the token.
+
+import { CLOCK_TOLERANCE_S } from './oidc.js';
 
 /**
  * Nothing in this table is worth more than a few kilobytes: sign-in is rate
@@ -40,6 +48,9 @@ const MAX_SPENT = 5000;
  * a year on the token's say-so.
  */
 const MAX_TTL_MS = 24 * 3_600_000;
+
+/** How long past its `exp` a token still verifies (oidc.js), in ms. */
+const TOLERANCE_MS = CLOCK_TOLERANCE_S * 1000;
 
 export class SpentTokens {
   /** @param {{ now?: () => number }} [opts] */
@@ -79,10 +90,11 @@ export class SpentTokens {
       if (oldest === undefined) break;
       this.spent.delete(oldest);
     }
-    const until = Math.min(Number(expiresAt) || this.now(), this.now() + MAX_TTL_MS);
-    // An already-expired token would not have verified, so `until` in the
-    // past means a caller passed nothing; keep it for the maximum window rather
-    // than for no time at all.
+    // Until it stops verifying: its `exp` and the tolerance oidc.js allows.
+    const until = Math.min((Number(expiresAt) || 0) + TOLERANCE_MS, this.now() + MAX_TTL_MS);
+    // A token that far past its `exp` would not have verified, so `until` in
+    // the past means a caller passed nothing; keep it for the maximum window
+    // rather than for no time at all.
     this.spent.set(hash, until > this.now() ? until : this.now() + MAX_TTL_MS);
     return true;
   }
