@@ -140,7 +140,8 @@ async function everyRequest() {
     (p) => p.send([ios(IOS, true), android(ANDROID, true)], { ...asked, category: 'answer.yesno' }), 'binding');
 
   // THE OLD ADDRESS, HANDED ON: what a coordinator from before Round A posts
-  // to /relay/v1/push and /activity, as the old relay forwards it.
+  // to /relay/v1/push and /activity, as the old relay forwards it once its
+  // forwarding is switched on.
   /** @param {string} name @param {string} about @param {string} path @param {any} body */
   const handed = async (name, about, path, body) => {
     const { requests, fetchImpl } = capture();
@@ -148,7 +149,7 @@ async function everyRequest() {
       method: 'POST',
       headers: { authorization: `Bearer ${SENDER}.${SECRET}`, 'content-type': 'application/json' },
       body: JSON.stringify(body),
-    }), { store: /** @type {any} */ ({}), env: {}, fetchImpl, now: () => NOW });
+    }), { store: /** @type {any} */ ({}), env: { FLEETWRIGHT_RELAY_FORWARD_PUSH: '1' }, fetchImpl, now: () => NOW });
     assert.equal(res.status, 200, name);
     const [r] = requests;
     out.set(name, { name: about, transport: 'https', request: { method: 'POST', path: new URL(r.url).pathname, headers: r.headers, body: unsealed(r.body) }, url: r.url });
@@ -252,19 +253,19 @@ test('the client reads every answer the contract allows, through either door', a
     // Over the cap: nothing sent, nothing dead, and the cap said with when it resets.
     warned.length = 0;
     next = { status: 429, headers: { 'retry-after': '1800' }, body: { ok: false, limited: true, limit: 600, resetAt: Date.UTC(2026, 11, 10, 13), error: { code: 'limited', text: 'Over the cap of 600 an hour.' } } };
-    assert.deepEqual(await pusher.send(phones, message), { sent: 0, dead: [] });
+    assert.deepEqual(await pusher.send(phones, message), { sent: 0, dead: [], refused: 'limited' });
     assert.deepEqual(warned, ['push: the relay is limiting this fleet to 600 an hour, until 2026-12-10T13:00:00.000Z']);
 
     // Refused: said with the relay's code and its words.
     warned.length = 0;
     next = { status: 422, body: { ok: false, error: { code: 'app_has_no_apns', text: 'This app has no APNs key here.' } } };
-    assert.deepEqual(await pusher.send(phones, message), { sent: 0, dead: [] });
+    assert.deepEqual(await pusher.send(phones, message), { sent: 0, dead: [], refused: 'app_has_no_apns' });
     assert.match(warned[0], /^push: the relay refused \(app_has_no_apns, (422|binding)\): This app has no APNs key here\.$/);
   }
 
   // A secret the relay does not know is a 401, said, and nothing is dropped.
   warned.length = 0;
   const stranger = relayPusher({ url: PUSH_RELAY_ORIGIN, sender: SENDER, secret: 'X'.repeat(43) }, { fetchImpl, logger, now: () => NOW });
-  assert.deepEqual(await stranger.send(phones, message), { sent: 0, dead: [] });
+  assert.deepEqual(await stranger.send(phones, message), { sent: 0, dead: [], refused: 'unauthorised' });
   assert.match(warned[0], /^push: the relay refused \(unauthorised, 401\)/);
 });

@@ -40,10 +40,24 @@ import { PUSH_RELAY_APP, pushRelayFromEnv } from './relay/client.js';
 
 /**
  * @typedef {object} Pusher
- * @property {(devices: Array<{token: string, platform: string, pushKey?: string}>, message: PushMessage) => Promise<{sent: number, dead: string[]}>} send
- * @property {(tokens: string[], update: ActivityUpdate) => Promise<{sent: number, dead: string[]}>} [activity]
+ * @property {(devices: Array<{token: string, platform: string, pushKey?: string, wire?: Wire}>, message: PushMessage) => Promise<Sent>} send
+ *   A device that arrives with its `wire` already made is sent exactly that:
+ *   the old push relay's case (src/fleet/relay/relay.js), where the
+ *   coordinator that owns the phone sealed it, and the relay must not see
+ *   what it sealed. Kept until the old relay forwards to push-apn-relay.
+ * @property {(tokens: string[], update: ActivityUpdate) => Promise<Sent>} [activity]
  *   A Live Activity update, iOS only. Optional: a sender without it simply has
  *   no Live Activities, and the notification at the end still arrives.
+ */
+
+/**
+ * What a sender did. `refused` is set only by push-apn-relay's sender
+ * (relayPusher), when the relay turned some of it away and nothing else sent
+ * it: its code (`limited`, `unauthorised`, `app_has_no_apns`, … or
+ * `unreachable`), so whoever asked can be told the relay refused rather than
+ * that nothing is configured.
+ *
+ * @typedef {{ sent: number, dead: string[], refused?: string }} Sent
  */
 
 /**
@@ -314,7 +328,7 @@ export function fcmPusher(serviceAccount, { logger, fetchImpl, now = () => Date.
         // notifications all stop because one phone has a bad row is the wrong
         // failure mode for the thing the trust argument rests on (#351).
         try {
-          const wire = await envelopeFor(device, message, { now });
+          const wire = device.wire ?? (await envelopeFor(device, message, { now }));
           const payload = { message: { token: device.token, ...fcmMessage(wire, message) } };
           const res = await doFetch(url, {
             method: 'POST',
@@ -509,7 +523,7 @@ export function apnsPusher(config, { deliver, logger, now = () => Date.now() } =
         // notifications all stop because one phone has a bad row is the wrong
         // failure mode for the thing the trust argument rests on (#351).
         try {
-          const wire = await envelopeFor(device, message, { now });
+          const wire = device.wire ?? (await envelopeFor(device, message, { now }));
           const { headers, payload } = apnsAlert(wire, message, now());
           const res = await send(device.token, JSON.stringify(payload), { authorization, 'apns-topic': config.bundleId, ...headers });
 
@@ -694,10 +708,76 @@ export function relayActivityItems(tokens, update, nowMs) {
 
 /**
  * The push relay's door: its service binding, or its address and this
- * coordinator's sender id and secret.
+ * coordinator's sender id and secret. `legacy` is the old relay on our
+ * coordinator's address, which a fleet registered there reaches with only the
+ * old names set (relay/client.js): it is spoken to as it always was, so it
+ * delivers as before until it forwards to push-apn-relay, and translates
+ * what it is sent once it does.
  *
- * @typedef {{ binding: { push: (body: unknown) => Promise<any> } } | { url: string, sender: string, secret: string }} RelayDoor
+ * @typedef {{ binding: { push: (body: unknown) => Promise<any> } } | { url: string, sender: string, secret: string, legacy?: boolean }} RelayDoor
  */
+
+/**
+ * push-apn-relay's limits on one request and one item (its src/limits.js and
+ * src/validate.js, and contract v1). A request over any of them is refused
+ * WHOLE, so they are kept here, before anything is sent: a page never holds
+ * more than the relay takes, and one item the relay would refuse is left out,
+ * said, rather than taking every other phone's notification with it (#351).
+ */
+export const RELAY_LIMITS = Object.freeze({
+  items: 100,
+  /** The body, in bytes; this much is kept back for `{ app, items }` around the items. */
+  body: 64 * 1024 - 256,
+  token: 400,
+  apnsPayload: 4096,
+});
+
+/**
+ * Why push-apn-relay would refuse this item, in words that quote none of it,
+ * or null. An `apns-collapse-id` it would refuse is not a reason: it is taken
+ * off and the notification goes without it, because losing the collapse is
+ * better than losing the notification.
+ *
+ * @param {any} item  relayItem's answer, changed in place for the collapse id
+ * @returns {string|null}
+ */
+function relayItemProblem(item) {
+  if (item.token.length > RELAY_LIMITS.token) return `its token is ${item.token.length} characters and the relay takes ${RELAY_LIMITS.token}`;
+  const headers = item.apns?.headers;
+  if (headers?.['apns-collapse-id'] !== undefined && !/^[\x20-\x7e]{1,64}$/.test(headers['apns-collapse-id'])) delete headers['apns-collapse-id'];
+  if (item.apns && new TextEncoder().encode(JSON.stringify(item.apns.payload)).byteLength > RELAY_LIMITS.apnsPayload) {
+    return `its payload is over Apple's ${RELAY_LIMITS.apnsPayload} bytes`;
+  }
+  return null;
+}
+
+/**
+ * Entries in pages the relay takes: at most RELAY_LIMITS.items each, and at
+ * most RELAY_LIMITS.body bytes of items.
+ *
+ * @template T
+ * @param {T[]} entries @param {(e: T) => unknown} itemOf
+ * @returns {T[][]}
+ */
+function pages(entries, itemOf) {
+  /** @type {T[][]} */
+  const out = [];
+  /** @type {T[]} */
+  let page = [];
+  let bytes = 0;
+  for (const e of entries) {
+    const size = new TextEncoder().encode(JSON.stringify(itemOf(e))).byteLength + 1;
+    if (page.length && (page.length === RELAY_LIMITS.items || bytes + size > RELAY_LIMITS.body)) {
+      out.push(page);
+      page = [];
+      bytes = 0;
+    }
+    page.push(e);
+    bytes += size;
+  }
+  if (page.length) out.push(page);
+  return out;
+}
 
 /**
  * Through push-apn-relay (contract v1, contracts/push-apn-relay/v1.json):
@@ -709,21 +789,36 @@ export function relayActivityItems(tokens, update, nowMs) {
  * relay is sent for a phone without a key is what Apple or Google would be
  * sent anyway. The relay holds the credentials and nothing about Fleetwright.
  *
- * A FLEET OVER THE RELAY'S CAP IS TOLD, and this says so in the log with the
- * cap and when it resets: a refusal that looked like a delivery failure is
- * one nobody could act on.
+ * PAGED. The relay refuses a request of more than 100 items, or 64 KiB, whole,
+ * and a fleet holds up to 150 phones, so a notification to all of them is
+ * sent in pages and the answers added up.
+ *
+ * A REFUSAL IS SAID, AND RETURNED. Over a cap, the cap and when it resets go to
+ * the log; any other refusal, its code and the relay's words. Either way the
+ * code comes back as `refused`, so a test notification can say the relay
+ * refused it (core.js, testPush) instead of that nothing is configured. With a
+ * `fallback`, the coordinator's own credentials, a page refused for any
+ * reason but its cap, or a relay that cannot be reached, is sent with those
+ * instead, and the log says so: a relay that stopped taking our notifications
+ * must not stop the notifications while the old way to send them still exists.
  *
  * @param {RelayDoor} relay
- * @param {{ logger?: { info: Function, warn: Function }, fetchImpl?: typeof fetch, now?: () => number }} [opts]
+ * @param {{ logger?: { info: Function, warn: Function }, fetchImpl?: typeof fetch, now?: () => number, fallback?: Pusher }} [opts]
  * @returns {Pusher}
  */
-export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now() } = {}) {
+export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), fallback } = {}) {
   const log = logger || { info() {}, warn() {} };
   const doFetch = fetchImpl || globalThis.fetch;
+  const legacy = 'url' in relay && relay.legacy === true;
 
-  /** @param {any[]} items */
-  async function deliver(items) {
-    const body = { app: PUSH_RELAY_APP, items };
+  /**
+   * One request, and what it came to.
+   *
+   * @param {'/push'|'/activity'} path  the old relay's path; push-apn-relay has only /push
+   * @param {unknown} body
+   * @returns {Promise<Sent>}
+   */
+  async function post(path, body) {
     /** @type {any} */
     let answer;
     let status = 0;
@@ -735,7 +830,7 @@ export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now() }
         // Worker can set them.
         answer = await relay.binding.push(body);
       } else {
-        const res = await doFetch(`${relay.url}/v1/push`, {
+        const res = await doFetch(`${relay.url}/v1${legacy ? path : '/push'}`, {
           method: 'POST',
           headers: { authorization: `Bearer ${relay.sender}.${relay.secret}`, 'content-type': 'application/json' },
           body: JSON.stringify(body),
@@ -745,38 +840,95 @@ export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now() }
       }
     } catch (err) {
       log.warn(`push: the relay could not be reached — ${err instanceof Error ? err.message : String(err)}`);
-      return { sent: 0, dead: [] };
+      return { sent: 0, dead: [], refused: 'unreachable' };
     }
     if (answer?.ok === true) return { sent: Number(answer.sent) || 0, dead: Array.isArray(answer.dead) ? answer.dead.map(String) : [] };
     if (answer?.limited) {
       log.warn(`push: the relay is limiting this fleet to ${answer.limit ?? 'its cap'} an hour, until ${answer.resetAt ? new Date(answer.resetAt).toISOString() : 'the hour turns'}`);
-    } else {
-      const said = answer?.error?.text ?? answer?.text ?? '';
-      const code = answer?.error?.code ? `${answer.error.code}, ` : '';
-      log.warn(`push: the relay refused (${code}${status || 'binding'}): ${String(said).slice(0, 200)}`);
+      return { sent: 0, dead: [], refused: 'limited' };
     }
-    return { sent: 0, dead: [] };
+    // The old relay answers a refusal in a sentence and a status; push-apn-relay
+    // with a code as well.
+    const code = typeof answer?.error?.code === 'string' ? answer.error.code : status === 401 ? 'unauthorised' : `http_${status || 'unknown'}`;
+    const said = answer?.error?.text ?? answer?.text ?? '';
+    log.warn(`push: the relay refused (${code}, ${status || 'binding'}): ${String(said).slice(0, 200)}`);
+    return { sent: 0, dead: [], refused: code };
+  }
+
+  /**
+   * Pages of the same request, added up, each refused page handed to the
+   * fallback when there is one.
+   *
+   * @template T
+   * @param {T[][]} paged
+   * @param {(page: T[]) => Promise<Sent>} viaRelay
+   * @param {(page: T[]) => Promise<Sent>|null} viaFallback  null when there is none
+   * @returns {Promise<Sent>}
+   */
+  async function each(paged, viaRelay, viaFallback) {
+    /** @type {Sent} */
+    const total = { sent: 0, dead: [] };
+    for (const page of paged) {
+      let r = await viaRelay(page);
+      if (r.refused && r.refused !== 'limited') {
+        const instead = viaFallback(page);
+        if (instead) {
+          log.warn(`push: sent with this coordinator's own credentials instead, because the relay refused (${r.refused})`);
+          r = await instead;
+        }
+      }
+      total.sent += r.sent;
+      total.dead.push(...r.dead);
+      if (r.refused && !total.refused) total.refused = r.refused;
+    }
+    return total;
   }
 
   return {
     async send(devices, message) {
       if (!devices.length) return { sent: 0, dead: [] };
-      /** @type {any[]} */
-      const items = [];
+      /** @type {{ device: typeof devices[number], item: any }[]} */
+      const entries = [];
       for (const device of devices) {
         // One device's bad key costs that device, as in the senders above.
         try {
-          items.push(relayItem(device, await envelopeFor(device, message, { now }), message, now()));
+          const wire = await envelopeFor(device, message, { now });
+          const item = legacy ? { token: device.token, platform: device.platform, wire } : relayItem(device, wire, message, now());
+          const problem = legacy ? (device.token.length > RELAY_LIMITS.token ? `its token is ${device.token.length} characters and the relay takes ${RELAY_LIMITS.token}` : null) : relayItemProblem(item);
+          if (problem) {
+            log.warn(`push: a ${device.platform} device was left out, because ${problem}`);
+            continue;
+          }
+          entries.push({ device, item });
         } catch (err) {
           log.warn(`push: a ${device.platform} device was skipped — ${err instanceof Error ? err.message : String(err)}`);
         }
       }
-      if (!items.length) return { sent: 0, dead: [] };
-      return deliver(items);
+      if (!entries.length) return { sent: 0, dead: [] };
+      return each(
+        pages(entries, (e) => e.item),
+        (page) => post('/push', legacy
+          ? {
+            items: page.map((e) => e.item),
+            ...(message.category ? { category: message.category } : {}),
+            ...(message.drawnByApp ? { drawnByApp: true } : {}),
+            ...(message.wake ? { wake: true } : {}),
+          }
+          : { app: PUSH_RELAY_APP, items: page.map((e) => e.item) }),
+        (page) => (fallback ? fallback.send(page.map((e) => e.device), message) : null),
+      );
     },
     async activity(tokens, update) {
       if (!tokens.length) return { sent: 0, dead: [] };
-      return deliver(relayActivityItems(tokens, update, now()));
+      const fine = tokens.filter((t) => t.length <= RELAY_LIMITS.token);
+      if (fine.length < tokens.length) log.warn(`push: ${tokens.length - fine.length} live activity token(s) left out, longer than the relay takes`);
+      const items = relayActivityItems(fine, update, now());
+      const entries = fine.map((token, i) => ({ token, item: items[i] }));
+      return each(
+        pages(entries, (e) => e.item),
+        (page) => post('/activity', legacy ? { tokens: page.map((e) => e.token), update } : { app: PUSH_RELAY_APP, items: page.map((e) => e.item) }),
+        (page) => (fallback?.activity ? fallback.activity(page.map((e) => e.token), update) : null),
+      );
     },
   };
 }
@@ -823,16 +975,20 @@ export function pusherFromEnv(env, logger, opts = {}) {
     return logPusher(logger);
   }
 
-  // OURS: a service binding to push-apn-relay's `Sender` entrypoint, whose
-  // props say which sender this is. Only a Worker has bindings.
-  const binding = env.PUSH;
-  if (binding && (typeof binding === 'object' || typeof binding === 'function')) {
-    logger.info('push: through push-apn-relay, by its service binding');
-    return relayPusher({ binding }, { logger });
-  }
-
   const apns = apnsFromEnv(env, logger, apnsDeliver);
   const fcm = fcmFromEnv(env, logger);
+
+  // OURS: a service binding to push-apn-relay's `Sender` entrypoint, whose
+  // props say which sender this is. Only a Worker has bindings. While this
+  // coordinator still holds credentials of its own, they are the fallback for
+  // anything the relay refuses other than its cap, so a relay that stopped
+  // taking our notifications is said in the log and costs nobody one.
+  const binding = env.PUSH;
+  if (binding && (typeof binding === 'object' || typeof binding === 'function')) {
+    const own = apns || fcm ? routingPusher({ ios: apns ?? logPusher(logger), other: fcm ?? logPusher(logger), logger }) : undefined;
+    logger.info(`push: through push-apn-relay, by its service binding${own ? ', with this coordinator\'s own credentials for what it refuses' : ''}`);
+    return relayPusher({ binding }, { logger, ...(own ? { fallback: own } : {}) });
+  }
 
   if (apns && fcm) {
     logger.info('push: APNs for iOS, FCM for everything else');
@@ -847,7 +1003,7 @@ export function pusherFromEnv(env, logger, opts = {}) {
 
   // THROUGH THE RELAY, for a coordinator with no credentials of its own,
   // which is every one that is not ours (relay/client.js says what to set).
-  const relay = pushRelayFromEnv(env);
+  const relay = pushRelayFromEnv(env, logger);
   if (relay) {
     logger.info(`push: through the relay at ${relay.url}`);
     return relayPusher(relay, { logger });

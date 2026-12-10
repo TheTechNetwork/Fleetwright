@@ -1,8 +1,9 @@
-// The sign-in relay's Worker (`fleetwright-auth` in the docs), for
-// coordinators that are not ours: the GitHub OAuth callback, and the old push
-// paths handed on to push-apn-relay until the old address is retired. What it
-// answers and what it keeps is in src/fleet/relay/relay.js and
-// docs/relay-terms.md; this file is only the Worker around it.
+// The relays' Worker on our coordinator's address: the GitHub OAuth callback
+// (`fleetwright-auth` in the docs), and the push relay for coordinators that
+// registered here, which delivers until FLEETWRIGHT_RELAY_FORWARD_PUSH is set
+// and then hands the push paths on to push-apn-relay. What it answers and
+// what it keeps is in src/fleet/relay/relay.js and docs/relay-terms.md; this
+// file is only the Worker around it.
 //
 //   cd worker && npx wrangler deploy --config wrangler.relay.toml
 //

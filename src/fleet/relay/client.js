@@ -26,18 +26,20 @@
 // THE OLD NAMES STILL WORK FOR PUSH until the old address is retired. A fleet
 // registered with the relay on fleet.thetech.network has FLEETWRIGHT_RELAY_URL,
 // _FLEET and _SECRET, and its registration was copied to push-apn-relay with
-// the same id and the same secret's hash (scripts/relay-import.mjs). So the
-// fleet id is a sender id and its secret is that sender's secret, read when
-// the new names are not set, and a self-hoster changes the URL and nothing
-// else:
+// the same id and the same secret's hash (scripts/relay-import.mjs, run
+// before the old relay starts forwarding). So the fleet id is a sender id and
+// its secret is that sender's secret, read when the new names are not set,
+// and once the import is done a self-hoster changes the URL and nothing else:
 //
 //   FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group, with the old
 //   _FLEET and _SECRET kept as they are. Not FLEETWRIGHT_RELAY_URL, which is
 //   the sign-in relay's address as well and stays where it is.
 //
 // A coordinator that changes nothing keeps working too: with only the old
-// names, a notification goes to <FLEETWRIGHT_RELAY_URL>/relay/v1/push, which
-// the old relay now hands on to push-apn-relay (relay.js, `proxyPush`).
+// names, a notification goes to <FLEETWRIGHT_RELAY_URL>/relay/v1/push in the
+// old relay's own words, as before. The old relay delivers it itself until
+// the registrations are copied and its forwarding is switched on, and then
+// translates it and hands it on to push-apn-relay (relay.js, `proxyPush`).
 //
 // The sign-in relay needs one more, unchanged:
 //
@@ -61,24 +63,47 @@ export const PUSH_RELAY_APP = 'fleetwright';
 
 /**
  * The push relay over HTTPS in this environment, or null when there is none.
- * `url` is the base the contract's paths go under (`${url}/v1/push`).
+ * `url` is the base the contract's paths go under (`${url}/v1/push`), and
+ * `legacy` says it is the old relay on our coordinator's address, spoken to
+ * in its own words (push.js, relayPusher).
+ *
+ * THE SENDER AND ITS SECRET ARE A PAIR, taken from one set of names: the new
+ * pair when either new name is set, the old pair otherwise. Mixed, a new
+ * sender with an old fleet's secret was a 401 on every notification with
+ * nothing in the log to say why.
+ *
+ * A URL THAT IS SET AND IS NOT ONE IS SAID, and nothing is chosen instead:
+ * whoever set FLEETWRIGHT_PUSH_RELAY_URL meant it, and quietly sending
+ * somewhere else would be a guess.
  *
  * @param {Record<string, unknown>} env
- * @returns {{ url: string, sender: string, secret: string }|null}
+ * @param {{ warn: Function }} [logger]
+ * @returns {{ url: string, sender: string, secret: string, legacy: boolean }|null}
  */
-export function pushRelayFromEnv(env) {
-  const sender = text(env.FLEETWRIGHT_PUSH_RELAY_SENDER) || text(env.FLEETWRIGHT_RELAY_FLEET);
-  const secret = text(env.FLEETWRIGHT_PUSH_RELAY_SECRET) || text(env.FLEETWRIGHT_RELAY_SECRET);
-  if (!sender || !secret) return null;
-  const url = origin(env.FLEETWRIGHT_PUSH_RELAY_URL);
-  if (url) return { url, sender, secret };
-  // THE OLD ADDRESS, through the old relay's hand-on. Its paths were under
-  // /relay, so the contract's /v1/push lands on /relay/v1/push there. The new
-  // relay's own address under the old name is taken as it is: a fleet that
-  // pointed FLEETWRIGHT_RELAY_URL straight at push-apn-relay meant that.
+export function pushRelayFromEnv(env, logger) {
+  const warn = (/** @type {string} */ m) => logger?.warn(`push: ${m}`);
+  const fresh = text(env.FLEETWRIGHT_PUSH_RELAY_SENDER) || text(env.FLEETWRIGHT_PUSH_RELAY_SECRET);
+  const sender = fresh ? text(env.FLEETWRIGHT_PUSH_RELAY_SENDER) : text(env.FLEETWRIGHT_RELAY_FLEET);
+  const secret = fresh ? text(env.FLEETWRIGHT_PUSH_RELAY_SECRET) : text(env.FLEETWRIGHT_RELAY_SECRET);
+  if (!sender || !secret) {
+    if (fresh) warn('FLEETWRIGHT_PUSH_RELAY_SENDER and FLEETWRIGHT_PUSH_RELAY_SECRET go together, and one of them is not set. Not sending through the relay.');
+    return null;
+  }
+  if (text(env.FLEETWRIGHT_PUSH_RELAY_URL)) {
+    const url = origin(env.FLEETWRIGHT_PUSH_RELAY_URL);
+    if (!url) warn('FLEETWRIGHT_PUSH_RELAY_URL is not an https origin, such as https://push.consultinc.group. Not sending through the relay.');
+    return url ? { url, sender, secret, legacy: false } : null;
+  }
+  // THE OLD ADDRESS, spoken to as it always was: its paths are under /relay,
+  // and it delivers what it is sent until it forwards to push-apn-relay. The
+  // new relay's own address under the old name is taken as it is: a fleet
+  // that pointed FLEETWRIGHT_RELAY_URL straight at push-apn-relay meant that.
   const old = origin(env.FLEETWRIGHT_RELAY_URL);
-  if (!old) return null;
-  return { url: old === PUSH_RELAY_ORIGIN ? old : `${old}/relay`, sender, secret };
+  if (!old) {
+    if (text(env.FLEETWRIGHT_RELAY_URL)) warn('FLEETWRIGHT_RELAY_URL is not an https origin. Not sending through the relay.');
+    return null;
+  }
+  return old === PUSH_RELAY_ORIGIN ? { url: old, sender, secret, legacy: false } : { url: `${old}/relay`, sender, secret, legacy: true };
 }
 
 /**

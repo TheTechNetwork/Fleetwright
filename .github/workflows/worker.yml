@@ -714,10 +714,17 @@ jobs:
       # side effect.
       #
       # Its one route is <the fleet's hostname>/relay/*, in a copy of its
-      # config the way the minter's route is, and its one secret is the App's
-      # client secret the coordinator already has. NO PUSH CREDENTIALS: since
-      # Round A it delivers nothing, and hands the old push paths on to
-      # push-apn-relay, which holds those in its own repository.
+      # config the way the minter's route is, and its secrets are the App's
+      # client secret and, while it still delivers notifications itself, the
+      # push credentials the coordinator already has.
+      #
+      # IT DELIVERS UNTIL IT IS TOLD TO FORWARD. The repository variable
+      # FLEETWRIGHT_RELAY_FORWARD_PUSH, set to 1 by the owner only after the
+      # fleets' registrations are copied to push-apn-relay
+      # (scripts/relay-import.mjs, run, then run again just before), makes it
+      # hand /relay/v1/push and /activity on to push-apn-relay instead
+      # (src/fleet/relay/relay.js). Unset, nothing about push changes for a
+      # fleet registered here. The order is in docs/push.md.
       # A step of its own, so a relay that fails to deploy is said by name and
       # does not take the coordinator's deploy with it.
       - name: Deploy the relays
@@ -728,6 +735,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_CONFIG: ${{ vars.WRANGLER_CONFIG }}
           MINT_CLIENT_ID: ${{ vars.FLEETWRIGHT_GITHUB_CLIENT_ID }}
+          FORWARD_PUSH: ${{ vars.FLEETWRIGHT_RELAY_FORWARD_PUSH }}
+          FLEETWRIGHT_FCM_SERVICE_ACCOUNT: ${{ secrets.FLEETWRIGHT_FCM_SERVICE_ACCOUNT }}
+          FLEETWRIGHT_APNS_KEY: ${{ secrets.FLEETWRIGHT_APNS_KEY }}
+          FLEETWRIGHT_APNS_KEY_ID: ${{ secrets.FLEETWRIGHT_APNS_KEY_ID }}
+          FLEETWRIGHT_APNS_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           FLEETWRIGHT_GITHUB_CLIENT_SECRET: ${{ secrets.FLEETWRIGHT_GITHUB_CLIENT_SECRET }}
         run: |
           set -u
@@ -755,9 +767,13 @@ jobs:
           client_id=${MINT_CLIENT_ID:-$(sed -n 's/^FLEETWRIGHT_GITHUB_CLIENT_ID *= *"\(.*\)"/\1/p' "$config" | head -1)}
           vars=()
           [ -n "$client_id" ] && vars+=(--var "FLEETWRIGHT_GITHUB_CLIENT_ID:$client_id")
+          if [ "${FORWARD_PUSH:-}" = "1" ]; then
+            vars+=(--var "FLEETWRIGHT_RELAY_FORWARD_PUSH:1")
+            echo "::notice::The relay hands /relay/v1/push and /activity on to push-apn-relay (FLEETWRIGHT_RELAY_FORWARD_PUSH=1)."
+          fi
           npx wrangler deploy --config "$routed" ${vars[@]+"${vars[@]}"}
           missing=""
-          for name in FLEETWRIGHT_GITHUB_CLIENT_SECRET; do
+          for name in FLEETWRIGHT_FCM_SERVICE_ACCOUNT FLEETWRIGHT_APNS_KEY FLEETWRIGHT_APNS_KEY_ID FLEETWRIGHT_APNS_TEAM_ID FLEETWRIGHT_GITHUB_CLIENT_SECRET; do
             value="$(printenv "$name" || true)"
             if [ -z "$value" ]; then missing="$missing $name"; continue; fi
             printf '%s' "$value" | npx wrangler secret put "$name" --config "$routed"

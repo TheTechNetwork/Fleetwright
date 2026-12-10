@@ -15,10 +15,24 @@
 // `s:<fleet id> = { app: "fleetwright", secret: <the same hash> }`, through
 // its import route.
 //
-// BOTH ENDS ARE TEMPORARY AND OFF UNTIL THEIR KEY EXISTS: RELAY_EXPORT_KEY as
-// a secret on the fleetwright-relay Worker, RELAY_IMPORT_KEY on
-// push-apn-relay's. Set both for the run, delete both after it. A run twice
-// writes the same rows twice, so a run cut short is run again.
+// BOTH ENDS ARE TEMPORARY AND OPEN FOR AN HOUR: RELAY_EXPORT_KEY and
+// RELAY_EXPORT_OPENED_AT (ms since the epoch, `date +%s000`) as secrets on the
+// fleetwright-relay Worker, RELAY_IMPORT_KEY and its own opening time on
+// push-apn-relay's (its import workflow sets those). Each closes itself an
+// hour after it was opened; delete them after.
+//
+// SAFE TO RUN AGAIN, AND RUN TWICE. The export only reads, and push-apn-relay
+// keeps a sender it already has (`kept` in its answer), so a second run adds
+// only the fleets registered since the first. The order (docs/push.md):
+//
+//   1. push-apn-relay deployed;
+//   2. this repository's coordinator and relay deployed, forwarding off, so
+//      the old relay still delivers and the export is there;
+//   3. this script;
+//   4. this script again, just before the next step, for late registrations;
+//   5. the repository variable FLEETWRIGHT_RELAY_FORWARD_PUSH=1 and a deploy,
+//      after which the old relay hands push on and registers no push-only
+//      fleet.
 //
 // THE IMPORT ROUTE IS push-apn-relay's AND NOT IN ITS PUBLIC CONTRACT, being
 // temporary: `POST /v1/import` with `Authorization: Bearer <RELAY_IMPORT_KEY>`
@@ -72,4 +86,4 @@ for (;;) {
   after = String(got.next);
 }
 console.log(`${imported} of ${read} fleets imported as senders of the Fleetwright app.`);
-console.log('Now delete RELAY_EXPORT_KEY from the fleetwright-relay Worker and RELAY_IMPORT_KEY from push-apn-relay.');
+console.log('Run it once more just before forwarding is switched on, then delete RELAY_EXPORT_KEY and RELAY_EXPORT_OPENED_AT from the fleetwright-relay Worker and close push-apn-relay\'s import.');

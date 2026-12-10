@@ -99,7 +99,7 @@ test('a phone whose key cannot be sealed to, or a relay that cannot be reached, 
   assert.deepEqual(bodies[0].items.map((/** @type {any} */ i) => i.token), ['a1'.repeat(32), 'android-token']);
   assert.match(warned[0], /^push: a ios device was skipped/);
   down = true;
-  assert.deepEqual(await pusher.send(phones.slice(0, 1), { title: 't', body: 'b' }), { sent: 0, dead: [] });
+  assert.deepEqual(await pusher.send(phones.slice(0, 1), { title: 't', body: 'b' }), { sent: 0, dead: [], refused: 'unreachable' });
   assert.equal(warned[1], 'push: the relay could not be reached — Service binding target is unavailable');
 });
 
@@ -116,9 +116,13 @@ test('our coordinator sends through the relay’s binding, then its own credenti
   const bound = [];
   const PUSH = { push: async (/** @type {any} */ body) => (bound.push(body), { ok: true, sent: 1, dead: [] }) };
   const pusher = pusherFromEnv({ FLEETWRIGHT_PUSH: '1', PUSH, ...own, ...https }, logger);
-  assert.deepEqual(said, ['push: through push-apn-relay, by its service binding']);
+  assert.equal(said.at(-1), 'push: through push-apn-relay, by its service binding, with this coordinator\'s own credentials for what it refuses');
   assert.deepEqual(await pusher.send([{ token: 'a1'.repeat(32), platform: 'ios' }], { title: 't', body: 'b' }), { sent: 1, dead: [] });
   assert.equal(bound[0].app, 'fleetwright');
+  // With nothing of its own to fall back on, it says so by saying nothing of it.
+  said.length = 0;
+  pusherFromEnv({ FLEETWRIGHT_PUSH: '1', PUSH }, logger);
+  assert.deepEqual(said, ['push: through push-apn-relay, by its service binding']);
   // And still only when push is switched on.
   said.length = 0;
   pusherFromEnv({ PUSH }, logger);
@@ -137,19 +141,150 @@ test('our coordinator sends through the relay’s binding, then its own credenti
 
 test('a fleet registered before Round A keeps notifying whether it changes only the address or nothing', () => {
   const old = { FLEETWRIGHT_RELAY_URL: 'https://fleet.thetech.network', FLEETWRIGHT_RELAY_FLEET: 'F'.repeat(22), FLEETWRIGHT_RELAY_SECRET: 'S'.repeat(43) };
-  // NOTHING CHANGED: the old address, where the old relay hands it on.
-  assert.deepEqual(pushRelayFromEnv(old), { url: 'https://fleet.thetech.network/relay', sender: 'F'.repeat(22), secret: 'S'.repeat(43) });
-  // THE ADDRESS CHANGED, the id and secret kept: they were copied to
+  // NOTHING CHANGED: the old address, spoken to in its own words.
+  assert.deepEqual(pushRelayFromEnv(old), { url: 'https://fleet.thetech.network/relay', sender: 'F'.repeat(22), secret: 'S'.repeat(43), legacy: true });
+  // THE ADDRESS CHANGED, the id and secret kept: they are copied to
   // push-apn-relay as a sender, and the sign-in relay keeps the old address.
   assert.deepEqual(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_URL: 'https://push.consultinc.group' }),
-    { url: 'https://push.consultinc.group', sender: 'F'.repeat(22), secret: 'S'.repeat(43) });
+    { url: 'https://push.consultinc.group', sender: 'F'.repeat(22), secret: 'S'.repeat(43), legacy: false });
   // Or the old name pointed straight at the new relay, which is meant as said.
-  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_RELAY_URL: 'https://push.consultinc.group' })?.url, 'https://push.consultinc.group');
-  // A sender of its own wins over the old fleet's.
-  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_SENDER: 'new-sender', FLEETWRIGHT_PUSH_RELAY_SECRET: 'new-secret' })?.sender, 'new-sender');
+  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_RELAY_URL: 'https://push.consultinc.group' })?.legacy, false);
+  // A sender of its own wins over the old fleet's, as a pair.
+  assert.deepEqual(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_SENDER: 'new-sender', FLEETWRIGHT_PUSH_RELAY_SECRET: 'new-secret' }),
+    { url: 'https://fleet.thetech.network/relay', sender: 'new-sender', secret: 'new-secret', legacy: true });
   // A relay over plain HTTP is no relay: the secret would cross in the clear.
   assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_RELAY_URL: 'http://fleet.thetech.network' }), null);
-  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_RELAY_URL: '', FLEETWRIGHT_PUSH_RELAY_URL: 'http://push.consultinc.group' }), null);
+});
+
+test('half a new sender, or a push relay address that is not one, is said and sends nowhere', () => {
+  // Mixed with the old fleet's other half, a new sender went out with an old
+  // secret and was refused on every notification; a mistyped address fell
+  // back to the old one without a word.
+  const old = { FLEETWRIGHT_RELAY_URL: 'https://fleet.thetech.network', FLEETWRIGHT_RELAY_FLEET: 'F'.repeat(22), FLEETWRIGHT_RELAY_SECRET: 'S'.repeat(43) };
+  /** @type {string[]} */
+  const warned = [];
+  const logger = { warn: (/** @type {string} */ m) => void warned.push(m) };
+  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_SENDER: 'new-sender' }, logger), null);
+  assert.match(warned[0], /FLEETWRIGHT_PUSH_RELAY_SENDER and FLEETWRIGHT_PUSH_RELAY_SECRET go together/);
+  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_URL: 'push.consultinc.group' }, logger), null);
+  assert.match(warned[1], /FLEETWRIGHT_PUSH_RELAY_URL is not an https origin/);
+});
+
+test('a coordinator with only the old names notifies as before while the old relay delivers, and the same once it forwards', async () => {
+  // The whole path, the coordinator's half and the old relay's, in both of
+  // the old relay's states: what this coordinator sends there has to be what
+  // that relay delivers, and what it hands on.
+  const env = { FLEETWRIGHT_PUSH: '1', FLEETWRIGHT_RELAY_URL: 'https://fleet.example', FLEETWRIGHT_RELAY_FLEET: '', FLEETWRIGHT_RELAY_SECRET: '' };
+  const store = memory();
+  /** @type {any[]} */
+  const delivered = [];
+  /** @type {any[]} */
+  const forwarded = [];
+  const relayEnv = /** @type {Record<string, string>} */ ({});
+  const relayDeps = {
+    store,
+    env: relayEnv,
+    pusher: { async send(/** @type {any[]} */ devices, /** @type {any} */ message) { delivered.push({ devices, message }); return { sent: devices.length, dead: [] }; } },
+    fetchImpl: /** @type {any} */ (async (/** @type {string} */ url, /** @type {any} */ init) => {
+      forwarded.push({ url: String(url), body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({ ok: true, sent: 1, dead: [] }), { status: 200 });
+    }),
+  };
+  const { fleet, secret } = await (await answerRelay(new Request('https://fleet.example/relay/v1/fleets', { method: 'POST', body: '{}' }), relayDeps)).json();
+  const coordinatorFetch = /** @type {any} */ (async (/** @type {string} */ url, /** @type {any} */ init) => answerRelay(new Request(String(url), init), relayDeps));
+  const pusher = relayPusher(/** @type {any} */ (pushRelayFromEnv({ ...env, FLEETWRIGHT_RELAY_FLEET: fleet, FLEETWRIGHT_RELAY_SECRET: secret })), { fetchImpl: coordinatorFetch });
+  const phone = [{ token: 'a1'.repeat(32), platform: 'ios' }];
+  const message = { title: 'build-server', body: 'Allow it?', category: 'answer.yesno' };
+
+  assert.deepEqual(await pusher.send(phone, message), { sent: 1, dead: [] });
+  assert.equal(delivered.length, 1, 'the old relay did not deliver it');
+  assert.equal(delivered[0].message.category, 'answer.yesno');
+  assert.equal(forwarded.length, 0);
+
+  relayEnv.FLEETWRIGHT_RELAY_FORWARD_PUSH = '1';
+  assert.deepEqual(await pusher.send(phone, message), { sent: 1, dead: [] });
+  assert.equal(delivered.length, 1);
+  assert.equal(forwarded[0].url, 'https://push.consultinc.group/v1/push');
+  assert.equal(forwarded[0].body.items[0].apns.payload.aps.category, 'answer.yesno');
+});
+
+test('a fleet of more phones than the relay takes in one request is sent in pages, all of them', async () => {
+  // The relay refuses more than 100 items, or 64 KiB, whole, and a fleet
+  // holds up to 150 phones: in one request, a notification to all of them
+  // reached none.
+  const phone = await keypair();
+  /** @type {any[]} */
+  const bodies = [];
+  const binding = { push: async (/** @type {any} */ body) => {
+    bodies.push(body);
+    if (body.items.length > 100 || new TextEncoder().encode(JSON.stringify(body)).byteLength > 64 * 1024) return { ok: false, error: { code: 'invalid_request', text: 'too many' } };
+    return { ok: true, sent: body.items.length, dead: [body.items[0].token] };
+  } };
+  const devices = Array.from({ length: 150 }, (_, i) => ({ token: `${i}`.padStart(64, '0'), platform: i % 2 ? 'ios' : 'android', pushKey: phone.publicKey }));
+  const r = await relayPusher({ binding }).send(devices, { title: 'pve-2', body: 'is not answering' });
+  assert.equal(r.sent, 150);
+  assert.ok(bodies.length >= 2, 'sent in one request');
+  assert.equal(r.dead.length, bodies.length, 'the dead tokens of a page were lost');
+  assert.deepEqual(bodies.flatMap((b) => b.items.map((/** @type {any} */ i) => i.token)), devices.map((d) => d.token));
+});
+
+test('a phone the relay would refuse is left out, said without its token, and the rest are sent', async () => {
+  // One item the relay refuses refuses the request it is in, so one phone
+  // with a token past the relay's 400 characters silenced every phone sent
+  // with it (#351's rule, broken one level up). A collapse id the relay would
+  // refuse is taken off instead: the notification goes without it.
+  const long = 'x'.repeat(401);
+  /** @type {any[]} */
+  const bodies = [];
+  /** @type {string[]} */
+  const warned = [];
+  const binding = { push: async (/** @type {any} */ body) => (bodies.push(body), { ok: true, sent: body.items.length, dead: [] }) };
+  const pusher = relayPusher({ binding }, { logger: { info() {}, warn: (/** @type {string} */ m) => void warned.push(m) } });
+  const r = await pusher.send(
+    [{ token: long, platform: 'android' }, { token: 'a1'.repeat(32), platform: 'ios' }],
+    { title: 't', body: 'b', data: { name: 'bygg-ö-server' } },
+  );
+  assert.equal(r.sent, 1);
+  assert.deepEqual(bodies[0].items.map((/** @type {any} */ i) => i.token), ['a1'.repeat(32)]);
+  assert.equal(bodies[0].items[0].apns.headers['apns-collapse-id'], undefined);
+  assert.equal(warned.length, 1);
+  assert.match(warned[0], /^push: a android device was left out, because its token is 401 characters/);
+  assert.ok(!warned[0].includes(long), 'the token went to the log');
+});
+
+test('what the relay refuses goes with this coordinator’s own credentials while it has them, and a test push says the relay refused', async () => {
+  // A binding to a relay that stopped taking our notifications, unauthorised
+  // or with no APNs key or simply failing, was a log line and nothing else,
+  // and a test push said nothing was configured. Its cap is the one refusal
+  // that is waited out rather than gone round.
+  /** @type {string} */
+  let answer = 'app_has_no_apns';
+  const binding = { push: async () => (answer === 'limited'
+    ? { ok: false, limited: true, limit: 600, resetAt: Date.UTC(2026, 11, 10, 13), error: { code: 'limited', text: 'Over.' } }
+    : { ok: false, error: { code: answer, text: 'No.' } }) };
+  /** @type {string[]} */
+  const own = [];
+  const fallback = { async send(/** @type {any[]} */ devices) { own.push(...devices.map((d) => d.token)); return { sent: devices.length, dead: [] }; } };
+  /** @type {string[]} */
+  const warned = [];
+  const logger = { info() {}, warn: (/** @type {string} */ m) => void warned.push(m) };
+  const phone = [{ token: 'a1'.repeat(32), platform: 'ios' }];
+  assert.deepEqual(await relayPusher({ binding }, { logger, fallback }).send(phone, { title: 't', body: 'b' }), { sent: 1, dead: [] });
+  assert.deepEqual(own, ['a1'.repeat(32)]);
+  assert.match(warned.join('\n'), /own credentials instead, because the relay refused \(app_has_no_apns\)/);
+  answer = 'limited';
+  assert.deepEqual(await relayPusher({ binding }, { logger, fallback }).send(phone, { title: 't', body: 'b' }), { sent: 0, dead: [], refused: 'limited' });
+  assert.equal(own.length, 1, 'a cap was gone round');
+
+  // With nothing to fall back on, the person who asked for a test is told.
+  answer = 'unauthorised';
+  const core = new CoordinatorCore({ logger: quiet, push: relayPusher({ binding }, { logger }) });
+  await core.registerDevice({ platform: 'ios', token: 'a1'.repeat(32) });
+  const tested = await core.testPush(null);
+  assert.equal(tested.ok, false);
+  assert.equal(tested.error.code, 'relay_refused');
+  assert.match(tested.text, /The push relay refused it \(unauthorised\)/);
+  assert.doesNotMatch(tested.text, /logging notifications/);
 });
 
 test('a GitHub sign-in goes out through the relay and comes back sealed to this coordinator, once', async () => {

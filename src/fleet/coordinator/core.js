@@ -310,14 +310,17 @@ const FRAME_ID_RE = /^[A-Za-z0-9._:-]{8,128}$/;
  * hex characters, an FCM registration token about 180, and a Firebase
  * installation ID shorter than either — so 4096 was room for roughly thirty
  * rows to break every save, from a caller who only needed a credential and a
- * long string. 512 is generous against every token any provider this fleet
- * talks to actually issues, and there are only two.
+ * long string. 400 is generous against every token any provider this fleet
+ * talks to actually issues, and there are only two. It was 512 until
+ * push-apn-relay, which refuses a request with any token over 400 characters
+ * whole: a row it could store and the relay would never take is a phone that
+ * registers fine and is never told anything.
  *
- * 150 rows at 512 bytes of token plus its metadata stays comfortably inside the
+ * 150 rows at 400 bytes of token plus its metadata stays comfortably inside the
  * limit; `test/push.test.js` pins that arithmetic rather than this sentence.
  * A fleet with 150 phones on it is a large fleet.
  */
-const MAX_PUSH_TOKEN = 512;
+const MAX_PUSH_TOKEN = 400;
 const MAX_DEVICES = 150;
 
 /**
@@ -3108,6 +3111,20 @@ export class CoordinatorCore {
         data: { event: 'test', name: '', hostId: '', url: '' },
       });
       if (result.dead?.length) this.pruneDevices(result.dead);
+
+      // THE RELAY SAID NO, which is not "nothing is configured" (C-5): it is
+      // configured, it was asked, and it gave a reason, which is said here
+      // with its code. Over its cap is the one a person waits out.
+      if (!(result.sent > 0) && result.refused) {
+        return {
+          ok: false,
+          sent: 0,
+          error: { code: 'relay_refused', relay: result.refused },
+          text: result.refused === 'limited'
+            ? 'Nothing was sent. The push relay is limiting this fleet for the rest of the hour (limited).'
+            : `Nothing was sent. The push relay refused it (${result.refused}). See the coordinator's log and docs/push.md.`,
+        };
+      }
 
       // sent: 0 with no error is the interesting case, and it is the one a
       // logging pusher produces — configured to log, so nothing was ever going

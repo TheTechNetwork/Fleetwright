@@ -290,8 +290,9 @@ enabled = true
 #   FLEETWRIGHT_APNS_TEAM_ID          the team it belongs to
 #
 # THE FOUR PUSH ONES ARE LEAVING. With the PUSH binding above, push-apn-relay
-# sends and they are read only when the binding is not there: the fallback for
-# the week after the move (CONTRACT-T §14.10). After that week the owner
+# sends, and these send only what it refuses for a reason other than its cap,
+# or everything when the binding is not there: the fallback for the week after
+# the move (CONTRACT-T §14.10; push.js, pusherFromEnv). After that week the owner
 # deletes them from this Worker and from the repository (docs/ci.md), and this
 # coordinator holds no APNs or Firebase credential at all.
 #

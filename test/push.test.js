@@ -60,8 +60,8 @@ test('a push token longer than any provider issues is refused', async () => {
   // Durable Object value holding all of them past 128KiB — after which every
   // save throws, for ever (#351).
   const c = core();
-  assert.equal((await c.registerDevice({ platform: 'ios', token: 'a'.repeat(512) })).ok, true);
-  assert.equal((await c.registerDevice({ platform: 'ios', token: 'b'.repeat(513) })).ok, false);
+  assert.equal((await c.registerDevice({ platform: 'ios', token: 'a'.repeat(400) })).ok, true);
+  assert.equal((await c.registerDevice({ platform: 'ios', token: 'b'.repeat(401) })).ok, false);
   // And the bounds that were already right are still right.
   assert.equal((await c.registerDevice({ platform: 'ios', token: 'c'.repeat(7) })).ok, false);
 });
@@ -73,7 +73,7 @@ test('a full device store serialises to less than a Durable Object value holds',
   // both break, weeks after the change, on a box where nothing happened.
   const c = core({ newId: () => Math.random().toString(36).slice(2) });
   for (let i = 0; i < 150; i++) {
-    const r = await c.registerDevice({ platform: 'android', token: `${i}`.padStart(512, 'x'), actor: `p${i}@example.com` });
+    const r = await c.registerDevice({ platform: 'android', token: `${i}`.padStart(400, 'x'), actor: `p${i}@example.com` });
     assert.equal(r.ok, true, `row ${i} should fit`);
   }
   assert.equal(c.devices.size, 150);
