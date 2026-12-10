@@ -652,6 +652,49 @@ test('renewing one form of a grant made both ways takes the other form with it, 
   assert.deepEqual(errors, []);
 });
 
+// A RENEWAL MADE WITHOUT THE FLEET, from a second device on an app from
+// before 27, took the form made for the fleet with it as the other form of
+// what it renewed. What was left was the grant for every box, which a box
+// pinned to its fleet refuses, and which of the two a person held turned on
+// whichever device had renewed last.
+test('a renewal made without the fleet leaves the form made for it, and needs room when the two are no longer a pair', async () => {
+  const { Delegations, MAX_DELEGATIONS_PER_PERSON } = await import('../src/fleet/coordinator/delegations.js');
+  let clock = Date.now();
+  const { privateJwk, publicJwk } = await generateKeyPair();
+  const kid = await keyId({ kty: 'EC', crv: 'P-256', x: String(publicJwk.x), y: String(publicJwk.y) });
+  let n = 0;
+  /** @param {Record<string, any>} over */
+  const signed = async (over) => {
+    const at = clock + ++n;
+    const grant = { v: 1, id: `older-renew-${String(n).padStart(8, '0')}`, actor: NINA, verbs: ['provision'], hosts: ['*'], match: { template: 't-kept' }, issuedAt: at, expires: at + 30 * 86_400_000, ...over };
+    return { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid };
+  };
+  const want = { actor: NINA, verb: 'provision', params: { template: 't-kept' } };
+
+  // The pair, from a phone that speaks 27; a day on, the form without the fleet alone, from one that does not.
+  const store = new Delegations({ now: () => clock });
+  const without = await signed({});
+  const made = await signed({ fleet: FLEET_A });
+  for (const d of [without, made]) assert.equal(store.put(NINA, d).ok, true);
+  clock += 86_400_000;
+  const renewal = await signed({});
+  assert.equal(store.put(NINA, renewal).ok, true);
+  assert.deepEqual(store.listFor(NINA).map((g) => g.id).sort(), [made.grant.id, renewal.grant.id].sort(), 'the form made for the fleet went with a renewal made without it');
+  assert.equal(store.cover(want, 'box-a', { readsFleet: true })?.grant.id, made.grant.id);
+  assert.equal(store.cover(want, 'box-a', { readsFleet: false })?.grant.id, renewal.grant.id);
+
+  // At a full allowance the two would be nine, so the renewal is refused and the pair stays as it was.
+  const full = new Delegations({ now: () => clock });
+  for (let i = 0; i < MAX_DELEGATIONS_PER_PERSON - 1; i++) assert.equal(full.put(NINA, await signed({ match: { template: `t-${i}` } })).ok, true, `standing ${i}`);
+  const pair = [await signed({}), await signed({ fleet: FLEET_A })];
+  for (const d of pair) assert.equal(full.put(NINA, d).ok, true);
+  clock += 86_400_000;
+  const late = await signed({});
+  assert.equal(/** @type {any} */ (full.put(NINA, late)).error?.code, 'too_many');
+  const held = full.listFor(NINA).map((g) => g.id);
+  assert.deepEqual([...pair.map((d) => held.includes(d.grant.id)), held.includes(late.grant.id)], [true, true, false]);
+});
+
 test('a restart keeps a grant the rules for taking one in would refuse now, and says so when the byte bound drops one', async () => {
   const { Delegations, MAX_DELEGATIONS_PER_PERSON, MAX_DELEGATION_STORE_BYTES } = await import('../src/fleet/coordinator/delegations.js');
   const { privateJwk, publicJwk } = await generateKeyPair();
