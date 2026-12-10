@@ -26,6 +26,7 @@
 // DECIDE_NEURONS_PER_DAY stays what the deployment pays for in a day.
 
 import { tenantMode, slugRefusal, newFleetId } from '../../src/fleet/coordinator/tenants.js';
+import { SpentTokens } from '../../src/fleet/coordinator/spent-tokens.js';
 import { decideBudget } from '../../src/fleet/coordinator/decide.js';
 
 /** @typedef {import('../../src/fleet/coordinator/tenants.js').TenantRow} TenantRow */
@@ -51,6 +52,12 @@ const SEEN = 'seen:';
  * key: `{ day, neurons }`, a new day starting from nothing.
  */
 const DECIDE = 'decide';
+
+/**
+ * The operator's ID tokens that have been used, as hashes, each until the
+ * token itself would have expired (spendOperatorToken).
+ */
+const OPSPENT = 'opspent';
 
 /** 'YYYY-MM-DD' in UTC, the day Cloudflare's free allowance resets on. */
 const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 10);
@@ -199,20 +206,53 @@ export class Tenants {
    * from the fleet that asks. A negative amount is a call that cost less than
    * it was charged, given back.
    *
-   * @param {unknown} neurons
+   * ON THE DAY IT IS FOR. `day` is the UTC day the fleet charged the call
+   * on; a correction that arrives once that day is over is about money
+   * already spent and changes nothing, rather than coming out of the new
+   * day's sum: a refund that crossed midnight used to be taken off the new
+   * day, giving it room it never had, and a late correction upward spent
+   * today's allowance on yesterday's call. Without a day, today.
+   *
+   * @param {unknown} neurons @param {unknown} [forDay]
    * @returns {Promise<{ ok: true, admitted: boolean, spent: number, ceiling: number } | { ok: false, code: string, text: string }>}
    */
-  async decide(neurons) {
+  async decide(neurons, forDay) {
     if (typeof neurons !== 'number' || !Number.isFinite(neurons)) return { ok: false, code: 'bad_params', text: 'Neurons are a number.' };
     const ceiling = decideBudget(this.env.DECIDE_NEURONS_PER_DAY);
     const day = utcDay(Date.now());
     /** @type {{ day: string, neurons: number }|undefined} */
     const kept = await this.state.storage.get(DECIDE);
     const spent = kept?.day === day && Number.isFinite(kept.neurons) ? kept.neurons : 0;
+    if (forDay !== undefined && forDay !== day) return { ok: true, admitted: neurons <= 0, spent, ceiling };
     if (neurons > 0 && spent + neurons > ceiling) return { ok: true, admitted: false, spent, ceiling };
     const now = Math.max(0, spent + neurons);
     await this.state.storage.put(DECIDE, { day, neurons: now });
     return { ok: true, admitted: true, spent: now, ceiling };
+  }
+
+  /**
+   * AN OPERATOR'S SIGN-IN IS GOOD FOR ONE REQUEST. The control plane issues
+   * nothing for it (ops.js): the ID token from Apple or Google is presented
+   * with each request, and until this was kept, one captured anywhere along
+   * the way was the operator for the rest of its hour, able to name a
+   * recovery admin for any fleet. Each one is spent here, by its hash, until
+   * it would have expired, as a fleet's own sign-in spends the token that
+   * buys a credential (spent-tokens.js); the next request needs a new one.
+   *
+   * Read, spent and written with nothing awaited between but storage, which
+   * the object's input gate holds other requests out of, so two requests
+   * carrying the same token cannot both be first.
+   *
+   * @param {unknown} hash tokenDigest of the token @param {unknown} expiresAt
+   * @returns {Promise<{ ok: true, first: boolean } | { ok: false, code: string, text: string }>}
+   */
+  async spendOperatorToken(hash, expiresAt) {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return { ok: false, code: 'bad_params', text: 'A token is spent by its hash.' };
+    const table = new SpentTokens();
+    table.restore(/** @type {any} */ (await this.state.storage.get(OPSPENT)) ?? []);
+    const first = table.spendDigest(hash, Number(expiresAt));
+    if (first) await this.state.storage.put(OPSPENT, table.serialise());
+    return { ok: true, first };
   }
 
   /**
@@ -231,8 +271,9 @@ export class Tenants {
           : pathname === '/status' ? await this.setStatus(String(ask.slug), String(ask.status))
             : pathname === '/list' ? { ok: true, tenants: await this.list() }
               : pathname === '/seen' ? await this.seen(String(ask.slug), ask)
-                : pathname === '/decide' ? await this.decide(ask.neurons)
-                  : null;
+                : pathname === '/decide' ? await this.decide(ask.neurons, ask.day)
+                  : pathname === '/spend' ? await this.spendOperatorToken(ask.hash, ask.expiresAt)
+                    : null;
     if (!answer) return new Response('{"ok":false}', { status: 404, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } });
   }
@@ -250,7 +291,7 @@ export function directory(env) {
 /**
  * Ask the directory something, over its stub.
  *
- * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'} what @param {Record<string, unknown>} ask
+ * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'} what @param {Record<string, unknown>} ask
  */
 export async function askDirectory(env, what, ask) {
   const res = await directory(env).fetch(`https://directory.internal/${what}`, {
@@ -281,14 +322,29 @@ export function objectOf(env, row) {
 /** How long an isolate keeps a row, or the knowledge that there is none (CONTRACT-T §3.2). */
 export const ROW_CACHE_MS = 60_000;
 
-/** The most rows one isolate keeps before it starts again. Bounds a flood of made-up names. */
+/** The most rows, and separately the most absences, one isolate keeps before it starts that list again. */
 const ROW_CACHE_MAX = 1_000;
+
+/**
+ * What rowFor answers when the directory was not asked because the address
+ * had spent its lookups (limit-key.js, mayLookUp): not a row, and not "no
+ * such fleet" either, because nobody knows which it would have been.
+ */
+export const NOT_ASKED = Symbol('the directory was not asked');
 
 /**
  * One cache per directory binding, so two deployments in one process (the
  * tests) never read each other's rows.
  *
- * @type {WeakMap<object, Map<string, { row: TenantRow|null, at: number }>>}
+ * ROWS AND ABSENCES ARE KEPT APART. They were one map, cleared whole when it
+ * reached a thousand entries, so a thousand made-up names from anybody
+ * emptied it and every real fleet's row with it: the flood both cost the
+ * directory a thousand lookups and made the next request to each real fleet
+ * cost another. A made-up name can only ever add an absence, so absences now
+ * fill and clear a map of their own, and the rows of fleets that exist are
+ * cleared only by more fleets than that existing.
+ *
+ * @type {WeakMap<object, { rows: Map<string, { row: TenantRow, at: number }>, absent: Map<string, number> }>}
  */
 const caches = new WeakMap();
 
@@ -297,16 +353,33 @@ const caches = new WeakMap();
  * Absent rows are kept too, so the same made-up name asked for again does not
  * reach the directory again.
  *
+ * ASKING COSTS THE ASKER FIRST. A name this isolate holds nothing about is
+ * looked up only once `mayLookUp` says this request may spend a lookup
+ * (limit-key.js), so an address sending new made-up names is refused by its
+ * own allowance before the one directory object is asked about each of them.
+ * The answer then is NOT_ASKED, never null: the name may well be a fleet.
+ *
  * @param {any} env @param {string} slug @param {number} [now]
- * @returns {Promise<TenantRow|null>}
+ * @param {() => Promise<boolean>} [mayLookUp]
+ * @returns {Promise<TenantRow|null|typeof NOT_ASKED>}
  */
-export async function rowFor(env, slug, now = Date.now()) {
+export async function rowFor(env, slug, now = Date.now(), mayLookUp = async () => true) {
   let cache = caches.get(env.TENANTS);
-  if (!cache) caches.set(env.TENANTS, (cache = new Map()));
-  const kept = cache.get(slug);
+  if (!cache) caches.set(env.TENANTS, (cache = { rows: new Map(), absent: new Map() }));
+  const kept = cache.rows.get(slug);
   if (kept && now - kept.at < ROW_CACHE_MS) return kept.row;
+  const missed = cache.absent.get(slug);
+  if (missed !== undefined && now - missed < ROW_CACHE_MS) return null;
+  if (!(await mayLookUp())) return NOT_ASKED;
   const { row } = await askDirectory(env, 'get', { slug });
-  if (cache.size >= ROW_CACHE_MAX) cache.clear();
-  cache.set(slug, { row: row ?? null, at: now });
-  return row ?? null;
+  if (row) {
+    cache.absent.delete(slug);
+    if (cache.rows.size >= ROW_CACHE_MAX) cache.rows.clear();
+    cache.rows.set(slug, { row, at: now });
+    return row;
+  }
+  cache.rows.delete(slug);
+  if (cache.absent.size >= ROW_CACHE_MAX) cache.absent.clear();
+  cache.absent.set(slug, now);
+  return null;
 }

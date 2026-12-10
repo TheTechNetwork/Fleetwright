@@ -142,11 +142,14 @@ export class Fleet {
     this.tenant = undefined;
     // A RECOVERY ADMIN THE OPERATOR NAMED, at this fleet's request, from
     // `ops.<domain>` (#operator): an address whose next verified sign-in is
-    // made admin once, as FLEETWRIGHT_FIRST_ADMIN's is. Null when none.
+    // made admin once, beside the founder and never instead of them (core.js
+    // issueClient). Null when none, and again once it has been used.
     /** @type {string|null} */
     this.recoveryAdmin = null;
     // When this fleet last told the directory its counts (#reportSeen).
     this.seenReportedAt = 0;
+    // Whether it has said which of two disagreeing allowlists it reads (#adopt).
+    this.saidWhichSettings = false;
     const logger = {
       info: (/** @type {any[]} */ ...a) => console.log(...a),
       warn: (/** @type {any[]} */ ...a) => console.warn(...a),
@@ -250,7 +253,7 @@ export class Fleet {
               // deployment's ceiling on the sum, kept by the directory
               // (decide.js, Ceiling; tenants-do.js, decide).
               ceiling: tenantMode(env) && env.TENANTS
-                ? { spend: async (/** @type {number} */ neurons) => (await askDirectory(env, 'decide', { neurons }))?.admitted === true }
+                ? { spend: async (/** @type {number} */ neurons, /** @type {string} */ day) => (await askDirectory(env, 'decide', { neurons, day }))?.admitted === true }
                 : null,
             }
           : null,
@@ -407,6 +410,7 @@ export class Fleet {
       // knows which fleet it is, because knowing reads them.
       this.core.settings.restore(await this.state.storage.get('settings'));
       this.recoveryAdmin = /** @type {string|null} */ ((await this.state.storage.get('recoveryAdmin')) ?? null);
+      this.core.recoveryAdmin = this.recoveryAdmin;
       // Which fleet this is, when it has been told: before anything that
       // reads its first admin or spends a rate limit.
       this.#adopt((await this.state.storage.get(TENANT_SELF)) ?? null);
@@ -514,13 +518,19 @@ export class Fleet {
   /**
    * Who may sign in: this fleet's allowlist, which is FLEETWRIGHT_AUTH_ALLOW
    * in single mode and the fleet's own in tenant mode (fleet-settings.js),
-   * and the address named as first or recovery admin, which is allowed by
-   * being named. Naming somebody the first admin and then refusing their
-   * sign-in because the allowlist was left empty would make the setting a trap.
+   * and the addresses named as first admin and as recovery admin, each
+   * allowed by being named. Naming somebody the first admin and then refusing
+   * their sign-in because the allowlist was left empty would make the
+   * setting a trap.
+   *
+   * BOTH, SIDE BY SIDE. The recovery admin used to stand in for the first
+   * admin, here and in the core, so naming one took the founder off the
+   * list: the fleet's founder, who had not lost anything, could no longer
+   * sign in to it.
    */
   #allowed() {
-    const first = this.#firstAdmin();
-    return [...this.core.settings.allow(), ...(first ? [first] : [])];
+    const named = [this.#firstAdmin(), this.recoveryAdmin].filter((e) => typeof e === 'string' && e !== '');
+    return [...this.core.settings.allow(), ...named];
   }
 
   /**
@@ -530,10 +540,11 @@ export class Fleet {
    * deployment was made for, and reading it in every tenant's object would
    * make that person the founder, or the recovered admin, of every fleet on
    * the coordinator. Every other fleet, the legacy one included, reads the
-   * setting as it always did.
+   * setting as it always did. The operator's recovery admin is not this
+   * (#allowed, core.js recoveryAdmin).
    */
   #firstAdmin() {
-    return this.recoveryAdmin || this.tenant?.firstAdmin || String(this.env.FLEETWRIGHT_FIRST_ADMIN || '').toLowerCase().trim() || null;
+    return this.tenant?.firstAdmin || String(this.env.FLEETWRIGHT_FIRST_ADMIN || '').toLowerCase().trim() || null;
   }
 
   /**
@@ -564,6 +575,18 @@ export class Fleet {
     // the auth host's, and the state carries this fleet's slug so the auth
     // host knows where to hand the code. Unset, its own callbacks as before.
     this.core.authRoute = mode ? authRoute({ authHost: this.env.FLEETWRIGHT_AUTH_HOST, slug: tenant.slug }) : null;
+    // SAID ONCE, AND PLAINLY, when the copy and the environment disagree:
+    // which one this fleet is reading, so an edit that seems to have
+    // vanished after tenant mode was switched off or on again has a line in
+    // the log that says where it went (fleet-settings.js, divergence).
+    const differ = this.core.settings.divergence();
+    if (differ.length && !this.saidWhichSettings) {
+      this.saidWhichSettings = true;
+      const names = differ.join(' and ');
+      console.warn(mode
+        ? `fleet: ${names} in this deployment's settings no longer match this fleet's own copy, made the first time it was one of several. Tenant mode is on, so the fleet's own copy is what it reads; the environment is not read for it, and is not changed to match.`
+        : `fleet: tenant mode is off, so this fleet reads ${names} from the deployment's settings again. Its own copy, which its admins may have changed while tenant mode was on, differs and is not read, and is what will be read if tenant mode is switched on again.`);
+    }
   }
 
   /** Write this fleet's own settings when they were made or changed (fleet-settings.js). */
@@ -677,11 +700,22 @@ export class Fleet {
       await this.#audit({ operator: operator.email, route: 'recovery-admin', target: null, result: 'bad_params' });
       return json({ ok: false, error: { code: 'bad_params' }, text: 'Name the recovery admin by the address they will sign in with.' }, 400);
     }
+    // RECOVERY IS FOR A FLEET THAT LOST ITS ADMINS. One that has never had
+    // one is still waiting for the founder it was made with, and a name
+    // given now would have founded it instead, with nobody there to be told.
+    if (!this.core.clients.everHadAdmin()) {
+      await this.#audit({ operator: operator.email, route: 'recovery-admin', target: email, result: 'never_had_admin' });
+      return json({
+        ok: false,
+        error: { code: 'never_had_admin' },
+        text: 'This fleet has never had an admin: it is waiting for the first admin it was made with to sign in. A recovery admin is for a fleet that has lost its admins.',
+      }, 409);
+    }
     const already = this.core.clients.emailHasAdmin(email);
     if (!already) {
       this.recoveryAdmin = email;
+      this.core.recoveryAdmin = email;
       await this.state.storage.put('recoveryAdmin', email);
-      this.core.firstAdmin = this.#firstAdmin();
     }
     await this.#audit({ operator: operator.email, route: 'recovery-admin', target: email, result: already ? 'already_admin' : 'named' });
     const text = already
@@ -2400,6 +2434,14 @@ export class Fleet {
     // Beside the clients, because a sign-in is what spends it, and every
     // route that issues a credential calls this.
     if (this.core.firstAdminUsed !== null) await this.state.storage.put('firstAdminUsed', this.core.firstAdminUsed);
+    // The operator's recovery admin, spent by the sign-in that used it; and
+    // the allowlist that sign-in put its address on (core.js issueClient).
+    if (this.core.recoveryAdmin !== this.recoveryAdmin) {
+      this.recoveryAdmin = this.core.recoveryAdmin;
+      if (this.recoveryAdmin === null) await this.state.storage.delete('recoveryAdmin');
+      else await this.state.storage.put('recoveryAdmin', this.recoveryAdmin);
+    }
+    await this.#saveSettings();
     await this.state.storage.put('runnerTokens', this.core.runnerTokens.serialise());
     // SPENT ONES MUST NOT COME BACK. serialise() drops what has been redeemed
     // or expired, so writing it here is what makes a single-use ticket single
