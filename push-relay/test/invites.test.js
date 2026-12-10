@@ -149,3 +149,52 @@ test('the proof is the invited key\'s, over this registration on this relay, mad
     assert.equal(late.body.error.code, 'challenge_unknown');
   });
 });
+
+test('a registration whose answer was lost is answered again: the same challenge and a fresh proof give the same sender, spending and checking nothing twice', async (t) => {
+  // A coordinator that sent its proof and never saw the 201 asks again. Were
+  // the challenge gone, it would be stranded: its challenge unknown, its
+  // invite used, and a sender on the relay it does not know the id of.
+  t.mock.timers.enable({ apis: ['Date'], now: NOON });
+  const { owner, key, r } = await setUp();
+  const { invite } = await mint(owner, { key: key.public, domain: DOMAIN });
+  await withProviders(async (seen) => {
+    const begun = await begin(r, invite, key.public);
+    const what = { app: 'fleetwright', challenge: begun.body.challenge, domain: DOMAIN, invite };
+    serveKey(seen, DOMAIN, begun.body.challenge, key.public);
+    const first = await r.call('POST', '/v2/senders/verify', await proof(key, what));
+    assert.equal(first.status, 201, JSON.stringify(first.body));
+
+    t.mock.timers.setTime(NOON + 60_000);
+    const again = await r.call('POST', '/v2/senders/verify', await proof(key, what));
+    assert.equal(again.status, 201, JSON.stringify(again.body));
+    assert.equal(again.body.sender, first.body.sender);
+    assert.equal(seen.fetched.length, 1, 'the domain was checked again');
+    assert.equal([...r.storage.rows.keys()].filter((k) => k.startsWith('s:')).length, 1, 'asking again made a second sender');
+    assert.equal(r.storage.rows.get('n:register:all')?.used, 1, 'asking again was counted as another sender made');
+
+    // Only to the key's holder: anybody else's proof gets nothing.
+    const other = await keyPair();
+    assert.equal((await r.call('POST', '/v2/senders/verify', await proof({ ...other, public: key.public }, what))).body.error.code, 'proof_invalid');
+    // And only while the challenge would have been good.
+    t.mock.timers.setTime(NOON + 10 * 60_000);
+    assert.equal((await r.call('POST', '/v2/senders/verify', await proof(key, what))).body.error.code, 'challenge_unknown');
+  });
+});
+
+test('an invite that expires while its registration is pending registers nobody', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOON });
+  const { owner, key, r } = await setUp();
+  // Minted seven days less five minutes ago: current when the registration
+  // begins, expired six minutes later, inside the challenge's ten.
+  const { invite } = await mint(owner, { key: key.public, domain: DOMAIN, days: 7, now: NOON - 7 * DAY + 5 * 60_000 });
+  await withProviders(async (seen) => {
+    const begun = await begin(r, invite, key.public);
+    assert.equal(begun.status, 202, JSON.stringify(begun.body));
+    serveKey(seen, DOMAIN, begun.body.challenge, key.public);
+    t.mock.timers.setTime(NOON + 6 * 60_000);
+    const got = await r.call('POST', '/v2/senders/verify', await proof(key, { app: 'fleetwright', challenge: begun.body.challenge, domain: DOMAIN, invite }));
+    assert.equal(got.status, 403, JSON.stringify(got.body));
+    assert.equal(got.body.error.code, 'invite_expired');
+    assert.deepEqual([...r.storage.rows.keys()].filter((k) => k.startsWith('s:') || k.startsWith('i:')), [], 'an expired invite made a sender');
+  });
+});

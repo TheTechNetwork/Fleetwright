@@ -69,14 +69,16 @@ test('a used invite is kept until it would have expired, a registration for ten 
     const key = await keyPair();
     const { invite } = await mint(owner, { key: key.public, domain: 'fleet.example.org' });
     assert.equal((await r.call('POST', '/v2/senders', { app: 'fleetwright', invite, key: key.public, domain: 'fleet.example.org' })).status, 202);
-    assert.equal(rows('p:').length, 1);
+    // The finished registration's row is kept too, marked with its sender,
+    // for a sender whose answer was lost to ask again: as long, and no longer.
+    assert.equal(rows('p:').length, 2);
     assert.equal(rows('r:').length, 1);
     assert.equal(rows('i:').length, 1);
 
     t.mock.timers.setTime(NOON + SIGNED_SKEW + 1);
     await shared.alarm();
     assert.deepEqual(rows('r:'), [], 'a nonce outlived the five minutes a request is good for');
-    assert.equal(rows('p:').length, 1, 'a pending registration was swept inside its ten minutes');
+    assert.equal(rows('p:').length, 2, 'a registration was swept inside its ten minutes');
 
     t.mock.timers.setTime(NOON + PENDING_FOR);
     await shared.alarm();

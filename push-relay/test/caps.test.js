@@ -10,9 +10,10 @@ import assert from 'node:assert/strict';
 
 import { APP_CEILING, LIMITS, MAX_ITEMS, WINDOW } from '../src/limits.js';
 import { admit, register } from '../src/state.js';
-import { activityItem, credentials, iosItem, keyPair, memoryStorage, mint, relay, withProviders } from './support/relay.mjs';
+import { activityItem, credentials, iosItem, keyPair, memoryStorage, mint, proof, relay, withApp, withProviders } from './support/relay.mjs';
 
 const NOON = Date.UTC(2026, 11, 10, 12, 0, 0);
+const DOMAIN = 'fleet.example.org';
 const page = (/** @type {number} */ n, /** @type {(t: string) => any} */ make = iosItem) => Array.from({ length: n }, (_, i) => make(`t${i}`));
 
 test('a sender over its cap is refused and told the cap and when it resets, and another sender is not', async (t) => {
@@ -128,21 +129,53 @@ test('every secret sender of an app together has an hourly ceiling, so registeri
   });
 });
 
-test('registering is capped across everybody: every registration begun counts, invited or not', async (t) => {
-  // An owner can mint many invites, and a leaked owner key many more: the
-  // cap across everybody still bounds what the relay is made to do for them,
-  // domain checks included.
+test('a public invite replayed spends only its own registrations begun: registering stays open for every other invite', async (t) => {
+  // The invite is printed in a public Actions run and the key it names is on
+  // a public page, so beginning a registration needs nothing secret. A replay
+  // may cost that one invite its few an hour, and nobody else anything.
   t.mock.timers.enable({ apis: ['Date'], now: NOON + 30 * 60_000 });
   const owner = await keyPair();
   const r = relay(credentials({ RELAY_INVITE_KEY: owner.public }));
-  const begin = async () => {
+  const begin = (/** @type {string} */ invite, /** @type {string} */ key) => r.call('POST', '/v2/senders', { app: 'fleetwright', invite, key, domain: DOMAIN });
+  const victim = await keyPair();
+  const { invite } = await mint(owner, { key: victim.public, domain: DOMAIN });
+  for (let i = 0; i < LIMITS.registerInvite.max; i++) assert.equal((await begin(invite, victim.public)).status, 202);
+  for (let i = 0; i < LIMITS.register.max; i++) {
+    const over = await begin(invite, victim.public);
+    assert.equal(over.status, 429, `replay ${i}`);
+    assert.match(over.body.error.text, /^This invite is over the relay's cap of 3 registrations begun an hour/);
+  }
+  assert.equal([...r.storage.rows.keys()].filter((k) => k.startsWith('p:')).length, LIMITS.registerInvite.max, 'a replay kept a row');
+
+  const other = await keyPair();
+  const { invite: theirs } = await mint(owner, { key: other.public, domain: DOMAIN });
+  assert.equal((await begin(theirs, other.public)).status, 202, 'one public invite closed registering for everybody');
+  t.mock.timers.setTime(NOON + WINDOW);
+  assert.equal((await begin(invite, victim.public)).status, 202, 'the invite was refused after its hour turned');
+});
+
+test('senders made are capped across everybody, counted when a registration finishes, and a refused one stays pending', async (t) => {
+  // Counted where only the invited key's holder gets: after its proof. An
+  // owner who minted many invites, or a leaked owner key, still makes at
+  // most this many senders an hour.
+  t.mock.timers.enable({ apis: ['Date'], now: NOON + 55 * 60_000 });
+  const owner = await keyPair();
+  const r = relay(credentials({ RELAY_INVITE_KEY: owner.public }));
+  withApp(t, { id: 'other-app', ios: { bundle: 'com.example.other', apnsEnvironment: 'production' }, senders: 'invite' });
+  await withProviders(async (seen) => {
+    for (let i = 0; i < LIMITS.register.max; i++) await r.registerV2(owner, seen, { app: 'other-app' });
     const key = await keyPair();
-    const { invite } = await mint(owner, { key: key.public, domain: 'fleet.example.org' });
-    return r.call('POST', '/v2/senders', { app: 'fleetwright', invite, key: key.public, domain: 'fleet.example.org' });
-  };
-  for (let i = 0; i < LIMITS.register.max; i++) assert.equal((await begin()).status, 202);
-  const over = await begin();
-  assert.equal(over.status, 429);
-  assert.match(over.body.error.text, /^Registering is over the relay's cap of 100 new senders an hour/);
-  assert.equal([...r.storage.rows.keys()].filter((k) => k.startsWith('p:')).length, LIMITS.register.max, 'a refused registration was kept');
+    const { invite } = await mint(owner, { app: 'other-app', key: key.public });
+    const begun = await r.call('POST', '/v2/senders', { app: 'other-app', invite, key: key.public });
+    assert.equal(begun.status, 202, 'beginning was capped across everybody');
+    const verify = async () => r.call('POST', '/v2/senders/verify', await proof(key, { app: 'other-app', challenge: begun.body.challenge, invite }));
+    const over = await verify();
+    assert.equal(over.status, 429, JSON.stringify(over.body));
+    assert.match(over.body.error.text, /^Registering is over the relay's cap of 100 new senders an hour/);
+    assert.equal([...r.storage.rows.keys()].filter((k) => k.startsWith('s:')).length, LIMITS.register.max, 'a refused registration made a sender');
+    assert.equal([...r.storage.rows.keys()].filter((k) => k.startsWith('i:')).length, LIMITS.register.max, 'a refused registration used its invite');
+    // The hour turns inside the challenge's ten minutes: the same one finishes.
+    t.mock.timers.setTime(NOON + WINDOW);
+    assert.equal((await verify()).status, 201);
+  });
 });

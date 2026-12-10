@@ -16,7 +16,7 @@
       "post": {
         "operationId": "beginRegistration",
         "summary": "A registration begun, for a key the relay's owner invited.",
-        "description": "Checked in this order, before anything is kept: invites are configured (503 invites_not_configured); the request and the invite are well formed (400 invalid_request); the owner signed the invite, in its one canonical spelling (403 invite_invalid, naming both kids); it is current: issued no more than 5 minutes ahead, not expired, at most 30 days long (403 invite_expired); it is for this app (403 invite_wrong_app), which takes invites (403 registration_closed); for this key (403 invite_wrong_key); for this domain, or for none when the app proves none (403 invite_wrong_domain); not revoked (401 revoked); unused (409 invite_used); then the registration cap, 100 an hour across everybody (429). The invite is marked used only when the registration finishes. The challenge is good for 10 minutes.",
+        "description": "Checked in this order, before anything is kept: invites are configured (503 invites_not_configured); the request and the invite are well formed (400 invalid_request); the owner signed the invite, in its one canonical spelling (403 invite_invalid, naming both kids); it is current: issued no more than 5 minutes ahead, not expired, at most 30 days long (403 invite_expired); it is for this app (403 invite_wrong_app), which takes invites (403 registration_closed); for this key (403 invite_wrong_key); for this domain, or for none when the app proves none (403 invite_wrong_domain); not revoked (401 revoked); unused (409 invite_used); then this invite's own cap, 3 registrations begun an hour (429): beginning needs only the invite and the key, both public, so nothing it spends is shared with another invite. The invite is marked used only when the registration finishes. The challenge is good for 10 minutes.",
         "requestBody": {
           "required": true,
           "content": {
@@ -72,7 +72,7 @@
       "post": {
         "operationId": "finishRegistration",
         "summary": "A registration finished, with the new key's proof of possession and, for an `invite+domain` app, the domain check.",
-        "description": "`proof` signs `push-apn-relay/v1/register\\n` + canonical `{ app, challenge, domain?, host, invite, key, ts }`, where `invite` is the invite's nonce and `host` is the relay's host. Checked: the challenge is pending (404 challenge_unknown); `ts` is within 5 minutes (401 stale); the proof verifies (401 proof_invalid); the key is not revoked (401 revoked); for an `invite+domain` app, `GET https://<domain>/.well-known/push-apn-relay/<challenge>` answers 200 with exactly canonical `{ challenge, key, v: 1 }`, fetched over HTTPS from a public address with no redirect, in 5 seconds and 1,024 bytes (422 domain_check_failed, with `error.reason`); the invite is still unused (409 invite_used). A failed check leaves the registration pending and the invite unused until the challenge expires.",
+        "description": "`proof` signs `push-apn-relay/v1/register\\n` + canonical `{ app, challenge, domain?, host, invite, key, ts }`, where `invite` is the invite's nonce and `host` is the relay's host. Checked: the challenge is pending (404 challenge_unknown); `ts` is within 5 minutes (401 stale); the proof verifies (401 proof_invalid); the key is not revoked (401 revoked); for an `invite+domain` app, `GET https://<domain>/.well-known/push-apn-relay/<challenge>` answers 200 with exactly canonical `{ challenge, key, v: 1 }`, fetched over HTTPS from a public address with no redirect, in 5 seconds and 1,024 bytes (422 domain_check_failed, with `error.reason`); the invite has not expired since the registration began (403 invite_expired); the invite is still unused (409 invite_used); then the cap on senders made, 100 an hour across everybody (429), spent here because only the invited key's holder gets this far. A failed check leaves the registration pending and the invite unused until the challenge expires. Asked again after it succeeded, with the same challenge and a fresh proof, until the challenge would have expired, it answers the same 201 and the same sender, spending and checking nothing again: a sender whose answer was lost is not stranded.",
         "requestBody": {
           "required": true,
           "content": {
@@ -122,6 +122,9 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/Limited"
+          },
           "500": {
             "$ref": "#/components/responses/Error"
           }
@@ -163,14 +166,15 @@
           "500": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "description": "Signed, and checked as `POST /v2/push` is: 401 unknown_sender when the relay has no sender by that id, 401 unauthorised for a header that does not parse or a signature that does not verify."
       }
     },
     "/v2/push": {
       "post": {
         "operationId": "push",
         "summary": "Deliver items to devices of the named app: v1's push, signed.",
-        "description": "Validated, then authorised, then counted, then delivered. The whole call is refused, and nothing counted, if any item is malformed, the sender is not the app's, or any cap that applies would be passed. Rules a schema cannot say: an `apns.payload` is at most 4096 bytes as JSON; the APNs topic is the app's bundle id from the relay's registry, with `.push-type.liveactivity` for a Live Activity, and never the sender's; the relay sets `fcm.message.token`. Live Activity items are counted under the activity cap, every other item under the push cap. Signed: the header parses (401 unauthorised; a Bearer header is 401 too); the sender is a v2 sender of this app (401 unauthorised, 403 app_mismatch); `ts` is within 5 minutes (401 stale); its key is not revoked (401 revoked); the signature verifies (401 unauthorised); its nonce has not been seen (401 replayed), remembered even when a cap then refuses the call. `scope` is read only from the signed body.",
+        "description": "Validated, then authorised, then counted, then delivered. The whole call is refused, and nothing counted, if any item is malformed, the sender is not the app's, or any cap that applies would be passed. Rules a schema cannot say: an `apns.payload` is at most 4096 bytes as JSON; the APNs topic is the app's bundle id from the relay's registry, with `.push-type.liveactivity` for a Live Activity, and never the sender's; the relay sets `fcm.message.token`. Live Activity items are counted under the activity cap, every other item under the push cap. Signed: the header parses (401 unauthorised; a Bearer header is 401 too); the relay has a sender by that id (401 unknown_sender: forgotten, or never registered; register again), it is a v2 sender (401 unauthorised) of this app (403 app_mismatch); `ts` is within 5 minutes (401 stale); its key is not revoked (401 revoked); the signature verifies (401 unauthorised); its nonce has not been seen (401 replayed), remembered even when a cap then refuses the call. `scope` is read only from the signed body.",
         "security": [
           {
             "signed": []
@@ -260,7 +264,8 @@
           "500": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "description": "Served from the relay's cache for up to 60 seconds (`cache-control: public, max-age=60`), so the counts can be a minute behind the hourly sweep that makes them."
       }
     }
   },
@@ -697,6 +702,7 @@
           "invalid_json",
           "invalid_request",
           "unauthorised",
+          "unknown_sender",
           "unknown_app",
           "app_mismatch",
           "registration_closed",

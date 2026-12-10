@@ -85,6 +85,14 @@ test('mint signs an invite the relay verifies with the owner\'s public key, for 
   const long = readInvite(inviteIn(mismatch.stdout));
   assert.ok(long.ok);
   assert.equal(long.invite.expires - long.invite.issuedAt, 30 * 24 * 3600_000);
+
+  // A page past 4 KiB is not read to its end on the runner holding the
+  // owner's key, even when the right key is at its start: a warning, and
+  // the invite all the same.
+  const huge = await run('mint', { ...env, PUSH_RELAY_TEST_WELL_KNOWN: JSON.stringify({ 'fleet.example.org': { key: sender.public, pad: 64 * 1024 } }) });
+  assert.equal(huge.code, 0, huge.stderr);
+  assert.match(huge.stdout, /\*\*Warning:\*\* .* could not be read/);
+  assert.ok(readInvite(inviteIn(huge.stdout)).ok);
 });
 
 test('mint refuses, with exit 2, an invite the relay would refuse', async (t) => {
