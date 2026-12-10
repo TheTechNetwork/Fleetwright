@@ -28,15 +28,24 @@ import Foundation
 /// gets switched off.
 enum IntentSigning {
     /// The bytes signed for one intent to one box, as `intentSigningInput`.
-    static func input(actor: String, id: String, issuedAt: Int, params: [String: Any], verb: String, host: String) -> String {
-        signingInput("intent", ["actor": actor, "host": host, "id": id, "issuedAt": issuedAt, "params": params, "verb": verb])
+    ///
+    /// `fleet`, WHEN GIVEN, IS IN THEM (protocol 27, v2): the id of the fleet
+    /// the box is in, which sorts between `actor` and `host`. Nil or empty,
+    /// the key is left out and the bytes are v1's to the byte, which every
+    /// box takes. SigningFleet says which a signature is made with.
+    static func input(actor: String, id: String, issuedAt: Int, params: [String: Any], verb: String, host: String,
+                      fleet: String? = nil) -> String {
+        var payload: [String: Any] = ["actor": actor, "host": host, "id": id, "issuedAt": issuedAt, "params": params, "verb": verb]
+        if let fleet, !fleet.isEmpty { payload["fleet"] = fleet }
+        return signingInput("intent", payload)
     }
 
     /// The bytes signed for a delegation, as `delegationSigningInput`: the grant,
     /// every field of it (`v`, `id`, `actor`, `verbs`, `hosts`, `match`,
-    /// `issuedAt`, `expires`, and `members` when the grant names any). A key
-    /// the grant does not carry is not in the bytes, so a grant that names no
-    /// member signs exactly what it signed before members could be named.
+    /// `issuedAt`, `expires`, `members` when the grant names any, and `fleet`
+    /// when it was made for one, protocol 27). A key the grant does not carry
+    /// is not in the bytes, so a grant that names no member and no fleet signs
+    /// exactly what it signed before either could be named.
     static func delegationInput(_ grant: [String: Any]) -> String {
         signingInput("delegation", grant)
     }
@@ -107,6 +116,102 @@ enum IntentSigning {
             }
         }
         return out + "\""
+    }
+}
+
+/// WHICH FLEET THIS PHONE SIGNS FOR (protocol 27), and when it says so.
+///
+/// One coordinator may hold several fleets, and two of them may each have a
+/// box called `pi`. A signature named only the box, so one made for `pi` in
+/// one fleet held at `pi` in the other (CONTRACT-T, isolation 12). From 27 the
+/// bytes can carry the fleet's id beside the box's name (v2), and a box at 27
+/// checks them with its own fleet first and with none second. A box below 27
+/// rebuilds them without the fleet and would call a genuine v2 signature
+/// forged, so the coordinator sends such a box a v2 intent unsigned and keeps
+/// a v2 grant from it (core.js `send`).
+///
+/// THE RULE, the same on Android (DeviceSigning.kt, SigningFleet): sign v2
+/// with the fleet's id only when
+///
+/// - the id is known, from GET /api/me `fleet.id`, and is one: twenty
+///   characters of [a-z0-9]. A coordinator with one fleet, an older one, a
+///   read that failed and anything malformed are all no id, and then nothing
+///   is signed with one. C-5: an id is never made up or guessed at;
+/// - and every box the signature can reach says, in /api/hosts, that it
+///   speaks 27 or above: the one box an intent names, or for a grant to `*`
+///   every box this phone sees, since the fleet may place the work on any of
+///   them. A box that has not said counts as one below 27, and no boxes at
+///   all is no answer.
+///
+/// Otherwise v1, exactly as before 27, which every box still checks. So
+/// while one box in the fleet is older, a grant to `*` stays v1 and that box
+/// keeps a grant it can read; the fleet goes v2 as its last box updates.
+///
+/// WHAT IS REMEMBERED is what the fleet last said, in memory and by the
+/// coordinator's address, for ten minutes: the reads the screens already make
+/// (`me`, `fleetHosts`) refresh it, and a tap asks only for what is older.
+/// Nothing is kept across launches, so an address that is pointed somewhere
+/// else is asked again rather than signed for from memory.
+enum SigningFleet {
+    /// FLEET_PROTOCOL in src/fleet/protocol/intents.js: the first protocol whose boxes check v2.
+    static let firstProtocol = 27
+
+    /// How long an answer is taken as current.
+    static let freshFor: TimeInterval = 600
+
+    /// A fleet's id as FLEET_ID_RE has it: twenty characters of [a-z0-9].
+    static func isFleetId(_ s: String?) -> Bool {
+        guard let s, s.unicodeScalars.count == 20 else { return false }
+        return s.unicodeScalars.allSatisfy { ($0.value >= 97 && $0.value <= 122) || ($0.value >= 48 && $0.value <= 57) }
+    }
+
+    /// The rule: `fleet` when it is an id and every box in `boxes` (what each
+    /// speaks, nil for one that has not said) is at 27 or above; nil, which
+    /// signs v1, otherwise.
+    static func choose(fleet: String?, boxes: [Int?]) -> String? {
+        guard isFleetId(fleet), !boxes.isEmpty,
+              boxes.allSatisfy({ ($0 ?? 0) >= firstProtocol }) else { return nil }
+        return fleet
+    }
+
+    private static let lock = NSLock()
+    private static var fleets: [String: (id: String?, at: Date)] = [:]
+    private static var speaking: [String: (boxes: [String: Int?], at: Date)] = [:]
+
+    /// What `coordinator` said its fleet is: an id, or nothing (no fleet, an
+    /// older coordinator, a read that failed), kept as nil.
+    static func heard(fleet: String?, at coordinator: String) {
+        let id = isFleetId(fleet) ? fleet : nil
+        lock.withLock { fleets[coordinator] = (id, Date()) }
+    }
+
+    /// What each box at `coordinator` said it speaks, from /api/hosts.
+    static func heard(boxes: [String: Int?], at coordinator: String) {
+        lock.withLock { speaking[coordinator] = (boxes, Date()) }
+    }
+
+    /// Whether `coordinator` has said which fleet it is in the last ten minutes.
+    static func knowsFleet(at coordinator: String) -> Bool {
+        lock.withLock { fleets[coordinator].map { Date().timeIntervalSince($0.at) < freshFor } ?? false }
+    }
+
+    /// Whether `coordinator` has said what its boxes speak in the last ten minutes.
+    static func knowsBoxes(at coordinator: String) -> Bool {
+        lock.withLock { speaking[coordinator].map { Date().timeIntervalSince($0.at) < freshFor } ?? false }
+    }
+
+    /// The fleet's id as `coordinator` last said it, or nil.
+    static func fleet(at coordinator: String) -> String? {
+        lock.withLock { fleets[coordinator]?.id }
+    }
+
+    /// What the boxes a signature can reach speak: `["*"]` is every box
+    /// `coordinator` listed, anything else those boxes by name. Empty when
+    /// the list has never been read.
+    static func speaks(_ hosts: [String], at coordinator: String) -> [Int?] {
+        guard let boxes = lock.withLock({ speaking[coordinator]?.boxes }) else { return [] }
+        if hosts.contains("*") { return Array(boxes.values) }
+        return hosts.map { boxes[$0] ?? nil }
     }
 }
 
@@ -185,6 +290,11 @@ struct DeviceKey {
 /// When this phone signs, and listing its key so that it can.
 struct DeviceSigning {
     let settings: Settings
+    /// The fleet what is signed here is signed for (protocol 27), as
+    /// `Fleet.signingFleet` chose it for the boxes it can reach: the one box
+    /// a signature names, or every box a grant to `*` can land on. Nil signs
+    /// v1, as before 27 (SigningFleet).
+    var fleet: String? = nil
 
     /// Which key the minter listed for which account, kept as the SHA-256 of
     /// "<kid> <email>" in hex: this phone signs only for the account its key
@@ -223,10 +333,15 @@ struct DeviceSigning {
     /// The signature for an intent to `host`, when this phone's key is listed
     /// for the account it is signed in as. Nil otherwise, and the intent goes
     /// as it always has.
+    ///
+    /// With `fleet` the bytes are v2, for that fleet's box `host` (protocol
+    /// 27), and the caller sends `fleet` beside the signature, since nothing
+    /// else tells the coordinator which bytes were signed. Nil is v1.
     func signature(verb: String, params: [String: Any], id: String, host: String) -> (sig: String, kid: String, issuedAt: Int)? {
         guard !email.isEmpty, !host.isEmpty, let key = try? DeviceKey.load(), isListed(key) else { return nil }
         let issuedAt = Int(Date().timeIntervalSince1970 * 1000)
-        let input = IntentSigning.input(actor: email, id: id, issuedAt: issuedAt, params: params, verb: verb, host: host)
+        let input = IntentSigning.input(actor: email, id: id, issuedAt: issuedAt, params: params, verb: verb, host: host,
+                                        fleet: SigningFleet.isFleetId(fleet) ? fleet : nil)
         guard let sig = try? key.sign(input) else { return nil }
         return (sig, key.kid, issuedAt)
     }
@@ -253,6 +368,10 @@ struct DeviceSigning {
         let now = Int(Date().timeIntervalSince1970 * 1000)
         var grant = Self.grant(id: Self.delegationId(), actor: email, verbs: verbs, hosts: hosts, match: match,
                                issuedAt: now, expires: now + Int(lifetime * 1000), spawn: spawn)
+        // MADE FOR THE FLEET when it was chosen (protocol 27): in the grant as
+        // sent and in the bytes signed. Left out otherwise, never sent empty,
+        // so the grant is what it was before 27 and every box reads it.
+        if let fleet, SigningFleet.isFleetId(fleet) { grant["fleet"] = fleet }
         let named = Array(Set(members)).sorted()
         if !named.isEmpty { grant["members"] = named }
         guard let sig = try? key.sign(IntentSigning.delegationInput(grant)) else { return nil }
