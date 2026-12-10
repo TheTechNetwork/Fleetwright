@@ -450,7 +450,10 @@ test('the list of machines says what each last said it speaks, for a signer choo
   await admit(core, 'pi-quiet');
   await core.onHostMessage('pi', { v: PROTOCOL_VERSION, kind: 'health', hostId: 'pi', health: health('pi', 26) });
   for (const requester of [{ email: NINA, admin: false }, { email: 'boss@example.test', admin: true }]) {
-    assert.deepEqual(core.enrolledHostsFor(requester).map((h) => [h.hostId, h.protocol]), [['pi', 26], ['pi-quiet', null]]);
+    // By name: the list's own order is newest enrolment first, which two
+    // admitted in the same millisecond do not settle.
+    const said = core.enrolledHostsFor(requester).map((h) => [h.hostId, h.protocol]).sort(([a], [b]) => String(a).localeCompare(String(b)));
+    assert.deepEqual(said, [['pi', 26], ['pi-quiet', null]]);
   }
 });
 

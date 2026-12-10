@@ -398,7 +398,10 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_CONFIG: ${{ vars.WRANGLER_CONFIG }}
           # Both public: the App's client id, and whose repositories the
-          # minting Worker may mint into. Repository VARIABLES, not secrets.
+          # minting Worker may mint into: every one for a coordinator with one
+          # fleet, and the legacy fleet's, whose row in the minter it seeds,
+          # for one holding several (src/fleet/minter/answer.js,
+          # fleetOwners). Repository VARIABLES, not secrets.
           MINT_CLIENT_ID: ${{ vars.FLEETWRIGHT_GITHUB_CLIENT_ID }}
           MINT_OWNERS: ${{ vars.FLEETWRIGHT_GITHUB_MINT_OWNERS }}
           # The browser's signing page's own hostname, a repository VARIABLE:
@@ -443,6 +446,11 @@ jobs:
             mint_client_id=${MINT_CLIENT_ID:-$(sed -n 's/^FLEETWRIGHT_GITHUB_CLIENT_ID *= *"\(.*\)"/\1/p' "$config" | head -1)}
             [ -n "$mint_client_id" ] && minter_vars+=(--var "FLEETWRIGHT_GITHUB_CLIENT_ID:$mint_client_id")
             [ -n "${MINT_OWNERS:-}" ] && minter_vars+=(--var "FLEETWRIGHT_GITHUB_MINT_OWNERS:$MINT_OWNERS")
+            # WHICH FLEET THAT LIST IS, on a coordinator holding several: the
+            # legacy fleet's name from the coordinator's config, so the
+            # minter keeps the variable as that fleet's row and every other
+            # fleet reads its own. A fork names none, and needs none.
+            [ -n "$tenant_slug" ] && minter_vars+=(--var "FLEETWRIGHT_LEGACY_TENANT:$tenant_slug")
             # The Cloudflare client id the coordinator signs people in with,
             # read from the coordinator's own config so the vault's Cloudflare
             # sign-ins are renewed by the same client. Public, like the App's.

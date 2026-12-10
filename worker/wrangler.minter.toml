@@ -47,7 +47,22 @@ preview_urls = false
 #                                     deploy passes it with --var. It also says
 #                                     which runner repositories besides a
 #                                     person's own may be given their Claude
-#                                     login
+#                                     login. On a coordinator holding several
+#                                     fleets it is the LEGACY fleet's list,
+#                                     kept as that fleet's row
+#                                     (owners:<fleet id>) and rewritten from
+#                                     here when it changes; every other
+#                                     fleet's row is the operator's to write,
+#                                     and a fleet with none mints for nobody
+#                                     (src/fleet/minter/answer.js, fleetOwners)
+#   FLEETWRIGHT_LEGACY_TENANT         which fleet that is: the legacy fleet's
+#                                     name, as the coordinator's config says
+#                                     it. The deploy passes it with --var. Its
+#                                     id is kept the first time the
+#                                     coordinator names it. Unset, no fleet the
+#                                     coordinator names is the legacy one, and
+#                                     only a coordinator naming none (one
+#                                     holding a single fleet) reads the list
 #   FLEETWRIGHT_GITHUB_CLIENT_SECRET  SECRET. The App's client secret, for
 #                                     finishing a phone's own GitHub sign-in
 #                                     (src/fleet/minter/github.js), so it is

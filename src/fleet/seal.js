@@ -70,11 +70,29 @@ export async function newSealKey() {
  * as one repository, and a binding that did not would refuse a clone for its
  * capitalisation.
  *
- * @param {{ repo: string, key: string }} what
+ * THE FLEET, WHEN THERE IS ONE (protocol 27, CONTRACT-T §3.5). One minting
+ * Worker serves every fleet on a coordinator, and which accounts it mints into
+ * is decided per fleet. So a runner that knows its fleet's id puts it in the
+ * hashed line, and the minter learns whose list to use from GitHub's signature
+ * over it rather than from the coordinator, which could otherwise name another
+ * fleet's. It joins the line only when given: without it the line, and so
+ * every audience a runner older than 27 asks for, is byte for byte what it
+ * was (test/fixtures/mint-binding.json). The line with it has four parts and
+ * the one without three, and no part can hold a newline, so neither is ever
+ * the other. A fleet that is not an id is a caller's mistake and throws,
+ * rather than binding a job to a fleet no minter will ever be told.
+ *
+ * @param {{ fleet?: string|null, repo: string, key: string }} what
  * @returns {Promise<string>}
  */
-export async function bindingFor({ repo, key }) {
-  const digest = await crypto.subtle.digest('SHA-256', enc.encode(`${INFO}\n${String(repo).toLowerCase()}\n${key}`));
+export async function bindingFor({ fleet = null, repo, key }) {
+  // FLEET_ID_RE in protocol/intents.js, written out because that file
+  // imports this one.
+  if (fleet !== null && fleet !== undefined && fleet !== '' && !/^[a-z0-9]{20}$/.test(String(fleet))) {
+    throw new TypeError('a binding names a fleet by its id: 20 lower-case letters and digits');
+  }
+  const line = fleet ? `${INFO}\n${fleet}\n${String(repo).toLowerCase()}\n${key}` : `${INFO}\n${String(repo).toLowerCase()}\n${key}`;
+  const digest = await crypto.subtle.digest('SHA-256', enc.encode(line));
   return BINDING_PREFIX + toB64Url(new Uint8Array(digest));
 }
 

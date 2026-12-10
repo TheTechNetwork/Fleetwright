@@ -1,0 +1,9 @@
+{
+  "why": "The audiences a runner asks GitHub to put in its job token, captured from src/fleet/seal.js at 4a22af98, before a fleet could join the binding (CONTRACT-T §15.11). A runner older than protocol 27 binds no fleet, and the minter must go on accepting exactly these bytes from it. test/minter-fleets.test.js holds them.",
+  "key": "BD1od8fQwc_5Tr2OVdL1VicW21K7ImvSeB4mEmS39eikRA6L9xhYmUwbbhs5snq4f6U29rB7MFak42t9rhmrqdM",
+  "bindings": [
+    { "repo": "acme/app", "binding": "fleetwright-mint:uMwfJLxQb1wpxKZQBicQaFSqDgzMzdUV4brGiLl9qxg" },
+    { "repo": "Acme/App", "binding": "fleetwright-mint:uMwfJLxQb1wpxKZQBicQaFSqDgzMzdUV4brGiLl9qxg" },
+    { "repo": "eli/runners", "binding": "fleetwright-mint:DWt8EvLSK3Sp1EpHgwxRFz4Upsv697u3lbLkj2HKL1w" }
+  ]
+}

@@ -206,5 +206,6 @@ test('L10: an address sending names that are no fleet spends a bucket of its own
   // by that fleet's id, untouched by the flood.
   assert.equal((await at('fleet.example', '/api/session', 'POST')).status, 200, 'the flood spent this address\'s sign-ins to its own fleet');
   const id = rows.get('row:bbb').id;
-  assert.deepEqual([...limit.spent.keys()].sort(), [`${id}:signin:203.0.113.7`, 'none:host:203.0.113.7']);
+  // Both sides sorted: the id is random, and sorts either side of `none`.
+  assert.deepEqual([...limit.spent.keys()].sort(), [`${id}:signin:203.0.113.7`, 'none:host:203.0.113.7'].sort());
 });

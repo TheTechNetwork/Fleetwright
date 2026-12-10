@@ -182,6 +182,9 @@ test('production routes the minter and the relays on its legacy host from the se
     const deploy = run('Deploy', { ...o, zones: LEGACY_ZONE });
     assert.equal(deploy.status, 0, `${o.config}: ${deploy.out}`);
     assert.deepEqual(deployed(deploy.calls)['fleetwright-minter'], ['fleet.thetech.network/.well-known/fleetwright-minter [thetech.network]'], o.config);
+    // And told which fleet FLEETWRIGHT_GITHUB_MINT_OWNERS is the list of, so
+    // that list stays the legacy fleet's and no other's (src/fleet/minter/answer.js).
+    assert.ok(varsOf(deploy.calls, 'fleetwright-minter').includes('FLEETWRIGHT_LEGACY_TENANT:bbb'), o.config);
 
     const relays = run('Deploy the relays', { ...o, zones: LEGACY_ZONE });
     assert.equal(relays.status, 0, `${o.config}: ${relays.out}`);
@@ -278,6 +281,9 @@ test('a fork still finds its own host in its custom_domain line, and never asks 
   for (const { calls } of [deploy, relays]) {
     assert.ok(!calls.some((c) => c.tool === 'curl' && /fltwrt/.test(c.url)), 'a fork asked Cloudflare about our tenant domain');
   }
+
+  // A fork holds one fleet, and its minter is told no legacy one.
+  assert.ok(!varsOf(deploy.calls, 'fleetwright-minter').some((v) => v.startsWith('FLEETWRIGHT_LEGACY_TENANT:')));
 
   // And the fork config as committed, which names no host: the minter gets no
   // route, as before, and the relays are not deployed at all.

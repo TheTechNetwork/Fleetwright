@@ -101,13 +101,22 @@ function splitList(value) {
 
 /**
  * One question to the minting Worker, over its service binding.
+ *
+ * NAMING THIS FLEET, where the coordinator holds several: the one minter
+ * mints for all of them, by a list of accounts per fleet (CONTRACT-T §3.5,
+ * worker/src/minter.js). The same header the Worker hands this object, as
+ * this object was told it. For a mint the minter checks it against the fleet
+ * the runner's job token binds; for the rest it is this coordinator's word,
+ * and none is a coordinator holding one fleet.
+ *
  * @param {{ fetch: (url: string, init: RequestInit) => Promise<Response> }} minter
  * @param {string} path @param {unknown} ask
+ * @param {string|null} fleet  the header's value, or null for none
  */
-async function minterCall(minter, path, ask) {
+async function minterCall(minter, path, ask, fleet) {
   const res = await minter.fetch(`https://minter.internal${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...(fleet ? { [FLEET_HEADER]: fleet } : {}) },
     body: JSON.stringify(ask),
   });
   return res.json();
@@ -218,20 +227,20 @@ export class Fleet {
       // all. The coordinator relays; the key is in the other Worker.
       minter: env.MINTER
         ? {
-            mint: async (ask) => minterCall(env.MINTER, '/mint', ask),
+            mint: async (ask) => minterCall(env.MINTER, '/mint', ask, this.#minterFleet()),
             // People's Claude logins, for their own runners: the same Worker,
             // the same relay, never readable here (src/fleet/minter/claude.js).
-            claude: async (route, ask) => minterCall(env.MINTER, `/claude/${route}`, ask),
+            claude: async (route, ask) => minterCall(env.MINTER, `/claude/${route}`, ask, this.#minterFleet()),
             // Whether a runner can be started from a repository, asked as the
             // App, so setting your own runner repository needs no box.
-            runnerRepo: async (ask) => minterCall(env.MINTER, '/runner-repo', ask),
+            runnerRepo: async (ask) => minterCall(env.MINTER, '/runner-repo', ask, this.#minterFleet()),
             // The same for any role of a linked repository (#346).
-            linkedRepo: async (ask) => minterCall(env.MINTER, '/linked-repo', ask),
+            linkedRepo: async (ask) => minterCall(env.MINTER, '/linked-repo', ask, this.#minterFleet()),
             // A device's GitHub sign-in, finished where the client secret is.
-            github: async (ask) => minterCall(env.MINTER, '/github/token', ask),
+            github: async (ask) => minterCall(env.MINTER, '/github/token', ask, this.#minterFleet()),
             // Each person's vault, and a box asking for what it was approved
             // to hold: relayed sealed both ways (src/fleet/minter/vault.js).
-            vault: async (route, ask) => minterCall(env.MINTER, `/vault/${route}`, ask),
+            vault: async (route, ask) => minterCall(env.MINTER, `/vault/${route}`, ask, this.#minterFleet()),
           }
         : null,
       // THE DECISION MODEL, only where all three are set: the switch, which
@@ -569,6 +578,17 @@ export class Fleet {
   /** Write this fleet's own settings when they were made or changed (fleet-settings.js). */
   async #saveSettings() {
     if (this.core.settings.takeChange()) await this.state.storage.put('settings', this.core.settings.serialise());
+  }
+
+  /**
+   * This fleet as the minting Worker is told it (minterCall): its id, name
+   * and address in tenant mode, as the Worker told this object, and nothing
+   * otherwise, as the push scope and the signatures' fleet are not (#scope,
+   * #adopt). A string, because it is a header's value.
+   */
+  #minterFleet() {
+    if (!tenantMode(this.env) || !this.tenant) return null;
+    return JSON.stringify({ id: this.tenant.id, slug: this.tenant.slug, origin: this.tenant.origin });
   }
 
   /**

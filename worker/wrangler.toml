@@ -155,6 +155,14 @@ compatibility_flags = ["nodejs_als"]
 #                                 Worker, set for a few minutes to take its
 #                                 own keys out sealed (docs/vault.md, "Kept a
 #                                 second time, outside the minter")
+#   FLEETWRIGHT_LEGACY_TENANT     only with FLEETWRIGHT_TENANT_DOMAIN: the
+#                                 legacy fleet's name, set with its host and
+#                                 object (wrangler.production.toml has all
+#                                 three). The deploy tells the minting Worker
+#                                 too, so FLEETWRIGHT_GITHUB_MINT_OWNERS stays
+#                                 that fleet's list and no other's. Unset →
+#                                 one fleet, which every runner is minted for
+#                                 by that list
 #   FLEETWRIGHT_SIGNING_ORIGIN    the browser's signing page, which the
 #                                 minting Worker serves on a hostname of its
 #                                 own; the deploy sets it from the repository
