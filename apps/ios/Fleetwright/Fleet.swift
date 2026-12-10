@@ -1890,10 +1890,13 @@ struct Fleet {
         var body: [String: Any] = ["provider": provider, "state": state]
         if let sealed { body["sealed"] = sealed } else if let code { body["code"] = code }
         let hosts = host.map { $0.isEmpty ? ["*"] : [$0] } ?? ["*"]
-        let signedFor = await signingFleet(for: hosts)
-        if let d = DeviceSigning(settings: settings, fleet: signedFor).delegation(
-            verbs: ["exchange", "link", "renew"], hosts: hosts, match: ["provider": provider], lifetime: 600,
-        ) { body["delegation"] = d }
+        let made = await signingFleets(for: hosts).compactMap {
+            DeviceSigning(settings: settings, fleet: $0).delegation(
+                verbs: ["exchange", "link", "renew"], hosts: hosts, match: ["provider": provider], lifetime: 600,
+            )
+        }
+        await keepBeside(Array(made.dropFirst()))
+        if let d = made.first { body["delegation"] = d }
         return try JSONDecoder().decode(Reply.self, from: try await post("/api/oauth/finish", body: body))
     }
 
@@ -2490,6 +2493,48 @@ struct Fleet {
         guard let fleet = SigningFleet.fleet(at: here) else { return nil }
         if !SigningFleet.knowsBoxes(at: here) { _ = try? await fleetHosts() }
         return SigningFleet.choose(fleet: fleet, boxes: SigningFleet.speaks(boxes, at: here))
+    }
+
+    /// The fleets a grant to `boxes` is made for, one grant each
+    /// (SigningFleet.forms): for every box, both ways while any is older than
+    /// 27; for boxes named, the one way `signingFleet` chooses for them.
+    func signingFleets(for boxes: [String]) async -> [String?] {
+        guard boxes.contains("*") else { return [await signingFleet(for: boxes)] }
+        let here = settings.coordinatorURL
+        if !SigningFleet.knowsFleet(at: here) {
+            do { _ = try await me() } catch {
+                if !SigningFleet.knowsFleet(at: here) { SigningFleet.heard(fleet: nil, at: here) }
+            }
+        }
+        guard let fleet = SigningFleet.fleet(at: here) else { return [nil] }
+        if !SigningFleet.knowsBoxes(at: here) { _ = try? await fleetHosts() }
+        return SigningFleet.forms(fleet: fleet, boxes: SigningFleet.speaks(boxes, at: here))
+    }
+
+    /// What a request the fleet places is delegated with, signed for `fleet`
+    /// (nil is v1): exactly this verb with exactly these parameters, to
+    /// whichever box it lands on, for ten minutes; and a start held until the
+    /// machine a provision makes has joined, for an hour, over the fields the
+    /// coordinator keeps of it. A start as a member names that member.
+    private func placedGrants(fleet: String?, verb: String, match: [String: Any], startsAs: String, extra: [String: Any]) -> [[String: Any]] {
+        let signing = DeviceSigning(settings: settings, fleet: fleet)
+        var made: [[String: Any]] = []
+        if let d = signing.delegation(verbs: [verb], hosts: ["*"], match: match, lifetime: 600,
+                                      members: startsAs.isEmpty ? [] : [startsAs]) { made.append(d) }
+        if verb == "provision", let start = extra["start"] as? [String: String] {
+            let kept = start.filter { ["title", "brief", "mode", "task"].contains($0.key) && !$0.value.isEmpty }
+            if let d = signing.delegation(verbs: ["start"], hosts: ["*"], match: kept, lifetime: 3600) { made.append(d) }
+        }
+        return made
+    }
+
+    /// Grants made the other way beside the ones a request carries, kept for
+    /// this person ahead of it (`POST /api/delegations`), so the request
+    /// stays within the two grants the fleet keeps from one. A grant that is
+    /// not kept, the fleet's allowance being full, leaves the boxes it was
+    /// for to refuse what it would have carried, as before it was made.
+    private func keepBeside(_ grants: [[String: Any]]) async {
+        for d in grants { _ = try? await post("/api/delegations", body: ["delegation": d]) }
     }
 
     /// The machines in this fleet, and their key fingerprints.
@@ -3206,9 +3251,10 @@ struct Fleet {
         let now = Date().timeIntervalSince1970
         guard now - UserDefaults.standard.double(forKey: key) > 24 * 3600 else { return }
         var sent = false
-        let signedFor = await signingFleet(for: ["*"])
-        for d in keepReadyDelegations(template: template, fleet: signedFor) {
-            if (try? await post("/api/delegations", body: ["delegation": d])) != nil { sent = true }
+        for signedFor in await signingFleets(for: ["*"]) {
+            for d in keepReadyDelegations(template: template, fleet: signedFor) {
+                if (try? await post("/api/delegations", body: ["delegation": d])) != nil { sent = true }
+            }
         }
         if sent { UserDefaults.standard.set(now, forKey: key) }
     }
@@ -3225,8 +3271,9 @@ struct Fleet {
         var body: [String: Any] = ["count": count]
         if let template { body["template"] = template }
         body["network"] = network.map { $0 as Any } ?? NSNull()
-        let signedFor = await signingFleet(for: ["*"])
-        let delegations = keepReadyDelegations(template: count > 0 ? template : nil, fleet: signedFor)
+        let forms = await signingFleets(for: ["*"])
+        let delegations = keepReadyDelegations(template: count > 0 ? template : nil, fleet: forms[0])
+        for other in forms.dropFirst() { await keepBeside(keepReadyDelegations(template: count > 0 ? template : nil, fleet: other)) }
         if !delegations.isEmpty { body["delegations"] = delegations }
         return try JSONDecoder().decode(Reply.self, from: try await send("PUT", "/api/vm-standby", body: body))
     }
@@ -3329,12 +3376,15 @@ struct Fleet {
     /// the members it may start sessions as, by id: none unless the person
     /// chose them, and then they are in what this phone signs.
     func allowMCP(days: Int, members: [String] = []) async throws -> Reply {
-        let signedFor = await signingFleet(for: ["*"])
-        guard let d = DeviceSigning(settings: settings, fleet: signedFor).delegation(
-            verbs: Self.mcpVerbs, hosts: ["*"], match: [:], lifetime: TimeInterval(days) * 24 * 3600, members: members,
-        ) else {
+        let made = await signingFleets(for: ["*"]).compactMap {
+            DeviceSigning(settings: settings, fleet: $0).delegation(
+                verbs: Self.mcpVerbs, hosts: ["*"], match: [:], lifetime: TimeInterval(days) * 24 * 3600, members: members,
+            )
+        }
+        guard let d = made.first else {
             return Reply(ok: false, text: "This phone signs once its key is listed, which happens after you sign in to GitHub under Runners.", sessions: nil)
         }
+        await keepBeside(Array(made.dropFirst()))
         return try JSONDecoder().decode(Reply.self, from: try await post("/api/delegations", body: ["delegation": d]))
     }
 
@@ -4516,15 +4566,15 @@ struct Fleet {
             // parameter it must match: a box takes a delegated start as a
             // member only from a grant that names it. Any other request
             // names none, and signs what it always did.
-            let signing = DeviceSigning(settings: settings, fleet: await signingFleet(for: ["*"]))
-            var delegations: [[String: Any]] = []
+            //
+            // EACH WAY THE FLEET NEEDS (signingFleets): the first carried, the
+            // other kept for this person ahead of it (keepBeside).
             let startsAs = verb == "start" ? (params["member"] ?? "") : ""
-            if let d = signing.delegation(verbs: [verb], hosts: ["*"], match: typed, lifetime: 600,
-                                          members: startsAs.isEmpty ? [] : [startsAs]) { delegations.append(d) }
-            if verb == "provision", let start = extra["start"] as? [String: String] {
-                let kept = start.filter { ["title", "brief", "mode", "task"].contains($0.key) && !$0.value.isEmpty }
-                if let d = signing.delegation(verbs: ["start"], hosts: ["*"], match: kept, lifetime: 3600) { delegations.append(d) }
+            let forms = await signingFleets(for: ["*"])
+            for other in forms.dropFirst() {
+                await keepBeside(placedGrants(fleet: other, verb: verb, match: typed, startsAs: startsAs, extra: extra))
             }
+            var delegations = placedGrants(fleet: forms[0], verb: verb, match: typed, startsAs: startsAs, extra: extra)
             // AND THE GRANT FOR A TREE'S SESSIONS beside the placed one: the
             // fleet keeps two a request carries, and these are the two.
             if let spawnGrant { delegations.append(spawnGrant) }

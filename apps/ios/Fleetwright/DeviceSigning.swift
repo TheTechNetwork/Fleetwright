@@ -143,9 +143,18 @@ enum IntentSigning {
 ///   them. A box that has not said counts as one below 27, and no boxes at
 ///   all is no answer.
 ///
-/// Otherwise v1, exactly as before 27, which every box still checks. So
-/// while one box in the fleet is older, a grant to `*` stays v1 and that box
-/// keeps a grant it can read; the fleet goes v2 as its last box updates.
+/// Otherwise v1, exactly as before 27, which every box still checks.
+///
+/// A GRANT TO `*` WHILE SOME BOX IS OLDER IS MADE BOTH WAYS (`forms`): with
+/// the fleet, for the boxes that check it, and without, for the ones below
+/// 27. One made only without was refused by every box pinned to the fleet,
+/// which takes no grant for every box that names no fleet (host
+/// intent-keys.js, FLEETWRIGHT_FLEET_SIGNATURES); the coordinator keeps both
+/// and carries each to the boxes that read it (delegations.js `cover`). A
+/// request carries at most two grants, so the second form of one goes ahead
+/// of it to `POST /api/delegations` (Fleet.keepBeside). A tree's grant is the
+/// one exception: a tree is bound to the one grant it was started with, so it
+/// is made one way, by `choose`, as before.
 ///
 /// WHAT IS REMEMBERED is what the fleet last said, in memory and by the
 /// coordinator's address, for ten minutes: the reads the screens already make
@@ -174,6 +183,16 @@ enum SigningFleet {
         return fleet
     }
 
+    /// The fleets a grant to every box is made for, one grant each: the
+    /// fleet alone when every box is at 27 or above; the fleet and nil (v1)
+    /// when any is older or has not said; nil alone with no id or no answer
+    /// about the boxes. The same on Android (SigningFleet.forms).
+    static func forms(fleet: String?, boxes: [Int?]) -> [String?] {
+        guard isFleetId(fleet), !boxes.isEmpty else { return [nil] }
+        if boxes.allSatisfy({ ($0 ?? 0) >= firstProtocol }) { return [fleet] }
+        return [fleet, nil]
+    }
+
     private static let lock = NSLock()
     private static var fleets: [String: (id: String?, at: Date)] = [:]
     private static var speaking: [String: (boxes: [String: Int?], at: Date)] = [:]
@@ -185,9 +204,10 @@ enum SigningFleet {
         lock.withLock { fleets[coordinator] = (id, Date()) }
     }
 
-    /// What each box at `coordinator` said it speaks, from /api/hosts.
-    static func heard(boxes: [String: Int?], at coordinator: String) {
-        lock.withLock { speaking[coordinator] = (boxes, Date()) }
+    /// What each box at `coordinator` said it speaks, from /api/hosts, read
+    /// `when` (now, but for a test that cannot wait ten minutes).
+    static func heard(boxes: [String: Int?], at coordinator: String, when: Date = Date()) {
+        lock.withLock { speaking[coordinator] = (boxes, when) }
     }
 
     /// Whether `coordinator` has said which fleet it is in the last ten minutes.
@@ -207,9 +227,12 @@ enum SigningFleet {
 
     /// What the boxes a signature can reach speak: `["*"]` is every box
     /// `coordinator` listed, anything else those boxes by name. Empty when
-    /// the list has never been read.
+    /// the list has never been read, or was read more than ten minutes ago:
+    /// a box updated or added since may be in the list no longer or not yet,
+    /// so an old list is no answer, and nothing is signed for the fleet on it.
     static func speaks(_ hosts: [String], at coordinator: String) -> [Int?] {
-        guard let boxes = lock.withLock({ speaking[coordinator]?.boxes }) else { return [] }
+        guard let kept = lock.withLock({ speaking[coordinator] }), Date().timeIntervalSince(kept.at) < freshFor else { return [] }
+        let boxes = kept.boxes
         if hosts.contains("*") { return Array(boxes.values) }
         return hosts.map { boxes[$0] ?? nil }
     }

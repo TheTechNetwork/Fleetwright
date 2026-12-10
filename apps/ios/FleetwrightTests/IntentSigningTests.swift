@@ -175,6 +175,34 @@ final class IntentSigningTests: XCTestCase {
         XCTAssertEqual(SigningFleet.fleet(at: here), "k3v9q2m7x4t8w1p6r5zc")
     }
 
+    /// A LIST OF ANY AGE IS NOT AN ANSWER. Read eleven minutes ago, it may
+    /// not hold a box added or updated since, so nothing is signed for the
+    /// fleet on it: it was used whenever reading the list again failed.
+    func testAnOldListOfBoxesIsNoAnswer() {
+        let here = "https://signing-fleet-old.test"
+        SigningFleet.heard(boxes: ["pi": 27], at: here, when: Date().addingTimeInterval(-(SigningFleet.freshFor + 60)))
+        XCTAssertFalse(SigningFleet.knowsBoxes(at: here))
+        XCTAssertEqual(SigningFleet.speaks(["*"], at: here), [], "a list older than ten minutes was read as current")
+        XCTAssertNil(SigningFleet.choose(fleet: "k3v9q2m7x4t8w1p6r5zc", boxes: SigningFleet.speaks(["pi"], at: here)))
+        SigningFleet.heard(boxes: ["pi": 27], at: here)
+        XCTAssertEqual(SigningFleet.speaks(["pi"], at: here), [27])
+    }
+
+    /// A GRANT TO EVERY BOX, MADE EACH WAY THE BOXES NEED: with the fleet,
+    /// for the boxes at 27 that check it, and without, for the ones below,
+    /// while both are in the fleet. Made only without, it was refused by
+    /// every box pinned to the fleet. The same lines on Android.
+    func testAGrantToEveryBoxIsMadeEachWayTheBoxesNeed() {
+        let fleet = "k3v9q2m7x4t8w1p6r5zc"
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [27, 28]), [fleet])
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [27, 26]), [fleet, nil])
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [27, nil]), [fleet, nil], "a box that has not said may be older")
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [26]), [fleet, nil])
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: []), [nil], "no answer about the boxes is v1 alone")
+        XCTAssertEqual(SigningFleet.forms(fleet: nil, boxes: [27]), [nil], "no fleet, no v2: C-5")
+        XCTAssertEqual(SigningFleet.forms(fleet: "bbb", boxes: [27]), [nil])
+    }
+
     func testNamesItsKeyAsTheMinterFilesIt() throws {
         let key = try XCTUnwrap(fixture()["key"] as? [String: Any])
         let jwk = try XCTUnwrap(key["jwk"] as? [String: String])
