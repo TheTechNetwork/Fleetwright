@@ -668,7 +668,7 @@ const OPENAPI = JSON.stringify({
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "A per-device credential (`fwk_<id>_<secret>`) issued by POST /api/session, or the break-glass admin token. Phones use the former; the latter can stop every session in the fleet."
+        "description": "A per-device credential (`fwk_<id>_<secret>`), issued by POST /api/session to a person who signed in, or by the MCP sign-in to an MCP client. It is the only credential the coordinator accepts: there is no shared admin token, and anything else in Authorization is refused."
       },
       "queryToken": {
         "type": "apiKey",
@@ -3511,7 +3511,7 @@ const OPENAPI = JSON.stringify({
           "identity"
         ],
         "summary": "Finish a GitHub or Cloudflare sign-in, as the person who started it",
-        "description": "What the app, or the callback page on `/me`, sends with what the provider's redirect handed back. The state names a flow; the credential on this request must belong to the person who started it (the verified email must match, and a flow the admin token started finishes only with the admin token), so a forwarded authorize link ends with nothing stored. Single-use: a second finish is refused. The token is then exchanged here, or by the host that offered a PKCE challenge, and stored on the host the flow named, as before.",
+        "description": "What the app, or the callback page on `/me`, sends with what the provider's redirect handed back. The state names a flow; the credential on this request must belong to the person who started it (the verified email must match), so a forwarded authorize link ends with nothing stored. Single-use: a second finish is refused. The token is then exchanged here, or by the host that offered a PKCE challenge, and stored on the host the flow named, as before.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3580,7 +3580,7 @@ const OPENAPI = JSON.stringify({
           "identity"
         ],
         "summary": "Mint a runner token",
-        "description": "Belongs to the signed-in person, so runs it enrols are attributed to them. The admin token cannot mint one: a runner has to be somebody\u2019s.",
+        "description": "Belongs to the signed-in person, so runs it enrols are attributed to them: a runner has to be somebody\u2019s.",
         "requestBody": {
           "content": {
             "application/json": {
