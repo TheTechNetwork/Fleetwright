@@ -23,7 +23,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 
-import { FLEET_PROTOCOL } from '../src/fleet/protocol/intents.js';
+import { FLEET_PROTOCOL, VERBS } from '../src/fleet/protocol/intents.js';
 import { MAX_FLEET_NAME } from '../src/fleet/coordinator/fleet-settings.js';
 import { FLEET_SETTINGS_ROUTES, FLEET_SETTINGS_WORDS } from './helpers/fleet-settings-words.js';
 
@@ -57,6 +57,22 @@ test('iOS takes 27 from the protocol, not from memory', () => {
 test('iOS sends the fleet under the names the coordinator reads: `fleet` beside `sig`, and in a grant', () => {
   assert.match(FLEET, /body\["fleet"\] = /);
   assert.match(SIGNING, /grant\["fleet"\] = /);
+});
+
+// THE PARAMETERS THE FLEET WRITES ARE THE PROTOCOL'S, and the bytes leave
+// them out (IntentSigningTests.swift checks that on the fixture). A list
+// that fell behind the protocol would sign a parameter a box leaves out, and
+// the box would call the signature changed.
+test('iOS leaves out of what it signs exactly the parameters the protocol says the fleet writes', () => {
+  const expected = Object.fromEntries(Object.entries(VERBS).flatMap(([verb, d]) => {
+    const set = Object.entries(/** @type {any} */ (d).params ?? {}).filter(([, p]) => p.setBy === 'fleet').map(([k]) => k).sort();
+    return set.length ? [[verb, set]] : [];
+  }));
+  const at = SIGNING.indexOf('static let fleetSetParams');
+  assert.ok(at >= 0, 'static let fleetSetParams is gone');
+  const list = SIGNING.slice(at, SIGNING.indexOf('\n    ]', at));
+  const said = Object.fromEntries([...list.matchAll(/"([a-z]+)": \[([^\]]*)\]/g)].map((m) => [m[1], [...m[2].matchAll(/"([A-Za-z]+)"/g)].map((x) => x[1]).sort()]));
+  assert.deepEqual(said, expected);
 });
 
 test('People says the shared sentences about who may sign in and the fleet’s name', () => {

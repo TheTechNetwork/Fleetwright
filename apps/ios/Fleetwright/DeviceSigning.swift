@@ -35,10 +35,26 @@ enum IntentSigning {
     /// box takes. SigningFleet says which a signature is made with.
     static func input(actor: String, id: String, issuedAt: Int, params: [String: Any], verb: String, host: String,
                       fleet: String? = nil) -> String {
-        var payload: [String: Any] = ["actor": actor, "host": host, "id": id, "issuedAt": issuedAt, "params": params, "verb": verb]
+        let fleetSet = fleetSetParams[verb] ?? []
+        let signed = params.filter { !fleetSet.contains($0.key) }
+        var payload: [String: Any] = ["actor": actor, "host": host, "id": id, "issuedAt": issuedAt, "params": signed, "verb": verb]
         if let fleet, !fleet.isEmpty { payload["fleet"] = fleet }
         return signingInput("intent", payload)
     }
+
+    /// THE PARAMETERS THE FLEET WRITES, by verb, which no signature covers
+    /// (`setBy: 'fleet'` in src/fleet/protocol/intents.js): `intentSigningInput`
+    /// leaves them out of the bytes, and so does this. A phone does not send
+    /// them, so its bytes were the same either way until one did, and then a
+    /// box would have called a genuine signature changed. The same list on
+    /// Android (IntentSigning.fleetSetParams), and
+    /// test/tenancy-ios-in-apps.test.js keeps this one the protocol's.
+    static let fleetSetParams: [String: Set<String>] = [
+        "start": ["archive", "boxSecrets", "memberName", "memberRole", "memberBrief", "memberEngines", "treeDepth", "treeParent"],
+        "resume": ["boxSecrets"],
+        "provision": ["ticket", "repo"],
+        "endrunner": ["repo", "run"],
+    ]
 
     /// The bytes signed for a delegation, as `delegationSigningInput`: the grant,
     /// every field of it (`v`, `id`, `actor`, `verbs`, `hosts`, `match`,
