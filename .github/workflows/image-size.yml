@@ -85,7 +85,7 @@ jobs:
       # The machine image is built from a release, which the packager makes.
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - name: Build it at the merge base and at the head
         env:
           IMAGE: ${{ matrix.image }}
