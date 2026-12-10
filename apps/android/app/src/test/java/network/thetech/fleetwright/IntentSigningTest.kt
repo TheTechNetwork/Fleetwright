@@ -187,6 +187,11 @@ class IntentSigningTest {
         assertFalse(SigningFleet.knowsBoxes(here))
         assertEquals("a list older than ten minutes was read as current", emptyList<Int?>(), SigningFleet.speaks(listOf("*"), here))
         assertNull(SigningFleet.choose("k3v9q2m7x4t8w1p6r5zc", SigningFleet.speaks(listOf("pi"), here)))
+        assertEquals(
+            "a grant to every box on an old list is made both ways",
+            listOf<String?>("k3v9q2m7x4t8w1p6r5zc", null),
+            SigningFleet.forms("k3v9q2m7x4t8w1p6r5zc", SigningFleet.speaks(listOf("*"), here)),
+        )
         SigningFleet.heardBoxes(here, mapOf("pi" to 27))
         assertEquals(listOf<Int?>(27), SigningFleet.speaks(listOf("pi"), here))
     }
@@ -204,9 +209,42 @@ class IntentSigningTest {
         assertEquals(listOf<String?>(fleet, null), SigningFleet.forms(fleet, listOf(27, 26)))
         assertEquals("a box that has not said may be older", listOf<String?>(fleet, null), SigningFleet.forms(fleet, listOf(27, null)))
         assertEquals(listOf<String?>(fleet, null), SigningFleet.forms(fleet, listOf(26)))
-        assertEquals("no answer about the boxes is v1 alone", listOf<String?>(null), SigningFleet.forms(fleet, emptyList()))
+        // Not knowing the boxes: none listed yet, or /api/hosts not answering.
+        // Made v1 alone, a month's grant was refused by every pinned box.
+        assertEquals("no answer about the boxes is both ways", listOf<String?>(fleet, null), SigningFleet.forms(fleet, emptyList()))
         assertEquals("no fleet, no v2: C-5", listOf<String?>(null), SigningFleet.forms(null, listOf(27)))
         assertEquals(listOf<String?>(null), SigningFleet.forms("bbb", listOf(27)))
+    }
+
+    /**
+     * A GRANT THAT STANDS ON ITS OWN IS KEPT BEFORE THE OTHER WAY OF IT
+     * (keepAskedFirst, for Allow for a day or a week and machines kept ready).
+     * With room for one more, the one made without the fleet was kept first
+     * and the one asked for refused as too many. The same lines on iOS.
+     */
+    @Test
+    fun aGrantAskedForIsKeptBeforeTheOtherWayAndStandsWithoutIt() {
+        val asked = JSONObject().put("grant", JSONObject().put("id", "mcp-grant-v2").put("fleet", "k3v9q2m7x4t8w1p6r5zc"))
+        val other = JSONObject().put("grant", JSONObject().put("id", "mcp-grant-v1"))
+        val full = JSONObject().put("ok", false).put("text", "You keep 8 delegations already. Revoke one you no longer need first.")
+
+        // Room for one: the fleet keeps the first it is sent and refuses the rest.
+        val sent = mutableListOf<String>()
+        val said = keepAskedFirst(listOf(asked), listOf(other)) {
+            sent.add(it.getJSONObject("grant").getString("id"))
+            if (sent.size == 1) JSONObject().put("ok", true).put("text", "Kept.") else full
+        }
+        assertEquals("the other way was kept ahead of the one asked for", listOf("mcp-grant-v2", "mcp-grant-v1"), sent)
+        assertEquals("the one asked for was refused for the room the other took", true, said?.optBoolean("ok"))
+
+        // No room at all: the refusal is the answer, and nothing is kept beside it.
+        sent.clear()
+        val refused = keepAskedFirst(listOf(asked), listOf(other)) {
+            sent.add(it.getJSONObject("grant").getString("id"))
+            full
+        }
+        assertEquals(listOf("mcp-grant-v2"), sent)
+        assertEquals(full.getString("text"), refused?.optString("text"))
     }
 
     @Test
