@@ -4490,30 +4490,33 @@ class Fleet(
          * made with, as the fleet recorded it, by name. Null when not known.
          */
         val sessionName: String? = null,
+        /**
+         * THE OTHER FORM OF A GRANT MADE BOTH WAYS (protocol 27), beside the
+         * row and not signed: this phone signs a grant for the fleet and
+         * without it while it cannot tell that every box speaks 27, and the
+         * fleet keeps the two as one delegation and lists the one made for
+         * the fleet. Null for a grant made one way, and from a fleet older
+         * than the field.
+         */
+        val twin: Form? = null,
     ) {
         data class Spawn(val depth: Int, val mode: String, val perDay: Int, val tree: String)
+
+        /** One signed form of a delegation: what the minter revokes it by, and until when. */
+        data class Form(val id: String, val expires: Long)
+
+        /**
+         * What revoking it asks the minter to list as revoked: this grant, and
+         * its other form when there is one. Either alone leaves a box taking
+         * the other. The same on iOS (Fleet.Delegation.forms).
+         */
+        val forms: List<Form> get() = listOf(Form(id, expires)) + listOfNotNull(twin)
     }
 
     suspend fun delegations(): Result<List<Delegation>> = withContext(Dispatchers.IO) {
         runCatching {
             val arr = get("/api/delegations").optJSONArray("delegations") ?: return@runCatching emptyList<Delegation>()
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val strings = { key: String -> o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList() }
-                // `has` first: optInt would read a missing limit as 0.
-                val spawn = o.optJSONObject("spawn")?.let { sp ->
-                    if (sp.has("depth") && sp.has("perDay")) {
-                        Delegation.Spawn(sp.optInt("depth"), sp.optString("mode"), sp.optInt("perDay"), sp.optString("tree"))
-                    } else {
-                        null
-                    }
-                }
-                Delegation(
-                    o.optString("id"), strings("verbs"), strings("hosts"), o.optLong("issuedAt"), o.optLong("expires"), strings("members"),
-                    spawn = spawn,
-                    sessionName = o.optJSONObject("session")?.optString("name")?.takeIf { it.isNotBlank() && it != "null" },
-                )
-            }
+            (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(::parseDelegation) }
         }
     }
 
@@ -4571,10 +4574,13 @@ class Fleet(
 
     /**
      * Take one back: at the minter first, which is what makes boxes refuse it,
-     * and then here, which stops the coordinator carrying it.
+     * every form of it ([Delegation.forms]), and then here, which stops the
+     * coordinator carrying it. The minter's answer to the first is what is
+     * said.
      */
     suspend fun revokeDelegation(d: Delegation): Reply = withContext(Dispatchers.IO) {
-        PhoneVault(settings).revokeDelegation(this@Fleet, d.id, d.expires).fold(
+        val vault = PhoneVault(settings)
+        runCatching { d.forms.map { vault.revokeDelegation(this@Fleet, it.id, it.expires).getOrThrow() }.first() }.fold(
             onSuccess = { said ->
                 runCatching { send("DELETE", "/api/delegations/" + d.id, null) }
                 Reply(true, said, emptyList())
@@ -6101,6 +6107,33 @@ fun describeUntil(epochMs: Long, now: Long = System.currentTimeMillis()): String
         seconds < 86_400 -> "${seconds / 3600}h"
         else -> "${seconds / 86_400}d"
     }
+}
+
+/**
+ * One row of `GET /api/delegations`: the fields iOS decodes too
+ * (Fleet.Delegation).
+ */
+internal fun parseDelegation(o: JSONObject): Fleet.Delegation {
+    val strings = { key: String -> o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList() }
+    // `has` first: optInt would read a missing limit as 0.
+    val spawn = o.optJSONObject("spawn")?.let { sp ->
+        if (sp.has("depth") && sp.has("perDay")) {
+            Fleet.Delegation.Spawn(sp.optInt("depth"), sp.optString("mode"), sp.optInt("perDay"), sp.optString("tree"))
+        } else {
+            null
+        }
+    }
+    // `has` first here too: optLong would read a missing expiry as 0, which the minter would keep for no time at all.
+    val twin = o.optJSONObject("twin")?.let { t ->
+        val twinId = t.optString("id")
+        if (twinId.isNotBlank() && twinId != "null" && t.has("expires")) Fleet.Delegation.Form(twinId, t.optLong("expires")) else null
+    }
+    return Fleet.Delegation(
+        o.optString("id"), strings("verbs"), strings("hosts"), o.optLong("issuedAt"), o.optLong("expires"), strings("members"),
+        spawn = spawn,
+        sessionName = o.optJSONObject("session")?.optString("name")?.takeIf { it.isNotBlank() && it != "null" },
+        twin = twin,
+    )
 }
 
 /**
