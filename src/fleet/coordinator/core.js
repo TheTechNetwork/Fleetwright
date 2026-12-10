@@ -4492,6 +4492,19 @@ export class CoordinatorCore {
       const held = this.fleetId && asSigned === intentSigningInput(built, hostId, this.fleetId) ? 'v2'
         : asSigned === intentSigningInput(built, hostId) ? 'v1' : null;
       const reads = this.#readsFleet(host);
+      // JUST CONNECTED, AT A BOX THAT WOULD REFUSE IT UNSIGNED: held for a
+      // moment rather than stripped. Sent unsigned, it was refused below as a
+      // request "changed on its way there", which nobody did; the box is only
+      // waiting to be told its fleet (#tellFleet), and the grant path says so
+      // in the same words (grantUnreadable). Which boxes refuse it is the
+      // grant path's rule too.
+      if (held === 'v2' && !reads.ok && reads.why === 'untold') {
+        const enforces = host?.health?.signatures?.enforcing;
+        if (enforces === true || enforces === 'signers' || (built.verb === 'start' && built.params?.member !== undefined)) {
+          this.log.warn(`coordinator: ${built.verb} ${built.id} not sent to ${hostId || 'a box'}: it was signed for this fleet, and ${hostId || 'the box'} has not been told which fleet it is in since it connected`);
+          return Promise.resolve(grantUnreadable(hostId, Number(host?.health?.protocol), built, 'untold'));
+        }
+      }
       if (held === 'v2' && !reads.ok) {
         this.log.warn(`coordinator: ${built.verb} ${built.id} goes to ${hostId || 'a box'} without its signature: it was signed for this fleet, which ${hostId || 'the box'} cannot check (${reads.why === 'old' ? `it speaks below protocol ${FLEET_PROTOCOL}` : reads.why === 'untold' ? 'it has not been told which fleet it is in since it connected' : 'it is pinned to another fleet'})`);
       } else if (held) {
@@ -5024,7 +5037,7 @@ export class CoordinatorCore {
 
     // A START IN A TREE goes only where a session can start sessions, and a
     // child only where it can run as its grant and its admins say (#spawnable).
-    const spawnSeen = { noEngine: false };
+    const spawnSeen = { noEngine: false, pinned: false };
     const spawnable = this.#spawnable(spec, spawnSeen);
     const placeIt = () => place(this.registry, spec, {
       spawnable,
@@ -5068,7 +5081,7 @@ export class CoordinatorCore {
       if ((spec.verb === 'provision' || spec.verb === 'runnerrepo' || spec.verb === 'linkrepo' || spec.verb === 'endrunner') && placement.code === 'ambiguous_host') {
         return this.#askEachBox(spec);
       }
-      if (placement.code === 'not_spawnable') return this.#notSpawnable(spec, placement.host ?? null, spawnSeen.noEngine);
+      if (placement.code === 'not_spawnable') return this.#notSpawnable(spec, placement.host ?? null, spawnSeen);
       // `why` rides beside a host_unavailable code (scheduler.js
       // UNAVAILABLE_WHY), for the phones to title the refusal from.
       return { ok: false, error: { code: placement.code, ...(placement.why ? { why: placement.why } : {}) }, text: placement.reason };
@@ -5327,7 +5340,7 @@ export class CoordinatorCore {
     // an own child carries the list as `engines`, or none for Claude Code.
     if (spec.verb === 'start' && spec.spawnGrant && placement.host) {
       const run = this.#childEnginesOn(spec, placement.host);
-      if (run.ok === false) return this.#notSpawnable(spec, null, run.why === 'none');
+      if (run.ok === false) return this.#notSpawnable(spec, null, { noEngine: run.why === 'none', pinned: false });
       if (spec.params?.member !== undefined) spec = { ...spec, memberEngines: run.engines };
       else if (run.engines) spec = { ...spec, ownEngines: run.engines, params: { ...spec.params, engines: encodeEngines(run.engines) } };
       else {
@@ -9436,9 +9449,10 @@ export class CoordinatorCore {
    * says its sessions can start others. A child as well: in the grant's mode
    * (a bypassed child only where permissions are bypassed), and where what
    * it would run on leaves something (#childEnginesOn). `seen.noEngine` is
-   * set when a machine was left out for that alone, which C16 says.
+   * set when a machine was left out for that alone, which C16 says, and
+   * `seen.pinned` when one was left out only for being pinned to a fleet.
    *
-   * @param {any} spec @param {{ noEngine: boolean }} seen
+   * @param {any} spec @param {{ noEngine: boolean, pinned: boolean }} seen
    * @returns {((host: any) => boolean)|null}
    */
   #spawnable(spec, seen) {
@@ -9447,7 +9461,17 @@ export class CoordinatorCore {
     // (#readsFleet): placed on a box that cannot, the child would be refused
     // there as badly signed, after a machine had been chosen for it.
     const person = actorEmail(spec.actor);
-    const forFleet = Boolean(spec.spawnGrant && person && this.delegations.listFor(person).find((g) => g.id === spec.spawnGrant)?.fleet);
+    const grant = spec.spawnGrant && person ? this.delegations.listFor(person).find((g) => g.id === spec.spawnGrant) : null;
+    const forFleet = Boolean(grant?.fleet);
+    // AND ONE MADE WITHOUT IT, on a coordinator that holds several fleets,
+    // goes to no box pinned to a fleet. The phones make a tree's grant
+    // without the fleet while any box is below 27, and such a grant names no
+    // fleet and no box, so it would hold at a box of the same name in any
+    // fleet: a pinned box takes none, and refuses every child under one
+    // whatever its mode (host intent-keys.js, FLEETWRIGHT_FLEET_SIGNATURES).
+    // Placed there, the child was refused after a machine had been chosen for
+    // it, with a machine that takes it standing beside.
+    const unfleeted = Boolean(this.fleetId && grant && !grant.fleet);
     return (h) => {
       const health = h?.health;
       if (!(Number(health?.protocol) >= SPAWN_PROTOCOL) || health?.startsSessions !== true) return false;
@@ -9456,7 +9480,12 @@ export class CoordinatorCore {
       if (spec.params?.mode === 'dangerous' && health?.permissions !== 'bypassed') return false;
       const run = this.#childEnginesOn(spec, h);
       if (run.ok === false && run.why === 'none') seen.noEngine = true;
-      return run.ok;
+      if (!run.ok) return false;
+      if (unfleeted && pinnedToAFleet(h)) {
+        seen.pinned = true;
+        return false;
+      }
+      return true;
     };
   }
 
@@ -9493,9 +9522,9 @@ export class CoordinatorCore {
    * common (C16); otherwise that no machine takes it (C5).
    *
    * @param {any} spec @param {any} host  the machine named, when one was
-   * @param {boolean} noEngine
+   * @param {{ noEngine: boolean, pinned: boolean }} seen  what #spawnable saw
    */
-  #notSpawnable(spec, host, noEngine) {
+  #notSpawnable(spec, host, { noEngine, pinned }) {
     if (host) {
       const speaks = Number(host.health?.protocol);
       if (!(Number.isInteger(speaks) && speaks >= SPAWN_PROTOCOL)) return spawnTooOld(host);
@@ -9518,6 +9547,21 @@ export class CoordinatorCore {
     // A grant made for this fleet needs a box that can check it (#spawnable).
     const who = actorEmail(spec.actor);
     const forFleet = Boolean(spec.spawnGrant && who && this.delegations.listFor(who).find((g) => g.id === spec.spawnGrant)?.fleet);
+    // And one made without it, a box not pinned to a fleet, which in a
+    // coordinator of several is a box below 27: a box at 27 pins the first
+    // fleet it is told (host fleet-pin.js). Said when a machine that would
+    // otherwise have taken the child was left out for that alone.
+    if (pinned) {
+      return {
+        ok: false,
+        error: { code: 'no_machine' },
+        text:
+          `No machine that could take this child can check the grant its session was started with, so nothing was started. ` +
+          `That grant was made without this fleet, which the app does while any machine speaks below protocol ${FLEET_PROTOCOL}, ` +
+          `and a machine pinned to the fleet takes no grant made that way, so the machines still able to take a child under it are the ones not yet on protocol ${FLEET_PROTOCOL}. ` +
+          `Once they are updated, and both apps, a session’s grant is made for this fleet and every machine can check it.`,
+      };
+    }
     return {
       ok: false,
       error: { code: 'no_machine' },
@@ -12951,6 +12995,17 @@ function grantUnreadable(hostId, speaks, intent, why = 'members') {
  */
 function fleetWhy(reads) {
   return reads.ok || reads.why === 'old' ? 'fleet' : reads.why;
+}
+
+/**
+ * Whether a box's own report says it is pinned to a fleet (`fleet.id` in its
+ * health, protocol 27), whichever fleet that is. CoordinatorCore#spawnable.
+ *
+ * @param {any} host
+ */
+function pinnedToAFleet(host) {
+  const id = host?.health?.fleet?.id;
+  return typeof id === 'string' && id !== '';
 }
 
 /** The sentence for a box pinned to another fleet, and what changes it. @param {string} hostId */

@@ -64,6 +64,15 @@ export const DEFAULT_ACTIONS_AUDIENCE = 'fleetwright';
  */
 export const DEFAULT_ACTIONS_AUDIENCES = Object.freeze([DEFAULT_ACTIONS_AUDIENCE, 'agent-fleet']);
 
+/**
+ * How far past `exp` (and before `nbf`) a token is still taken, in seconds,
+ * for a clock on either side that is a little out. One number for every
+ * verification here, and the one spent-tokens.js keeps a spent token for
+ * beyond its `exp`: a table that forgot a token at `exp` while this still
+ * took it would let it be spent once more in that minute.
+ */
+export const CLOCK_TOLERANCE_S = 60;
+
 /** @type {Map<string, any>} */
 const jwks = new Map();
 /** Where each discovered issuer keeps its keys, once asked. @type {Map<string, Promise<string>>} */
@@ -174,7 +183,7 @@ export async function verifyActionsToken(token, { audiences, repositories, workf
       issuer: ACTIONS_ISSUER,
       audience: audiences,
       algorithms: ['RS256', 'ES256'],
-      clockTolerance: 60,
+      clockTolerance: CLOCK_TOLERANCE_S,
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));
@@ -252,7 +261,7 @@ export async function verifyRunnerJob(token, { audience }) {
       issuer: ACTIONS_ISSUER,
       audience,
       algorithms: ['RS256', 'ES256'],
-      clockTolerance: 60,
+      clockTolerance: CLOCK_TOLERANCE_S,
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));
@@ -308,7 +317,7 @@ export async function verifyIdToken(token, { issuers, audiences }) {
       // Named explicitly. Left open, `alg` is chosen by the token, which is
       // how algorithm confusion works.
       algorithms: ['RS256', 'ES256'],
-      clockTolerance: 60,
+      clockTolerance: CLOCK_TOLERANCE_S,
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));
@@ -441,7 +450,7 @@ export async function verifyAppleNotification(token, { audiences }) {
       issuer,
       audience: audiences,
       algorithms: ['RS256', 'ES256'],
-      clockTolerance: 60,
+      clockTolerance: CLOCK_TOLERANCE_S,
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));

@@ -2537,6 +2537,41 @@ struct Fleet {
         for d in grants { _ = try? await post("/api/delegations", body: ["delegation": d]) }
     }
 
+    /// GRANTS THAT STAND ON THEIR OWN, NOT CARRIED WITH A REQUEST (allowMCP,
+    /// setVMStandby): the ones asked for kept first, and the other way beside
+    /// them after, once those are kept. The other way round, an allowance
+    /// with room for one more kept the grant made without the fleet and
+    /// refused the one asked for (`too_many`), which left an MCP client with
+    /// a grant only the boxes below 27 read. Now what was asked for stands
+    /// whatever happens to the other, which is kept if there is room.
+    ///
+    /// A grant carried with a request (`keepBeside`) is the other way round
+    /// on purpose: the other form has to be kept before the request it is
+    /// for arrives, and both are short, which make room by giving way rather
+    /// than being refused (delegations.js `put`).
+    ///
+    /// `keep` keeps one and says what the fleet answered. The answer here is
+    /// the first refusal of what was asked for, or what keeping the last of
+    /// it said; nothing beside is kept after a refusal. The same on Android.
+    static func keepAskedFirst(
+        _ asked: [[String: Any]], beside: [[String: Any]],
+        keep: ([String: Any]) async throws -> Reply
+    ) async throws -> Reply? {
+        var said: Reply? = nil
+        for d in asked {
+            let answer = try await keep(d)
+            if answer.ok != true { return answer }
+            said = answer
+        }
+        for d in beside { _ = try? await keep(d) }
+        return said
+    }
+
+    /// Keep one grant for this person (`POST /api/delegations`), with what the fleet said.
+    private func keepGrant(_ d: [String: Any]) async throws -> Reply {
+        try JSONDecoder().decode(Reply.self, from: try await post("/api/delegations", body: ["delegation": d]))
+    }
+
     /// The machines in this fleet, and their key fingerprints.
     func enrolledHosts() async throws -> [Host] {
         let data = try await get("/api/hosts/enrolled")
@@ -3273,7 +3308,11 @@ struct Fleet {
         body["network"] = network.map { $0 as Any } ?? NSNull()
         let forms = await signingFleets(for: ["*"])
         let delegations = keepReadyDelegations(template: count > 0 ? template : nil, fleet: forms[0])
-        for other in forms.dropFirst() { await keepBeside(keepReadyDelegations(template: count > 0 ? template : nil, fleet: other)) }
+        // THE OTHER WAY, AFTER THE ONES ASKED FOR (keepAskedFirst), and both
+        // kept before the setting, which makes the first machine at once:
+        // the request below keeps the first ones again, which changes nothing.
+        let beside = forms.dropFirst().flatMap { keepReadyDelegations(template: count > 0 ? template : nil, fleet: $0) }
+        if !beside.isEmpty { _ = try await Self.keepAskedFirst(delegations, beside: beside, keep: keepGrant) }
         if !delegations.isEmpty { body["delegations"] = delegations }
         return try JSONDecoder().decode(Reply.self, from: try await send("PUT", "/api/vm-standby", body: body))
     }
@@ -3384,8 +3423,9 @@ struct Fleet {
         guard let d = made.first else {
             return Reply(ok: false, text: "This phone signs once its key is listed, which happens after you sign in to GitHub under Runners.", sessions: nil)
         }
-        await keepBeside(Array(made.dropFirst()))
-        return try JSONDecoder().decode(Reply.self, from: try await post("/api/delegations", body: ["delegation": d]))
+        // The one asked for first, and the other way beside it after.
+        return try await Self.keepAskedFirst([d], beside: Array(made.dropFirst()), keep: keepGrant)
+            ?? Reply(ok: false, text: nil, sessions: nil)
     }
 
     /// What sessions started by sessions run on, as the fleet's admins set
