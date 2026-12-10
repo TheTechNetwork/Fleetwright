@@ -509,7 +509,7 @@ jobs:
       # as a box builds it. Node for the script, at the version CI runs.
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - name: "Egress: the probe a box runs, on rootless Podman"
         timeout-minutes: 15
         run: node scripts/egress-smoke.mjs --image localhost/fleetwright-session:engines-smoke
@@ -594,7 +594,7 @@ jobs:
       # The hub's Node, because the script is the hub's code.
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - name: A session's port is reached from a helper container, never by exec into the session
         timeout-minutes: 10
         env:
