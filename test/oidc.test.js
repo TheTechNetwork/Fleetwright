@@ -151,6 +151,21 @@ test('a token that would still verify after a used one is forgotten is refused, 
   assert.equal((await verifyIdToken(await sign({ ...base, exp: inside }), opts)).expiresAt, inside * 1000);
 });
 
+test('a token with no expiry is refused, as one with no expiry and not as another application’s', async (t) => {
+  // jose checks `exp` only when there is one, and the lifetime check above
+  // compared a missing one as false: the token was taken, never expired, and
+  // could buy a second credential once the spent-token table let it go.
+  forgetJwks();
+  const { sign, restore } = await issuer();
+  t.after(restore);
+  const { exp, ...forever } = base;
+  assert.ok(exp, 'the base token lost the expiry this takes away');
+  await assert.rejects(
+    async () => verifyIdToken(await sign(forever), { issuers: [ISSUER], audiences: [AUDIENCE] }),
+    /^Error: the token says nothing about when it expires, so it would never stop working\. A token is taken only with an expiry, and its issuer has to set one$/,
+  );
+});
+
 test('an unverified email is refused even though the signature is good', async (t) => {
   // A signed token proves the provider issued it, not that the address belongs
   // to whoever is holding it. Providers will happily sign an unverified one.
