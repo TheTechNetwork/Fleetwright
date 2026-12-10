@@ -170,6 +170,44 @@ test('each fleet has its own allowlist: the legacy one starts with the deploymen
   assert.equal((await d.call(LEGACY, '/api/settings/name', { method: 'PUT', token: eli.token, body: { name: 'x'.repeat(61) } })).status, 400);
 });
 
+test('when the legacy fleet\'s own list and the deployment\'s disagree, the object says once which one it reads', async () => {
+  // The two are never synced. An edit the admins made in tenant mode is not
+  // read once tenant mode is off, and an edit to the variable is not read
+  // while it is on; what an operator gets is a line saying so, not a guess.
+  const d = await deployment();
+  const eli = await d.signIn(LEGACY, 'eli@a.test');
+  assert.equal((await d.call(LEGACY, '/api/settings/allow', { method: 'PUT', token: eli.token, body: { allow: ['@a.test'] } })).status, 200);
+  const kept = /** @type {any} */ (d.objects.get('fleet')).s;
+  /** @type {string[]} */
+  const said = [];
+  const warn = console.warn;
+  console.warn = (/** @type {any[]} */ ...a) => void said.push(a.join(' '));
+  try {
+    // The object rebuilt, as every deploy rebuilds it: tenant mode on.
+    const on = new Fleet(/** @type {any} */ (kept), d.env);
+    await settle();
+    const header = /** @type {any} */ ({ [FLEET_HEADER]: /** @type {any} */ (kept.rows.get('tenant:self')) && JSON.stringify({ id: kept.rows.get('tenant:self').id, slug: 'bbb', origin: `https://${LEGACY}` }) });
+    await on.fetch(new Request(`https://${LEGACY}/api/me`, { headers: { ...header, authorization: `Bearer ${eli.token}` } }));
+    await on.fetch(new Request(`https://${LEGACY}/api/me`, { headers: { ...header, authorization: `Bearer ${eli.token}` } }));
+    const inTenantMode = said.filter((l) => l.includes('FLEETWRIGHT_AUTH_ALLOW'));
+    assert.equal(inTenantMode.length, 1, `said ${inTenantMode.length} times: ${said.join(' | ')}`);
+    assert.match(inTenantMode[0], /Tenant mode is on, so the fleet's own copy is what it reads/);
+
+    // And switched off: the environment again, said once, with where the
+    // admins' edit went.
+    said.length = 0;
+    const { FLEETWRIGHT_TENANT_DOMAIN, ...single } = d.env;
+    const off = new Fleet(/** @type {any} */ (kept), single);
+    await settle();
+    await off.fetch(new Request(`https://${LEGACY}/api/me`, { headers: { authorization: `Bearer ${eli.token}` } }));
+    const inSingleMode = said.filter((l) => l.includes('FLEETWRIGHT_AUTH_ALLOW'));
+    assert.equal(inSingleMode.length, 1, said.join(' | '));
+    assert.match(inSingleMode[0], /tenant mode is off, so this fleet reads FLEETWRIGHT_AUTH_ALLOW from the deployment's settings again/);
+  } finally {
+    console.warn = warn;
+  }
+});
+
 test('with one fleet the deployment\'s settings are read as they always were, and changed only where they are set', async () => {
   const s = state();
   const f = new Fleet(/** @type {any} */ (s), /** @type {any} */ ({ FLEETWRIGHT_AUTH_ALLOW: '@env.test', FLEETWRIGHT_NAME: 'Ours' }));
@@ -246,14 +284,29 @@ test('the decision model: one fleet spending the deployment\'s ceiling leaves th
   assert.equal(object(d.yumi.doName).core.decideLimits.snapshot().calls, 0, 'yumi\'s own day was charged for a call it was refused');
 });
 
+test('the directory gives a correction back to the day it is for, never out of the next day\'s sum', async () => {
+  // A call charged before midnight UTC and corrected after it is about
+  // money already spent: taking it off the new day's sum gave that day room
+  // it never had.
+  const d = await deployment({ DECIDE_NEURONS_PER_DAY: '1000' });
+  const now = Date.now();
+  const today = new Date(now).toISOString().slice(0, 10);
+  const yesterday = new Date(now - 86_400_000).toISOString().slice(0, 10);
+  assert.equal(/** @type {any} */ (await d.directory.decide(400, today)).spent, 400);
+  assert.equal(/** @type {any} */ (await d.directory.decide(-300, yesterday)).spent, 400, 'yesterday\'s refund came out of today');
+  assert.equal(/** @type {any} */ (await d.directory.decide(300, yesterday)).admitted, false, 'a charge for a day that is over was taken');
+  assert.equal(/** @type {any} */ (await d.directory.decide(-100, today)).spent, 300);
+});
+
 test('the operator: signed in on ops, sees fleets by counts and times only, and nowhere else is anybody', async () => {
   const d = await deployment();
   const OPS = `ops.${DOMAIN}`;
   const eli = await d.signIn(LEGACY, 'eli@a.test');
   await d.call(LEGACY, '/api/hosts', { token: eli.token });
-  const op = await issuer.token('op@ops.test', AUDIENCE);
+  // A fresh sign-in for each request: one is good for one (ops.js).
+  const op = () => issuer.token('op@ops.test', AUDIENCE);
 
-  const listed = await d.call(OPS, '/ops/tenants', { token: op });
+  const listed = await d.call(OPS, '/ops/tenants', { token: await op() });
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
   assert.deepEqual(listed.body.tenants.map((/** @type {any} */ t) => t.slug), ['bbb', 'yumi']);
   for (const t of listed.body.tenants) {
@@ -280,9 +333,9 @@ test('the operator: signed in on ops, sees fleets by counts and times only, and 
   // On a fleet's address the operator's paths are not found, whoever asks,
   // and the operator's sign-in opens nothing of the fleet's.
   for (const host of [LEGACY, d.YUMI, `bbb.${DOMAIN}`]) {
-    assert.equal((await d.call(host, '/ops/tenants', { token: op })).status, 404, host);
-    assert.equal((await d.call(host, '/ops/tenants/yumi/recovery-admin', { method: 'POST', token: op, body: { email: 'x@b.test' } })).status, 404, host);
-    assert.equal((await d.call(host, '/api/hosts', { token: op })).status, 401, host);
+    assert.equal((await d.call(host, '/ops/tenants', { token: await op() })).status, 404, host);
+    assert.equal((await d.call(host, '/ops/tenants/yumi/recovery-admin', { method: 'POST', token: await op(), body: { email: 'x@b.test' } })).status, 404, host);
+    assert.equal((await d.call(host, '/api/hosts', { token: await op() })).status, 401, host);
   }
 });
 
@@ -310,26 +363,95 @@ test('a recovery admin named by the operator is recorded in the fleet and told t
   const legacy = d.objects.get('fleet');
   assert.ok(!legacy || ![...legacy.s.rows.keys()].some((k) => k.startsWith('opaudit:')));
 
+  // THE FOUNDER STAYS. Naming a recovery admin used to put that address in
+  // the founder's place, on the list of who may sign in as well as in the
+  // rule that makes an admin, so the fleet's own founder was refused.
+  const founder = await d.signIn(d.YUMI, 'yumi@b.test');
+  assert.equal(founder.status, 200, `the founder was locked out by a recovery admin: ${JSON.stringify(founder.body)}`);
+  assert.equal(founder.body.client.admin, true);
+
   // The operator is nobody in the fleet; the person named is an admin once
-  // they sign in through a real issuer, and not before.
+  // they sign in through a real issuer, and not before, and it is recorded
+  // as a recovery.
   assert.equal(yumi.f.core.clients.emailHasAdmin('rescue@b.test'), false);
   const rescue = await d.signIn(d.YUMI, 'rescue@b.test');
   assert.equal(rescue.status, 200, JSON.stringify(rescue.body));
   assert.equal(rescue.body.client.admin, true);
+  const events = yumi.f.core.snapshot().events.filter((/** @type {any} */ e) => e.actor === 'rescue@b.test').map((/** @type {any} */ e) => e.event);
+  assert.deepEqual(events.filter((/** @type {string} */ e) => /admin/.test(e)), ['admin.recovered']);
   assert.equal((await d.signIn(d.YUMI, 'op@ops.test')).status, 403);
 
+  // USED ONCE. The name is forgotten once it has made an admin, so it cannot
+  // make anybody admin again a year from now; the address stays on the
+  // fleet's own list, where its admins can see it and take it off.
+  assert.equal(yumi.f.recoveryAdmin, null);
+  assert.equal(yumi.s.rows.has('recoveryAdmin'), false, 'the used name is still stored');
+  const listed = await d.call(d.YUMI, '/api/settings', { token: founder.token });
+  assert.deepEqual(listed.body.settings.allow, ['rescue@b.test']);
+  assert.equal((await d.call(d.YUMI, '/api/settings/allow', { method: 'PUT', token: founder.token, body: { allow: [] } })).status, 200);
+  assert.equal((await d.signIn(d.YUMI, 'rescue@b.test')).status, 403, 'a used recovery admin can still sign in after the admins took them off the list');
+
   // A fleet that does not exist is not found.
-  assert.equal((await d.call(OPS, '/ops/tenants/nobody/recovery-admin', { method: 'POST', token: op, body: { email: 'x@b.test' } })).status, 404);
+  assert.equal((await d.call(OPS, '/ops/tenants/nobody/recovery-admin', { method: 'POST', token: await issuer.token('op@ops.test', AUDIENCE), body: { email: 'x@b.test' } })).status, 404);
+  // Nor is a name that is not one, a malformed escape included, which used
+  // to throw and answer 500.
+  assert.equal((await d.call(OPS, '/ops/tenants/%E0%A4%A/recovery-admin', { method: 'POST', token: await issuer.token('op@ops.test', AUDIENCE), body: { email: 'x@b.test' } })).status, 404);
+});
+
+test('the operator cannot name a recovery admin for a fleet still waiting for its founder', async () => {
+  // Recovery is for a fleet that has lost its admins. One that has never had
+  // one would have made whoever the operator named its founding admin, with
+  // nobody to tell, before the person it was made for had signed in.
+  const d = await deployment();
+  const r = await d.call(`ops.${DOMAIN}`, '/ops/tenants/yumi/recovery-admin', { method: 'POST', token: await issuer.token('op@ops.test', AUDIENCE), body: { email: 'mallory@evil.test' } });
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.error.code, 'never_had_admin');
+  const yumi = /** @type {any} */ (d.objects.get(d.yumi.doName));
+  assert.equal(yumi.s.rows.has('recoveryAdmin'), false);
+  const audit = [...yumi.s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => v.result);
+  assert.deepEqual(audit, ['never_had_admin'], 'the refusal was not recorded where the fleet\'s admins will read it');
+  assert.equal((await d.signIn(d.YUMI, 'mallory@evil.test')).status, 403);
+  const founder = await d.signIn(d.YUMI, 'yumi@b.test');
+  assert.equal(founder.body.client.admin, true);
+});
+
+test('an operator\'s sign-in is good for one request: the same ID token presented again is refused', async () => {
+  const d = await deployment();
+  await d.signIn(d.YUMI, 'yumi@b.test');
+  const OPS = `ops.${DOMAIN}`;
+  const op = await issuer.token('op@ops.test', AUDIENCE);
+  assert.equal((await d.call(OPS, '/ops/tenants', { token: op })).status, 200);
+  const again = await d.call(OPS, '/ops/tenants/yumi/recovery-admin', { method: 'POST', token: op, body: { email: 'mallory@evil.test' } });
+  assert.equal(again.status, 401, JSON.stringify(again.body));
+  assert.equal(again.body.error.code, 'token_reused');
+  const yumi = /** @type {any} */ (d.objects.get(d.yumi.doName));
+  assert.equal(yumi.f.recoveryAdmin, null, 'a replayed operator token named a recovery admin');
+  // A new sign-in works.
+  assert.equal((await d.call(OPS, '/ops/tenants', { token: await issuer.token('op@ops.test', AUDIENCE) })).status, 200);
 });
 
 test('a request from outside cannot claim to be the operator', async () => {
+  // The header the operator's routes set is deleted by the Worker before any
+  // request reaches a fleet's object, on every route the Worker forwards.
+  // Watched where the object receives it, not inferred from an answer: the
+  // operator's own paths are not found on a fleet's address anyway, so a
+  // 404 there would pass whether the header was stripped or not.
   const d = await deployment();
   const yumi = await d.signIn(d.YUMI, 'yumi@b.test');
+  /** @type {boolean[]} */
+  const carried = [];
+  const get = d.env.FLEET.get;
+  d.env.FLEET.get = (/** @type {string} */ name) => {
+    const stub = get(name);
+    return { fetch: (/** @type {Request} */ req) => (carried.push(req.headers.has(OPERATOR_HEADER)), stub.fetch(req)) };
+  };
   const forged = { [OPERATOR_HEADER]: JSON.stringify({ email: 'op@ops.test' }), [FLEET_HEADER]: 'ignored' };
-  const r = await d.call(d.YUMI, '/ops/recovery-admin', { method: 'POST', token: yumi.token, headers: forged, body: { email: 'mallory@evil.test' } });
-  assert.equal(r.status, 404);
+  assert.equal((await d.call(d.YUMI, '/api/me', { token: yumi.token, headers: forged })).status, 200);
+  await d.call(d.YUMI, '/api/settings/allow', { method: 'PUT', token: yumi.token, headers: forged, body: { allow: ['@b.test'] } });
+  await d.call(d.YUMI, '/api/hosts', { token: yumi.token, headers: forged });
+  assert.ok(carried.length >= 3, 'the requests never reached the object, so nothing was watched');
+  assert.deepEqual(carried.filter(Boolean), [], 'a request from outside reached the object still claiming to be the operator');
   const object = /** @type {any} */ (d.objects.get(d.yumi.doName));
   assert.equal(object.f.recoveryAdmin, null);
-  // And the header is gone before the object sees any request, whatever route it rides.
-  assert.equal((await d.call(d.YUMI, '/api/me', { token: yumi.token, headers: forged })).status, 200);
+  assert.equal([...object.s.rows.keys()].some((k) => k.startsWith('opaudit:')), false, 'the object took a forged header for the operator');
 });
