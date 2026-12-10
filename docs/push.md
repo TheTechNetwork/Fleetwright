@@ -295,7 +295,7 @@ one item a device, each the provider's payload and nothing more
 
 | Who | How | Who it is to the relay |
 |---|---|---|
-| Our coordinator | a service binding, `PUSH`, to push-apn-relay's `Sender` entrypoint (`wrangler.production.toml`); both Workers are in one Cloudflare account | `fltwrt-central`, named in the binding's props, which only somebody who can deploy our coordinator can set. No secret, no invite and no signature |
+| Our coordinator | a service binding, `PUSH`, to push-apn-relay's `Sender` entrypoint (`wrangler.production.toml`); both Workers are in one Cloudflare account | `fltwrt-central`, named in the binding's props, which only somebody who can deploy our coordinator can set. No secret, no invite and no signature. Its caps are the relay's `apps.json`'s: 20,000 notifications and 40,000 Live Activity updates an hour in all, and 6,000 and 12,000 an hour for each fleet it names as a `scope` |
 | Every other coordinator | HTTPS, `POST https://push.consultinc.group/v2/push` | a sender the relay's owner invited: the coordinator's own public key, and `Authorization: Signed <sender>.<ts>.<nonce>.<signature>` on every request ("Your own coordinator: an invite for its key", below). A v1 sender, by `Authorization: Bearer <sender>.<secret>` on `/v1/push`, until 10 March 2027 |
 
 **Which one a coordinator uses**, in `pusherFromEnv`, and nothing sends at all

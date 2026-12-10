@@ -101,7 +101,7 @@ secret and its counters.
 |---|---|
 | **New kept state: app records, and senders instead of fleets.** An app is a record of its public identifiers (bundle id, package name, whether anybody may register as its sender), committed in push-apn-relay's `apps.json`, and its credentials, which are that Worker's secrets. A sender is an id bound to one app, its secret's hash, and the days it was made and last used, forgotten after 180 days unused, as a fleet was | The relay serves more than one app |
 | **Where each promise is kept moves, and will stop being readable.** For push-apn-relay, [Where each promise is kept](#where-each-promise-is-kept) points at its `TERMS.md`, which maps each promise to the file and test that keeps it. While the relay is in `push-relay/` here, anybody can read both. Once it moves to its own repository, which will be private, nobody outside can, and the promises are **no longer checkable by reading code**; what stays checkable here then is what this side sends: the contract, the requests, and that the sealing happens before they leave | Said now, and plainly, rather than left for somebody to discover at the move |
-| **The relay may be told a `scope`.** A sender may name one, a string of at most 64 letters, digits, `-` and `_`, used only as a counter key so that one party behind a sender cannot use up its cap. Our coordinator will send a tenant id there when tenants exist (CONTRACT-T, Round B), which is an identifier and not a name or an address. Today it sends none | Per-tenant caps on the one sender our coordinator is |
+| **The relay may be told a `scope`.** A sender may name one, a string of at most 64 letters, digits, `-` and `_`, used only as a counter key so that one party behind a sender cannot use up its cap. Our coordinator will send a tenant id there when tenants exist (CONTRACT-T, Round B), which is an identifier and not a name or an address. Today it sends none. Each tenant behind our coordinator is then held to a cap of its own, 6,000 notifications and 12,000 Live Activity updates an hour, which push-apn-relay's `apps.json` sets for that one binding sender (the owner's decision of 10 December 2026); the sender's own cap still holds across all of them | Per-tenant caps on the one sender our coordinator is. Its own, because a tenant held to an HTTPS sender's 600 would leave our own fleet with less than a thirtieth of what it has as that sender's only user |
 | **A counter per app**, of all of its HTTPS senders together, beside each sender's own | Registering is open, so the per-sender caps alone could be multiplied by registering many senders |
 | **Counters for a window that has passed are deleted**, by the relay's own hourly sweep, not only overwritten | A scope is the sender's word, so without this one sender could fill storage with invented scopes |
 | **Our coordinator is a sender with no secret.** It reaches push-apn-relay through a Cloudflare service binding whose configuration names it, which only somebody who can deploy our coordinator can set. Every other coordinator is a sender with a secret, over HTTPS, as a fleet was | Both are ours, in one Cloudflare account |
@@ -493,8 +493,12 @@ for now, where anybody can read the code that keeps them. What there is:
   repository of its own, that table and the code behind it move out of
   sight, and this section says so then, dated.
 - **The same caps**: 600 notifications and 1,200 Live Activity updates an
-  hour per sender, the same again per sender and scope, a higher pair for our
-  coordinator's one binding sender, a ceiling on all of an app's HTTPS senders
+  hour per sender, the same again per sender and scope, and for our
+  coordinator's one binding sender a higher pair, 20,000 and 40,000 an hour,
+  with a per-scope pair of its own, 6,000 notifications and 12,000 Live
+  Activity updates an hour for each fleet it sends for, both set in
+  push-apn-relay's `apps.json` (since 10 December 2026, the owner's
+  decision); a ceiling on all of an app's HTTPS senders
   together (12,000 notifications and 24,000 Live Activity updates an hour for
   ours), and 100 new senders an hour across everybody, which since contract v2
 is counted when a registration finishes, with 3 registrations begun an hour
