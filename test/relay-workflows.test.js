@@ -1,6 +1,6 @@
-// push-apn-relay's two jobs in CI, run the way GitHub runs them: the deploy
-// step in worker.yml, which derives the owner's public key and passes it to
-// the Worker, and "Mint relay invite" (relay-invite.yml), which signs one
+// push-apn-relay's two jobs in CI, run the way GitHub runs them: the two
+// steps in worker.yml that derive the owner's public key and then deploy the
+// Worker with it, and "Mint relay invite" (relay-invite.yml), which signs one
 // invite with the private key. CONTRACT-T §16.4.
 //
 //   node --test test/relay-workflows.test.js
@@ -33,7 +33,8 @@ import { fingerprint } from '../src/fleet/crypto.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workflow = (/** @type {string} */ name) => /** @type {any} */ (load(readFileSync(path.join(ROOT, '.github/workflows', name), 'utf8')));
-const deployStep = () => workflow('worker.yml').jobs.deploy.steps.find((/** @type {any} */ s) => s['working-directory'] === 'push-relay');
+const deployStep = () => workflow('worker.yml').jobs.deploy.steps.find((/** @type {any} */ s) => s.name === 'Deploy push-apn-relay');
+const inviteStep = () => workflow('worker.yml').jobs.deploy.steps.find((/** @type {any} */ s) => s.id === 'invite');
 
 /** A P-256 key as `openssl genpkey` writes it, with its 87-character public form and kid. */
 function ownerKey() {
@@ -47,14 +48,21 @@ function ownerKey() {
 }
 
 /**
+ * @typedef {{ secrets?: Record<string,string>, vars?: Record<string,string>, inputs?: Record<string,string>, steps?: Record<string, Record<string,string>> }} Ctx
+ */
+
+/**
  * Replace every `${{ }}` the way the runner does, before the shell sees the
- * text. Only the three contexts these steps may read; anything else fails
- * the test rather than passing as an empty string.
+ * text. Only the contexts these steps may read, an earlier step's outputs
+ * included; anything else fails the test rather than passing as an empty
+ * string.
  *
- * @param {string} text @param {{ secrets?: Record<string,string>, vars?: Record<string,string>, inputs?: Record<string,string> }} ctx
+ * @param {string} text @param {Ctx} ctx
  */
 function expand(text, ctx) {
   return String(text).replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expr) => {
+    const step = /^steps\.([A-Za-z_][A-Za-z0-9_-]*)\.outputs\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(expr);
+    if (step) return ctx.steps?.[step[1]]?.[step[2]] ?? '';
     const m = /^(secrets|vars|inputs)\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(expr);
     if (!m) throw new Error(`an expression this test does not stand in for: ${expr}`);
     return ctx[/** @type {'secrets'|'vars'|'inputs'} */ (m[1])]?.[m[2]] ?? '';
@@ -63,9 +71,10 @@ function expand(text, ctx) {
 
 /**
  * One step, run as `bash --noprofile --norc -eo pipefail {0}` in `cwd`, with
- * its `env:` expanded, `npm`/`npx` stood in, and its own summary file.
+ * its `env:` expanded, `npm`/`npx` stood in, and its own summary and output
+ * files; `outputs` is what it wrote to $GITHUB_OUTPUT, as the runner reads it.
  *
- * @param {any} step @param {{ cwd: string, secrets?: Record<string,string>, vars?: Record<string,string>, inputs?: Record<string,string>, nodeOptions?: string }} opts
+ * @param {any} step @param {Ctx & { cwd: string, nodeOptions?: string }} opts
  */
 function runStep(step, { cwd, nodeOptions, ...ctx }) {
   const work = mkdtempSync(path.join(tmpdir(), 'relay-wf-'));
@@ -81,8 +90,10 @@ function runStep(step, { cwd, nodeOptions, ...ctx }) {
     const script = path.join(work, 'step.sh');
     writeFileSync(script, expand(step.run, ctx));
     const summary = path.join(work, 'summary.md');
+    const output = path.join(work, 'output');
     const npxLog = path.join(work, 'npx.log');
     writeFileSync(summary, '');
+    writeFileSync(output, '');
     writeFileSync(npxLog, '');
     const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([k, v]) => [k, expand(String(v), ctx)]));
     const got = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', script], {
@@ -93,49 +104,90 @@ function runStep(step, { cwd, nodeOptions, ...ctx }) {
         PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
         HOME: work,
         GITHUB_STEP_SUMMARY: summary,
+        GITHUB_OUTPUT: output,
         NPX_LOG: npxLog,
         ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}),
         ...env,
       },
     });
-    return { code: got.status, stdout: got.stdout, stderr: got.stderr, summary: readFileSync(summary, 'utf8'), npx: readFileSync(npxLog, 'utf8').split('\n').filter(Boolean) };
+    const outputs = Object.fromEntries(readFileSync(output, 'utf8').split('\n').filter(Boolean).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+    return { code: got.status, stdout: got.stdout, stderr: got.stderr, summary: readFileSync(summary, 'utf8'), outputs, npx: readFileSync(npxLog, 'utf8').split('\n').filter(Boolean) };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
 }
 
 /** Every stream a run leaves, for holding all of them to never showing the key. */
-const everything = (/** @type {ReturnType<typeof runStep>} */ r) => [r.stdout, r.stderr, r.summary, ...r.npx].join('\n');
+const everything = (/** @type {ReturnType<typeof runStep>} */ r) => [r.stdout, r.stderr, r.summary, ...Object.values(r.outputs), ...r.npx].join('\n');
 
 const DEPLOY_CTX = { secrets: { CLOUDFLARE_API_TOKEN: 'token', CLOUDFLARE_ACCOUNT_ID: 'account' }, vars: { APPLE_TEAM_ID: 'TEAM' } };
 
+/**
+ * The two steps in order, as the runner runs them: the key derived, then the
+ * deploy, which runs only when the runner's `if:` would let it, and gets the
+ * first step's outputs. The `if:` itself is held to its words below.
+ *
+ * @param {Record<string,string>} [secrets]
+ */
+function deployRun(secrets = {}) {
+  const ctx = { ...DEPLOY_CTX, secrets: { ...DEPLOY_CTX.secrets, ...secrets } };
+  const derived = runStep(inviteStep(), { cwd: ROOT, ...ctx });
+  const state = derived.outputs.state;
+  const deployed = state === 'set' || state === 'unset' ? runStep(deployStep(), { cwd: path.join(ROOT, 'push-relay'), ...ctx, steps: { invite: derived.outputs } }) : null;
+  return { derived, deployed };
+}
+
+test('the owner\'s private key reaches one step, which runs nothing installed, and the deploy gets only its public half', () => {
+  const steps = workflow('worker.yml').jobs.deploy.steps;
+  const holding = steps.filter((/** @type {any} */ s) => /secrets\.PUSH_RELAY_INVITE_KEY/.test(JSON.stringify(s)));
+  assert.deepEqual(holding, [inviteStep()], 'the private key reaches a step that is not the one deriving it');
+  assert.deepEqual(Object.entries(inviteStep().env).filter(([, v]) => /secrets\./.test(String(v))), [['PUSH_RELAY_INVITE_KEY', '${{ secrets.PUSH_RELAY_INVITE_KEY }}']]);
+  assert.doesNotMatch(inviteStep().run, /\bnpm\b|\bnpx\b|wrangler/, 'the step holding the key runs something installed');
+  assert.ok(steps.findIndex((/** @type {any} */ s) => s.id === 'invite') < steps.findIndex((/** @type {any} */ s) => s.name === 'Deploy push-apn-relay'), 'the key is derived after the deploy that needs it');
+  assert.equal(deployStep().env.RELAY_INVITE_KEY, '${{ steps.invite.outputs.pub }}');
+  // Deployed only on a state the first step chose: a key it could not read,
+  // or the step failing outright, deploys nothing.
+  assert.equal(deployStep().if, "steps.creds.outputs.have == 'true' && vars.FLEETWRIGHT_PUSH_RELAY == '1' && (steps.invite.outputs.state == 'set' || steps.invite.outputs.state == 'unset')");
+  assert.equal(inviteStep()['continue-on-error'], true);
+});
+
 test('the relay deploy hands the Worker the owner key\'s public half as RELAY_INVITE_KEY, and names its kid', async () => {
   const owner = ownerKey();
-  const r = runStep(deployStep(), { cwd: path.join(ROOT, 'push-relay'), ...DEPLOY_CTX, secrets: { ...DEPLOY_CTX.secrets, PUSH_RELAY_INVITE_KEY: owner.pem } });
-  assert.equal(r.code, 0, r.stdout + r.stderr);
-  assert.equal(r.npx.find((l) => l.startsWith('wrangler deploy')), `wrangler deploy --var RELAY_INVITE_KEY:${owner.key87}`);
-  assert.match(r.stdout, new RegExp(`^::notice::push-apn-relay takes invites signed by owner key ${await fingerprint(owner.jwk)}$`, 'm'));
-  assert.doesNotMatch(r.stdout, /::warning::push-apn-relay was not deployed/);
-  for (const line of owner.body) assert.ok(!everything(r).includes(line), 'a line of the private key was printed');
+  const { derived, deployed } = deployRun({ PUSH_RELAY_INVITE_KEY: owner.pem });
+  assert.equal(derived.code, 0, derived.stdout + derived.stderr);
+  assert.deepEqual(derived.outputs, { state: 'set', pub: owner.key87 });
+  assert.match(derived.stdout, new RegExp(`^::notice::push-apn-relay takes invites signed by owner key ${await fingerprint(owner.jwk)}$`, 'm'));
+  assert.ok(deployed);
+  assert.equal(deployed.code, 0, deployed.stdout + deployed.stderr);
+  assert.equal(deployed.npx.find((l) => l.startsWith('wrangler deploy')), `wrangler deploy --var RELAY_INVITE_KEY:${owner.key87}`);
+  assert.doesNotMatch(deployed.stdout, /::warning::push-apn-relay was not deployed/);
+  for (const r of [derived, deployed]) for (const line of owner.body) assert.ok(!everything(r).includes(line), 'a line of the private key was printed');
 });
 
 test('without the owner key the relay is still deployed, with invites off and said, and the step does not fail', () => {
-  const r = runStep(deployStep(), { cwd: path.join(ROOT, 'push-relay'), ...DEPLOY_CTX });
-  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const { derived, deployed } = deployRun();
+  assert.equal(derived.code, 0, derived.stdout + derived.stderr);
+  assert.deepEqual(derived.outputs, { state: 'unset' });
+  assert.match(derived.stdout, /^::notice::PUSH_RELAY_INVITE_KEY is not set, so push-apn-relay is deployed with invites off/m);
+  assert.ok(deployed);
+  assert.equal(deployed.code, 0, deployed.stdout + deployed.stderr);
   // No --var at all: a deploy without it removes the variable, which is how
   // taking the secret away turns invites off.
-  assert.equal(r.npx.find((l) => l.startsWith('wrangler deploy')), 'wrangler deploy');
-  assert.match(r.stdout, /^::notice::PUSH_RELAY_INVITE_KEY is not set, so push-apn-relay is deployed with invites off/m);
-  assert.doesNotMatch(r.stdout, /::warning::push-apn-relay was not deployed/);
+  assert.equal(deployed.npx.find((l) => l.startsWith('wrangler deploy')), 'wrangler deploy');
+  assert.doesNotMatch(deployed.stdout, /::warning::push-apn-relay was not deployed/);
 });
 
-test('an owner key that is set but unreadable deploys nothing, so the relay keeps the key it had, and the value is not quoted', () => {
+test('an owner key that is set but unreadable deploys nothing, so the relay keeps the key it had; the warning names that secret, and the value is not quoted', () => {
   const pasted = '-----BEGIN PRIVATE KEY-----\nTm90QUtleUF0QWxsQnV0TG9va3NMaWtlT25lUGFzdGVkSW5Ub1RoZVdyb25nRmllbGQ=\n-----END PRIVATE KEY-----\n';
-  const r = runStep(deployStep(), { cwd: path.join(ROOT, 'push-relay'), ...DEPLOY_CTX, secrets: { ...DEPLOY_CTX.secrets, PUSH_RELAY_INVITE_KEY: pasted } });
-  assert.notEqual(r.code, 0);
-  assert.deepEqual(r.npx.filter((l) => l.startsWith('wrangler')), [], 'something was deployed or put with a key the script refused');
-  assert.match(r.stdout, /::warning::push-apn-relay was not deployed \(step failed: pub=\$\(node scripts\/invite\.mjs public\)\)/);
-  assert.ok(!everything(r).includes('Tm90QUtleU'), 'the refused value was printed');
+  const { derived, deployed } = deployRun({ PUSH_RELAY_INVITE_KEY: pasted });
+  // Said, and not a failed step: the job goes on to the coordinator's deploy.
+  assert.equal(derived.code, 0, derived.stdout + derived.stderr);
+  assert.deepEqual(derived.outputs, { state: 'bad' });
+  assert.equal(deployed, null, 'the relay was deployed with a key the script refused');
+  assert.match(derived.stdout, /^::warning::push-apn-relay was not deployed: PUSH_RELAY_INVITE_KEY is set but is not a P-256 private key/m);
+  assert.doesNotMatch(everything(derived), /CLOUDFLARE_API_TOKEN/, 'a bad invite key was blamed on the Cloudflare token');
+  assert.match(derived.summary, /`PUSH_RELAY_INVITE_KEY` is set but is not/);
+  assert.ok(!everything(derived).includes('Tm90QUtleU'), 'the refused value was printed');
 });
 
 test('Mint relay invite is run by hand only, from main, held for the owner in production, and reads nothing but the checkout', () => {
