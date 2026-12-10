@@ -38,6 +38,16 @@ app's `v1Until`. v1's contract is unchanged.
   (410), which v1's paths answer from an app's `v1Until`.
 - `429 limited` can name a fifth cap, `replay`: more signed requests in five
   minutes than the relay keeps nonces for (1,024).
+- `401 unknown_sender`: a signed request naming a sender the relay has no
+  row for (forgotten, or never registered). Every other refusal of a
+  signature stays `unauthorised`, so a sender forgets its id only on this.
+- Registering is capped per invite when it begins (3 an hour), and across
+  everybody when it finishes (100 senders an hour), so a public invite
+  replayed cannot close registering for anybody else.
+  `POST /v2/senders/verify` can answer `429 limited` and `403
+  invite_expired`, and answers the same `201` again for a challenge it has
+  already finished, until that challenge would have expired.
+- `GET /v2/status` is served from the cache for up to 60 seconds.
 - The binding entrypoint `Sender.push(body)` is unchanged and still needs no
   signature: it is not versioned by path.
 

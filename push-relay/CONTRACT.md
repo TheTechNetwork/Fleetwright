@@ -116,21 +116,36 @@ fresh challenge.
 | 7 | `invite+domain`: the invite names a domain and the request names the same; `invite`: neither names one | `403 invite_wrong_domain` |
 | 8 | The key is not in the app's `revokedKeys` | `401 revoked` |
 | 9 | The invite has not registered a sender | `409 invite_used` |
-| 10 | 100 registrations an hour across everybody | `429 limited` |
+| 10 | 3 registrations begun an hour **with this invite** | `429 limited` |
 
 Then the relay keeps the registration for **10 minutes** under a new
 challenge and answers `202 { ok, challenge, expiresAt }`.
+
+Check 10 is per invite, not across everybody, because nothing up to here is
+secret: the invite is printed in a public Actions run and the key is on a
+public page, so anybody can send this request. What a replay of one invite
+can spend is that invite's own few an hour, and the pending rows they make.
+The cap everybody shares is spent when a registration finishes, below.
 
 `POST /v2/senders/verify` `{ challenge, ts, proof }` finishes it. `proof` is
 the invited key's signature over the `register` string above. Checked: the
 challenge is pending (`404 challenge_unknown`); `|now − ts| ≤ 5 minutes`
 (`401 stale`); the proof verifies (`401 proof_invalid`); the key is not
 revoked (`401 revoked`); for an `invite+domain` app, the domain check
-(`422 domain_check_failed`); the invite is still unused (`409 invite_used`).
+(`422 domain_check_failed`); the invite has not expired since the
+registration began (`403 invite_expired`); the invite is still unused
+(`409 invite_used`); 100 senders made an hour across everybody (`429
+limited`), counted here because only the invited key's holder gets this far.
 Then, in one step, the invite is marked used, the sender is made and the
-challenge is dropped: `201 { ok, sender }`. A failed domain check leaves the
-registration pending and **does not use the invite**, so the sender can fix
-its host and verify again until the challenge expires.
+challenge is marked done with it: `201 { ok, sender }`. A failed domain check
+leaves the registration pending and **does not use the invite**, so the
+sender can fix its host and verify again until the challenge expires.
+
+**Asking again is safe.** Until the challenge would have expired, the same
+challenge with a fresh proof by the same key answers the same `201` and the
+same sender, and checks and spends nothing again. A sender that never saw
+its `201` (a timeout, a dropped connection) verifies again rather than
+beginning again, which would find its invite used.
 
 ### The domain check
 
@@ -144,17 +159,23 @@ GET https://<domain>/.well-known/push-apn-relay/<challenge>
 At the origin's root, which RFC 8615 reserves for the origin's owner, and only
 the host the owner signed into the invite. The domain is lower-case ASCII
 (IDNA A-labels), at least two labels, no port, no trailing dot; not an IPv4
-or IPv6 address; not `localhost` or under `localhost`, `local`, `internal`,
-`lan`, `home`, `arpa`, `test`, `example`, `invalid` or `onion`; not the
-relay's own `consultinc.group`. Before fetching, the name's A and AAAA records
-are read over DNS over HTTPS (`cloudflare-dns.com`, 3 seconds); any private,
-loopback, link-local, shared, benchmarking, multicast or reserved address,
-IPv4-mapped ones included, fails the check. The fetch follows **no redirect**,
+or IPv6 address; its last label is not all digits; not `localhost` or under
+`localhost`, `local`, `internal`, `lan`, `home`, `arpa`, `test`, `example`,
+`invalid` or `onion`; not the relay's own `consultinc.group`. Before
+fetching, the name's A and AAAA records are read over DNS over HTTPS
+(`cloudflare-dns.com`, 3 seconds); any private, loopback, link-local, shared,
+benchmarking, documentation, multicast or reserved IPv4 address fails the
+check. An IPv6 address passes only inside the global unicast `2000::/3`, and
+not in `2001::/23` (Teredo included), `2001:db8::/32` or `3fff::/20`; one
+that carries an IPv4 address (`::ffff:a.b.c.d`, `::ffff:0:a.b.c.d`,
+`::a.b.c.d`, `64:ff9b::/96`, `2002::/16`) is judged by that IPv4 address. The fetch follows **no redirect**,
 the same host's included, sends no credentials, and has 5 seconds and 1,024
 bytes for the whole exchange. `error.reason` says which way it failed:
 `private_address`, `unresolvable`, `redirect`, `status`, `too_large`,
-`timeout`, `mismatch` or `tls`. Nothing from the answer is kept, logged or
-returned but that.
+`timeout`, `mismatch` or `tls`. `tls` is a connection that could not be
+made; an answer that breaks off part-way is `mismatch`, since what arrived is
+not the document. Nothing from the answer is kept, logged or returned but
+that.
 
 A passed check proves that, at that moment, whatever answers HTTPS at the
 root of exactly that host, with a publicly valid certificate, served the key
@@ -178,8 +199,13 @@ upper case. In order:
 
 1. The header parses; otherwise `401 unauthorised`. A `Bearer` header on a v2
    path is `401 unauthorised` too: there is no secret in v2.
-2. The sender is a v2 sender (`401 unauthorised`) of the body's `app`
-   (`403 app_mismatch`).
+2. The relay has a sender by that id, otherwise `401 unknown_sender`: it was
+   forgotten (180 days unused, or deleted) or never registered, and a sender
+   told this registers again. It is a v2 sender (`401 unauthorised`) of the
+   body's `app` (`403 app_mismatch`). `unknown_sender` is only ever this:
+   every other `401` here is `unauthorised`, `stale`, `revoked` or
+   `replayed`, and a sender must not forget its id on any of those, which
+   anybody can provoke by sending its id with a wrong signature.
 3. `|now − ts| ≤ 5 minutes`, otherwise `401 stale`.
 4. Its key is not in the app's `revokedKeys`, otherwise `401 revoked`.
 5. The signature verifies, otherwise `401 unauthorised`. A request refused
@@ -204,7 +230,8 @@ upper case. In order:
 `invites` is null when invites are off. `senders` is counted by the relay's
 hourly sweep and is null until it has run. `v1.until` is the latest `v1Until`
 of any app, or null; `v1.lastUsedDay` is the last UTC day any v1 call was
-admitted. No sender id, key or domain.
+admitted. No sender id, key or domain. The answer is served from the relay's
+cache for up to 60 seconds (`cache-control: public, max-age=60`).
 
 ## v1
 
@@ -300,7 +327,8 @@ the signature (or v1's secret), the app and the caps:
 | Refusal | Status | Code |
 |---|---|---|
 | The app is not in `apps.json` | 404 | `unknown_app` |
-| No sender, a signature that does not verify (or a wrong v1 secret), a forgotten sender, or a binding whose props name nobody `apps.json` lists for the app | 401 | `unauthorised` |
+| No sender, a signature that does not verify (or a wrong v1 secret), a forgotten v1 sender, or a binding whose props name nobody `apps.json` lists for the app | 401 | `unauthorised` |
+| A signed request naming a sender the relay has no row for: forgotten, or never registered | 401 | `unknown_sender` |
 | A signed request too far from now, its key revoked, or sent before | 401 | `stale`, `revoked`, `replayed` |
 | v1, from the app's `v1Until` | 410 | `version_retired` |
 | A sender naming an app other than its own | 403 | `app_mismatch` |
@@ -324,7 +352,8 @@ credentials themselves, and it is no more than the app's store listing says.
 | Notifications, per (sender, scope), when a scope is sent | 600 | today's per-fleet cap, so one tenant cannot spend another's |
 | Live Activity updates, per sender and per (sender, scope) | 1,200, or the sender's `activity` in `bindingSenders` | today's |
 | Every HTTPS sender of one app together, v1 and v2 | 12,000 notifications and 24,000 Live Activity updates | twenty senders' worth, so that many senders do not multiply the cap. Binding senders are not counted in it |
-| Registrations begun, across everybody | 100 | today's |
+| Registrations begun, per invite | 3 | a coordinator needs one, or a few when its domain was not answering yet; anybody holding the public invite can spend this, and nothing else |
+| Senders made, across everybody, counted when a registration finishes | 100 | today's |
 | Nonces a v2 sender's signed requests use, per five minutes | 1,024 | more than the caps let a sender make |
 
 A call over **any** cap that applies is refused whole and nothing in it is

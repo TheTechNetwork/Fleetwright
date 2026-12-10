@@ -24,8 +24,21 @@ export const LIMITS = Object.freeze({
   push: Object.freeze({ max: 600, window: WINDOW }),
   /** Live Activity updates per sender per hour: a setup's steps, several a minute while one runs. Counted here and not under push. */
   activity: Object.freeze({ max: 1200, window: WINDOW }),
-  /** New senders per hour, across everybody: registering is open, so it is the one cap that is not per sender. */
+  /**
+   * Senders made per hour, across everybody: spent when a registration
+   * FINISHES, after its key's proof (and its domain) checked out, so only a
+   * holder of an invited key can spend it. Spent any earlier and one public
+   * invite, replayed, would close registering for everybody.
+   */
   register: Object.freeze({ max: 100, window: WINDOW }),
+  /**
+   * Registrations begun per invite per hour. Beginning needs only the
+   * invite, which is printed in a public Actions run, and the key, which is
+   * public, so this is what anybody holding both can spend: a few pending
+   * rows for that one invite, never the cap everybody shares. A coordinator
+   * needs one, and two or three when its domain was not answering yet.
+   */
+  registerInvite: Object.freeze({ max: 3, window: WINDOW }),
 });
 
 /** A request is a page of notifications, in bytes. Anything bigger is not one. */

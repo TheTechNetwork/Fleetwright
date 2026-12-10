@@ -141,3 +141,27 @@ test('GET /v2/status counts senders of each version after the sweep, names the o
   });
   assert.equal((await relay().call('GET', '/v2/status')).body.invites, null, 'invites off was not said');
 });
+
+test('GET /v2/status is answered from the cache for its minute, so a stranger asking over and over asks the shared object once', async (t) => {
+  // The Cache API stood in where workerd has it: a response kept by URL. How
+  // long it is kept is the platform's, from the reply's max-age.
+  /** @type {Map<string, Response>} */
+  const kept = new Map();
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  Object.defineProperty(globalThis, 'caches', {
+    configurable: true,
+    value: {
+      default: {
+        match: async (/** @type {Request} */ req) => kept.get(req.url)?.clone(),
+        put: async (/** @type {Request} */ req, /** @type {Response} */ res) => void kept.set(req.url, res),
+      },
+    },
+  });
+  t.after(() => (had ? Object.defineProperty(globalThis, 'caches', had) : delete (/** @type {any} */ (globalThis)).caches));
+  const r = relay();
+  const answers = [];
+  for (let i = 0; i < 20; i++) answers.push(await r.call('GET', '/v2/status', undefined, { headers: { 'x-attempt': String(i) } }));
+  assert.ok(answers.every((a) => a.status === 200 && a.body.ok === true));
+  assert.equal(r.calls.filter(([, method]) => method === 'status').length, 1, 'every request asked the shared object');
+  assert.equal(kept.get('https://push.test/v2/status')?.headers.get('cache-control'), 'public, max-age=60');
+});

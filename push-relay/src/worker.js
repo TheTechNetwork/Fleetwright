@@ -62,8 +62,8 @@ const ROUTES = {
 const SIGNED_RE = /^Signed ([A-Za-z0-9_-]{22})\.(0|[1-9][0-9]{0,15})\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{86})$/;
 
 export default {
-  /** @param {Request} request @param {any} env @returns {Promise<Response>} */
-  async fetch(request, env) {
+  /** @param {Request} request @param {any} env @param {{ waitUntil?: (p: Promise<unknown>) => void }} [ctx] @returns {Promise<Response>} */
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     const methods = Object.hasOwn(ROUTES, path) ? ROUTES[path] : null;
@@ -86,7 +86,7 @@ export default {
       const deps = { state: env.RELAY.get(env.RELAY.idFromName('relay')), env };
       const authorization = request.headers.get('authorization') ?? '';
       if (path.startsWith('/v2/')) {
-        if (path === '/v2/status') return answer(await status(deps));
+        if (path === '/v2/status') return await cachedStatus(url, deps, ctx);
         if (path === '/v2/senders') return answer(await beginSender(body, deps));
         if (path === '/v2/senders/verify') return answer(await verifySender(body, url.host, deps));
         // NO SECRET PATH IN v2. A bearer here is a v1 sender at the wrong
@@ -149,6 +149,32 @@ async function signedCaller(header, method, path, host, bytes) {
   const [, sender, ts, nonce, signature] = m;
   const fields = { body: await sha256Hex(bytes), host: host.toLowerCase(), method: method.toUpperCase(), nonce, path, sender, ts: Number(ts) };
   return { kind: 'signed', sender, ts: Number(ts), nonce, signature, text: relaySigningInput('request', fields) };
+}
+
+/**
+ * `GET /v2/status`, from this colo's cache for its minute. Anybody may ask,
+ * signed in or not, and the counts move once an hour, so asking the one
+ * object every sender shares for each of a stranger's requests would let
+ * anybody keep it busy for nothing. The reply says `max-age=60` and the Cache
+ * API keeps it that long. Where there is no cache (a test under Node) every
+ * request is answered fresh.
+ *
+ * @param {URL} url @param {import('./relay.js').Deps} deps @param {{ waitUntil?: (p: Promise<unknown>) => void }} [ctx]
+ * @returns {Promise<Response>}
+ */
+async function cachedStatus(url, deps, ctx) {
+  const cache = /** @type {any} */ (globalThis).caches?.default;
+  // The key is the path alone, whatever headers the request came with.
+  const key = new Request(`${url.origin}/v2/status`);
+  const hit = cache ? await cache.match(key).catch(() => undefined) : undefined;
+  if (hit) return hit;
+  const res = answer(await status(deps));
+  if (cache && res.status === 200) {
+    const put = cache.put(key, res.clone()).catch(() => {});
+    if (ctx?.waitUntil) ctx.waitUntil(put);
+    else await put;
+  }
+  return res;
 }
 
 /** @param {import('./relay.js').Reply} reply @param {Record<string, string>} [extra] */

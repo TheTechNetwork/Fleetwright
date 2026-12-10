@@ -44,7 +44,7 @@ import { checkPush, checkRegister } from './validate.js';
  * @property {(auth: import('./state.js').Signed) => Promise<import('./state.js').Verdict>} forgetSigned
  * @property {(row: Omit<import('./state.js').Pending, 'expires'>) => Promise<any>} begin
  * @property {(challenge: string) => Promise<import('./state.js').Pending|null>} pending
- * @property {(challenge: string) => Promise<{ ok: true, sender: string } | { ok: false, code: 'challenge_unknown'|'invite_used' }>} enrol
+ * @property {(challenge: string) => Promise<{ ok: true, sender: string } | { ok: false, code: 'challenge_unknown'|'invite_used'|'invite_expired' } | import('./state.js').Verdict>} enrol
  * @property {() => Promise<{ stats: { v1: number, v2: number, at: number }|null, v1used: string|null }>} status
  * @property {(app: string, rows: Array<{ id: string, secret: string, made?: number, used?: number }>) => Promise<{ imported: number, kept: number }>} importSenders
  */
@@ -156,8 +156,10 @@ const FORGOTTEN = 'This sender is forgotten. Nothing about it is kept here any m
  * `POST /v2/senders` `{ app, invite, key, domain? }`: a registration begun,
  * for a key the relay's owner invited. The invite is checked here, in the
  * order CONTRACT.md lists, before the shared object is asked anything; the
- * object then checks it unused, spends the registration cap, and issues the
- * challenge (state.js, `begin`). Nothing is kept for a refused one.
+ * object then checks it unused, spends that invite's own cap, and issues the
+ * challenge (state.js, `begin`). Nothing is kept for a refused one. Anybody
+ * can get this far with a public invite and a public key, so nothing spent
+ * here is shared with any other invite.
  *
  * @param {unknown} body @param {Deps} deps @returns {Promise<Reply>}
  */
@@ -220,6 +222,11 @@ export async function beginSender(body, deps) {
  * registration pending and the invite unused, so the sender can fix its
  * route and verify again until the challenge expires.
  *
+ * ASKED AGAIN AFTER IT FINISHED, with the same challenge and a fresh proof,
+ * it answers the same 201 and the same sender, and checks the domain no
+ * more: an answer lost on the way does not strand the sender (state.js,
+ * `enrol`).
+ *
  * @param {unknown} body @param {string} host the relay's host, as it was asked
  * @param {Deps} deps @returns {Promise<Reply>}
  */
@@ -240,13 +247,18 @@ export async function verifySender(body, host, deps) {
     return refuse(403, 'registration_closed', 'This app takes no senders through v2.');
   }
   if (app.revokedKeys.includes(row.key)) return revoked();
-  if (app.senders === 'invite+domain') {
+  if (app.senders === 'invite+domain' && !row.done) {
     const checked = await checkDomain(/** @type {string} */ (row.domain), b.challenge, row.key);
     if (!checked.ok) return { status: 422, body: { ok: false, error: { code: 'domain_check_failed', reason: checked.reason, text: checked.text } } };
   }
   const made = await deps.state.enrol(b.challenge);
-  if (!made.ok) return made.code === 'invite_used' ? inviteUsed() : challengeUnknown();
-  return { status: 201, body: { ok: true, sender: made.sender, text: 'Registered. Sign every request with this key; the relay keeps the public key and nothing secret.' } };
+  if (!made.ok) {
+    if (made.code === 'invite_used') return inviteUsed();
+    if (made.code === 'invite_expired') return refuse(403, 'invite_expired', 'The invite this registration began with has expired since. Ask for a new one.');
+    if (made.code === 'challenge_unknown') return challengeUnknown();
+    return answerVerdict(/** @type {Exclude<import('./state.js').Verdict, { ok: true }>} */ (made), null);
+  }
+  return { status: 201, body: { ok: true, sender: /** @type {{ sender: string }} */ (made).sender, text: 'Registered. Sign every request with this key; the relay keeps the public key and nothing secret.' } };
 }
 
 /**
@@ -399,6 +411,7 @@ function answerVerdict(verdict, scope, signed = false) {
   if (verdict.code === 'stale') return stale();
   if (verdict.code === 'revoked') return revoked();
   if (verdict.code === 'replayed') return refuse(401, 'replayed', 'This request was sent before. Every signed request has a nonce of its own, good once.');
+  if (verdict.code === 'unknown_sender') return refuse(401, 'unknown_sender', 'This relay has no sender by that id: it was forgotten (unused for 180 days, or deleted), or never was. Register again, with a new invite for the same key.');
   if (verdict.code !== 'limited') return signed ? refuse(401, 'unauthorised', 'That is not a sender this relay knows, or not its signature over this request.') : unauthorised();
   if (verdict.cap === 'replay') {
     const seconds = Math.max(1, Math.ceil((verdict.resetAt - Date.now()) / 1000));
@@ -418,8 +431,11 @@ function answerVerdict(verdict, scope, signed = false) {
   // delivery failure, and a sender cannot fix what it is not told about.
   const whose = verdict.cap === 'scope' ? `Scope ${scope} of this sender is`
     : verdict.cap === 'app' ? 'Every sender of this app together is'
-      : verdict.cap === 'everybody' ? 'Registering is' : 'This sender is';
-  const what = verdict.kind === 'activity' ? 'Live Activity updates' : verdict.kind === 'register' ? 'new senders' : 'notifications';
+      : verdict.cap === 'everybody' ? 'Registering is'
+        : verdict.cap === 'invite' ? 'This invite is' : 'This sender is';
+  const what = verdict.kind === 'activity' ? 'Live Activity updates'
+    : verdict.cap === 'invite' ? 'registrations begun'
+      : verdict.kind === 'register' ? 'new senders' : 'notifications';
   const seconds = Math.max(1, Math.ceil((verdict.resetAt - Date.now()) / 1000));
   return {
     status: 429,

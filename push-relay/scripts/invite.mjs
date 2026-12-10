@@ -28,6 +28,9 @@ import { domainProblem } from '../src/domain.js';
 import { INVITE_DEFAULT_DAYS, mintInvite } from '../src/invites.js';
 import { importPublic, kidOf, publicOf } from '../src/signing.js';
 
+/** The most of the sender's page this reads (`shownKey`): the real one is about 150 bytes. */
+const SHOWN_MAX_BYTES = 4096;
+
 const command = process.argv[2];
 if (command !== 'public' && command !== 'mint') stop(2, 'Usage: node scripts/invite.mjs public|mint, with the key in PUSH_RELAY_INVITE_KEY or PUSH_RELAY_INVITE_KEY_FILE.');
 
@@ -112,13 +115,35 @@ async function ownerKey() {
  * The key the sender's host shows, or null when it cannot be read. A warning
  * only: the host may not be deployed yet, so nothing here fails on it.
  *
+ * READ NO FURTHER THAN 4 KiB, in five seconds for the whole exchange. This
+ * runs on the runner that holds the owner's private key, and the host is
+ * whatever the person asking for the invite typed: a page that never ends, or
+ * ends after a gigabyte, must cost the mint a warning and nothing more.
+ *
  * @param {string} domain @returns {Promise<string|null>}
  */
 async function shownKey(domain) {
   try {
     const res = await fetch(`https://${domain}/.well-known/push-apn-relay`, { redirect: 'manual', signal: AbortSignal.timeout(5000), headers: { accept: 'application/json' } });
-    if (res.status !== 200) return null;
-    const doc = /** @type {any} */ (await res.json());
+    if (res.status !== 200 || !res.body) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const reader = res.body.getReader();
+    /** @type {Uint8Array[]} */
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > SHOWN_MAX_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+    const doc = /** @type {any} */ (JSON.parse(Buffer.concat(chunks).toString('utf8')));
     return typeof doc?.key === 'string' ? doc.key : null;
   } catch {
     return null;
