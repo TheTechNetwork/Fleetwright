@@ -73,7 +73,7 @@ import { EdgeWatch } from './edge-watch.js';
 import { IntentKeys, MINTER_KEY_FILE } from './intent-keys.js';
 import { FleetPin } from './fleet-pin.js';
 import { decideBoxWide, decidePin, forgetPinned, isBoxWide, ownerOf, pinReport, readPins, updatePins } from './pinned-admins.js';
-import { actorEmail, needsSignature, keyId, signinAnswerInput, delegationShape, SESSION_VERBS } from '../protocol/intent-signature.js';
+import { actorEmail, needsSignature, keyId, signinAnswerInput, delegationShape, takenOnlySigned, SESSION_VERBS } from '../protocol/intent-signature.js';
 import { accountOfMember, memberOfAccount, composeFirstMessage, MEMBER_ID_RE } from '../protocol/members.js';
 import { ENGINE_IDS, DEFAULT_ENGINE, SIGNIN_ENGINES, API_PROVIDER_IDS, decodeEngines, encodeEngines, enginesOn, enginesWords } from '../protocol/engines.js';
 import { composeTaskMessage, TASK_BRANCH_RE } from '../protocol/tasks.js';
@@ -1254,7 +1254,8 @@ export class Sidecar {
     // wherever what was signed is what lets the request in. That is a box
     // that takes only signed requests from this person, and on every box a
     // start as a member, a start in a tree and an engine sign-in, which are
-    // taken signed or delegated whatever the box's mode. A box that takes
+    // taken signed or delegated whatever the box's mode (takenOnlySigned,
+    // in the protocol, where the coordinator reads it too). A box that takes
     // this request unsigned anyway gains nothing by refusing a signature it
     // would run without, so there it is what any signature that does not
     // hold is: counted, logged, and the request taken as unsigned.
@@ -4823,21 +4824,6 @@ export function commandMeta(verb, params = {}, actor = '') {
     // takes an intent and nothing else, which is what keeps it testable.
     ...(verb === 'provision' && typeof params?.ticket === 'string' ? { ticket: params.ticket } : {}),
   };
-}
-
-/**
- * Whether a request is taken signed or delegated whatever the box's mode: a
- * start as a member or in a tree, and an engine sign-in (docs/members.md,
- * docs/session-trees.md, docs/engines.md). Sidecar#handle holds each to what
- * was signed further on; this is for saying first, in the words of
- * FLEETWRIGHT_FLEET_SIGNATURES, why a signature without the fleet is not that.
- *
- * @param {{ verb: string, params?: Record<string, unknown> }} intent
- */
-function takenOnlySigned(intent) {
-  const p = intent.params ?? {};
-  if (intent.verb === 'enginesignin') return true;
-  return intent.verb === 'start' && (p.member !== undefined || p.tree !== undefined || p.treeDepth !== undefined || p.treeParent !== undefined);
 }
 
 /**
