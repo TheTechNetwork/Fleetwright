@@ -247,6 +247,28 @@ class IntentSigningTest {
         assertEquals(full.getString("text"), refused?.optString("text"))
     }
 
+    /**
+     * A GRANT MADE BOTH WAYS IS ONE ROW, and revoking it revokes both forms
+     * at the minter. The fleet lists the form made for the fleet with the
+     * other beside it as `twin`; revoked by the row's id alone, the other
+     * form stayed good at every box for a coordinator that kept carrying it.
+     * IntentSigningTests.swift asks the same of iOS.
+     */
+    @Test
+    fun aGrantMadeBothWaysIsRevokedAtTheMinterInBothForms() {
+        val row = JSONObject(
+            """{"id":"made-for-the-fleet","verbs":["provision"],"hosts":["*"],"issuedAt":1000,"expires":2000,""" +
+                """"fleet":"k3v9q2m7x4t8w1p6r5zc","twin":{"id":"made-without-it","expires":2400}}""",
+        )
+        assertEquals(
+            listOf(Fleet.Delegation.Form("made-for-the-fleet", 2000), Fleet.Delegation.Form("made-without-it", 2400)),
+            parseDelegation(row).forms,
+        )
+        // Made one way, or listed by a fleet from before the field: the one.
+        row.remove("twin")
+        assertEquals(listOf(Fleet.Delegation.Form("made-for-the-fleet", 2000)), parseDelegation(row).forms)
+    }
+
     @Test
     fun namesItsKeyAsTheMinterFilesIt() {
         val key = fixture.getJSONObject("key")
