@@ -22,6 +22,11 @@ const config :Workerd.Config = (
     # Containerfile; the membership list, the device credentials and the event
     # ring are all in here, so this is the one path to back up.
     (name = "state", disk = (path = "/data", writable = true)),
+    # NO "internet" SERVICE, on purpose. Without one workerd lets the Worker
+    # reach public addresses only, which is all a coordinator calls (the
+    # issuers, GitHub, APNs, FCM) and keeps an issuer URL from reaching the
+    # box's own network. scripts/container-smoke.sh adds loopback for its stub
+    # issuer in a config of its own; it does not belong here.
   ],
   # Plain HTTP on 8787, on every interface of the container. TLS is the
   # proxy's job, and FLEETWRIGHT_PUBLIC_ORIGIN is what the proxy answers on.
