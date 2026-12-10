@@ -41,7 +41,9 @@ Once per app, by the relay's operator.
      "senders": "invite+domain",
      "v1Until": "2027-03-10",
      "revokedKeys": [],
-     "bindingSenders": { "fltwrt-central": { "push": 20000, "activity": 40000 } }
+     "bindingSenders": {
+       "fltwrt-central": { "push": 20000, "activity": 40000, "scope": { "push": 6000, "activity": 12000 } }
+     }
    }
    ```
 
@@ -53,7 +55,12 @@ Once per app, by the relay's operator.
    `v1Until` is the day the app's v1 senders stop working and are deleted.
    `revokedKeys` lists sender keys the relay refuses. `bindingSenders` names
    the Workers that call through the binding, by the `sender` in their props,
-   with their hourly caps.
+   with their hourly caps, and, in `scope`, the hourly cap of each scope they
+   name, which is no more than their own; without it a scope is held to the
+   relay's default (`CONTRACT.md`, "Caps"). The central coordinator names
+   each fleet behind it as a scope, so `fltwrt-central`'s `scope` is the cap
+   per fleet: 6,000 notifications and 12,000 Live Activity updates an hour,
+   set by the owner on 10 December 2026 and changed here alone.
 
 2. **Its credentials are GitHub Actions secrets** of this repository, named
    after the app's id in upper case: `<APP>_APNS_KEY` (the `.p8` text),

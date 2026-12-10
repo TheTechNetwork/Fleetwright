@@ -7,7 +7,7 @@
       "senders": "invite+domain",
       "v1Until": "2027-03-10",
       "revokedKeys": [],
-      "bindingSenders": { "fltwrt-central": { "push": 20000, "activity": 40000 } }
+      "bindingSenders": { "fltwrt-central": { "push": 20000, "activity": 40000, "scope": { "push": 6000, "activity": 12000 } } }
     }
   ]
 }

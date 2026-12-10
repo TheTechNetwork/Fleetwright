@@ -144,4 +144,24 @@ test('apps.json is a registry the relay can load, and refuses one it cannot', ()
   // A binding sender bound to two apps would be bound to neither.
   const bound = { 'central': { push: 1, activity: 1 } };
   assert.throws(() => loadApps({ apps: [{ ...app, bindingSenders: bound }, { ...app, id: 'two', bindingSenders: bound }] }), /already one's/);
+  // A binding sender's per-scope cap stops the Worker loading when it is not
+  // one: a misspelt or impossible one would otherwise hold every fleet behind
+  // the sender to LIMITS, or to a number its own cap reaches first.
+  const sender = (/** @type {any} */ caps) => loadApps({ apps: [{ ...app, bindingSenders: { central: caps } }] });
+  const totals = { push: 20000, activity: 40000 };
+  for (const [scope, why] of /** @type {Array<[any, RegExp]>} */ ([
+    [{ push: 20001, activity: 12000 }, /scope's push cap of 20001 is above the sender's own 20000/],
+    [{ push: 6000, activity: 40001 }, /scope's activity cap of 40001 is above the sender's own 40000/],
+    [{ push: 0, activity: 12000 }, /scope needs a push cap/],
+    [{ push: 6000.5, activity: 12000 }, /scope needs a push cap/],
+    [{ push: '6000', activity: 12000 }, /scope needs a push cap/],
+    [{ push: 6000 }, /scope needs a activity cap/],
+    [{ push: 6000, activity: 12000, register: 5 }, /scope\.register is not a cap/],
+    [[6000, 12000], /scope is \{ push, activity \}/],
+    [6000, /scope is \{ push, activity \}/],
+    [null, /scope is \{ push, activity \}/],
+  ])) assert.throws(() => sender({ ...totals, scope }), why, JSON.stringify(scope));
+  assert.throws(() => sender({ ...totals, scopes: { push: 6000, activity: 12000 } }), /binding sender central: scopes is not a cap/);
+  assert.deepEqual(sender({ ...totals, scope: { push: 6000, activity: 12000 } }).get('one')?.bindingSenders.central, { ...totals, scope: { push: 6000, activity: 12000 } });
+  assert.deepEqual(sender(totals).get('one')?.bindingSenders.central, totals, 'a sender with no scope caps was given some');
 });
