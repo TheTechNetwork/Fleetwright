@@ -84,6 +84,22 @@ export function needsSignature(verb) {
 }
 
 /**
+ * Whether every box takes this request only signed or delegated, whatever
+ * its mode: a start as a member or in a tree, and an engine sign-in
+ * (docs/members.md, docs/session-trees.md, docs/engines.md). The box holds
+ * each to what was signed. The coordinator asks so that it can say why
+ * before it sends one a box would refuse, rather than strip what was signed
+ * and have the box refuse it as unsigned.
+ *
+ * @param {{ verb: string, params?: Record<string, unknown> }} intent
+ */
+export function takenOnlySigned(intent) {
+  const p = intent.params ?? {};
+  if (intent.verb === 'enginesignin') return true;
+  return intent.verb === 'start' && (p.member !== undefined || p.tree !== undefined || p.treeDepth !== undefined || p.treeParent !== undefined);
+}
+
+/**
  * The bytes a device signs for one intent to one box.
  *
  * `fleet`, WHEN GIVEN, IS IN THEM (v2): its key sorts between `actor` and
