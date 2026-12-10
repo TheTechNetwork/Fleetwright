@@ -14,7 +14,7 @@
     "test": "node --import ./test/support/register.mjs --test test/*.test.js",
     "typecheck": "tsc -p tsconfig.json",
     "contract": "node scripts/check-contract.mjs",
-    "fixtures": "node scripts/check-fixtures.mjs contract/fixtures/v1",
+    "fixtures": "node scripts/check-fixtures.mjs contract/fixtures/v1 ../test/fixtures/push-apn-relay/v1",
     "bundle": "wrangler deploy --dry-run --outdir dist",
     "check": "npm run typecheck && npm run contract && npm run fixtures && npm test"
   },

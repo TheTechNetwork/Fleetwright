@@ -13,9 +13,9 @@
 // name another address, --no-push to skip it). Registering there makes a
 // sender for the Fleetwright app, which is open to anybody and capped across
 // everybody, and prints the three values the coordinator sends with. It is
-// one call of push-apn-relay's public contract, `POST /v1/senders`
-// (contracts/push-apn-relay/v1.json), so it needs nothing from that private
-// repository.
+// one call of push-apn-relay's contract, `POST /v1/senders`
+// (push-relay/contract/v1.json), the same call its own command makes
+// (push-relay/bin/push-apn-relay.mjs), so it needs nothing installed.
 //
 // THE SIGN-IN RELAY is the one on our coordinator's address (--relay), for a
 // coordinator that signs people in to GitHub with our App. With --callback,

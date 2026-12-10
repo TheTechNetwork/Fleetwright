@@ -2,12 +2,13 @@
 // is to each, and the key a GitHub token comes back sealed to. There are two,
 // and since Round A they are two services, not one:
 //
-//   THE PUSH RELAY is push-apn-relay at https://push.consultinc.group, its own
-//   private repository, which relays notifications to APNs and FCM with the
-//   app's credentials and keeps nothing about them. Fleetwright holds the
-//   public copy of its API (contracts/push-apn-relay/v1.json) and this side of
-//   it; push.js builds and seals every request before it leaves. What it keeps
-//   is in docs/relay-terms.md, which stays here, public.
+//   THE PUSH RELAY is push-apn-relay at https://push.consultinc.group, which
+//   relays notifications to APNs and FCM with the app's credentials and keeps
+//   nothing about them. It lives in push-relay/ of this repository for now,
+//   self-contained, and moves to a repository of its own later; this side
+//   imports nothing from it and speaks only its published contract
+//   (push-relay/contract/v1.json). push.js builds and seals every request
+//   before it leaves. What it keeps is in docs/relay-terms.md.
 //
 //   THE SIGN-IN RELAY (`fleetwright-auth` in the docs; the script is still
 //   called fleetwright-relay, because its Durable Object namespace is the

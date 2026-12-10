@@ -780,7 +780,7 @@ function pages(entries, itemOf) {
 }
 
 /**
- * Through push-apn-relay (contract v1, contracts/push-apn-relay/v1.json):
+ * Through push-apn-relay (contract v1, push-relay/contract/v1.json):
  * ours by its service binding, everybody else's over HTTPS.
  *
  * THE ENVELOPES ARE MADE HERE, before anything leaves, and so is everything

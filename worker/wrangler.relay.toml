@@ -64,12 +64,13 @@ enabled = false
 #   FLEETWRIGHT_RELAY_FORWARD_PUSH    `1` hands the push paths on to
 #                                     push-apn-relay. A var the deploy passes
 #                                     from the repository variable of that name
-#   RELAY_EXPORT_KEY,                 SECRETS, TEMPORARY. Set by hand for the
-#   RELAY_EXPORT_OPENED_AT            copy of the fleets' registrations to
+#   RELAY_EXPORT_KEY,                 SECRETS, TEMPORARY. Put and deleted by
+#   RELAY_EXPORT_OPENED_AT            worker.yml's push-relay-import job for
+#                                     the copy of the fleets' registrations to
 #                                     push-apn-relay (scripts/relay-import.mjs):
-#                                     the key, and when it was opened in ms
-#                                     since the epoch. The export closes itself
-#                                     an hour after that; delete both after
+#                                     a key made for the run, and when it was
+#                                     opened in ms since the epoch. The export
+#                                     closes itself an hour after that
 
 # The fleets and the counters. A Durable Object rather than KV so a fork
 # deploys this file as it is, and so a counter is read and written in one

@@ -78,6 +78,14 @@ on:
         required: false
         default: false
         type: boolean
+      # THE ONE-TIME COPY of the fleets registered with our relay to
+      # push-apn-relay (the push-relay-import job below). Run, then run again
+      # just before FLEETWRIGHT_RELAY_FORWARD_PUSH is set (docs/push.md).
+      push_relay_import:
+        description: 'Also copy the relay registrations (hashes only) to push-apn-relay, with a key made for this run'
+        required: false
+        default: false
+        type: boolean
 
 # One run per branch. Nothing here cancelled a superseded run before, so a
 # branch pushed three times in a minute kept three builds alive and the answer
@@ -240,9 +248,10 @@ jobs:
         run: npm test
 
   # PUSH-APN-RELAY'S OWN CHECKS, in its own directory with its own lockfile
-  # (push-relay/README.md): its typecheck, the contract is valid OpenAPI, its
-  # fixtures validate, its tests including one in workerd, and a dry-run
-  # bundle. NO SECRET AND NO
+  # (push-relay/README.md): its typecheck, the contract is valid OpenAPI, the
+  # fixtures on both sides validate (its own, and the requests the
+  # coordinator records under test/fixtures/push-apn-relay/v1), its tests
+  # including one in workerd, and a dry-run bundle. NO SECRET AND NO
   # DEPLOY: push-relay/test/config.test.js holds this job to both. Installed
   # without running any package's scripts, as its deploy is.
   push-relay:
@@ -573,8 +582,8 @@ jobs:
           # THE PUSH RELAY'S BINDING (wrangler.production.toml), only when
           # push-apn-relay is there to bind to. A service binding to a script
           # that does not exist fails the whole deploy, and push-apn-relay is
-          # deployed from its own repository, by hand, on its own day. So the
-          # account is asked first, and a coordinator deployed before the
+          # deployed only once the owner sets FLEETWRIGHT_PUSH_RELAY (the step
+          # before this one). So the account is asked first, and a coordinator deployed before the
           # relay goes out without the lines between the markers and keeps
           # sending with its own credentials (src/fleet/push.js,
           # pusherFromEnv). A token that cannot list the account's Workers
@@ -785,6 +794,63 @@ jobs:
       - name: Where it landed
         if: steps.creds.outputs.have == 'true'
         run: echo "::notice::Deployed. Point a host at it with FLEETWRIGHT_COORDINATOR_URL — see docs/coordinator-deploy.md."
+
+  # THE ONE-TIME IMPORT of the fleets registered with our relay into
+  # push-apn-relay, so a self-hoster keeps FLEETWRIGHT_RELAY_FLEET and _SECRET
+  # and changes only the address (scripts/relay-import.mjs, CONTRACT-T §14.6).
+  # Only on a manual run with push_relay_import ticked, from main, after the
+  # deploy, in the production environment.
+  #
+  # NO KEY IS KEPT FOR IT. The run makes one (openssl rand), masks it, opens
+  # both ends with it for an hour, each with the time it was opened (our
+  # relay's export, RELAY_EXPORT_KEY; push-apn-relay's import,
+  # RELAY_IMPORT_KEY), copies, and deletes all four again on the way out,
+  # whatever happened. Each end also closes itself after the hour. Only
+  # hashes and dates move, and push-apn-relay keeps a sender it already has,
+  # so running it twice is how a fleet registered in between is caught.
+  push-relay-import:
+    needs: deploy
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.push_relay_import
+    runs-on: ubuntu-26.04
+    environment: production
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.14.0'
+      - name: Install the two Workers' toolchains, running no package's scripts
+        run: |
+          npm --prefix worker ci --ignore-scripts --no-audit --no-fund
+          npm --prefix push-relay ci --ignore-scripts --no-audit --no-fund
+      - name: Open both ends with a key made for this run, copy, and close them
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_CONFIG: ${{ vars.WRANGLER_CONFIG }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          config="worker/${WRANGLER_CONFIG:-wrangler.toml}"
+          host=$(grep -v '^[[:space:]]*#' "$config" | sed -n 's/.*pattern *= *"\([^"/*]*\)", *custom_domain *= *true.*/\1/p' | head -1)
+          if [ -z "$host" ]; then
+            echo "::error::The coordinator's config has no custom domain, so there is no relay of ours to copy from."
+            exit 1
+          fi
+          key=$(openssl rand -hex 32)
+          echo "::add-mask::$key"
+          opened="$(date +%s)000"
+          close() {
+            (cd worker && npx wrangler secret delete RELAY_EXPORT_KEY --config wrangler.relay.toml || true)
+            (cd worker && npx wrangler secret delete RELAY_EXPORT_OPENED_AT --config wrangler.relay.toml || true)
+            (cd push-relay && npx wrangler secret delete RELAY_IMPORT_KEY || true)
+            (cd push-relay && npx wrangler secret delete RELAY_IMPORT_OPENED_AT || true)
+          }
+          trap close EXIT
+          (cd worker && printf '%s' "$key" | npx wrangler secret put RELAY_EXPORT_KEY --config wrangler.relay.toml > /dev/null)
+          (cd worker && printf '%s' "$opened" | npx wrangler secret put RELAY_EXPORT_OPENED_AT --config wrangler.relay.toml > /dev/null)
+          (cd push-relay && printf '%s' "$key" | npx wrangler secret put RELAY_IMPORT_KEY > /dev/null)
+          (cd push-relay && printf '%s' "$opened" | npx wrangler secret put RELAY_IMPORT_OPENED_AT > /dev/null)
+          RELAY_EXPORT_KEY="$key" RELAY_IMPORT_KEY="$key" node scripts/relay-import.mjs --from "https://$host" --to https://push.consultinc.group
 
   # THE APP'S PRIVATE KEY, TO THE MINTING WORKER AND NOWHERE ELSE — in a job of
   # its own, behind an environment of its own, and only when a person asks.

@@ -1,24 +1,26 @@
 // Every request this repository sends push-apn-relay, held to the relay's
-// published contract, and written down where the relay's own CI reads it.
+// published contract, and written down where the relay's own checks read it.
 //
 //   node --test test/push-relay-contract.test.js
 //
-// TWO REPOSITORIES, ONE CONTRACT (CONTRACT-T §8.5). push-apn-relay is private
-// and Fleetwright is public, so neither imports the other: the relay publishes
-// contract/v1.json and this repository keeps a copy of it,
-// contracts/push-apn-relay/v1.json, with its checksum beside it. Then each side
-// checks itself against it from its own end:
+// ONE CONTRACT, CHECKED FROM BOTH ENDS (CONTRACT-T §8.5). push-apn-relay lives
+// in push-relay/ of this repository for now and moves to its own later, so
+// neither side imports the other: they share its published contract,
+// push-relay/contract/v1.json, read here directly. Then:
 //
 //   here, every request relay/client.js and push.js can make (each delivery
 //   mapping, over HTTPS and through the binding) and every request the old
 //   relay hands on (relay.js, `proxyPush`) is built and validated against the
-//   copy, and the client is run against a fake relay that answers only as the
-//   contract says it may;
+//   contract, and the client is run against a fake relay that answers only as
+//   the contract says it may;
 //
-//   there, the relay's CI fetches test/fixtures/push-apn-relay/v1/*.json from
-//   this public repository and requires each one to validate, so a change on
-//   that side that would refuse what this side sends fails there, before
-//   anything is deployed.
+//   there, the relay's `npm run fixtures` (scripts/check-fixtures.mjs), which
+//   verify.sh and the push-relay CI job run, requires each request written
+//   below to validate against the contract AND against the relay's own
+//   validator, so a change on that side that would refuse what this side
+//   sends fails in the same run, before anything merges. When the relay moves
+//   out, that check moves with it and reads these files from this public
+//   repository, and a copy of the contract with its checksum comes back here.
 //
 // THE FIXTURES ARE WRITTEN BY THIS FILE, from the requests it just built, and
 // it fails when they differ from what is committed. So they are always the
@@ -40,7 +42,6 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 
 import { relayPusher } from '../src/fleet/push.js';
@@ -49,9 +50,8 @@ import { answerRelay } from '../src/fleet/relay/relay.js';
 import { toBase64Url } from '../src/fleet/push-crypto.js';
 import { violations } from './helpers/json-schema.js';
 
-const CONTRACT_DIR = new URL('../contracts/push-apn-relay/', import.meta.url);
 const FIXTURES = new URL('./fixtures/push-apn-relay/v1/', import.meta.url);
-const CONTRACT = JSON.parse(readFileSync(new URL('v1.json', CONTRACT_DIR), 'utf8'));
+const CONTRACT = JSON.parse(readFileSync(new URL('../push-relay/contract/v1.json', import.meta.url), 'utf8'));
 const schema = (/** @type {string} */ name) => ({ $ref: `#/components/schemas/${name}` });
 
 /** A fixed moment, so expirations and `sentAt` are the same every run. */
@@ -165,15 +165,6 @@ async function everyRequest() {
   });
   return out;
 }
-
-test('the copy of the contract is the one its checksum names', () => {
-  // Updated only by a pull request that names the relay's contract version,
-  // with the relay's sha256 in it: a copy edited here by hand, to make a
-  // request pass, would be a contract the relay does not hold.
-  const [sum, file] = readFileSync(new URL('SHA256', CONTRACT_DIR), 'utf8').trim().split(/\s+/);
-  assert.equal(file, 'v1.json');
-  assert.equal(createHash('sha256').update(readFileSync(new URL('v1.json', CONTRACT_DIR))).digest('hex'), sum);
-});
 
 test('every request sent to push-apn-relay is one contract v1 accepts, and is the fixture the relay checks', async () => {
   const requests = await everyRequest();
