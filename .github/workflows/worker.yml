@@ -266,7 +266,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm run bundle
@@ -846,7 +846,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - name: Install the two Workers' toolchains, running no package's scripts
         run: |
           npm --prefix worker ci --ignore-scripts --no-audit --no-fund
