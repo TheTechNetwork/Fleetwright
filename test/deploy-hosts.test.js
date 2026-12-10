@@ -145,8 +145,12 @@ function deployed(calls) {
     if (block) {
       // TOML THE WAY WRANGLER WILL READ IT: inline tables, commas between,
       // one allowed after the last. Anything else between them is a config
-      // the deploy would refuse.
-      assert.match(block[1], /^\s*(\{[^{}]*\}\s*,?\s*)*$/, `${c.config}'s routes are not a list of inline tables:\n${block[1]}`);
+      // the deploy would refuse. Each table made one letter and the space
+      // between them taken out first, so what is left is read in one pass:
+      // a pattern that let the space repeat inside a repeated group could
+      // try every way of splitting a long run of it (CodeQL, alert 86).
+      const shape = block[1].replace(/\{[^{}]*\}/g, 'T').replace(/\s+/g, '');
+      assert.match(shape, /^(?:T,?)*$/, `${c.config}'s routes are not a list of inline tables:\n${block[1]}`);
       for (const [, table] of block[1].matchAll(/\{([^{}]*)\}/g)) {
         const pattern = /pattern = "([^"]+)"/.exec(table)?.[1];
         const zone = /zone_name = "([^"]+)"/.exec(table)?.[1];
