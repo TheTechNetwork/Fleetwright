@@ -524,8 +524,8 @@ unset:
 | secret | |
 |---|---|
 | `FLEETWRIGHT_API_TOKEN` | break-glass admin. `openssl rand -hex 24`. Not what phones use |
-| `FLEETWRIGHT_FCM_SERVICE_ACCOUNT` | the Firebase service-account JSON, or base64 of it. Optional; without it push is logged rather than sent |
-| `FLEETWRIGHT_APNS_KEY` / `_KEY_ID` / `_TEAM_ID` | the `.p8` and its identifiers, for push to iOS. Optional, same fallback |
+| `FLEETWRIGHT_FCM_SERVICE_ACCOUNT` | the Firebase service-account JSON, or base64 of it. Optional; without it, and without push-apn-relay's binding, push is logged rather than sent. **Leaving**: see below |
+| `FLEETWRIGHT_APNS_KEY` / `_KEY_ID` / `_TEAM_ID` | the `.p8` and its identifiers, for push to iOS. Optional, same fallback. **Leaving**: see below |
 | `FLEETWRIGHT_GITHUB_CLIENT_SECRET` | the GitHub App's client secret, for the OAuth code exchange. Optional; without it `connect github` offers the paste route |
 | `FLEETWRIGHT_CLOUDFLARE_CLIENT_SECRET` | the Cloudflare OAuth client's secret, same exchange, second provider. Optional; the client id and scope list are `[vars]` in the wrangler config |
 
@@ -585,14 +585,42 @@ workflow by hand on `main` with **sync_app_key** ticked once after this ships,
 or the minter has no copy. See `docs/runner-central.md`, "Without a permanent
 box".
 
-**The relays** (`docs/relay-terms.md`) deploy only when the repository
-variable **`FLEETWRIGHT_RELAY`** is `1`, as their own Worker on
-`<the coordinator's hostname>/relay/*`, with the push credentials and the App's
-client secret the deploy job already syncs to the coordinator. Off otherwise,
-so a fork deploying this workflow does not start delivering to our apps with
-credentials it copied. **One manual step:** add
+**The sign-in relay** (`docs/relay-terms.md`; `fleetwright-auth` in the
+docs, the `fleetwright-relay` script) deploys only when the repository
+variable **`FLEETWRIGHT_RELAY`** is `1`, as its own Worker on
+`<the coordinator's hostname>/relay/*`, with the App's client secret the
+deploy job already syncs to the coordinator. Off otherwise, so a fork
+deploying this workflow does not start finishing sign-ins for our App with a
+secret it copied. **One manual step:** add
 `https://<the coordinator's hostname>/relay/v1/github/callback` to the GitHub
-App's callback URLs before the first sign-in goes through the relay.
+App's callback URLs before the first sign-in goes through the relay. It was
+also the push relay until 10 December 2026 and was given the push
+credentials; it reads none of them now, and deleting them from that Worker
+(`npx wrangler secret delete … --config wrangler.relay.toml`) is part of the
+step below.
+
+**The push relay is push-apn-relay**, deployed from its own repository
+(`TheTechNetwork/push-apn-relay`) by a run the owner starts by hand and
+approves, which puts the APNs key and the Firebase account on its Worker from
+that repository's `production` environment. Nothing here deploys it. The
+coordinator binds to it (`PUSH` in `wrangler.production.toml`), and **the
+deploy checks first**: it asks Cloudflare whether push-apn-relay is in the
+account, and when it is not, or the token cannot list the account's Workers,
+it deploys the coordinator without the lines between the `push-apn-relay
+binding` markers and says so in a warning. A binding to a Worker that does
+not exist would fail the whole deploy.
+
+**The push credentials leave this repository**, by hand, a week after the
+coordinator has sent through push-apn-relay (CONTRACT-T §9 step 8). Until
+then they are the way back: a deploy without the binding sends with them.
+Then the owner deletes `FLEETWRIGHT_APNS_KEY`, `FLEETWRIGHT_APNS_KEY_ID` and
+`FLEETWRIGHT_FCM_SERVICE_ACCOUNT` from the coordinator Worker
+(`npx wrangler secret delete NAME --config wrangler.production.toml`), from
+the sign-in relay's Worker, and from this repository's Actions secrets, after
+which the sync above has nothing to put back. `APPLE_TEAM_ID` stays: the iOS
+build signs with it. The deploy still copies it to the Worker as
+`FLEETWRIGHT_APNS_TEAM_ID`, which alone sends nothing, and that line of
+`worker.yml` goes in the change that follows the deletion.
 
 And five repository **variables**:
 
