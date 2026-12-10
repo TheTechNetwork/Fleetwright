@@ -191,9 +191,15 @@ sends one made for this fleet unsigned to a box below 27, which would rebuild
 the bytes without the fleet and call a genuine signature forged. To a box at
 27 that has just connected and not yet been told its fleet, the coordinator
 sends one made for this fleet without its signature, under a grant made
-without the fleet when one covers it. Where none does, it sends it bare to a
-box that takes unsigned work, and otherwise refuses it with `host_not_ready`
-(below). A grant made for another
+without the fleet that names that box, when one covers it. Never under one
+made without the fleet for every box: the box may be pinned to this fleet on
+its own disk, and such a box takes a grant made without its fleet only when
+the grant names it (`host/intent-keys.js`), so it refused the request as made
+without its fleet, though the person had signed for the fleet. Where nothing
+that names the box covers it, the coordinator sends it bare to a box that
+takes unsigned work, and otherwise refuses it with `host_not_ready` (below).
+A box below 27 is sent either kind as before, and so is every box of a fleet
+with no id, which nothing could have pinned to it. A grant made for another
 fleet is not kept (`wrong_fleet`), and one made for this fleet is not carried
 to a box below 27.
 
@@ -215,7 +221,7 @@ nothing it can read carries it there:
 | code | when | what it says |
 |---|---|---|
 | `host_outdated` | the box speaks below 27 | that it is too old to read what the person allowed, and to update it |
-| `host_not_ready` | the box speaks 27 but has just connected and not yet been told its fleet; for a grant made for the fleet, and for a request signed for this fleet that no grant made without the fleet covers, when the box takes only signed requests (`signatures.enforcing` is `true` or `signers`) or the request is one every box takes only signed: a start as a member or in a tree, or an engine sign-in. The signature is set aside and the person's grants are looked at first, so a grant made without the fleet that names the box still carries it. Such a request used to go unsigned and be refused as "changed on its way there", which nobody had done | "… has just connected and has not yet been told which fleet it is in, so it cannot check what … allowed for this … here. Ask again in a moment. Nothing was sent." |
+| `host_not_ready` | the box speaks 27 but has just connected and not yet been told its fleet; for a grant made for the fleet, and for a request signed for this fleet that no grant made without the fleet covers, when the box takes only signed requests (`signatures.enforcing` is `true` or `signers`) or the request is one every box takes only signed: a start as a member or in a tree, or an engine sign-in. The signature is set aside and the person's grants are looked at first, so a grant made without the fleet that names the box still carries it; one made without the fleet for every box does not, since a box pinned to this fleet refuses it, and the same holds for a request nobody signed. Such a request used to go unsigned and be refused as "changed on its way there", which nobody had done | "… has just connected and has not yet been told which fleet it is in, so it cannot check what … allowed for this … here. Ask again in a moment. Nothing was sent." |
 | `fleet_mismatch` | the box says it is pinned to another fleet | "… says it belongs to another fleet, and only whoever runs it can change that, by changing the fleet it is pinned to on the box. Until then it cannot check what … allowed for this … here. Nothing was sent." |
 
 The same "says it belongs to another fleet" sentence is added after any other
@@ -279,6 +285,12 @@ anything a caller sent, so a phone cannot know them when it signs. They stay
 the coordinator's word, like membership and admin below. Phase 1 found this the
 measured way: the first correctly signed start in the end-to-end test failed at
 the box, because `boxSecrets` had been added on the way.
+
+Both phones leave them out of the bytes as well (`fleetSetParams` in each
+`IntentSigning`, held to the protocol's list by the in-apps tests). They put
+every parameter in until the fleet fixture's case for `archive` and
+`memberName` failed on both, for v1 and v2 alike: no phone sends one today,
+but one that did would have had a genuine signature refused as changed.
 
 **The console and the browser page.** This said once that the console would
 sign with a non-extractable WebCrypto key. Measured against the code, that is
@@ -768,11 +780,22 @@ agent-fleet/v1/delegation
   an honest one carrying it.
 
 **The coordinator keeps them** (`delegations.js`): per person, at most eight
-live at once, under one Durable Object value. A renewal covering exactly what an
-older one covers replaces it, and needs no room to do so. A short one (an hour
-or less) gives way when a person's allowance is full. A standing one is never
-dropped to make room. `send` carries, with an intent that would go unsigned,
-the delegation that covers it and runs out soonest, and nothing when none does.
+live at once, a grant made both ways counting as one of them (below), under
+one Durable Object value. A renewal covering exactly what an older one covers
+replaces it, and needs no room to do so. A short one (an hour or less) gives
+way when a person's allowance is full. A standing one is never dropped to make
+room. `send` carries, with an intent that would go unsigned, the delegation
+that covers it and runs out soonest, and nothing when none does.
+
+**Those are the rules for taking one in, and a restart does not apply them
+again.** What the coordinator kept comes back from storage as it was kept:
+nothing is refused for the allowance, and only what has run out is swept. It
+used to put every grant back through the same rules, and a store that held
+nine (the renewal below, before it was fixed) lost the ninth, which was the
+renewal itself, with nobody told. The one bound a restart still holds is the
+store's size, which keeping a grant never lets it pass; should a store come
+back wider all the same, the grants nearest their end go until it fits, and
+each is logged as an error, by person and id.
 
 **A spawn grant has an allowance of its own**: eight live ones a person,
 beside the eight others, and it never gives way to make room, because a
@@ -795,14 +818,29 @@ the same verbs, boxes and parameters, name the same members or none, run
 for as long, and were signed within a minute of each other, one with the
 fleet and one without. Such a pair:
 
-- takes one place of the eight, not two;
-- is one row at `GET /api/delegations`: the form made for the fleet, with
-  the other's `id` and `expires` beside it, unsigned, as `twin`;
-- is withdrawn whole by `DELETE /api/delegations/{id}` with either id, and
-  both phones revoke both ids at the minter when the person revokes the row;
+- takes one place of the eight, not two, however it is listed;
+- is one row at `GET /api/delegations?pairs=1`: the form made for the
+  fleet, with the other's `id` and `expires` beside it, unsigned, as `twin`;
+- is withdrawn whole by `DELETE /api/delegations/{id}?pairs=1` with either
+  id, and both phones ask in pairs and revoke both ids at the minter when the
+  person revokes the row;
 - gives way whole when it is short and the allowance is full, and a grant
   whose other form is kept already needs no room, so a request the fleet
-  places never pushes out the other form of its own grant.
+  places never pushes out the other form of its own grant;
+- is renewed whole: a renewal of one form takes the place of that form and
+  drops the other in the same step, and the phone's renewal of the other
+  form, which follows it, is its other form and needs no room. Renewed one
+  form at a time, an hour after the pair was made, the other form was no
+  longer the other form of anything, and counted one more: a person at eight
+  had nine, and every pair could be parted that way.
+
+**An app that does not ask in pairs** reads no `twin`. Listed one row for
+two, it revoked one id at the minter while the coordinator stopped carrying
+both, and the other form stayed good at every box for as long as it was
+signed for, with no row left to revoke it from. So without `pairs=1` each
+form is a row of its own, and `DELETE /api/delegations/{id}` withdraws only
+the form it names: such an app revokes both rows, each at the minter and
+here, as it did before pairs.
 
 Two grants alike but for the fleet and signed a week apart are two
 delegations, each revoked by itself. Counted as two, the forms of an MCP

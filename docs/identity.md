@@ -50,6 +50,16 @@ last ten minutes and Google's an hour, so this is for an issuer an operator
 added to `FLEETWRIGHT_AUTH_ISSUERS` whose tokens live longer. Taken, a token
 good for thirty hours was forgotten after twenty-four and could buy a second
 credential in the six after.
+
+A token with no `exp` is not taken either. It would never stop verifying,
+and it passed the lifetime check above, because a missing `exp` compares as
+false with any time; jose checks `exp` only when a token has one. So every
+token `oidc.js` verifies must carry one (`requiredClaims`): a sign-in, a
+runner's token when it enrols, a runner's job asking for a repository token,
+and Apple's notifications. One
+without is refused with "the token says nothing about when it expires, so it
+would never stop working. A token is taken only with an expiry, and its
+issuer has to set one".
 Everything after that is the per-device token from `clients.js` — which
 means revoking one phone stays a local act, and an intent can still say who
 sent it without re-verifying a third party on every request.

@@ -1477,15 +1477,18 @@ is kept the same way. A hash is kept for a day at most
 (`SPENT_TOKEN_MEMORY_MS`, `oidc.js`), so a token whose `exp`, with those 60
 seconds, is more than a day away MUST be refused at verification: kept, a
 token from an issuer whose tokens live thirty hours could be spent again
-after twenty-four. The token is spent only after every other check has
+after twenty-four. A token with no `exp` MUST be refused too: it never stops
+verifying, and a missing `exp` passed that comparison as false, so it was
+taken and could be spent again once forgotten. Every verification in
+`oidc.js` requires `exp`. The token is spent only after every other check has
 passed, so a refusal does not burn it. This is not the OIDC nonce — it does
 not stop a token intercepted before its first presentation — and
 `identity.md` records why the nonce waits.
 *Falsify:* `spent-tokens.js` is consulted last in `identity.js:identify`; the
 Node state file and the Durable Object both persist `spentTokens`;
 `test/identity.test.js` drives the same token twice across a restart;
-`verifyIdToken` refuses a token that would outlive the table's memory of it
-(`test/oidc.test.js`).
+`verifyIdToken` refuses a token that would outlive the table's memory of it,
+and one with no `exp` at all (`test/oidc.test.js`).
 
 **SEC-ID-8** — A provider sign-in a person starts MUST be finished only by
 that person's own verified credential. The callback a provider redirects to

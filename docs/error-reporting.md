@@ -188,6 +188,16 @@ tie an error to its request; `nodejs_als` provides that one API, while
 `nodejs_compat` pulls in the polyfill surface `wrangler.toml` spends a paragraph
 declining.
 
+That holds only while the bundle keeps what it uses of the SDK and no more.
+Handing the `Sentry` namespace itself to a function, as `tagFleet` once took
+it, keeps every export: the SDK's Node integrations came in with
+`node:diagnostics_channel`, `node:net` and others that `nodejs_als` does not
+give, workerd refused the module, and the coordinator container never answered
+`/healthz`. Pass the one function (`Sentry.setTag`). The bundle check in
+`verify.sh` leaves every `node:` import to the runtime, so
+`test/worker-runtime-imports.test.js` asks esbuild which ones the output still
+imports and holds them to the flags each config names.
+
 ## The versions, and a warning
 
 Every version in the first attempt at this was **invented**, and all three were
