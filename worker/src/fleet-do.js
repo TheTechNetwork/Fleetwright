@@ -21,6 +21,7 @@
 import { CoordinatorCore, CLAUDE_CHECK_MS, deviceStatus, deviceText, hostReported } from '../../src/fleet/coordinator/core.js';
 import { pusherFromEnv } from '../../src/fleet/push.js';
 import { relayFromEnv as relayEnv } from '../../src/fleet/relay/client.js';
+import { relayRegistrar, RELAY_PAGE_RE, REGISTER_EVERY_MS } from '../../src/fleet/relay/registrar.js';
 import { verifyActionsToken, DEFAULT_ACTIONS_AUDIENCES, verifyAppleNotification, isWithdrawal, isAllowed } from '../../src/fleet/coordinator/oidc.js';
 import { sendInvite } from '../../src/fleet/coordinator/invite-email.js';
 import { credentialFrom, isClientCredential, viewsAsMember } from '../../src/fleet/coordinator/credential.js';
@@ -88,6 +89,19 @@ function splitList(value) {
 }
 
 /**
+ * The host of a configured origin, lower case, or null when there is none.
+ *
+ * @param {string|undefined} origin
+ */
+function hostOf(origin) {
+  try {
+    return origin ? new URL(String(origin)).hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * One question to the minting Worker, over its service binding.
  * @param {{ fetch: (url: string, init: RequestInit) => Promise<Response> }} minter
  * @param {string} path @param {unknown} ask
@@ -124,9 +138,36 @@ export class Fleet {
     /** @type {Map<string, WebSocket>} */
     this.sockets = new Map();
 
+    // THIS COORDINATOR AS A PUSH RELAY SENDER, when push-apn-relay over HTTPS
+    // is how it sends: its key, made the first time and kept in one row,
+    // `pushRelay`, and its registration (src/fleet/relay/registrar.js). Null
+    // with a binding, credentials of its own, or push off.
+    /** @type {import('../../src/fleet/relay/registrar.js').RelayRegistrar|null} */
+    this.registrar = null;
+
     this.core = new CoordinatorCore({
       logger,
-      push: pusherFromEnv(env, logger),
+      push: pusherFromEnv(env, logger, {
+        relayRegistrar: (relay) => (this.registrar = relayRegistrar({
+          ...relay,
+          // The host the invite has to name, when this coordinator is told
+          // it. Without FLEETWRIGHT_PUBLIC_ORIGIN the relay's own domain
+          // check is the only one, and a request's Host header is not asked:
+          // the same object answers on workers.dev too.
+          host: () => hostOf(env.FLEETWRIGHT_PUBLIC_ORIGIN),
+          reset: String(env.FLEETWRIGHT_PUSH_RELAY_RESET ?? '').trim(),
+          store: {
+            read: () => this.state.storage.get('pushRelay'),
+            // One row of fixed fields and a refusal's text cut to
+            // MAX_ERROR_TEXT (registrar.js). The private key is in it, so
+            // nothing that answers a request reads it but the registrar.
+            write: (row) => this.state.storage.put('pushRelay', row),
+          },
+          fetchImpl: (input, init) => fetch(input, init),
+          logger,
+          defer: (p) => this.state.waitUntil?.(p),
+        })),
+      }),
       // A Worker request cannot outlive its invocation the way a Node process
       // can, so an intent waits far less long here than on a box.
       intentTimeoutMs: 60_000,
@@ -383,6 +424,20 @@ export class Fleet {
       this.core.delegations.restore(await this.state.storage.get('delegations'));
       this.core.decideLimits.restore(await this.state.storage.get('decide'));
       this.core.invites.load((await this.state.storage.get('invites')) || []);
+      // The relay key, made now if this is the first start that needs one,
+      // and said in the log until it is registered. With an invite waiting,
+      // an alarm is armed if none is, so a fleet with no box connected still
+      // tries again (alarm, below).
+      if (this.registrar) {
+        try {
+          await this.registrar.ensureKey();
+          if ((await this.registrar.waiting()) && typeof this.state.storage.getAlarm === 'function' && (await this.state.storage.getAlarm()) == null) {
+            await this.state.storage.setAlarm(Date.now() + REGISTER_EVERY_MS);
+          }
+        } catch (e) {
+          console.warn(`push: could not make or read this coordinator's relay key: ${/** @type {Error} */ (e).message || e}`);
+        }
+      }
       // Written straight back when a pin saved before pins had ids was given
       // one, so the id a listing shows still cancels it after the next restart.
       if (this.core.enrollment.restore(/** @type {any[]} */ ((await this.state.storage.get('enrollment')) || []))) await this.#saveEnrollment();
@@ -524,6 +579,12 @@ export class Fleet {
   /** @param {Request} request */
   async fetch(request) {
     const url = new URL(request.url);
+
+    // THE PUSH RELAY'S TWO PAGES, public and first: the relay's owner reads
+    // this coordinator's key from one, and the relay its challenge's answer
+    // from the other. Nothing on either is secret, and the front door routes
+    // them here in single mode only (worker.js).
+    if (RELAY_PAGE_RE.test(url.pathname)) return this.#relayPage(request, url);
 
     // --- the remote MCP endpoint --------------------------------------------
     //
@@ -1650,9 +1711,15 @@ export class Fleet {
     // rule is core.deviceReachableBy, the same one the Node coordinator asks.
     if (url.pathname === '/api/devices/test' && request.method === 'POST') {
       const body = await readJson(request);
+      // A REGISTRATION WAITING ON AN INVITE IS TRIED FIRST, and the answer
+      // says how it went: a person testing push on a coordinator that sends
+      // through the relay is asking whether it is registered, and its last
+      // refusal is the answer when it is not (registrar.js).
+      if (this.registrar) await this.registrar.attempt('test');
       const r = await this.core.testPush(body?.token ? String(body.token) : undefined, client);
       if (!r.ok && r.error?.code === 'not_delivered') await this.#saveDevices();
-      return json(r, r.ok ? 200 : 400);
+      const pushRelay = this.registrar ? await this.registrar.status() : null;
+      return json(pushRelay ? { ...r, pushRelay } : r, r.ok ? 200 : 400);
     }
 
     if (url.pathname === '/api/devices' && request.method === 'DELETE') {
@@ -1987,6 +2054,7 @@ export class Fleet {
       // arms the fast one again.
       await this.state.storage.setAlarm(Date.now() + CLAUDE_CHECK_MS);
       await this.#checkClaude();
+      await this.registrar?.attempt('alarm');
       return;
     }
     for (const host of this.core.registry.schedulable()) {
@@ -2001,6 +2069,31 @@ export class Fleet {
     // minutes of these thirty-second passes, after the next is armed so a slow
     // minter cannot stop the health pings.
     await this.#checkClaude();
+    // A RELAY REGISTRATION WAITING ON ITS INVITE, at most every
+    // REGISTER_EVERY_MS however often this runs (registrar.js).
+    await this.registrar?.attempt('alarm');
+  }
+
+  /**
+   * `GET /.well-known/push-apn-relay`, this coordinator's relay key, and
+   * `GET /.well-known/push-apn-relay/<challenge>`, the answer the relay's
+   * domain check reads during registration: exactly the canonical document,
+   * never cached. 404 when this coordinator does not send through the relay
+   * over HTTPS, and for any challenge but the current one.
+   *
+   * @param {Request} request @param {URL} url
+   */
+  async #relayPage(request, url) {
+    const headers = { 'content-type': 'application/json', 'cache-control': 'no-store' };
+    if (request.method !== 'GET') {
+      return new Response(JSON.stringify({ ok: false, error: { code: 'method_not_allowed' }, text: 'This page answers GET.' }), { status: 405, headers: { ...headers, allow: 'GET' } });
+    }
+    const challenge = url.pathname.split('/')[3];
+    const body = !this.registrar ? null : challenge ? await this.registrar.answerChallenge(challenge) : await this.registrar.publicDocument();
+    if (body === null) {
+      return new Response(JSON.stringify({ ok: false, error: { code: 'not_found' }, text: challenge ? 'Not a challenge this coordinator is answering.' : 'This coordinator does not send through push-apn-relay over HTTPS.' }), { status: 404, headers });
+    }
+    return new Response(body, { status: 200, headers });
   }
 
   /**

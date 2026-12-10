@@ -130,7 +130,14 @@ export function signingInput(context, payload) {
   return `agent-fleet/v1/${context}\n${canonical(payload)}`;
 }
 
-/** @param {unknown} value @returns {string} */
+/**
+ * JSON with keys sorted, `undefined` dropped and no whitespace: what
+ * `signingInput` signs. Exported as `canonicalJson` for the push relay's
+ * signatures (relay/client.js), which use the same construction under their
+ * own prefix and have to agree with the relay byte for byte.
+ *
+ * @param {unknown} value @returns {string}
+ */
 function canonical(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value ?? null);
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -139,3 +146,5 @@ function canonical(value) {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
 }
+
+export { canonical as canonicalJson };

@@ -1,0 +1,23 @@
+{
+  "name": "Registration finished: the challenge, the time, and the new key's proof over both.",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v2/senders/verify",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "challenge": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+      "ts": 1796907660000,
+      "proof": "PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP"
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "ok": true,
+      "sender": "DDDDDDDDDDDDDDDDDDDDDD"
+    }
+  }
+}

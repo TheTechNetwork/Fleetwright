@@ -1,0 +1,11 @@
+{
+  "name": "The sender forgotten, signed with its key, before FLEETWRIGHT_PUSH_RELAY_RESET replaces the key.",
+  "transport": "https",
+  "request": {
+    "method": "DELETE",
+    "path": "/v2/senders/self",
+    "headers": {
+      "authorization": "Signed DDDDDDDDDDDDDDDDDDDDDD.1796907660000.NNNNNNNNNNNNNNNNNNNNNN.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"
+    }
+  }
+}

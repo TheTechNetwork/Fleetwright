@@ -131,6 +131,19 @@ compatibility_flags = ["nodejs_als"]
 #                                 else's installs THEIR code on your machines
 #   FLEETWRIGHT_PUSH              unset → notifications are logged, not sent,
 #                                 and the coordinator says so at startup
+#   FLEETWRIGHT_PUSH_RELAY_INVITE  with push on and no credentials of its
+#                                 own, this coordinator sends through
+#                                 push-apn-relay as a key it makes itself,
+#                                 shown at /.well-known/push-apn-relay; the
+#                                 relay's owner mints an invite for that key
+#                                 and this host. Unset → the key waits, and
+#                                 notifications go on a v1 sender's
+#                                 FLEETWRIGHT_PUSH_RELAY_SENDER and _SECRET
+#                                 until 2027-03-10, or are logged
+#   FLEETWRIGHT_PUSH_RELAY_RESET  any new value, for one deploy: the relay
+#                                 forgets this coordinator's sender and a new
+#                                 key is made. Read once per value; unset →
+#                                 the key is kept
 #   FLEETWRIGHT_GITHUB_*          unset → the paste route, which is a
 #   FLEETWRIGHT_CLOUDFLARE_*      first-class answer rather than a fallback
 #   MINTER                        a SERVICE BINDING, not a var, and bound

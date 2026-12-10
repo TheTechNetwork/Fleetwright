@@ -21,6 +21,7 @@ import { sentryOptions } from './sentry.js';
 import { PRIVACY, NOT_FRAMED } from './pages.js';
 import { SPEC_ORIGIN } from '../../src/fleet/coordinator/spec.js';
 import { normaliseOrigin } from '../../src/fleet/coordinator/oauth.js';
+import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
 // THE DURABLE OBJECT REPORTS TOO, and it is where the interesting failures
 // live: the socket handling, the intent routing, the storage. An unhandled
@@ -372,6 +373,26 @@ curl -fsSL '${target}' | sh
     // Apple's notifications carry no credential of ours and cannot — the
     // signature on the JWT is the authentication, checked in the object.
     if (url.pathname === '/apple/notifications' && request.method === 'POST') {
+      return callFleet(env, request);
+    }
+
+    // THE PUSH RELAY'S PAGES, above the token gate: this coordinator's public
+    // relay key, which its operator sends the relay's owner for an invite,
+    // and the answer to the relay's challenge while it registers, which the
+    // relay fetches with no credential of ours (src/fleet/relay/registrar.js,
+    // CONTRACT-T §16.5). The object answers both from one row and holds
+    // nothing secret on either. GET only, refused here so a write never
+    // reaches the object.
+    //
+    // SINGLE MODE ONLY. This base has one fleet per deployment, so the page
+    // is this deployment's own. Tenant mode (Round B, B3) must answer a plain
+    // 404 with `cache-control: no-store` HERE, before tenant resolution, so a
+    // tenant on a shared host can never prove that host as its own: the
+    // branch, and its test, belong to whichever of P3 and B3 lands second.
+    if (RELAY_PAGE_RE.test(url.pathname)) {
+      if (request.method !== 'GET') {
+        return json({ ok: false, error: { code: 'method_not_allowed' }, text: 'This page answers GET.' }, 405, { allow: 'GET' });
+      }
       return callFleet(env, request);
     }
 

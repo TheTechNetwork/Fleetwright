@@ -120,6 +120,9 @@ const BOUNDED = {
   // rows it stands for are one key each under `custody:`, MAX_CUSTODY_MEMBERS
   // of them, each MAX_CUSTODIANS addresses of a bounded length.
   custodyAt: 'src/fleet/coordinator/org-custody.js',
+  // This coordinator as a push relay sender: one row of fixed fields, a key,
+  // an id and a challenge, and the last refusal's text cut to MAX_ERROR_TEXT.
+  pushRelay: 'src/fleet/relay/registrar.js',
 };
 
 /** Every `storage.put('name', …)` in the Durable Object. */

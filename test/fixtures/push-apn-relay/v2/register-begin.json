@@ -1,0 +1,25 @@
+{
+  "name": "Registration begun: the owner's invite, the key it names and the host it names.",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v2/senders",
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "app": "fleetwright",
+      "invite": "invite1.eyJhcHAiOiJmbGVldHdyaWdodCIsImRvbWFpbiI6ImZsZWV0LmV4YW1wbGUub3JnIiwiZXhwaXJlcyI6MTc5NzUxMjQwMDAwMCwiaXNzdWVkQXQiOjE3OTY5MDc2MDAwMDAsImtleSI6IkJNdmdSUXdFRXFoYnBXRDVtY0NmYlMzbGZtaHZ6UGVfdEdjNXdkZV9GLUpwcHJPUFRrdnkzcjFyZnlVeWVQbURZZzJnQndYV0hCdlRpUXR6MktzcVVFWSIsImtpZCI6IjZmMWIxN2U4NGI5ZTJlNDIiLCJub25jZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJ2IjoxfQ.YSV0zwno7gMOT3rshjAbW_GbPX83KBotHEwKfi5mC0v0KJeEbj91SOe6qMeYofCC_IQUQ6uxpjQCUIspd3fOYg",
+      "key": "BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY",
+      "domain": "fleet.example.org"
+    }
+  },
+  "response": {
+    "status": 202,
+    "body": {
+      "ok": true,
+      "challenge": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+      "expiresAt": 1796908260000
+    }
+  }
+}
