@@ -10,6 +10,14 @@
 // No framework, no bundler, no external CSS. Two script tags, both from the
 // providers whose sign-in they implement — anything else here would be a third
 // party in the middle of somebody's authentication.
+//
+// ON A FLEET'S ADDRESS UNDER THE TENANT DOMAIN neither is loaded here: no
+// provider lists every fleet's address as an origin, so the button opens the
+// auth host's sign-in page, which runs theirs and hands the ID token back to
+// this window only (src/fleet/coordinator/auth-host.js). What is posted from
+// here, and what the fleet checks, is the same.
+
+import { authHostScript } from '../fleet/coordinator/auth-host.js';
 
 /**
  * JSON for embedding inside a <script> element.
@@ -58,9 +66,13 @@ export const authorizePage = {
 
   /**
    * @param {{ clientId: string, redirectUri: string, challenge: string, state: string, origin: string,
-   *           signIn: { google?: string|null, apple?: string|null } }} spec
+   *           signIn: { google?: string|null, apple?: string|null, auth?: string|null } }} spec
    */
   render({ clientId, redirectUri, challenge, state, origin, signIn }) {
+    const auth = signIn.auth && (signIn.google || signIn.apple) ? signIn.auth : null;
+    // What this page itself loads: nothing of the providers' through the auth host.
+    /** @type {{ google?: string|null, apple?: string|null }} */
+    const here = auth ? {} : signIn;
     const host = (() => {
       try {
         return new URL(redirectUri).host || redirectUri;
@@ -70,8 +82,8 @@ export const authorizePage = {
     })();
     return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sign in to the fleet</title><style>${STYLE}</style>
-${signIn.google ? '<script src="https://accounts.google.com/gsi/client" async></script>' : ''}
-${signIn.apple ? '<script src="https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js" async></script>' : ''}
+${here.google ? '<script src="https://accounts.google.com/gsi/client" async></script>' : ''}
+${here.apple ? '<script src="https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js" async></script>' : ''}
 <main>
   <h1>Sign in to the fleet</h1>
   <!-- NAMES WHO IS ASKING AND WHERE THIS GOES. A consent screen that does not
@@ -79,8 +91,9 @@ ${signIn.apple ? '<script src="https://appleid.cdn-apple.com/appleauth/static/js
   <p>An MCP client at <span class="who">${esc(host)}</span> is asking to reach this fleet
      as you. It will see and do exactly what you can, and nothing more.</p>
   <div class="buttons">
-    ${signIn.google ? '<div id="g"></div>' : ''}
-    ${signIn.apple ? '<div id="appleid-signin" data-color="black" data-border="true" data-type="sign in" style="height:40px"></div>' : ''}
+    ${here.google ? '<div id="g"></div>' : ''}
+    ${here.apple ? '<div id="appleid-signin" data-color="black" data-border="true" data-type="sign in" style="height:40px"></div>' : ''}
+    ${auth ? `<button id="signin-auth" type="button">Sign in</button><p>Apple or Google signs you in on a window from <code>${esc(new URL(auth).host)}</code>.</p>` : ''}
     ${!signIn.google && !signIn.apple ? '<p class="err">This fleet has no sign-in configured.</p>' : ''}
   </div>
   <p id="msg"></p>
@@ -127,8 +140,10 @@ async function finish(idToken) {
   location.href = back.toString();
 }
 
+${auth ? `function failed(text) { msg.className = 'err'; msg.textContent = text; }
+${authHostScript({ auth, google: signIn.google, apple: signIn.apple })}` : ''}
 ${
-  signIn.google
+  here.google
     ? `window.addEventListener('load', () => {
   // A SILENT RETURN HERE WAS A BLANK PAGE. If Google's script does not load —
   // blocked, offline, a CSP somewhere upstream — the button area is simply
@@ -145,10 +160,10 @@ ${
     : ''
 }
 ${
-  signIn.apple
+  here.apple
     ? `window.addEventListener('load', () => {
   if (!window.AppleID) return;
-  AppleID.auth.init({ clientId: ${scriptJson(signIn.apple)}, scope: 'email', redirectURI: ctx.origin + '/oauth/authorize', usePopup: true });
+  AppleID.auth.init({ clientId: ${scriptJson(here.apple)}, scope: 'email', redirectURI: ctx.origin + '/oauth/authorize', usePopup: true });
 });
 document.addEventListener('AppleIDSignInOnSuccess', (e) => finish(e.detail.authorization.id_token));
 document.addEventListener('AppleIDSignInOnFailure', () => { msg.className = 'err'; msg.textContent = 'Apple sign-in was cancelled.'; });`

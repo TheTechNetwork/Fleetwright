@@ -22,6 +22,7 @@
 // the person chose, with a refresh token that belongs to them alone.
 
 import * as oauth from 'oauth4webapi';
+import { routeOf } from './auth-host.js';
 
 /**
  * The two providers, as the authorization-server documents oauth4webapi wants.
@@ -118,7 +119,7 @@ export class PendingAuthorizations {
   constructor({ now = () => Date.now(), ttlMs = STATE_TTL_MS } = {}) {
     this.now = now;
     this.ttlMs = ttlMs;
-    /** @type {Map<string, { hostId: string, email: string|null, pkce: boolean, relayed: boolean, at: number }>} */
+    /** @type {Map<string, { hostId: string, email: string|null, pkce: boolean, relayed: boolean, via: string|null, at: number }>} */
     this.pending = new Map();
   }
 
@@ -129,11 +130,13 @@ export class PendingAuthorizations {
   }
 
   /**
-   * @param {{ state: string, hostId: string, email: string|null, pkce?: boolean, relayed?: boolean }} flow
+   * @param {{ state: string, hostId: string, email: string|null, pkce?: boolean, relayed?: boolean, via?: string|null }} flow
+   *   `via`: the auth host's origin when the provider sends the person back
+   *   there (auth-host.js), which the exchange has to name again
    * @returns {string|null} the state, or null when the store is full of other
    *   people's live flows and this one was not kept — the caller makes no offer
    */
-  mint({ state, hostId, email, pkce = false, relayed = false }) {
+  mint({ state, hostId, email, pkce = false, relayed = false, via = null }) {
     this.sweep();
     const who = whoseFlow(email);
     // Their own oldest first, so a person's fresh attempt displaces only their
@@ -150,7 +153,11 @@ export class PendingAuthorizations {
     // `relayed`: GitHub sends the person to the OAuth relay, which exchanges
     // the code, so the only way this flow finishes is sealed, through
     // finishRelayedGithubAuthorization, and never by a code arriving here.
-    this.pending.set(state, { hostId, email, pkce: Boolean(pkce), relayed: Boolean(relayed), at: this.now() });
+    // `via`: kept with the flow rather than read again at the finish, so a
+    // flow started before the auth host was switched on (or off) is
+    // exchanged with the redirect it was authorized with, the only one the
+    // provider accepts.
+    this.pending.set(state, { hostId, email, pkce: Boolean(pkce), relayed: Boolean(relayed), via: via || null, at: this.now() });
     return state;
   }
 
@@ -236,6 +243,27 @@ export function normaliseOrigin(value) {
 }
 
 /**
+ * Where the provider sends the person back, and the state it carries there.
+ *
+ * THROUGH THE AUTH HOST when the fleet has a route (auth-host.js): the
+ * redirect is the auth host's, the one address on the provider's list for
+ * every fleet, and the state gains the fleet's slug in front so the auth
+ * host knows which fleet to hand the code to. And then ONLY WITH PKCE
+ * (CONTRACT-T §3.6): the code crosses one more hop in a redirect, and a code
+ * that is worthless without the verifier a host kept is the one kind that
+ * may. A flow without a challenge is refused here, as null, and the caller
+ * offers the paste route instead.
+ *
+ * @param {{ origin: string, state: string, codeChallenge: string|null, via: import('./auth-host.js').AuthRoute|null, provider: 'github'|'cloudflare' }} args
+ * @returns {{ redirectUri: string, state: string }|null}
+ */
+function sentBack({ origin, state, codeChallenge, via, provider }) {
+  if (via) return codeChallenge ? { redirectUri: `${via.origin}/oauth/${provider}/callback`, state: `${via.slug}.${state}` } : null;
+  const base = normaliseOrigin(origin);
+  return base ? { redirectUri: `${base}/oauth/${provider}/callback`, state } : null;
+}
+
+/**
  * Where to send somebody to authorize.
  *
  * `redirect_uri` is sent explicitly rather than relying on the App's default,
@@ -243,15 +271,18 @@ export function normaliseOrigin(value) {
  * somebody else's coordinator — GitHub matches it against the registered list
  * and refuses a mismatch, which is the behaviour we want to depend on.
  *
- * @param {{ clientId: string, origin: string, state: string, codeChallenge?: string|null }} args
+ * `via` is the fleet's route through the auth host, or null for its own
+ * callback (sentBack, above).
+ *
+ * @param {{ clientId: string, origin: string, state: string, codeChallenge?: string|null, via?: import('./auth-host.js').AuthRoute|null }} args
  */
-export function authorizeUrl({ clientId, origin, state, codeChallenge = null }) {
-  const base = normaliseOrigin(origin);
-  if (!base) return null;
+export function authorizeUrl({ clientId, origin, state, codeChallenge = null, via = null }) {
+  const back = sentBack({ origin, state, codeChallenge, via, provider: 'github' });
+  if (!back) return null;
   const url = new URL(/** @type {string} */ (GITHUB.authorization_endpoint));
   url.searchParams.set('client_id', clientId);
-  url.searchParams.set('redirect_uri', `${base}/oauth/github/callback`);
-  url.searchParams.set('state', state);
+  url.searchParams.set('redirect_uri', back.redirectUri);
+  url.searchParams.set('state', back.state);
   // PKCE, when the host minted a verifier: only the challenge leaves the
   // host, and the code that comes back is worth nothing without the verifier
   // — including to this coordinator. S256 and never `plain`, which would
@@ -303,19 +334,19 @@ export function relayAuthorizeUrl({ relay, fleet, state }) {
  * the visible failure we want over a token quietly granted less than the work
  * needs.
  *
- * @param {{ clientId: string, origin: string, state: string, scopes: string, codeChallenge?: string|null }} args
+ * @param {{ clientId: string, origin: string, state: string, scopes: string, codeChallenge?: string|null, via?: import('./auth-host.js').AuthRoute|null }} args
  */
-export function cloudflareAuthorizeUrl({ clientId, origin, state, scopes, codeChallenge = null }) {
-  const base = normaliseOrigin(origin);
-  if (!base) return null;
+export function cloudflareAuthorizeUrl({ clientId, origin, state, scopes, codeChallenge = null, via = null }) {
+  const back = sentBack({ origin, state, codeChallenge, via, provider: 'cloudflare' });
+  if (!back) return null;
   const url = new URL(/** @type {string} */ (CLOUDFLARE.authorization_endpoint));
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('client_id', clientId);
-  url.searchParams.set('redirect_uri', `${base}/oauth/cloudflare/callback`);
+  url.searchParams.set('redirect_uri', back.redirectUri);
   // Space-separated per RFC 6749; commas tolerated on the way in because a
   // list in an environment variable gets written both ways.
   url.searchParams.set('scope', String(scopes).split(/[\s,]+/).filter(Boolean).join(' '));
-  url.searchParams.set('state', state);
+  url.searchParams.set('state', back.state);
   if (codeChallenge) {
     url.searchParams.set('code_challenge', codeChallenge);
     url.searchParams.set('code_challenge_method', 'S256');
@@ -478,6 +509,46 @@ export function appReturnUrl({ ok, provider = 'github' }) {
  */
 export const DEVICE_STATE_RE = /^d\.[A-Za-z0-9_-]{22,128}$/;
 
+/**
+ * A state that came back to this fleet, read: whose it is, and the state to
+ * hand back.
+ *
+ * Without a route (FLEETWRIGHT_AUTH_HOST unset, or one fleet) exactly as
+ * before: `d.` a phone's, `s.` the signing page's, anything else a box's,
+ * as it arrived.
+ *
+ * With one, a state that names a fleet (auth-host.js, routeOf) is this
+ * fleet's only if the slug is this fleet's own; another fleet's is null,
+ * which the callback answers as an expired link, and nothing about it is
+ * looked up. A phone's and the signing page's go back whole, because each
+ * matches what comes back against the state it made. A box's goes back as
+ * the state this fleet minted and keeps, without the route in front.
+ *
+ * A state with no route at all is read as before even then: a flow started
+ * a moment before the auth host was switched on comes back to this
+ * fleet's own callback, and its state is still in the store or it is not.
+ *
+ * @param {unknown} state
+ * @param {import('./auth-host.js').AuthRoute|null} via
+ * @returns {{ kind: 'device'|'signer'|'box', state: string }|null}
+ */
+export function arrivedState(state, via) {
+  const raw = typeof state === 'string' ? state : '';
+  const route = via ? routeOf(raw) : null;
+  if (route) {
+    if (route.slug !== via?.slug) return null;
+    if (route.marker === 'd') return { kind: 'device', state: raw };
+    if (route.marker === 's') return { kind: 'signer', state: raw };
+    return { kind: 'box', state: route.nonce };
+  }
+  if (DEVICE_STATE_RE.test(raw)) return { kind: 'device', state: raw };
+  if (SIGNER_STATE_RE.test(raw)) return { kind: 'signer', state: raw };
+  return { kind: 'box', state: raw };
+}
+
+/** @param {string} state @param {RegExp} plain @param {'d'|'s'} marker */
+const ofKind = (state, plain, marker) => plain.test(state) || routeOf(state)?.marker === marker;
+
 /** What an authorization code looks like, as far as this will pass one on. Cloudflare's carry dots. */
 const CODE_RE = /^[A-Za-z0-9._-]{8,256}$/;
 
@@ -493,7 +564,7 @@ const CODE_RE = /^[A-Za-z0-9._-]{8,256}$/;
 export function deviceReturnUrl({ code, state, provider = 'github' }) {
   const c = String(code ?? '');
   const st = String(state ?? '');
-  if (!CODE_RE.test(c) || !DEVICE_STATE_RE.test(st)) return null;
+  if (!CODE_RE.test(c) || !ofKind(st, DEVICE_STATE_RE, 'd')) return null;
   // The host part says which provider came back, from a fixed pair, so a
   // phone waiting for one sign-in cannot be handed the other's code.
   const host = provider === 'cloudflare' ? 'cloudflare' : 'github';
@@ -523,7 +594,7 @@ export function signerReturnUrl({ code, state, signingOrigin, provider = 'github
   const c = String(code ?? '');
   const st = String(state ?? '');
   const base = normaliseOrigin(signingOrigin);
-  if (!base || !base.startsWith('https://') || !CODE_RE.test(c) || !SIGNER_STATE_RE.test(st)) return null;
+  if (!base || !base.startsWith('https://') || !CODE_RE.test(c) || !ofKind(st, SIGNER_STATE_RE, 's')) return null;
   return `${base}/oauth/${provider === 'cloudflare' ? 'cloudflare' : 'github'}/callback?code=${encodeURIComponent(c)}&state=${encodeURIComponent(st)}`;
 }
 

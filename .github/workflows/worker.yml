@@ -513,7 +513,18 @@ jobs:
             [ -n "$tenant_minter" ] && routes="${routes:+$routes, }$tenant_minter"
             if [ -n "$routes" ] && [ -n "$signing_host" ] && [ -n "$minter_host" ]; then
               routes="$routes, { pattern = \"$signing_host\", custom_domain = true }${signing_route:+, $signing_route}"
-              minter_vars+=(--var "FLEETWRIGHT_SIGNING_HOST:$signing_host" --var "FLEETWRIGHT_FLEET_ORIGIN:https://$minter_host")
+              # With the tenant domain's zone, every fleet's own address may
+              # open the signing page too: the tenant suffix rule,
+              # https://*.<domain> (src/fleet/minter/sign-page.js). And the
+              # auth host those fleets sign in through, only when the
+              # coordinator's config names one, which is its own go-ahead
+              # (CONTRACT-T §3.6); until then their sign-ins come back to
+              # their own addresses, as every fleet's do.
+              fleet_origins="https://$minter_host"
+              [ -n "$tenant_zone" ] && fleet_origins="$fleet_origins,https://*.$tenant_zone"
+              minter_vars+=(--var "FLEETWRIGHT_SIGNING_HOST:$signing_host" --var "FLEETWRIGHT_FLEET_ORIGIN:$fleet_origins")
+              auth_host=$(deploy_var "$config" FLEETWRIGHT_AUTH_HOST)
+              [ -n "$tenant_zone" ] && [ -n "$auth_host" ] && minter_vars+=(--var "FLEETWRIGHT_AUTH_HOST:$auth_host")
             fi
             # ITS SECOND COPY (src/fleet/minter/backup.js), added to a copy of
             # its config that both deploys below use, so the committed file
@@ -837,6 +848,10 @@ jobs:
           client_id=${MINT_CLIENT_ID:-$(sed -n 's/^FLEETWRIGHT_GITHUB_CLIENT_ID *= *"\(.*\)"/\1/p' "$config" | head -1)}
           vars=()
           [ -n "$client_id" ] && vars+=(--var "FLEETWRIGHT_GITHUB_CLIENT_ID:$client_id")
+          # The auth host's half needs the domain it forwards into, and has
+          # it only where it is routed: without it every auth path is not
+          # found (src/fleet/relay/relay.js, answerAuthHost).
+          [ -n "$auth_route" ] && vars+=(--var "FLEETWRIGHT_TENANT_DOMAIN:$tenant_zone")
           if [ "${FORWARD_PUSH:-}" = "1" ]; then
             vars+=(--var "FLEETWRIGHT_RELAY_FORWARD_PUSH:1")
             echo "::notice::The relay hands /relay/v1/push and /activity on to push-apn-relay (FLEETWRIGHT_RELAY_FORWARD_PUSH=1)."

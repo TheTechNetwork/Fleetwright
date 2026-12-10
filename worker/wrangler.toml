@@ -176,6 +176,13 @@ compatibility_flags = ["nodejs_als"]
 #   FLEETWRIGHT_AUTH_APPLE_SERVICE  the Services ID "Sign in with Apple" issues
 #                                 the token to. Unset → Apple sign-in is not
 #                                 offered; the other issuers are unaffected
+#   FLEETWRIGHT_AUTH_HOST         only with FLEETWRIGHT_TENANT_DOMAIN: the one
+#                                 host every fleet's GitHub, Cloudflare and
+#                                 browser sign-ins come back through, served
+#                                 by the relay's script (CONTRACT-T §3.6), and
+#                                 the one address each provider lists. Unset →
+#                                 every fleet uses its own callbacks, which a
+#                                 deployment with one fleet always does
 #   FLEETWRIGHT_APNS_BUNDLE_ID    which iOS app a push is addressed to, and
 #   FLEETWRIGHT_APNS_SANDBOX      whether to use Apple's sandbox gateway.
 #                                 Unset → the bundle id defaults to ours and

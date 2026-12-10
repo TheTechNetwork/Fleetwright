@@ -394,6 +394,56 @@ async function browser() {
   return null;
 }
 
+test('a coordinator that holds several fleets: the page answers each fleet\u2019s own address, and signs in through the auth host when told to', async () => {
+  const m = await signingMinter();
+  try {
+    /** The page's config, as served for `?fleet=`. @param {Record<string, any>} env @param {string|null} fleet */
+    const cfg = async (env, fleet) => {
+      const res = await minterWorker.fetch(new Request(`https://${SIGN}/${fleet === null ? '' : `?fleet=${encodeURIComponent(fleet)}`}`), env);
+      if (res.status !== 200) return res.status;
+      const html = await res.text();
+      return JSON.parse(html.split('<script type="application/json" id="cfg">')[1].split('</script>')[0]);
+    };
+    const several = { ...m.env, FLEETWRIGHT_FLEET_ORIGIN: `${FLEET},https://*.fltwrt.test` };
+    // Each fleet's own address, by the tenant suffix rule, with its slug.
+    const yumi = await cfg(several, 'https://yumi.fltwrt.test');
+    assert.equal(yumi.fleetOrigin, 'https://yumi.fltwrt.test');
+    assert.equal(yumi.route, null, 'a route through an auth host nobody named');
+    // Anything else is not a fleet of this coordinator's: the page is the
+    // configured fleet's, as it always was, and talks to no other window.
+    for (const stranger of [null, 'https://evil.test', 'https://yumi.fltwrt.test.evil.test', 'https://a.b.fltwrt.test', 'https://auth.fltwrt.test', 'http://yumi.fltwrt.test', 'https://YUMI.fltwrt.test']) {
+      assert.equal((await cfg(several, stranger)).fleetOrigin, FLEET, String(stranger));
+    }
+    // Without the rule, the one origin and nothing else, as before.
+    assert.equal((await cfg(m.env, 'https://yumi.fltwrt.test')).fleetOrigin, FLEET);
+    // With only the rule and no fleet named, there is nobody to answer.
+    assert.equal(await cfg({ ...m.env, FLEETWRIGHT_FLEET_ORIGIN: 'https://*.fltwrt.test' }, null), 400);
+
+    // The auth host switched on: a fleet under the domain signs in through
+    // it, with a state that names the fleet. The legacy origin is not under
+    // the domain and keeps its own callbacks.
+    const routed = { ...several, FLEETWRIGHT_AUTH_HOST: 'auth.fltwrt.test' };
+    assert.deepEqual((await cfg(routed, 'https://yumi.fltwrt.test')).route, { auth: 'https://auth.fltwrt.test', slug: 'yumi' });
+    assert.equal((await cfg(routed, FLEET)).route, null);
+    const S = await pageHelpers(routed);
+    assert.match((await S.pkce('s.yumi.')).state, /^s\.yumi\.[A-Za-z0-9_-]{32}$/);
+    assert.match((await S.pkce()).state, /^s\.[A-Za-z0-9_-]{32}$/);
+  } finally {
+    m.restore();
+  }
+});
+
+test('a signing page\u2019s sign-in that came back through the auth host goes back to it whole, and only for this fleet', () => {
+  const state = `s.yumi.${'c'.repeat(32)}`;
+  const core = new CoordinatorCore({ githubApp: { clientId: 'Iv23liTEST', clientSecret: 'gh-secret' }, signingOrigin: `https://${SIGN}` });
+  core.authRoute = { origin: 'https://auth.fltwrt.test', slug: 'yumi' };
+  assert.equal(core.githubCallback({ code: 'browsercode1', state }).device, `https://${SIGN}/oauth/github/callback?code=browsercode1&state=${state}`);
+  assert.equal(core.githubCallback({ code: 'browsercode1', state: `s.bbb.${'c'.repeat(32)}` }).ok, false, 'another fleet\u2019s');
+  // A phone's, the same way, back to the app with the state it made.
+  const device = `d.yumi.${'d'.repeat(32)}`;
+  assert.equal(core.githubCallback({ code: 'phonecode1', state: device }).device, `fleetwright://github?code=phonecode1&state=${encodeURIComponent(device)}`);
+});
+
 test('in a browser: /me opens the vault’s signing page, which lists its key through it, and carries nothing else', { timeout: 120_000 }, async (t) => {
   const b = await browser();
   if (!b) return t.skip('no browser to run the pages in');

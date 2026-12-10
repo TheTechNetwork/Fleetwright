@@ -1,5 +1,8 @@
 // The relays' Worker on our coordinator's address: the GitHub OAuth callback
-// (`fleetwright-auth` in the docs), and the push relay for coordinators that
+// (`fleetwright-auth` in the docs), the auth host's callbacks and browser
+// sign-in for a coordinator that holds several fleets (`auth.<domain>`,
+// CONTRACT-T §3.6, which need no object and are answered before it), and
+// the push relay for coordinators that
 // registered here, which delivers until FLEETWRIGHT_RELAY_FORWARD_PUSH is set
 // and then hands the push paths on to push-apn-relay. What it answers and
 // what it keeps is in src/fleet/relay/relay.js and docs/relay-terms.md; this
@@ -14,7 +17,7 @@
 // A push handed on keeps nothing there either: it is translated and sent on,
 // and push-apn-relay counts it.
 
-import { RELAY_PREFIX, answerRelay, readBytes, tooBig } from '../../src/fleet/relay/relay.js';
+import { RELAY_PREFIX, answerAuthHost, answerRelay, readBytes, tooBig } from '../../src/fleet/relay/relay.js';
 
 export class RelayState {
   /** @param {any} state @param {Record<string, string|undefined>} env */
@@ -45,6 +48,8 @@ export default {
   /** @param {Request} request @param {any} env */
   async fetch(request, env) {
     const url = new URL(request.url);
+    const auth = answerAuthHost(request, env);
+    if (auth) return auth;
     if (!url.pathname.startsWith(`${RELAY_PREFIX}/`)) return new Response('Not found', { status: 404 });
     // THE BODY IS READ HERE, to the cap and no further, and only what fits is
     // handed to the object. Streamed through instead, a body over the cap

@@ -71,6 +71,7 @@
 import { apnsPusher, fcmPusher, logPusher, parseServiceAccount, relayActivityItems, relayItem, relayItemProblem, routingPusher } from '../push.js';
 import { checkPublicKey, sealTo, toBase64Url } from '../push-crypto.js';
 import { PUSH_RELAY_APP, PUSH_RELAY_ORIGIN } from './client.js';
+import { SIGNED_IN, appleService, fleetCallback, googleClient, hostname, tenantOrigin } from '../coordinator/auth-host.js';
 
 /** Every path this answers is under here. */
 export const RELAY_PREFIX = '/relay/v1';
@@ -842,4 +843,126 @@ function html(status, body) {
       'content-security-policy': "frame-ancestors 'none'",
     },
   });
+}
+
+// ---- the auth host -------------------------------------------------------
+//
+// THE OTHER HALF OF THIS WORKER, on `auth.<domain>` (CONTRACT-T §3.6): the
+// one address every provider sends a person back to for every fleet on a
+// coordinator that holds several, and the one JavaScript origin Google is
+// given for all of them. It holds no fleet and keeps nothing. It reads which
+// fleet a sign-in is for off the front of the state (auth-host.js), and
+// sends the person to that fleet's own callback with the code and the state,
+// where the fleet's object checks the state is one it minted.
+//
+// DORMANT WITHOUT A DOMAIN. The deploy tells this Worker the tenant domain
+// (FLEETWRIGHT_TENANT_DOMAIN) only when it routes `auth.<domain>` here, which
+// it does only once that zone is active; without it every path below is not
+// found, and a coordinator sends nobody here until FLEETWRIGHT_AUTH_HOST is
+// set on it, a go-ahead of its own.
+//
+// NEVER ANYWHERE ELSE. The host a person is sent to is built from a slug that
+// passed the fleet-name rules and the configured domain, and nothing else in
+// the request; a state that names no fleet is a 400 and goes nowhere. Raw
+// codes cross here in a redirect as they cross a browser already, and a
+// fleet sends them through here only with PKCE (oauth.js, sentBack), so a
+// code is worth nothing without the verifier the box or phone kept.
+
+/** The provider callbacks this host forwards, each to the same path on the fleet's address. */
+const AUTH_CALLBACKS = new Set(['/oauth/github/callback', '/oauth/cloudflare/callback']);
+
+/** The browser sign-in page, for pages on a fleet's address (auth-host.js, authHostScript). */
+const SIGN_IN_PATH = '/signin';
+
+/** What a provider's code looks like, as far as this will pass one on (oauth.js, CODE_RE). */
+const AUTH_CODE_RE = /^[A-Za-z0-9._-]{8,256}$/;
+
+const NO_FLEET = 'This sign-in does not say which fleet it is for, so it was not passed on. Start again from the app.';
+
+/**
+ * One request to the auth host, or null when the path is not one of its own
+ * and the relay's paths are asked instead.
+ *
+ * @param {Request} request @param {Record<string, string|undefined>} env
+ * @returns {Response|null}
+ */
+export function answerAuthHost(request, env) {
+  const url = new URL(request.url);
+  if (!AUTH_CALLBACKS.has(url.pathname) && url.pathname !== SIGN_IN_PATH) return null;
+  const domain = hostname(env.FLEETWRIGHT_TENANT_DOMAIN);
+  if (!domain) return reply(404, { ok: false, text: 'Not a path this relay answers.' });
+  if (request.method !== 'GET') return reply(405, { ok: false, text: 'Not a method this relay answers.' });
+  if (url.pathname === SIGN_IN_PATH) return signInPage(url, domain);
+
+  const state = url.searchParams.get('state');
+  // THE APP INSTALLED FROM GITHUB'S OWN PAGE comes back with no state,
+  // because nobody here started it. Nothing to hand on, and nothing wrong.
+  if (!state && url.pathname === '/oauth/github/callback' && url.searchParams.get('setup_action')) {
+    return page(200, 'The Fleetwright GitHub App is installed. To connect it to your sign-in, open the app and choose Connect under GitHub.');
+  }
+  // A person who pressed Deny comes back with no code: they are still sent
+  // to their fleet, which says nothing was connected, in its own words.
+  const code = url.searchParams.get('code');
+  if (code !== null && !AUTH_CODE_RE.test(code)) return page(400, NO_FLEET);
+  const target = fleetCallback({ path: url.pathname, state, code, domain });
+  if (!target) return page(400, NO_FLEET);
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location: target,
+      'cache-control': 'no-store',
+      // The address carries the code; the fleet's page is not told it.
+      'referrer-policy': 'no-referrer',
+    },
+  });
+}
+
+/**
+ * The browser sign-in, for a page on a fleet's address: Google's button and
+ * Apple's, on this origin, the one registered for every fleet. The ID token
+ * goes to the window that opened this one, and only if that window is on
+ * the fleet's address the page was asked for; postMessage with that origin
+ * as the target delivers it nowhere else. The fleet then checks issuer,
+ * audience and its own allowlist, as it does for a phone.
+ *
+ * @param {URL} url @param {string} domain
+ */
+function signInPage(url, domain) {
+  const origin = tenantOrigin(url.searchParams.get('origin'), domain);
+  const google = googleClient(url.searchParams.get('google'));
+  const apple = appleService(url.searchParams.get('apple'));
+  if (!origin || (!google && !apple)) {
+    return page(400, 'This window signs you in for a fleet’s own page, and it was not opened by one. Start from your fleet’s page.');
+  }
+  const json = (/** @type {unknown} */ v) => JSON.stringify(v).replace(/</g, '\\u003c');
+  const host = new URL(origin).host;
+  return html(200, `${google ? '<script src="https://accounts.google.com/gsi/client" async></script>' : ''}
+${apple ? '<script src="https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js" async></script>' : ''}
+<h1>Sign in to ${escape(host)}</h1>
+<p>Apple or Google signs you in here, and the sign-in goes back to the ${escape(host)} page that opened this window and nowhere else.</p>
+${google ? '<div id="g"></div>' : ''}
+${apple ? '<div id="appleid-signin" data-color="black" data-border="true" data-type="sign in" style="height:44px"></div>' : ''}
+<p id="say" role="status"></p>
+<script>
+(function () {
+  var ORIGIN = ${json(origin)};
+  var say = document.getElementById('say');
+  function back(idToken) {
+    if (!window.opener) { say.textContent = 'Nothing is waiting for this sign-in. Start again from your fleet\\u2019s page.'; return; }
+    window.opener.postMessage({ type: ${json(SIGNED_IN)}, idToken: idToken }, ORIGIN);
+    window.close();
+  }
+  window.addEventListener('load', function () {
+    ${google ? `if (window.google) {
+      google.accounts.id.initialize({ client_id: ${json(google)}, callback: function (r) { back(r.credential); } });
+      google.accounts.id.renderButton(document.getElementById('g'), { theme: 'outline', size: 'large', width: 320 });
+    } else {
+      say.textContent = 'Google\\u2019s sign-in script did not load. Check that accounts.google.com is reachable from this browser.';
+    }` : ''}
+    ${apple ? `if (window.AppleID) AppleID.auth.init({ clientId: ${json(apple)}, scope: 'email', redirectURI: location.origin + ${json(SIGN_IN_PATH)}, usePopup: true });` : ''}
+  });
+  document.addEventListener('AppleIDSignInOnSuccess', function (e) { back(e.detail.authorization.id_token); });
+  document.addEventListener('AppleIDSignInOnFailure', function () { say.textContent = 'Apple sign-in was cancelled.'; });
+})();
+</script>`);
 }

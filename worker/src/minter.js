@@ -585,7 +585,15 @@ const SIGNER_FLEET_PARAMS = Object.fromEntries(
  */
 async function signingHost(request, url, env) {
   const page = await signerRoutes({ method: request.method, path: url.pathname }, {
+    // THE FLEETS WHOSE CREDENTIALS PAGES MAY OPEN IT: the coordinator's
+    // origin, and on a coordinator that holds several fleets, `https://*.<domain>`
+    // for every fleet's own address (sign-page.js, fleetsFrom). The page is
+    // told which one opened it and answers only one of these.
     fleetOrigin: String(env.FLEETWRIGHT_FLEET_ORIGIN || ''),
+    query: url.searchParams,
+    // Where those fleets' sign-ins come back through, once it is switched
+    // on (CONTRACT-T §3.6). Unset, each fleet's own callbacks.
+    authHost: env.FLEETWRIGHT_AUTH_HOST || null,
     clientId: String(env.FLEETWRIGHT_GITHUB_CLIENT_ID || ''),
     fleet: String(env.FLEETWRIGHT_NAME || ''),
     fleetParams: SIGNER_FLEET_PARAMS,

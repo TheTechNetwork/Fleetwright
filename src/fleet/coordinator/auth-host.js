@@ -1,0 +1,193 @@
+// The one address every fleet's sign-ins come back through (CONTRACT-T §3.6).
+//
+// WHY ONE. GitHub takes a short fixed list of callback URLs, Cloudflare's
+// OAuth client a list of redirects, and Google a list of JavaScript origins
+// with no wildcard. A coordinator that holds a fleet per address cannot put
+// every fleet's address on those lists, so each provider is given one,
+// `auth.<domain>` (FLEETWRIGHT_AUTH_HOST), and that Worker hands what comes
+// back to the fleet that asked. It holds no fleet: the fleet's object still
+// checks the state it minted, so a forged route lands on an object that
+// never minted that state and finishes nothing.
+//
+// DORMANT UNTIL SET. FLEETWRIGHT_AUTH_HOST unset, or a deployment with one
+// fleet, and every flow uses the fleet's own callbacks exactly as before.
+// Setting it waits for the owner's provider registrations (CONTRACT-T §9,
+// steps 9, 13, 14 and 15), and is its own go-ahead.
+//
+// THE ROUTE IS IN THE STATE, because a provider hands back nothing else of
+// ours. One grammar, read in two places (the auth Worker, to know where to
+// send the person; the fleet, to know the state was its own):
+//
+//   <slug>.<nonce>      a state a fleet minted for a box's sign-in
+//   d.<slug>.<nonce>    a phone's own sign-in (it makes the state)
+//   s.<slug>.<nonce>    the browser's signing page's own sign-in
+//
+// The marker comes first so a phone or a page that knows only `d.` and `s.`
+// still tells its own sign-ins from a box's by the prefix it always had. No
+// slug is one character, so the marker is never read as a fleet.
+
+import { slugRefusal, tenantMode } from './tenants.js';
+
+/** What a hostname's label may be: letters, digits and inner hyphens, 63 at most. */
+const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * A hostname of two labels or more, lower-cased, or null. Split rather than
+ * matched whole, so no pattern here can backtrack on a long input.
+ *
+ * @param {unknown} value  a hostname, or an https origin naming one
+ * @returns {string|null}
+ */
+export function hostname(value) {
+  let host = String(value ?? '').trim().toLowerCase();
+  if (host.startsWith('https://')) host = host.slice('https://'.length);
+  if (!host || host.length > 253) return null;
+  const labels = host.split('.');
+  return labels.length >= 2 && labels.every((l) => LABEL.test(l)) ? host : null;
+}
+
+/**
+ * Where a fleet's sign-ins go through, or null when they use its own
+ * address.
+ *
+ * Only for a fleet with a slug, which only a deployment holding several
+ * fleets gives one: single mode has no route and keeps its own callbacks.
+ *
+ * @typedef {{ origin: string, slug: string }} AuthRoute
+ * @param {{ authHost: unknown, slug: string|null|undefined }} args
+ * @returns {AuthRoute|null}
+ */
+export function authRoute({ authHost, slug }) {
+  const host = hostname(authHost);
+  if (!host || typeof slug !== 'string' || slugRefusal(slug)) return null;
+  return { origin: `https://${host}`, slug };
+}
+
+/**
+ * A state as it travels, with the route in front of it. Anchored, bounded
+ * and with one shape per part, so nothing in it can name a host but a slug.
+ */
+const ROUTED = /^(?:([ds])\.)?([a-z0-9-]{3,30})\.([A-Za-z0-9_-]{16,128})$/;
+
+/**
+ * Which fleet a state is for, or null when it does not name one.
+ *
+ * @param {unknown} state
+ * @returns {{ slug: string, marker: 'd'|'s'|null, nonce: string }|null}
+ */
+export function routeOf(state) {
+  const raw = typeof state === 'string' ? state : '';
+  const m = ROUTED.exec(raw);
+  if (!m || slugRefusal(m[2])) return null;
+  // A phone's and the signing page's own randomness is 24 bytes and more,
+  // as it always had to be (oauth.js, DEVICE_STATE_RE).
+  if (m[1] && m[3].length < 22) return null;
+  return { slug: m[2], marker: /** @type {'d'|'s'|null} */ (m[1] || null), nonce: m[3] };
+}
+
+/**
+ * Where a person who signed in on the auth host goes next: the fleet whose
+ * route the state carries, at its own address under the tenant domain, on
+ * the same callback path. Null for anything that does not name a fleet, so
+ * the auth host forwards nobody anywhere else.
+ *
+ * Built from the slug and the domain, never from the request: the slug is
+ * one label of [a-z0-9-] that passed the fleet-name rules, and the host is
+ * checked again once the URL is built.
+ *
+ * @param {{ path: string, state: unknown, code?: string|null, domain: string }} args
+ * @returns {string|null}
+ */
+export function fleetCallback({ path, state, code = null, domain }) {
+  const route = routeOf(state);
+  const zone = hostname(domain);
+  if (!route || !zone) return null;
+  const target = new URL(`https://${route.slug}.${zone}${path}`);
+  if (target.hostname !== `${route.slug}.${zone}` || target.origin !== `https://${route.slug}.${zone}`) return null;
+  if (code) target.searchParams.set('code', code);
+  target.searchParams.set('state', /** @type {string} */ (state));
+  return target.toString();
+}
+
+/**
+ * A fleet's address under the tenant domain, `https://<slug>.<domain>`, or
+ * null for any other string. The browser sign-in page on the auth host hands
+ * an ID token only to a window on one of these.
+ *
+ * @param {unknown} origin @param {string} domain
+ * @returns {string|null}
+ */
+export function tenantOrigin(origin, domain) {
+  const zone = hostname(domain);
+  const raw = String(origin ?? '');
+  if (!zone || !raw.startsWith('https://') || !raw.endsWith(`.${zone}`)) return null;
+  const label = raw.slice('https://'.length, -(zone.length + 1));
+  return slugRefusal(label) ? null : `https://${label}.${zone}`;
+}
+
+/** What a Google web client id and an Apple Services ID look like, as far as a page will pass one on. */
+const GOOGLE_CLIENT = /^[0-9]{1,30}-[a-z0-9]{1,64}\.apps\.googleusercontent\.com$/;
+const APPLE_SERVICE = /^[A-Za-z0-9][A-Za-z0-9.-]{0,99}$/;
+
+/** @param {unknown} v */
+export const googleClient = (v) => (typeof v === 'string' && GOOGLE_CLIENT.test(v) ? v : null);
+/** @param {unknown} v */
+export const appleService = (v) => (typeof v === 'string' && APPLE_SERVICE.test(v) ? v : null);
+
+/** The message the auth host's sign-in window sends the page that opened it. */
+export const SIGNED_IN = 'fleetwright-signin';
+
+/**
+ * The browser half for a page whose own address is not a registered
+ * JavaScript origin: its sign-in button opens the auth host's sign-in page
+ * in a window, and takes an ID token back only from that window, from the
+ * auth host's origin. The page then posts it to its own fleet as it always
+ * did, and the fleet checks issuer, audience and its own allowlist.
+ *
+ * A string of script for a page that defines `finish(idToken)` and
+ * `failed(text)`, with a `<button id="signin-auth">`. No backtick and no
+ * dollar-brace in it: the pages that include it are template literals.
+ *
+ * @param {{ auth: string, google?: string|null, apple?: string|null }} signIn
+ */
+export function authHostScript({ auth, google = null, apple = null }) {
+  const json = (/** @type {unknown} */ v) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  return `
+(function () {
+  var AUTH = ${json(auth)};
+  var query = 'origin=' + encodeURIComponent(location.origin)
+    + ${json(google ? `&google=${encodeURIComponent(google)}` : '')}
+    + ${json(apple ? `&apple=${encodeURIComponent(apple)}` : '')};
+  var win = null;
+  document.getElementById('signin-auth').addEventListener('click', function () {
+    win = window.open(AUTH + '/signin?' + query, 'fleetwright-signin', 'popup,width=480,height=640');
+    if (!win) failed('The browser did not open the sign-in window. Allow pop-ups for this page and try again.');
+  });
+  window.addEventListener('message', function (e) {
+    if (e.origin !== AUTH || !win || e.source !== win) return;
+    var m = e.data || {};
+    if (m.type !== ${json(SIGNED_IN)} || typeof m.idToken !== 'string') return;
+    win = null;
+    finish(m.idToken);
+  });
+})();
+`;
+}
+
+/**
+ * The auth host a page on `host` signs people in through, or null for the
+ * page's own address.
+ *
+ * Only a fleet's address under the tenant domain: those are the ones no
+ * provider can list one by one. The legacy host is a registered JavaScript
+ * origin already and keeps signing in on its own page until it retires, and
+ * a deployment with one fleet has no domain at all.
+ *
+ * @param {Record<string, unknown>} env @param {string} host the request's host
+ * @returns {string|null}
+ */
+export function pageAuthHost(env, host) {
+  const mode = tenantMode(env);
+  const auth = hostname(env.FLEETWRIGHT_AUTH_HOST);
+  return mode && auth && tenantOrigin(`https://${String(host).toLowerCase()}`, mode.domain) ? `https://${auth}` : null;
+}

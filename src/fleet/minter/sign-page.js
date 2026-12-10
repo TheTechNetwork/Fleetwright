@@ -74,6 +74,8 @@
 // NO EM DASH IN THE STRINGS ON THIS PAGE, for member-page.js's reason. The
 // comments keep the house voice.
 
+import { hostname, tenantOrigin } from '../coordinator/auth-host.js';
+
 /** Where on the signing host each thing is: the page, and each provider's way back to it. */
 const SIGNER_PATH = '/';
 const SIGNER_CALLBACK_PATHS = ['/oauth/github/callback', '/oauth/cloudflare/callback'];
@@ -222,10 +224,12 @@ var SIGNER = {};
   };
 
   // A GitHub sign-in this page finishes itself: S256 and never plain.
-  S.pkce = async function () {
+  // The state starts s., or s.<the fleet's slug>. when the sign-in comes
+  // back through the auth host, which reads the fleet off it (auth-host.js).
+  S.pkce = async function (prefix) {
     var verifier = S.random(32);
     var challenge = S.b64u(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(verifier))));
-    return { verifier: verifier, challenge: challenge, state: 's.' + S.random(24) };
+    return { verifier: verifier, challenge: challenge, state: (prefix || 's.') + S.random(24) };
   };
   S.authorizeUrl = function (clientId, redirectUri, state, challenge) {
     return 'https://github.com/login/oauth/authorize?client_id=' + encodeURIComponent(clientId) +
@@ -370,7 +374,12 @@ const SIGN_MAIN = String.raw`
   var S = SIGNER;
   var CFG = JSON.parse(document.getElementById('cfg').textContent);
   var FLEET = CFG.fleetOrigin;
-  var REDIRECT = { github: FLEET + '/oauth/github/callback', cloudflare: FLEET + '/oauth/cloudflare/callback' };
+  // THROUGH THE AUTH HOST, for a fleet that signs in there (CFG.route): its
+  // callbacks are the auth host's, which hands the code to the fleet named
+  // in the state, and the fleet sends it back here as it always has.
+  var BACK = CFG.route ? CFG.route.auth : FLEET;
+  var STATE_PREFIX = CFG.route ? 's.' + CFG.route.slug + '.' : 's.';
+  var REDIRECT = { github: BACK + '/oauth/github/callback', cloudflare: BACK + '/oauth/cloudflare/callback' };
   var $ = function (id) { return document.getElementById(id); };
   var say = $('say');
   var device = null;      // { privateKey, publicJwk, kid, email, label, login, at }
@@ -473,7 +482,7 @@ const SIGN_MAIN = String.raw`
   async function prepare() {
     prepared = null;
     render();
-    try { prepared = await S.pkce(); } catch (e) { tell('This browser cannot make a sign-in: ' + e.message, true); }
+    try { prepared = await S.pkce(STATE_PREFIX); } catch (e) { tell('This browser cannot make a sign-in: ' + e.message, true); }
     render();
   }
 
@@ -1613,7 +1622,11 @@ async function headersFor(scripts, styles) {
 
 /**
  * @typedef {object} SignerDeps
- * @property {string} fleetOrigin  the coordinator's origin, `https://…`: who may open the page, and where a sign-in comes back
+ * @property {string} fleetOrigin  the coordinator's origin, `https://…`: who may open the page, and where a sign-in
+ *   comes back. Or several, separated by commas or spaces, where `https://*.<domain>` is every fleet's address
+ *   under a tenant domain (fleetsFrom); the first exact one is who a page opened without saying is for
+ * @property {string|null} [authHost]  FLEETWRIGHT_AUTH_HOST: where a fleet under a tenant domain signs in through
+ * @property {URLSearchParams} [query]  the page's query, which may name the fleet that opened it (`fleet`)
  * @property {string} clientId     the GitHub App's client id, public
  * @property {string} [fleet]      the fleet's name, for the heading
  * @property {Record<string, string[]>} [fleetParams]  per verb, the parameters the fleet sets (intent-signature.js)
@@ -1634,8 +1647,8 @@ export async function signerRoutes(req, deps) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return { status: 405, body: 'This page is a GET.', headers: { 'content-type': 'text/plain; charset=utf-8', allow: 'GET, HEAD' } };
   }
-  const origin = String(deps.fleetOrigin || '');
-  if (!/^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(origin) || !deps.clientId) {
+  const fleets = fleetsFrom(deps.fleetOrigin);
+  if ((!fleets.exact.length && !fleets.domains.length) || !deps.clientId) {
     return {
       status: 503,
       body: 'This signing page is not set up: the minting Worker needs FLEETWRIGHT_FLEET_ORIGIN and FLEETWRIGHT_GITHUB_CLIENT_ID.',
@@ -1649,9 +1662,20 @@ export async function signerRoutes(req, deps) {
 <script>${SIGN_CALLBACK}</script></body></html>`;
     return { status: 200, body, headers: { 'content-type': 'text/html; charset=utf-8', ...(await headersFor([SIGN_CALLBACK], [CALLBACK_STYLE])) } };
   }
+  const chosen = fleetFor(fleets, deps.query?.get('fleet') ?? null);
+  if (!chosen) {
+    return {
+      status: 400,
+      body: 'Open your vault from your fleet\'s credentials page. This page answers the fleets it was set up for, and was not opened by one.',
+      headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+    };
+  }
+  const origin = chosen.origin;
+  const auth = chosen.slug ? hostname(deps.authHost) : null;
+  const route = auth && chosen.slug ? { auth: `https://${auth}`, slug: chosen.slug } : null;
   const fleet = esc(deps.fleet || 'this fleet');
   const cf = deps.cloudflare?.clientId && deps.cloudflare?.scopes ? { clientId: String(deps.cloudflare.clientId), scopes: String(deps.cloudflare.scopes) } : null;
-  const cfg = scriptJson({ fleetOrigin: origin, clientId: String(deps.clientId), fleetParams: deps.fleetParams || {}, cloudflare: cf });
+  const cfg = scriptJson({ fleetOrigin: origin, clientId: String(deps.clientId), fleetParams: deps.fleetParams || {}, cloudflare: cf, route });
   const body = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Your vault: ${fleet}</title><style>${SIGN_STYLE}</style></head><body><main>
 <h1>Your vault on ${fleet}</h1>
@@ -1707,4 +1731,46 @@ export async function signerRoutes(req, deps) {
 <script>${SIGN_MAIN}</script>
 </body></html>`;
   return { status: 200, body, headers: { 'content-type': 'text/html; charset=utf-8', ...(await headersFor([SIGN_HELPERS, SIGN_MAIN], [SIGN_STYLE])) } };
+}
+
+/** What an exact fleet origin looks like here, as it always had to. */
+const EXACT_ORIGIN = /^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/;
+
+/**
+ * FLEETWRIGHT_FLEET_ORIGIN, read: the exact origins it names, and the tenant
+ * domains `https://*.<domain>` stands for.
+ *
+ * THE TENANT SUFFIX RULE. A coordinator that holds several fleets answers
+ * each at `<slug>.<domain>`, so its credentials pages have as many origins
+ * as it has fleets, and the minter cannot be told each one. `*.<domain>`
+ * takes every address of one label that passes the fleet-name rules
+ * (tenants.js), and nothing deeper or stranger.
+ *
+ * @param {unknown} value
+ * @returns {{ exact: string[], domains: string[] }}
+ */
+function fleetsFrom(value) {
+  const entries = String(value ?? '').split(/[\s,]+/).filter(Boolean);
+  return {
+    exact: entries.filter((e) => EXACT_ORIGIN.test(e)),
+    domains: entries.filter((e) => e.startsWith('https://*.')).map((e) => hostname(e.slice('https://*.'.length))).filter((d) => d !== null),
+  };
+}
+
+/**
+ * The fleet this page is for: the one that opened it, when it said which
+ * (`?fleet=`) and is one of those configured, else the first exact origin
+ * configured, which is what the page always used. A fleet under a tenant
+ * domain comes with its slug, which a sign-in through the auth host needs.
+ *
+ * @param {{ exact: string[], domains: string[] }} fleets @param {string|null} asked
+ * @returns {{ origin: string, slug: string|null }|null}
+ */
+function fleetFor(fleets, asked) {
+  if (asked && fleets.exact.includes(asked)) return { origin: asked, slug: null };
+  for (const domain of fleets.domains) {
+    const origin = tenantOrigin(asked, domain);
+    if (origin && origin === asked) return { origin, slug: origin.slice('https://'.length, -(domain.length + 1)) };
+  }
+  return fleets.exact[0] ? { origin: fleets.exact[0], slug: null } : null;
 }

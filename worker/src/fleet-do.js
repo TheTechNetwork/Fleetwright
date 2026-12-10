@@ -40,6 +40,7 @@ import { mcpRoutes, isMcpPath } from '../../src/mcp/routes.js';
 import { HEARTBEAT_PING, HEARTBEAT_PONG } from '../../src/fleet/protocol/heartbeat.js';
 import { decideRequest, DECIDE_MODEL, DECIDE_MODEL_FIELD } from '../../src/core/decide-questions.js';
 import { FLEET_HEADER, readFleetHeader, tenantMode } from '../../src/fleet/coordinator/tenants.js';
+import { authRoute, pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
 import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
 import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_SWEEP, auditKey, auditSweep, readOperatorHeader } from '../../src/fleet/coordinator/operator.js';
 import { askDirectory } from './tenants-do.js';
@@ -553,6 +554,11 @@ export class Fleet {
     // switched off again) reads the environment, as it did before.
     const mode = tenantMode(this.env);
     if (mode) this.core.settings.adopt({ slug: tenant.slug, legacy: mode.legacy?.slug === tenant.slug, now: Date.now() });
+    // ITS SIGN-INS THROUGH THE AUTH HOST, when the deployment names one and
+    // holds several fleets (CONTRACT-T §3.6): every provider's redirect is
+    // the auth host's, and the state carries this fleet's slug so the auth
+    // host knows where to hand the code. Unset, its own callbacks as before.
+    this.core.authRoute = mode ? authRoute({ authHost: this.env.FLEETWRIGHT_AUTH_HOST, slug: tenant.slug }) : null;
   }
 
   /** Write this fleet's own settings when they were made or changed (fleet-settings.js). */
@@ -787,6 +793,10 @@ export class Fleet {
         // rather than a broken one. It has to be in FLEETWRIGHT_AUTH_AUDIENCES
         // too, or the token it mints will not verify here.
         apple: this.env.FLEETWRIGHT_AUTH_APPLE_SERVICE || null,
+        // A fleet's address under the tenant domain is no provider's
+        // registered origin, so its page signs in on the auth host's
+        // (auth-host.js, pageAuthHost). Null everywhere else.
+        auth: pageAuthHost(this.env, url.host),
       },
     };
   }

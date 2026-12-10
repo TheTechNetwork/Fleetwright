@@ -31,7 +31,7 @@ import { Tunnels, TUNNEL_MAX_BYTES, TUNNEL_TTL_MS } from './tunnels.js';
 import { Browses, BROWSE_MAX_BYTES, BROWSE_MAX_STREAMS, BROWSE_TTL_MS } from './browse.js';
 import { SEAL_KEY_RE } from '../seal.js';
 import { fromB64Url } from '../crypto.js';
-import { PendingAuthorizations, authorizeUrl, relayAuthorizeUrl, exchangeCode, cloudflareAuthorizeUrl, exchangeCloudflareCode, connectedText, DEVICE_STATE_RE, deviceReturnUrl, SIGNER_STATE_RE, signerReturnUrl, handBack, normaliseOrigin } from './oauth.js';
+import { PendingAuthorizations, authorizeUrl, relayAuthorizeUrl, exchangeCode, cloudflareAuthorizeUrl, exchangeCloudflareCode, connectedText, arrivedState, deviceReturnUrl, signerReturnUrl, handBack, normaliseOrigin } from './oauth.js';
 import { checkPublicKey, openWith } from '../push-crypto.js';
 import { Authorizations } from '../../mcp/oauth.js';
 import { buildConfigFrame } from '../protocol/config-frame.js';
@@ -666,6 +666,12 @@ export class CoordinatorCore {
     this.minter = minter;
     this.oauthRelay = oauthRelay?.url && oauthRelay?.fleet && oauthRelay?.privateJwk && oauthRelay?.publicKey ? oauthRelay : null;
     this.signingOrigin = typeof signingOrigin === 'string' && signingOrigin.startsWith('https://') ? normaliseOrigin(signingOrigin) : null;
+    // THE AUTH HOST THIS FLEET'S SIGN-INS COME BACK THROUGH (auth-host.js),
+    // or null for its own callbacks, which is every deployment with one
+    // fleet and every one without FLEETWRIGHT_AUTH_HOST. Set by the Worker's
+    // object once it knows which fleet it is, never from a request.
+    /** @type {import('./auth-host.js').AuthRoute|null} */
+    this.authRoute = null;
     this.decide = typeof decide?.ask === 'function' && typeof decide?.rateLimit === 'function' ? decide : null;
     /** The day's spend on the decision model and its two windows, stored as `decide` (decide.js). */
     this.decideLimits = new DecideLimits({ now: () => this.now(), budget: decide?.budget, ceiling: decide?.ceiling ?? null, log: this.log });
@@ -5454,13 +5460,17 @@ export class CoordinatorCore {
       const state = this.newId();
       const codeChallenge = relayed ? null : challengeFrom('github');
       const clientId = /** @type {string} */ (this.githubApp?.clientId);
+      // THROUGH THE AUTH HOST when this fleet has a route, and then only
+      // with the host's challenge: authorizeUrl refuses a flow without one,
+      // and the paste route stays (CONTRACT-T §3.6).
+      const via = relayed ? null : this.authRoute;
       const url = relayed
         ? relayAuthorizeUrl({ relay: relayed.url, fleet: relayed.fleet, state })
-        : authorizeUrl({ clientId, origin, state, codeChallenge });
+        : authorizeUrl({ clientId, origin, state, codeChallenge, via });
       // ONLY WITH A STATE KEPT. A store full of other people's live flows
       // refuses the mint rather than evicting theirs, and an authorize URL
       // whose state was never kept is a page that ends in "expired".
-      if (url && this.pendingGithub.mint({ state, hostId, email, pkce: Boolean(codeChallenge), ...(relayed ? { relayed: true } : {}) })) {
+      if (url && this.pendingGithub.mint({ state, hostId, email, pkce: Boolean(codeChallenge), via: via?.origin, ...(relayed ? { relayed: true } : {}) })) {
         offers.github = {
           url,
           hint:
@@ -5485,8 +5495,9 @@ export class CoordinatorCore {
         state,
         scopes: this.cloudflareOauth.scopes,
         codeChallenge,
+        via: this.authRoute,
       });
-      if (url && this.pendingCloudflare.mint({ state, hostId, email, pkce: Boolean(codeChallenge) })) {
+      if (url && this.pendingCloudflare.mint({ state, hostId, email, pkce: Boolean(codeChallenge), via: this.authRoute?.origin })) {
         offers.cloudflare = {
           url,
           hint:
@@ -5531,7 +5542,7 @@ export class CoordinatorCore {
     if (!clientId) {
       return { ok: false, error: { code: 'not_configured' }, text: 'This fleet has no GitHub App configured, so there is nothing to sign in to GitHub with.' };
     }
-    return { ok: true, clientId, redirectUri: `${origin}/oauth/github/callback`, statePrefix: 'd.' };
+    return { ok: true, clientId, ...this.#deviceReturn(origin, 'github') };
   }
 
   /**
@@ -5674,11 +5685,24 @@ export class CoordinatorCore {
     return {
       ok: true,
       clientId: c.clientId,
-      redirectUri: `${origin}/oauth/cloudflare/callback`,
+      ...this.#deviceReturn(origin, 'cloudflare'),
       authorizeUrl: 'https://dash.cloudflare.com/oauth2/auth',
       scopes: c.scopes,
-      statePrefix: 'd.',
     };
+  }
+
+  /**
+   * Where a phone's own sign-in comes back, and what its state starts with.
+   * Both apps read these from here and build nothing of their own, so a
+   * fleet with a route through the auth host sends its phones there by
+   * saying so: the auth host's callback, and `d.<slug>.`, which still starts
+   * with the `d.` each app tells its own sign-ins apart by (auth-host.js).
+   *
+   * @param {string} origin @param {'github'|'cloudflare'} provider
+   */
+  #deviceReturn(origin, provider) {
+    const via = this.authRoute;
+    return { redirectUri: `${via ? via.origin : origin}/oauth/${provider}/callback`, statePrefix: via ? `d.${via.slug}.` : 'd.' };
   }
 
   /**
@@ -5911,8 +5935,12 @@ export class CoordinatorCore {
     // this state and holds the PKCE verifier; the code goes back to it, and it
     // finishes the exchange through the minting Worker, so the token never
     // comes near this process. See githubDeviceToken.
-    if (DEVICE_STATE_RE.test(String(state ?? ''))) {
-      const back = deviceReturnUrl({ code, state });
+    // WHOSE STATE THIS IS, with the auth host's route read off the front of
+    // it when this fleet has one. Another fleet's is null: an expired link
+    // here, and never looked up (oauth.js, arrivedState).
+    const arrived = state ? arrivedState(state, this.authRoute) : null;
+    if (arrived?.kind === 'device') {
+      const back = deviceReturnUrl({ code, state: arrived.state });
       return back
         ? { ok: true, device: back, text: 'Back to Fleetwright to finish signing in to GitHub.' }
         : { ok: false, text: 'GitHub did not send back a code to finish signing in with. Try again from the app.' };
@@ -5920,8 +5948,8 @@ export class CoordinatorCore {
     // THE SAME FOR THE BROWSER'S SIGNING PAGE, which goes back to the one
     // signing origin this coordinator was given. The code is worth nothing
     // here: the verifier never left that page.
-    if (SIGNER_STATE_RE.test(String(state ?? ''))) {
-      const back = signerReturnUrl({ code, state, signingOrigin: this.signingOrigin });
+    if (arrived?.kind === 'signer') {
+      const back = signerReturnUrl({ code, state: arrived.state, signingOrigin: this.signingOrigin });
       return back
         ? { ok: true, device: back, text: 'Back to the signing page to finish signing in to GitHub.' }
         : { ok: false, text: this.signingOrigin ? 'GitHub did not send back a code to finish signing in with. Try again from the signing page.' : 'This fleet has no signing page for a browser.' };
@@ -5956,9 +5984,9 @@ export class CoordinatorCore {
           'that step is what tells the fleet which account is yours.',
       };
     }
-    if (!state) return { ok: false, text: 'That sign-in link has expired or was already used. Start again from the app.' };
+    if (!arrived) return { ok: false, text: 'That sign-in link has expired or was already used. Start again from the app.' };
     if (typeof code !== 'string' || !code) return { ok: false, text: 'GitHub did not send an authorization code back.' };
-    const finish = handBack({ provider: 'github', state, code });
+    const finish = handBack({ provider: 'github', state: arrived.state, code });
     if (!finish) return { ok: false, text: 'That sign-in link has expired or was already used. Start again from the app.' };
     return { ok: true, finish, text: 'Back to Fleetwright to finish connecting GitHub. Nothing is connected until it is finished there, as you.' };
   }
@@ -6002,16 +6030,17 @@ export class CoordinatorCore {
     // A DEVICE'S SIGN-IN, for its person's vault: the code goes back to the
     // phone, which holds the verifier, and the minting Worker makes the
     // exchange. The same branch GitHub's callback has.
-    if (DEVICE_STATE_RE.test(String(state ?? ''))) {
-      const back = deviceReturnUrl({ code, state, provider: 'cloudflare' });
+    const arrived = state ? arrivedState(state, this.authRoute) : null;
+    if (arrived?.kind === 'device') {
+      const back = deviceReturnUrl({ code, state: arrived.state, provider: 'cloudflare' });
       return back
         ? { ok: true, device: back, text: 'Back to Fleetwright to finish signing in to Cloudflare.' }
         : { ok: false, text: 'Cloudflare did not send back a code to finish signing in with. Try again from the app.' };
     }
     // AND THE BROWSER'S SIGNING PAGE, keeping a Cloudflare sign-in in the
     // person's vault: GitHub's branch, to the same one configured origin.
-    if (SIGNER_STATE_RE.test(String(state ?? ''))) {
-      const back = signerReturnUrl({ code, state, signingOrigin: this.signingOrigin, provider: 'cloudflare' });
+    if (arrived?.kind === 'signer') {
+      const back = signerReturnUrl({ code, state: arrived.state, signingOrigin: this.signingOrigin, provider: 'cloudflare' });
       return back
         ? { ok: true, device: back, text: 'Back to the signing page to keep this Cloudflare sign-in in your vault.' }
         : { ok: false, text: this.signingOrigin ? 'Cloudflare did not send back a code to finish signing in with. Try again from the signing page.' : 'This fleet has no signing page for a browser.' };
@@ -6020,7 +6049,8 @@ export class CoordinatorCore {
     // code. The query's own words are NOT echoed — this page is reached by
     // following a link, and its text must not be writable from the URL.
     if (typeof code !== 'string' || !code) return { ok: false, text: 'Cloudflare did not send an authorization code back.' };
-    const finish = handBack({ provider: 'cloudflare', state, code });
+    if (!arrived) return { ok: false, text: 'That sign-in link has expired or was already used. Start again from the app.' };
+    const finish = handBack({ provider: 'cloudflare', state: arrived.state, code });
     if (!finish) return { ok: false, text: 'That sign-in link has expired or was already used. Start again from the app.' };
     return { ok: true, finish, text: 'Back to Fleetwright to finish connecting Cloudflare. Nothing is connected until it is finished there, as you.' };
   }
@@ -6068,7 +6098,7 @@ export class CoordinatorCore {
    * @param {PendingAuthorizations} store
    * @param {unknown} state
    * @param {{ email?: string|null, admin?: boolean }|null} requester
-   * @returns {{ flow: { hostId: string, email: string|null, pkce: boolean, relayed: boolean }, refused?: undefined }
+   * @returns {{ flow: { hostId: string, email: string|null, pkce: boolean, relayed: boolean, via: string|null }, refused?: undefined }
    *   | { flow?: undefined, refused: { ok: false, error: { code: string }, text: string } }}
    */
   #redeemFor(store, state, requester) {
@@ -6120,7 +6150,7 @@ export class CoordinatorCore {
       if (!(await this.#rememberBoxSignIn(code))) {
         return { ok: false, text: 'Too many GitHub sign-ins have been finished on boxes in the last ten minutes. Wait a few minutes and start again from the app.' };
       }
-      return this.#exchangeOnHost({ provider: 'github', flow, code, clientId, origin });
+      return this.#exchangeOnHost({ provider: 'github', flow, code, clientId, origin: flow.via ?? origin });
     }
 
     const exchanged = await exchangeCode({ clientId, clientSecret, code, origin });
@@ -6193,7 +6223,7 @@ export class CoordinatorCore {
     const { flow, refused } = this.#redeemFor(this.pendingCloudflare, state, requester);
     if (!flow) return refused;
 
-    if (flow.pkce) return this.#exchangeOnHost({ provider: 'cloudflare', flow, code, clientId, origin });
+    if (flow.pkce) return this.#exchangeOnHost({ provider: 'cloudflare', flow, code, clientId, origin: flow.via ?? origin });
 
     const exchanged = await exchangeCloudflareCode({ clientId, clientSecret, code, origin });
     if (!exchanged.ok) return { ok: false, text: exchanged.message };

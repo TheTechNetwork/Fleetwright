@@ -25,6 +25,7 @@ import { credentialFrom, isClientCredential } from '../../src/fleet/coordinator/
 import { PROTOCOL_VERSION } from '../../src/fleet/protocol/intents.js';
 import { isMcpPath } from '../../src/mcp/routes.js';
 import { memberRoutes, isMemberPath, signInClients } from '../../src/fleet/coordinator/member-page.js';
+import { pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
 import * as Sentry from '@sentry/cloudflare';
 import { sentryOptions, tagFleet } from './sentry.js';
 import { PRIVACY, NOT_FRAMED } from './pages.js';
@@ -314,10 +315,16 @@ const handler = {
         // answered without one. FLEETWRIGHT_NAME is one value for every
         // fleet on the deployment, so it is read only in single mode.
         fleet: fleet.origin ? new URL(fleet.origin).host : env.FLEETWRIGHT_NAME || 'this Fleetwright fleet',
-        signIn: signInClients({
-          audiences: String(env.FLEETWRIGHT_AUTH_AUDIENCES || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean),
-          appleService: env.FLEETWRIGHT_AUTH_APPLE_SERVICE || null,
-        }),
+        signIn: {
+          ...signInClients({
+            audiences: String(env.FLEETWRIGHT_AUTH_AUDIENCES || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean),
+            appleService: env.FLEETWRIGHT_AUTH_APPLE_SERVICE || null,
+          }),
+          // On a fleet's address under the tenant domain, which no provider
+          // lists as an origin, the page signs in through the auth host
+          // (auth-host.js). Null on the legacy host and with one fleet.
+          auth: pageAuthHost(env, url.host),
+        },
         // Where this browser signs what it sends, when the minter serves a
         // signing page (src/fleet/minter/sign-page.js). Absent, it signs nothing.
         signer: env.FLEETWRIGHT_SIGNING_ORIGIN || null,
