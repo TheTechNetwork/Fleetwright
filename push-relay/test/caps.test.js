@@ -106,8 +106,8 @@ test('a refused call writes nothing, not even the sweep\'s', async () => {
 });
 
 test('every secret sender of an app together has an hourly ceiling, so registering many does not multiply the cap', async (t) => {
-  // Registering is open, so one actor with many senders would otherwise have
-  // many senders' caps. The ceiling is the app's, shared by all of them.
+  // Where registering is open, one actor with many senders would otherwise
+  // have many senders' caps. The ceiling is the app's, shared by all of them.
   t.mock.timers.enable({ apis: ['Date'], now: NOON });
   const r = relay();
   const ceiling = APP_CEILING.push;
@@ -128,11 +128,12 @@ test('every secret sender of an app together has an hourly ceiling, so registeri
   });
 });
 
-test('registering is open and capped across everybody', async (t) => {
+test('registering, for an app that takes it, is capped across everybody', async (t) => {
+  // At the object, where the count is: apps.json has no app whose `senders`
+  // is `open`, so `POST /v1/senders` refuses before it gets here.
   t.mock.timers.enable({ apis: ['Date'], now: NOON + 30 * 60_000 });
   const r = relay();
   for (let i = 0; i < LIMITS.register.max; i++) await r.register();
-  const over = await r.call('POST', '/v1/senders', { app: 'fleetwright' });
-  assert.equal(over.status, 429);
-  assert.match(over.body.error.text, /^Registering is over the relay's cap of 100 new senders an hour/);
+  const over = await register(r.storage, 'fleetwright', Date.now());
+  assert.deepEqual(over, { ok: false, code: 'limited', kind: 'register', cap: 'everybody', limit: 100, resetAt: NOON + WINDOW });
 });

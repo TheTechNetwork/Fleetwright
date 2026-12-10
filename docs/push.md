@@ -370,8 +370,13 @@ live and its registration has been copied**: until the owner's announcement
 that the move is done, or until `https://push.consultinc.group/v1/contract.json`
 answers and the import has run. Pointed at the new address before the
 import, a fleet registered on the old one is refused there (401), with
-nothing to fall back to. A new one, once the relay is live, registers a
-sender once,
+nothing to fall back to. **A new one cannot register yet.** Since 10 December
+2026 push-apn-relay takes no new senders for Fleetwright's app (its
+`apps.json` says `invite`), so the call below answers `403
+registration_closed` until invites, a domain check and signed requests ship
+as its `/v2/`. Until then a new coordinator's notifications are logged, not
+sent, and the apps still work by pulling. Before that date, a new one
+registered a sender once,
 
 ```sh
 node scripts/relay-register.mjs

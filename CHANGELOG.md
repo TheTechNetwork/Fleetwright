@@ -25,8 +25,9 @@ when that version is cut.
   your registration is carried over, and the old address keeps delivering
   until then; after it, add
   `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group` and keep the
-  rest. New: `node
-  scripts/relay-register.mjs` prints the three values to set. What the relay
+  rest. New: the relay takes no new registrations until invites ship, so
+  `node scripts/relay-register.mjs` is refused for now and push is logged,
+  not sent, while the apps work by pulling. What the relay
   keeps is unchanged and still written down in `docs/relay-terms.md`.
 
 - **A session's port opened from a phone no longer runs anything inside the

@@ -15,6 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +23,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
 import { credentials } from './support/relay.mjs';
 
-test('in workerd, a sender registers and delivers over HTTPS, the coordinator delivers through the binding, and a cap holds under concurrency', async (t) => {
+test('in workerd, a sender the relay already has delivers over HTTPS, the coordinator delivers through the binding, and a cap holds under concurrency', async (t) => {
   const out = mkdtempSync(join(tmpdir(), 'push-apn-relay-'));
   t.after(() => rmSync(out, { recursive: true, force: true }));
   // `--dry-run` builds the bundle and contacts no account.
@@ -43,7 +44,8 @@ test('in workerd, a sender registers and delivers over HTTPS, the coordinator de
         modulesRoot: out,
         compatibilityDate: '2026-01-15',
         durableObjects: { RELAY: { className: 'RelayState', useSQLite: true } },
-        bindings: credentials(),
+        // The import route open, as the import run opens it for an hour.
+        bindings: credentials({ RELAY_IMPORT_KEY: 'the-one-time-key', RELAY_IMPORT_OPENED_AT: String(Date.now()) }),
         outboundService: async (/** @type {Request} */ request) => {
           const url = new URL(request.url);
           if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'ya29.stand-in', expires_in: 3600 });
@@ -70,9 +72,17 @@ test('in workerd, a sender registers and delivers over HTTPS, the coordinator de
   t.after(() => mf.dispose());
 
   const ios = (/** @type {string} */ token) => ({ platform: 'ios', token, apns: { headers: { 'apns-push-type': 'alert', 'apns-priority': '10' }, payload: { aps: { alert: 'x', 'mutable-content': 1 }, e: 'sealed' } } });
-  const made = await mf.dispatchFetch('https://push.consultinc.group/v1/senders', { method: 'POST', body: JSON.stringify({ app: 'fleetwright' }) });
-  assert.equal(made.status, 201);
-  const { sender, secret } = /** @type {any} */ (await made.json());
+  // Two senders as the relay already has them. Fleetwright's app takes no
+  // new ones over HTTPS (apps.json, `invite`), so they come in by the import,
+  // which is how a fleet registered with the old relay became one.
+  const senders = ['A', 'B'].map((c) => ({ sender: c.repeat(22), secret: c.toLowerCase().repeat(43) }));
+  const imported = await mf.dispatchFetch('https://push.consultinc.group/v1/import', {
+    method: 'POST',
+    headers: { authorization: 'Bearer the-one-time-key' },
+    body: JSON.stringify({ app: 'fleetwright', senders: senders.map((s) => ({ id: s.sender, secret: createHash('sha256').update(s.secret).digest('hex') })) }),
+  });
+  assert.deepEqual(await imported.json(), { ok: true, imported: 2, kept: 0 });
+  const [{ sender, secret }, racer] = senders;
 
   const pushed = await mf.dispatchFetch('https://push.consultinc.group/v1/push', {
     method: 'POST',
@@ -96,7 +106,6 @@ test('in workerd, a sender registers and delivers over HTTPS, the coordinator de
   // THE CAP IS EXACT under concurrency, in the runtime whose input gate is
   // what makes it so (state.js, "One call, no interleaving"): ten pages of a
   // hundred, all at once, against a cap of 600, and exactly six are admitted.
-  const racer = /** @type {any} */ (await (await mf.dispatchFetch('https://push.consultinc.group/v1/senders', { method: 'POST', body: JSON.stringify({ app: 'fleetwright' }) })).json());
   const page = JSON.stringify({ app: 'fleetwright', items: Array.from({ length: 100 }, (_, i) => ({ platform: 'android', token: `race-${i}`, fcm: { message: {} } })) });
   const statuses = await Promise.all(Array.from({ length: 10 }, async () => (await mf.dispatchFetch('https://push.consultinc.group/v1/push', {
     method: 'POST',

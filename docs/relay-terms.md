@@ -473,10 +473,12 @@ half and your callback with the sign-in relay, and prints
 `FLEETWRIGHT_RELAY_URL`, `_FLEET`, `_SECRET` and `_KEY`. Every `_SECRET` and
 `_KEY` is a secret. Set them on your coordinator with `FLEETWRIGHT_PUSH=1`,
 and `FLEETWRIGHT_GITHUB_CLIENT_ID` to the App's public client id **with no
-client secret**. `--no-push` registers with the sign-in relay alone. The
-push half is one call of push-apn-relay's public contract, and anybody can
-make it without this repository ([`push.md`](./push.md), "Through
-push-apn-relay").
+client secret**. `--no-push` registers with the sign-in relay alone, and
+until invites ship it is the only way this works: since 10 December 2026
+push-apn-relay refuses the push half with `403 registration_closed`, and the
+command stops there. The push half is one call of push-apn-relay's public
+contract, and anybody can make it without this repository
+([`push.md`](./push.md), "Through push-apn-relay").
 
 A fleet registered before 10 December 2026 registers nothing again: once the
 import has copied its `FLEETWRIGHT_RELAY_FLEET` and `_SECRET` to push-apn-relay

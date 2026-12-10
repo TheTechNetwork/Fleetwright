@@ -38,14 +38,15 @@ Once per app, by the relay's operator.
      "id": "fleetwright",
      "ios": { "bundle": "network.thetech.fleetwright", "apnsEnvironment": "production" },
      "android": { "package": "network.thetech.fleetwright" },
-     "senders": "open",
+     "senders": "invite",
      "bindingSenders": { "fltwrt-central": { "push": 20000, "activity": 40000 } }
    }
    ```
 
    `senders` is `open` (anybody may register a sender, capped) or `invite`
-   (nobody may in v1). `bindingSenders` names the Workers that call through
-   the binding, by the `sender` in their props, with their hourly caps.
+   (nobody may in v1). Fleetwright's was `open` until 10 December 2026.
+   `bindingSenders` names the Workers that call through the binding, by the
+   `sender` in their props, with their hourly caps.
 
 2. **Its credentials are GitHub Actions secrets** of this repository, named
    after the app's id in upper case: `<APP>_APNS_KEY` (the `.p8` text),
@@ -63,11 +64,17 @@ same pull request as its `apps.json` entry.
 
 ## Onboarding a sender
 
-**Over HTTPS**, once per backend, from a checkout of this repository after
-`npm ci`:
+**Fleetwright's app takes no new senders over HTTPS since 10 December 2026.**
+Its `senders` is `invite`, so registering for it answers `403
+registration_closed` until invites, a domain check and signed requests ship
+as `/v2/`. The senders it already has, registered before then or imported
+(below), send as before, and so does the binding.
+
+**Over HTTPS**, once per backend, for an app whose `senders` is `open`, from
+a checkout of this repository after `npm ci`:
 
 ```sh
-npx push-apn-relay sender register --relay https://push.consultinc.group --app fleetwright
+npx push-apn-relay sender register --relay https://push.consultinc.group --app <id>
 # PUSH_RELAY_URL=https://push.consultinc.group
 # PUSH_RELAY_SENDER=…
 # PUSH_RELAY_SECRET=…          shown once; a secret
@@ -77,7 +84,7 @@ The command is `bin/push-apn-relay.mjs` here, run from `push-relay/` in a
 checkout of Fleetwright. Without one, it is the same single call:
 
 ```sh
-curl -sS https://push.consultinc.group/v1/senders -H 'content-type: application/json' -d '{"app":"fleetwright"}'
+curl -sS https://push.consultinc.group/v1/senders -H 'content-type: application/json' -d '{"app":"<id>"}'
 ```
 
 and keeps `sender` and `secret` from the answer. Each sender has its own

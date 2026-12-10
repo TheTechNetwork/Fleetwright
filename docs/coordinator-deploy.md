@@ -446,8 +446,12 @@ moving: once the owner switches the move on, the relay is
 **push-apn-relay**, at `https://push.consultinc.group`, which holds the APNs
 key and the Firebase account and serves other apps besides ours
 ([`push.md`](./push.md), "Through push-apn-relay"). Until then the address
-does not answer and the old relay is the one to use. Once it does, register a
-sender once:
+does not answer and the old relay is the one to use. **It takes no new
+senders yet**: since 10 December 2026 registering for Fleetwright's app there
+answers `403 registration_closed`, until invites ship
+([`push.md`](./push.md), "Through push-apn-relay"), and until then a new
+coordinator's push is logged, not sent. Before that date, a new one
+registered a sender once:
 
 ```sh
 node scripts/relay-register.mjs

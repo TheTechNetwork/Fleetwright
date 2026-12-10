@@ -114,11 +114,19 @@ export function relay(secrets = credentials()) {
       }), env);
       return { status: res.status, headers: res.headers, body: /** @type {any} */ (await res.json()) };
     },
-    /** A sender, registered as anybody would. @returns {Promise<{ sender: string, secret: string, bearer: string }>} */
+    /**
+     * A sender the relay already has, made by the object every HTTPS sender
+     * shares, as `POST /v1/senders` made one while Fleetwright's app took
+     * them. Not through that route: it takes new senders only for an app
+     * whose `senders` is `open`, and apps.json has none (README.md,
+     * "Onboarding a sender"). Counted against the registrations cap as the
+     * route's were.
+     * @returns {Promise<{ sender: string, secret: string, bearer: string }>}
+     */
     async register(app = 'fleetwright') {
-      const made = await this.call('POST', '/v1/senders', { app });
-      if (made.status !== 201) throw new Error(`registering failed: ${JSON.stringify(made.body)}`);
-      return { sender: made.body.sender, secret: made.body.secret, bearer: `${made.body.sender}.${made.body.secret}` };
+      const made = /** @type {any} */ (await objectFor('relay').object.register(app));
+      if (!made.ok) throw new Error(`registering failed: ${JSON.stringify(made)}`);
+      return { sender: made.sender, secret: made.secret, bearer: `${made.sender}.${made.secret}` };
     },
     /** The binding entrypoint, as a Worker whose props name `sender` reaches it. @param {unknown} props */
     binding(props = { sender: 'fltwrt-central' }) {
