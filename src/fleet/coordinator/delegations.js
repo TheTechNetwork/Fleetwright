@@ -31,7 +31,9 @@
 // (`rowsFor`, `remove`), and never parted to make room: counted apart, a
 // person with an MCP client and machines kept ready had six of eight gone,
 // and a request the fleet placed could push out the other form of its own
-// grant. Nor parted by renewing one form of them (`put`).
+// grant. Nor parted by renewing one form of them (`put`): a renewal made
+// for the fleet takes the other form with it, and one made without leaves
+// the form made for the fleet where it is.
 //
 // A SESSION'S GRANT TO START SESSIONS (`spawn`, protocol 26) is kept here
 // too, under rules of its own: an allowance of MAX_SPAWN_GRANTS_PER_PERSON
@@ -197,15 +199,31 @@ export class Delegations {
     // renewal follows as the other form of this one, and needs no room. One
     // that is the other form of this renewal too is kept: the same pair,
     // sent again.
-    const parted = replaced.flatMap((x) => {
+    //
+    // BUT A RENEWAL MADE WITHOUT THE FLEET NEVER TAKES THE FORM MADE FOR IT.
+    // A second device on an app from before 27 renews only the form without,
+    // and taking the fleet form with that left only the grant for every box,
+    // which a box pinned to its fleet refuses (intent-signature.js,
+    // `fleet-required`): whether such a box took what the person allowed
+    // then turned on which device had renewed last. The fleet form stays.
+    // Where the renewal is its other form too, they are one pair still; where
+    // it is not, the two count apart (`apart`).
+    /** @type {Delegation[]} */
+    const parted = [];
+    let apart = false;
+    for (const x of replaced) {
       const its = twinIn(kept, x);
-      return its && !replaced.includes(its) && !twins(its.grant, d.grant) ? [its] : [];
-    });
+      if (!its || replaced.includes(its) || twins(its.grant, d.grant)) continue;
+      if (its.grant.fleet !== undefined && d.grant.fleet === undefined) apart = true;
+      else parted.push(its);
+    }
     let others = kept.filter((x) => !replaced.includes(x) && !parted.includes(x));
-    // SO IT NEEDS NO ROOM, ever: it takes the place of what it renews.
-    // Refused room, the daily renewal of machines kept ready failed at a
-    // full allowance.
-    const renews = replaced.length > 0;
+    // SO IT NEEDS NO ROOM: it takes the place of what it renews. Refused
+    // room, the daily renewal of machines kept ready failed at a full
+    // allowance. Except one that leaves a fleet form apart: that counts one
+    // more than the pair it renewed, and needs room as a new grant does,
+    // refused at a full allowance with the pair left as it was.
+    const renews = replaced.length > 0 && !apart;
     // ITS OWN ALLOWANCE, AND IT NEVER GIVES WAY (C15): a spawn grant is what
     // a running session may start children under, and dropping one to make
     // room would strand that session's work mid-tree.
