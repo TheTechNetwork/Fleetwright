@@ -2069,8 +2069,9 @@ export class Fleet {
     // minutes of these thirty-second passes, after the next is armed so a slow
     // minter cannot stop the health pings.
     await this.#checkClaude();
-    // A RELAY REGISTRATION WAITING ON ITS INVITE, at most every
-    // REGISTER_EVERY_MS however often this runs (registrar.js).
+    // A RELAY REGISTRATION WAITING ON ITS INVITE, when the row says it is
+    // due, however often this runs: ten minutes after a refusal and longer
+    // after each, up to an hour (registrar.js, `due`).
     await this.registrar?.attempt('alarm');
   }
 

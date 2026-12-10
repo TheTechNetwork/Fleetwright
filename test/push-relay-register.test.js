@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { Fleet } from '../worker/src/fleet-do.js';
 import { pusherFromEnv } from '../src/fleet/push.js';
 import { PUSH_RELAY_V1_UNTIL } from '../src/fleet/relay/client.js';
-import { relayRegistrar, REGISTER_EVERY_MS } from '../src/fleet/relay/registrar.js';
+import { relayRegistrar, REGISTER_AT_MOST_MS, REGISTER_EVERY_MS, TEST_EVERY_MS } from '../src/fleet/relay/registrar.js';
 import { fakeRelay, mintInvite } from './helpers/fake-push-relay.js';
 
 const NOW = Date.UTC(2026, 11, 10, 12);
@@ -125,7 +125,7 @@ test('an invite for another host or another key is not sent to the relay, and sa
   }
 });
 
-test('a 401 on a signed notification clears the sender and keeps the key, and the log asks for an invite for the same key', async () => {
+test('a relay that no longer knows the sender clears it and keeps the key, and the log asks for an invite for the same key', async () => {
   const held = rowStore();
   const key = await keyOf(held);
   const c = coordinator({ held, env: { FLEETWRIGHT_PUSH_RELAY_INVITE: await mintInvite({ key, domain: HOST, issuedAt: NOW }) } });
@@ -134,7 +134,7 @@ test('a 401 on a signed notification clears the sender and keeps the key, and th
   assert.ok(sender);
 
   c.relay.senders.clear(); // 180 days unused, as far as the relay is concerned
-  assert.deepEqual(await c.pusher.send(PHONE, MESSAGE), { sent: 0, dead: [], refused: 'unauthorised' });
+  assert.deepEqual(await c.pusher.send(PHONE, MESSAGE), { sent: 0, dead: [], refused: 'unknown_sender' });
   assert.equal(c.held.row.key, key);
   assert.equal(c.held.row.sender, undefined);
   assert.ok(c.lines.some((l) => l.includes(`The relay no longer knows sender ${sender}`) && l.includes(key)), c.lines.join('\n'));
@@ -176,7 +176,7 @@ test('the challenge page answers only the current challenge, and a domain check 
   assert.equal(lastError?.reason, 'status');
 });
 
-test('the alarm tries at most every ten minutes; v1 is not used from v1Until', async () => {
+test('the alarm tries again ten minutes after a refusal; v1 is not used from v1Until', async () => {
   const held = rowStore();
   const clock = { t: NOW };
   const key = await keyOf(held, clock);
@@ -235,7 +235,7 @@ test('a relay that will not forget the old sender holds up neither the registrat
   const reset = coordinator({ held, relay: c.relay, env: { FLEETWRIGHT_PUSH_RELAY_RESET: '1' } });
   await reset.registrar.ensureKey();
   assert.notEqual(held.row.key, key);
-  assert.ok(reset.lines.some((l) => /did not forget sender .* \(unauthorised\); this coordinator makes a new key all the same/.test(l)), reset.lines.join('\n'));
+  assert.ok(reset.lines.some((l) => /did not forget sender .* \(unknown_sender\); this coordinator makes a new key all the same/.test(l)), reset.lines.join('\n'));
 });
 
 test('what a self-hoster is told when registration cannot happen, and an invite refused for good is not offered again', async () => {
@@ -261,6 +261,130 @@ test('what a self-hoster is told when registration cannot happen, and an invite 
   const fresh = coordinator({ held, env: { FLEETWRIGHT_PUSH_RELAY_INVITE: invite } });
   await fresh.registrar.attempt('test');
   assert.deepEqual(await fresh.registrar.status(), { registered: true, lastError: null });
+});
+
+test('registration is paced by the row, not the caller: restarts, notifications and alarms wait ever longer, and a test may skip the wait once a minute', async () => {
+  // Every try costs the relay a registration begun, and those are counted per
+  // invite. Before, a notification after every wake tried again, and the
+  // alarm every ten minutes for ever.
+  const held = rowStore();
+  const clock = { t: NOW };
+  const key = await keyOf(held, clock);
+  const invite = await mintInvite({ key, domain: HOST, issuedAt: NOW });
+  const relay = fakeRelay({ now: () => clock.t });
+  relay.invitesOff = true;
+  const begins = () => relay.requests.filter((r) => r.path === '/v2/senders').length;
+  /** A start of the object: a registrar of its own, the row as it was kept. */
+  const wake = () => coordinator({ held, clock, relay, env: { FLEETWRIGHT_PUSH_RELAY_INVITE: invite } }).registrar;
+
+  for (let i = 0; i < 5; i++) await wake().attempt('send');
+  assert.equal(begins(), 1, 'a notification after each wake tried again');
+
+  // Ten minutes after the first refusal, then twenty, forty, and an hour at most.
+  const tried = [];
+  const until = NOW + 4 * 3600_000;
+  for (; clock.t < until; clock.t += 30_000) {
+    const before = begins();
+    await wake().attempt(clock.t % 60_000 === 0 ? 'alarm' : 'send');
+    if (begins() > before) tried.push((clock.t - NOW) / 60_000);
+  }
+  assert.deepEqual(tried, [10, 30, 70, 130, 190], 'not ten, twenty, forty and then sixty minutes apart');
+
+  // A person asking may skip the wait, but once a minute.
+  const before = begins();
+  await wake().attempt('test');
+  await wake().attempt('test');
+  assert.equal(begins(), before + 1);
+  clock.t += TEST_EVERY_MS;
+  await wake().attempt('test');
+  assert.equal(begins(), before + 2);
+
+  // A new invite is tried at once.
+  const next = coordinator({ held, clock, relay, env: { FLEETWRIGHT_PUSH_RELAY_INVITE: await mintInvite({ key, domain: HOST, issuedAt: NOW }) } }).registrar;
+  await next.attempt('alarm');
+  assert.equal(begins(), before + 3);
+});
+
+test('a verify whose answer was lost is asked again with the same challenge, and registers without beginning again', async () => {
+  const held = rowStore();
+  const clock = { t: NOW };
+  const key = await keyOf(held, clock);
+  /** @type {any} */
+  let c;
+  const relay = fakeRelay({ now: () => clock.t, coordinator: async (url) => page(await c.registrar.answerChallenge(url.split('/').at(-1) ?? '')) });
+  // The relay registers it, and the 201 never arrives.
+  let lose = 1;
+  const real = relay.fetch;
+  const lossy = { ...relay, fetch: /** @type {typeof fetch} */ (async (input, init) => {
+    const res = await real(input, init);
+    if (String(input).endsWith('/v2/senders/verify') && lose-- > 0) throw new TypeError('the connection was reset');
+    return res;
+  }) };
+  c = coordinator({ held, clock, relay: lossy, env: { FLEETWRIGHT_PUSH_RELAY_INVITE: await mintInvite({ key, domain: HOST, issuedAt: NOW }) } });
+  await c.registrar.attempt('test');
+  assert.deepEqual(paths(relay.requests), ['POST /v2/senders', 'POST /v2/senders/verify', 'POST /v2/senders/verify']);
+  assert.deepEqual(await c.registrar.status(), { registered: true, lastError: null });
+  assert.equal(relay.senders.size, 1);
+  assert.ok(relay.senders.has(held.row.sender), 'the sender kept is not the one the relay made');
+});
+
+test('a relay that has gone quiet is asked again within its challenge, and nothing is begun again while the challenge is current', async () => {
+  const held = rowStore();
+  const clock = { t: NOW };
+  const key = await keyOf(held, clock);
+  /** @type {any} */
+  let c;
+  const relay = fakeRelay({ now: () => clock.t, coordinator: async (url) => page(await c.registrar.answerChallenge(url.split('/').at(-1) ?? '')) });
+  let down = false;
+  const real = relay.fetch;
+  const flaky = { ...relay, fetch: /** @type {typeof fetch} */ (async (input, init) => {
+    if (down && String(input).endsWith('/v2/senders/verify')) throw new TypeError('fetch failed');
+    return real(input, init);
+  }) };
+  c = coordinator({ held, clock, relay: flaky, env: { FLEETWRIGHT_PUSH_RELAY_INVITE: await mintInvite({ key, domain: HOST, issuedAt: NOW }) } });
+  // Begun, and every verify unanswered for a while.
+  down = true;
+  await c.registrar.attempt('alarm');
+  assert.equal((await c.registrar.status()).lastError?.code, 'unreachable');
+  clock.t += 60_000;
+  down = false;
+  await c.registrar.attempt('alarm');
+  assert.equal((await c.registrar.status()).registered, true);
+  assert.equal(relay.requests.filter((r) => r.path === '/v2/senders').length, 1, 'a second registration was begun');
+});
+
+test('only unknown_sender or revoked clears the sender: an unauthorised notification is logged and the sender kept', async () => {
+  const held = rowStore();
+  const key = await keyOf(held);
+  const c = coordinator({ held, env: { FLEETWRIGHT_PUSH_RELAY_INVITE: await mintInvite({ key, domain: HOST, issuedAt: NOW }) } });
+  await c.registrar.attempt('test');
+  const sender = /** @type {string} */ (c.held.row.sender);
+  // What anybody holding the id can make the relay say: a signature that is
+  // not this key's. Here the relay holds another key for the id.
+  c.relay.senders.set(sender, await keyOf(rowStore()));
+  assert.deepEqual(await c.pusher.send(PHONE, MESSAGE), { sent: 0, dead: [], refused: 'unauthorised' });
+  assert.equal(c.held.row.sender, sender, 'an unauthorised answer cleared the sender');
+  assert.ok(c.lines.some((l) => l.includes(`signed as sender ${sender} (unauthorised)`)), c.lines.join('\n'));
+  c.relay.senders.set(sender, key);
+  assert.deepEqual(await c.pusher.send(PHONE, MESSAGE), { sent: 1, dead: [] });
+});
+
+test('an invite refused here, before the relay is asked, is written once per value and not at every alarm', async () => {
+  for (const which of /** @type {const} */ (['unreadable', 'key', 'domain'])) {
+    const held = rowStore();
+    const clock = { t: NOW };
+    const key = await keyOf(held, clock);
+    const other = await keyOf(rowStore());
+    const invite = which === 'unreadable' ? 'invite1 from the email'
+      : await mintInvite({ key: which === 'key' ? other : key, domain: which === 'domain' ? 'other.example.org' : HOST, issuedAt: NOW });
+    let writes = 0;
+    const counted = { ...held, store: { read: held.store.read, write: async (/** @type {any} */ r) => { writes++; await held.store.write(r); } } };
+    for (let i = 0; i < 12; i++, clock.t += REGISTER_AT_MOST_MS) {
+      await coordinator({ held: /** @type {any} */ (counted), clock, env: { FLEETWRIGHT_PUSH_RELAY_INVITE: invite } }).registrar.attempt('alarm');
+    }
+    assert.equal(writes, 1, `${which}: the refusal was written ${writes} times`);
+    assert.ok(held.row.lastError, which);
+  }
 });
 
 // --- the Durable Object -----------------------------------------------------

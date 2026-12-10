@@ -58,7 +58,7 @@ async function sha256Hex(bytes) {
  * @param {string} [opts.host]  the relay's own host, as the coordinator asks it
  */
 export function fakeRelay({ coordinator, now = () => Date.now(), host = 'push.consultinc.group' } = {}) {
-  /** @type {Map<string, { app: string, key: string, domain?: string, invite: string, expires: number }>} */
+  /** @type {Map<string, { app: string, key: string, domain?: string, invite: string, expires: number, done?: string }>} */
   const pending = new Map();
   /** @type {Map<string, string>} sender → key */
   const senders = new Map();
@@ -97,21 +97,26 @@ export function fakeRelay({ coordinator, now = () => Date.now(), host = 'push.co
 
   /**
    * The sender a signed request names, when its signature is that sender's
-   * key's over this exact request; or null.
+   * key's over this exact request; or the code the relay refuses it with, in
+   * the contract's order: `unauthorised` for a header that does not parse,
+   * `unknown_sender` for an id it has no sender for, `stale`, `unauthorised`
+   * for a signature that is not the key's, and `replayed`.
    *
    * @param {string} authorization @param {string} method @param {string} path @param {Uint8Array} bytes
+   * @returns {Promise<{ sender: string } | { code: string }>}
    */
   async function signedBy(authorization, method, path, bytes) {
     const m = SIGNED_RE.exec(authorization);
-    if (!m) return null;
+    if (!m) return { code: 'unauthorised' };
     const [, sender, ts, nonce, signature] = m;
     const key = senders.get(sender);
-    if (!key) return null;
+    if (!key) return { code: 'unknown_sender' };
+    if (Math.abs(now() - Number(ts)) > 300_000) return { code: 'stale' };
     const text = `push-apn-relay/v1/request\n${canonicalJson({ body: await sha256Hex(bytes), host, method, nonce, path, sender, ts: Number(ts) })}`;
-    if (!(await verify(jwkOf(key), signature, text))) return null;
-    if (Math.abs(now() - Number(ts)) > 300_000 || nonces.has(nonce)) return null;
+    if (!(await verify(jwkOf(key), signature, text))) return { code: 'unauthorised' };
+    if (nonces.has(nonce)) return { code: 'replayed' };
     nonces.add(nonce);
-    return sender;
+    return { sender };
   }
 
   /**
@@ -172,6 +177,8 @@ export function fakeRelay({ coordinator, now = () => Date.now(), host = 'push.co
       if (Math.abs(now() - body.ts) > 300_000) return refuse(path, method, 401, 'stale');
       const text = `push-apn-relay/v1/register\n${canonicalJson({ app: p.app, challenge: body.challenge, domain: p.domain, host, invite: p.invite, key: p.key, ts: body.ts })}`;
       if (!(await verify(jwkOf(p.key), body.proof, text))) return refuse(path, method, 401, 'proof_invalid');
+      // FINISHED ALREADY: the same answer again, nothing checked or made twice.
+      if (p.done) return answer(path, method, 201, { ok: true, sender: p.done });
       // THE DOMAIN CHECK, as the relay makes it: the root of the host the
       // invite named, under this challenge, answered exactly.
       const page = await coordinator?.(`https://${p.domain}/.well-known/push-apn-relay/${body.challenge}`);
@@ -180,16 +187,17 @@ export function fakeRelay({ coordinator, now = () => Date.now(), host = 'push.co
       if (said !== canonicalJson({ challenge: body.challenge, key: p.key, v: 1 })) return refuse(path, method, 422, 'domain_check_failed', { reason: 'mismatch' });
       if (used.has(p.invite)) return refuse(path, method, 409, 'invite_used');
       used.add(p.invite);
-      pending.delete(body.challenge);
       const sender = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      p.done = sender;
       senders.set(sender, p.key);
       return answer(path, method, 201, { ok: true, sender });
     }
 
     if (path === '/v2/push' || path === '/v2/senders/self') {
       if (/^Bearer\b/i.test(authorization)) return refuse(path, method, 401, 'unauthorised');
-      const sender = await signedBy(authorization, method, path, bytes);
-      if (!sender) return refuse(path, method, 401, 'unauthorised');
+      const signed = await signedBy(authorization, method, path, bytes);
+      if (!('sender' in signed)) return refuse(path, method, 401, signed.code);
+      const { sender } = signed;
       if (path === '/v2/senders/self') {
         senders.delete(sender);
         return answer(path, method, 200, { ok: true, text: 'Forgotten.' });

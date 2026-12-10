@@ -20,11 +20,15 @@
 //   2. THE OWNER MINTS AN INVITE for that key and host, in GitHub Actions, and
 //      the self-hoster sets FLEETWRIGHT_PUSH_RELAY_INVITE and deploys.
 //
-//   3. REGISTRATION, by itself, on the first notification after a start, on a
-//      test notification, and from the object's alarm at most every ten
-//      minutes while an invite is set and no sender is stored. Never in the
-//      way of a notification: one sent meanwhile goes on v1 if this
-//      coordinator still has a v1 sender, and is logged otherwise.
+//   3. REGISTRATION, by itself, from a notification, a test notification or
+//      the object's alarm, while an invite is set and no sender is stored,
+//      PACED BY THE ROW and not by the caller (`due`): ten minutes after the
+//      first refusal, then twenty, forty, and at most an hour between tries,
+//      however many notifications, alarms or restarts ask. A test
+//      notification may skip the wait, once a minute at most. A new invite
+//      starts the pacing again. Never in the way of a notification: one sent
+//      meanwhile goes on v1 if this coordinator still has a v1 sender, and is
+//      logged otherwise.
 //
 //        POST /v2/senders { app, invite, key, domain }  → a challenge, kept
 //        the relay fetches /.well-known/push-apn-relay/<challenge>, answered
@@ -35,17 +39,24 @@
 //      at warn when it changes, and carried by the test notification's answer,
 //      so a person holding a phone can see why without reading a log.
 //
+//      A VERIFY WHOSE ANSWER NEVER CAME is asked again with the same challenge
+//      before anything else: the relay answers a finished one with the same
+//      sender, and beginning again would find the invite used.
+//
 //   4. REGISTERED: `push: registered with push-apn-relay as sender <id>, for
 //      <host>`. A v1 sender this coordinator still holds is forgotten by the
 //      relay, once, so the count the owner retires v1 by goes down. From the
 //      next notification every request is signed (client.js, signRequest).
 //
-// WHAT STARTS OVER. A relay that answers a signed call with 401 `unauthorised`
-// has forgotten the sender (180 days unused): the sender is cleared, the key
-// kept, and the log asks for a new invite for the same key. `revoked` is the
-// owner's word against the key itself, so that one asks for a new key, made
-// by setting FLEETWRIGHT_PUSH_RELAY_RESET for one deploy: it is read once per
-// value, so leaving it set does not make a new key at every start.
+// WHAT STARTS OVER. A relay that answers a signed call with 401
+// `unknown_sender` has forgotten the sender (180 days unused): the sender is
+// cleared, the key kept, and the log asks for a new invite for the same key.
+// `revoked` is the owner's word against the key itself, so that one asks for
+// a new key, made by setting FLEETWRIGHT_PUSH_RELAY_RESET for one deploy: it
+// is read once per value, so leaving it set does not make a new key at every
+// start. A plain `unauthorised` clears NOTHING: it is what anybody gets by
+// sending this sender's id with a signature that is not its key's, so it is
+// logged and the sender kept.
 //
 // THE PRIVATE KEY NEVER LEAVES THE ROW. Nothing here that answers a request
 // returns it: the public page is the key and its kid, the challenge page is
@@ -61,8 +72,23 @@ import { PUSH_RELAY_APP, PUSH_RELAY_V1_UNTIL, inviteFields, publicOf, registerPr
 /** The page the relay's owner reads the key from, and the relay the challenge's answer: `GET` only. */
 export const RELAY_PAGE_RE = /^\/\.well-known\/push-apn-relay(\/[A-Za-z0-9_-]{43})?$/;
 
-/** The alarm tries a registration at most this often. */
+/** After the first refusal, a registration is tried again no sooner than this; each refusal after doubles it. */
 export const REGISTER_EVERY_MS = 10 * 60_000;
+
+/** And never waits longer than this between tries. */
+export const REGISTER_AT_MOST_MS = 60 * 60_000;
+
+/** A test notification may skip the wait, but not more often than this. */
+export const TEST_EVERY_MS = 60_000;
+
+/**
+ * A verify whose answer never came is asked again this soon, while its
+ * challenge is current, so the retry lands inside the challenge's ten minutes.
+ */
+export const VERIFY_AGAIN_MS = 60_000;
+
+/** A verify with no answer is asked this many times in one attempt before the attempt gives up. */
+const VERIFY_TRIES = 3;
 
 /**
  * The most of a refusal's text the row keeps. The relay's own sentences are a
@@ -89,6 +115,16 @@ const FINAL = new Set([
 const PENDING_KEPT = new Set(['domain_check_failed', 'unreachable', 'stale', 'failed', 'limited']);
 
 /**
+ * A verify answered with one of these may have registered the sender all the
+ * same: the answer was lost, or the relay failed after it committed. It is
+ * asked again with the same challenge, which the relay answers with the
+ * sender it made (contract v2, "Asking again is safe").
+ *
+ * @param {{ status: number, body: any }} answer
+ */
+const unsure = (answer) => answer.status === 0 || answer.status >= 500;
+
+/**
  * @typedef {object} RelayRow  the `pushRelay` row
  * @property {1} v
  * @property {import('node:crypto').webcrypto.JsonWebKey} privateJwk
@@ -96,11 +132,20 @@ const PENDING_KEPT = new Set(['domain_check_failed', 'unreachable', 'stale', 'fa
  * @property {string} kid
  * @property {number} made
  * @property {string} [sender]  the relay's id for this key, once registered
- * @property {{ value: string, expiresAt: number }} [challenge]  a registration the relay is waiting to verify
+ * @property {{ value: string, expiresAt: number, invite?: string }} [challenge]  a registration the relay is waiting to verify, and the nonce of the invite it began with
  * @property {{ code: string, reason?: string, text: string, at: number }} [lastError]
- * @property {string} [spent]  the nonce of an invite that registered, or that the relay refused for good
- * @property {number} [triedAt]
+ * @property {string} [spent]  the invite (its `mark`) that registered, or that was refused for good, here or by the relay
+ * @property {Pace} [pace]  when this invite was last tried, and how often it has been refused since
  * @property {string} [reset]  the FLEETWRIGHT_PUSH_RELAY_RESET value this key was made for
+ */
+
+/**
+ * @typedef {object} Pace  kept in the row, so a restart or an eviction does not start it again
+ * @property {string} invite  the mark of the invite this pacing is for; another invite starts afresh
+ * @property {number} at  when it was last tried
+ * @property {number} failures  refusals since it was first tried
+ * @property {number} [testAt]  when a test notification last skipped the wait
+ * @property {boolean} [unsure]  the last verify had no answer, so the same challenge is asked again soon
  */
 
 /**
@@ -133,7 +178,6 @@ export function relayRegistrar({ url, invite, v1 = null, host = () => null, rese
   /** @type {Promise<void>|null} */
   let running = null;
   let announced = false;
-  let sendTried = false;
 
   async function load() {
     if (cache === undefined) cache = (await store.read()) ?? null;
@@ -202,70 +246,118 @@ export function relayRegistrar({ url, invite, v1 = null, host = () => null, rese
   }
 
   /**
-   * A refusal kept and, when it is news, said.
+   * A refusal kept and, when it is news, said, and counted against the
+   * invite's pacing.
    *
    * @param {{ code: string, reason?: string, text: string }} refusal
-   * @param {{ spent?: string, keepChallenge?: boolean }} [opts]
+   * @param {{ spent?: string, keepChallenge?: boolean, unsure?: boolean }} [opts]
    */
-  async function fail(refusal, { spent, keepChallenge = false } = {}) {
+  async function fail(refusal, { spent, keepChallenge = false, unsure: notSure = false } = {}) {
     const row = /** @type {RelayRow} */ (await load());
     const lastError = { ...refusal, text: refusal.text.slice(0, MAX_ERROR_TEXT), at: now() };
     const was = row.lastError;
-    const { challenge, ...rest } = row;
-    await save({ ...rest, ...(keepChallenge && challenge ? { challenge } : {}), lastError, ...(spent ? { spent } : {}) });
+    const { challenge, pace, ...rest } = row;
+    const { unsure: _u, ...paced } = pace ?? /** @type {Pace} */ ({});
+    await save({
+      ...rest,
+      ...(keepChallenge && challenge ? { challenge } : {}),
+      lastError,
+      ...(spent ? { spent } : {}),
+      ...(pace ? { pace: { ...paced, failures: pace.failures + 1, ...(notSure ? { unsure: true } : {}) } } : {}),
+    });
     if (was?.code !== lastError.code || was?.reason !== lastError.reason || was?.text !== lastError.text) {
       log.warn(`push: not registered with push-apn-relay (${lastError.code}${lastError.reason ? `, ${lastError.reason}` : ''}): ${lastError.text}`);
     }
+  }
+
+  /**
+   * Whether this invite may be tried now, for this reason. From the row, so
+   * that neither a restart nor the caller decides: a notification after every
+   * wake, an alarm every thirty seconds and a person pressing "test" all get
+   * the same answer.
+   *
+   * @param {RelayRow} row @param {string} mark @param {'send'|'test'|'alarm'} reason
+   */
+  function due(row, mark, reason) {
+    const pace = row.pace?.invite === mark ? row.pace : null;
+    if (!pace) return true;
+    const t = now();
+    if (reason === 'test') return pace.testAt === undefined || t - pace.testAt >= TEST_EVERY_MS;
+    if (pace.unsure && row.challenge && t < row.challenge.expiresAt) return t - pace.at >= VERIFY_AGAIN_MS;
+    return t - pace.at >= Math.min(REGISTER_EVERY_MS * 2 ** Math.max(0, pace.failures - 1), REGISTER_AT_MOST_MS);
   }
 
   /** @param {'send'|'test'|'alarm'} reason */
   async function register(reason) {
     const row = await ensureKey();
     if (row.sender || !invite) return;
-    if (reason === 'alarm' && row.triedAt !== undefined && now() - row.triedAt < REGISTER_EVERY_MS) return;
     const fields = inviteFields(invite);
-    if (!fields || typeof fields.nonce !== 'string') {
-      return fail({ code: 'invite_unreadable', text: "FLEETWRIGHT_PUSH_RELAY_INVITE is not an invite. It is invite1.<payload>.<signature>, exactly as the owner's mint printed it." });
+    const nonce = fields && typeof fields.nonce === 'string' ? fields.nonce : null;
+    const here = host();
+    // WHAT THIS INVITE IS CALLED in the row: its nonce, or, for text that is
+    // not an invite at all, a digest of it, so the refusal is written once
+    // per value set and not at every alarm. Never the text itself.
+    const mark = nonce ?? `unreadable:${await digest(invite)}`;
+    // SAID ALREADY: this invite registered, or was refused for good, by the
+    // relay or here. A refusal here for the host is for this host only, so
+    // correcting FLEETWRIGHT_PUBLIC_ORIGIN tries the same invite again.
+    if (row.spent === mark || (here && row.spent === `${mark}@${here}`)) return;
+    if (!due(row, mark, reason)) return;
+    if (!fields || nonce === null) {
+      return fail({ code: 'invite_unreadable', text: "FLEETWRIGHT_PUSH_RELAY_INVITE is not an invite. It is invite1.<payload>.<signature>, exactly as the owner's mint printed it." }, { spent: mark });
     }
-    // SAID ALREADY: this invite registered, or the relay refused it for good.
-    if (row.spent === fields.nonce) return;
     // THE COORDINATOR'S OWN CHECKS, before the relay is asked anything: an
     // invite for another key or another host would be refused, and saying
     // which here is more use than the relay's code.
     if (fields.key !== row.key) {
-      return fail({ code: 'invite_wrong_key', text: `The invite is for another key. This coordinator's key is ${row.key}, shown at /.well-known/push-apn-relay: ask for an invite for that one.` });
+      return fail({ code: 'invite_wrong_key', text: `The invite is for another key. This coordinator's key is ${row.key}, shown at /.well-known/push-apn-relay: ask for an invite for that one.` }, { spent: mark });
     }
-    const here = host();
     const domain = typeof fields.domain === 'string' ? fields.domain : undefined;
     if (domain !== undefined && here && domain !== here) {
-      return fail({ code: 'invite_wrong_domain', text: `The invite is for ${domain}, and this coordinator is served on ${here} (FLEETWRIGHT_PUBLIC_ORIGIN). Ask for an invite for ${here}.` });
+      return fail({ code: 'invite_wrong_domain', text: `The invite is for ${domain}, and this coordinator is served on ${here} (FLEETWRIGHT_PUBLIC_ORIGIN). Ask for an invite for ${here}.` }, { spent: `${mark}@${here}` });
     }
-    await save({ ...row, triedAt: now() });
+    const was = row.pace?.invite === mark ? row.pace : null;
+    const { unsure: _u, ...paced } = was ?? /** @type {Pace} */ ({});
+    await save({ ...row, pace: { ...paced, invite: mark, at: now(), failures: was?.failures ?? 0, ...(reason === 'test' ? { testAt: now() } : {}) } });
 
-    let challenge = row.challenge && now() < row.challenge.expiresAt ? row.challenge : null;
+    // A CHALLENGE FROM THIS INVITE, still current, is verified again rather
+    // than a new one begun: the relay may already have registered it.
+    let challenge = row.challenge && row.challenge.invite === nonce && now() < row.challenge.expiresAt ? row.challenge : null;
     if (!challenge) {
       const begun = await call('POST', '/v2/senders', { app: PUSH_RELAY_APP, invite, key: row.key, ...(domain !== undefined ? { domain } : {}) });
       const c = begun.body?.challenge;
       if (begun.status !== 202 || typeof c !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(c) || !Number.isSafeInteger(begun.body?.expiresAt)) {
         const refusal = refusalOf(begun);
-        return fail(refusal, FINAL.has(refusal.code) ? { spent: fields.nonce } : {});
+        return fail(refusal, FINAL.has(refusal.code) ? { spent: nonce } : {});
       }
       // KEPT BEFORE THE NEXT CALL, which is the one that makes the relay
       // fetch the challenge page: it is answered from this row.
-      challenge = { value: c, expiresAt: begun.body.expiresAt };
+      challenge = { value: c, expiresAt: begun.body.expiresAt, invite: nonce };
       await save({ .../** @type {RelayRow} */ (await load()), challenge });
     }
 
-    const ts = now();
-    const proof = await registerProof({ app: PUSH_RELAY_APP, challenge: challenge.value, domain, host: relayHost, invite: fields.nonce, key: row.key, ts }, row.privateJwk);
-    const done = await call('POST', '/v2/senders/verify', { challenge: challenge.value, ts, proof });
+    // ASKED AGAIN AT ONCE when no answer came: the relay answers a verify it
+    // has finished with the same sender, so a lost 201 costs a round trip,
+    // not the invite.
+    /** @type {{ status: number, body: any, error?: string }} */
+    let done = { status: 0, body: null };
+    for (let i = 0; i < VERIFY_TRIES; i++) {
+      const ts = now();
+      const proof = await registerProof({ app: PUSH_RELAY_APP, challenge: challenge.value, domain, host: relayHost, invite: nonce, key: row.key, ts }, row.privateJwk);
+      done = await call('POST', '/v2/senders/verify', { challenge: challenge.value, ts, proof });
+      if (!unsure(done)) break;
+    }
     const sender = done.body?.sender;
     if (done.status !== 201 || typeof sender !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(sender)) {
       const refusal = refusalOf(done);
-      return fail(refusal, { keepChallenge: PENDING_KEPT.has(refusal.code) || refusal.code.startsWith('http_5'), ...(FINAL.has(refusal.code) ? { spent: fields.nonce } : {}) });
+      return fail(refusal, {
+        keepChallenge: PENDING_KEPT.has(refusal.code) || unsure(done),
+        unsure: unsure(done),
+        ...(FINAL.has(refusal.code) ? { spent: nonce } : {}),
+      });
     }
-    const { challenge: _c, lastError: _e, ...rest } = /** @type {RelayRow} */ (await load());
-    await save({ ...rest, sender, spent: fields.nonce });
+    const { challenge: _c, lastError: _e, pace: _p, ...rest } = /** @type {RelayRow} */ (await load());
+    await save({ ...rest, sender, spent: nonce });
     log.info(`push: registered with push-apn-relay as sender ${sender}, for ${domain ?? here ?? 'this coordinator'}`);
     if (v1) await forgetV1(v1);
   }
@@ -300,15 +392,21 @@ export function relayRegistrar({ url, invite, v1 = null, host = () => null, rese
   }
 
   /**
-   * A signed call answered 401. `unauthorised` is a relay that no longer
+   * A signed call answered 401. `unknown_sender` is a relay that no longer
    * knows the sender, and `revoked` an owner who refused its key; either way
-   * the sender is cleared and the key kept. A request that was `stale` or
-   * `replayed` is this request's fault, not the sender's, and changes nothing.
+   * the sender is cleared and the key kept. Nothing else clears it: a request
+   * that was `stale` or `replayed` is this request's fault, not the sender's,
+   * and `unauthorised` is a signature the relay did not accept, which anybody
+   * holding this sender's id can make it say. That one is logged.
    *
    * @param {string} sender @param {string} code
    */
   async function refused(sender, code) {
-    if (code !== 'unauthorised' && code !== 'revoked') return;
+    if (code === 'unauthorised') {
+      log.warn(`push: push-apn-relay refused a notification signed as sender ${sender} (unauthorised). The sender is kept: the relay still has it, and a signature it did not accept is not a reason to register again.`);
+      return;
+    }
+    if (code !== 'unknown_sender' && code !== 'revoked') return;
     const row = await load();
     if (!row || row.sender !== sender) return;
     const { sender: _s, ...rest } = row;
@@ -329,19 +427,16 @@ export function relayRegistrar({ url, invite, v1 = null, host = () => null, rese
     },
 
     /**
-     * Try to register, unless that is pointless now. Never throws.
+     * Try to register, unless that is pointless now or not yet due. Never
+     * throws.
      *
-     * `send` is a notification going out, and tries once per start; `test` is
-     * a person asking, and always tries; `alarm` tries at most every
-     * REGISTER_EVERY_MS. Concurrent asks share one attempt.
+     * `send` is a notification going out and `alarm` the object's alarm, and
+     * both wait as the row says (`due`); `test` is a person asking, and may
+     * skip the wait once a minute. Concurrent asks share one attempt.
      *
      * @param {'send'|'test'|'alarm'} reason
      */
     attempt(reason) {
-      if (reason === 'send') {
-        if (sendTried) return Promise.resolve();
-        sendTried = true;
-      }
       running ??= register(reason)
         .catch((err) => log.warn(`push: registering with push-apn-relay failed: ${err instanceof Error ? err.message : String(err)}`))
         .finally(() => { running = null; });
@@ -403,6 +498,17 @@ export function relayRegistrar({ url, invite, v1 = null, host = () => null, rese
       return { registered: Boolean(row?.sender), lastError: row?.lastError ?? null };
     },
   };
+}
+
+/**
+ * The first 16 hex characters of a text's SHA-256: enough to tell one value
+ * of a setting from the next, and nothing of what it said.
+ *
+ * @param {string} text
+ */
+async function digest(text) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return [...bytes.subarray(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** @typedef {ReturnType<typeof relayRegistrar>} RelayRegistrar */
