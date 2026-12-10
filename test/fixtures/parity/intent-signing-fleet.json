@@ -1,0 +1,134 @@
+{
+  "why": "The bytes a device signs with its fleet (protocol 27, v2) and without it (v1), for the same intents and delegations, made by src/fleet/protocol/intent-signature.js, the function a box checks with. test/intent-signing-fleet.test.js proves this file is what that function makes; the host (protocol 27), IntentSigningTests.swift and IntentSigningTest.kt prove they build the same strings. The v1 strings were captured from the code before the fleet was added, and are what every signature made before 27 was made over. test/fixtures/parity/intent-signing.json keeps the v1 cases for the encoders; this file is about the fleet.",
+  "shape": {
+    "fleets": "two fleet ids, `a` and `b`, twenty characters of [a-z0-9] each, as GET /api/me gives `fleet.id`",
+    "cases": "[{ why, intent: { actor, id, issuedAt, verb, params }, host, fleet, v1, v2 }]: v1 = intentSigningInput(intent, host), v2 = intentSigningInput(intent, host, fleet). The first two are one intent to one box name in two fleets",
+    "delegations": "[{ why, grant, fleet, v1, v2 }]: `grant` without `fleet`; v1 = delegationSigningInput(grant), v2 = delegationSigningInput({ ...grant, fleet }), the grant a phone sends carrying `fleet` beside the rest"
+  },
+  "fleets": {
+    "a": "k3v9q2m7x4t8w1p6r5zc",
+    "b": "b7n2c9d4f1g6h3j8k5mq"
+  },
+  "cases": [
+    {
+      "why": "the plain case: a start with a name. `fleet` sorts between `actor` and `host`",
+      "intent": {
+        "actor": "nina@example.test",
+        "id": "app-5c1e9d20-7a3b-4c8d-9e0f-1a2b3c4d5e6f",
+        "issuedAt": 1792558978141,
+        "verb": "start",
+        "params": {
+          "name": "build"
+        }
+      },
+      "host": "pi",
+      "fleet": "k3v9q2m7x4t8w1p6r5zc",
+      "v1": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"host\":\"pi\",\"id\":\"app-5c1e9d20-7a3b-4c8d-9e0f-1a2b3c4d5e6f\",\"issuedAt\":1792558978141,\"params\":{\"name\":\"build\"},\"verb\":\"start\"}",
+      "v2": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"fleet\":\"k3v9q2m7x4t8w1p6r5zc\",\"host\":\"pi\",\"id\":\"app-5c1e9d20-7a3b-4c8d-9e0f-1a2b3c4d5e6f\",\"issuedAt\":1792558978141,\"params\":{\"name\":\"build\"},\"verb\":\"start\"}"
+    },
+    {
+      "why": "isolation: the same intent to a box of the same name in another fleet is other bytes, so a signature for one does not hold at the other",
+      "intent": {
+        "actor": "nina@example.test",
+        "id": "app-5c1e9d20-7a3b-4c8d-9e0f-1a2b3c4d5e6f",
+        "issuedAt": 1792558978141,
+        "verb": "start",
+        "params": {
+          "name": "build"
+        }
+      },
+      "host": "pi",
+      "fleet": "b7n2c9d4f1g6h3j8k5mq",
+      "v1": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"host\":\"pi\",\"id\":\"app-5c1e9d20-7a3b-4c8d-9e0f-1a2b3c4d5e6f\",\"issuedAt\":1792558978141,\"params\":{\"name\":\"build\"},\"verb\":\"start\"}",
+      "v2": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"fleet\":\"b7n2c9d4f1g6h3j8k5mq\",\"host\":\"pi\",\"id\":\"app-5c1e9d20-7a3b-4c8d-9e0f-1a2b3c4d5e6f\",\"issuedAt\":1792558978141,\"params\":{\"name\":\"build\"},\"verb\":\"start\"}"
+    },
+    {
+      "why": "no parameters at all, which is an empty object and not nothing, with the fleet still signed",
+      "intent": {
+        "actor": "nina@example.test",
+        "id": "app-0002",
+        "issuedAt": 1792558978141,
+        "verb": "stop",
+        "params": {}
+      },
+      "host": "ops-box",
+      "fleet": "k3v9q2m7x4t8w1p6r5zc",
+      "v1": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"host\":\"ops-box\",\"id\":\"app-0002\",\"issuedAt\":1792558978141,\"params\":{},\"verb\":\"stop\"}",
+      "v2": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"fleet\":\"k3v9q2m7x4t8w1p6r5zc\",\"host\":\"ops-box\",\"id\":\"app-0002\",\"issuedAt\":1792558978141,\"params\":{},\"verb\":\"stop\"}"
+    },
+    {
+      "why": "a parameter the fleet sets (`archive`, `memberName`) is still left out: the fleet is signed, what the fleet writes is not",
+      "intent": {
+        "actor": "nina@example.test",
+        "id": "app-0003",
+        "issuedAt": 1792558978141,
+        "verb": "start",
+        "params": {
+          "name": "nightly",
+          "archive": "acme/archive",
+          "memberName": "Debbie"
+        }
+      },
+      "host": "ops-box",
+      "fleet": "k3v9q2m7x4t8w1p6r5zc",
+      "v1": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"host\":\"ops-box\",\"id\":\"app-0003\",\"issuedAt\":1792558978141,\"params\":{\"name\":\"nightly\"},\"verb\":\"start\"}",
+      "v2": "agent-fleet/v1/intent\n{\"actor\":\"nina@example.test\",\"fleet\":\"k3v9q2m7x4t8w1p6r5zc\",\"host\":\"ops-box\",\"id\":\"app-0003\",\"issuedAt\":1792558978141,\"params\":{\"name\":\"nightly\"},\"verb\":\"start\"}"
+    }
+  ],
+  "delegations": [
+    {
+      "why": "a delegation with nothing optional: `fleet` sorts between `expires` and `hosts`",
+      "grant": {
+        "v": 1,
+        "id": "mcp-day-7d1e2f3a4b5c6d7e",
+        "actor": "nina@example.test",
+        "verbs": [
+          "start",
+          "stop",
+          "peek"
+        ],
+        "hosts": [
+          "*"
+        ],
+        "match": {},
+        "issuedAt": 1792558978141,
+        "expires": 1792645378141
+      },
+      "fleet": "k3v9q2m7x4t8w1p6r5zc",
+      "v1": "agent-fleet/v1/delegation\n{\"actor\":\"nina@example.test\",\"expires\":1792645378141,\"hosts\":[\"*\"],\"id\":\"mcp-day-7d1e2f3a4b5c6d7e\",\"issuedAt\":1792558978141,\"match\":{},\"v\":1,\"verbs\":[\"start\",\"stop\",\"peek\"]}",
+      "v2": "agent-fleet/v1/delegation\n{\"actor\":\"nina@example.test\",\"expires\":1792645378141,\"fleet\":\"k3v9q2m7x4t8w1p6r5zc\",\"hosts\":[\"*\"],\"id\":\"mcp-day-7d1e2f3a4b5c6d7e\",\"issuedAt\":1792558978141,\"match\":{},\"v\":1,\"verbs\":[\"start\",\"stop\",\"peek\"]}"
+    },
+    {
+      "why": "with members and spawn as well, each where it always sorted; the fleet changes nothing else in the bytes",
+      "grant": {
+        "v": 1,
+        "id": "spawn-0b1c2d3e4f5a6b7c",
+        "actor": "nina@example.test",
+        "verbs": [
+          "start",
+          "stop",
+          "peek"
+        ],
+        "hosts": [
+          "*"
+        ],
+        "match": {},
+        "members": [
+          "debbie"
+        ],
+        "spawn": {
+          "tree": "tree-9f8e7d6c5b4a3921",
+          "depth": 2,
+          "perDay": 20,
+          "mode": "safe",
+          "engines": ""
+        },
+        "issuedAt": 1792558978141,
+        "expires": 1793163778141
+      },
+      "fleet": "b7n2c9d4f1g6h3j8k5mq",
+      "v1": "agent-fleet/v1/delegation\n{\"actor\":\"nina@example.test\",\"expires\":1793163778141,\"hosts\":[\"*\"],\"id\":\"spawn-0b1c2d3e4f5a6b7c\",\"issuedAt\":1792558978141,\"match\":{},\"members\":[\"debbie\"],\"spawn\":{\"depth\":2,\"engines\":\"\",\"mode\":\"safe\",\"perDay\":20,\"tree\":\"tree-9f8e7d6c5b4a3921\"},\"v\":1,\"verbs\":[\"start\",\"stop\",\"peek\"]}",
+      "v2": "agent-fleet/v1/delegation\n{\"actor\":\"nina@example.test\",\"expires\":1793163778141,\"fleet\":\"b7n2c9d4f1g6h3j8k5mq\",\"hosts\":[\"*\"],\"id\":\"spawn-0b1c2d3e4f5a6b7c\",\"issuedAt\":1792558978141,\"match\":{},\"members\":[\"debbie\"],\"spawn\":{\"depth\":2,\"engines\":\"\",\"mode\":\"safe\",\"perDay\":20,\"tree\":\"tree-9f8e7d6c5b4a3921\"},\"v\":1,\"verbs\":[\"start\",\"stop\",\"peek\"]}"
+    }
+  ]
+}

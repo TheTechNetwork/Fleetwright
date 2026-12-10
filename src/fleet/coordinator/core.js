@@ -25,7 +25,7 @@ import { actorEmail, delegationShape, intentSigningInput, needsSignature, MCP_UN
 import { Delegations } from './delegations.js';
 import { OrgSpawning } from './org-spawning.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, childEngines, spawnSettingFor } from '../protocol/spawn.js';
-import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
+import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, FLEET_PROTOCOL, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
 import { Relays, RELAY_MAX_BYTES } from './relays.js';
 import { Tunnels, TUNNEL_MAX_BYTES, TUNNEL_TTL_MS } from './tunnels.js';
 import { Browses, BROWSE_MAX_BYTES, BROWSE_MAX_STREAMS, BROWSE_TTL_MS } from './browse.js';
@@ -672,6 +672,15 @@ export class CoordinatorCore {
     // object once it knows which fleet it is, never from a request.
     /** @type {import('./auth-host.js').AuthRoute|null} */
     this.authRoute = null;
+    // THE ID OF THE FLEET THIS IS (protocol 27), or null when it has none:
+    // single mode, which is every fork and the Node coordinator. Set by the
+    // Worker's object from the directory's row, never from a request. What a
+    // device signs beside a box's name (intent-signature.js), what this side
+    // compares a signature's bytes with (`send`), and what a box at 27 is
+    // told it is in (#tellFleet). C-5: null is "this fleet has no id", and
+    // nothing here makes one up.
+    /** @type {string|null} */
+    this.fleetId = null;
     this.decide = typeof decide?.ask === 'function' && typeof decide?.rateLimit === 'function' ? decide : null;
     /** The day's spend on the decision model and its two windows, stored as `decide` (decide.js). */
     this.decideLimits = new DecideLimits({ now: () => this.now(), budget: decide?.budget, ceiling: decide?.ceiling ?? null, log: this.log });
@@ -954,6 +963,9 @@ export class CoordinatorCore {
     // A box that refused a forgetting as a verb it did not know is asked
     // again from its first report on this connection (#askForget).
     this.#forgetNotBefore.delete(hostId);
+    // And told which fleet it is in from its first report that says it can
+    // read the answer (#tellFleet), on this connection as on the last.
+    this.#fleetTold.delete(hostId);
     this.log.info(`coordinator: ${hostId} connected`);
     if (dropped) this.record({ event: 'host.returned', hostId, text: `temporary host dialled back ${Math.round(dropped.ageMs / 1000)}s after dropping its connection` });
     // WHAT THIS HOST NEEDS AND MUST NOT KEEP. One frame, a fixed set of named
@@ -984,6 +996,40 @@ export class CoordinatorCore {
       if (frame) send(frame);
     } catch (e) {
       this.log.warn(`coordinator: could not send config to ${hostId}: ${/** @type {Error} */ (e).message}`);
+    }
+  }
+
+  /** Boxes told which fleet they are in on their present connection (#tellFleet). @type {Set<string>} */
+  #fleetTold = new Set();
+
+  /**
+   * TELL A BOX WHICH FLEET IT IS IN (protocol 27), once a connection, from
+   * the first report that says it speaks 27 or above.
+   *
+   * Not in the frame sent on connect, because then nothing has said what the
+   * box speaks: a box from before 27 does not know the key, drops it and
+   * says so in its journal on every connect, and a box at 27 pins the first
+   * id it hears (config-frame.js). So the id goes in a frame of its own,
+   * after the box's first report, to a box that can read it, and never when
+   * this fleet has none (single mode): nothing is said rather than something
+   * made up.
+   *
+   * @param {string} hostId @param {any} health
+   */
+  #tellFleet(hostId, health) {
+    if (!this.fleetId || this.#fleetTold.has(hostId)) return;
+    const speaks = Number(health?.protocol);
+    if (!(Number.isInteger(speaks) && speaks >= FLEET_PROTOCOL)) return;
+    const entry = this.registry.hosts.get(hostId);
+    if (!entry?.connected || typeof entry.send !== 'function') return;
+    const frame = buildConfigFrame({ fleet: this.fleetId });
+    if (!frame) return;
+    this.#fleetTold.add(hostId);
+    try {
+      entry.send(frame);
+    } catch (e) {
+      this.#fleetTold.delete(hostId);
+      this.log.warn(`coordinator: could not tell ${hostId} which fleet it is in: ${/** @type {Error} */ (e).message}`);
     }
   }
 
@@ -1226,6 +1272,7 @@ export class CoordinatorCore {
         void this.#askForget(entry);
       }
       const moved = this.registry.recordHealth(hostId, msg.health);
+      this.#tellFleet(hostId, msg.health);
       // A TASK WHOSE SESSION THIS BOX NO LONGER LISTS is not being worked on
       // (docs/tasks.md, "The lock follows the box's word").
       this.#sweepTasks();
@@ -3568,7 +3615,15 @@ export class CoordinatorCore {
    * @param {{ email?: string|null, admin?: boolean }|null} requester
    */
   enrolledHostsFor(requester) {
-    const all = this.hostIds.list();
+    // AND THE PROTOCOL EACH LAST SAID IT SPEAKS, or null when it has not
+    // reported since this coordinator started (C-5: cannot tell, not none):
+    // the browser's signing page signs for the fleet (protocol 27) only for a
+    // box that can check such a signature, and has no other list to read it
+    // from (sign-page.js).
+    const all = this.hostIds.list().map((h) => {
+      const speaks = Number(this.registry.hosts.get(h.hostId)?.health?.protocol);
+      return { ...h, protocol: Number.isInteger(speaks) ? speaks : null };
+    });
     if (!requester || requester.admin) return all;
     const mine = String(requester.email || '').toLowerCase();
     /** @param {unknown} v `alice@…`, `holder:alice@…`, `actions:owner/repo` */
@@ -3586,6 +3641,7 @@ export class CoordinatorCore {
       revokedAt: h.revokedAt,
       ...('ephemeral' in h ? { ephemeral: h.ephemeral } : {}),
       ...(h.actorId && h.owner && who(h.owner) === mine ? { actorId: h.actorId } : {}),
+      protocol: h.protocol,
     }));
   }
 
@@ -4322,7 +4378,7 @@ export class CoordinatorCore {
   /**
    * @param {any} host
    * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null,
-   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown> }, fromApp?: boolean, spawnGrant?: string }} spec
+   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, fromApp?: boolean, spawnGrant?: string }} spec
    *   `spawnGrant`, a request in a session's tree (#onSessionAsk): carried under that grant alone
    *   `fromApp`, when the request came from one of the phones (the Worker reads
    *   it off the `app:` actor the apps send and nothing else claims): it
@@ -4362,14 +4418,31 @@ export class CoordinatorCore {
     // checkParams cleaned, a parameter dropped for an older box. Those go
     // unsigned, which is what the box then counts them as, rather than as a
     // signature that does not hold, which is what would mean an attack.
+    //
+    // AND THE FLEET (protocol 27), as the device says it signed it: its bytes
+    // are compared with this fleet's own first (v2), then with none (v1), and
+    // the log says which held. One made for another fleet holds as neither
+    // and goes unsigned. One made for this fleet goes only to a box at 27 or
+    // above: an older box rebuilds the bytes without the fleet and would
+    // call a genuine signature forged, so such a box is sent the request
+    // unsigned, which it treats as what it is.
     let intent = built;
     if (signed) {
-      const over = /** @type {{ id?: string, actor: string, host: string, params: Record<string, unknown> }} */ (spec.signedOver);
-      const asSigned = intentSigningInput({ id: String(over.id ?? ''), actor: over.actor, params: over.params, issuedAt: /** @type {number} */ (spec.issuedAt), verb: spec.verb }, over.host);
-      if (asSigned === intentSigningInput(built, String(host?.hostId ?? ''))) {
+      const over = /** @type {{ id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }} */ (spec.signedOver);
+      const asSigned = intentSigningInput({ id: String(over.id ?? ''), actor: over.actor, params: over.params, issuedAt: /** @type {number} */ (spec.issuedAt), verb: spec.verb }, over.host, over.fleet);
+      const hostId = String(host?.hostId ?? '');
+      const held = this.fleetId && asSigned === intentSigningInput(built, hostId, this.fleetId) ? 'v2'
+        : asSigned === intentSigningInput(built, hostId) ? 'v1' : null;
+      const speaks = Number(host?.health?.protocol);
+      if (held === 'v2' && !(Number.isInteger(speaks) && speaks >= FLEET_PROTOCOL)) {
+        this.log.warn(`coordinator: ${built.verb} ${built.id} goes to ${hostId || 'a box'} without its signature: it was signed for this fleet, which a box below protocol ${FLEET_PROTOCOL} cannot check`);
+      } else if (held) {
         intent = { ...built, sig: /** @type {string} */ (spec.sig), kid: /** @type {string} */ (spec.kid) };
+        this.log.debug?.(`coordinator: ${built.verb} ${built.id} carries its signature to ${hostId} as signed, ${held === 'v2' ? 'for this fleet (v2)' : 'with no fleet (v1)'}`);
+      } else if (over.fleet && over.fleet !== this.fleetId) {
+        this.log.warn(`coordinator: ${built.verb} ${built.id} goes to ${hostId || 'a box'} without its signature: it was signed for another fleet`);
       } else {
-        this.log.warn(`coordinator: ${built.verb} ${built.id} goes to ${host?.hostId ?? 'a box'} without its signature: it is not what was signed for ${over.host || 'no box'}`);
+        this.log.warn(`coordinator: ${built.verb} ${built.id} goes to ${hostId || 'a box'} without its signature: it is not what was signed for ${over.host || 'no box'}`);
       }
     }
     // A BOX THAT TAKES ONLY SIGNED REQUESTS (FLEETWRIGHT_REQUIRE_SIGNED on it,
@@ -4394,6 +4467,12 @@ export class CoordinatorCore {
       // it would rebuild the grant without `spawn` and call it forged.
       const speaks = Number(host?.health?.protocol);
       if (!(Number.isInteger(speaks) && speaks >= SPAWN_PROTOCOL)) return Promise.resolve(spawnTooOld(host));
+      // NOR ONE MADE FOR THIS FLEET TO A BOX UNDER 27, for the same reason:
+      // it would rebuild the grant without `fleet`. Refused before the
+      // child is counted against the grant's day.
+      if (!(speaks >= FLEET_PROTOCOL) && this.delegations.listFor(String(actorEmail(intent.actor) ?? '')).find((g) => g.id === spec.spawnGrant)?.fleet) {
+        return Promise.resolve(grantUnreadable(String(host?.hostId ?? ''), speaks, intent, 'fleet'));
+      }
       const carried = this.#spawnCarry(spec, intent, String(host?.hostId ?? ''));
       if (carried.ok === false) return Promise.resolve(carried);
       intent = { ...intent, delegation: carried.delegation };
@@ -4403,6 +4482,9 @@ export class CoordinatorCore {
       // members is badly signed to a box from before the field.
       const speaks = Number(host?.health?.protocol);
       const readsMembers = Number.isInteger(speaks) && speaks >= DELEGATION_MEMBERS_PROTOCOL;
+      // And one made for this fleet (protocol 27) the same way: the fleet is
+      // in the bytes, and a box from before 27 checks them without it.
+      const readsFleet = Number.isInteger(speaks) && speaks >= FLEET_PROTOCOL;
       // AND, AT A SESSION THAT RUNS AS A MEMBER, ONE THAT NAMES IT WHEN THERE
       // IS ONE. Which member a session is here is its box's word, and all it
       // chooses is which of the person's own grants goes with the request.
@@ -4410,9 +4492,10 @@ export class CoordinatorCore {
         ? this.registry.findSessions(intent.params.name).find((c) => c.host?.hostId === hostId)
         : null;
       const asMember = typeof (/** @type {any} */ (about)?.member) === 'string' ? /** @type {any} */ (about).member : null;
-      const covering = this.delegations.cover(intent, hostId, { readsMembers, asMember });
+      const covering = this.delegations.cover(intent, hostId, { readsMembers, readsFleet, asMember });
+      const unreadable = covering || readsFleet ? null : this.delegations.cover(intent, hostId);
       if (covering) intent = { ...intent, delegation: covering };
-      else if (!readsMembers && this.delegations.cover(intent, hostId)) {
+      else if (unreadable) {
         // THE ONLY GRANT THAT COVERS THIS IS ONE THE BOX CANNOT READ. Said
         // here, as a machine to update, where the box would refuse it: one
         // that takes only signed requests, and any box for a start as a
@@ -4423,7 +4506,10 @@ export class CoordinatorCore {
         // that takes unsigned work is sent the rest without a grant, as it
         // takes it.
         const asks = enforcing === true || enforcing === 'signers' || (intent.verb === 'start' && intent.params?.member !== undefined);
-        if (asks) return Promise.resolve(grantUnreadable(hostId, speaks, intent));
+        // Named by what updating to fixes: a grant made for the fleet needs
+        // 27, which reads members too.
+        const why = unreadable.grant.fleet !== undefined ? 'fleet' : 'members';
+        if (asks) return Promise.resolve(grantUnreadable(hostId, speaks, intent, why));
       }
     }
     // `signers` (the box enforces for people it has seen a key for) is the
@@ -4475,7 +4561,8 @@ export class CoordinatorCore {
   /**
    * Route one intent and return the reply.
    * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null, startAfter?: Record<string, any>|null, memberEngines?: Array<{ engine: string, model?: string }>|null, ownEngines?: Array<{ engine: string, model?: string }>, memberSays?: string, approvalId?: string, internal?: boolean, setupRouted?: boolean, device?: string|null,
-   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown> }, delegation?: unknown, fromApp?: boolean, spawnGrant?: string }} spec
+   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, signedFleet?: string, delegation?: unknown, fromApp?: boolean, spawnGrant?: string }} spec
+   *   `signedFleet`, the fleet a device says it signed for (`fleet` beside `sig`, protocol 27)
    *   `delegation`, what the asking person signed for a request that will reach
    *   a box unsigned (a placed one, or a start held for a runner): kept, and
    *   carried by `send` with whatever it covers
@@ -4530,8 +4617,13 @@ export class CoordinatorCore {
     // WHAT A DEVICE SIGNED, kept as it arrived and before anything here
     // shapes, places or rewrites it, so `send` can tell whether what reaches
     // the box is still that.
+    // With the fleet the device says it signed for, when it says one
+    // (protocol 27, `fleet` on POST /api/intent), whatever it says: one that
+    // is not this fleet's id matches nothing in `send`, and the request goes
+    // unsigned rather than carry a signature the box would call forged.
     if (typeof spec.sig === 'string' && !spec.signedOver) {
-      spec = { ...spec, signedOver: { id: spec.id, actor: String(spec.actor ?? ''), host: String(spec.preferHost ?? ''), params: { ...(spec.params || {}) } } };
+      const fleet = typeof spec.signedFleet === 'string' && spec.signedFleet ? spec.signedFleet.slice(0, 64) : undefined;
+      spec = { ...spec, signedOver: { id: spec.id, actor: String(spec.actor ?? ''), host: String(spec.preferHost ?? ''), params: { ...(spec.params || {}) }, ...(fleet ? { fleet } : {}) } };
     }
     // WHAT A DEVICE SIGNED FOR A REQUEST IT CANNOT SIGN ITSELF: one the fleet
     // places, so the phone does not know the box, or a start held until a
@@ -10993,6 +11085,19 @@ export class CoordinatorCore {
    * @param {unknown} raw
    */
   keepDelegation(email, raw) {
+    // MADE FOR THIS FLEET OR FOR NONE (protocol 27). A grant made for another
+    // fleet holds at none of this fleet's boxes, which check it with their
+    // own; kept, it would be carried and refused at every one. And a fleet
+    // with no id (single mode) has nothing such a grant could be for.
+    const fleet = delegationShape(raw)?.grant.fleet;
+    if (fleet !== undefined && fleet !== this.fleetId) {
+      return {
+        ok: false, error: { code: 'wrong_fleet' },
+        text: this.fleetId
+          ? 'That delegation was made for another fleet, so no machine here would take it. Allow it again from the app signed in to this one.'
+          : 'That delegation was made for a fleet with an id, and this one has none, so no machine here would take it. Allow it again from the app signed in to this fleet.',
+      };
+    }
     const kept = this.delegations.put(email, raw);
     if (kept.ok === false) return kept;
     this.#sweepSpawning();
@@ -12710,19 +12815,24 @@ function spawnDailyCap(n) {
 
 /**
  * What a request is answered with when the one grant that covers it names
- * members and its box is from before grants could (CoordinatorCore#send).
- * The way on is the box's, not the person's: what they allowed is right.
+ * members, or was made for this fleet, and its box is from before grants
+ * could (CoordinatorCore#send). The way on is the box's, not the person's:
+ * what they allowed is right.
  *
  * @param {string} hostId @param {number} speaks  NaN from a box that has not said
  * @param {{ actor?: string, verb?: string }} intent
+ * @param {'members'|'fleet'} [why]  what the box cannot read: the grant's members (22), or its fleet (27)
  */
-function grantUnreadable(hostId, speaks, intent) {
+function grantUnreadable(hostId, speaks, intent, why = 'members') {
+  const needs = why === 'fleet'
+    ? `a delegation made for this fleet needs ${FLEET_PROTOCOL}`
+    : `a delegation that names members needs ${DELEGATION_MEMBERS_PROTOCOL}`;
   return {
     ok: false,
     error: { code: 'host_outdated' },
     text:
       `${hostId} is too old to read what ${intent?.actor || 'you'} allowed for this ${intent?.verb ?? 'request'}: it speaks protocol ` +
-      `${Number.isInteger(speaks) ? speaks : 'an older version'}, and a delegation that names members needs ${DELEGATION_MEMBERS_PROTOCOL}. ` +
+      `${Number.isInteger(speaks) ? speaks : 'an older version'}, and ${needs}. ` +
       `It would answer that the delegation is badly signed, which it is not. Update ${hostId}, from its page in the app or with fleetwright-sidecar update on it, ` +
       `or use a machine that is up to date. Nothing was sent.`,
   };

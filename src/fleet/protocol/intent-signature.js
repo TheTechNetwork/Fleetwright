@@ -24,18 +24,29 @@
 // box can never disagree about them: signingInput('intent', …) in the form
 // every other signature in the fleet takes (src/fleet/crypto.js).
 //
+// AND THE FLEET, WHERE THE DEVICE KNOWS IT (protocol 27). One coordinator may
+// hold several fleets, and two of them may each have a box called `pi`: the
+// box's name told them apart only inside one fleet. A device that knows the
+// id of the fleet it signed in to (GET /api/me, `fleet`) signs it too, and a
+// checker that knows its own tries that first and the bytes without it
+// second, and says which held: `v2` or `v1`. Without a fleet the bytes are
+// exactly what they were, so every signature made before 27 still holds
+// (test/fixtures/parity/intent-signing-fleet.json pins both). A checker that
+// knows no fleet tries v1 alone: it cannot say a signature made for a fleet
+// was made for it, and C-5 is that it does not guess.
+//
 // ENFORCED ONLY WHERE A BOX ASKS FOR IT. checkIntentSignature says what it
 // found and the sidecar counts it everywhere; a box run with
 // FLEETWRIGHT_REQUIRE_SIGNED=1 also refuses an intent `needsSignature` names
 // that is not signed by a key the minter lists (phase 3).
 
 import { signingInput, verify } from '../crypto.js';
-import { VERBS, SIG_RE, KID_RE } from './intents.js';
+import { VERBS, SIG_RE, KID_RE, FLEET_ID_RE } from './intents.js';
 import { MEMBER_ID_RE } from './members.js';
 import { spawnShape, insideGrant, SPAWN_VERBS, SPAWN_GRANT_MAX_MS } from './spawn.js';
 import { decodeEngines } from './engines.js';
 
-export { SIG_RE, KID_RE };
+export { SIG_RE, KID_RE, FLEET_ID_RE };
 
 /** Verbs a box answers whoever asks, because what they say a box reports by itself. */
 export const UNSIGNED_VERBS = Object.freeze(['list', 'status', 'health', 'updates', 'profiles']);
@@ -75,12 +86,18 @@ export function needsSignature(verb) {
 /**
  * The bytes a device signs for one intent to one box.
  *
+ * `fleet`, WHEN GIVEN, IS IN THEM (v2): its key sorts between `actor` and
+ * `host`. Absent, null or empty, the key is left out (signingInput drops what
+ * is undefined), and the bytes are v1's to the byte.
+ *
  * @param {{ actor?: string, id: string, issuedAt: number, params?: Record<string, unknown>, verb: string }} intent
  * @param {string} host  the box's id
+ * @param {string|null} [fleet]  the id of the fleet the box is in, when the signer knows it
  */
-export function intentSigningInput(intent, host) {
+export function intentSigningInput(intent, host, fleet) {
   return signingInput('intent', {
     actor: String(intent.actor ?? ''),
+    fleet: fleet ? String(fleet) : undefined,
     host: String(host),
     id: intent.id,
     issuedAt: intent.issuedAt,
@@ -165,6 +182,7 @@ const DELEGATION_HOST_RE = /^[A-Za-z0-9._:-]{1,128}$/;
  * @property {Record<string, string|number>} match
  * @property {string[]} [members]  member ids a start under it may name; absent is none
  * @property {import('./spawn.js').Spawn} [spawn]  for a session that may start sessions: its tree and limits; absent is none
+ * @property {string} [fleet]  the id of the fleet it was made in (protocol 27); absent is a grant made before a phone knew one
  * @property {number} issuedAt
  * @property {number} expires
  */
@@ -214,12 +232,17 @@ export function grantShape(raw) {
     if (!(hosts.length === 1 && hosts[0] === '*') || Object.keys(match).length) return null;
     if (members !== undefined && members.length > 1) return null;
   }
+  // `fleet`, when the grant carries it (protocol 27): a fleet's id and
+  // nothing else. Dropped, a box would check the signature over the bytes
+  // without it and call a genuine grant forged; kept malformed, it would be
+  // signed bytes no device makes. Refused whole either way.
+  if (g.fleet !== undefined && (typeof g.fleet !== 'string' || !FLEET_ID_RE.test(g.fleet))) return null;
   if (!Number.isSafeInteger(g.issuedAt) || !Number.isSafeInteger(g.expires)) return null;
   if (g.expires <= g.issuedAt || g.expires - g.issuedAt > DELEGATION_MAX_MS) return null;
   return {
     v: 1, id: g.id, actor: String(g.actor), verbs: [...verbs], hosts: [...hosts],
     match: /** @type {Record<string, string|number>} */ ({ ...match }), ...(members !== undefined ? { members: [...members] } : {}),
-    ...(spawn ? { spawn } : {}),
+    ...(spawn ? { spawn } : {}), ...(g.fleet !== undefined ? { fleet: g.fleet } : {}),
     issuedAt: g.issuedAt, expires: g.expires,
   };
 }
@@ -263,11 +286,14 @@ export function delegationShape(raw) {
  * it and finds the grant badly signed, which is why the coordinator never
  * sends one there (core.js, placement of a child).
  *
+ * `fleet` THE SAME WAY (protocol 27): left out when absent, and when present
+ * the fleet's id, between `expires` and `hosts`. Absent, the bytes are v1's.
+ *
  * @param {Grant} grant
  */
 export function delegationSigningInput(grant) {
   return signingInput('delegation', {
-    actor: grant.actor, expires: grant.expires, hosts: grant.hosts, id: grant.id,
+    actor: grant.actor, expires: grant.expires, fleet: grant.fleet || undefined, hosts: grant.hosts, id: grant.id,
     issuedAt: grant.issuedAt, match: grant.match, members: grant.members, spawn: grant.spawn, v: 1, verbs: grant.verbs,
   });
 }
@@ -364,25 +390,48 @@ export function delegationGap(grant, intent, host, now) {
  *   revoked       its maker revoked it, and the minter's list says so
  *   unknown-key, bad-signature, no-directory  as checkIntentSignature
  *
+ * THE FLEET IS THE CHECKER'S, NOT THE GRANT'S. The bytes are tried with
+ * `fleet`, this box's own, in place of whatever the grant says (v2), then
+ * with none (v1), so a grant made for another fleet holds as neither,
+ * whatever it claims to be for. `held` says which held, on every verdict
+ * after the signature was checked.
+ *
  * @param {{ intent: { actor?: string, verb: string, params?: Record<string, unknown> }, delegation: unknown, host: string,
- *   directory: Map<string, DirectoryKey[]>|null, revoked?: Map<string, Set<string>>|null, now: number }} args
- * @returns {Promise<{ verdict: DelegationVerdict, label?: string, gap?: string, id?: string, members?: string[] }>}
+ *   directory: Map<string, DirectoryKey[]>|null, revoked?: Map<string, Set<string>>|null, now: number, fleet?: string|null }} args
+ * @returns {Promise<{ verdict: DelegationVerdict, label?: string, gap?: string, id?: string, members?: string[], held?: 'v1'|'v2' }>}
  *   `members`, on a `not-covered` whose only gap is the member a start names:
  *   the members the grant does name, which may be none
  */
-export async function checkDelegation({ intent, delegation, host, directory, revoked = null, now }) {
+export async function checkDelegation({ intent, delegation, host, directory, revoked = null, now, fleet = null }) {
   const d = delegationShape(delegation);
   if (!d) return { verdict: 'bad-signature' };
   if (!directory) return { verdict: 'no-directory', id: d.grant.id };
   const person = actorEmail(d.grant.actor);
   const listed = person ? (directory.get(person) ?? []).find((k) => k.kid === d.kid) : undefined;
   if (!listed) return { verdict: 'unknown-key', id: d.grant.id };
-  if (!(await verify(listed.key, d.sig, delegationSigningInput(d.grant)))) return { verdict: 'bad-signature', label: listed.label, id: d.grant.id };
-  if (person && revoked?.get(person)?.has(d.grant.id)) return { verdict: 'revoked', label: listed.label, id: d.grant.id };
+  const held = await whichHeld(listed.key, d.sig, (f) => delegationSigningInput({ ...d.grant, fleet: f ?? undefined }), fleet);
+  if (!held) return { verdict: 'bad-signature', label: listed.label, id: d.grant.id };
+  if (person && revoked?.get(person)?.has(d.grant.id)) return { verdict: 'revoked', label: listed.label, id: d.grant.id, held };
   const gap = delegationGap(d.grant, intent, host, now);
-  if (!gap) return { verdict: 'delegated', label: listed.label, id: d.grant.id };
+  if (!gap) return { verdict: 'delegated', label: listed.label, id: d.grant.id, held };
   const asMember = gap === delegationMemberGap(d.grant, intent);
-  return { verdict: 'not-covered', label: listed.label, gap, id: d.grant.id, ...(asMember ? { members: [...(d.grant.members ?? [])] } : {}) };
+  return { verdict: 'not-covered', label: listed.label, gap, id: d.grant.id, held, ...(asMember ? { members: [...(d.grant.members ?? [])] } : {}) };
+}
+
+/**
+ * Which bytes a signature holds over: those made with the checker's own
+ * fleet (`v2`), else those made with none (`v1`), else null. With no fleet
+ * of its own a checker tries v1 alone.
+ *
+ * @param {{ kty: string, crv: string, x: string, y: string }} key
+ * @param {string} sig
+ * @param {(fleet: string|null) => string} bytes
+ * @param {string|null} fleet
+ * @returns {Promise<'v1'|'v2'|null>}
+ */
+async function whichHeld(key, sig, bytes, fleet) {
+  if (fleet && FLEET_ID_RE.test(fleet) && (await verify(key, sig, bytes(fleet)))) return 'v2';
+  return (await verify(key, sig, bytes(null))) ? 'v1' : null;
 }
 
 /**
@@ -417,19 +466,23 @@ export async function keyId(key) {
  *   bad-signature signed by a listed key, over something other than this intent
  *   no-directory  signed, and this box has no key list from the minter to check it with
  *
+ * `fleet` is the checker's own (a box's pinned fleet): v2 is tried with it,
+ * then v1, and a `signed` verdict says which held (`held`). A signature made
+ * for the same box name in another fleet holds as neither.
+ *
  * @param {{ intent: { actor?: string, id: string, issuedAt: number, params?: Record<string, unknown>, verb: string }, sig?: string, kid?: string,
- *   host: string, directory: Map<string, DirectoryKey[]>|null }} args
- * @returns {Promise<{ verdict: Verdict, label?: string }>}
+ *   host: string, directory: Map<string, DirectoryKey[]>|null, fleet?: string|null }} args
+ * @returns {Promise<{ verdict: Verdict, label?: string, held?: 'v1'|'v2' }>}
  */
-export async function checkIntentSignature({ intent, sig, kid, host, directory }) {
+export async function checkIntentSignature({ intent, sig, kid, host, directory, fleet = null }) {
   if (!sig || !kid) return { verdict: UNSIGNED_VERBS.includes(intent.verb) ? 'not-needed' : 'unsigned' };
   if (!SIG_RE.test(sig) || !KID_RE.test(kid)) return { verdict: 'bad-signature' };
   if (!directory) return { verdict: 'no-directory' };
   const person = actorEmail(intent.actor);
   const listed = person ? (directory.get(person) ?? []).find((k) => k.kid === kid) : undefined;
   if (!listed) return { verdict: 'unknown-key' };
-  const ok = await verify(listed.key, sig, intentSigningInput(intent, host));
-  return ok ? { verdict: 'signed', label: listed.label } : { verdict: 'bad-signature', label: listed.label };
+  const held = await whichHeld(listed.key, sig, (f) => intentSigningInput(intent, host, f), fleet);
+  return held ? { verdict: 'signed', label: listed.label, held } : { verdict: 'bad-signature', label: listed.label };
 }
 
 /**

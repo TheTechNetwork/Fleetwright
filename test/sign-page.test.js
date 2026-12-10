@@ -15,6 +15,7 @@ import { newDepositKey, newSealKey, seal, open, importDepositKey, vaultAtRestAad
 import { signingInput, toB64Url } from '../src/fleet/crypto.js';
 import { intentSigningInput, keyId, checkIntentSignature } from '../src/fleet/protocol/intent-signature.js';
 import { boxKeyHash } from '../src/fleet/minter/vault.js';
+import { FLEET_PROTOCOL } from '../src/fleet/protocol/intents.js';
 import { CoordinatorCore } from '../src/fleet/coordinator/core.js';
 import { callbackPage, SIGNER_STATE_RE } from '../src/fleet/coordinator/oauth.js';
 import { memberRoutes } from '../src/fleet/coordinator/member-page.js';
@@ -36,6 +37,8 @@ const GITHUB_PEOPLE = {
 };
 const SIGN = 'sign.fleet.test';
 const FLEET = 'https://fleet.test';
+/** The fleet's id as GET /api/me gives it where the coordinator holds several (protocol 27). */
+const FLEET_ID = 'k3v9q2m7x4t8w1p6r5zc';
 
 const json = (/** @type {number} */ status, /** @type {any} */ body) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -220,6 +223,13 @@ test('the page’s script signs and seals exactly as the fleet’s own code chec
     // The parameters the fleet sets are left out, as a box leaves them out.
     const start = { verb: 'start', params: { title: 't', archive: 'fleet-set' }, actor: ELI, id: 'intent-0002', issuedAt: 1 };
     assert.equal(S.intentInput(start, 'box1', { start: ['archive', 'boxSecrets'] }), intentSigningInput(start, 'box1'));
+    // And with the fleet, the bytes a box at 27 checks first (v2), signed
+    // only for a box that has said it speaks 27: one below, or one that has
+    // not said, would call it forged.
+    assert.equal(S.intentInput(start, 'box1', { start: ['archive', 'boxSecrets'] }, FLEET_ID), intentSigningInput(start, 'box1', FLEET_ID));
+    assert.equal(S.FLEET_PROTOCOL, FLEET_PROTOCOL);
+    assert.deepEqual([FLEET_PROTOCOL, FLEET_PROTOCOL - 1, null].map((p) => S.fleetFor(FLEET_ID, p)), [FLEET_ID, null, null]);
+    assert.equal(S.fleetFor('bbb', FLEET_PROTOCOL), null, 'a fleet that is not an id was signed for');
 
     // Sealed both ways with the minter's construction.
     const deposit = await importDepositKey(m.deposit.secret);
@@ -626,14 +636,17 @@ test('in a browser: the signing page lists its key, opens the vault, and keeps e
       if (u.pathname === '/api/github/device') return reply(await m.post('/github/token', { sealed: body.sealed, boxCodes: [] }));
       if (u.pathname === '/api/vault') return reply(await m.post('/vault/device', { sealed: body.sealed, email: ELI }));
       if (u.pathname === '/api/hosts/enrolled') {
-        return reply({ ok: true, hosts: [{ hostId: 'box1', fingerprint: boxHash.slice(0, 16), publicJwk: boxJwk, revokedAt: null }, { hostId: 'gha-runner-1', publicJwk: boxJwk, ephemeral: true }] });
+        return reply({ ok: true, hosts: [{ hostId: 'box1', fingerprint: boxHash.slice(0, 16), publicJwk: boxJwk, revokedAt: null, protocol: 27 }, { hostId: 'gha-runner-1', publicJwk: boxJwk, ephemeral: true }] });
       }
+      // A FLEET WITH AN ID (protocol 27), which the page signs beside the machine's name.
+      if (u.pathname === '/api/me') return reply({ ok: true, email: ELI, admin: true, viewing: 'admin', fleet: { id: FLEET_ID, slug: 'bbb', origin: FLEET } });
       if (u.pathname === '/api/intent') {
         // THE MACHINE: it takes only what this person's listed key signed,
-        // for it, and seals the sign-in it made to the key it was handed.
+        // for it in this fleet, and seals the sign-in it made to the key it was handed.
         assert.equal(body.verb, 'setuptoken');
-        const verdict = (await checkIntentSignature({ intent: { verb: body.verb, params: body.params, actor: ELI, id: body.id, issuedAt: body.issuedAt }, sig: body.sig, kid: body.kid, host: body.host, directory: m.directory() })).verdict;
-        assert.equal(verdict, 'signed', 'the machine takes what the signing page signed');
+        assert.equal(body.fleet, FLEET_ID, 'the page did not say which fleet it signed for');
+        const checked = await checkIntentSignature({ intent: { verb: body.verb, params: body.params, actor: ELI, id: body.id, issuedAt: body.issuedAt }, sig: body.sig, kid: body.kid, host: body.host, directory: m.directory(), fleet: FLEET_ID });
+        assert.deepEqual([checked.verdict, checked.held], ['signed', 'v2'], 'the machine takes what the signing page signed, for this fleet');
         if (!body.params.code) return reply({ ok: true, text: 'Open the sign-in page.', url: 'https://claude.ai/oauth/authorize?code=true&x=1' });
         assert.equal(body.params.code, CODE);
         const signIn = {
@@ -715,7 +728,8 @@ test('in a browser: the signing page lists its key, opens the vault, and keeps e
     // no token, and nothing but the four things it carries.
     const wire = JSON.stringify(carried);
     for (const plain of [SECRET, 'ghu_browser', 'cf_access', 'sk-ant-oat01']) assert.equal(wire.includes(plain), false, `${plain} crossed /me in the clear`);
-    assert.deepEqual([...new Set(carried.map((c) => c.path))].sort(), ['GET /api/hosts/enrolled', 'POST /api/github/device', 'POST /api/intent', 'POST /api/vault']);
+    assert.deepEqual([...new Set(carried.map((c) => c.path))].sort(), ['GET /api/hosts/enrolled', 'GET /api/me', 'POST /api/github/device', 'POST /api/intent', 'POST /api/vault']);
+    assert.equal(carried.filter((c) => c.path === 'GET /api/me').length, 1, 'the fleet is asked once a page');
     // The code a machine types is the one thing an intent carries, as a phone's does.
     assert.equal(intents[1].body.params.code, CODE);
     await context.close();

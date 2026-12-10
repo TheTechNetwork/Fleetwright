@@ -154,13 +154,26 @@ var SIGNER = {};
 
   // intent-signature.js, intentSigningInput(): the parameters the fleet sets
   // after the person asked are left out, by name, from the table the page is
-  // served with.
-  S.intentInput = function (intent, host, fleetParams) {
+  // served with. And the fleet's id, when the page knows it (protocol 27),
+  // which canonical() sorts between actor and host; without one, the bytes
+  // are what they always were.
+  S.FLEET_RE = /^[a-z0-9]{20}$/;
+  // intents.js, FLEET_PROTOCOL: the first a box checks a signature made for
+  // its fleet at. A box below it rebuilds the bytes without the fleet and
+  // would call such a signature forged, so it is signed for without one.
+  S.FLEET_PROTOCOL = 27;
+  // The fleet to sign for this box with: the fleet's id for a box that says
+  // it speaks FLEET_PROTOCOL or above, and none for one below it or one that
+  // has not said (null, which is cannot tell).
+  S.fleetFor = function (fleet, protocol) {
+    return fleet && S.FLEET_RE.test(fleet) && typeof protocol === 'number' && protocol >= S.FLEET_PROTOCOL ? fleet : null;
+  };
+  S.intentInput = function (intent, host, fleetParams, fleet) {
     var skip = (fleetParams && fleetParams[intent.verb]) || [];
     var params = {};
     Object.keys(intent.params || {}).forEach(function (k) { if (skip.indexOf(k) < 0) params[k] = intent.params[k]; });
     return S.signingInput('intent', {
-      actor: String(intent.actor == null ? '' : intent.actor), host: String(host), id: intent.id,
+      actor: String(intent.actor == null ? '' : intent.actor), fleet: fleet ? String(fleet) : undefined, host: String(host), id: intent.id,
       issuedAt: intent.issuedAt, params: params, verb: intent.verb,
     });
   };
@@ -960,10 +973,37 @@ const SIGN_MAIN = String.raw`
     r.step.appendChild(chips);
   }
 
+  // WHICH FLEET IT SIGNS FOR (protocol 27): the id /me's fleet gives at
+  // GET /api/me, asked once a page and only when there is something to sign
+  // for a box that can check it.
+  // Null where the fleet has none, and where /me will not carry the question
+  // (one from before it could): then the page signs without one, as it did,
+  // and never makes one up. A failed asking is asked again next time.
+  var fleetId;
+  async function fleetOf() {
+    if (fleetId !== undefined) return fleetId;
+    try {
+      var me = await relay('GET', '/api/me');
+      var f = me.body && me.body.ok ? me.body.fleet : undefined;
+      if (me.body && me.body.ok) fleetId = f && typeof f.id === 'string' && S.FLEET_RE.test(f.id) ? f.id : null;
+    } catch (e) { /* asked again with the next signature */ }
+    return fleetId || null;
+  }
+
+  // The protocol the box last said it speaks, from the list of machines.
+  function speaks(host) {
+    var h = (hosts || []).filter(function (x) { return x && x.hostId === host; })[0];
+    return h && typeof h.protocol === 'number' ? h.protocol : null;
+  }
+
   async function sendSigned(host, params) {
+    var protocol = speaks(host);
+    var fleet = S.fleetFor(protocol !== null && protocol >= S.FLEET_PROTOCOL ? await fleetOf() : null, protocol);
     var it = S.intent('setuptoken', params, device.email, host, Date.now());
-    var sig = await S.sign(device.privateKey, S.intentInput(it, host, CFG.fleetParams));
-    var res = await relay('POST', '/api/intent', { verb: it.verb, params: it.params, host: host, id: it.id, issuedAt: it.issuedAt, sig: sig, kid: device.kid });
+    var sig = await S.sign(device.privateKey, S.intentInput(it, host, CFG.fleetParams, fleet));
+    var body = { verb: it.verb, params: it.params, host: host, id: it.id, issuedAt: it.issuedAt, sig: sig, kid: device.kid };
+    if (fleet) body.fleet = fleet;
+    var res = await relay('POST', '/api/intent', body);
     var b = res.body || {};
     if (!b.ok) throw new Error(b.text || 'That machine refused it.');
     return b;

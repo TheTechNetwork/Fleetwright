@@ -1374,6 +1374,13 @@ const OPENAPI = JSON.stringify({
               "number",
               "null"
             ]
+          },
+          "protocol": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The protocol the machine last said it speaks, or null when it has not reported since the coordinator started: cannot tell, not none. The browser's signing page signs for the fleet (protocol 27) only for a machine at 27 or above."
           }
         }
       },
@@ -2757,10 +2764,62 @@ const OPENAPI = JSON.stringify({
           "identity"
         ],
         "summary": "Who this credential belongs to, whether they are an admin, and which view this request is answered in",
-        "description": "So an app draws admin-only controls for admins and nothing for members, instead of drawing them for everyone and refusing after the tap. `admin` is the same check the destructive routes make, and it grants nothing. Any request carrying `x-fleetwright-view: member` from an admin is answered as a member's would be (filtered lists, admin routes refused), so an admin can see what the people they invite see; `viewing` says which view this reply is in, and `admin` keeps the real role so the app can offer the way back. The header can only take privilege away.",
+        "description": "So an app draws admin-only controls for admins and nothing for members, instead of drawing them for everyone and refusing after the tap. `admin` is the same check the destructive routes make, and it grants nothing. Any request carrying `x-fleetwright-view: member` from an admin is answered as a member's would be (filtered lists, admin routes refused), so an admin can see what the people they invite see; `viewing` says which view this reply is in, and `admin` keeps the real role so the app can offer the way back. The header can only take privilege away. `fleet`, where this fleet has an id (a coordinator that holds several fleets): `{ id, slug, origin }`, the id being twenty characters of `[a-z0-9]` that never changes. A device signs `id` beside a machine's name, in intents and in delegations, so what it signs for a machine here holds at no machine of the same name in another fleet (docs/signed-intents.md). Absent where the fleet has none, and a device then signs without it, as before protocol 27.",
         "responses": {
           "200": {
-            "description": "email, admin, viewing"
+            "description": "email, admin, viewing, and fleet where the fleet has an id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "email": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "admin": {
+                      "type": "boolean"
+                    },
+                    "viewing": {
+                      "type": "string",
+                      "enum": [
+                        "admin",
+                        "member"
+                      ]
+                    },
+                    "fleet": {
+                      "type": "object",
+                      "description": "Present only where this fleet has an id; never made up.",
+                      "required": [
+                        "id",
+                        "slug",
+                        "origin"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9]{20}$",
+                          "description": "What a device signs beside a machine's name (protocol 27)."
+                        },
+                        "slug": {
+                          "type": "string",
+                          "description": "The fleet's name in its address. It can change; the id cannot."
+                        },
+                        "origin": {
+                          "type": "string",
+                          "description": "The fleet's own address, https://\u2026"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": {
             "description": "no credential"
@@ -3106,7 +3165,7 @@ const OPENAPI = JSON.stringify({
                   "sig": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{86}$",
-                    "description": "The asking device's signature over this intent: ECDSA P-256 with SHA-256, the 64 raw bytes r||s in base64url without padding, over the UTF-8 of `agent-fleet/v1/intent\\n` followed by the JSON of `{actor, host, id, issuedAt, params, verb}` with keys sorted and no spaces, `actor` being the signed-in address and `host` the machine named beside the intent (docs/signed-intents.md). Sent with `kid` and `issuedAt`, all three or none. This API does not check it: the machine does, against keys the minter lists. A machine that takes only signed requests refuses one without it (`signature_required`), and every machine refuses an unsigned `enginesignin` or a `start` as a member, whatever its mode."
+                    "description": "The asking device's signature over this intent: ECDSA P-256 with SHA-256, the 64 raw bytes r||s in base64url without padding, over the UTF-8 of `agent-fleet/v1/intent\\n` followed by the JSON of `{actor, host, id, issuedAt, params, verb}` with keys sorted and no spaces, `actor` being the signed-in address and `host` the machine named beside the intent (docs/signed-intents.md). A device that knows its fleet's id (`fleet` on `GET /api/me`) signs `{actor, fleet, host, id, issuedAt, params, verb}` instead, and says so in `fleet` (protocol 27). Sent with `kid` and `issuedAt`, all three or none. This API does not check it: the machine does, against keys the minter lists. A machine that takes only signed requests refuses one without it (`signature_required`), and every machine refuses an unsigned `enginesignin` or a `start` as a member, whatever its mode."
                   },
                   "kid": {
                     "type": "string",
@@ -3116,6 +3175,11 @@ const OPENAPI = JSON.stringify({
                   "issuedAt": {
                     "type": "integer",
                     "description": "When the device signed, epoch ms. It is in what `sig` covers, and a machine refuses one too far from its own clock."
+                  },
+                  "fleet": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]{20}$",
+                    "description": "The id of the fleet `sig` was made for, when the device signed it in (protocol 27): `fleet` on `GET /api/me`. Sent only with `sig`. A signature made for another fleet, or for this one to a machine below protocol 27, goes to the machine unsigned rather than as one it would call forged."
                   },
                   "delegation": {
                     "description": "What the asking person's device signed earlier to let the fleet send this in their name, for a request the device cannot sign itself because the fleet chooses the machine: `{ grant, sig, kid }`, or a list of at most two (docs/signed-intents.md, \"Delegations\"). Taken only from a signed-in person, and only their own. A machine takes an `enginesignin` or a `start` as a member under one only when its grant names that member.",
@@ -4839,6 +4903,11 @@ const OPENAPI = JSON.stringify({
                           "match": {
                             "type": "object",
                             "additionalProperties": true
+                          },
+                          "fleet": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9]{20}$",
+                            "description": "The id of the fleet it was made for, signed with the rest (protocol 27). Absent on a grant made without one."
                           },
                           "members": {
                             "type": "array",

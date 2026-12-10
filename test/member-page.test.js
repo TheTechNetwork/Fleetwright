@@ -96,8 +96,9 @@ test('it opens the vault where the fleet has a signing page, carries only what t
   // start or stop sessions, which nobody reviewed it as a door for.
   const relays = [...String(/var RELAYS = \{([^}]*)\};/.exec(withSigner)?.[1]).matchAll(/'([A-Z]+ [^']+)': true/g)].map((m) => m[1]);
   // The members list is read, for the names beside the vaults a person
-  // manages, and never written: no PUT, DELETE or import is on the list.
-  assert.deepEqual(relays.sort(), ['GET /api/hosts/enrolled', 'GET /api/members', 'POST /api/github/device', 'POST /api/intent', 'POST /api/vault']);
+  // manages, and never written: no PUT, DELETE or import is on the list. Who
+  // is signed in, in which fleet, is read for the id it signs (protocol 27).
+  assert.deepEqual(relays.sort(), ['GET /api/hosts/enrolled', 'GET /api/me', 'GET /api/members', 'POST /api/github/device', 'POST /api/intent', 'POST /api/vault']);
   assert.match(withSigner, /var RELAYED_VERBS = \['setuptoken'\];/);
 
   const without = get(MEMBER_PATH).body;

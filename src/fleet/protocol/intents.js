@@ -64,6 +64,15 @@ import { TREE_ID_RE, TREE_PARENT_RE, SPAWN_MAX_DEPTH } from './spawn.js';
 export const SIG_RE = /^[A-Za-z0-9_-]{86}$/;
 /** The id of the key that made it: the whole SHA-256 of its canonical JWK, hex, as a box key's hash is. */
 export const KID_RE = /^[0-9a-f]{64}$/;
+/**
+ * A fleet's id (protocol 27): twenty characters of [a-z0-9], made once by the
+ * coordinator's directory and never the fleet's name, which can change. What a
+ * device signs beside the box, and what a config frame tells a box it is in
+ * (intent-signature.js, config-frame.js). The shape the directory makes them
+ * in (coordinator/tenants.js, FLEET_ID), written again here rather than
+ * imported so a box does not load the coordinator's code.
+ */
+export const FLEET_ID_RE = /^[a-z0-9]{20}$/;
 
 /** A Xen Orchestra address: a DNS name, an IPv4 address or a bracketed IPv6
  * one, with an optional port. No scheme and no path, so it can only ever name
@@ -622,8 +631,25 @@ export const PVESETUP_STEPS = Object.freeze([
 // and rebuild a spawn grant without `spawn` and find it badly signed; so the
 // coordinator starts no tree on one, places no child there, and refuses the
 // setting by name, before anything is sent.
+//
+// v27, 10 Dec 2026: THE FLEET IN EVERY SIGNATURE (CONTRACT-T §15.10). One
+// coordinator may hold several fleets, each with boxes of its own, and a box
+// called `pi` may be in two of them: a signature made for `pi` in one fleet
+// held at `pi` in the other, because nothing in the bytes said which. So a
+// device that knows its fleet's id (`fleet` on GET /api/me) signs it too, in
+// intents and in delegations (`fleet` on a grant), and says so beside the
+// signature (`fleet` on POST /api/intent); without one the bytes are exactly
+// what they were (intent-signature.js). A config frame tells a box the id of
+// the fleet it is in (`fleet`, config-frame.js), so it can check against it.
+// A box under 27 rebuilds a signature without the fleet and finds it badly
+// signed, so the coordinator never sends it one made with the fleet, never
+// carries it a grant that names one, and never tells it the id. No verb or
+// parameter changes.
 /** @type {number} */
-export const PROTOCOL_VERSION = 26;
+export const PROTOCOL_VERSION = 27;
+
+/** The first protocol whose boxes check a signature or a grant made for their fleet, and are told it. */
+export const FLEET_PROTOCOL = 27;
 
 /**
  * The GitHub images each runner platform may run on, newest first, and the

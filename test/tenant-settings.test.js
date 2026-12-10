@@ -187,6 +187,30 @@ test('with one fleet the deployment\'s settings are read as they always were, an
   assert.equal(s.rows.has('settings'), false, 'a fleet with one deployment wrote settings of its own');
 });
 
+test('GET /api/me names the fleet a device signs for, where the fleet has an id, and none where it has none', async () => {
+  // Protocol 27: a device signs the fleet's id beside a box's name, so two
+  // fleets' boxes called the same take each other's signatures for nothing.
+  // The id is the directory's, never the request's, and in single mode there
+  // is none to give (C-5).
+  const d = await deployment();
+  const eli = await d.signIn(LEGACY, 'eli@a.test');
+  const yumi = await d.signIn(d.YUMI, 'yumi@b.test');
+  const legacyMe = (await d.call(LEGACY, '/api/me', { token: eli.token })).body;
+  const yumiMe = (await d.call(d.YUMI, '/api/me', { token: yumi.token })).body;
+  assert.deepEqual(yumiMe.fleet, { id: d.yumi.id, slug: 'yumi', origin: `https://${d.YUMI}` });
+  assert.equal(legacyMe.fleet.slug, 'bbb');
+  assert.match(legacyMe.fleet.id, /^[a-z0-9]{20}$/);
+  assert.notEqual(legacyMe.fleet.id, yumiMe.fleet.id);
+
+  const s = state();
+  const f = new Fleet(/** @type {any} */ (s), /** @type {any} */ ({ FLEETWRIGHT_AUTH_ALLOW: '@env.test' }));
+  await settle();
+  const { token } = await f.core.clients.issue('phone (nina@env.test)', { email: 'nina@env.test' });
+  const single = /** @type {any} */ (await (await f.fetch(new Request('https://fleet.example/api/me', { headers: { authorization: `Bearer ${token}` } }))).json());
+  assert.equal(single.ok, true);
+  assert.equal('fleet' in single, false, 'a fleet with no id was given one');
+});
+
 test('the push relay is told which fleet a notification is for, on a coordinator that holds several, and not otherwise', async () => {
   const d = await deployment();
   await d.signIn(d.YUMI, 'yumi@b.test');

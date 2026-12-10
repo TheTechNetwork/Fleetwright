@@ -27,7 +27,7 @@
 // small — a host that cannot reach the coordinator cannot renew, and a host in
 // that state cannot be asked to do anything either.
 
-import { PROTOCOL_VERSION, PROTOCOL_MIN } from './intents.js';
+import { PROTOCOL_VERSION, PROTOCOL_MIN, FLEET_ID_RE } from './intents.js';
 
 /**
  * The fixed set. Each entry says what a value must look like; anything that
@@ -77,6 +77,25 @@ export const CONFIG_KEYS = Object.freeze({
     secret: false,
     what: 'the GitHub repository whose workflows `provision` dispatches, as owner/repo',
     shape: /^[A-Za-z0-9._-]{1,80}\/[A-Za-z0-9._-]{1,80}$/,
+  },
+  // WHICH FLEET THIS BOX IS IN (protocol 27): the id a person's device signs
+  // beside the box's name (intent-signature.js), so a signature made for
+  // `pi` in one fleet does not hold at a `pi` in another. Told by the
+  // coordinator holding several fleets, and only to a box at 27 or above
+  // (core.js, #tellFleet); a box from before would drop it with a warning
+  // every connect. Not a secret: every device in the fleet reads it from
+  // GET /api/me.
+  //
+  // THE COORDINATOR'S WORD, AND THE BOX KEEPS THE FIRST ONE IT HEARS. A
+  // coordinator could name another fleet to make a box take that fleet's
+  // signatures; that is why a box pins the first id it is told and refuses a
+  // different one after (the host's half, protocol 27). Shaped exactly, so a
+  // value that is not an id is dropped here and never pinned.
+  fleet: {
+    max: 20,
+    secret: false,
+    what: 'the id of the fleet this box is in, which devices sign beside its name',
+    shape: FLEET_ID_RE,
   },
 });
 
