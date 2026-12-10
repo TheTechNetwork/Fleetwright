@@ -1,0 +1,103 @@
+// The one way a rate-limit key is spelled, and the limits the Worker keeps in
+// front of the object.
+//
+// EVERY BUCKET BELONGS TO A FLEET. A coordinator that holds more than one
+// fleet shares each rate-limit binding between them, and a binding counts by
+// key and nothing else: `signin:<address>` is one bucket for every fleet on
+// the deployment, so ten failed sign-ins to one fleet from a café's address
+// lock everybody at that address out of every other fleet for a minute, and
+// the decision model's thirty a minute is spent by whichever fleet asks
+// first. With the fleet first in the key a fleet can exhaust only its own
+// allowance. The address, the host or the person stays where it was, after
+// it.
+//
+// THROWS WITHOUT A FLEET, rather than falling back to anything. A key built
+// with the fleet dropped is the shared bucket again under a new spelling, and
+// it would pass every test that only uses one fleet. A throw here is a 500 on
+// the request that lost its fleet, which is loud and is reported; the shared
+// bucket is silent until somebody is locked out by a stranger.
+//
+// ONE FLEET TODAY. A deployment that is not split into fleets — production
+// until it is, and every fork — passes SINGLE_FLEET, so `signin:<address>`
+// became `single:signin:<address>` and every bucket counts exactly as before.
+// A real fleet id is twenty characters of [a-z0-9], so the constant can never
+// be one.
+//
+// THE WORKER'S LIMITS LIVE HERE TOO, and not beside its routes in worker.js,
+// because worker.js may export nothing but its handler and its Durable Object
+// (workerd reads every other export as a binding; test/openapi.test.js holds
+// it), and the test that hands these limits two fleets has to reach them.
+//
+// test/limit-keys.test.js holds every rate limit under worker/src to this.
+
+/** The fleet of a deployment that has only one. Never a real fleet id: those are twenty characters. */
+export const SINGLE_FLEET = 'single';
+
+/**
+ * The key for one bucket: the fleet, what is being limited, and whose.
+ *
+ * @param {string} fleet the fleet the request is for; required
+ * @param {string} kind what is limited (`signin`, `register`, `decide`)
+ * @param {string} part who or what within the fleet (an address, or `all`)
+ */
+export function limitKey(fleet, kind, part) {
+  if (typeof fleet !== 'string' || !fleet) {
+    throw new Error(`a rate-limit key for ${kind} was built with no fleet, which would be one bucket for every fleet`);
+  }
+  return `${fleet}:${kind}:${part}`;
+}
+
+const TOO_MANY_SIGN_INS = { ok: false, error: { code: 'rate_limited' }, text: 'Too many sign-in attempts. Try again in a minute.' };
+
+/**
+ * The anonymous POSTs that cost real work, each with the bucket it spends
+ * and what a caller over it is told. Ten a minute per address per fleet,
+ * from SIGNIN_RATE_LIMIT in the wrangler configs.
+ *
+ * @type {Map<string, { kind: string, refusal: unknown }>}
+ */
+const ANONYMOUS = new Map(Object.entries({
+  // Signing in cannot require being signed in, so this is the one
+  // unauthenticated route that does real work for an anonymous caller: a
+  // key-set fetch, a signature verification, and on success a stored
+  // client record.
+  '/api/session': { kind: 'signin', refusal: TOO_MANY_SIGN_INS },
+  // The MCP sign-in does the same expensive work /api/session does, so it
+  // spends the SAME bucket: an address gets ten of either, not ten of each.
+  '/oauth/authorize': { kind: 'signin', refusal: TOO_MANY_SIGN_INS },
+  // REGISTRATION TOO, under its own key in the same terms. It needs no
+  // credential and every one is a row in one shared registry and a storage
+  // write, and a flood of them is what used to push the clients people were
+  // signing in with out of it (src/mcp/oauth.js). A client registers once
+  // when it is set up, so ten a minute per address is far past what
+  // anything real does. Its refusal is OAuth's shape, because what reads it
+  // is an OAuth client.
+  '/oauth/register': {
+    kind: 'register',
+    refusal: { error: 'temporarily_unavailable', error_description: 'Too many registrations from this address. Try again in a minute.' },
+  },
+}));
+
+/**
+ * Spend one of this address's allowance in this fleet, for the routes above.
+ *
+ * BOUNDED IN THE WORKER rather than in the object, so a flood never reaches
+ * the object that holds the fleet. No binding means a config that declares
+ * none, where there is nothing to spend.
+ *
+ * @param {Request} request
+ * @param {{ SIGNIN_RATE_LIMIT?: { limit: (o: { key: string }) => Promise<{ success: boolean }> } }} env
+ * @param {string} fleet
+ * @returns {Promise<Response|null>} the 429 to answer, or null to carry on
+ */
+export async function overLimit(request, env, fleet) {
+  const route = request.method === 'POST' ? ANONYMOUS.get(new URL(request.url).pathname) : undefined;
+  if (!route || !env.SIGNIN_RATE_LIMIT) return null;
+  const address = request.headers.get('cf-connecting-ip') || 'unknown';
+  const { success } = await env.SIGNIN_RATE_LIMIT.limit({ key: limitKey(fleet, route.kind, address) });
+  if (success) return null;
+  return new Response(JSON.stringify(route.refusal), {
+    status: 429,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}

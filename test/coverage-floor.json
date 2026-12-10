@@ -129,6 +129,7 @@
   "tools/store-listing.mjs": 96,
   "worker/src/demo.js": 94,
   "worker/src/fleet-do.js": 73,
+  "worker/src/limit-key.js": 100,
   "worker/src/minter.js": 93,
   "worker/src/pages.js": 100,
   "worker/src/sentry.js": 100,

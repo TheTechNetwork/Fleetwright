@@ -21,6 +21,7 @@ import { sentryOptions } from './sentry.js';
 import { PRIVACY, NOT_FRAMED } from './pages.js';
 import { SPEC_ORIGIN } from '../../src/fleet/coordinator/spec.js';
 import { normaliseOrigin } from '../../src/fleet/coordinator/oauth.js';
+import { overLimit, SINGLE_FLEET } from './limit-key.js';
 
 // THE DURABLE OBJECT REPORTS TOO, and it is where the interesting failures
 // live: the socket handling, the intent routing, the storage. An unhandled
@@ -148,8 +149,9 @@ const handler = {
   /**
    * @param {Request} request
    * @param {{ FLEET: DurableObjectNamespace, FLEETWRIGHT_API_TOKEN?: string, FLEETWRIGHT_DOCS_URL?: string, FLEETWRIGHT_INSTALL_URL?: string, FLEETWRIGHT_PUBLIC_ORIGIN?: string, SIGNIN_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> } }} env
+   * @param {string} fleet which fleet the request is for: the first part of every rate-limit key (limit-key.js)
    */
-  async fetch(request, env) {
+  async fetch(request, env, fleet) {
     const url = new URL(request.url);
 
     // Liveness only, and the one deliberately unauthenticated surface (§5). It
@@ -401,28 +403,12 @@ curl -fsSL '${target}' | sh
     // test/worker-routes.test.js walks both.
     if (isMcpPath(url.pathname)) {
       // The sign-in POST does the same expensive anonymous work /api/session
-      // does — a key-set fetch and a signature verification — so it gets the
-      // same bucket. The rest are cheap and carry no secret.
-      if (url.pathname === '/oauth/authorize' && request.method === 'POST' && env.SIGNIN_RATE_LIMIT) {
-        const key = `signin:${request.headers.get('cf-connecting-ip') || 'unknown'}`;
-        const { success } = await env.SIGNIN_RATE_LIMIT.limit({ key });
-        if (!success) {
-          return json({ ok: false, error: { code: 'rate_limited' }, text: 'Too many sign-in attempts. Try again in a minute.' }, 429);
-        }
-      }
-      // REGISTRATION TOO, under its own key in the same bucket's terms. It
-      // needs no credential and every one is a row in one shared registry and
-      // a storage write, and a flood of them is what used to push the
-      // clients people were signing in with out of it (src/mcp/oauth.js). A
-      // client registers once when it is set up, so ten a minute per address
-      // is far past what anything real does.
-      if (url.pathname === '/oauth/register' && request.method === 'POST' && env.SIGNIN_RATE_LIMIT) {
-        const key = `register:${request.headers.get('cf-connecting-ip') || 'unknown'}`;
-        const { success } = await env.SIGNIN_RATE_LIMIT.limit({ key });
-        if (!success) {
-          return json({ error: 'temporarily_unavailable', error_description: 'Too many registrations from this address. Try again in a minute.' }, 429);
-        }
-      }
+      // does, and registration writes a row for anybody who asks, so both are
+      // limited per address before the object, in this fleet's buckets
+      // (limit-key.js says which and why). The rest are cheap and carry no
+      // secret.
+      const refused = await overLimit(request, env, fleet);
+      if (refused) return refused;
       return callFleet(env, request);
     }
 
@@ -514,16 +500,8 @@ curl -fsSL '${target}' | sh
     // for an anonymous caller — a key-set fetch, a signature verification, and
     // on success a stored client record.
     if (url.pathname === '/api/session' && request.method === 'POST') {
-      if (env.SIGNIN_RATE_LIMIT) {
-        const key = `signin:${request.headers.get('cf-connecting-ip') || 'unknown'}`;
-        const { success } = await env.SIGNIN_RATE_LIMIT.limit({ key });
-        if (!success) {
-          return json(
-            { ok: false, error: { code: 'rate_limited' }, text: 'Too many sign-in attempts. Try again in a minute.' },
-            429,
-          );
-        }
-      }
+      const refused = await overLimit(request, env, fleet);
+      if (refused) return refused;
       return callFleet(env, request);
     }
 
@@ -625,7 +603,11 @@ const guarded = {
     // is exactly the class that must not be aliased. Hosts still read old
     // names (src/fleet/legacy-names.js); a Worker does not.
     try {
-      return await handler.fetch(request, env, ctx);
+      // ONE FLEET PER DEPLOYMENT TODAY, named here and nowhere below, so the
+      // routes cannot build a rate-limit key without one (limit-key.js). A
+      // deployment holding several decides which from the request, here,
+      // before anything else runs.
+      return await handler.fetch(request, env, SINGLE_FLEET);
     } catch (e) {
       const message = String(/** @type {any} */ (e)?.message || e);
       console.error(`worker: unhandled on ${new URL(request.url).pathname}: ${message}`);

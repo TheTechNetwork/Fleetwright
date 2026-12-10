@@ -28,6 +28,7 @@ import { RunnerTickets } from '../../src/fleet/coordinator/runner-tickets.js';
 import { MEMBERS_PREFIX, membersRoute } from '../../src/fleet/coordinator/org-members.js';
 import { TASKS_PREFIX, tasksRoute } from '../../src/fleet/coordinator/org-tasks.js';
 import { routingRoute } from '../../src/fleet/coordinator/org-routing.js';
+import { limitKey, SINGLE_FLEET } from './limit-key.js';
 import { spawningRoute } from '../../src/fleet/coordinator/org-spawning.js';
 import { SPEND_PREFIX, APPROVALS_PREFIX, budgetsRoute } from '../../src/fleet/coordinator/org-budgets.js';
 import { CUSTODY_PREFIX } from '../../src/fleet/coordinator/org-custody.js';
@@ -113,6 +114,15 @@ export class Fleet {
     // blanked.
     this.state = state;
     this.env = env;
+    // WHICH FLEET THIS OBJECT HOLDS, and so the first part of every
+    // rate-limit key it spends (limit-key.js). The bindings are shared by
+    // every object on the deployment and count by key alone, so a key
+    // without this is one allowance for every fleet. One fleet per
+    // deployment today, so it is the constant; read at each call rather
+    // than captured, because an object that holds one of several fleets
+    // will learn which from the Worker's first request, after this has run.
+    /** @type {string} */
+    this.fleet = SINGLE_FLEET;
     const logger = {
       info: (/** @type {any[]} */ ...a) => console.log(...a),
       warn: (/** @type {any[]} */ ...a) => console.warn(...a),
@@ -195,7 +205,7 @@ export class Fleet {
         env.FLEETWRIGHT_DECIDE === '1' && env.AI && env.DECIDE_RATE_LIMIT
           ? {
               ask: (/** @type {string} */ state) => this.#askModel(decideRequest(state)),
-              rateLimit: async () => (await /** @type {any} */ (env.DECIDE_RATE_LIMIT).limit({ key: 'decide' }))?.success === true,
+              rateLimit: async () => (await /** @type {any} */ (env.DECIDE_RATE_LIMIT).limit({ key: limitKey(this.fleet, 'decide', 'all') }))?.success === true,
               budget: env.DECIDE_NEURONS_PER_DAY,
             }
           : null,
