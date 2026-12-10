@@ -298,9 +298,25 @@ until `FLEETWRIGHT_PUSH` is set:
 3. push-apn-relay over HTTPS, with `FLEETWRIGHT_PUSH_RELAY_URL`, `_SENDER` and
    `_SECRET`.
 
-**The way back is one block.** For a week after the move our coordinator is
-deployed with the binding and its own credentials both, and sends through the
-binding. Deleting the lines between the `push-apn-relay binding` markers in
+**What the relay refuses is not lost while there is another way.** For a
+week after the move our coordinator is deployed with the binding and its own
+credentials both, and sends through the binding. Anything the relay refuses
+for a reason other than its cap (unauthorised, no APNs key for the app, a
+failure, a relay that cannot be reached) is sent with the coordinator's own
+credentials instead, and the log says so. Over its cap is waited out. With no
+credentials of its own left, a refusal is said in the log with its code, and
+a test notification from a phone says the relay refused it and why rather
+than that nothing is configured.
+
+**Pages, and a phone the relay would refuse.** The relay takes at most 100
+notifications, or 64 KiB, in a request and refuses a larger one whole, and a
+fleet holds up to 150 phones, so the coordinator sends in pages. One item the
+relay would refuse would refuse its whole page, so a phone whose token is
+over the relay's 400 characters, or whose payload is over Apple's 4,096
+bytes, is left out and said in the log, without its token, and the rest go.
+A fleet stores no token over 400 characters in the first place.
+
+**The way back is one block.** Deleting the lines between the `push-apn-relay binding` markers in
 `wrangler.production.toml` and deploying sends with its own credentials again.
 The deploy does the same by itself when push-apn-relay is not in the account,
 because a service binding to a Worker that does not exist fails the whole
@@ -308,6 +324,26 @@ deploy: it asks Cloudflare first, and deploys without the binding, with a
 warning, when the answer is no or it cannot tell. After the week the owner
 deletes the coordinator's push credentials ([`ci.md`](./ci.md)), and step 2 is
 empty for ours.
+
+**The order of the move**, each step the owner's:
+
+1. push-apn-relay is deployed from its own repository, by the owner.
+2. This repository's coordinator and sign-in relay are deployed. The
+   coordinator binds to push-apn-relay; the old relay keeps delivering
+   `/relay/v1/push` exactly as before, because `FLEETWRIGHT_RELAY_FORWARD_PUSH`
+   is not set, and offers the export for an hour once the owner opens it.
+3. The import, `scripts/relay-import.mjs`, copies each fleet's id, its
+   secret's hash and two dates to push-apn-relay.
+4. The import again, just before the next step, which copies any fleet
+   registered since the first run and leaves the rest as they are.
+5. The owner sets the repository variable `FLEETWRIGHT_RELAY_FORWARD_PUSH=1`
+   and deploys: from then on the old relay hands push on to push-apn-relay and
+   registers no fleet for push alone.
+
+Until step 5 nothing about push changes for a fleet registered on the old
+address, and a coordinator with only the old names keeps speaking the old
+relay's own words in both states, so it is never refused for a registration
+that has not been copied yet.
 
 **A self-hosted coordinator** registers a sender once,
 
@@ -331,21 +367,27 @@ whose answer is `{ "ok": true, "sender": …, "secret": … }`: the sender is
 `https://push.consultinc.group`. push-apn-relay has a command for this as
 well, `push-apn-relay sender register`, but it is in that private repository
 and nobody outside can run it. **One registered before 10 December 2026** registers nothing:
-its `FLEETWRIGHT_RELAY_FLEET` and `_SECRET` were copied to push-apn-relay as a
-sender with the same secret's hash, and are read for push when the new names
-are not set. It sets one line and keeps the rest:
+its `FLEETWRIGHT_RELAY_FLEET` and `_SECRET` are copied to push-apn-relay as a
+sender with the same secret's hash by the import above, and are read for
+push when the new names are not set. Once the import has run, it sets one
+line and keeps the rest:
 
 ```sh
 FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group
 ```
 
-Not `FLEETWRIGHT_RELAY_URL`, which is the sign-in relay's address as well. One
-that changes nothing keeps working until the old address is retired: its
-notifications go to `<FLEETWRIGHT_RELAY_URL>/relay/v1/push` as before, and the
-old relay hands them on to push-apn-relay, Authorization and all, rather than
-redirecting, because a redirect would drop it. A coordinator from before
-Round A posts the old request there, and that is translated into the contract's
-on the way, by the same functions, so its phones get the same notification.
+Not `FLEETWRIGHT_RELAY_URL`, which is the sign-in relay's address as well. The
+sender and its secret are read as a pair: the new names when either is set,
+the old ones otherwise, and half a new pair, or a `FLEETWRIGHT_PUSH_RELAY_URL`
+that is not an https origin, is said in the log and sends nowhere. One that
+changes nothing keeps working until the old address is retired: its
+notifications go to `<FLEETWRIGHT_RELAY_URL>/relay/v1/push` as before, in the
+old relay's own words, and the old relay delivers them itself until step 5 and
+hands them on to push-apn-relay after it, Authorization and all, rather than
+redirecting, because a redirect would drop it. What it hands on is translated
+into the contract's request by the same functions, so its phones get the same
+notification, and a refusal comes back with the relay's words in `text`, where
+a coordinator from before Round A reads them.
 
 **Two repositories, one contract.** push-apn-relay publishes the contract, and
 a pull request updates the copy here, `contracts/push-apn-relay/v1.json`, with

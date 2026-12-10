@@ -56,9 +56,9 @@ secret and its counters.
 | **Where each promise is kept is in a private repository, so the promises are no longer checkable by reading code.** Until now [Where each promise is kept](#where-each-promise-is-kept) pointed at files anybody could read. For push-apn-relay it points at its `TERMS.md`, which maps each promise to the file and test there that keeps it, and nobody outside can read either. What is still checkable here is what this side sends: the contract, the requests, and that the sealing happens before they leave | push-apn-relay is private. Said plainly rather than left for somebody to discover |
 | **The relay may be told a `scope`.** A sender may name one, a string of at most 64 letters, digits, `-` and `_`, used only as a counter key so that one party behind a sender cannot use up its cap. Our coordinator will send a tenant id there when tenants exist (CONTRACT-T, Round B), which is an identifier and not a name or an address. Today it sends none | Per-tenant caps on the one sender our coordinator is |
 | **Our coordinator is a sender with no secret.** It reaches push-apn-relay through a Cloudflare service binding whose configuration names it, which only somebody who can deploy our coordinator can set. Every other coordinator is a sender with a secret, over HTTPS, as a fleet was | Both are ours, in one Cloudflare account |
-| **`fleet.thetech.network/relay/v1/push` and `/activity` are handed on, then gone.** A coordinator that registered there keeps posting there, and the old relay translates what it posts into push-apn-relay's contract and forwards it with the fleet's own Authorization, unread, until the old address is retired (CONTRACT-T §5). Proxied rather than redirected, because a redirect drops Authorization. The fleets' registrations, each an id, a secret's hash and two dates, are copied to push-apn-relay once (`scripts/relay-import.mjs`), so a self-hoster keeps `FLEETWRIGHT_RELAY_FLEET` and `FLEETWRIGHT_RELAY_SECRET` and changes only the address. The old relay's own rows do not follow it, and a fleet that only sent notifications is forgotten there after 180 days unused | Moving the relay must not stop anybody's notifications without a word |
+| **`fleet.thetech.network/relay/v1/push` and `/activity` are handed on, then gone.** A coordinator that registered there keeps posting there. The old relay keeps delivering it itself, as before, until the fleets' registrations, each an id, a secret's hash and two dates, have been copied to push-apn-relay by an import the owner runs (`scripts/relay-import.mjs`), and runs again just before the next step for any fleet registered in between. Then the owner switches the old relay's forwarding on, and it translates what is posted into push-apn-relay's contract and forwards it with the fleet's own Authorization, unread, until the old address is retired (CONTRACT-T §5). Proxied rather than redirected, because a redirect drops Authorization. So a self-hoster keeps `FLEETWRIGHT_RELAY_FLEET` and `FLEETWRIGHT_RELAY_SECRET` and changes only the address. The export the import reads gives only those hashes and dates, only to the owner's key, and closes itself an hour after it is opened. The old relay's own rows do not follow it, and a fleet that only sent notifications is forgotten there after 180 days unused | Moving the relay must not stop anybody's notifications without a word |
 | **A device token is not bound to a fleet, and now not to an app either, at the relay.** A sender for one app that names another app is refused by the relay, and a token of another app's under this app's topic is refused by Apple. [The section below](#a-device-token-is-not-bound-to-a-fleet) says the rest | The relay serves more than one app |
-| **The OAuth callback relay stays here**, keeps its address and its rows, and holds the App's client secret and no push credential at all | It uses our GitHub App, not push |
+| **The OAuth callback relay stays here**, keeps its address and its rows, and holds the App's client secret. It holds our APNs key and Firebase account as well until the owner deletes them from it (the last step in [`ci.md`](./ci.md), "The push credentials leave this repository"), and [`security.md`](./security.md) §4.10 applies to it in full until then | It uses our GitHub App, not push |
 
 ## Why they exist at all
 
@@ -380,8 +380,10 @@ replaces it.
 
 - **A Worker of its own** (`worker/wrangler.relay.toml`), like the minter:
   our APNs key, our Firebase service account and the App's client secret, and
-  one route, `<the fleet's hostname>/relay/*`. Since 10 December 2026 it holds
-  only the App's client secret, and hands the push paths on. Deployed only when the
+  one route, `<the fleet's hostname>/relay/*`. It hands the push paths on to
+  push-apn-relay once the owner switches its forwarding on, after the import,
+  and holds only the App's client secret once the owner has deleted the push
+  credentials from it, which is the last step of the move. Deployed only when the
   repository variable `FLEETWRIGHT_RELAY` is `1`, so a fork does not start
   delivering to our apps with credentials it copied.
 - **What it keeps** is one Durable Object's rows: per fleet, a hash of its
@@ -465,15 +467,17 @@ push half is one call of push-apn-relay's public contract, and anybody can
 make it without this repository ([`push.md`](./push.md), "Through
 push-apn-relay").
 
-A fleet registered before 10 December 2026 registers nothing again: its
-`FLEETWRIGHT_RELAY_FLEET` and `_SECRET` are a sender of push-apn-relay's, and
-it sets `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group` and
-changes nothing else ([`push.md`](./push.md), "Through push-apn-relay").
+A fleet registered before 10 December 2026 registers nothing again: once the
+import has copied its `FLEETWRIGHT_RELAY_FLEET` and `_SECRET` to push-apn-relay
+as a sender, it can set `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group`
+and change nothing else, and until the old address is retired it can change
+nothing at all ([`push.md`](./push.md), "The order of the move").
 
 A coordinator with credentials of its own sends with them rather than through
 the relay over HTTPS. Ours is the exception, since 10 December 2026: it sends
-through push-apn-relay's binding first and keeps its own credentials only as
-the way back, for a week ([`push.md`](./push.md)).
+through push-apn-relay's binding first, and for a week keeps its own
+credentials as the way back and for anything the relay refuses other than its
+cap ([`push.md`](./push.md)).
 
 ### What is not done, and what is not proven
 

@@ -462,14 +462,17 @@ account of yours. Your coordinator builds each notification and seals it to a
 phone that registered a key before it leaves, so the relay forwards
 ciphertext and adds only the token, the topic and its credentials.
 
-**Registered before 10 December 2026?** Then your fleet id and secret were
-copied to push-apn-relay as a sender, and you change one line:
-`FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group`, keeping
+**Registered before 10 December 2026?** Then you need register nothing. Your
+fleet id and secret are copied to push-apn-relay as a sender, by a one-time
+import the operator runs before the old relay starts forwarding
+([`push.md`](./push.md), "The order of the move"). After that you can change
+one line: `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group`, keeping
 `FLEETWRIGHT_RELAY_FLEET` and `FLEETWRIGHT_RELAY_SECRET` as they are, since
 they are read for push when the new names are not set. Leave
 `FLEETWRIGHT_RELAY_URL` where it is: it is the sign-in relay's address too.
-Change nothing at all and it keeps working until the old address is retired,
-because the old relay hands what you post there on to push-apn-relay.
+Change nothing at all and it keeps working until the old address is retired:
+the old relay delivers what you post there as before, and once the import is
+done and its forwarding is on, hands it on to push-apn-relay.
 
 It carries the real payload — a contentless wake was the first design and it is
 useless, because the whole point is answering from a lock screen and a wake

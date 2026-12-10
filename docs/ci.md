@@ -594,10 +594,16 @@ deploying this workflow does not start finishing sign-ins for our App with a
 secret it copied. **One manual step:** add
 `https://<the coordinator's hostname>/relay/v1/github/callback` to the GitHub
 App's callback URLs before the first sign-in goes through the relay. It was
-also the push relay until 10 December 2026 and was given the push
-credentials; it reads none of them now, and deleting them from that Worker
+also the push relay, and stays it until the owner sets the repository
+variable **`FLEETWRIGHT_RELAY_FORWARD_PUSH`** to `1` after the import
+([`push.md`](./push.md), "The order of the move"): until then it delivers
+`/relay/v1/push` with the push credentials this step still syncs to it, and
+after it hands those paths on to push-apn-relay and reads the credentials no
+more. Deleting them from that Worker
 (`npx wrangler secret delete … --config wrangler.relay.toml`) is part of the
-step below.
+step below. The one-time export the import reads is opened by hand with two
+secrets on it, `RELAY_EXPORT_KEY` and `RELAY_EXPORT_OPENED_AT` (`date
++%s000`), and closes itself an hour later.
 
 **The push relay is push-apn-relay**, deployed from its own repository
 (`TheTechNetwork/push-apn-relay`) by a run the owner starts by hand and

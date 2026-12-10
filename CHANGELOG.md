@@ -21,9 +21,11 @@ when that version is cut.
   and the fleet sends it each notification already written and, where your
   phone has a key, already sealed, so nothing changes on a phone and the
   relay still cannot read what it forwards. **Running your own
-  coordinator?** Registered with the relay before: add
+  coordinator?** Registered with the relay before: nothing changes until
+  your registration is carried over, and the old address keeps delivering
+  until then; after it, add
   `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group` and keep the
-  rest; your registration was carried over. New: `node
+  rest. New: `node
   scripts/relay-register.mjs` prints the three values to set. What the relay
   keeps is unchanged and still written down in `docs/relay-terms.md`.
 
