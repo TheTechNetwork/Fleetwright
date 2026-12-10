@@ -147,7 +147,7 @@ enum IntentSigning {
 ///
 /// A GRANT TO `*` WHILE SOME BOX IS OLDER IS MADE BOTH WAYS (`forms`): with
 /// the fleet, for the boxes that check it, and without, for the ones below
-/// 27. One made only without was refused by every box pinned to the fleet,
+/// 27; and so is one made while the phone does not know what the boxes speak. One made only without was refused by every box pinned to the fleet,
 /// which takes no grant for every box that names no fleet (host
 /// intent-keys.js, FLEETWRIGHT_FLEET_SIGNATURES); the coordinator keeps both
 /// and carries each to the boxes that read it (delegations.js `cover`). A
@@ -185,11 +185,18 @@ enum SigningFleet {
 
     /// The fleets a grant to every box is made for, one grant each: the
     /// fleet alone when every box is at 27 or above; the fleet and nil (v1)
-    /// when any is older or has not said; nil alone with no id or no answer
-    /// about the boxes. The same on Android (SigningFleet.forms).
+    /// when any is older or has not said, or when the boxes are not known (no
+    /// list, or one older than ten minutes); nil alone with no id. The same
+    /// on Android (SigningFleet.forms).
+    ///
+    /// NOT KNOWING THE BOXES IS BOTH WAYS, NOT V1 ALONE. A grant made before
+    /// any box was listed, or while /api/hosts did not answer, was made only
+    /// without the fleet, and a month's grant made so was refused by every
+    /// box pinned to the fleet until it was allowed again. Both ways, each
+    /// box is carried the one it reads, whatever the list turns out to say.
     static func forms(fleet: String?, boxes: [Int?]) -> [String?] {
-        guard isFleetId(fleet), !boxes.isEmpty else { return [nil] }
-        if boxes.allSatisfy({ ($0 ?? 0) >= firstProtocol }) { return [fleet] }
+        guard isFleetId(fleet) else { return [nil] }
+        if !boxes.isEmpty, boxes.allSatisfy({ ($0 ?? 0) >= firstProtocol }) { return [fleet] }
         return [fleet, nil]
     }
 

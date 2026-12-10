@@ -184,6 +184,8 @@ final class IntentSigningTests: XCTestCase {
         XCTAssertFalse(SigningFleet.knowsBoxes(at: here))
         XCTAssertEqual(SigningFleet.speaks(["*"], at: here), [], "a list older than ten minutes was read as current")
         XCTAssertNil(SigningFleet.choose(fleet: "k3v9q2m7x4t8w1p6r5zc", boxes: SigningFleet.speaks(["pi"], at: here)))
+        XCTAssertEqual(SigningFleet.forms(fleet: "k3v9q2m7x4t8w1p6r5zc", boxes: SigningFleet.speaks(["*"], at: here)),
+                       ["k3v9q2m7x4t8w1p6r5zc", nil], "a grant to every box on an old list is made both ways")
         SigningFleet.heard(boxes: ["pi": 27], at: here)
         XCTAssertEqual(SigningFleet.speaks(["pi"], at: here), [27])
     }
@@ -198,9 +200,41 @@ final class IntentSigningTests: XCTestCase {
         XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [27, 26]), [fleet, nil])
         XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [27, nil]), [fleet, nil], "a box that has not said may be older")
         XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: [26]), [fleet, nil])
-        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: []), [nil], "no answer about the boxes is v1 alone")
+        // Not knowing the boxes: none listed yet, or /api/hosts not answering.
+        // Made v1 alone, a month's grant was refused by every pinned box.
+        XCTAssertEqual(SigningFleet.forms(fleet: fleet, boxes: []), [fleet, nil], "no answer about the boxes is both ways")
         XCTAssertEqual(SigningFleet.forms(fleet: nil, boxes: [27]), [nil], "no fleet, no v2: C-5")
         XCTAssertEqual(SigningFleet.forms(fleet: "bbb", boxes: [27]), [nil])
+    }
+
+    /// A GRANT THAT STANDS ON ITS OWN IS KEPT BEFORE THE OTHER WAY OF IT
+    /// (Fleet.keepAskedFirst, for Allow for a day or a week and machines kept
+    /// ready). With room for one more, the one made without the fleet was
+    /// kept first and the one asked for refused as too many. The same lines
+    /// on Android.
+    func testAGrantAskedForIsKeptBeforeTheOtherWayAndStandsWithoutIt() async throws {
+        let asked: [String: Any] = ["grant": ["id": "mcp-grant-v2", "fleet": "k3v9q2m7x4t8w1p6r5zc"]]
+        let other: [String: Any] = ["grant": ["id": "mcp-grant-v1"]]
+        let full = Fleet.Reply(ok: false, text: "You keep 8 delegations already. Revoke one you no longer need first.", sessions: nil)
+        let id = { (d: [String: Any]) in (d["grant"] as? [String: Any])?["id"] as? String ?? "" }
+
+        // Room for one: the fleet keeps the first it is sent and refuses the rest.
+        var sent: [String] = []
+        let said = try await Fleet.keepAskedFirst([asked], beside: [other]) { d in
+            sent.append(id(d))
+            return sent.count == 1 ? Fleet.Reply(ok: true, text: "Kept.", sessions: nil) : full
+        }
+        XCTAssertEqual(sent, ["mcp-grant-v2", "mcp-grant-v1"], "the other way was kept ahead of the one asked for")
+        XCTAssertEqual(said?.ok, true, "the one asked for was refused for the room the other took")
+
+        // No room at all: the refusal is the answer, and nothing is kept beside it.
+        sent = []
+        let refused = try await Fleet.keepAskedFirst([asked], beside: [other]) { d in
+            sent.append(id(d))
+            return full
+        }
+        XCTAssertEqual(sent, ["mcp-grant-v2"])
+        XCTAssertEqual(refused?.text, full.text)
     }
 
     func testNamesItsKeyAsTheMinterFilesIt() throws {
