@@ -11,8 +11,10 @@
 //
 // THE PUSH RELAY is push-apn-relay, https://push.consultinc.group (--push to
 // name another address, --no-push to skip it). Registering there makes a
-// sender for the Fleetwright app, which is open to anybody and capped across
-// everybody, and prints the three values the coordinator sends with. It is
+// sender for the Fleetwright app and prints the three values the coordinator
+// sends with. Since 10 December 2026 the relay refuses it, `403
+// registration_closed`, until invites ship (docs/push.md), and this says so
+// and prints nothing, so the sign-in relay alone wants --no-push. It is
 // one call of push-apn-relay's contract, `POST /v1/senders`
 // (push-relay/contract/v1.json), the same call its own command makes
 // (push-relay/bin/push-apn-relay.mjs), so it needs nothing installed.
