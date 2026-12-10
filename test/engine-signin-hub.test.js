@@ -889,6 +889,27 @@ test('a record that does not read as one is cannot tell, never nobody: not repor
   assert.deepEqual([b.signins.report(), (await b.ask('status')).state], [[], 'none']);
 });
 
+test('a session finding its engine signed out changes nothing kept under a name that is not a member and an engine', (t) => {
+  // `ended` is the one way into the record that is not a request the sidecar
+  // checked: its names are a session's member and the engine its runner
+  // said. Held to the shape a request is (signinKey), whatever the file
+  // holds under another name, put there by an older release or by hand.
+  const b = box(t);
+  mkdirSync(b.cfg.stateDir, { recursive: true });
+  const signedIn = (/** @type {string} */ key) => {
+    const [member, engine] = key.split('/');
+    return [key, { member, engine, signedIn: { since: 1795000000000, who: null }, last: null, attempt: null }];
+  };
+  const odd = [['__proto__', 'codex'], ['Debbie', 'codex'], ['debbie', 'claude']];
+  const text = `${JSON.stringify({ v: 1, signins: Object.fromEntries([...odd.map((n) => n.join('/')), 'debbie/codex'].map(signedIn)) }, null, 2)}\n`;
+  writeFileSync(b.signins.file, text);
+  for (const [member, engine] of odd) assert.equal(b.signins.ended(member, engine), false, `${member}/${engine}`);
+  assert.equal(b.kept(), text, 'a name that is not one was written under');
+  // The record read and could be written: the one that is a member and an engine is ended.
+  assert.equal(b.signins.ended('debbie', 'codex'), true);
+  assert.deepEqual(b.signins.report().map((r) => [r.member, r.engine, r.state]), [['debbie', 'codex', 'ended']]);
+});
+
 // ── Somebody who is gone ────────────────────────────────────────────────────
 
 /**
