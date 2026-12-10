@@ -166,7 +166,7 @@ export async function answerMintRequest(ask, { appKey, clientId, owners, fleet =
  * @param {string} job
  * @returns {string[]}
  */
-function audienceOf(job) {
+export function audienceOf(job) {
   try {
     const aud = decodeJwt(job).aud;
     return Array.isArray(aud) ? aud.map(String) : typeof aud === 'string' ? [aud] : [];

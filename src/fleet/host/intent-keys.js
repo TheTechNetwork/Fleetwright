@@ -185,6 +185,13 @@ export class IntentKeys {
     this.counts = {
       signed: 0, delegated: 0, 'not-needed': 0, unsigned: 0, 'unknown-key': 0, 'bad-signature': 0, 'no-directory': 0, 'not-covered': 0, revoked: 0,
     };
+    /**
+     * WHICH BYTES THE SIGNATURES THAT HELD WERE MADE OVER (protocol 27): `v2`
+     * with this box's fleet, `v1` with none, as a phone from before 27 still
+     * signs. Counted apart from the verdicts, so an operator can see v1 still
+     * being used before anything stops taking it.
+     */
+    this.held = { v1: 0, v2: 0 };
   }
 
   /**
@@ -377,8 +384,14 @@ export class IntentKeys {
    * what is taken changes: the new list is the minter's or it is not used,
    * as every list is. Only the intent's final verdict is counted.
    *
+   * THE FLEET IS THIS BOX'S, pinned (fleet-pin.js): a signature or a grant
+   * is tried over the bytes with it, then without (intent-signature.js), so
+   * one made for a box of this name in another fleet holds as neither. Null,
+   * a box no coordinator has named a fleet to, tries the bytes without.
+   *
    * @param {{ actor?: string, id: string, issuedAt: number, params?: Record<string, unknown>, verb: string, sig?: string, kid?: string, delegation?: unknown }} intent
    * @param {string} host  this box's id
+   * @param {string|null} [fleet]  the fleet this box is pinned to
    * @returns {Promise<{ verdict: import('../protocol/intent-signature.js').Verdict | import('../protocol/intent-signature.js').DelegationVerdict, label?: string, gap?: string,
    *   askedAgain?: 'taken'|'failed'|'held', members?: string[] }>}
    *   `askedAgain`, for an unknown key: whether the box asked again and took a
@@ -386,12 +399,12 @@ export class IntentKeys {
    *   `members`, for a delegation that covers a start in everything but the
    *   member it names: the members the grant does name (checkDelegation)
    */
-  async check(intent, host) {
+  async check(intent, host, fleet = null) {
     const once = async () => {
       const fresh = this.current;
       return !intent.sig && intent.delegation
-        ? checkDelegation({ intent, delegation: intent.delegation, host, directory: fresh, revoked: this.revoked, now: this.now() })
-        : checkIntentSignature({ intent, sig: intent.sig, kid: intent.kid, host, directory: fresh });
+        ? checkDelegation({ intent, delegation: intent.delegation, host, directory: fresh, revoked: this.revoked, now: this.now(), fleet })
+        : checkIntentSignature({ intent, sig: intent.sig, kid: intent.kid, host, directory: fresh, fleet });
     };
     /** @type {any} */
     let r = await once();
@@ -401,6 +414,7 @@ export class IntentKeys {
       if (r.verdict === 'unknown-key') r = { ...r, askedAgain };
     }
     this.counts[/** @type {keyof IntentKeys['counts']} */ (r.verdict)] += 1;
+    if (r.held === 'v1' || r.held === 'v2') this.held[/** @type {'v1'|'v2'} */ (r.held)] += 1;
     return r;
   }
 
@@ -430,6 +444,8 @@ export class IntentKeys {
       keys: this.directory ? [...this.directory.values()].reduce((n, k) => n + k.length, 0) : null,
       keysAt: this.listAt,
       checked: { ...this.counts },
+      v1: this.held.v1,
+      v2: this.held.v2,
       ...(this.problem ? { problem: this.problem } : {}),
     };
   }
