@@ -1,0 +1,37 @@
+{
+  "about": "An iPhone with a key, asked a question: sealed, mutable-content, and the category in the clear for the buttons.",
+  "transport": "https",
+  "call": "POST /v1/push",
+  "headers": {
+    "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+    "content-type": "application/json"
+  },
+  "body": {
+    "app": "fleetwright",
+    "items": [
+      {
+        "platform": "ios",
+        "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "apns": {
+          "headers": {
+            "apns-push-type": "alert",
+            "apns-priority": "10",
+            "apns-expiration": "1796907600"
+          },
+          "payload": {
+            "aps": {
+              "alert": {
+                "title": "Fleetwright",
+                "body": "Something needs you. Open to see."
+              },
+              "sound": "default",
+              "mutable-content": 1,
+              "category": "answer.yesno"
+            },
+            "e": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        }
+      }
+    ]
+  }
+}

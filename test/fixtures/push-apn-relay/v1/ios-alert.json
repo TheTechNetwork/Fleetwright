@@ -1,0 +1,37 @@
+{
+  "about": "An iPhone with no sealing key: the alert in the clear, as Apple would be sent it anyway.",
+  "transport": "https",
+  "call": "POST /v1/push",
+  "headers": {
+    "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+    "content-type": "application/json"
+  },
+  "body": {
+    "app": "fleetwright",
+    "items": [
+      {
+        "platform": "ios",
+        "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "apns": {
+          "headers": {
+            "apns-push-type": "alert",
+            "apns-priority": "10",
+            "apns-expiration": "1796907600",
+            "apns-collapse-id": "build-server"
+          },
+          "payload": {
+            "aps": {
+              "alert": {
+                "title": "build-server",
+                "body": "Finished."
+              },
+              "sound": "default"
+            },
+            "name": "build-server",
+            "sentAt": "1796904000000"
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,7 +1,8 @@
-// The relays' Worker: push and the GitHub OAuth callback, for coordinators
-// that are not ours. What it answers and what it keeps is in
-// src/fleet/relay/relay.js and docs/relay-terms.md; this file is only the
-// Worker around it.
+// The sign-in relay's Worker (`fleetwright-auth` in the docs), for
+// coordinators that are not ours: the GitHub OAuth callback, and the old push
+// paths handed on to push-apn-relay until the old address is retired. What it
+// answers and what it keeps is in src/fleet/relay/relay.js and
+// docs/relay-terms.md; this file is only the Worker around it.
 //
 //   cd worker && npx wrangler deploy --config wrangler.relay.toml
 //
@@ -9,6 +10,8 @@
 // and the counters have one reader and one writer and a cap is exact. The
 // object keeps rows in its own storage and nothing else does: no KV, no
 // analytics binding, no queue, and observability off in wrangler.relay.toml.
+// A push handed on keeps nothing there either: it is translated and sent on,
+// and push-apn-relay counts it.
 
 import { RELAY_PREFIX, answerRelay, readBytes, tooBig } from '../../src/fleet/relay/relay.js';
 

@@ -215,8 +215,8 @@ jobs:
         working-directory: worker
         run: npx wrangler deploy --config wrangler.minter.toml --dry-run --outdir /tmp/minter-build
 
-      # THE RELAYS' WORKER, bundled on its own for the minter's reason: it
-      # holds our push credentials and the App's client secret.
+      # THE SIGN-IN RELAY'S WORKER, bundled on its own for the minter's
+      # reason: it holds the App's client secret.
       - name: Bundle the relays' Worker without deploying it
         working-directory: worker
         run: npx wrangler deploy --config wrangler.relay.toml --dry-run --outdir /tmp/relay-build
@@ -569,7 +569,30 @@ jobs:
           # trying to work out which config a deploy used.
           coordinator_vars=()
           [ -n "${signing_origin:-}" ] && coordinator_vars+=(--var "FLEETWRIGHT_SIGNING_ORIGIN:$signing_origin")
-          npx wrangler deploy --config "${WRANGLER_CONFIG:-wrangler.toml}" ${coordinator_vars[@]+"${coordinator_vars[@]}"}
+
+          # THE PUSH RELAY'S BINDING (wrangler.production.toml), only when
+          # push-apn-relay is there to bind to. A service binding to a script
+          # that does not exist fails the whole deploy, and push-apn-relay is
+          # deployed from its own repository, by hand, on its own day. So the
+          # account is asked first, and a coordinator deployed before the
+          # relay goes out without the lines between the markers and keeps
+          # sending with its own credentials (src/fleet/push.js,
+          # pusherFromEnv). A token that cannot list the account's Workers
+          # cannot tell, and gets the same: a deploy without the binding, said.
+          coordinator_config="${WRANGLER_CONFIG:-wrangler.toml}"
+          if grep -q '^# push-apn-relay binding: begin$' "$coordinator_config"; then
+            if curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+                "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts" \
+              | node -e 'let s="";process.stdin.on("data",(d)=>{s+=d}).on("end",()=>process.exit((JSON.parse(s).result??[]).some((w)=>w.id==="push-apn-relay")?0:1))'; then
+              echo "The coordinator sends notifications through push-apn-relay's binding."
+            else
+              sed '/^# push-apn-relay binding: begin$/,/^# push-apn-relay binding: end$/d' "$coordinator_config" > .wrangler.unbound.toml
+              coordinator_config=.wrangler.unbound.toml
+              echo "::warning::push-apn-relay was not found in this Cloudflare account, or this token cannot list its Workers, so the coordinator is deployed without its PUSH binding and sends notifications with its own credentials. See docs/push.md."
+            fi
+          fi
+          npx wrangler deploy --config "$coordinator_config" ${coordinator_vars[@]+"${coordinator_vars[@]}"}
+          rm -f .wrangler.unbound.toml
 
           # The demo and the product page, on their own script. Deployed after
           # the coordinator and in the same step on purpose: they are one
@@ -619,6 +642,12 @@ jobs:
           # they live in wrangler.production.toml as vars, and syncing them here
           # as well made a second home that the first one silently overwrote.
           FLEETWRIGHT_AUTH_ALLOW: ${{ vars.FLEETWRIGHT_AUTH_ALLOW }}
+          # THE PUSH CREDENTIALS, KEPT AS THE FALLBACK and no longer what sends:
+          # with the PUSH binding deployed, push-apn-relay does (push.js,
+          # pusherFromEnv). They stay for the week after the move, so a
+          # rollback is one deploy without the binding, and then the owner
+          # deletes the repository secrets, which makes these lines sync
+          # nothing (docs/ci.md).
           FLEETWRIGHT_FCM_SERVICE_ACCOUNT: ${{ secrets.FLEETWRIGHT_FCM_SERVICE_ACCOUNT }}
           FLEETWRIGHT_APNS_KEY: ${{ secrets.FLEETWRIGHT_APNS_KEY }}
           FLEETWRIGHT_APNS_KEY_ID: ${{ secrets.FLEETWRIGHT_APNS_KEY_ID }}
@@ -676,15 +705,19 @@ jobs:
             echo "Hosts need none of it: they enrol with a pin and authenticate by signature."
           fi
 
-      # THE RELAYS, for coordinators that are not ours (docs/relay-terms.md,
-      # worker/wrangler.relay.toml). Off unless the repository variable
-      # FLEETWRIGHT_RELAY is 1: a fork deploying this workflow must not start
-      # delivering to our apps with credentials it copied, which is the same
-      # reason FLEETWRIGHT_PUSH is a switch and not a side effect.
+      # THE SIGN-IN RELAY, for coordinators that are not ours
+      # (docs/relay-terms.md, worker/wrangler.relay.toml): `fleetwright-auth`
+      # in the docs, the fleetwright-relay script here. Off unless the
+      # repository variable FLEETWRIGHT_RELAY is 1: a fork deploying this
+      # workflow must not start finishing sign-ins for our App with a secret it
+      # copied, which is the same reason FLEETWRIGHT_PUSH is a switch and not a
+      # side effect.
       #
       # Its one route is <the fleet's hostname>/relay/*, in a copy of its
-      # config the way the minter's route is, and its secrets are the push
-      # credentials and the App's client secret the coordinator already has.
+      # config the way the minter's route is, and its one secret is the App's
+      # client secret the coordinator already has. NO PUSH CREDENTIALS: since
+      # Round A it delivers nothing, and hands the old push paths on to
+      # push-apn-relay, which holds those in its own repository.
       # A step of its own, so a relay that fails to deploy is said by name and
       # does not take the coordinator's deploy with it.
       - name: Deploy the relays
@@ -695,10 +728,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_CONFIG: ${{ vars.WRANGLER_CONFIG }}
           MINT_CLIENT_ID: ${{ vars.FLEETWRIGHT_GITHUB_CLIENT_ID }}
-          FLEETWRIGHT_FCM_SERVICE_ACCOUNT: ${{ secrets.FLEETWRIGHT_FCM_SERVICE_ACCOUNT }}
-          FLEETWRIGHT_APNS_KEY: ${{ secrets.FLEETWRIGHT_APNS_KEY }}
-          FLEETWRIGHT_APNS_KEY_ID: ${{ secrets.FLEETWRIGHT_APNS_KEY_ID }}
-          FLEETWRIGHT_APNS_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           FLEETWRIGHT_GITHUB_CLIENT_SECRET: ${{ secrets.FLEETWRIGHT_GITHUB_CLIENT_SECRET }}
         run: |
           set -u
@@ -728,7 +757,7 @@ jobs:
           [ -n "$client_id" ] && vars+=(--var "FLEETWRIGHT_GITHUB_CLIENT_ID:$client_id")
           npx wrangler deploy --config "$routed" ${vars[@]+"${vars[@]}"}
           missing=""
-          for name in FLEETWRIGHT_FCM_SERVICE_ACCOUNT FLEETWRIGHT_APNS_KEY FLEETWRIGHT_APNS_KEY_ID FLEETWRIGHT_APNS_TEAM_ID FLEETWRIGHT_GITHUB_CLIENT_SECRET; do
+          for name in FLEETWRIGHT_GITHUB_CLIENT_SECRET; do
             value="$(printenv "$name" || true)"
             if [ -z "$value" ]; then missing="$missing $name"; continue; fi
             printf '%s' "$value" | npx wrangler secret put "$name" --config "$routed"

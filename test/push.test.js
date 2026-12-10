@@ -712,6 +712,32 @@ test('an APNs push sends what Apple expects and drops a token Apple has buried',
   assert.equal(first.payload.name, 'cc-brave-otter', 'data rides alongside aps so the app can deep-link');
 });
 
+test('a Live Activity update goes to the activity topic as its own push type, and an ended one’s token comes back dead', async () => {
+  // Apple rejects a `liveactivity` push to the bare bundle id and never
+  // delivers an `alert` to an activity token, so both of these are the
+  // difference between a bar that moves and one that silently never does.
+  const { pem } = await apnsKey();
+  /** @type {any[]} */
+  const calls = [];
+  const pusher = apnsPusher(
+    { keyId: 'K', teamId: 'T', bundleId: 'network.thetech.fleetwright', privateKey: pem },
+    {
+      logger: { info() {}, warn() {} },
+      now: () => Date.UTC(2026, 11, 10, 12),
+      deliver: async (token, payload, headers) => {
+        calls.push({ token, payload: JSON.parse(payload), headers });
+        return token === 'ended' ? { status: 400, body: '{"reason":"ExpiredToken"}' } : { status: 200, body: '' };
+      },
+    },
+  );
+  const r = await /** @type {any} */ (pusher).activity(['live', 'ended'], { event: 'end', state: { step: 5, of: 5 }, dismissAt: Date.UTC(2026, 11, 10, 12, 15), priority: 5 });
+  assert.deepEqual(r, { sent: 1, dead: ['ended'] });
+  assert.equal(calls[0].headers['apns-topic'], 'network.thetech.fleetwright.push-type.liveactivity');
+  assert.equal(calls[0].headers['apns-push-type'], 'liveactivity');
+  assert.equal(calls[0].headers['apns-priority'], '5', 'the bar moving spent Apple’s priority-10 budget');
+  assert.deepEqual(calls[0].payload.aps, { timestamp: Date.UTC(2026, 11, 10, 12) / 1000, event: 'end', 'content-state': { step: 5, of: 5 }, 'dismissal-date': Date.UTC(2026, 11, 10, 12, 15) / 1000 });
+});
+
 test('the bearer token is reused rather than minted per notification', async () => {
   // Apple rate-limits providers that regenerate too often, and a fleet event
   // can fan out to every phone at once.

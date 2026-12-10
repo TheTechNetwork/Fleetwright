@@ -1,18 +1,19 @@
-// The relays, at the request: a fleet registers, sends notifications whose
-// envelopes it made itself, is capped and told so, and a GitHub sign-in comes
-// back to its coordinator sealed. And the promise the whole thing rests on:
-// after any of it, nothing is kept but a hash per fleet and a counter.
+// The sign-in relay, at the request: a fleet registers, a GitHub sign-in
+// comes back to its coordinator sealed, and a coordinator from before Round A
+// still notifies through this address, handed on to push-apn-relay. And the
+// promise the whole thing rests on: after any of it, nothing is kept but a
+// hash per fleet and a counter.
 //
 //   node --test test/relay.test.js
 //
-// docs/relay-terms.md is the specification; issue #348.
+// docs/relay-terms.md is the specification; issue #348. What the hand-on
+// sends is held to push-apn-relay's contract in push-relay-contract.test.js.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { IDLE, LIMITS, MAX_BODY, MAX_ITEMS, answerRelay, quiet } from '../src/fleet/relay/relay.js';
-import { fcmPusher } from '../src/fleet/push.js';
+import { IDLE, LIMITS, MAX_BODY, answerRelay } from '../src/fleet/relay/relay.js';
 import { openWith, toBase64Url } from '../src/fleet/push-crypto.js';
 
 const ORIGIN = 'https://fleet.test';
@@ -30,19 +31,6 @@ function memory() {
       [...rows.keys()].filter((k) => k.startsWith(prefix) && (startAfter === undefined || k > startAfter)).sort().slice(0, limit)
         .map((k) => [k, structuredClone(rows.get(k))]),
     ),
-  };
-}
-
-/** A pusher that records what it was handed. */
-function recorder() {
-  /** @type {any[]} */
-  const sends = [];
-  return {
-    sends,
-    async send(/** @type {any[]} */ devices, /** @type {any} */ message) {
-      sends.push({ devices, message });
-      return { sent: devices.length, dead: [] };
-    },
   };
 }
 
@@ -79,89 +67,116 @@ async function startSignIn(deps, state, origin = ORIGIN) {
 
 const wire = (/** @type {string} */ e) => ({ encrypted: true, title: 'Fleetwright', body: 'Something needs you. Open to see.', data: { e } });
 
+/** A fleet that uses the sign-in relay, registered. @param {any} deps */
+async function registered(deps) {
+  const { publicKey } = await keypair();
+  return (await call(deps, '/fleets', { callback: 'https://their.coordinator/oauth/github/relayed', key: publicKey })).body;
+}
+
 test('a fleet registers, its secret is kept only as a hash, and it is the only key that opens it', async () => {
   const store = memory();
-  const pusher = recorder();
-  const deps = { store, env: {}, pusher };
-  const made = await call(deps, '/fleets', {});
+  const deps = { store, env: {} };
+  const { publicKey } = await keypair();
+  const made = await call(deps, '/fleets', { callback: 'https://their.coordinator/oauth/github/relayed', key: publicKey });
   assert.equal(made.status, 201);
   const { fleet, secret } = made.body;
   assert.ok(![...store.rows.values()].some((r) => JSON.stringify(r).includes(secret)), 'the secret is kept as it was given');
-  const item = { token: 'tok-1', platform: 'android', wire: wire('sealed') };
-  assert.equal((await call(deps, '/push', { items: [item] })).status, 401);
-  assert.equal((await call(deps, '/push', { items: [item] }, { auth: `${fleet}.${'A'.repeat(43)}` })).status, 401);
-  assert.equal((await call(deps, '/push', { items: [item] }, { auth: `${fleet}.${secret}` })).status, 200);
+  const change = { callback: 'https://moved.coordinator/oauth/github/relayed', key: publicKey };
+  assert.equal((await call(deps, '/fleets/self', change)).status, 401);
+  assert.equal((await call(deps, '/fleets/self', change, { auth: `${fleet}.${'A'.repeat(43)}` })).status, 401);
+  assert.equal((await call(deps, '/fleets/self', change, { auth: `${fleet}.${secret}` })).status, 200);
   // Forgotten is gone.
   assert.equal((await call(deps, '/fleets/self', undefined, { method: 'DELETE', auth: `${fleet}.${secret}` })).status, 200);
-  assert.equal((await call(deps, '/push', { items: [item] }, { auth: `${fleet}.${secret}` })).status, 401);
+  assert.equal((await call(deps, '/fleets/self', change, { auth: `${fleet}.${secret}` })).status, 401);
   assert.equal(store.rows.has(`f:${fleet}`), false);
 });
 
-test('a notification is delivered as its coordinator made it, and nothing about it is kept', async () => {
+test('a fleet for notifications alone is sent to push-apn-relay, and nothing is made for it here', async () => {
+  // Push is registered there now. A row here with no callback is a secret
+  // that opens nothing on either side, so it is refused with where to go.
   const store = memory();
-  const pusher = recorder();
-  const deps = { store, env: {}, pusher };
-  const { fleet, secret } = (await call(deps, '/fleets', {})).body;
+  const deps = { store, env: {} };
+  const alone = await call(deps, '/fleets', {});
+  assert.equal(alone.status, 400);
+  assert.match(alone.body.text, /register a sender at https:\/\/push\.consultinc\.group/);
+  assert.ok(![...store.rows.keys()].some((k) => k.startsWith('f:')));
+  // Nor can a fleet here become one: that is DELETE, not a callback taken away.
+  const { fleet, secret } = await registered(deps);
+  assert.equal((await call(deps, '/fleets/self', {}, { auth: `${fleet}.${secret}` })).status, 400);
+});
+
+test('a coordinator from before Round A still notifies through this address, handed on with its own secret, and nothing is kept', async () => {
+  // PROXIED, NOT REDIRECTED: a redirect drops Authorization, and every
+  // self-hoster's notifications would have stopped with nothing said.
+  const store = memory();
+  /** @type {any[]} */
+  const forwarded = [];
+  /** @type {Response} */
+  let answer = new Response(JSON.stringify({ ok: true, sent: 2, dead: ['droid-token'] }), { status: 200 });
+  const fetchImpl = /** @type {any} */ (async (/** @type {string} */ url, /** @type {any} */ init) => {
+    forwarded.push({ url: String(url), headers: init.headers, body: JSON.parse(init.body) });
+    return answer;
+  });
+  const deps = { store, env: {}, fetchImpl, now: () => Date.UTC(2026, 11, 10, 12) };
+  const auth = `${'F'.repeat(22)}.${'S'.repeat(43)}`;
   const items = [
     { token: 'ios-token', platform: 'ios', wire: wire('ciphertext-one') },
     { token: 'droid-token', platform: 'android', wire: { encrypted: false, title: 'build-server', body: 'Allow it?', data: { name: 'build-server', sentAt: '1' } } },
   ];
-  const got = await call(deps, '/push', { items, category: 'answer.yesno' }, { auth: `${fleet}.${secret}` });
-  assert.deepEqual(got.body, { ok: true, sent: 2, dead: [] });
-  // Handed on exactly: not edited, not re-sealed.
-  assert.deepEqual(pusher.sends[0].devices, items.map(({ token, platform, wire: w }) => ({ token, platform, wire: w })));
-  assert.equal(pusher.sends[0].message.category, 'answer.yesno');
-  // THE PROMISE: a hash for the fleet and a counter, and not a byte of any
-  // notification, token or device.
-  assert.deepEqual([...store.rows.keys()].sort(), [`f:${fleet}`, `n:push:${fleet}`, 'n:register:all'].sort());
-  const kept = JSON.stringify([...store.rows.values()]);
-  for (const word of ['ios-token', 'droid-token', 'ciphertext-one', 'Allow it?', 'build-server']) assert.ok(!kept.includes(word), word);
-});
+  const got = await call(deps, '/push', { items, category: 'answer.yesno' }, { auth });
+  // push-apn-relay's answer, handed back in the words a coordinator from
+  // before Round A reads.
+  assert.equal(got.status, 200);
+  assert.deepEqual(got.body, { ok: true, sent: 2, dead: ['droid-token'] });
+  assert.equal(forwarded[0].url, 'https://push.consultinc.group/v1/push');
+  assert.equal(forwarded[0].headers.authorization, `Bearer ${auth}`, 'the fleet’s own secret did not go with it');
+  const [ios, droid] = forwarded[0].body.items;
+  // The ciphertext goes on as it arrived: not opened, not sealed again.
+  assert.equal(ios.apns.payload.e, 'ciphertext-one');
+  assert.equal(ios.apns.payload.aps.category, 'answer.yesno');
+  assert.equal(droid.fcm.message.data.body, 'Allow it?', 'a phone with no key lost the words it would have had');
 
-test('the senders send an envelope that arrives made, and do not make another', async () => {
-  // The relay's whole claim about a sealed notification: it forwards the
-  // coordinator's ciphertext. A sender that sealed again, or sent the
-  // plaintext beside it, would make that untrue.
-  /** @type {any[]} */
-  const posted = [];
-  const fetchImpl = /** @type {any} */ (async (/** @type {string} */ url, /** @type {any} */ init) => {
-    if (String(url).includes('oauth2')) return new Response(JSON.stringify({ access_token: 'g', expires_in: 3600 }), { status: 200 });
-    posted.push(JSON.parse(init.body));
-    return new Response('{}', { status: 200 });
-  });
-  const { privateKey: pem } = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign'])
-    .then(async (k) => ({ privateKey: `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.exportKey('pkcs8', k.privateKey)).toString('base64')}\n-----END PRIVATE KEY-----` }));
-  const fcm = fcmPusher({ client_email: 'a@b', private_key: pem, project_id: 'p' }, { fetchImpl });
-  await fcm.send([{ token: 't', platform: 'android', pushKey: 'never-used', wire: wire('made-upstream') }], { title: 'secret title', body: 'secret body' });
-  assert.equal(posted[0].message.data.e, 'made-upstream');
-  assert.ok(!JSON.stringify(posted).includes('secret'), 'the plaintext travelled beside the envelope');
-});
-
-test('a fleet over its cap is refused and told the cap and when it resets, and nobody else is', async () => {
-  const store = memory();
-  let now = Date.UTC(2026, 9, 7, 12, 0, 0);
-  const deps = { store, env: {}, pusher: recorder(), now: () => now };
-  const a = (await call(deps, '/fleets', {})).body;
-  const b = (await call(deps, '/fleets', {})).body;
-  const items = Array.from({ length: MAX_ITEMS }, (_, i) => ({ token: `t${i}`, platform: 'android', wire: wire('x') }));
-  for (let i = 0; i < LIMITS.push.max / MAX_ITEMS; i++) assert.equal((await call(deps, '/push', { items }, { auth: `${a.fleet}.${a.secret}` })).status, 200);
-  const over = await call(deps, '/push', { items: items.slice(0, 1) }, { auth: `${a.fleet}.${a.secret}` });
+  // A cap there is a cap here, with when to try again.
+  answer = new Response(JSON.stringify({ ok: false, limited: true, limit: 600, resetAt: Date.UTC(2026, 11, 10, 13) }), { status: 429, headers: { 'retry-after': '1800' } });
+  const over = await call(deps, '/activity', { tokens: ['ios-token'], update: { event: 'update', state: { step: 1, of: 3 } } }, { auth });
   assert.equal(over.status, 429);
-  assert.equal(over.body.limit, LIMITS.push.max);
-  assert.equal(over.body.resetAt, Date.UTC(2026, 9, 7, 13, 0, 0));
-  assert.ok(Number(over.headers.get('retry-after')) > 0);
-  assert.match(over.body.text, /limit of 600 an hour\. It resets at 2026-10-07T13:00:00\.000Z/);
-  assert.equal((await call(deps, '/push', { items: items.slice(0, 1) }, { auth: `${b.fleet}.${b.secret}` })).status, 200, 'another fleet paid for it');
-  // The window turns, and the counter is overwritten rather than added to.
-  now += LIMITS.push.window;
-  assert.equal((await call(deps, '/push', { items: items.slice(0, 1) }, { auth: `${a.fleet}.${a.secret}` })).status, 200);
-  assert.deepEqual(store.rows.get(`n:push:${a.fleet}`), { window: Date.UTC(2026, 9, 7, 13, 0, 0), used: 1 });
+  assert.equal(over.headers.get('retry-after'), '1800');
+  assert.equal(over.body.limit, 600);
+  assert.equal(forwarded[1].body.items[0].apns.headers['apns-push-type'], 'liveactivity');
+
+  // What is not a notification is not sent anywhere.
+  assert.equal((await call(deps, '/push', { items: [{ token: 'x', platform: 'ios' }] }, { auth })).status, 400);
+  assert.equal(forwarded.length, 2);
+  assert.deepEqual([...store.rows.keys()], [], 'the hand-on kept something');
+});
+
+test('the one-time export is off without its key, and with it gives each fleet’s hash and dates and nothing else', async () => {
+  const store = memory();
+  const deps = { store, env: {}, now: () => Date.UTC(2026, 11, 10) };
+  const { fleet } = await registered(deps);
+  const exported = (/** @type {any} */ d, /** @type {string} */ key, q = '') => call(d, `/export${q}`, undefined, { method: 'GET', auth: key });
+  // OFF: answered as a path that does not exist, key or no key.
+  assert.equal((await exported(deps, 'anything')).status, 404);
+  const on = { ...deps, env: { RELAY_EXPORT_KEY: 'the-export-key' } };
+  assert.equal((await exported(on, 'not-the-key')).status, 401);
+  const page = await exported(on, 'the-export-key');
+  assert.equal(page.status, 200);
+  assert.deepEqual(page.body.fleets, [{ fleet, secret: store.rows.get(`f:${fleet}`).secret, made: Date.UTC(2026, 11, 10), used: Date.UTC(2026, 11, 10) }]);
+  assert.equal(page.body.next, null);
+  assert.ok(!JSON.stringify(page.body).includes('their.coordinator'), 'the sign-in relay’s callback left with the export');
+  // Paged by fleet id, from after the last one.
+  assert.deepEqual((await exported(on, 'the-export-key', `?after=${fleet}`)).body.fleets, []);
 });
 
 test('registering is open and capped across everybody', async () => {
-  const deps = { store: memory(), env: {}, pusher: recorder(), now: () => Date.UTC(2026, 9, 7, 12, 30) };
-  for (let i = 0; i < LIMITS.register.max; i++) assert.equal((await call(deps, '/fleets', {})).status, 201);
-  assert.equal((await call(deps, '/fleets', {})).status, 429);
+  const deps = { store: memory(), env: {}, now: () => Date.UTC(2026, 9, 7, 12, 30) };
+  const { publicKey: key } = await keypair();
+  const body = { callback: 'https://c.example/back', key };
+  for (let i = 0; i < LIMITS.register.max; i++) assert.equal((await call(deps, '/fleets', body)).status, 201);
+  const over = await call(deps, '/fleets', body);
+  assert.equal(over.status, 429);
+  assert.equal(over.body.resetAt, Date.UTC(2026, 9, 7, 13));
+  assert.ok(Number(over.headers.get('retry-after')) > 0);
 });
 
 test('a body over the cap is refused having read no more than the cap, counted in bytes', async () => {
@@ -169,7 +184,7 @@ test('a body over the cap is refused having read no more than the cap, counted i
   // every fleet shares, so a body read whole and measured afterwards is
   // memory any stranger can spend there.
   const store = memory();
-  const deps = { store, env: {}, pusher: recorder() };
+  const deps = { store, env: {} };
   const chunk = new Uint8Array(16 * 1024).fill(0x20);
   /** 8 MiB that counts what was taken from it. @param {{ pulled: number }} seen */
   const big = (seen) => new ReadableStream({
@@ -197,7 +212,7 @@ test('a body over the cap is refused having read no more than the cap, counted i
 test('a fleet row is small, and is not kept after its fleet stops using it or forgets itself', async () => {
   const store = memory();
   let now = Date.UTC(2026, 9, 7, 12, 0, 0);
-  const deps = { store, env: {}, pusher: recorder(), now: () => now };
+  const deps = { store, env: {}, now: () => now };
   const { publicKey } = await keypair();
   // THE CALLBACK IS MEASURED AS KEPT: a path of non-ASCII characters is
   // stored percent-encoded, nine bytes for every one that arrived.
@@ -205,18 +220,19 @@ test('a fleet row is small, and is not kept after its fleet stops using it or fo
   assert.equal(long.status, 400, 'a callback of 2.7 KB was kept');
   assert.ok(![...store.rows.keys()].some((k) => k.startsWith('f:')));
 
-  const item = { token: 't', platform: 'android', wire: wire('x') };
-  const idle = (await call(deps, '/fleets', {})).body;
-  const busy = (await call(deps, '/fleets', {})).body;
-  for (const f of [idle, busy]) assert.equal((await call(deps, '/push', { items: [item] }, { auth: `${f.fleet}.${f.secret}` })).status, 200);
-  // One keeps sending and one goes quiet, until the quiet one is past IDLE.
+  const same = { callback: 'https://c.example/back', key: publicKey };
+  const idle = await registered(deps);
+  const busy = await registered(deps);
+  // A counter from before Round A, when this relay counted notifications.
+  store.rows.set(`n:push:${idle.fleet}`, { window: now, used: 3 });
+  // One keeps using it and one goes quiet, until the quiet one is past IDLE.
   now += IDLE - 24 * 3600_000;
-  assert.equal((await call(deps, '/push', { items: [item] }, { auth: `${busy.fleet}.${busy.secret}` })).status, 200);
+  assert.equal((await call(deps, '/fleets/self', same, { auth: `${busy.fleet}.${busy.secret}` })).status, 200);
   now += 2 * 24 * 3600_000;
-  const late = (await call(deps, '/fleets', {})).body;
+  const late = await registered(deps);
   assert.equal(store.rows.has(`f:${idle.fleet}`), false, 'a fleet idle past IDLE is still kept');
   assert.equal(store.rows.has(`n:push:${idle.fleet}`), false, 'its counter outlived it');
-  assert.equal((await call(deps, '/push', { items: [item] }, { auth: `${busy.fleet}.${busy.secret}` })).status, 200, 'a fleet in use was forgotten');
+  assert.equal((await call(deps, '/fleets/self', same, { auth: `${busy.fleet}.${busy.secret}` })).status, 200, 'a fleet in use was forgotten');
   // Forgetting itself takes its counters with it.
   assert.equal((await call(deps, '/fleets/self', undefined, { method: 'DELETE', auth: `${busy.fleet}.${busy.secret}` })).status, 200);
   assert.deepEqual([...store.rows.keys()].sort(), [`f:${late.fleet}`, 'n:register:all']);
@@ -231,7 +247,7 @@ test('a GitHub sign-in is exchanged here with the secret and goes back to its co
     asked = { url: String(url), body: new URLSearchParams(init.body) };
     return new Response(JSON.stringify({ access_token: 'ghu_the-token', expires_in: 28800, refresh_token: 'ghr_never-forwarded', scope: '' }), { status: 200 });
   });
-  const deps = { store, env: { FLEETWRIGHT_GITHUB_CLIENT_ID: 'Iv-client', FLEETWRIGHT_GITHUB_CLIENT_SECRET: 'the-secret' }, pusher: recorder(), fetchImpl };
+  const deps = { store, env: { FLEETWRIGHT_GITHUB_CLIENT_ID: 'Iv-client', FLEETWRIGHT_GITHUB_CLIENT_SECRET: 'the-secret' }, fetchImpl };
   const { fleet } = (await call(deps, '/fleets', { callback: 'https://their.coordinator/oauth/github/relayed', key: publicKey })).body;
   const registered = structuredClone(Object.fromEntries(store.rows));
   const { cookie } = await startSignIn(deps, `${fleet}.inner-state-1`);
@@ -263,7 +279,7 @@ test('a GitHub sign-in is exchanged here with the secret and goes back to its co
 test('a sign-in that went wrong goes back in one word, and one that is not a fleet’s goes nowhere', async () => {
   const { publicKey } = await keypair();
   const failing = /** @type {any} */ (async () => new Response('{"error":"bad_verification_code"}', { status: 200 }));
-  const deps = { store: memory(), env: { FLEETWRIGHT_GITHUB_CLIENT_ID: 'Iv', FLEETWRIGHT_GITHUB_CLIENT_SECRET: 's' }, pusher: recorder(), fetchImpl: failing };
+  const deps = { store: memory(), env: { FLEETWRIGHT_GITHUB_CLIENT_ID: 'Iv', FLEETWRIGHT_GITHUB_CLIENT_SECRET: 's' }, fetchImpl: failing };
   const { fleet } = (await call(deps, '/fleets', { callback: 'https://c.example/back', key: publicKey })).body;
   const errorOf = async (/** @type {string} */ state, /** @type {string} */ q) => {
     const { cookie } = await startSignIn(deps, state);
@@ -296,7 +312,7 @@ test('a sign-in reaches a fleet only when it was started on the relay’s page f
     exchanged.push(new URLSearchParams(init.body).get('code') ?? '');
     return new Response(JSON.stringify({ access_token: 'ghu_t', expires_in: 28800 }), { status: 200 });
   });
-  const deps = { store: memory(), env: { FLEETWRIGHT_GITHUB_CLIENT_ID: 'Iv-client', FLEETWRIGHT_GITHUB_CLIENT_SECRET: 's' }, pusher: recorder(), fetchImpl };
+  const deps = { store: memory(), env: { FLEETWRIGHT_GITHUB_CLIENT_ID: 'Iv-client', FLEETWRIGHT_GITHUB_CLIENT_SECRET: 's' }, fetchImpl };
   const { fleet } = (await call(deps, '/fleets', { callback: 'https://their.coordinator/oauth/github/relayed', key: publicKey })).body;
   const state = `${fleet}.inner-state-1`;
 
@@ -332,20 +348,6 @@ test('a sign-in reaches a fleet only when it was started on the relay’s page f
   assert.ok(new URL(/** @type {string} */ (back.headers.get('location'))).searchParams.get('sealed'));
   assert.deepEqual(exchanged, ['c0de']);
   assert.match(/** @type {string} */ (back.headers.get('set-cookie')), /Max-Age=0/, 'the cookie outlived its sign-in');
-});
-
-test('the only words a provider’s answer leaves in the log are its status', () => {
-  /** @type {string[]} */
-  const said = [];
-  const warn = console.warn;
-  console.warn = (/** @type {string} */ m) => void said.push(m);
-  try {
-    quiet.warn('push: FCM 400 {"error":{"message":"Invalid value at message.data[0].value: Allow it? on build-server"}}');
-    quiet.warn('push: a android device was skipped — token tok-123 could not be read');
-  } finally {
-    console.warn = warn;
-  }
-  assert.deepEqual(said, ['relay: a provider refused one (400)', 'relay: a provider refused one']);
 });
 
 test('the relay Worker has observability off, so no callback URL is logged by the platform', () => {

@@ -1,0 +1,36 @@
+{
+  "about": "The same coordinator's Live Activity update, through /relay/v1/activity.",
+  "transport": "https",
+  "call": "POST /v1/push",
+  "headers": {
+    "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+    "content-type": "application/json"
+  },
+  "body": {
+    "app": "fleetwright",
+    "items": [
+      {
+        "platform": "ios",
+        "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "apns": {
+          "headers": {
+            "apns-push-type": "liveactivity",
+            "apns-priority": "10",
+            "apns-expiration": "1796907600"
+          },
+          "payload": {
+            "aps": {
+              "timestamp": 1796904000,
+              "event": "update",
+              "content-state": {
+                "step": 3,
+                "of": 5,
+                "key": "pull"
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

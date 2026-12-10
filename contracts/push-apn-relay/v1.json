@@ -1,0 +1,251 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "push-apn-relay",
+    "version": "1.0.0",
+    "summary": "Relays notifications a sender has already built, and sealed where the phone has a key, to APNs and FCM with the registered app's credentials. Keeps nothing about them.",
+    "description": "Contract v1. Versioned by path (/v1/) and by this document's semver; a breaking change is /v2/, and both are served until no sender uses v1. The relay checks shape and size and never reads or logs an APNs payload or an FCM message. It adds the device token, the APNs topic from its own record of the app (never from the sender) and its credentials. The same request body is taken over HTTPS (POST /v1/push) and through the Sender service-binding entrypoint (x-service-binding), and the same object is answered. Its terms are Fleetwright's docs/relay-terms.md."
+  },
+  "servers": [{ "url": "https://push.consultinc.group" }],
+  "x-service-binding": {
+    "entrypoint": "Sender",
+    "description": "For a Worker in the same Cloudflare account. The sender is this.ctx.props.sender from the caller's [services.props], which only whoever can deploy the caller can set, and must be listed under bindingSenders for the app in apps.json. No secret.",
+    "methods": {
+      "push": {
+        "request": { "$ref": "#/components/schemas/PushRequest" },
+        "reply": {
+          "oneOf": [
+            { "$ref": "#/components/schemas/PushReply" },
+            { "$ref": "#/components/schemas/Limited" },
+            { "$ref": "#/components/schemas/Error" }
+          ]
+        }
+      }
+    }
+  },
+  "paths": {
+    "/v1/push": {
+      "post": {
+        "operationId": "push",
+        "summary": "Deliver up to 100 notifications for one app.",
+        "security": [{ "sender": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PushRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Handed to the providers. `dead` are tokens a provider says will never work again (APNs 410 or BadDeviceToken, FCM UNREGISTERED), for the sender to forget.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PushReply" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Limited" }
+        }
+      }
+    },
+    "/v1/senders": {
+      "post": {
+        "operationId": "registerSender",
+        "summary": "Register a sender for an app whose registration is open. Capped at 100 new senders an hour across everybody.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SenderRequest" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "The secret is shown once and kept only as a SHA-256 hash.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SenderCreated" } } }
+          },
+          "400": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Limited" }
+        }
+      }
+    },
+    "/v1/senders/self": {
+      "delete": {
+        "operationId": "forgetSender",
+        "summary": "Forget this sender: its row and its counters are deleted.",
+        "security": [{ "sender": [] }],
+        "responses": {
+          "200": { "description": "Forgotten.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Ok" } } } },
+          "401": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/contract.json": {
+      "get": {
+        "operationId": "contract",
+        "summary": "This document.",
+        "responses": { "200": { "description": "The contract.", "content": { "application/json": {} } } }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sender": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Authorization: Bearer <sender>.<secret>, as POST /v1/senders issued them."
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Refused. Nothing was sent and nothing was kept.",
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "Limited": {
+        "description": "Over the sender's cap or the (sender, scope) cap for this hour. The whole request is refused.",
+        "headers": { "retry-after": { "required": true, "schema": { "type": "string", "pattern": "^[0-9]+$" } } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Limited" } } }
+      }
+    },
+    "schemas": {
+      "PushRequest": {
+        "type": "object",
+        "required": ["app", "items"],
+        "additionalProperties": false,
+        "properties": {
+          "app": { "$ref": "#/components/schemas/AppId" },
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "description": "The sender's own word for whom this is on behalf of (the central coordinator sends a tenant id). Used only as a counter key."
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": { "$ref": "#/components/schemas/Item" }
+          }
+        }
+      },
+      "AppId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9][a-z0-9-]*$" },
+      "Token": { "type": "string", "minLength": 1, "maxLength": 400 },
+      "Item": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/IosItem" },
+          { "$ref": "#/components/schemas/AndroidItem" }
+        ]
+      },
+      "IosItem": {
+        "type": "object",
+        "required": ["platform", "token", "apns"],
+        "additionalProperties": false,
+        "properties": {
+          "platform": { "const": "ios" },
+          "token": { "$ref": "#/components/schemas/Token" },
+          "apns": {
+            "type": "object",
+            "required": ["headers", "payload"],
+            "additionalProperties": false,
+            "properties": {
+              "headers": { "$ref": "#/components/schemas/ApnsHeaders" },
+              "payload": {
+                "type": "object",
+                "description": "The APNs payload as the sender built it, `aps` and its own fields. Never read. Not sealed for a Live Activity: ActivityKit reads its content-state itself."
+              }
+            }
+          }
+        }
+      },
+      "ApnsHeaders": {
+        "type": "object",
+        "required": ["apns-push-type", "apns-priority"],
+        "additionalProperties": false,
+        "description": "No apns-topic: the relay sets the app's bundle id, plus .push-type.liveactivity for a Live Activity.",
+        "properties": {
+          "apns-push-type": { "enum": ["alert", "background", "liveactivity"] },
+          "apns-priority": { "enum": ["5", "10"] },
+          "apns-expiration": { "type": "string", "pattern": "^[0-9]{1,12}$" },
+          "apns-collapse-id": { "type": "string", "minLength": 1, "maxLength": 64 }
+        }
+      },
+      "AndroidItem": {
+        "type": "object",
+        "required": ["platform", "token", "fcm"],
+        "additionalProperties": false,
+        "properties": {
+          "platform": { "const": "android" },
+          "token": { "$ref": "#/components/schemas/Token" },
+          "fcm": {
+            "type": "object",
+            "required": ["message"],
+            "additionalProperties": false,
+            "properties": {
+              "message": {
+                "type": "object",
+                "description": "The FCM v1 message as the sender built it, without an address: the relay sets `token`. Never read.",
+                "propertyNames": { "not": { "enum": ["token", "topic", "condition"] } }
+              }
+            }
+          }
+        }
+      },
+      "PushReply": {
+        "type": "object",
+        "required": ["ok", "sent", "dead"],
+        "properties": {
+          "ok": { "const": true },
+          "sent": { "type": "integer", "minimum": 0 },
+          "dead": { "type": "array", "items": { "$ref": "#/components/schemas/Token" } }
+        }
+      },
+      "Limited": {
+        "type": "object",
+        "required": ["ok", "limited", "limit", "resetAt"],
+        "properties": {
+          "ok": { "const": false },
+          "limited": { "const": true },
+          "limit": { "type": "integer", "minimum": 0 },
+          "resetAt": { "type": "integer", "description": "Milliseconds since the epoch when the window turns." },
+          "text": { "type": "string" }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": ["ok", "error"],
+        "properties": {
+          "ok": { "const": false },
+          "error": {
+            "type": "object",
+            "required": ["code", "text"],
+            "properties": {
+              "code": {
+                "type": "string",
+                "description": "Machine-readable, for example bad_request, too_big, unauthorised, unknown_app, app_mismatch, app_has_no_apns, app_has_no_fcm, registration_closed."
+              },
+              "text": { "type": "string", "description": "A sentence for a person. Never quotes the request." }
+            }
+          }
+        }
+      },
+      "SenderRequest": {
+        "type": "object",
+        "required": ["app"],
+        "additionalProperties": false,
+        "properties": { "app": { "$ref": "#/components/schemas/AppId" } }
+      },
+      "SenderCreated": {
+        "type": "object",
+        "required": ["ok", "sender", "secret"],
+        "properties": {
+          "ok": { "const": true },
+          "sender": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "secret": { "type": "string", "pattern": "^[A-Za-z0-9_-]{32,128}$" },
+          "text": { "type": "string" }
+        }
+      },
+      "Ok": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": { "ok": { "const": true }, "text": { "type": "string" } }
+      }
+    }
+  }
+}

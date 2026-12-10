@@ -227,6 +227,33 @@ simple = { limit = 30, period = 60 }
 binding = "MINTER"
 service = "fleetwright-minter"
 
+# THE PUSH RELAY, push-apn-relay (https://push.consultinc.group), which holds
+# the APNs key and the Firebase account so this Worker need not: a binding to
+# its `Sender` entrypoint, in the same Cloudflare account. The props are who
+# this Worker is to it. Cloudflare lets only someone who can deploy this
+# Worker set them, so the relay takes them as the sender's identity with no
+# secret (CONTRACT-T §8.4); push-apn-relay's apps.json lists `fltwrt-central`
+# as a binding sender of the `fleetwright` app.
+#
+# OURS ALONE. The fork-safe wrangler.toml has no such block: a fork's
+# coordinator is in somebody else's account, where there is no push-apn-relay
+# to bind to, and it registers a sender over HTTPS instead (docs/push.md).
+#
+# GUARDED BY THE DEPLOY. A binding to a script that does not exist fails the
+# whole deploy, so worker.yml asks Cloudflare for push-apn-relay first and,
+# when it is not there, deploys without the lines between the two markers and
+# says so. The coordinator then sends with its own credentials as before
+# (push.js, pusherFromEnv). Rolling back is deleting them.
+# push-apn-relay binding: begin
+[[services]]
+binding = "PUSH"
+service = "push-apn-relay"
+entrypoint = "Sender"
+
+[services.props]
+sender = "fltwrt-central"
+# push-apn-relay binding: end
+
 [[durable_objects.bindings]]
 name = "FLEET"
 class_name = "Fleet"
@@ -261,6 +288,12 @@ enabled = true
 #   FLEETWRIGHT_APNS_KEY              the .p8, for push to iOS
 #   FLEETWRIGHT_APNS_KEY_ID           which key that is
 #   FLEETWRIGHT_APNS_TEAM_ID          the team it belongs to
+#
+# THE FOUR PUSH ONES ARE LEAVING. With the PUSH binding above, push-apn-relay
+# sends and they are read only when the binding is not there: the fallback for
+# the week after the move (CONTRACT-T §14.10). After that week the owner
+# deletes them from this Worker and from the repository (docs/ci.md), and this
+# coordinator holds no APNs or Firebase credential at all.
 #
 # The key id and team id are identifiers rather than credentials, and were
 # briefly a [vars] entry for that reason. They are secrets now because a name

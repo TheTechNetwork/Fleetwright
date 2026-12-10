@@ -1,17 +1,23 @@
-# The relays: push and the GitHub OAuth callback, for coordinators that are
-# not ours (docs/relay-terms.md, issue #348).
+# The sign-in relay, for coordinators that are not ours (docs/relay-terms.md,
+# issue #348). The docs call it `fleetwright-auth`; the script keeps the name
+# below, because its Durable Object, with every fleet's registration in it,
+# belongs to the script's name and would not follow a new one.
 #
 #   cd worker && npx wrangler deploy --config wrangler.relay.toml
 #
 # A SEPARATE SCRIPT FROM THE COORDINATOR, like the minter, because what is in
-# scope is the boundary. This one holds our APNs key, our Firebase service
-# account and the GitHub App's client secret, answers strangers, and can do
-# three things with them: deliver a notification somebody else's coordinator
-# made (and sealed, when the phone has a key), exchange a sign-in code and seal
-# the token to the key the fleet registered, and count. It cannot reach a fleet,
-# a host or a session, and it keeps no notification, device token, code, token
-# or `state` (src/fleet/relay/relay.js says what it keeps, which is a hash per
-# fleet and a counter per window).
+# scope is the boundary. This one holds the GitHub App's client secret,
+# answers strangers, and can do two things with it: exchange a sign-in code
+# and seal the token to the key the fleet registered, and count. It cannot
+# reach a fleet, a host or a session, and it keeps no code, token or `state`
+# (src/fleet/relay/relay.js says what it keeps, which is a hash per fleet and
+# a counter per window).
+#
+# IT DELIVERS NO NOTIFICATION, and holds no APNs key or Firebase account any
+# more. Push moved in Round A to push-apn-relay (https://push.consultinc.group),
+# which holds those; a coordinator that still posts its notifications here has
+# them translated and handed on there until the old address is retired
+# (relay.js, `proxyPush`).
 #
 # ITS ONE ROUTE is <the fleet's hostname>/relay/*, added by the deploy with
 # --route like the minter's, because the hostname is the coordinator config's
@@ -35,13 +41,6 @@ enabled = false
 
 # WHAT IT NEEDS, none of which is in this file:
 #
-#   FLEETWRIGHT_APNS_KEY, _KEY_ID, _TEAM_ID   SECRET (the key). The same APNs
-#                                     key the coordinator sends with; the
-#                                     bundle id defaults to the app's. Unset →
-#                                     iOS devices are not delivered to
-#   FLEETWRIGHT_FCM_SERVICE_ACCOUNT   SECRET. The same Firebase service account,
-#                                     JSON or base64 of it. Unset → Android
-#                                     devices are not delivered to
 #   FLEETWRIGHT_GITHUB_CLIENT_ID      the App's client id. Public; the deploy
 #                                     passes it with --var
 #   FLEETWRIGHT_GITHUB_CLIENT_SECRET  SECRET. The App's client secret, for the
@@ -50,6 +49,14 @@ enabled = false
 #                                     has to be on the App's list of callback
 #                                     URLs. Unset → the OAuth relay says it is
 #                                     unavailable
+#   RELAY_EXPORT_KEY                  SECRET, TEMPORARY. Set by hand for the one
+#                                     copy of the fleets' registrations to
+#                                     push-apn-relay (scripts/relay-import.mjs)
+#                                     and deleted after it. Unset → no export
+#
+# FLEETWRIGHT_APNS_* and FLEETWRIGHT_FCM_SERVICE_ACCOUNT, which this Worker
+# was given until Round A, are read by nothing here now. Deleting them from it
+# is the owner's, with the coordinator's (docs/ci.md).
 
 # The fleets and the counters. A Durable Object rather than KV so a fork
 # deploys this file as it is, and so a counter is read and written in one

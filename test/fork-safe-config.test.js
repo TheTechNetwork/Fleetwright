@@ -172,7 +172,13 @@ test('the structural half is identical in both, key by key', () => {
   // holds the default to having neither.
   const DECIDE_BLOCK = /\n\[ai\]\nbinding = "AI"\n\n\[\[ratelimits\]\]\nname = "DECIDE_RATE_LIMIT"\n[^\n]*\n[^\n]*\n/;
   assert.match(PRODUCTION, DECIDE_BLOCK, 'the decide bindings moved or were reworded; this exception has to follow them');
-  assert.deepEqual(structural(PRODUCTION.replace(DECIDE_BLOCK, '\n')), structural(DEFAULT));
+  // AND THE SECOND: the binding to push-apn-relay, which is in our account and
+  // no fork's. Cut between the markers the deploy cuts it by (worker.yml), so
+  // this exception and that one cannot disagree about where it ends.
+  const PUSH_BLOCK = /\n# push-apn-relay binding: begin\n[\s\S]*?\n# push-apn-relay binding: end\n/;
+  assert.match(PRODUCTION, PUSH_BLOCK, 'the push-apn-relay binding lost its markers; the deploy cuts it by them');
+  assert.deepEqual(structural(PRODUCTION.replace(DECIDE_BLOCK, '\n').replace(PUSH_BLOCK, '\n')), structural(DEFAULT));
+  assert.ok(!/push-apn-relay/.test(settings(DEFAULT)), 'wrangler.toml binds push-apn-relay, which no fork\'s account has');
 
   // Named so the list cannot quietly become empty and pass — `deepEqual([], [])`
   // is true, and two files that both stopped declaring a Durable Object would
