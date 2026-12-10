@@ -20,7 +20,8 @@
           "403": { "$ref": "#/components/responses/Error" },
           "404": { "$ref": "#/components/responses/Error" },
           "413": { "$ref": "#/components/responses/Error" },
-          "429": { "$ref": "#/components/responses/Limited" }
+          "429": { "$ref": "#/components/responses/Limited" },
+          "500": { "$ref": "#/components/responses/Error" }
         }
       }
     },
@@ -31,7 +32,8 @@
         "security": [{ "sender": [] }],
         "responses": {
           "200": { "description": "Forgotten.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Forgotten" } } } },
-          "401": { "$ref": "#/components/responses/Error" }
+          "401": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
         }
       }
     },
@@ -50,7 +52,8 @@
           "404": { "$ref": "#/components/responses/Error" },
           "413": { "$ref": "#/components/responses/Error" },
           "422": { "$ref": "#/components/responses/Error" },
-          "429": { "$ref": "#/components/responses/Limited" }
+          "429": { "$ref": "#/components/responses/Limited" },
+          "500": { "$ref": "#/components/responses/Error" }
         }
       }
     },
