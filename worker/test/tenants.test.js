@@ -309,7 +309,7 @@ test('every address a fleet hands out is its own, and a header from outside nami
   const me = await (await call(A, '/api/me', { token: fleet.aToken, headers: forged })).json();
   assert.deepEqual([me.email, me.admin], [A_ADMIN, true]);
   const install = await (await call(A, '/install', { headers: forged })).text();
-  assert.match(install, new RegExp(`FLEETWRIGHT_COORDINATOR_URL='https://${LEGACY.replace(/\./g, '\\.')}'`));
+  assert.ok(install.includes(`FLEETWRIGHT_COORDINATOR_URL='https://${LEGACY}'`), install);
   // A pin's install line names the fleet it was minted in, whichever of its
   // names the admin's phone used.
   const pin = await (await call(`bbb.${DOMAIN}`, '/api/enroll', { method: 'POST', token: fleet.aToken, headers: forged })).json();
