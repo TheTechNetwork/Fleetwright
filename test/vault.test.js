@@ -344,13 +344,20 @@ test('the vault signs each answer it makes to a box, over that box, that request
   );
   assert.match(await sealedDigest(answer.sealed), /^[0-9a-f]{64}$/);
   // EVERY PART OF IT COUNTS: another box, another request, another sealed part.
+  // The sealed part is changed by swapping its last character for a different
+  // one. Overwriting the last two with "AA" changed nothing whenever they
+  // already were, about one run in a few hundred, and the check then failed
+  // on a "change" that had changed nothing.
+  const ct = String(answer.sealed.ct);
+  const changedCt = `${ct.slice(0, -1)}${ct.endsWith('A') ? 'B' : 'A'}`;
+  assert.notEqual(changedCt, ct);
   const stranger = await generateKeyPair();
   const other = await newSealKey();
   for (const [what, changed] of /** @type {Array<[string, any]>} */ ([
     ['host', { ...over, host: await boxKeyHash({ kty: 'EC', crv: 'P-256', x: String(stranger.publicJwk.x), y: String(stranger.publicJwk.y) }) }],
     ['at', { ...over, at: request.at + 1 }],
     ['reply', { ...over, reply: other.publicKey }],
-    ['sealed', { ...over, sealed: { ...answer.sealed, ct: `${String(answer.sealed.ct).slice(0, -2)}AA` } }],
+    ['sealed', { ...over, sealed: { ...answer.sealed, ct: changedCt } }],
     ['sealed', { ...over, sealed: await seal({ to: request.reply, aad: VAULT_BOX_AAD, payload: { at: Date.now(), accounts: [] } }) }],
   ])) {
     assert.equal(await verify(pinned, answer.sealed.signature, await vaultBoxAnswerInput(changed)), false, `a changed ${what} still passes`);
