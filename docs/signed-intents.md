@@ -782,7 +782,8 @@ agent-fleet/v1/delegation
 **The coordinator keeps them** (`delegations.js`): per person, at most eight
 live at once, a grant made both ways counting as one of them (below), under
 one Durable Object value. A renewal covering exactly what an older one covers
-replaces it, and needs no room to do so. A short one (an hour or less) gives
+replaces it, and needs no room to do so, unless it leaves one form of a pair
+on its own (below). A short one (an hour or less) gives
 way when a person's allowance is full. A standing one is never dropped to make
 room. `send` carries, with an intent that would go unsigned, the delegation
 that covers it and runs out soonest, and nothing when none does.
@@ -827,12 +828,23 @@ fleet and one without. Such a pair:
 - gives way whole when it is short and the allowance is full, and a grant
   whose other form is kept already needs no room, so a request the fleet
   places never pushes out the other form of its own grant;
-- is renewed whole: a renewal of one form takes the place of that form and
-  drops the other in the same step, and the phone's renewal of the other
-  form, which follows it, is its other form and needs no room. Renewed one
-  form at a time, an hour after the pair was made, the other form was no
-  longer the other form of anything, and counted one more: a person at eight
-  had nine, and every pair could be parted that way.
+- is renewed whole by a renewal made for the fleet: that renewal takes the
+  place of the fleet form and drops the form without it in the same step,
+  and the phone's renewal of the form without, which follows it, is its
+  other form and needs no room. Renewed one form at a time, an hour after
+  the pair was made, the other form was no longer the other form of
+  anything, and counted one more: a person at eight had nine, and every
+  pair could be parted that way;
+- keeps its fleet form through a renewal made without the fleet. A second
+  device on an app from before 27 renews only the form without, and that
+  renewal takes the place of the form without and of nothing else. It used
+  to drop the fleet form too, which left only the grant for every box, the
+  one a box pinned to its fleet refuses, and whether that box took what the
+  person allowed turned on which device renewed last. Where the renewal is
+  the other form of the fleet form kept, the two are still one pair. Where
+  it is not, they count as two, so the renewal needs room as a new grant
+  does: a short one gives way to it, and at a full allowance with none to
+  give way it is refused `too_many` and the pair stays as it was.
 
 **An app that does not ask in pairs** reads no `twin`. Listed one row for
 two, it revoked one id at the minter while the coordinator stopped carrying
