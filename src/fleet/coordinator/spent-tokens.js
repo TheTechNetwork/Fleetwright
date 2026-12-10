@@ -31,7 +31,7 @@
 // and the point of this store is that a token seen once is worthless — which
 // is only true if seeing the store is not seeing the token.
 
-import { CLOCK_TOLERANCE_S } from './oidc.js';
+import { CLOCK_TOLERANCE_S, SPENT_TOKEN_MEMORY_MS } from './oidc.js';
 
 /**
  * Nothing in this table is worth more than a few kilobytes: sign-in is rate
@@ -46,8 +46,13 @@ const MAX_SPENT = 5000;
  * A ceiling on how long an entry is kept, in case a provider ever issues a
  * token with a distant `exp`: the table must not be made to remember one for
  * a year on the token's say-so.
+ *
+ * AND NOTHING THAT VERIFIES FOR LONGER IS TAKEN. Capped alone, a token
+ * whose `exp` was thirty hours away was forgotten after twenty-four and
+ * could be spent again in the six after, so oidc.js refuses at sign-in any
+ * token that would outlive this, from the same constant.
  */
-const MAX_TTL_MS = 24 * 3_600_000;
+const MAX_TTL_MS = SPENT_TOKEN_MEMORY_MS;
 
 /** How long past its `exp` a token still verifies (oidc.js), in ms. */
 const TOLERANCE_MS = CLOCK_TOLERANCE_S * 1000;
