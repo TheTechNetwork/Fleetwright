@@ -4081,7 +4081,7 @@
           "identity"
         ],
         "summary": "What you signed for the fleet to send in your name",
-        "description": "Your live delegations (docs/signed-intents.md, \"Delegations\"), each the grant as you signed it. A grant for a session to start sessions carries `spawn` with it, and beside it, unsigned, `session`: where the session it was made with is, as its start's reply said, or null when the fleet does not know.",
+        "description": "Your live delegations (docs/signed-intents.md, \"Delegations\"), each the grant as you signed it. A grant for a session to start sessions carries `spawn` with it, and beside it, unsigned, `session`: where the session it was made with is, as its start's reply said, or null when the fleet does not know. A grant made both ways (protocol 27), once for the fleet and once without it, is one delegation and one item: the form made for the fleet, with the other beside it, unsigned, as `twin`. `DELETE /api/delegations/{id}` with either id withdraws both.",
         "responses": {
           "200": {
             "description": "The grants.",
@@ -4199,6 +4199,22 @@
                               },
                               "hostId": {
                                 "type": "string"
+                              }
+                            }
+                          },
+                          "twin": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "expires"
+                            ],
+                            "description": "Beside a grant made for the fleet whose other form, made without it, the fleet keeps too, and not signed: that form's `id` and `expires`. The two are counted, listed and withdrawn as one delegation; a phone revoking it at the minter revokes both ids. Absent on a grant made one way.",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "expires": {
+                                "type": "integer"
                               }
                             }
                           },
