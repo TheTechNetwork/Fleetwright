@@ -1,6 +1,18 @@
 {
   "name": "The relay's state is unavailable, and it says nothing was kept",
   "transport": "https",
+  "registry": {
+    "apps": [
+      {
+        "id": "open-example",
+        "ios": {
+          "bundle": "com.example.open",
+          "apnsEnvironment": "production"
+        },
+        "senders": "open"
+      }
+    ]
+  },
   "setup": {
     "stateUnavailable": true
   },
@@ -8,7 +20,7 @@
     "method": "POST",
     "path": "/v1/senders",
     "body": {
-      "app": "fleetwright"
+      "app": "open-example"
     }
   },
   "response": {

@@ -51,6 +51,17 @@ test('an app nobody registered is refused as unknown, to senders and registratio
   assert.equal((await r.call('POST', '/v1/senders', { app: 'nobody' })).body.error.code, 'unknown_app');
 });
 
+test('Fleetwright takes no new senders over HTTPS, and a refused registration keeps and counts nothing', async () => {
+  // apps.json says `invite` from 10 December 2026 until invites ship (v2).
+  // The senders it already has, and the binding, are untouched: the rest of
+  // these tests send with them.
+  const r = relay();
+  const refused = await r.call('POST', '/v1/senders', { app: 'fleetwright' });
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.error.code, 'registration_closed');
+  assert.deepEqual([...r.storage.rows.keys()], [], 'a refused registration left a row');
+});
+
 test('the binding\'s sender is the one its props name, and only one apps.json lists for the app', async () => {
   const r = relay();
   await withProviders(async (seen) => {

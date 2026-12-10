@@ -1,11 +1,23 @@
 {
   "name": "A sender registers for an app that takes them",
   "transport": "https",
+  "registry": {
+    "apps": [
+      {
+        "id": "open-example",
+        "ios": {
+          "bundle": "com.example.open",
+          "apnsEnvironment": "production"
+        },
+        "senders": "open"
+      }
+    ]
+  },
   "request": {
     "method": "POST",
     "path": "/v1/senders",
     "body": {
-      "app": "fleetwright"
+      "app": "open-example"
     }
   },
   "response": {
