@@ -4515,7 +4515,7 @@ class Fleet(
 
     suspend fun delegations(): Result<List<Delegation>> = withContext(Dispatchers.IO) {
         runCatching {
-            val arr = get("/api/delegations").optJSONArray("delegations") ?: return@runCatching emptyList<Delegation>()
+            val arr = get(delegationPath()).optJSONArray("delegations") ?: return@runCatching emptyList<Delegation>()
             (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(::parseDelegation) }
         }
     }
@@ -4582,7 +4582,7 @@ class Fleet(
         val vault = PhoneVault(settings)
         runCatching { d.forms.map { vault.revokeDelegation(this@Fleet, it.id, it.expires).getOrThrow() }.first() }.fold(
             onSuccess = { said ->
-                runCatching { send("DELETE", "/api/delegations/" + d.id, null) }
+                runCatching { send("DELETE", delegationPath(d.id), null) }
                 Reply(true, said, emptyList())
             },
             onFailure = { Reply(false, it.message ?: "not revoked yet, so your machines still accept it", emptyList()) },
@@ -6110,6 +6110,23 @@ fun describeUntil(epochMs: Long, now: Long = System.currentTimeMillis()): String
 }
 
 /**
+ * Where this phone lists and withdraws delegations, `?pairs=1` on both: it
+ * revokes both forms of a grant made both ways at the minter
+ * ([Fleet.Delegation.forms]), so it asks the fleet for one row with `twin`
+ * and to withdraw both. Without it the fleet lists each form as a row and
+ * withdraws only the one named, for an app that revokes one id at a time.
+ * The same on iOS (Fleet.delegationPath).
+ */
+internal fun delegationPath(id: String? = null): String {
+    if (id == null) return "/api/delegations?pairs=1"
+    val encoded = id.toByteArray(Charsets.UTF_8).joinToString("") { b ->
+        val c = (b.toInt() and 0xff).toChar()
+        if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9') c.toString() else "%%%02X".format(b.toInt() and 0xff)
+    }
+    return "/api/delegations/$encoded?pairs=1"
+}
+
+/**
  * One row of `GET /api/delegations`: the fields iOS decodes too
  * (Fleet.Delegation).
  */
@@ -6123,10 +6140,14 @@ internal fun parseDelegation(o: JSONObject): Fleet.Delegation {
             null
         }
     }
-    // `has` first here too: optLong would read a missing expiry as 0, which the minter would keep for no time at all.
+    // AN OBJECT WITH A STRING ID AND A NUMBER FOR ITS EXPIRY, or left out
+    // and the row kept, exactly as iOS decodes it (Fleet.Delegation). optLong
+    // would read a missing expiry as 0, which the minter would keep for no
+    // time at all, and optString would read an id of 7 as "7".
     val twin = o.optJSONObject("twin")?.let { t ->
-        val twinId = t.optString("id")
-        if (twinId.isNotBlank() && twinId != "null" && t.has("expires")) Fleet.Delegation.Form(twinId, t.optLong("expires")) else null
+        val twinId = t.opt("id") as? String
+        val until = t.opt("expires") as? Number
+        if (!twinId.isNullOrEmpty() && until != null) Fleet.Delegation.Form(twinId, until.toLong()) else null
     }
     return Fleet.Delegation(
         o.optString("id"), strings("verbs"), strings("hosts"), o.optLong("issuedAt"), o.optLong("expires"), strings("members"),

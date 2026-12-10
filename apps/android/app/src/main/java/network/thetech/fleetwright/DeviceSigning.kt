@@ -52,9 +52,26 @@ object IntentSigning {
      * takes. [SigningFleet] says which a signature is made with.
      */
     fun input(actor: String, id: String, issuedAt: Long, params: Map<String, Any?>, verb: String, host: String, fleet: String? = null): String {
-        val payload = mapOf("actor" to actor, "host" to host, "id" to id, "issuedAt" to issuedAt, "params" to params, "verb" to verb)
+        val signed = params.filterKeys { it !in fleetSetParams[verb].orEmpty() }
+        val payload = mapOf("actor" to actor, "host" to host, "id" to id, "issuedAt" to issuedAt, "params" to signed, "verb" to verb)
         return signingInput("intent", if (fleet.isNullOrEmpty()) payload else payload + ("fleet" to fleet))
     }
+
+    /**
+     * THE PARAMETERS THE FLEET WRITES, by verb, which no signature covers
+     * (`setBy: 'fleet'` in src/fleet/protocol/intents.js): `intentSigningInput`
+     * leaves them out of the bytes, and so does this. A phone does not send
+     * them, so its bytes were the same either way until one did, and then a
+     * box would have called a genuine signature changed. The same list on iOS
+     * (IntentSigning.fleetSetParams), and test/tenancy-android-in-apps.test.js
+     * keeps this one the protocol's.
+     */
+    val fleetSetParams: Map<String, Set<String>> = mapOf(
+        "start" to setOf("archive", "boxSecrets", "memberName", "memberRole", "memberBrief", "memberEngines", "treeDepth", "treeParent"),
+        "resume" to setOf("boxSecrets"),
+        "provision" to setOf("ticket", "repo"),
+        "endrunner" to setOf("repo", "run"),
+    )
 
     /**
      * The bytes signed for a delegation, as `delegationSigningInput`: the
