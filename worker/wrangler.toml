@@ -116,13 +116,16 @@ compatibility_flags = ["nodejs_als"]
 # WHAT TO SET, AND WHAT HAPPENS IF YOU DO NOT. Every one of these is absent
 # here on purpose, and every absence has a defined, honest behaviour:
 #
-#   FLEETWRIGHT_AUTH_ISSUERS      who may vouch for a person. Unset → sign-in
-#   FLEETWRIGHT_AUTH_AUDIENCES    and which app the ID token is for.  answers
-#                                 503 and says so. Copy ours verbatim if you
-#                                 want the App Store and Play builds to sign in
-#                                 to your coordinator — they are public
-#                                 identifiers and this needs no Apple or Google
-#                                 account of your own. See
+#   FLEETWRIGHT_AUTH_ISSUERS      NOT ABSENT, the two exceptions: set in
+#   FLEETWRIGHT_AUTH_AUDIENCES    [vars] below to ours, because signing in is
+#                                 the only way into a coordinator and without
+#                                 these it answers 503 to everything. They are
+#                                 public identifiers (Apple and Google, our
+#                                 bundle id, our Google web client), and with
+#                                 them the App Store and Play builds sign in to
+#                                 your coordinator with no Apple or Google
+#                                 account of your own. Replace them only if you
+#                                 build your own apps. See
 #                                 docs/coordinator-deploy.md.
 #   FLEETWRIGHT_DOCS_URL          /docs. Unset → 404
 #   FLEETWRIGHT_INSTALL_URL       /install. Unset → 404 naming this variable.
@@ -206,7 +209,19 @@ compatibility_flags = ["nodejs_als"]
 # rather than a var. It decides who can reach a fleet; it does not belong in a
 # public repository, and the secret block at the bottom of this file has listed
 # it as a secret all along. The `[vars]` entry was the bug.
+# FLEETWRIGHT_FIRST_ADMIN is not in it either: the Deploy dialog stores it with
+# the allowlist (.dev.vars.example), and a [vars] entry of the same name would
+# replace that value on the next deploy. It is an address, not a credential.
 [vars]
+
+# WHO MAY VOUCH FOR A PERSON, and which app the ID token must be for: the same
+# two values wrangler.production.toml sets, and safe to copy for the reason it
+# gives. Without them nobody can sign in, and since the admin token went,
+# signing in is the only way in (worker.js answers 503 naming them). Who may
+# sign in is still nobody until FLEETWRIGHT_AUTH_ALLOW or
+# FLEETWRIGHT_FIRST_ADMIN names somebody.
+FLEETWRIGHT_AUTH_ISSUERS = "https://accounts.google.com,https://appleid.apple.com"
+FLEETWRIGHT_AUTH_AUDIENCES = "network.thetech.fleetwright,654943059314-kosvngt4ggmdguksogppoiglo48nvm2i.apps.googleusercontent.com"
 
 # RUNNERS, which a fleet has none of until these are set. All four are public
 # operator decisions rather than secrets, so they belong here — see
@@ -279,21 +294,26 @@ enabled = true
 
 # --- secrets, set with `wrangler secret put NAME` ----------------------------
 #
-#   FLEETWRIGHT_API_TOKEN             break-glass admin, and OPTIONAL. Phones do
-#                                     not use it, hosts do not use it, and a
-#                                     coordinator with sign-in configured and no
-#                                     admin token is not open — it simply has no
-#                                     way back in when sign-in itself is broken.
-#                                     Set it or do not; what the coordinator
-#                                     refuses to run without is ANY way in at
-#                                     all, which means this or the AUTH_ pair
-#   FLEETWRIGHT_AUTH_ALLOW            who is allowed in: whole addresses, or
-#                                     @domain. EMPTY ALLOWS NOBODY, on purpose
+#   FLEETWRIGHT_FIRST_ADMIN           the address of the person who will be this
+#                                     fleet's first admin. Not a credential:
+#                                     knowing it opens nothing. Only that
+#                                     address's verified sign-in is made admin
+#                                     by being first, and it is allowed in by
+#                                     being named. On a fleet that already has
+#                                     an admin, naming an address that is not
+#                                     one recovers an admin once
+#   FLEETWRIGHT_AUTH_ALLOW            who else is allowed in: whole addresses,
+#                                     or @domain. EMPTY ALLOWS NOBODY BUT THE
+#                                     FIRST ADMIN, on purpose
 #
 # Those two are also declared in .dev.vars.example, which is what makes the
 # Deploy to Cloudflare dialog ask for them at deploy time — so a button deploy
-# starts life with a way in, before its owner has touched [vars]. The push
-# secrets below stay out of it: optional.
+# starts life knowing who its admin is. The push secrets below stay out of it:
+# optional.
+#
+# THERE IS NO ADMIN TOKEN. A shared break-glass secret was removed on
+# 2026-12-10, and a coordinator that still holds one ignores it:
+# `wrangler secret delete` it. Recovery is FLEETWRIGHT_FIRST_ADMIN, above.
 #
 # FLEETWRIGHT_AUTH_ISSUERS and _AUDIENCES are NOT in this list: they are public
 # identifiers and belong in [vars] above, where changing who a coordinator will
@@ -321,8 +341,7 @@ enabled = true
 # FLEETWRIGHT_DEMO_TOKEN is not here and is not in this file at all any more:
 # it belongs to wrangler.demo.toml, along with the fleet it describes.
 #
-# With NEITHER the admin token NOR the AUTH_ pair, the Worker refuses every
-# request rather than running open — there is no way for anybody to
-# authenticate, and it says so (worker.js). Without just the AUTH_ pair,
-# sign-in answers 503 and the admin token is the only way in. Without the FCM
-# service account, push is logged instead of sent, and says so.
+# Without the AUTH_ pair in [vars], the Worker refuses every request rather
+# than running open — there is no way for anybody to sign in, and it says so
+# (worker.js). Without the FCM service account, push is logged instead of
+# sent, and says so.

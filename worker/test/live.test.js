@@ -41,44 +41,26 @@ const requireWorker = createRequire(new URL('../package.json', import.meta.url))
 // handshake below exercises the exact frames a real host sends, over the same
 // platform WebSocket the sidecar dials with.
 import { connectHostSocket } from '../../test/helpers/host-socket.js';
+import { startIssuer, signInAt } from '../../test/helpers/stub-issuer.js';
 
-const ADMIN = 'live-test-admin-token-0123456789';
+// THE FLEET'S ADMIN, signed in through the issuer below as the address the
+// deployment names its first admin. There is no token to stand in for one:
+// what an admin does in this suite, it does with a credential a sign-in issued.
+const FIRST_ADMIN = 'founder@example.test';
+let ADMIN;
 let worker;
 let origin;
 
-// A SIGN-IN PROVIDER ON LOOPBACK, so people other than the break-glass token
-// can be in this fleet: the coordinator discovers an issuer's keys over
-// plain http only for a loopback address (oidc.js), which is a test's. Its
-// tokens are signed here, for addresses at example.test.
+// A SIGN-IN PROVIDER ON LOOPBACK, which is how anybody is in this fleet at
+// all, its admin included (test/helpers/stub-issuer.js). Its tokens are
+// signed there, for addresses at example.test.
 const AUDIENCE = 'live-test-app';
-let issuerServer;
+let issuer;
 let issuerUrl;
-let signingKey;
-async function startIssuer() {
-  const { createServer } = await import('node:http');
-  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
-  signingKey = pair.privateKey;
-  const keys = [{ ...(await crypto.subtle.exportKey('jwk', pair.publicKey)), kid: 'live', alg: 'RS256', use: 'sig' }];
-  issuerServer = createServer((req, res) => {
-    const body = req.url === '/.well-known/openid-configuration'
-      ? { issuer: issuerUrl, jwks_uri: `${issuerUrl}/.well-known/jwks.json` }
-      : req.url === '/.well-known/jwks.json' ? { keys } : null;
-    res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(body ?? {}));
-  });
-  await new Promise((resolve) => issuerServer.listen(0, '127.0.0.1', resolve));
-  issuerUrl = `http://127.0.0.1:${issuerServer.address().port}`;
-}
 
 /** A device credential for `email`, from a token this issuer signed, through the real sign-in route. */
 async function signIn(email) {
-  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const head = b64({ alg: 'RS256', kid: 'live', typ: 'JWT' });
-  const claims = b64({ iss: issuerUrl, aud: AUDIENCE, sub: email, email, email_verified: true, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 600 });
-  const sig = Buffer.from(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', signingKey, new TextEncoder().encode(`${head}.${claims}`))).toString('base64url');
-  const r = await fetch(`${origin}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ idToken: `${head}.${claims}.${sig}` }) }).then((x) => x.json());
-  assert.ok(r.token, `no credential for ${email}: ${JSON.stringify(r)}`);
-  return r.token;
+  return signInAt(origin, await issuer.token(email, AUDIENCE));
 }
 
 before(async () => {
@@ -89,8 +71,10 @@ before(async () => {
   const { rm } = await import('node:fs/promises');
   await rm(new URL('../.wrangler/state', import.meta.url), { recursive: true, force: true });
 
-  await startIssuer();
+  issuer = await startIssuer();
+  issuerUrl = issuer.url;
   await boot();
+  ADMIN = await signIn(FIRST_ADMIN);
 });
 
 /** Start workerd on this fleet's stored state, as a deploy or an eviction rebuilds it. */
@@ -100,7 +84,7 @@ async function boot() {
     config: new URL('../wrangler.toml', import.meta.url).pathname,
     local: true,
     logLevel: 'error',
-    vars: { FLEETWRIGHT_API_TOKEN: ADMIN, FLEETWRIGHT_AUTH_ISSUERS: issuerUrl, FLEETWRIGHT_AUTH_AUDIENCES: AUDIENCE, FLEETWRIGHT_AUTH_ALLOW: '@example.test' },
+    vars: { FLEETWRIGHT_FIRST_ADMIN: FIRST_ADMIN, FLEETWRIGHT_AUTH_ISSUERS: issuerUrl, FLEETWRIGHT_AUTH_AUDIENCES: AUDIENCE, FLEETWRIGHT_AUTH_ALLOW: '@example.test' },
     experimental: { disableExperimentalWarning: true },
   });
   origin = `http://${worker.address}:${worker.port}`;
@@ -108,7 +92,7 @@ async function boot() {
 
 after(async () => {
   await worker?.stop();
-  issuerServer?.close();
+  issuer?.close();
 });
 
 /** A real host: generate a key, spend a pin, prove, connect. `extra` is more of its first health frame. */
@@ -396,8 +380,9 @@ test('a person’s own engine sign-in on a box is shown to that person and to no
   // synchronous (src/fleet/coordinator/owner-tag.js).
   const { createHash } = await import('node:crypto');
   const tag = (email) => `person.${createHash('sha256').update(email).digest('hex').slice(0, 16)}`;
-  // The first person into a fresh fleet is its admin; the next two are members.
-  const admin = await signIn('founder@example.test');
+  // The fleet's named first admin, signed in on a second device; the other
+  // two are members.
+  const admin = await signIn(FIRST_ADMIN);
   const alice = await signIn('alice@example.test');
   const bob = await signIn('bob@example.test');
   const since = Date.now() - 60_000;

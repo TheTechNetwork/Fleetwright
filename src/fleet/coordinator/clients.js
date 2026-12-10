@@ -247,7 +247,7 @@ export class ClientRegistry {
     return true;
   }
 
-  /** Is anybody an admin yet? The first person to sign in becomes one. */
+  /** Is anybody an admin now, on a credential that still works? */
   hasAdmin() {
     return [...this.clients.values()].some((c) => c.admin && !c.revokedAt);
   }
@@ -255,10 +255,11 @@ export class ClientRegistry {
   /**
    * Has the admin seat EVER been assigned, on any row, revoked or not?
    *
-   * This is what the first-person-in rule must consult — not hasAdmin(). With
+   * This is what the founding rule must consult — not hasAdmin(). With
    * hasAdmin(), revoking the owner's lost phone reopened the founding moment:
-   * the next person to sign in, whoever they were, inherited the fleet. The
-   * founding of a fleet happens once.
+   * the next person to sign in inherited the fleet. The founding of a fleet
+   * happens once, and only for the address named as its first admin
+   * (core.js issueClient); after it, that setting only recovers an admin.
    */
   everHadAdmin() {
     return [...this.clients.values()].some((c) => c.admin);

@@ -24,6 +24,21 @@ const noFleet = {
   },
 };
 
+/**
+ * Sign-in configured: the one way into a coordinator, and so what gets a
+ * request past the 503 every unconfigured one answers.
+ */
+const SIGNIN = {
+  FLEETWRIGHT_AUTH_ISSUERS: 'https://accounts.google.com',
+  FLEETWRIGHT_AUTH_AUDIENCES: 'network.thetech.fleetwright',
+};
+
+/**
+ * Shaped like a device credential, which is all the Worker looks at before
+ * handing a request to the object; the stub objects below never check it.
+ */
+const DEVICE = 'fwk_0123456789abcdef_0123456789abcdef';
+
 /** @param {string} path */
 const get = (path, env = {}) =>
   worker.fetch(new Request(`https://fleet.example${path}`), /** @type {any} */ ({ FLEET: noFleet, ...env }));
@@ -134,7 +149,8 @@ test('the shim carries an address and never a credential', async () => {
   // is what FLEETWRIGHT_HOST_TOKEN was and why it was removed.
   const res = await get('/install', {
     FLEETWRIGHT_INSTALL_URL: 'https://example.invalid/bootstrap.sh',
-    // Every credential this Worker can see, in case one is ever reached for.
+    // Every credential this Worker can see, in case one is ever reached for:
+    // a retired admin token left in a deployment's secrets included.
     FLEETWRIGHT_API_TOKEN: 'admin-token-value-here',
     FLEETWRIGHT_GITHUB_CLIENT_SECRET: 'github-secret-value',
     FLEETWRIGHT_AUTH_ALLOW: 'somebody@example.com',
@@ -200,59 +216,32 @@ test('everything else refuses before the object is reached', async () => {
   // Not "we are careful" — the binding above throws, so this asserts that the
   // fleet is unreachable rather than merely unauthorised.
   for (const path of ['/api/hosts', '/api/intent', '/api/clients', '/api/enroll', '/']) {
-    const res = await get(path, { FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' });
+    const res = await get(path, SIGNIN);
     assert.equal(res.status, 401, path);
   }
 });
 
-test('with no admin token configured it refuses everything and says which', async () => {
-  const res = await get('/api/hosts');
-  assert.equal(res.status, 503);
-  assert.match(/** @type {any} */ ((await res.json()).text), /FLEETWRIGHT_API_TOKEN/);
-});
-
-test('the admin token gets through, and a wrong one does not', async () => {
-  // The other half of the check above, and the half that was broken: the gate
-  // has to LET SOMETHING THROUGH. `expected` was deleted with the host token
-  // while the comparison that used it stayed, so every authenticated request
-  // threw ReferenceError — a Worker that refuses everybody looks a lot like a
+test('a device credential is passed to the object, and anything else is refused here', async () => {
+  // The Durable Object holds the client registry, so it is the only thing that
+  // can say whether an fwk_ token is live. The Worker must not guess.
+  //
+  // And the gate has to LET SOMETHING THROUGH. A comparison was once left
+  // reading a deleted variable, so every authenticated request threw
+  // ReferenceError — a Worker that refuses everybody looks a lot like a
   // Worker that is working, right up until nothing works.
   let reached = 0;
   const fleet = {
     idFromName: () => 'id',
     get: () => ({ fetch: async () => { reached++; return new Response('{"ok":true}'); } }),
   };
-  const env = { FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' };
-
-  const good = await worker.fetch(
-    new Request('https://fleet.example/api/hosts', { headers: { authorization: 'Bearer a-token-at-least-16ch' } }),
-    /** @type {any} */ (env),
-  );
-  assert.equal(good.status, 200);
-  assert.equal(reached, 1);
-
-  const bad = await worker.fetch(
-    new Request('https://fleet.example/api/hosts', { headers: { authorization: 'Bearer nope' } }),
-    /** @type {any} */ (env),
-  );
-  assert.equal(bad.status, 401);
-  assert.equal(reached, 1, 'and it never reached the object');
-});
-
-test('a device credential is passed to the object rather than refused here', async () => {
-  // The Durable Object holds the client registry, so it is the only thing that
-  // can say whether an fwk_ token is live. The Worker must not guess.
-  let reached = 0;
-  const fleet = {
-    idFromName: () => 'id',
-    get: () => ({ fetch: async () => { reached++; return new Response('{"ok":true}'); } }),
-  };
-  const res = await worker.fetch(
-    new Request('https://fleet.example/api/hosts', { headers: { authorization: 'Bearer fwk_abc_def' } }),
-    /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' }),
-  );
+  const env = /** @type {any} */ ({ FLEET: fleet, ...SIGNIN });
+  const res = await worker.fetch(new Request('https://fleet.example/api/hosts', { headers: { authorization: 'Bearer fwk_abc_def' } }), env);
   assert.equal(res.status, 200);
   assert.equal(reached, 1);
+
+  const bad = await worker.fetch(new Request('https://fleet.example/api/hosts', { headers: { authorization: 'Bearer nope' } }), env);
+  assert.equal(bad.status, 401);
+  assert.equal(reached, 1, 'and it never reached the object');
 });
 
 test('host routes reach the object without any token at all', async () => {
@@ -263,7 +252,7 @@ test('host routes reach the object without any token at all', async () => {
     idFromName: () => 'id',
     get: () => ({ fetch: async (/** @type {Request} */ r) => { reached.push(new URL(r.url).pathname); return new Response('{}'); } }),
   };
-  const env = /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' });
+  const env = /** @type {any} */ ({ FLEET: fleet, ...SIGNIN });
   for (const path of ['/host/connect', '/api/host/challenge', '/api/host/verify', '/api/enroll/host']) {
     await worker.fetch(new Request(`https://fleet.example${path}`), env);
   }
@@ -291,7 +280,7 @@ function wired() {
     fleet,
     env: /** @type {any} */ ({
       FLEET: { idFromName: () => 'id', get: () => fleet },
-      FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch',
+      ...SIGNIN,
     }),
   };
 }
@@ -375,7 +364,7 @@ test('a Durable Object reset replays a safe request instead of failing it', asyn
   };
   const res = await worker.fetch(
     new Request('https://fleet.example/api/host/challenge', { method: 'POST', body: '{"hostId":"deb132"}' }),
-    /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' }),
+    /** @type {any} */ ({ FLEET: fleet, ...SIGNIN }),
   );
   assert.equal(res.status, 200);
   assert.equal(attempts, 2, 'the request should have been replayed once');
@@ -401,9 +390,9 @@ test('a request that cannot be safely replayed gets 503 and a Retry-After', asyn
     new Request('https://fleet.example/api/intent', {
       method: 'POST',
       body: '{"verb":"start"}',
-      headers: { authorization: 'Bearer a-token-at-least-16ch' },
+      headers: { authorization: `Bearer ${DEVICE}` },
     }),
-    /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' }),
+    /** @type {any} */ ({ FLEET: fleet, ...SIGNIN }),
   );
   assert.equal(res.status, 503);
   assert.equal(res.headers.get('retry-after'), '2');
@@ -435,8 +424,8 @@ test('a GET that acts is not replayed, and a GET that reads still is', async () 
   /** @param {string} path @param {any} fleet */
   const call = (path, fleet) =>
     worker.fetch(
-      new Request(`https://fleet.example${path}`, { headers: { authorization: 'Bearer a-token-at-least-16ch' } }),
-      /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' }),
+      new Request(`https://fleet.example${path}`, { headers: { authorization: `Bearer ${DEVICE}` } }),
+      /** @type {any} */ ({ FLEET: fleet, ...SIGNIN }),
     );
 
   for (const path of ['/api/start/deb132', '/api/stop/fix-ci', '/api/resume/fix-ci?choice=1', '/api/start']) {
@@ -476,7 +465,7 @@ test('a replay that is reset again answers, rather than becoming a 500', async (
   };
   const res = await worker.fetch(
     new Request('https://fleet.example/api/host/challenge', { method: 'POST', body: '{"hostId":"deb132"}' }),
-    /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' }),
+    /** @type {any} */ ({ FLEET: fleet, ...SIGNIN }),
   );
   assert.equal(attempts, 2, 'one replay, and not a loop against a deploy in progress');
   assert.equal(res.status, 503);
@@ -502,7 +491,7 @@ test('a real failure during the replay is still raised, not swallowed', async ()
   };
   const res = await worker.fetch(
     new Request('https://fleet.example/api/host/challenge', { method: 'POST', body: '{}' }),
-    /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' }),
+    /** @type {any} */ ({ FLEET: fleet, ...SIGNIN }),
   );
   assert.equal(attempts, 2);
   // It leaves callFleet as a throw, which the handler below turns into the 500
@@ -532,7 +521,7 @@ test('a real failure is still a real failure', async () => {
   // comes back as an internal error, once.
   const res = await worker.fetch(
     new Request('https://fleet.example/api/host/challenge', { method: 'POST', body: '{}' }),
-    /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' }),
+    /** @type {any} */ ({ FLEET: fleet, ...SIGNIN }),
   );
   assert.equal(res.status, 500);
   const body = /** @type {any} */ (await res.json());
@@ -561,8 +550,8 @@ test('an unhandled throw answers JSON, not a Cloudflare error page', async () =>
     }),
   };
   const res = await worker.fetch(
-    new Request('https://fleet.example/api/hosts', { headers: { authorization: 'Bearer a-token-at-least-16ch' } }),
-    /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' }),
+    new Request('https://fleet.example/api/hosts', { headers: { authorization: `Bearer ${DEVICE}` } }),
+    /** @type {any} */ ({ FLEET: fleet, ...SIGNIN }),
   );
   assert.equal(res.status, 500);
   const body = /** @type {any} */ (await res.json());

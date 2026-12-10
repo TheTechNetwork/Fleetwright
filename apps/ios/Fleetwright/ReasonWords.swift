@@ -87,6 +87,7 @@ enum ReasonWords {
     /// has never met is shown as the kind itself.
     static let activity: [String: String] = [
         "intent": "Asked for",
+        "admin.recovered": "Admin recovered",
         "approval.answered": "Approval answered",
         "approval.asked": "Approval asked",
         "approval.used": "Approval used",

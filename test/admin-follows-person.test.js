@@ -13,12 +13,22 @@ import assert from 'node:assert/strict';
 import { CoordinatorCore } from '../src/fleet/coordinator/core.js';
 
 const silent = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} };
-const core = () => new CoordinatorCore({ logger: silent });
+/** A fleet whose deployment names owner@example.com its first admin. */
+const core = () => new CoordinatorCore({ logger: silent, firstAdmin: 'owner@example.com' });
 
-test('the first person in is the admin', async () => {
+test('the person named as the first admin is the admin', async () => {
   const c = core();
   const { client } = await c.issueClient({ email: 'owner@example.com' }, 'iPhone');
   assert.equal(client.admin, true);
+});
+
+test('with nobody named, nobody becomes the admin by being first', async () => {
+  // The first person in used to be the admin, whoever they were. Only the
+  // person named when the fleet was made is now (decided 2026-12-10).
+  const c = new CoordinatorCore({ logger: silent });
+  const { client } = await c.issueClient({ email: 'owner@example.com' }, 'iPhone');
+  assert.equal(client.admin, false);
+  assert.equal(c.clients.everHadAdmin(), false);
 });
 
 test('the same person signing in again is STILL the admin', async () => {
@@ -55,9 +65,10 @@ test('revoking the admin device does not revoke the admin person', async () => {
 });
 
 test('the admin seat does not leak to a member through revocation', async () => {
-  // With every admin row revoked, hasAdmin() is false and the first-person-in
-  // rule fires again for whoever arrives next. The owner is covered by the
-  // email rule; a member arriving in that window must still be a member.
+  // With every admin row revoked, hasAdmin() is false, and a founding rule
+  // that asked it would fire again for whoever arrives next. The owner is
+  // covered by the email rule; a member arriving in that window must still be
+  // a member.
   const c = core();
   const first = await c.issueClient({ email: 'owner@example.com' }, 'phone');
   c.clients.revoke(first.client.id);

@@ -38,6 +38,7 @@ import { startStubHub } from './helpers/stub-hub.js';
 import { standIn, PASSWORD, skip } from './helpers/xo-stand-in.js';
 import { WebSocketTransport } from '../src/fleet/host/transports/websocket.js';
 import { Sidecar } from '../src/fleet/host/sidecar.js';
+import { makeAdmin } from './helpers/enrolled-hosts.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
 import { generateKeyPair, sign, verify, signingInput } from '../src/fleet/crypto.js';
 import { seal, open, newSealKey, xosetupAad, xosetupHandoffAad } from '../src/fleet/seal.js';
@@ -85,6 +86,8 @@ async function fleet(/** @type {import('node:test').TestContext} */ t) {
     await stub.close();
   });
   for (let i = 0; i < 200 && !coordinator.registry.schedulable().length; i++) await new Promise((r) => setTimeout(r, 25));
+  // Eli is this fleet's admin already, as the person it named would be.
+  await makeAdmin(coordinator.core, 'eli@example.com');
   const issued = /** @type {any} */ (await coordinator.core.issueClient({ email: 'eli@example.com', name: 'Eli' }, 'phone'));
   assert.ok(issued.token, 'an admin phone credential');
   /** @param {string} verb @param {Record<string, unknown>} params */

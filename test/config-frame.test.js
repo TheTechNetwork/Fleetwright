@@ -156,6 +156,8 @@ test('a removed admin’s boxes stop being the fleet’s, connected or reconnect
     githubApp: { clientId: 'Iv1.app', clientSecret: SECRET },
     cloudflareOauth: { clientId: 'cf-app', clientSecret: 'cfsecret000000000000000000' },
     runnerRepo: 'fleet/runners',
+    // The fleet's named first admin, so the boss signing in is its admin.
+    firstAdmin: 'boss@example.test',
   });
   const boss = { email: 'boss@example.test', name: null };
   const phone = /** @type {any} */ (await core.issueClient(boss, 'phone'));
@@ -204,7 +206,7 @@ test('a removed admin’s box is asked for back what it held for everyone else, 
   // on a machine somebody no longer in the fleet has root on.
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
   const { admit } = await import('./helpers/enrolled-hosts.js');
-  const core = new CoordinatorCore({ logger: { info() {}, warn() {}, error() {}, debug() {} } });
+  const core = new CoordinatorCore({ logger: { info() {}, warn() {}, error() {}, debug() {} }, firstAdmin: 'boss@example.test' });
   const boss = /** @type {any} */ (await core.issueClient({ email: 'boss@example.test' }, 'phone'));
   await core.issueClient({ email: 'nina@example.test' }, 'phone');
   await admit(core, 'boss-box', { enrolledBy: 'boss@example.test' });
@@ -279,7 +281,7 @@ function listen(core) {
 /** A Durable Object waking from storage: credentials and enrolments restored, and no box in the registry until it dials. @param {any} core */
 async function restart(core) {
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
-  const next = new CoordinatorCore({ logger: LOGGER });
+  const next = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   next.clients.restore(JSON.parse(JSON.stringify(core.clients.serialise())));
   next.hostIds.restore(JSON.parse(JSON.stringify(core.hostIds.serialise())));
   return next;
@@ -298,7 +300,7 @@ test('a removed member is forgotten by the fleet’s own boxes, and asked of nob
   // the box answers for every session and store it holds for them.
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
   const { admit } = await import('./helpers/enrolled-hosts.js');
-  const core = new CoordinatorCore({ logger: LOGGER });
+  const core = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   await core.issueClient({ email: 'boss@example.test' }, 'phone');
   const nina = /** @type {any} */ (await core.issueClient({ email: 'nina@example.test' }, 'phone'));
   await core.issueClient({ email: 'kim@example.test' }, 'phone');
@@ -332,7 +334,7 @@ test('a fleet box away when members are removed forgets them when it returns, ac
   // renewal kept their GitHub sign-in alive with the fleet's client secret.
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
   const { admit } = await import('./helpers/enrolled-hosts.js');
-  const before = new CoordinatorCore({ logger: LOGGER });
+  const before = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   await before.issueClient({ email: 'boss@example.test' }, 'phone');
   const nina = /** @type {any} */ (await before.issueClient({ email: 'nina@example.test' }, 'phone'));
   const kim = /** @type {any} */ (await before.issueClient({ email: 'kim@example.test' }, 'phone'));
@@ -368,7 +370,7 @@ test('a box that does not forget somebody removed still owes it, and is asked wh
   // update ends.
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
   const { admit } = await import('./helpers/enrolled-hosts.js');
-  const core = new CoordinatorCore({ logger: LOGGER });
+  const core = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   await core.issueClient({ email: 'boss@example.test' }, 'phone');
   const nina = /** @type {any} */ (await core.issueClient({ email: 'nina@example.test' }, 'phone'));
   await admit(core, 'ops-box', { enrolledBy: 'boss@example.test' });
@@ -413,7 +415,7 @@ test('forgetting a person is the coordinator’s alone to ask', async () => {
   // dispatch would bin anybody's work on every box the fleet runs.
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
   const { admit } = await import('./helpers/enrolled-hosts.js');
-  const core = new CoordinatorCore({ logger: LOGGER });
+  const core = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   await core.issueClient({ email: 'nina@example.test' }, 'phone');
   await admit(core, 'ops-box');
   const asked = listen(core);
@@ -425,7 +427,7 @@ test('forgetting a person is the coordinator’s alone to ask', async () => {
 test('a removed admin’s box that was offline at the removal is asked for back what it held on its first report after it returns', async () => {
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
   const { admit } = await import('./helpers/enrolled-hosts.js');
-  const core = new CoordinatorCore({ logger: LOGGER });
+  const core = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   const boss = /** @type {any} */ (await core.issueClient({ email: 'boss@example.test' }, 'phone'));
   await core.issueClient({ email: 'nina@example.test' }, 'phone');
   await admit(core, 'boss-box', { enrolledBy: 'boss@example.test' });
@@ -453,7 +455,7 @@ test('a removed admin’s box that was offline at the removal is asked for back 
 test('a removed admin’s box the registry did not hold is named, and owes the hand-back across a restart', async () => {
   const { admit } = await import('./helpers/enrolled-hosts.js');
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
-  const before = new CoordinatorCore({ logger: LOGGER });
+  const before = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   const boss = /** @type {any} */ (await before.issueClient({ email: 'boss@example.test' }, 'phone'));
   await before.issueClient({ email: 'nina@example.test' }, 'phone');
   await admit(before, 'boss-box', { enrolledBy: 'boss@example.test' });
@@ -481,7 +483,7 @@ test('a removed admin’s box the registry did not hold is named, and owes the h
 test('a box whose admin signs back in owes nothing it was not there for', async () => {
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
   const { admit } = await import('./helpers/enrolled-hosts.js');
-  const core = new CoordinatorCore({ logger: LOGGER });
+  const core = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   const boss = /** @type {any} */ (await core.issueClient({ email: 'boss@example.test' }, 'phone'));
   await core.issueClient({ email: 'nina@example.test' }, 'phone');
   await admit(core, 'boss-box', { enrolledBy: 'boss@example.test' });
@@ -510,7 +512,7 @@ const HUB_DOWN_REPORT = {
 test('a returning box whose hub is not answering yet still owes the hand-back', async () => {
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
   const { admit } = await import('./helpers/enrolled-hosts.js');
-  const core = new CoordinatorCore({ logger: LOGGER });
+  const core = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   const boss = /** @type {any} */ (await core.issueClient({ email: 'boss@example.test' }, 'phone'));
   await core.issueClient({ email: 'nina@example.test' }, 'phone');
   await admit(core, 'boss-box', { enrolledBy: 'boss@example.test' });
@@ -531,7 +533,7 @@ test('a returning box whose hub is not answering yet still owes the hand-back', 
 test('a box connected with no report yet at the removal is asked on its first report', async () => {
   const { admit } = await import('./helpers/enrolled-hosts.js');
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
-  const before = new CoordinatorCore({ logger: LOGGER });
+  const before = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   const boss = /** @type {any} */ (await before.issueClient({ email: 'boss@example.test' }, 'phone'));
   await before.issueClient({ email: 'nina@example.test' }, 'phone');
   await admit(before, 'boss-box', { enrolledBy: 'boss@example.test' });
@@ -558,7 +560,7 @@ test('a hand-back put off is asked for the people in the fleet at the removal, a
   const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
   const { admit } = await import('./helpers/enrolled-hosts.js');
   let clock = 1_000_000;
-  const core = new CoordinatorCore({ logger: LOGGER, now: () => clock });
+  const core = new CoordinatorCore({ logger: LOGGER, now: () => clock, firstAdmin: 'boss@example.test' });
   const tick = () => { clock += 1000; };
   const boss = /** @type {any} */ (await core.issueClient({ email: 'boss@example.test' }, 'phone'));
   const gone = /** @type {any} */ (await core.issueClient({ email: 'left.before@example.test' }, 'phone'));

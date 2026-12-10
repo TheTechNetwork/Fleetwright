@@ -9,13 +9,14 @@
 # This is deliberately NOT every setting. The sign-in identifiers are [vars]
 # in worker/wrangler.toml — public values whose changes should be a reviewable
 # diff — and the push secrets are optional and documented in that file's
-# secret block. The coordinator refuses to run only with NO way in at all
-# (no admin token and no sign-in pair); on a fresh deploy [vars] is empty,
-# so these two are what stand between it and that state.
+# secret block. Signing in is the only way in, so these two say who: the
+# person who will be this fleet's first admin, by address, and who else may
+# sign in. The first admin is allowed by being named; anybody else who signs
+# in first is a member, never the admin. Neither value is a credential.
 #
 # TWO COPIES OF THIS FILE, pinned identical by test/fork-safe-config.test.js:
 # this one sits beside the wrangler config, where wrangler's tooling looks,
 # and the repository root holds the other, where the deploy button's dialog
 # looks — the button hands Cloudflare the whole repository.
-FLEETWRIGHT_API_TOKEN=""
+FLEETWRIGHT_FIRST_ADMIN=""
 FLEETWRIGHT_AUTH_ALLOW=""

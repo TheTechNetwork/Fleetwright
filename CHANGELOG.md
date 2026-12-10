@@ -16,6 +16,21 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **Signing in is the only way into a fleet, and its first admin is the
+  person named for it.** The admin token is gone, and the first person to
+  sign in is no longer the admin unless they are the one named. Nothing
+  changes on a phone that is already signed in, or for a machine or an MCP
+  client. **Running your own coordinator?** From this release the
+  coordinator ignores `FLEETWRIGHT_API_TOKEN`. Before you update: make sure
+  an admin can sign in on a phone, and that `FLEETWRIGHT_AUTH_ISSUERS` and
+  `FLEETWRIGHT_AUTH_AUDIENCES` are set, or the coordinator will answer 503
+  to everything. After you update: `npx wrangler secret delete
+  FLEETWRIGHT_API_TOKEN`. To recover an admin later, set
+  `FLEETWRIGHT_FIRST_ADMIN` to their address and deploy; their next sign-in
+  is made admin once. A new deploy asks for `FLEETWRIGHT_FIRST_ADMIN` and
+  `FLEETWRIGHT_AUTH_ALLOW`, and the address named first may sign in by
+  being named.
+
 - **Notifications come through a relay of their own.** push-apn-relay, at
   push.consultinc.group, now holds the keys Apple and Google deliver with,
   and the fleet sends it each notification already written and, where your

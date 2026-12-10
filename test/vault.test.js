@@ -464,7 +464,7 @@ test('a box finishing somebody’s GitHub sign-in cannot make it their device, b
     getWebSockets: () => [],
     setAlarm: () => {},
   };
-  const env = { FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch', FLEETWRIGHT_GITHUB_CLIENT_ID: 'Iv23liTEST', FLEETWRIGHT_GITHUB_CLIENT_SECRET: 'gh-secret', MINTER: m.service };
+  const env = { FLEETWRIGHT_GITHUB_CLIENT_ID: 'Iv23liTEST', FLEETWRIGHT_GITHUB_CLIENT_SECRET: 'gh-secret', MINTER: m.service };
   const fleet = new Fleet(/** @type {any} */ (state), /** @type {any} */ (env));
   await new Promise((r) => setTimeout(r, 10)); // its own restore, first
 

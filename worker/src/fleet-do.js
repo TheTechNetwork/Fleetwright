@@ -136,6 +136,11 @@ export class Fleet {
 
     this.core = new CoordinatorCore({
       logger,
+      // THE PERSON NAMED AS THIS FLEET'S FIRST ADMIN, an address and never a
+      // credential: only their verified sign-in is made admin by being first,
+      // and on a fleet that has had one it recovers an admin, once
+      // (CoordinatorCore#issueClient).
+      firstAdmin: env.FLEETWRIGHT_FIRST_ADMIN || null,
       push: pusherFromEnv(env, logger),
       // A Worker request cannot outlive its invocation the way a Node process
       // can, so an intent waits far less long here than on a box.
@@ -351,6 +356,9 @@ export class Fleet {
     this.state.blockConcurrencyWhile(async () => {
       this.core.hostIds.restore(/** @type {any[]} */ ((await this.state.storage.get('hostIds')) || []));
       this.core.clients.restore(/** @type {any[]} */ ((await this.state.storage.get('clients')) || []));
+      // Which first-admin setting has already made somebody admin, so one left
+      // in place does not do it again after an eviction.
+      this.core.firstAdminUsed = /** @type {string|null} */ ((await this.state.storage.get('firstAdminUsed')) ?? null);
       // Separate store, separate key. A runner token that did not survive a
       // deploy would break every repository holding one, silently.
       this.core.runnerTokens.restore(/** @type {any[]} */ ((await this.state.storage.get('runnerTokens')) || []));
@@ -445,10 +453,21 @@ export class Fleet {
     return identify(idToken, {
       issuers: split(this.env.FLEETWRIGHT_AUTH_ISSUERS),
       audiences: split(this.env.FLEETWRIGHT_AUTH_AUDIENCES),
-      allow: split(this.env.FLEETWRIGHT_AUTH_ALLOW),
+      allow: this.#allowed(),
       invites: this.core.invites,
       spent: this.core.spentTokens,
     });
+  }
+
+  /**
+   * Who may sign in by this deployment's settings: FLEETWRIGHT_AUTH_ALLOW,
+   * and the address FLEETWRIGHT_FIRST_ADMIN names, which is allowed by being
+   * named. Naming somebody the first admin and then refusing their sign-in
+   * because the allowlist was left empty would make the setting a trap.
+   */
+  #allowed() {
+    const first = String(this.env.FLEETWRIGHT_FIRST_ADMIN || '').toLowerCase().trim();
+    return [...split(this.env.FLEETWRIGHT_AUTH_ALLOW), ...(first ? [first] : [])];
   }
 
   /**
@@ -469,7 +488,7 @@ export class Fleet {
       verifyIdentity: (idToken) => this.#identify(idToken),
       issueCredential: (who, deviceName) => this.core.issueClient(who, deviceName),
       // The lists #identify reads, asked again when a code is spent (routes.js).
-      mayStillSignIn: (email) => isAllowed(email, split(this.env.FLEETWRIGHT_AUTH_ALLOW)) || this.core.invites.has(email),
+      mayStillSignIn: (email) => isAllowed(email, this.#allowed()) || this.core.invites.has(email),
       // Fire-and-forget on purpose: the reply does not depend on the write, and
       // a Durable Object write that has been issued will complete. The same
       // treatment the event ring gets, for the same reason.
@@ -596,9 +615,10 @@ export class Fleet {
     }
 
     // A device credential, if that is what arrived. worker.js has already
-    // established this is not the shared token, so anything reaching here with
-    // an fwk_ prefix is either a live client or a revoked one — and a revoked
-    // one must be refused rather than falling through to the routes below.
+    // refused anything else on the routes that need one, so anything reaching
+    // here with an fwk_ prefix is either a live client or a revoked one — and
+    // a revoked one must be refused rather than falling through to the routes
+    // below.
     // credentialFrom, NOT a second extraction. This read the header only, while
     // worker.js also accepted ?token= — so `?token=fwk_` passed the Worker's
     // "let the object judge it" check and arrived here looking like no
@@ -618,7 +638,13 @@ export class Fleet {
     // caller is safe. A copy, never the stored row, so nothing saved later
     // forgets the role. `isAdmin` keeps the real one for /api/me, which is how
     // the app knows to offer the switch back.
-    const isAdmin = client ? Boolean(client.admin) : true;
+    //
+    // NO CLIENT IS NOBODY, never the admin. It was admin, because the only
+    // request that reached the routes below without a client was one
+    // worker.js had admitted on the shared admin token. That token is gone,
+    // and a request with no client past the gate below is refused before it
+    // can ask anything.
+    const isAdmin = client ? Boolean(client.admin) : false;
     if (client?.admin && viewsAsMember(request.headers.get('x-fleetwright-view'))) client = { ...client, admin: false };
 
     if (url.pathname === '/host/connect') return this.#acceptHost(request, url);
@@ -826,8 +852,8 @@ export class Fleet {
 
       // Whose pin it was, as the actor, as the Actions route and enrol.minted
       // name theirs: with none, a member re-keying their own box with bound
-      // pins cycled the whole ring (core.js #makeRoom). The admin token's
-      // names nobody.
+      // pins cycled the whole ring (core.js #makeRoom). A pin the retired
+      // admin token minted names nobody.
       this.core.record({ event: 'host.enrolled', hostId: result.host.hostId, fingerprint: result.host.fingerprint, actor: emailOf(spent.entry.actor) });
 
       // A re-enrolment REPLACES the key, and the machine holding the old one
@@ -910,6 +936,21 @@ export class Fleet {
       );
       if (!outcome.ok) return json({ ok: false, text: outcome.reason }, 401);
       return json({ ok: true, hostId: outcome.host.hostId, fingerprint: outcome.host.fingerprint });
+    }
+
+    // THE GATE: every route below needs a credential issued to somebody,
+    // except the four that worker.js forwards without one and that check
+    // their own proof: signing in, whose identity token is verified there,
+    // and the three provider callbacks, which finish nothing and only hand a
+    // code back to a page that holds a credential. Everything above has
+    // answered already, each on its own proof: a host's signature, a pin, a
+    // GitHub job's token, a ticket, Apple's signed notification.
+    //
+    // Here rather than in each route, because each route was written when
+    // "no client" meant "the admin token", and asking each of them again is
+    // the way one of them gets missed.
+    if (!client && !opensWithoutClient(url.pathname, request.method)) {
+      return json({ ok: false, error: { code: 'unauthorised' }, text: 'Sign in first: this needs a credential issued to you.' }, 401);
     }
 
     if (url.pathname === '/api/hosts/enrolled' && request.method === 'GET') {
@@ -1423,10 +1464,11 @@ export class Fleet {
     if (url.pathname === '/api/enroll' && request.method === 'POST') {
       const body = await readJson(request);
       const kind = body?.kind === 'device' ? 'device' : 'host';
-      // Whoever signed in owns the code. A caller using the admin token can
-      // name themselves, and if they do not, the event says so — an enrolment
-      // nobody is attached to is a thing worth being able to see later.
-      const actor = client?.email || (body?.actor ? String(body.actor) : null);
+      // Whoever signed in owns the code. A body could name somebody else,
+      // for the admin token, which had no address of its own; it is gone,
+      // and a request may not say who it is. A credential with no address
+      // mints a pin nobody is attached to, and the event says so.
+      const actor = client?.email || null;
       // THE ACCOUNT THE BOX WILL RUN AS, when Add a machine names one. All
       // three refusals come before a pin exists, so a refused request leaves
       // nothing behind to spend (enrollment.js RUN_AS_PATTERN). A device pin
@@ -1470,7 +1512,7 @@ export class Fleet {
       // topology, so a minter named only in the text was shown to everyone,
       // and kept in the ring long after the pin itself expired.
       const runsAs = issued.runAs ? ` to run as ${issued.runAs}` : '';
-      this.core.record({ event: 'enrol.minted', hostId: null, actor, text: `a ${kind} code was minted by ${actor || 'the admin token'}${runsAs}` });
+      this.core.record({ event: 'enrol.minted', hostId: null, actor, text: `a ${kind} code was minted by ${actor || 'a credential with no address'}${runsAs}` });
       // THE ONE-LINER, when this coordinator can honour it: its /install shim
       // exists only with FLEETWRIGHT_INSTALL_URL set, and the address is the
       // configured public origin or, failing that, the one this request came
@@ -1507,7 +1549,7 @@ export class Fleet {
     // apps drew People and every Revoke for every member, and the member found
     // out after the confirmation dialog. This is the same flag the guard above
     // reads, so the answer and the refusal cannot disagree; it grants nothing.
-    // No client means the shared token, which the guard lets through.
+    // There is always a client here: the gate above refused a request without.
     if (url.pathname === '/api/me' && request.method === 'GET') {
       return json({ ok: true, email: client?.email ?? null, admin: isAdmin, viewing: client && !client.admin ? 'member' : 'admin' });
     }
@@ -1582,8 +1624,7 @@ export class Fleet {
     // callback handed back, from the app or `/me`, with that client's own
     // credential. The coordinator finishes only for the person who started
     // the flow — the verified email must match the one the state was minted
-    // for, and a flow the admin token started finishes only with the admin
-    // token — so a forwarded link ends with nothing stored.
+    // for — so a forwarded link ends with nothing stored.
     if (url.pathname === '/api/oauth/finish' && request.method === 'POST') {
       const body = await readJson(request);
       const r = await this.core.finishAuthorization({
@@ -1728,8 +1769,8 @@ export class Fleet {
           // Placement, like `host` — see the comment in scheduler.js on why a tag
           // cannot be an intent parameter.
           preferLabels: body.tag ?? body.labels ?? null,
-          // The VERIFIED caller, for visibility. Null for the break-glass token,
-          // which sees everything — it is what you hold when identity is broken.
+          // The VERIFIED caller, for visibility. Never null here: the gate above
+          // refused a request with no client, and null would see everything.
           requester: requesterFor(client),
           // Which phone, from its credential: a relay through a phone may be
           // named only by the phone carrying it (relays.js).
@@ -2044,6 +2085,9 @@ export class Fleet {
 
   async #saveClients() {
     await this.state.storage.put('clients', this.core.clients.serialise());
+    // Beside the clients, because a sign-in is what spends it, and every
+    // route that issues a credential calls this.
+    if (this.core.firstAdminUsed !== null) await this.state.storage.put('firstAdminUsed', this.core.firstAdminUsed);
     await this.state.storage.put('runnerTokens', this.core.runnerTokens.serialise());
     // SPENT ONES MUST NOT COME BACK. serialise() drops what has been redeemed
     // or expired, so writing it here is what makes a single-use ticket single
@@ -2146,13 +2190,27 @@ export class Fleet {
 }
 
 /**
+ * The routes below the object's credential gate that take no client, because
+ * their own proof is the whole of their authority (Fleet#fetch says which).
+ * Kept beside each other so adding one is a decision somebody sees.
+ *
+ * @param {string} path @param {string} method
+ */
+function opensWithoutClient(path, method) {
+  if (path === '/api/session') return method === 'POST';
+  return path === '/oauth/github/callback' || path === '/oauth/github/relayed' || path === '/oauth/cloudflare/callback';
+}
+
+/**
  * The identity an authorisation check is made against.
  *
- * `null` means "no client at all", which is the break-glass token — what you
- * hold when identity itself is broken, and deliberately unfiltered. Every
- * route must pass this rather than omitting it: a missing requester reads as
- * "do not filter", so forgetting it is the fail-OPEN direction. Both
- * coordinators carry the same helper for the same reason.
+ * `null` means "no client at all", which the core reads as unfiltered. No
+ * route reaches here with one any more: the object's credential gate refuses
+ * a request with no client first (opensWithoutClient). It was the break-glass
+ * token's, until that went.
+ * Every route must still pass this rather than omitting it: a missing
+ * requester reads as "do not filter", so forgetting it is the fail-OPEN
+ * direction.
  *
  * @param {{ email?: string|null, admin?: boolean }|null|undefined} client
  */

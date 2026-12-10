@@ -15,8 +15,11 @@
 # and then what a host does:
 #
 #   1. build the image from the repository root
-#   2. start it with a volume, an admin token, and a public origin
-#   3. /healthz answers; /api/hosts answers the admin token
+#   2. start it with a volume, a sign-in issuer, the address of its first
+#      admin, and a public origin
+#   3. /healthz answers; the named admin signs in through a stub issuer this
+#      script starts, the way a phone does, and /api/hosts answers the
+#      credential that sign-in issued
 #   4. mint a pin — the reply carries the one-line install command, with the
 #      pin as an environment variable and not in the URL
 #   5. enrol a REAL host with it — bin/fleetwright-sidecar, the code a box
@@ -67,28 +70,86 @@ TAG="${SMOKE_IMAGE:-fleetwright-coordinator:smoke}"
 RUN_ID="$$-$(date +%s)"
 NAME="fleetwright-smoke-$RUN_ID"
 VOLUME="fleetwright-smoke-state-$RUN_ID"
-TOKEN="smoke-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 WORK="$(mktemp -d)"
+# THE PERSON THIS FLEET IS FOR. Signing in is the only way into a coordinator,
+# so the smoke signs in as the address it names the first admin, through an
+# issuer of its own: the stub below, at an address the container sees as its
+# own loopback, which is the one place oidc.js fetches keys over plain http.
+FIRST_ADMIN="admin@smoke.test"
+AUDIENCE="fleetwright-smoke"
+ISSUER_PORT=18788
+ISSUER="http://127.0.0.1:$ISSUER_PORT"
+ISSUER_NAME="$NAME-issuer"
+# The image the build stage already pulled, so the issuer costs no download.
+NODE_IMAGE="$(sed -n 's/^FROM \([^ ]*node[^ ]*\) AS build$/\1/p' worker/Containerfile)"
+[ -n "$NODE_IMAGE" ] || { echo "worker/Containerfile names no node image for its build stage" >&2; exit 2; }
+CRED=""
 
 step() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok()   { printf '  ok   %s\n' "$*"; }
 die()  { printf '\n  FAIL %s\n\n' "$*" >&2; "$ENGINE" logs "$NAME" 2>&1 | tail -n 40 | sed 's/^/  | /' >&2 || true; exit 1; }
 
 cleanup() {
+  "$ENGINE" rm -f "$ISSUER_NAME" >/dev/null 2>&1 || true
   "$ENGINE" rm -f "$NAME" >/dev/null 2>&1 || true
   "$ENGINE" volume rm -f "$VOLUME" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 
-# --- the admin's side: curl with the token ------------------------------------
+# --- the admin's side: curl with the credential a sign-in issued ---------------
 api() { # api METHOD PATH [JSON]
   local method="$1" path="$2" body="${3:-}"
   if [ -n "$body" ]; then
-    curl -sS -X "$method" -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' --data "$body" "$URL$path"
+    curl -sS -X "$method" -H "authorization: Bearer $CRED" -H 'content-type: application/json' --data "$body" "$URL$path"
   else
-    curl -sS -X "$method" -H "authorization: Bearer $TOKEN" "$URL$path"
+    curl -sS -X "$method" -H "authorization: Bearer $CRED" "$URL$path"
   fi
+}
+
+# --- the stub issuer -------------------------------------------------------------
+# A key pair made here; the public half served by a node process in the
+# coordinator's own network namespace, so 127.0.0.1 is the same address from
+# workerd's side; the private half kept here to sign the admin's ID token. The
+# same RS256 shape test/helpers/stub-issuer.js serves the workerd tests.
+make_issuer() {
+  node --input-type=module -e '
+    import { writeFileSync } from "node:fs";
+    const [dir, issuer] = process.argv.slice(1);
+    const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+    const pub = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid: "smoke", alg: "RS256", use: "sig" };
+    writeFileSync(`${dir}/issuer.json`, JSON.stringify({
+      "/.well-known/openid-configuration": { issuer, jwks_uri: `${issuer}/.well-known/jwks.json` },
+      "/.well-known/jwks.json": { keys: [pub] },
+    }));
+    writeFileSync(`${dir}/issuer-key.json`, JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey)));
+  ' "$WORK" "$ISSUER"
+}
+serve_issuer() {
+  "$ENGINE" create --name "$ISSUER_NAME" --network "container:$NAME" "$NODE_IMAGE" node -e '
+    const docs = JSON.parse(require("fs").readFileSync("/tmp/issuer.json", "utf8"));
+    require("http").createServer((req, res) => {
+      const body = docs[req.url];
+      res.writeHead(body ? 200 : 404, { "content-type": "application/json" });
+      res.end(JSON.stringify(body ?? {}));
+    }).listen(Number(process.argv[1]), "127.0.0.1");
+  ' "$ISSUER_PORT" >/dev/null
+  "$ENGINE" cp "$WORK/issuer.json" "$ISSUER_NAME:/tmp/issuer.json"
+  "$ENGINE" start "$ISSUER_NAME" >/dev/null
+}
+# An ID token for an address, signed with the issuer's private half.
+id_token() { # id_token EMAIL
+  node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const [keyFile, issuer, audience, email] = process.argv.slice(1);
+    const key = await crypto.subtle.importKey("jwk", JSON.parse(readFileSync(keyFile, "utf8")), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+    const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const now = Math.floor(Date.now() / 1000);
+    const head = b64({ alg: "RS256", kid: "smoke", typ: "JWT" });
+    const claims = b64({ iss: issuer, aud: audience, sub: email, email, email_verified: true, nonce: crypto.randomUUID(), iat: now, exp: now + 600 });
+    const sig = Buffer.from(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${head}.${claims}`))).toString("base64url");
+    process.stdout.write(`${head}.${claims}.${sig}`);
+  ' "$WORK/issuer-key.json" "$ISSUER" "$AUDIENCE" "$1"
 }
 # One JSON field out of a reply, without jq — node is already required.
 field() { node -e 'const b=JSON.parse(require("fs").readFileSync(0,"utf8"));const v=process.argv[1].split(".").reduce((o,k)=>o?.[k],b);process.stdout.write(v==null?"":String(v))' "$1"; }
@@ -133,23 +194,40 @@ ok "$TAG"
 
 step "Starting it with a volume on /data"
 "$ENGINE" volume create "$VOLUME" >/dev/null
+make_issuer || die "could not make the stub issuer's key"
 "$ENGINE" run -d --name "$NAME" -p "$BIND:$PORT:8787" -v "$VOLUME:/data" \
-  -e "FLEETWRIGHT_API_TOKEN=$TOKEN" \
+  -e "FLEETWRIGHT_AUTH_ISSUERS=$ISSUER" \
+  -e "FLEETWRIGHT_AUTH_AUDIENCES=$AUDIENCE" \
+  -e "FLEETWRIGHT_FIRST_ADMIN=$FIRST_ADMIN" \
   -e "FLEETWRIGHT_PUBLIC_ORIGIN=$URL" \
   -e "FLEETWRIGHT_INSTALL_URL=https://example.invalid/install/bootstrap.sh" \
   "$TAG" >/dev/null
 wait_healthy || die "/healthz did not answer within 30s"
 ok "/healthz: $(cat "$WORK/healthz.json")"
 
-step "The admin token is honoured"
+step "The named first admin signs in, and is the admin"
+serve_issuer || die "the stub issuer did not start beside the coordinator"
+# The issuer was started after the coordinator, so its first sign-in may beat
+# the server's listen: a few tries, a quarter of a second apart.
+for _ in $(seq 1 20); do
+  curl -sS -X POST -H 'content-type: application/json' \
+    --data "{\"idToken\":\"$(id_token "$FIRST_ADMIN")\",\"deviceName\":\"smoke\"}" \
+    "$URL/api/session" >"$WORK/session.json" || true
+  CRED="$(field token <"$WORK/session.json" 2>/dev/null || true)"
+  [ -n "$CRED" ] && break
+  sleep 0.25
+done
+[ -n "$CRED" ] || die "the named first admin could not sign in: $(cat "$WORK/session.json")"
+[ "$(field client.admin <"$WORK/session.json")" = true ] || die "the named first admin signed in as a member: $(cat "$WORK/session.json")"
+ok "$FIRST_ADMIN signed in through the stub issuer and is the admin"
 api GET /api/hosts >"$WORK/hosts.json" || die "GET /api/hosts failed"
 [ "$(field ok <"$WORK/hosts.json")" = true ] || die "GET /api/hosts did not say ok: $(cat "$WORK/hosts.json")"
-ok "/api/hosts answers the token"
-# And refuses without it — a coordinator that answers everyone is the failure
-# the 503-without-credentials rule exists to prevent.
+ok "/api/hosts answers the credential"
+# And refuses without one — a coordinator that answers everyone is the
+# failure the 503-without-sign-in rule exists to prevent.
 status="$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/hosts")"
-[ "$status" = 401 ] || die "GET /api/hosts without a token answered $status, not 401"
-ok "and refuses without it (401)"
+[ "$status" = 401 ] || die "GET /api/hosts without a credential answered $status, not 401"
+ok "and refuses without one (401)"
 
 step "Minting a pin"
 api POST /api/enroll '{"label":"smoke"}' >"$WORK/pin1.json" || die "POST /api/enroll failed"
@@ -180,6 +258,10 @@ CODE2="$(field code <"$WORK/pin2.json")"
 ok "pin $CODE2 is pending"
 
 step "Restarting the container"
+# The issuer first: it lives in this container's network namespace, which the
+# restart replaces, and podman will not restart a container another one is
+# sharing. The admin's credential outlives it; nothing below signs in again.
+"$ENGINE" rm -f "$ISSUER_NAME" >/dev/null 2>&1 || true
 "$ENGINE" restart "$NAME" >/dev/null
 wait_healthy || die "/healthz did not answer within 30s of the restart"
 ok "back up"

@@ -43,7 +43,7 @@ async function until(done, what) {
 }
 
 test('a box told to forget somebody removed ends their sessions and every sign-in it keeps for them, and nobody else’s', async (t) => {
-  const core = new CoordinatorCore({ logger: LOGGER });
+  const core = new CoordinatorCore({ logger: LOGGER, firstAdmin: 'boss@example.test' });
   await core.issueClient({ email: 'boss@example.test' }, 'phone');
   const nina = /** @type {any} */ (await core.issueClient({ email: NINA }, 'phone'));
   await core.issueClient({ email: KIM }, 'phone');

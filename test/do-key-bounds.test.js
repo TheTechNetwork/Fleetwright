@@ -57,6 +57,8 @@ const FILL_CAP = 5000;
 const BOUNDED = {
   hostIds: 'src/fleet/coordinator/hosts.js',
   clients: 'src/fleet/coordinator/clients.js',
+  // The first-admin setting that has been spent: one address, or nothing.
+  firstAdminUsed: 'src/fleet/coordinator/core.js',
   runnerTokens: 'src/fleet/coordinator/clients.js',
   runnerTickets: 'src/fleet/coordinator/runner-tickets.js',
   // Each person's own runner repository: a refusal at a count that fits.

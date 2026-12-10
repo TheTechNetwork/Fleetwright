@@ -49,11 +49,11 @@
   },
   "cloudflare": {
     "bindings": {
-      "FLEETWRIGHT_API_TOKEN": {
-        "description": "Break-glass admin credential, and a fresh deploy's first way in — until sign-in is configured, a coordinator without it refuses every request. Generate one: `openssl rand -hex 24`. It can stop every session and revoke every host; phones sign in and are issued credentials of their own."
+      "FLEETWRIGHT_FIRST_ADMIN": {
+        "description": "The address of the person who will be this fleet's first admin, e.g. `you@gmail.com`. Only that address's sign-in, on a phone or at `/me`, is made admin; whoever else signs in first is a member. It is allowed to sign in by being named here, and it is not a credential: knowing it opens nothing. Later, setting it to an address that is not an admin makes that person admin once, which is how a lost admin is recovered."
       },
       "FLEETWRIGHT_AUTH_ALLOW": {
-        "description": "Who may sign in: comma-separated full addresses or `@domain`, e.g. `you@gmail.com,@example.org`. Empty admits nobody, deliberately — leave this empty and no phone can sign in until you set it later with `wrangler secret put`. Sign-in also needs two public `[vars]` copied into worker/wrangler.toml — see [docs/coordinator-deploy.md](https://github.com/TheTechNetwork/Fleetwright/blob/main/docs/coordinator-deploy.md)."
+        "description": "Who else may sign in: comma-separated full addresses or `@domain`, e.g. `colleague@gmail.com,@example.org`. Empty admits nobody but the first admin, deliberately; they can invite people from the app, or you can set this later with `wrangler secret put`. The two public sign-in identifiers are already in worker/wrangler.toml's `[vars]` — see [docs/coordinator-deploy.md](https://github.com/TheTechNetwork/Fleetwright/blob/main/docs/coordinator-deploy.md)."
       }
     }
   }

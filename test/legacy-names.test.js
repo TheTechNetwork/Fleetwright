@@ -5,7 +5,7 @@
 // keep working until the installer moves them — and a box that WAS moved must
 // never be pulled back to an old name. src/fleet/legacy-names.js and
 // legacy-paths.js. The coordinator Worker reads no old name at all, and
-// test/optional-admin-token.test.js holds it to that.
+// test/no-admin-token.test.js holds it to that.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';

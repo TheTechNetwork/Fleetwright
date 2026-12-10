@@ -32,13 +32,24 @@ import path from 'node:path';
 
 import { enrol, proveIdentity } from '../../src/fleet/host/identity.js';
 import { connectHostSocket } from '../../test/helpers/host-socket.js';
+import { startIssuer, signInAt } from '../../test/helpers/stub-issuer.js';
 import { Coordinator } from '../../test/helpers/node-coordinator.js';
 import { PROTOCOL_VERSION } from '../../src/fleet/protocol/intents.js';
 import { HEARTBEAT_PING, HEARTBEAT_PONG } from '../../src/fleet/protocol/heartbeat.js';
 
 const requireWorker = createRequire(new URL('../package.json', import.meta.url));
 
-const ADMIN = 'parity-test-admin-token-0123456789';
+// HOW EACH COORDINATOR'S ADMIN IS REACHED, which is the one thing the two do
+// not share. The Worker has no admin token: its admin is the address it names
+// its first admin, signed in through a stub issuer, as a phone would. The Node
+// stand-in (test/helpers/node-coordinator.js) still takes one, and is driven
+// with it. Neither is what this file compares: the socket leg is.
+const FIRST_ADMIN = 'parity-admin@example.test';
+const AUDIENCE = 'parity-test-app';
+const NODE_ADMIN = 'parity-test-node-admin-0123456789';
+/** @type {Map<string, string>} origin → the admin credential for it */
+const admins = new Map();
+let issuer;
 
 /** @type {{ name: string, origin: string, stop: () => Promise<void> }[]} */
 let coordinators = [];
@@ -56,6 +67,7 @@ before(async () => {
   // also the "clean state every run" that deleting the shared dir used to buy,
   // without deleting a directory the other file's workerd is actively using.
   persistTo = await mkdtemp(path.join(os.tmpdir(), 'parity-wrangler-'));
+  issuer = await startIssuer();
 
   const { unstable_dev } = await import(requireWorker.resolve('wrangler'));
   const worker = await unstable_dev(new URL('../src/worker.js', import.meta.url).pathname, {
@@ -63,28 +75,33 @@ before(async () => {
     local: true,
     logLevel: 'error',
     persistTo,
-    vars: { FLEETWRIGHT_API_TOKEN: ADMIN },
+    vars: { FLEETWRIGHT_AUTH_ISSUERS: issuer.url, FLEETWRIGHT_AUTH_AUDIENCES: AUDIENCE, FLEETWRIGHT_FIRST_ADMIN: FIRST_ADMIN },
     experimental: { disableExperimentalWarning: true },
   });
 
-  // The Node coordinator, in process — the same class openapi.test.js boots,
-  // with the same admin token so one host client can mint against either.
-  const node = new Coordinator({ apiToken: ADMIN });
+  // The Node coordinator, in process — the same class openapi.test.js boots.
+  const node = new Coordinator({ apiToken: NODE_ADMIN });
   const port = await node.listen(0, '127.0.0.1');
 
   coordinators = [
     { name: 'worker', origin: `http://${worker.address}:${worker.port}`, stop: () => worker.stop() },
     { name: 'node', origin: `http://127.0.0.1:${port}`, stop: async () => { await node.close(); } },
   ];
+  admins.set(coordinators[0].origin, await signInAt(coordinators[0].origin, await issuer.token(FIRST_ADMIN, AUDIENCE)));
+  admins.set(coordinators[1].origin, NODE_ADMIN);
 });
 
 after(async () => {
   for (const c of coordinators) await c.stop().catch(() => {});
+  issuer?.close();
   if (persistTo) await rm(persistTo, { recursive: true, force: true }).catch(() => {});
 });
 
-/** Admin headers for the HTTP leg. `/healthz` is the one route that needs none. */
-const auth = { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' };
+/**
+ * Admin headers for the HTTP leg. `/healthz` is the one route that needs none.
+ * @param {string} origin
+ */
+const auth = (origin) => ({ authorization: `Bearer ${admins.get(origin)}`, 'content-type': 'application/json' });
 
 /**
  * A real host against either coordinator: mint a pin over the admin API, spend
@@ -99,7 +116,7 @@ async function connectHost(origin, hostId) {
   const publicJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
   const privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
 
-  const minted = await fetch(`${origin}/api/enroll`, { method: 'POST', headers: auth, body: '{}' }).then((r) => r.json());
+  const minted = await fetch(`${origin}/api/enroll`, { method: 'POST', headers: auth(origin), body: '{}' }).then((r) => r.json());
   assert.ok(minted.code, `no pin minted on ${origin}: ${JSON.stringify(minted)}`);
 
   await enrol({ origin, code: minted.code, hostId, publicJwk });
@@ -125,12 +142,12 @@ async function connectHost(origin, hostId) {
 async function waitForState(origin, hostId, state, ms = 5000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
-    const body = await fetch(`${origin}/api/hosts`, { headers: auth }).then((r) => r.json());
+    const body = await fetch(`${origin}/api/hosts`, { headers: auth(origin) }).then((r) => r.json());
     const host = (body.hosts || []).find((/** @type {any} */ h) => h.hostId === hostId);
     if (host?.state === state) return host;
     await new Promise((r) => setTimeout(r, 50));
   }
-  const body = await fetch(`${origin}/api/hosts`, { headers: auth }).then((r) => r.json());
+  const body = await fetch(`${origin}/api/hosts`, { headers: auth(origin) }).then((r) => r.json());
   return (body.hosts || []).find((/** @type {any} */ h) => h.hostId === hostId) || null;
 }
 
@@ -171,7 +188,7 @@ test('an intent round-trips phone → host → reply with the host id attached, 
       await waitForState(c.origin, 'parity-intent', 'healthy');
       const reply = await fetch(`${c.origin}/api/intent`, {
         method: 'POST',
-        headers: auth,
+        headers: auth(c.origin),
         body: JSON.stringify({ verb: 'start', params: { title: 'a job' }, host: 'parity-intent', id: 'parity-intent-0001' }),
       }).then((r) => r.json());
 
@@ -239,7 +256,7 @@ test('an unenrolled host is refused the upgrade with a reason, the same on both'
     assert.match(refused, /refused|enrolled|401|Unauthorized/i, `[${c.name}] the refusal gave no legible reason: ${refused}`);
 
     // And it left nothing behind: the impostor is not in the fleet.
-    const body = await fetch(`${c.origin}/api/hosts`, { headers: auth }).then((r) => r.json());
+    const body = await fetch(`${c.origin}/api/hosts`, { headers: auth(c.origin) }).then((r) => r.json());
     assert.ok(
       !(body.hosts || []).some((/** @type {any} */ h) => h.hostId === 'parity-impostor'),
       `[${c.name}] a refused host entered the registry`,
@@ -257,7 +274,7 @@ test('a heartbeat is answered byte for byte, and moves nothing, the same on both
     const ws = await connectHost(c.origin, 'parity-heartbeat');
     try {
       await waitForState(c.origin, 'parity-heartbeat', 'healthy');
-      const before = await fetch(`${c.origin}/api/events`, { headers: auth }).then((r) => r.json());
+      const before = await fetch(`${c.origin}/api/events`, { headers: auth(c.origin) }).then((r) => r.json());
 
       const pong = new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(`[${c.name}] no pong within 2s`)), 2000);
@@ -272,7 +289,7 @@ test('a heartbeat is answered byte for byte, and moves nothing, the same on both
       // event was recorded for it. Twenty hosts ask three times a minute.
       const host = await waitForState(c.origin, 'parity-heartbeat', 'healthy', 500);
       assert.equal(host?.state, 'healthy', `[${c.name}] a heartbeat moved the host's state`);
-      const after = await fetch(`${c.origin}/api/events`, { headers: auth }).then((r) => r.json());
+      const after = await fetch(`${c.origin}/api/events`, { headers: auth(c.origin) }).then((r) => r.json());
       assert.equal((after.events || []).length, (before.events || []).length, `[${c.name}] a heartbeat recorded an event`);
     } finally {
       ws.close();

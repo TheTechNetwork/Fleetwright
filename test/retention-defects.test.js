@@ -46,7 +46,10 @@ import { Authorizations, s256 } from '../src/mcp/oauth.js';
 import { Fleet } from '../worker/src/fleet-do.js';
 import worker from '../worker/src/worker.js';
 
+/** The Node stand-in's admin token (test/helpers/node-coordinator.js). The Worker has none: its admin signs in. */
 const ADMIN = 'a-token-at-least-16ch';
+/** Sign-in configured, which is what lets any request past the Worker. */
+const SIGNIN = { FLEETWRIGHT_AUTH_ISSUERS: 'https://accounts.google.com', FLEETWRIGHT_AUTH_AUDIENCES: 'network.thetech.fleetwright' };
 const silent = { info() {}, warn() {}, error() {}, debug() {} };
 
 /** The Worker, wired to a real Durable Object over an in-memory storage stub. */
@@ -61,11 +64,13 @@ function workerFleet() {
     getWebSockets: () => [],
     setAlarm: () => {},
   };
-  const fleet = new Fleet(/** @type {any} */ (state), { FLEETWRIGHT_API_TOKEN: ADMIN });
-  const env = { FLEET: { idFromName: () => 'id', get: () => fleet }, FLEETWRIGHT_API_TOKEN: ADMIN };
+  const fleet = new Fleet(/** @type {any} */ (state), SIGNIN);
+  const env = { FLEET: { idFromName: () => 'id', get: () => fleet }, ...SIGNIN };
   return {
     core: fleet.core,
     storage,
+    /** An admin's phone, as signing in issues it. */
+    admin: async () => /** @type {string} */ (/** @type {any} */ (await fleet.core.clients.issue('admin phone (admin@example.com)', { admin: true, email: 'admin@example.com' })).token),
     call: (/** @type {string} */ p, /** @type {string} */ method, /** @type {any} */ body, /** @type {Record<string,string>} */ headers = {}) =>
       worker.fetch(
         new Request(`https://fleet.example${p}`, { method, headers: { 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }),
@@ -81,6 +86,7 @@ async function nodeFleet(t) {
   t.after(() => c.close());
   return {
     core: c.core,
+    admin: async () => ADMIN,
     call: (/** @type {string} */ p, /** @type {string} */ method, /** @type {any} */ body, /** @type {Record<string,string>} */ headers = {}) =>
       fetch(`http://127.0.0.1:${port}${p}`, { method, headers: { 'content-type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }),
   };
@@ -144,7 +150,7 @@ for (const [name, build] of /** @type {const} */ ([
     fleet.core.registry.connect('doomed', () => {});
     assert.ok(fleet.core.snapshot().hosts.some((h) => h.hostId === 'doomed'), 'listed while connected');
 
-    const res = await fleet.call('/api/hosts/doomed', 'DELETE', undefined, bearer(ADMIN));
+    const res = await fleet.call('/api/hosts/doomed', 'DELETE', undefined, bearer(await fleet.admin()));
     assert.equal(res.status, 200, await res.text());
 
     // Not "offline". Gone. A removed host that still shows in the list reads
@@ -194,7 +200,7 @@ test('3. admin rows survive the thirty-day sweep, so the fleet is founded once',
 
   assert.equal(clients.clients.has(other.client.id), false, 'an ordinary revoked row is swept');
   assert.equal(clients.clients.has(founder.client.id), true, 'the founding row is not');
-  // These two are what the first-person-in rule consults (core.issueClient).
+  // These two are what the founding rule consults (core.issueClient).
   // With the row swept, the next stranger to sign in founded the fleet again
   // and the owner returning after a month came back as a member.
   assert.equal(clients.everHadAdmin(), true);

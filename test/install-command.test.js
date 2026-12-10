@@ -35,7 +35,8 @@ import { Coordinator } from './helpers/node-coordinator.js';
 import { Fleet } from '../worker/src/fleet-do.js';
 import worker from '../worker/src/worker.js';
 
-const ADMIN = 'a-token-at-least-16ch';
+/** The Node stand-in's admin token (test/helpers/node-coordinator.js); the Worker has none. */
+const NODE_ADMIN = 'a-token-at-least-16ch';
 const SH = readFileSync(new URL('../install/install.sh', import.meta.url), 'utf8');
 const IOS_CLIENT = readFileSync(new URL('../apps/ios/Fleetwright/Fleet.swift', import.meta.url), 'utf8');
 const IOS_VIEW = readFileSync(new URL('../apps/ios/Fleetwright/AddMachineView.swift', import.meta.url), 'utf8');
@@ -101,14 +102,21 @@ function workerFleet(/** @type {Record<string, string>} */ extraEnv = {}, storag
     getWebSockets: () => [],
     setAlarm: () => {},
   };
-  const env = { FLEETWRIGHT_API_TOKEN: ADMIN, ...extraEnv };
+  // Sign-in configured, which is what lets any request past the Worker.
+  const env = { FLEETWRIGHT_AUTH_ISSUERS: 'https://accounts.google.com', FLEETWRIGHT_AUTH_AUDIENCES: 'network.thetech.fleetwright', ...extraEnv };
   const fleet = new Fleet(/** @type {any} */ (state), env);
+  /** An admin's phone, signed in, and written down as signing in writes it, so an eviction keeps it. @type {string|null} */
+  let admin = null;
   const call = async (/** @type {string} */ method, /** @type {any} */ body) => {
     await restored;
+    if (admin === null) {
+      admin = /** @type {any} */ (await fleet.core.clients.issue('admin phone (admin@example.test)', { admin: true, email: 'admin@example.test' })).token;
+      await state.storage.put('clients', fleet.core.clients.serialise());
+    }
     return worker.fetch(
       new Request('https://fleet.example/api/enroll', {
         method,
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${admin}` },
         body: method === 'GET' ? undefined : JSON.stringify(body),
       }),
       /** @type {any} */ ({ FLEET: { idFromName: () => 'id', get: () => fleet }, ...env }),
@@ -211,12 +219,12 @@ test('the Worker refuses an account before a pin exists, with the sentence that 
 });
 
 test('the Node coordinator answers null: it publishes no installer', async (t) => {
-  const c = new Coordinator({ apiToken: ADMIN, logger: { info() {}, warn() {}, error() {}, debug() {} } });
+  const c = new Coordinator({ apiToken: NODE_ADMIN, logger: { info() {}, warn() {}, error() {}, debug() {} } });
   const port = await c.listen(0, '127.0.0.1');
   t.after(() => c.close());
   const post = (/** @type {any} */ body) => fetch(`http://127.0.0.1:${port}/api/enroll`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${NODE_ADMIN}` },
     body: JSON.stringify(body),
   });
   const reply = /** @type {any} */ (await (await post({ kind: 'host' })).json());

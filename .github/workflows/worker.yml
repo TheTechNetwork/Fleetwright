@@ -655,7 +655,14 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          FLEETWRIGHT_API_TOKEN: ${{ secrets.FLEETWRIGHT_API_TOKEN }}
+          # NO ADMIN TOKEN. FLEETWRIGHT_API_TOKEN was synced here until the
+          # coordinator stopped reading it (2026-12-10): signing in is the only
+          # way in. The secret left on the Worker and in this repository is
+          # deleted by hand after that release (docs/coordinator-deploy.md);
+          # until then it sits unread. FLEETWRIGHT_FIRST_ADMIN is not synced
+          # either: this fleet has admins, and on such a fleet that setting
+          # only recovers one, which is a deliberate act with wrangler.
+          #
           # WHO IS ALLOWED IN, and it is a secret rather than a var for one
           # reason: it decides who can reach a fleet, and this repository is
           # public. It was BOTH — synced here and also set in the committed
@@ -709,7 +716,7 @@ jobs:
         run: |
           set -u
           missing=""
-          for name in FLEETWRIGHT_API_TOKEN FLEETWRIGHT_FCM_SERVICE_ACCOUNT \
+          for name in FLEETWRIGHT_FCM_SERVICE_ACCOUNT \
                       FLEETWRIGHT_APNS_KEY FLEETWRIGHT_APNS_KEY_ID FLEETWRIGHT_APNS_TEAM_ID \
                       FLEETWRIGHT_AUTH_ALLOW \
                       FLEETWRIGHT_GITHUB_CLIENT_SECRET FLEETWRIGHT_CLOUDFLARE_CLIENT_SECRET; do
@@ -725,10 +732,10 @@ jobs:
           done
           if [ -n "$missing" ]; then
             echo "::warning::Not set as repository secrets, so left as they are in Cloudflare:$missing"
-            echo "The coordinator answers 503 to everything until FLEETWRIGHT_API_TOKEN exists, and 503 to"
-            echo "sign-in until FLEETWRIGHT_AUTH_ISSUERS and FLEETWRIGHT_AUTH_AUDIENCES are set — those are"
-            echo "[vars] in the config rather than secrets. FLEETWRIGHT_AUTH_ALLOW is a secret, and an EMPTY"
-            echo "one admits nobody: the safe default, and also a fleet nobody can sign in to."
+            echo "Signing in is the only way into the coordinator. It answers 503 to everything until"
+            echo "FLEETWRIGHT_AUTH_ISSUERS and FLEETWRIGHT_AUTH_AUDIENCES are set, and those are [vars] in the"
+            echo "config rather than secrets. FLEETWRIGHT_AUTH_ALLOW is a secret, and an EMPTY one admits nobody:"
+            echo "the safe default, and also a fleet nobody new can sign in to."
             echo "Hosts need none of it: they enrol with a pin and authenticate by signature."
           fi
 

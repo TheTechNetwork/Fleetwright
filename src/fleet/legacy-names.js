@@ -27,8 +27,9 @@
 // THE COORDINATOR WORKER DOES NOT CALL THIS, and must not. It used to, for a
 // deployment whose Cloudflare secrets were still AGENT_FLEET_*, and that made
 // every credential depend on two names: a migrated coordinator kept its old
-// copies, so deleting or blanking FLEETWRIGHT_API_TOKEN brought the old token
-// back as break-glass. worker.js, `guarded`, has the whole of it. A box is
+// copies, so deleting or blanking the admin token (since removed altogether)
+// brought the old one back as break-glass. worker.js, `guarded`, has the
+// whole of it. A box is
 // different: its settings are one file, where an old name and its replacement
 // sit side by side in front of whoever edits it, not a store that keeps
 // whatever was ever put in it and never shows a value back.

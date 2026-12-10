@@ -357,10 +357,14 @@ async function signInFleet(t, allow = '@thetech.network') {
   process.env.FLEETWRIGHT_AUTH_ISSUERS = p.issuer;
   process.env.FLEETWRIGHT_AUTH_AUDIENCES = p.audience;
   process.env.FLEETWRIGHT_AUTH_ALLOW = allow;
+  // The fleet's named first admin: only their sign-in is made admin by being first.
+  process.env.FLEETWRIGHT_FIRST_ADMIN = 'eli@thetech.network';
   t.after(() => {
     process.env.FLEETWRIGHT_AUTH_ISSUERS = before.FLEETWRIGHT_AUTH_ISSUERS;
     process.env.FLEETWRIGHT_AUTH_AUDIENCES = before.FLEETWRIGHT_AUTH_AUDIENCES;
     process.env.FLEETWRIGHT_AUTH_ALLOW = before.FLEETWRIGHT_AUTH_ALLOW;
+    if (before.FLEETWRIGHT_FIRST_ADMIN === undefined) delete process.env.FLEETWRIGHT_FIRST_ADMIN;
+    else process.env.FLEETWRIGHT_FIRST_ADMIN = before.FLEETWRIGHT_FIRST_ADMIN;
   });
   const { coordinator: c, origin } = await coordinator(t, { apiToken: 'a-token-at-least-16ch' });
   return { provider: p, coordinator: c, origin };
@@ -480,9 +484,9 @@ test('a token for another application is refused', async (t) => {
   assert.equal(r.status, 401);
 });
 
-test('a fleet with no allowlist lets nobody in', async (t) => {
+test('a fleet with no allowlist lets nobody in but the person named its first admin', async (t) => {
   const { provider: p, origin } = await signInFleet(t, '');
-  const r = await session(origin, { idToken: await p.token({ email: 'eli@thetech.network' }) });
+  const r = await session(origin, { idToken: await p.token({ email: 'colleague@thetech.network' }) });
   assert.equal(r.status, 403, 'the default for something that controls every machine is nobody');
 });
 
@@ -996,7 +1000,7 @@ test('a corrupt history does not stop the coordinator, unlike a corrupt fleet', 
   assert.deepEqual(c.core.events, []);
 });
 
-test('the first person into a fresh fleet is its admin, and later ones are not', async (t) => {
+test('the person named as the first admin is its admin, and others are not', async (t) => {
   const { provider: p, coordinator: c, origin } = await signInFleet(t);
 
   const first = await session(origin, { idToken: await p.token({ email: 'eli@thetech.network' }), deviceName: 'first phone' });
