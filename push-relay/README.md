@@ -47,7 +47,9 @@ Once per app, by the relay's operator.
 
    `senders` is `invite` (a sender needs the owner's invite for its key) or
    `invite+domain` (and the host the invite names must show that key);
-   `open`, v1's open registration, is kept for v1's code and no app uses it.
+   `open`, v1's open registration, is kept for v1's code and no app uses it:
+   Fleetwright's was `open` until 10 December 2026, when it closed ahead of
+   invites.
    `v1Until` is the day the app's v1 senders stop working and are deleted.
    `revokedKeys` lists sender keys the relay refuses. `bindingSenders` names
    the Workers that call through the binding, by the `sender` in their props,
@@ -68,6 +70,11 @@ secret names it puts, so a second app also adds its four names there, in the
 same pull request as its `apps.json` entry.
 
 ## Onboarding a sender
+
+**Fleetwright's app has taken no new v1 senders since 10 December 2026**:
+`POST /v1/senders` answers `403 registration_closed`. The senders it already
+has, registered before then or imported, send as before until its
+`v1Until`. The binding is not affected.
 
 **Over HTTPS, a sender is an invited key.** Nobody can register a sender on
 their own; the relay's owner signs an invite for the sender's public key.

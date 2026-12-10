@@ -86,7 +86,9 @@ test('a binding sender has no secret, so it cannot be used over HTTPS', async (t
   assert.equal(got.status, 401);
 });
 
-test('v1 takes no new senders for Fleetwright: a sender now needs an owner\'s invite', async (t) => {
+test('v1 takes no new senders for Fleetwright, and a refused registration keeps and counts nothing: a sender now needs an owner\'s invite', async (t) => {
+  // Closed since 10 December 2026, before v2 shipped. The senders it already
+  // has, and the binding, are untouched: the rest of these tests send with them.
   t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const r = relay();
   const got = await r.call('POST', '/v1/senders', { app: 'fleetwright' });
