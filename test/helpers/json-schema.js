@@ -10,7 +10,7 @@
 
 const KNOWN = new Set([
   '$ref', 'type', 'const', 'enum', 'required', 'properties', 'additionalProperties', 'propertyNames',
-  'items', 'minItems', 'maxItems', 'minLength', 'maxLength', 'pattern', 'minimum', 'oneOf', 'not',
+  'items', 'minItems', 'maxItems', 'minLength', 'maxLength', 'pattern', 'minimum', 'oneOf', 'anyOf', 'not',
   // Words for people, which constrain nothing.
   'description', 'summary', 'title',
 ]);
@@ -66,6 +66,7 @@ export function violations(document, schema, value, path = '$') {
       if (count === 0) out.push(...passing.flat());
     }
   }
+  if (schema.anyOf && !schema.anyOf.some((/** @type {any} */ s) => !violations(document, s, value, path).length)) out.push(`${path}: matches none of anyOf`);
   if (schema.not && !violations(document, schema.not, value, path).length) out.push(`${path}: matches what it must not`);
   return out;
 }

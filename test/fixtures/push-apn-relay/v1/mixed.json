@@ -1,66 +1,69 @@
 {
-  "about": "Both kinds of phone in one request.",
+  "name": "Both kinds of phone in one request.",
   "transport": "https",
-  "call": "POST /v1/push",
-  "headers": {
-    "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
-    "content-type": "application/json"
-  },
-  "body": {
-    "app": "fleetwright",
-    "items": [
-      {
-        "platform": "ios",
-        "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-        "apns": {
-          "headers": {
-            "apns-push-type": "alert",
-            "apns-priority": "10",
-            "apns-expiration": "1796907600"
-          },
-          "payload": {
-            "aps": {
-              "alert": {
-                "title": "Fleetwright",
-                "body": "Something needs you. Open to see."
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+      "content-type": "application/json"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "apns": {
+            "headers": {
+              "apns-push-type": "alert",
+              "apns-priority": "10",
+              "apns-expiration": "1796907600"
+            },
+            "payload": {
+              "aps": {
+                "alert": {
+                  "title": "Fleetwright",
+                  "body": "Something needs you. Open to see."
+                },
+                "sound": "default",
+                "mutable-content": 1,
+                "category": "answer.yesno"
               },
-              "sound": "default",
-              "mutable-content": 1,
-              "category": "answer.yesno"
-            },
-            "e": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+              "e": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            }
           }
-        }
-      },
-      {
-        "platform": "android",
-        "token": "fcm-registration-token:APA91b-example",
-        "fcm": {
-          "message": {
-            "data": {
-              "e": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-              "category": "answer.yesno"
-            },
-            "android": {
-              "priority": "HIGH",
-              "ttl": "3600s"
-            },
-            "apns": {
-              "payload": {
-                "aps": {
-                  "alert": {
-                    "title": "Fleetwright",
-                    "body": "Something needs you. Open to see."
-                  },
-                  "sound": "default",
-                  "mutable-content": 1,
-                  "category": "answer.yesno"
+        },
+        {
+          "platform": "android",
+          "token": "fcm-registration-token:APA91b-example",
+          "fcm": {
+            "message": {
+              "data": {
+                "e": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "category": "answer.yesno"
+              },
+              "android": {
+                "priority": "HIGH",
+                "ttl": "3600s"
+              },
+              "apns": {
+                "payload": {
+                  "aps": {
+                    "alert": {
+                      "title": "Fleetwright",
+                      "body": "Something needs you. Open to see."
+                    },
+                    "sound": "default",
+                    "mutable-content": 1,
+                    "category": "answer.yesno"
+                  }
                 }
               }
             }
           }
         }
-      }
-    ]
+      ]
+    }
   }
 }

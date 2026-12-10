@@ -43,6 +43,9 @@ platform/coordinator:
           # push-apn-relay, its own Worker deployed from here while it lives
           # in this repository.
           - 'push-relay/**'
+          # push-apn-relay's published contract, of which this is the public
+          # copy the coordinator's requests are held to.
+          - 'contracts/push-apn-relay/**'
           - 'src/fleet/push.js'
           - 'src/fleet/push-crypto.js'
           - 'src/fleet/crypto.js'

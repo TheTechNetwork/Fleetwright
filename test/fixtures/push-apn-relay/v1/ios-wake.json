@@ -1,38 +1,41 @@
 {
-  "about": "A notification the app has work behind: the alert, with content-available beside it.",
+  "name": "A notification the app has work behind: the alert, with content-available beside it.",
   "transport": "https",
-  "call": "POST /v1/push",
-  "headers": {
-    "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
-    "content-type": "application/json"
-  },
-  "body": {
-    "app": "fleetwright",
-    "items": [
-      {
-        "platform": "ios",
-        "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-        "apns": {
-          "headers": {
-            "apns-push-type": "alert",
-            "apns-priority": "10",
-            "apns-expiration": "1796907600",
-            "apns-collapse-id": "pve-2"
-          },
-          "payload": {
-            "aps": {
-              "alert": {
-                "title": "A machine is asking to join",
-                "body": "pve-2 wants to join the pool."
-              },
-              "sound": "default",
-              "content-available": 1
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+      "content-type": "application/json"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "apns": {
+            "headers": {
+              "apns-push-type": "alert",
+              "apns-priority": "10",
+              "apns-expiration": "1796907600",
+              "apns-collapse-id": "pve-2"
             },
-            "name": "pve-2",
-            "sentAt": "1796904000000"
+            "payload": {
+              "aps": {
+                "alert": {
+                  "title": "A machine is asking to join",
+                  "body": "pve-2 wants to join the pool."
+                },
+                "sound": "default",
+                "content-available": 1
+              },
+              "name": "pve-2",
+              "sentAt": "1796904000000"
+            }
           }
         }
-      }
-    ]
+      ]
+    }
   }
 }

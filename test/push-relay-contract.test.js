@@ -25,16 +25,18 @@
 // shape this code sends, never a hand-kept copy of it that drifted. A
 // deliberate change re-runs this, reads the diff, and commits it.
 //
-// Each fixture is one request:
+// Each fixture is one request, in the shape push-apn-relay's
+// scripts/check-fixtures.mjs reads (its CONTRACT.md, "Fixtures"):
 //
-//   { "about": what it is, "transport": "https" | "binding",
-//     "call": "POST /v1/push" | "Sender.push",
-//     "headers": { ... }  (HTTPS only), "body": the request body }
+//   { "name": what it is, "transport": "https",
+//     "request": { "method": "POST", "path": "/v1/push", "headers": { ... }, "body": { ... } } }
+//   { "name": what it is, "transport": "binding", "props": { "sender": ... },
+//     "request": { "body": { ... } } }
 //
-// with `body` the thing to validate against PushRequest. Two things in them
-// are not what went on the wire, and both on purpose: a sealed envelope is
-// replaced by as many `A`s as it had characters, because the real one is new
-// random bytes every run, and the sender and secret are made up.
+// with `request.body` the thing validated against PushRequest. Two things in
+// them are not what went on the wire, and both on purpose: a sealed envelope
+// is replaced by as many `A`s as it had characters, because the real one is
+// new random bytes every run, and the sender and secret are made up.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -112,8 +114,8 @@ async function everyRequest() {
     assert.equal(requests.length, 1, `${name} made ${requests.length} requests`);
     const [r] = requests;
     out.set(name, r.transport === 'https'
-      ? { about, transport: 'https', call: `POST ${new URL(r.url).pathname}`, headers: r.headers, body: unsealed(r.body), url: r.url }
-      : { about, transport: 'binding', call: 'Sender.push', body: unsealed(r.body) });
+      ? { name: about, transport: 'https', request: { method: 'POST', path: new URL(r.url).pathname, headers: r.headers, body: unsealed(r.body) }, url: r.url }
+      : { name: about, transport: 'binding', props: { sender: 'fltwrt-central' }, request: { body: unsealed(r.body) } });
   };
 
   await record('ios-alert', 'An iPhone with no sealing key: the alert in the clear, as Apple would be sent it anyway.',
@@ -149,7 +151,7 @@ async function everyRequest() {
     }), { store: /** @type {any} */ ({}), env: {}, fetchImpl, now: () => NOW });
     assert.equal(res.status, 200, name);
     const [r] = requests;
-    out.set(name, { about, transport: 'https', call: `POST ${new URL(r.url).pathname}`, headers: r.headers, body: unsealed(r.body), url: r.url });
+    out.set(name, { name: about, transport: 'https', request: { method: 'POST', path: new URL(r.url).pathname, headers: r.headers, body: unsealed(r.body) }, url: r.url });
   };
   const wire = { encrypted: true, title: 'Fleetwright', body: 'Something needs you. Open to see.', data: { e: 'B'.repeat(300) } };
   await handed('handed-on-push', 'A coordinator from before Round A, notifying through the old relay\'s /relay/v1/push.', '/push', {
@@ -181,10 +183,10 @@ test('every request sent to push-apn-relay is one contract v1 accepts, and is th
   for (const [name, fixture] of requests) {
     // THE CONTRACT FIRST: a request it refuses is a notification the relay
     // would drop, whatever this repository's own tests think of it.
-    assert.deepEqual(violations(CONTRACT, schema('PushRequest'), fixture.body), [], `${name} is not a request contract v1 accepts`);
+    assert.deepEqual(violations(CONTRACT, schema('PushRequest'), fixture.request.body), [], `${name} is not a request contract v1 accepts`);
     if (fixture.transport === 'https') {
       assert.equal(fixture.url, `${PUSH_RELAY_ORIGIN}/v1/push`, name);
-      assert.equal(fixture.headers.authorization, `Bearer ${SENDER}.${SECRET}`, name);
+      assert.equal(fixture.request.headers.authorization, `Bearer ${SENDER}.${SECRET}`, name);
     }
     const { url: _url, ...kept } = fixture;
     const text = `${JSON.stringify(kept, null, 2)}\n`;
@@ -217,12 +219,12 @@ test('the client reads every answer the contract allows, through either door', a
   /** @param {any} body @returns {{ status: number, body: any, headers?: Record<string, string> }} */
   const relay = (body) => {
     const broken = violations(CONTRACT, schema('PushRequest'), body);
-    if (broken.length) return { status: 400, body: { ok: false, error: { code: 'bad_request', text: broken[0] } } };
+    if (broken.length) return { status: 400, body: { ok: false, error: { code: 'invalid_request', text: broken[0] } } };
     return next;
   };
   /** @param {{ status: number, body: any }} a */
   const checked = (a) => {
-    const name = a.status === 200 ? 'PushReply' : a.status === 429 ? 'Limited' : 'Error';
+    const name = a.status === 200 ? 'PushReply' : a.status === 429 ? 'LimitedReply' : 'ErrorReply';
     assert.deepEqual(violations(CONTRACT, schema(name), a.body), [], `the fake relay said what the contract does not allow (${a.status})`);
     return a;
   };
@@ -249,15 +251,15 @@ test('the client reads every answer the contract allows, through either door', a
 
     // Over the cap: nothing sent, nothing dead, and the cap said with when it resets.
     warned.length = 0;
-    next = { status: 429, headers: { 'retry-after': '1800' }, body: { ok: false, limited: true, limit: 600, resetAt: Date.UTC(2026, 11, 10, 13) } };
+    next = { status: 429, headers: { 'retry-after': '1800' }, body: { ok: false, limited: true, limit: 600, resetAt: Date.UTC(2026, 11, 10, 13), error: { code: 'limited', text: 'Over the cap of 600 an hour.' } } };
     assert.deepEqual(await pusher.send(phones, message), { sent: 0, dead: [] });
     assert.deepEqual(warned, ['push: the relay is limiting this fleet to 600 an hour, until 2026-12-10T13:00:00.000Z']);
 
     // Refused: said with the relay's code and its words.
     warned.length = 0;
-    next = { status: 403, body: { ok: false, error: { code: 'app_has_no_apns', text: 'This app has no APNs key here.' } } };
+    next = { status: 422, body: { ok: false, error: { code: 'app_has_no_apns', text: 'This app has no APNs key here.' } } };
     assert.deepEqual(await pusher.send(phones, message), { sent: 0, dead: [] });
-    assert.match(warned[0], /^push: the relay refused \(app_has_no_apns, (403|binding)\): This app has no APNs key here\.$/);
+    assert.match(warned[0], /^push: the relay refused \(app_has_no_apns, (422|binding)\): This app has no APNs key here\.$/);
   }
 
   // A secret the relay does not know is a 401, said, and nothing is dropped.

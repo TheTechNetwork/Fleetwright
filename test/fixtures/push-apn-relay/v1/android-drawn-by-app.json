@@ -1,40 +1,43 @@
 {
-  "about": "Setup progress the app draws itself: data-only and in the clear.",
+  "name": "Setup progress the app draws itself: data-only and in the clear.",
   "transport": "https",
-  "call": "POST /v1/push",
-  "headers": {
-    "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
-    "content-type": "application/json"
-  },
-  "body": {
-    "app": "fleetwright",
-    "items": [
-      {
-        "platform": "android",
-        "token": "fcm-registration-token:APA91b-example",
-        "fcm": {
-          "message": {
-            "data": {
-              "name": "pve-2",
-              "sentAt": "1796904000000",
-              "title": "Setting up pve-2",
-              "body": "Step 2 of 5"
-            },
-            "android": {
-              "priority": "HIGH",
-              "ttl": "3600s",
-              "collapse_key": "pve-2"
-            },
-            "apns": {
-              "payload": {
-                "aps": {
-                  "sound": "default"
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+      "content-type": "application/json"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "android",
+          "token": "fcm-registration-token:APA91b-example",
+          "fcm": {
+            "message": {
+              "data": {
+                "name": "pve-2",
+                "sentAt": "1796904000000",
+                "title": "Setting up pve-2",
+                "body": "Step 2 of 5"
+              },
+              "android": {
+                "priority": "HIGH",
+                "ttl": "3600s",
+                "collapse_key": "pve-2"
+              },
+              "apns": {
+                "payload": {
+                  "aps": {
+                    "sound": "default"
+                  }
                 }
               }
             }
           }
         }
-      }
-    ]
+      ]
+    }
   }
 }

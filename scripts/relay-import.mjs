@@ -22,9 +22,8 @@
 //
 // THE IMPORT ROUTE IS push-apn-relay's AND NOT IN ITS PUBLIC CONTRACT, being
 // temporary: `POST /v1/import` with `Authorization: Bearer <RELAY_IMPORT_KEY>`
-// and `{ app, senders: [{ sender, secret, made, used }] }`, answered with
-// `{ ok, imported }`. If push-apn-relay names it otherwise, this is the line
-// to change.
+// and `{ app, senders: [{ id, secret, made, used }] }`, answered with
+// `{ ok, imported, kept }` (push-apn-relay's src/relay.js, `importSenders`).
 //
 // Prints counts, never a hash.
 
@@ -56,7 +55,7 @@ for (;;) {
   }
   read += got.fleets.length;
   if (got.fleets.length) {
-    const senders = got.fleets.map((/** @type {any} */ f) => ({ sender: f.fleet, secret: f.secret, made: f.made, used: f.used }));
+    const senders = got.fleets.map((/** @type {any} */ f) => ({ id: f.fleet, secret: f.secret, ...(Number.isSafeInteger(f.made) ? { made: f.made } : {}), ...(Number.isSafeInteger(f.used) ? { used: f.used } : {}) }));
     const res = await fetch(`${to}/v1/import`, {
       method: 'POST',
       headers: { authorization: `Bearer ${importKey}`, 'content-type': 'application/json' },
