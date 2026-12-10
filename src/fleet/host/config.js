@@ -143,11 +143,24 @@ export function loadSidecarConfig(env = process.env) {
     // WHICH FLEET THIS BOX IS IN (protocol 27, src/fleet/host/fleet-pin.js):
     // the id a person's device signs beside this box's name, so a signature
     // made for a box of the same name in another fleet does not hold here.
-    // Written into this file by the sidecar itself, the first time a
-    // coordinator names a fleet, and never again: a later coordinator naming
-    // another is refused, and only an operator editing this line changes it.
-    // Empty is a box no coordinator has named a fleet to.
+    // NEVER WRITTEN BY THE SIDECAR: it pins the first fleet a coordinator
+    // names in `fleet-id` in its own state directory. A line here is the
+    // operator's, set by hand to move a box or to pin it before it is told,
+    // and it wins over that file. Empty is no such line.
     fleetId: str(env, 'FLEETWRIGHT_FLEET_ID').trim(),
+
+    // WHAT A BOX PINNED TO A FLEET TAKES THAT WAS SIGNED WITHOUT IT (protocol
+    // 27), here and not in anything the coordinator sends, because the
+    // coordinator is what the fleet in the signature is there to keep honest:
+    //   transition  (the default) a v1 signature, counted in health, and a v1
+    //               grant that names this box; never a v1 grant for every box
+    //               (`*`), which names no box and no fleet and so would hold
+    //               at a box of this name in any fleet its maker is in
+    //   required    v2 alone: whatever was signed without the fleet is refused,
+    //               with a sentence naming this setting
+    // A box pinned to no fleet takes v1 as it always did, either way. Anything
+    // else is not guessed at: validateSidecarConfig refuses it.
+    fleetSignatures: fleetSignaturesMode(str(env, 'FLEETWRIGHT_FLEET_SIGNATURES', 'transition')),
 
     // May a notification quote the session — a path, a command line — or only
     // the question this fleet wrote? Off by default: the fuller form reaches a
@@ -234,6 +247,9 @@ export function validateSidecarConfig(cfg) {
   if (unpinnable.length) {
     errors.push(`FLEETWRIGHT_ADMINS names ${unpinnable.join(', ')}, which is not a fleet address. It takes the addresses of the people to pin, separated by commas.`);
   }
+  if (cfg.fleetSignatures === null) {
+    errors.push('FLEETWRIGHT_FLEET_SIGNATURES is not transition or required. It is not read as either: see docs/signed-intents.md.');
+  }
   // Refused rather than skipped: read as no pin, the box would take whatever
   // fleet the next coordinator names, which is the one thing the pin is for.
   if (cfg.fleetId && !FLEET_ID_RE.test(cfg.fleetId)) {
@@ -319,5 +335,18 @@ export function signedMode(raw) {
   if (['0', 'off', 'no', 'false', ''].includes(v)) return 'off';
   if (['1', 'all', 'yes', 'true', 'on'].includes(v)) return 'all';
   if (v === 'signers') return 'signers';
+  return null;
+}
+
+/**
+ * FLEETWRIGHT_FLEET_SIGNATURES, or null for anything that is not one of its two words.
+ *
+ * @param {unknown} raw
+ * @returns {'transition'|'required'|null}
+ */
+export function fleetSignaturesMode(raw) {
+  const v = String(raw).trim().toLowerCase();
+  if (v === '' || v === 'transition') return 'transition';
+  if (v === 'required') return 'required';
   return null;
 }

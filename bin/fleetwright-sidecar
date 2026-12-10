@@ -42,10 +42,7 @@ import { adminCommand, seedPins } from '../src/fleet/host/pinned-admins.js';
 // The old path on a box the installer has not migrated yet. The override is
 // read after adopting legacy names, so the old variable still works too.
 adoptLegacyEnv(process.env);
-// Named once, because it is also where the first fleet a coordinator names is
-// pinned (src/fleet/host/fleet-pin.js).
-const ENV_FILE = process.env.FLEETWRIGHT_SIDECAR_ENV_FILE || preferExisting('/etc/fleetwright-sidecar.env', '/etc/agent-fleet-sidecar.env');
-loadEnvFile(ENV_FILE);
+loadEnvFile(process.env.FLEETWRIGHT_SIDECAR_ENV_FILE || preferExisting('/etc/fleetwright-sidecar.env', '/etc/agent-fleet-sidecar.env'));
 
 const cfg = loadSidecarConfig();
 setLogLevel(cfg.logLevel);
@@ -290,10 +287,12 @@ const sidecar = new Sidecar({
     maxSkewMs: cfg.maxSkewMs,
     // FLEETWRIGHT_REQUIRE_SIGNED, from this box's own env file only.
     requireSigned: cfg.requireSigned,
-    // WHICH FLEET THIS BOX IS IN, from that file too, and the file the first
-    // fleet a coordinator names is pinned in when it names none (fleet-pin.js).
+    // WHICH FLEET THIS BOX IS IN, when its operator set it in that file by
+    // hand; otherwise the one it pinned in its state directory (fleet-pin.js).
     fleet: cfg.fleetId || null,
-    fleetFile: ENV_FILE,
+    // And whether it still takes what was signed without the fleet
+    // (FLEETWRIGHT_FLEET_SIGNATURES), from that file only.
+    fleetSignatures: cfg.fleetSignatures,
     promptText: cfg.promptText,
     decide: cfg.decide,
     idleRestartMs: cfg.idleRestartMs,

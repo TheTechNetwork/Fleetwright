@@ -487,7 +487,7 @@ export class Sidecar {
    *   onVmLoginHanded?: (() => void)|null,
    *   browse?: { hosts?: string[], web?: boolean }|null,
    *   fleet?: string|null,
-   *   fleetFile?: string|null,
+   *   fleetSignatures?: 'transition'|'required'|null,
    * }} opts
    */
   constructor({ hub, transport, hostId, labels = [], machine = null, maxSkewMs = 300_000, requireSigned = false, logger = SILENT, healthIntervalMs = 15_000, watch = true, updates = null,
@@ -552,12 +552,13 @@ export class Sidecar {
     // hub for one to arrive (#listenForAsks). The hub holds it at most 25 s.
     askPollMs = 25_000,
     // WHICH FLEET THIS BOX IS IN (protocol 27, fleet-pin.js): FLEETWRIGHT_FLEET_ID
-    // as this process started with it, and the env file that came from, which
-    // is where the first fleet a coordinator names is pinned when there is
-    // none. Null and null: a box pinned to nothing, with nowhere but its
-    // state directory to pin one.
+    // as this process started with it, which its operator sets by hand and
+    // which wins; without it, the one pinned in the state directory. Null: a
+    // box pinned to nothing, until a coordinator names a fleet.
     fleet = null,
-    fleetFile = null,
+    // AND WHAT IT TAKES THAT WAS SIGNED WITHOUT IT (FLEETWRIGHT_FLEET_SIGNATURES,
+    // config.js): `transition` by default, `required` for v2 alone.
+    fleetSignatures = 'transition',
   }) {
     // The acceptance window must be shorter than the replay cache's memory.
     // Otherwise there is a band — older than the cache, younger than the skew
@@ -629,7 +630,13 @@ export class Sidecar {
     this.requireSigned = requireSigned === true || requireSigned === 'all' ? 'all' : requireSigned === 'signers' ? 'signers' : 'off';
     this.log = logger;
     /** Which fleet this box is in, and where that is pinned (fleet-pin.js). */
-    this.fleet = new FleetPin({ id: fleet, envFile: fleetFile, dir: xoStateDir, log: this.log });
+    this.fleet = new FleetPin({ id: fleet, dir: xoStateDir, log: this.log });
+    /**
+     * What a box pinned to a fleet takes that was signed without it, from
+     * this box's own env file and nothing the coordinator sends (config.js).
+     * @type {'transition'|'required'}
+     */
+    this.fleetSignatures = fleetSignatures === 'required' ? 'required' : 'transition';
     const sandboxNames = sandboxProviders.map((p) => String(p).trim().toLowerCase());
     // A BOX SET UP FOR E2B, which this release does not include (machines
     // rented from a sandbox provider; the work is kept on the branch
@@ -1202,9 +1209,14 @@ export class Sidecar {
     let grantNames;
     /** What a delegation does not cover, when it does not. @type {string|undefined} */
     let gap;
+    /** Why a signature or grant without this box's fleet is not taken here, when that is the verdict. @type {'required'|'any-host'|undefined} */
+    let unfleeted;
     if (this.intentKeys) {
       try {
-        ({ verdict, askedAgain, members: grantNames, gap } = await this.intentKeys.check(intent, this.hostId, this.fleet.id));
+        ({ verdict, askedAgain, members: grantNames, gap, why: unfleeted } = await this.intentKeys.check(intent, this.hostId, this.fleet.id, { requireFleet: this.fleetSignatures === 'required' }));
+        if (verdict === 'fleet-required') {
+          this.log.warn(`sidecar: ${intent.verb} ${intent.id} from ${intent.actor ?? 'nobody'} carries ${intent.sig ? 'a signature' : 'a delegation'} made without this box's fleet, which FLEETWRIGHT_FLEET_SIGNATURES=${this.fleetSignatures} does not take${unfleeted === 'any-host' ? ' for a grant to every box' : ''}`);
+        }
         if (verdict === 'bad-signature' || verdict === 'unknown-key' || verdict === 'revoked') {
           const what = intent.sig ? 'a signature' : 'a delegation';
           this.log.warn(`sidecar: ${intent.verb} ${intent.id} from ${intent.actor ?? 'nobody'} carries ${what} that does not hold (${verdict})${this.requireSigned !== 'off' ? '' : '; not refused, as this box does not enforce'}`);
@@ -1235,6 +1247,23 @@ export class Sidecar {
             `Grant it again from the Fleetwright app on a phone, under You \u2192 Delegations, with ${name} among its members. Nothing was done.`
           : `What ${intent.actor} granted this connection does not cover starting a session as ${name}: it names ${names}. ` +
             `Grant it again from the Fleetwright app on a phone, under You \u2192 Delegations, with ${name} among the members it may start as. Nothing was started.`,
+      };
+    }
+    // SIGNED WITHOUT THIS BOX'S FLEET, where it will not take that
+    // (FLEETWRIGHT_FLEET_SIGNATURES): refused in the setting's own words
+    // wherever what was signed is what lets the request in. That is a box
+    // that takes only signed requests from this person, and on every box a
+    // start as a member, a start in a tree and an engine sign-in, which are
+    // taken signed or delegated whatever the box's mode. A box that takes
+    // this request unsigned anyway gains nothing by refusing a signature it
+    // would run without, so there it is what any signature that does not
+    // hold is: counted, logged, and the request taken as unsigned.
+    if (verdict === 'fleet-required' && needsSignature(intent.verb) && (this.#enforces(intent) || takenOnlySigned(intent))) {
+      const why = unsignedReason(verdict, intent, null, undefined, { why: unfleeted, mode: this.fleetSignatures });
+      this.log.warn(`sidecar: refused ${intent.verb} ${intent.id} from ${intent.actor ?? 'nobody'}: ${why}`);
+      return {
+        v: PROTOCOL_VERSION, kind: 'reply', id: intent.id, ok: false, error: { code: 'fleet_signature_required' },
+        text: `${this.hostId} did not take this ${intent.verb}: ${why}. Nothing was done.`,
       };
     }
     // A START IN A TREE (docs/session-trees.md), held to what its person
@@ -3750,11 +3779,13 @@ export class Sidecar {
       // (core.js adminsSeenBy).
       ...this.#adminsReport(),
       // WHICH FLEET THIS BOX IS IN (protocol 27, fleet-pin.js): the id it
-      // checks signatures against, the file that pins it, and `refused`
-      // with `fleet_changed` when a coordinator has since named another,
-      // which only an operator editing that file can change. `id` null is a
-      // box no coordinator has named a fleet to: it checks v1 alone.
-      fleet: this.fleet.report(),
+      // checks signatures against, where it is pinned in a word (`env`,
+      // `state`, `memory`), `refused` with `fleet_changed` when a coordinator
+      // has since named another, which only its operator can change, and
+      // what it takes signed without the fleet (`signatures`,
+      // FLEETWRIGHT_FLEET_SIGNATURES). `id` null is a box no coordinator has
+      // named a fleet to: it checks v1 alone, whatever `signatures` says.
+      fleet: { ...this.fleet.report(), signatures: this.fleetSignatures },
       // WHICH SERVICE LOGS THIS BOX CAN READ, so a screen offers a button for
       // exactly those. The chat surface already checks — logButtons in
       // commands.js filters on unitInstalled, because "no log entries for
@@ -4789,21 +4820,44 @@ export function commandMeta(verb, params = {}, actor = '') {
 }
 
 /**
+ * Whether a request is taken signed or delegated whatever the box's mode: a
+ * start as a member or in a tree, and an engine sign-in (docs/members.md,
+ * docs/session-trees.md, docs/engines.md). Sidecar#handle holds each to what
+ * was signed further on; this is for saying first, in the words of
+ * FLEETWRIGHT_FLEET_SIGNATURES, why a signature without the fleet is not that.
+ *
+ * @param {{ verb: string, params?: Record<string, unknown> }} intent
+ */
+function takenOnlySigned(intent) {
+  const p = intent.params ?? {};
+  if (intent.verb === 'enginesignin') return true;
+  return intent.verb === 'start' && (p.member !== undefined || p.tree !== undefined || p.treeDepth !== undefined || p.treeParent !== undefined);
+}
+
+/**
  * Why a box that takes only signed requests refused one, as the rest of a
  * sentence (Sidecar#handle). Each verdict is a different thing to fix, so each
  * says which.
  *
  * @param {string|null} verdict  checkIntentSignature's or checkDelegation's, or null when this box
  *   could not check at all
- * @param {{ verb: string, actor?: string }} intent
+ * @param {{ verb: string, actor?: string, sig?: string }} intent
  * @param {string|null} problem  what the box's key list is missing, if anything
  * @param {'taken'|'failed'|'held'} [askedAgain]  for an unknown key, what asking
  *   the minter again came to (IntentKeys#check): a phone added a moment ago is
  *   the usual reason, and what the person can do about it depends on this
+ * @param {{ why?: 'required'|'any-host', mode: 'transition'|'required' }} [fleet]  for
+ *   `fleet-required`: which rule, and this box's FLEETWRIGHT_FLEET_SIGNATURES
  */
-export function unsignedReason(verdict, intent, problem, askedAgain) {
+export function unsignedReason(verdict, intent, problem, askedAgain, fleet) {
   const who = intent.actor || 'nobody named';
   switch (verdict) {
+    case 'fleet-required':
+      return fleet?.why === 'any-host'
+        ? `what ${who} delegated for it was made for every box and names no fleet, and this box, pinned to its fleet, does not take such a grant (FLEETWRIGHT_FLEET_SIGNATURES=${fleet.mode}). ` +
+          'Allow it again in an up-to-date Fleetwright app, which makes it for the fleet'
+        : `${intent.sig ? 'it was signed' : `what ${who} delegated for it was made`} without this box's fleet, and this box takes only what names its fleet (FLEETWRIGHT_FLEET_SIGNATURES=required). ` +
+          `${intent.sig ? 'Send it again' : 'Allow it again'} from an up-to-date Fleetwright app, which signs for the fleet`;
     case 'unsigned':
       return `this ${intent.verb} from ${who} was not signed`;
     case 'unknown-key':

@@ -14,19 +14,27 @@
 // a box is told is PINNED, and a frame naming another one later is refused:
 // the connection is kept, the box goes on checking against the fleet it
 // pinned, and its health says `fleet_changed` until somebody looks. Only an
-// operator changes it, by editing the file it is pinned in.
+// operator changes it.
 //
-// PINNED IN THE BOX'S OWN ENV FILE, as FLEETWRIGHT_FLEET_ID: the sidecar owns
-// /etc/fleetwright-sidecar.env (install.sh chowns it to the sidecar's
-// account), its unit opens that one file for writing (ReadWritePaths=), and
-// the line is where an operator already looks to see what a box was told to
-// be. config.js reads it back at the next start, and install.sh keeps it on
-// every upgrade. Where the file cannot be written (a unit from before this,
-// a Mac whose /etc the account does not own, a runner with no file at all)
-// the pin goes in the sidecar's own state directory instead, beside its key,
-// and health names which file holds it. Where neither can be written it is
-// held in memory and health says so: a box that restarts then takes the
+// PINNED IN THE SIDECAR'S OWN STATE DIRECTORY, as `fleet-id` beside its key,
+// and nowhere in /etc. It used to be written into the box's env file, which
+// meant opening that file to the sidecar for writing (ReadWritePaths=): the
+// same file holds FLEETWRIGHT_REQUIRE_SIGNED and FLEETWRIGHT_ADMINS, the
+// settings that exist so that nothing reaching the sidecar can choose them,
+// and a sidecar that can rewrite them can be talked out of them. Now the unit
+// keeps /etc read-only to it and the env file is read and never written.
+//
+// THE OPERATOR'S WORD WINS. FLEETWRIGHT_FLEET_ID in the env file, set by
+// hand, is the fleet the box is in, whatever `fleet-id` says: that is how an
+// operator moves a box to another fleet, or pins it before any coordinator
+// has said. Without it, `fleet-id` is read; without either, the box takes the
+// first fleet it is told and writes `fleet-id`. Where that cannot be written
+// it is held in memory and health says so: a box that restarts then takes the
 // first fleet it is told again.
+//
+// HEALTH SAYS WHERE IN A WORD (`env`, `state`, `memory`), never as a path or
+// an error from the filesystem: health is read by every member of the fleet,
+// and how this box lays out its disk is its operator's to read in its log.
 //
 // C-5. `id` null is a box no coordinator has named a fleet to, which is every
 // box behind a coordinator in single mode (today's production, every fork):
@@ -36,43 +44,40 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { FLEET_ID_RE } from '../protocol/intents.js';
-import { setEnvValueOnce } from '../../core/env-file.js';
 
-/** The env line a box's fleet is pinned in. */
+/** The env line an operator pins a box's fleet with by hand. */
 export const FLEET_ENV_KEY = 'FLEETWRIGHT_FLEET_ID';
-/** Where it is pinned when the env file cannot be written: the sidecar's own state directory. */
+/** Where the sidecar pins the first fleet it is told: its own state directory. */
 export const FLEET_FILE = 'fleet-id';
+
+/** @typedef {'env'|'state'|'memory'} PinnedIn */
 
 export class FleetPin {
   /**
-   * @param {{ id?: string|null, envFile?: string|null, dir?: string|null, now?: () => number,
+   * @param {{ id?: string|null, dir?: string|null, now?: () => number,
    *   log?: { info: (s: string) => void, warn: (s: string) => void } }} opts
    *   `id` FLEETWRIGHT_FLEET_ID as the process started with it (config.js,
-   *   which refuses one that is not an id); `envFile` the file that came
-   *   from; `dir` the sidecar's state directory
+   *   which refuses one that is not an id); `dir` the sidecar's state directory
    */
-  constructor({ id = null, envFile = null, dir = null, now = () => Date.now(), log = { info() {}, warn() {} } } = {}) {
-    this.envFile = envFile;
+  constructor({ id = null, dir = null, now = () => Date.now(), log = { info() {}, warn() {} } } = {}) {
     this.stateFile = dir ? path.join(dir, FLEET_FILE) : null;
     this.now = now;
     this.log = log;
     /** @type {string|null} the fleet this box is in, or null when none has been named */
     this.id = null;
-    /** @type {string|null} the file the pin is in; null with an id is a pin held in memory */
+    /** @type {PinnedIn|null} where the pin is, in a word; null with no pin */
     this.pinnedIn = null;
     /** @type {{ id: string, at: number }|null} the last fleet a coordinator named that is not this one */
     this.refused = null;
-    /** @type {string|null} a sentence, for health, when the pin could not be written where it belongs */
-    this.problem = null;
     if (id && FLEET_ID_RE.test(id)) {
       this.id = id;
-      this.pinnedIn = envFile;
+      this.pinnedIn = 'env';
     } else if (this.stateFile) {
       try {
         const kept = readFileSync(this.stateFile, 'utf8').trim();
         if (FLEET_ID_RE.test(kept)) {
           this.id = kept;
-          this.pinnedIn = this.stateFile;
+          this.pinnedIn = 'state';
         }
       } catch { /* none pinned yet */ }
     }
@@ -92,75 +97,50 @@ export class FleetPin {
     return this.#pin(fleet);
   }
 
+  /** Where the pin is, for the log, which only the box's operator reads. */
+  #where() {
+    return this.pinnedIn === 'env' ? `${FLEET_ENV_KEY} in the sidecar's env file`
+      : this.pinnedIn === 'state' ? String(this.stateFile)
+        : 'memory only';
+  }
+
   /** @param {string} fleet @returns {'refused'} */
   #refuse(fleet) {
     const fresh = this.refused?.id !== fleet;
     this.refused = { id: fleet, at: this.now() };
     if (fresh) {
       this.log.warn(
-        `sidecar: the coordinator says this box is in fleet ${fleet}, and it is pinned to fleet ${this.id}${this.pinnedIn ? ` in ${this.pinnedIn}` : ''}; ` +
-          `refused (fleet_changed). Signatures are still checked against ${this.id}. Only editing ${this.pinnedIn ?? 'the pin'} changes it.`,
+        `sidecar: the coordinator says this box is in fleet ${fleet}, and it is pinned to fleet ${this.id} (${this.#where()}); ` +
+          `refused (fleet_changed). Signatures are still checked against ${this.id}. To move it, set ${FLEET_ENV_KEY} in the sidecar's env file and restart it.`,
       );
     }
     return 'refused';
   }
 
-  /** @param {string} fleet @returns {'pinned'|'refused'} */
+  /** @param {string} fleet @returns {'pinned'} */
   #pin(fleet) {
-    /** @type {string[]} */
-    const why = [];
-    if (this.envFile) {
-      try {
-        const r = setEnvValueOnce(this.envFile, FLEET_ENV_KEY, fleet);
-        // SOMEBODY WROTE ONE SINCE THIS PROCESS STARTED: the file is the word.
-        if (!r.wrote) {
-          if (!FLEET_ID_RE.test(r.held)) {
-            this.problem = `${this.envFile} gives ${FLEET_ENV_KEY} a value that is not a fleet’s id, so this box took no fleet; fix or remove that line and restart the sidecar`;
-            this.log.warn(`sidecar: ${this.problem}`);
-            this.refused = { id: fleet, at: this.now() };
-            return 'refused';
-          }
-          this.id = r.held;
-          this.pinnedIn = this.envFile;
-          return r.held === fleet ? 'pinned' : this.#refuse(fleet);
-        }
-        return this.#kept(fleet, this.envFile);
-      } catch (e) {
-        why.push(`${this.envFile}: ${/** @type {Error} */ (e).message}`);
-      }
-    }
+    this.id = fleet;
+    this.pinnedIn = 'memory';
     if (this.stateFile) {
       try {
         mkdirSync(path.dirname(this.stateFile), { recursive: true });
         writeFileSync(`${this.stateFile}.part`, `${fleet}\n`, { mode: 0o600 });
         renameSync(`${this.stateFile}.part`, this.stateFile);
-        return this.#kept(fleet, this.stateFile, why);
+        this.pinnedIn = 'state';
       } catch (e) {
-        why.push(`${this.stateFile}: ${/** @type {Error} */ (e).message}`);
+        this.log.warn(`sidecar: could not write ${this.stateFile} (${/** @type {Error} */ (e).message}), so fleet ${fleet} is held in memory only: a restart takes the first fleet it is told again`);
       }
     }
-    return this.#kept(fleet, null, why);
-  }
-
-  /** @param {string} fleet @param {string|null} file @param {string[]} [why] @returns {'pinned'} */
-  #kept(fleet, file, why = []) {
-    this.id = fleet;
-    this.pinnedIn = file;
-    const because = why.length ? ` (${why.join('; ')})` : '';
-    this.problem = !file
-      ? `the fleet is held in memory only, so a restart takes the first fleet it is told again${because}`
-      : because ? `the fleet is pinned in ${file}, because it could not be written in the env file${because}` : null;
-    this.log.info(`sidecar: this box is in fleet ${fleet}, pinned ${file ? `in ${file}` : 'in memory only'}`);
+    this.log.info(`sidecar: this box is in fleet ${fleet}, pinned in ${this.#where()}`);
     return 'pinned';
   }
 
-  /** For this box's health. */
+  /** For this box's health: the id, where it is pinned in a word, and a refusal since. */
   report() {
     return {
       id: this.id,
       pinnedIn: this.pinnedIn,
       ...(this.refused ? { refused: { id: this.refused.id, at: this.refused.at, code: 'fleet_changed' } } : {}),
-      ...(this.problem ? { problem: this.problem } : {}),
     };
   }
 }
