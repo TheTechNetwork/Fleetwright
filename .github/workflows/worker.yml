@@ -45,6 +45,11 @@ on:
       # actually holds, because this is the third time a human has been asked
       # to keep a list in step with an import graph.
       - 'src/mcp/**'
+      # push-apn-relay, a Worker of its own deployed from here while it lives
+      # in this repository (push-relay/README.md). Not in the coordinator's
+      # bundle; named so a change to it runs its checks and, when the owner
+      # has turned it on, its deploy.
+      - 'push-relay/**'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/worker.yml'
@@ -138,7 +143,7 @@ jobs:
           for f in $files; do
             case "$f" in
               *.md) ;;
-              worker/*|src/fleet/*|src/core/*|src/mcp/*|package.json|package-lock.json|.github/workflows/worker.yml)
+              worker/*|src/fleet/*|src/core/*|src/mcp/*|push-relay/*|package.json|package-lock.json|.github/workflows/worker.yml)
                 bundle=true; break ;;
               # Not in the bundle and not in the push filter — it deploys
               # nothing — but the container job below runs it, so a change to
@@ -234,6 +239,29 @@ jobs:
         working-directory: worker
         run: npm test
 
+  # PUSH-APN-RELAY'S OWN CHECKS, in its own directory with its own lockfile
+  # (push-relay/README.md): its typecheck, the contract is valid OpenAPI, its
+  # fixtures validate, its tests including one in workerd, and a dry-run
+  # bundle. NO SECRET AND NO
+  # DEPLOY: push-relay/test/config.test.js holds this job to both. Installed
+  # without running any package's scripts, as its deploy is.
+  push-relay:
+    name: push-apn-relay's checks
+    needs: changes
+    if: needs.changes.outputs.bundle == 'true'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        working-directory: push-relay
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.14.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check
+      - run: npm run bundle
+
   # THE SAME BUNDLE, AS A CONTAINER, BUILT AND DRIVEN. worker/Containerfile is
   # the door coordinator-deploy.md keeps open for whoever has no Cloudflare
   # account: workerd running the bundle `wrangler deploy` ships, with the
@@ -271,7 +299,7 @@ jobs:
         run: scripts/container-smoke.sh
 
   deploy:
-    needs: check
+    needs: [check, push-relay]
     # `github.ref` on a merge_group run is the queue's own
     # `refs/heads/gh-readonly-queue/...` branch, so this condition already
     # excludes it — a queue run bundles and boots the Worker and deploys
@@ -300,6 +328,56 @@ jobs:
           else
             echo "have=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # PUSH-APN-RELAY, BEFORE THE COORDINATOR, and only once the owner has set
+      # the repository variable FLEETWRIGHT_PUSH_RELAY to 1: a fork never does,
+      # and nothing deploys it before the owner decides to. Before the
+      # coordinator because the coordinator's PUSH binding needs it to exist
+      # (the coordinator's own step checks). Its checks passed in the
+      # push-relay job this one needs. The app's four credentials are the ones
+      # this repository already holds for the coordinator, put on the relay's
+      # Worker from stdin and never echoed; a name not set is left as it is on
+      # the Worker, and said. Its route, push.consultinc.group, is a Custom
+      # Domain in its wrangler.toml, so CLOUDFLARE_API_TOKEN has to be able to
+      # edit Workers routes in the consultinc.group zone.
+      #
+      # ITS FAILURE STOPS NOTHING AFTER IT, and is said. A failed step would
+      # otherwise skip every step below it on every push to main: the
+      # coordinator's deploy, its runtime secrets and the sign-in relay. The
+      # coordinator's step asks Cloudflare whether push-apn-relay is there and
+      # deploys without the binding when it is not, so going on is safe. The
+      # cause is said as a warning and in the run's summary, because the usual
+      # one (a token that cannot make the Custom Domain) is the owner's to fix.
+      - name: Deploy push-apn-relay
+        if: steps.creds.outputs.have == 'true' && vars.FLEETWRIGHT_PUSH_RELAY == '1'
+        continue-on-error: true
+        working-directory: push-relay
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          FLEETWRIGHT_APNS_KEY: ${{ secrets.FLEETWRIGHT_APNS_KEY }}
+          FLEETWRIGHT_APNS_KEY_ID: ${{ secrets.FLEETWRIGHT_APNS_KEY_ID }}
+          FLEETWRIGHT_APNS_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          FLEETWRIGHT_FCM_SERVICE_ACCOUNT: ${{ secrets.FLEETWRIGHT_FCM_SERVICE_ACCOUNT }}
+        run: |
+          set -euo pipefail
+          said() {
+            echo "::warning::push-apn-relay was not deployed (step failed: $1). The coordinator is deployed without its PUSH binding if the relay is not already there, and keeps sending with its own credentials. The usual cause is CLOUDFLARE_API_TOKEN not being able to edit Workers routes in the consultinc.group zone, which the push.consultinc.group Custom Domain needs (push-relay/README.md, \"Deploying\")."
+            printf '### push-apn-relay was not deployed\n\nStep failed: `%s`. Most often CLOUDFLARE_API_TOKEN cannot edit Workers routes in the `consultinc.group` zone. The coordinator was deployed after it all the same.\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          trap 'said "$BASH_COMMAND"' ERR
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx wrangler deploy
+          for name in FLEETWRIGHT_APNS_KEY FLEETWRIGHT_APNS_KEY_ID FLEETWRIGHT_APNS_TEAM_ID FLEETWRIGHT_FCM_SERVICE_ACCOUNT; do
+            if [ -n "${!name:-}" ]; then
+              printf '%s' "${!name}" | npx wrangler secret put "$name" > /dev/null
+              echo "$name: put on push-apn-relay."
+            else
+              echo "::warning::$name is not set in this repository, so it was left as it is on push-apn-relay."
+            fi
+          done
+          echo "::notice::push-apn-relay answers https://push.consultinc.group"
 
       # Skipped rather than failed when the account is not configured yet, so a
       # fork or a fresh clone does not show a permanently red main.
@@ -754,7 +832,7 @@ jobs:
   # cancelled copy whose twin on the same commit went on, as in ci.yml.
   gate:
     name: Worker passed
-    needs: [changes, check, container]
+    needs: [changes, check, container, push-relay]
     if: always()
     runs-on: ubuntu-26.04
     # To read this workflow's other runs on the same commit, and nothing else.

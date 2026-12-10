@@ -1,0 +1,41 @@
+# push-apn-relay: delivers already-sealed notifications to APNs and FCM with
+# each registered app's own credentials, and keeps nothing about them
+# (TERMS.md). Deployed ONLY by Fleetwright's .github/workflows/worker.yml
+# (the deploy job, from main, in the `production` environment, once the
+# variable FLEETWRIGHT_PUSH_RELAY is 1) while it lives in push-relay/. Never
+# from a session, never from a laptop: CLAUDE.md.
+name = "push-apn-relay"
+main = "src/worker.js"
+compatibility_date = "2026-01-15"
+workers_dev = false
+preview_urls = false
+routes = [ { pattern = "push.consultinc.group", custom_domain = true } ]
+
+# OFF, and the terms depend on it: observability records each request's URL and what the
+# script logs. test/config.test.js holds this.
+[observability]
+enabled = false
+
+# The senders and the counters, and nothing else (src/state.js). One object
+# for every HTTPS sender and one per binding sender, each serialising its own
+# counts, so a cap is exact.
+#
+# NO KV, R2, D1, QUEUES, ANALYTICS OR AI BINDINGS. A new binding is a change to
+# TERMS.md first, and test/config.test.js fails on one that is not this.
+[[durable_objects.bindings]]
+name = "RELAY"
+class_name = "RelayState"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayState"]
+
+# WHAT IT NEEDS, none of which is in this file. Per app in apps.json, named
+# after its id in upper case (src/apps.js):
+#
+#   FLEETWRIGHT_APNS_KEY, _APNS_KEY_ID, _APNS_TEAM_ID   SECRET. Unset → iOS items refused
+#   FLEETWRIGHT_FCM_SERVICE_ACCOUNT                     SECRET. Unset → Android items refused
+#
+# And, only while the one-time import runs, RELAY_IMPORT_KEY and
+# RELAY_IMPORT_OPENED_AT (Fleetwright's worker.yml, the push-relay-import job,
+# which puts and deletes both). The route closes an hour after the second.

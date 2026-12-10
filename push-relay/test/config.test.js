@@ -1,0 +1,114 @@
+// The configuration the terms depend on, read as it is committed: the
+// Worker's observability is off and it has no binding but its one Durable
+// Object; the job that tests it deploys nothing and holds no secret; the
+// deploy runs only from main, only once the owner has turned it on, and puts
+// exactly the app's secrets, from stdin.
+//
+// THE WORKFLOW IS FLEETWRIGHT'S while this relay lives in its push-relay/
+// directory: .github/workflows/worker.yml, two directories up. When it moves
+// to a repository of its own, these tests move back to its own workflows.
+//
+//   npm test -- test/config.test.js
+//
+// Read as text, because these are the bytes Cloudflare and GitHub act on, and
+// a rename that keeps them is no change to what is promised.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { load } from 'js-yaml';
+
+import { APPS, loadApps } from '../src/apps.js';
+
+const read = (/** @type {string} */ path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+/** A file without its comment lines, which name the things it must not have. @param {string} path */
+const code = (path) => read(path).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+const settings = code('wrangler.toml');
+const workflow = /** @type {any} */ (load(read('../.github/workflows/worker.yml')));
+/** Every step of a job, as written. @param {string} job @returns {any[]} */
+const steps = (job) => workflow.jobs[job].steps;
+/** The deploy job's step that deploys this relay. */
+const deployStep = steps('deploy').find((s) => s['working-directory'] === 'push-relay');
+
+test('observability is off, so no request URL or log line is kept by the platform', () => {
+  assert.match(settings, /^\[observability\]\nenabled = false$/m);
+});
+
+test('the Worker has its one Durable Object and no other binding, and is reachable only at its domain', () => {
+  // A new table here is a new place something could be kept: TERMS.md first.
+  const tables = [...settings.matchAll(/^\[\[?([^\]]+)\]\]?$/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(tables, ['durable_objects.bindings', 'migrations', 'observability']);
+  assert.match(settings, /^name = "RELAY"\nclass_name = "RelayState"$/m);
+  assert.match(settings, /^workers_dev = false$/m);
+  assert.match(settings, /^preview_urls = false$/m);
+  assert.match(settings, /^routes = \[ \{ pattern = "push\.consultinc\.group", custom_domain = true \} \]$/m);
+  const keys = [...settings.split(/^\[/m)[0].matchAll(/^([a-z_]+) =/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(keys, ['compatibility_date', 'main', 'name', 'preview_urls', 'routes', 'workers_dev'], 'a top-level setting such as vars was added');
+});
+
+test('the job that tests it deploys nothing and holds no secret', () => {
+  const job = workflow.jobs['push-relay'];
+  assert.equal(job.defaults?.run?.['working-directory'], 'push-relay');
+  assert.doesNotMatch(JSON.stringify(job), /secrets\./, 'the test job reads a secret');
+  for (const step of job.steps) {
+    if (typeof step.run !== 'string') continue;
+    assert.doesNotMatch(step.run, /wrangler (deploy|secret|versions|rollback)/, step.run);
+    if (/\bnpm (ci|install)\b/.test(step.run)) assert.match(step.run, /--ignore-scripts/, step.run);
+  }
+  // And the deploy waits on it, so what is deployed is what passed.
+  assert.deepEqual([workflow.jobs.deploy.needs].flat().sort(), ['check', 'push-relay']);
+});
+
+test('it is deployed only from main, only once the owner turns it on, and installs without packages\' scripts', () => {
+  assert.equal(workflow.jobs.deploy.if, "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'");
+  assert.equal(workflow.jobs.deploy.environment, 'production');
+  assert.ok(deployStep, 'no deploy step works in push-relay/');
+  assert.match(deployStep.if, /vars\.FLEETWRIGHT_PUSH_RELAY == '1'/, 'deployed without the owner turning it on');
+  assert.match(deployStep.run, /npm ci --ignore-scripts/);
+  // No other step of the workflow touches this Worker.
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    for (const step of /** @type {any} */ (job).steps) {
+      if (step === deployStep) continue;
+      if (step['working-directory'] === 'push-relay' || (name === 'push-relay')) {
+        assert.doesNotMatch(String(step.run ?? ''), /wrangler (deploy(?! --dry-run)|secret)/, `${name}: ${step.run}`);
+      }
+    }
+  }
+});
+
+test('a failed deploy of it is said and does not stop the coordinator\'s deploy after it', () => {
+  // On every push to main: a step that failed would skip the coordinator,
+  // its secrets and the sign-in relay behind it.
+  assert.equal(deployStep['continue-on-error'], true);
+  assert.match(deployStep.run, /trap '[^']*' ERR/);
+  assert.match(deployStep.run, /::warning::push-apn-relay was not deployed/);
+  assert.match(deployStep.run, /GITHUB_STEP_SUMMARY/);
+  const all = steps('deploy');
+  assert.ok(all.indexOf(deployStep) < all.findIndex((s) => s.name === 'Deploy'), 'the relay has to be deployed before the coordinator that binds to it');
+});
+
+test('the deploy puts exactly the app\'s four secrets, each from stdin', () => {
+  const names = /for name in ([A-Z_ ]+); do/.exec(deployStep.run)?.[1].trim().split(/\s+/);
+  assert.deepEqual(names, ['FLEETWRIGHT_APNS_KEY', 'FLEETWRIGHT_APNS_KEY_ID', 'FLEETWRIGHT_APNS_TEAM_ID', 'FLEETWRIGHT_FCM_SERVICE_ACCOUNT']);
+  assert.match(deployStep.run, /printf '%s' "\$\{!name\}" \| npx wrangler secret put "\$name"/);
+  assert.doesNotMatch(deployStep.run, /set -x|echo "\$\{!name/);
+  // Each named secret reaches the step, and nothing else of the repository's does.
+  const handed = Object.entries(deployStep.env).filter(([, v]) => /secrets\./.test(String(v))).map(([k]) => k).sort();
+  assert.deepEqual(handed, ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', ...names.filter((n) => n !== 'FLEETWRIGHT_APNS_TEAM_ID')].sort());
+  // The team id is public: the variable the iOS build signs with.
+  assert.equal(deployStep.env.FLEETWRIGHT_APNS_TEAM_ID, '${{ vars.APPLE_TEAM_ID }}');
+  assert.doesNotMatch(deployStep.run, /RELAY_IMPORT_KEY/, 'the deploy puts the import key');
+});
+
+test('apps.json is a registry the relay can load, and refuses one it cannot', () => {
+  const fleetwright = APPS.get('fleetwright');
+  assert.equal(fleetwright?.ios?.bundle, 'network.thetech.fleetwright');
+  assert.equal(fleetwright?.android?.package, 'network.thetech.fleetwright');
+  const app = { id: 'one', ios: { bundle: 'com.example.one', apnsEnvironment: 'production' }, senders: 'open' };
+  assert.throws(() => loadApps({ apps: [app, app] }), /listed twice/);
+  assert.throws(() => loadApps({ apps: [{ ...app, ios: { bundle: 'com.example.one', apnsEnvironment: 'staging' } }] }), /apnsEnvironment/);
+  assert.throws(() => loadApps({ apps: [{ ...app, senders: 'anybody' }] }), /open or invite/);
+  // A binding sender bound to two apps would be bound to neither.
+  const bound = { 'central': { push: 1, activity: 1 } };
+  assert.throws(() => loadApps({ apps: [{ ...app, bindingSenders: bound }, { ...app, id: 'two', bindingSenders: bound }] }), /already one's/);
+});

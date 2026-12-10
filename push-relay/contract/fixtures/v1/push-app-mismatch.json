@@ -1,0 +1,68 @@
+{
+  "name": "A sender registered for another app, naming this one",
+  "transport": "https",
+  "registry": {
+    "apps": [
+      {
+        "id": "fleetwright",
+        "ios": {
+          "bundle": "network.thetech.fleetwright",
+          "apnsEnvironment": "production"
+        },
+        "android": {
+          "package": "network.thetech.fleetwright"
+        },
+        "senders": "open",
+        "bindingSenders": {
+          "fltwrt-central": {
+            "push": 20000,
+            "activity": 40000
+          }
+        }
+      },
+      {
+        "id": "another-app",
+        "android": {
+          "package": "com.example.another"
+        },
+        "senders": "open"
+      }
+    ]
+  },
+  "setup": {
+    "senderOf": "another-app"
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer EXAMPLEsenderID0000000.EXAMPLEsecret000000000000000000000000000000"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "android",
+          "token": "dXJxZ3Rlc3Q6QVBBOTFiR2V4YW1wbGVfdG9rZW5fZm9yX3RoZV9jb250cmFjdA",
+          "fcm": {
+            "message": {
+              "data": {
+                "e": "BNa9v1cQ3m0s3Yd2vJ6r8kXyQ0w_sealed-to-the-phone-example"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 403,
+    "body": {
+      "ok": false,
+      "error": {
+        "code": "app_mismatch",
+        "text": "This sender sends for another app."
+      }
+    }
+  }
+}

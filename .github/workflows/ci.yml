@@ -162,6 +162,11 @@ jobs:
       # imports for real.
       - run: npm install --no-audit --no-fund
         working-directory: worker
+      # push-apn-relay's, because verify.sh runs its checks, its tests among
+      # them, from its own directory and its own lockfile (push-relay/).
+      # Without running any package's scripts, as its deploy installs.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: push-relay
 
       # Typecheck, coverage, both Worker bundles, the openapi contract, the
       # workflow sweep, the name check, and both shell parses — the same lines

@@ -40,6 +40,9 @@ platform/coordinator:
           # The relays: their own Worker, for coordinators that are not ours,
           # and the client a coordinator uses to reach them.
           - 'src/fleet/relay/**'
+          # push-apn-relay, its own Worker deployed from here while it lives
+          # in this repository.
+          - 'push-relay/**'
           - 'src/fleet/push.js'
           - 'src/fleet/push-crypto.js'
           - 'src/fleet/crypto.js'

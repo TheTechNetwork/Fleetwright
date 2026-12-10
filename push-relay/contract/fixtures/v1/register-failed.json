@@ -1,0 +1,24 @@
+{
+  "name": "The relay's state is unavailable, and it says nothing was kept",
+  "transport": "https",
+  "setup": {
+    "stateUnavailable": true
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/senders",
+    "body": {
+      "app": "fleetwright"
+    }
+  },
+  "response": {
+    "status": 500,
+    "body": {
+      "ok": false,
+      "error": {
+        "code": "failed",
+        "text": "The relay could not do that. Nothing was kept."
+      }
+    }
+  }
+}

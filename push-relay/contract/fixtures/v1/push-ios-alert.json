@@ -1,0 +1,49 @@
+{
+  "name": "An iOS alert, sealed to the phone, for one tenant",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer EXAMPLEsenderID0000000.EXAMPLEsecret000000000000000000000000000000"
+    },
+    "body": {
+      "app": "fleetwright",
+      "scope": "bbb",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "4f1c6b0e9a2d7c3b5e8f0a1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7980f1e2d3",
+          "apns": {
+            "headers": {
+              "apns-push-type": "alert",
+              "apns-priority": "10",
+              "apns-expiration": "1765371600",
+              "apns-collapse-id": "cc-brave-otter"
+            },
+            "payload": {
+              "aps": {
+                "alert": {
+                  "title": "Fleetwright",
+                  "body": "Something needs you. Open to see."
+                },
+                "sound": "default",
+                "mutable-content": 1,
+                "category": "answer.yesno"
+              },
+              "e": "BNa9v1cQ3m0s3Yd2vJ6r8kXyQ0w_sealed-to-the-phone-example"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "sent": 1,
+      "dead": []
+    }
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "A sender trying to choose the APNs topic",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer EXAMPLEsenderID0000000.EXAMPLEsecret000000000000000000000000000000"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "4f1c6b0e9a2d7c3b5e8f0a1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7980f1e2d3",
+          "apns": {
+            "headers": {
+              "apns-push-type": "alert",
+              "apns-priority": "10",
+              "apns-topic": "com.somebody.else"
+            },
+            "payload": {
+              "aps": {
+                "alert": "hello"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 400,
+    "body": {
+      "ok": false,
+      "error": {
+        "code": "invalid_request",
+        "text": "Item 1: apns-topic is not a header a sender sets; the relay sets the topic and the token."
+      }
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "name": "The central coordinator, through the service binding, for one tenant",
+  "transport": "binding",
+  "props": {
+    "sender": "fltwrt-central"
+  },
+  "request": {
+    "body": {
+      "app": "fleetwright",
+      "scope": "bbb",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "4f1c6b0e9a2d7c3b5e8f0a1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7980f1e2d3",
+          "apns": {
+            "headers": {
+              "apns-push-type": "alert",
+              "apns-priority": "10"
+            },
+            "payload": {
+              "aps": {
+                "alert": {
+                  "title": "Fleetwright",
+                  "body": "Something needs you. Open to see."
+                },
+                "mutable-content": 1
+              },
+              "e": "BNa9v1cQ3m0s3Yd2vJ6r8kXyQ0w_sealed-to-the-phone-example"
+            }
+          }
+        },
+        {
+          "platform": "android",
+          "token": "dXJxZ3Rlc3Q6QVBBOTFiR2V4YW1wbGVfdG9rZW5fZm9yX3RoZV9jb250cmFjdA",
+          "fcm": {
+            "message": {
+              "data": {
+                "e": "BNa9v1cQ3m0s3Yd2vJ6r8kXyQ0w_sealed-to-the-phone-example"
+              },
+              "android": {
+                "priority": "HIGH",
+                "ttl": "3600s"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "body": {
+      "ok": true,
+      "sent": 2,
+      "dead": []
+    }
+  }
+}
