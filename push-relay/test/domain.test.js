@@ -41,6 +41,9 @@ test('the right document, at the root of exactly the invited host, registers the
   const { owner, r } = await setUp();
   await withProviders(async (seen) => {
     const b = await begun(r, owner);
+    // Public addresses of both kinds: refusing what is private must not
+    // refuse an ordinary dual-stack host.
+    seen.dns.set(DOMAIN, ['93.184.215.14', '2606:2800:21f:cb07:6820:80da:af6b:8b2c']);
     serveKey(seen, DOMAIN, b.challenge, b.key.public);
     const got = await r.call('POST', '/v2/senders/verify', b.verify);
     assert.equal(got.status, 201, JSON.stringify(got.body));
@@ -64,12 +67,19 @@ test('a host the invite does not name, and an address or an inside name even in 
     assert.equal(none.body.error.code, 'invite_wrong_domain');
 
     // The mint refuses these, so they are signed here by hand: the relay
-    // must refuse them whoever signed them.
-    for (const domain of ['10.0.0.5', '127.0.0.1', '[::1]', 'localhost', 'x.internal', 'printer.local', 'push.consultinc.group', 'Fleet.Example.org', 'fleet.example.org.', 'fleet.example.org:8443']) {
+    // must refuse them whoever signed them. Each is refused twice, once in
+    // the invite with a good domain in the request, and once in the request
+    // with a good invite, so that each side's check is the one refusing.
+    for (const domain of ['10.0.0.5', '127.0.0.1', '[::1]', 'localhost', 'x.internal', 'printer.local', 'push.consultinc.group', 'Fleet.Example.org', 'fleet.example.org.', 'fleet.example.org:8443', 'fleet.example.123', '1.2.3.010']) {
       const forged = await forgeInvite(owner, { v: 1, app: 'fleetwright', domain, key: key.public, kid: owner.kid, nonce: 'AAAAAAAAAAAAAAAAAAAAAA', issuedAt: NOON, expires: NOON + 3600_000 });
-      const got = await r.call('POST', '/v2/senders', { app: 'fleetwright', invite: forged, key: key.public, domain });
-      assert.equal(got.status, 400, domain);
-      assert.equal(got.body.error.code, 'invalid_request', domain);
+      const inInvite = await r.call('POST', '/v2/senders', { app: 'fleetwright', invite: forged, key: key.public, domain: DOMAIN });
+      assert.equal(inInvite.status, 400, `${domain} in the invite: ${JSON.stringify(inInvite.body)}`);
+      assert.equal(inInvite.body.error.code, 'invalid_request', domain);
+      assert.match(inInvite.body.error.text, /^An invite's domain is not one the relay checks/, domain);
+      const inRequest = await r.call('POST', '/v2/senders', { app: 'fleetwright', invite, key: key.public, domain });
+      assert.equal(inRequest.status, 400, `${domain} in the request: ${JSON.stringify(inRequest.body)}`);
+      assert.equal(inRequest.body.error.code, 'invalid_request', domain);
+      assert.doesNotMatch(inRequest.body.error.text, /invite/, domain);
     }
     assert.equal(seen.fetched.length, 0, 'something was fetched');
     assert.deepEqual([...r.storage.rows.keys()], []);
@@ -86,11 +96,37 @@ test('each way a host can fail the check is refused with its reason, and the reg
       { reason: 'private_address', dns: ['::ffff:127.0.0.1'], fetched: 0 },
       { reason: 'private_address', dns: ['93.184.215.14', '169.254.169.254'], fetched: 0 },
       { reason: 'private_address', dns: ['fd00::1'], fetched: 0 },
+      // An IPv6 address that carries a private IPv4 one leads to it.
+      { reason: 'private_address', dns: ['::127.0.0.1'], fetched: 0 },
+      { reason: 'private_address', dns: ['::7f00:1'], fetched: 0 },
+      { reason: 'private_address', dns: ['::ffff:0:a00:5'], fetched: 0 },
+      { reason: 'private_address', dns: ['64:ff9b::a9fe:a9fe'], fetched: 0 },
+      { reason: 'private_address', dns: ['2002:7f00:1::1'], fetched: 0 },
+      // Ranges set aside: documentation, discard, site-local, Teredo, and
+      // IPv4's documentation networks.
+      { reason: 'private_address', dns: ['2001:db8::1'], fetched: 0 },
+      { reason: 'private_address', dns: ['100::1'], fetched: 0 },
+      { reason: 'private_address', dns: ['fec0::1'], fetched: 0 },
+      { reason: 'private_address', dns: ['2001:0:4136:e378:8000:63bf:3fff:fdd2'], fetched: 0 },
+      { reason: 'private_address', dns: ['192.0.2.1'], fetched: 0 },
+      { reason: 'private_address', dns: ['198.51.100.7'], fetched: 0 },
+      { reason: 'private_address', dns: ['203.0.113.9'], fetched: 0 },
       { reason: 'unresolvable', dns: [], fetched: 0 },
       { reason: 'redirect', dns: ['93.184.215.14'], serve: (b) => () => new Response(null, { status: 301, headers: { location: `https://${DOMAIN}/elsewhere${b.path}` } }), fetched: 1 },
       { reason: 'status', dns: ['93.184.215.14'], serve: () => () => new Response('{}', { status: 500 }), fetched: 1 },
       { reason: 'mismatch', dns: ['93.184.215.14'], serve: (b) => () => new Response(canonical({ challenge: b.challenge, key: 'B'.repeat(87), v: 1 })), fetched: 1 },
       { reason: 'mismatch', dns: ['93.184.215.14'], serve: (b) => () => new Response(JSON.stringify({ v: 1, key: b.key.public, challenge: b.challenge })), fetched: 1 },
+      // The connection broke off part-way through a good answer: it was not
+      // the document, and it was not a certificate either.
+      {
+        reason: 'mismatch',
+        dns: ['93.184.215.14'],
+        serve: (b) => () => new Response(new ReadableStream({
+          start(c) { c.enqueue(new TextEncoder().encode(canonical({ challenge: b.challenge, key: b.key.public, v: 1 }).slice(0, 20))); },
+          pull(c) { c.error(new TypeError('the connection was reset')); },
+        })),
+        fetched: 1,
+      },
     ];
     for (const c of cases) {
       const b = await begun(r, owner);

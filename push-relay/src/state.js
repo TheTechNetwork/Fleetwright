@@ -15,7 +15,10 @@
 //                  linked to anybody. Forgotten after IDLE unused.
 //   p:<challenge>  a registration waiting for its proof: the app, the key, the
 //                  domain the invite named, the invite's nonce and expiry.
-//                  PENDING_FOR, then swept. The only place a domain is held.
+//                  Once it finishes, also the sender it made (`done`), so a
+//                  sender whose 201 was lost can ask again and get the same
+//                  answer. PENDING_FOR from the challenge, either way, then
+//                  swept. The only place a domain is held.
 //   i:<nonce>      an invite that has been used, until it would have expired,
 //                  so it is used once.
 //   r:<sender>     the nonces of a v2 sender's signed requests of the last
@@ -81,15 +84,21 @@ import { randomB64url, verifyP256 } from './signing.js';
  */
 
 /**
+ * `unknown_sender` is a signed request naming a sender this object has no row
+ * for: forgotten, or never made. It is told apart from `unauthorised` (a row,
+ * but not its signature) because a sender is right to forget its id on the
+ * first and wrong to on the second, which anybody can provoke.
+ *
  * @typedef {{ ok: true }
- *   | { ok: false, code: 'unauthorised'|'app_mismatch'|'stale'|'revoked'|'replayed' }
- *   | { ok: false, code: 'limited', kind: 'push'|'activity'|'register', cap: 'sender'|'scope'|'app'|'everybody'|'replay', limit: number, resetAt: number }} Verdict
+ *   | { ok: false, code: 'unauthorised'|'unknown_sender'|'app_mismatch'|'stale'|'revoked'|'replayed' }
+ *   | { ok: false, code: 'limited', kind: 'push'|'activity'|'register', cap: 'sender'|'scope'|'app'|'everybody'|'invite'|'replay', limit: number, resetAt: number }} Verdict
  */
 
 /**
- * A registration waiting for its proof.
+ * A registration waiting for its proof, or (`done`) finished, with the
+ * sender it made.
  *
- * @typedef {{ app: string, key: string, domain?: string, invite: string, inviteExpires: number, expires: number }} Pending
+ * @typedef {{ app: string, key: string, domain?: string, invite: string, inviteExpires: number, expires: number, done?: string }} Pending
  */
 
 /** What a sender id and its secret look like: 16 and 32 random bytes, base64url. Fleetwright's fleets have the same shape, so they import as they are. */
@@ -232,7 +241,8 @@ export async function admit(store, { auth, app, scope, push, activity }, now) {
     await touch(store, auth.sender, record, now);
   } else if (auth.kind === 'signed') {
     const record = await store.get(`s:${auth.sender}`);
-    if (record?.v !== 2) return { ok: false, code: 'unauthorised' };
+    if (!record) return { ok: false, code: 'unknown_sender' };
+    if (record.v !== 2) return { ok: false, code: 'unauthorised' };
     if (record.app !== app) return { ok: false, code: 'app_mismatch' };
     const refused = await signedRefusal(record, auth, now);
     if (refused) return refused;
@@ -329,7 +339,8 @@ async function remember(store, auth, now) {
  */
 export async function forgetSigned(store, auth, now) {
   const record = await store.get(`s:${auth.sender}`);
-  if (record?.v !== 2) return { ok: false, code: 'unauthorised' };
+  if (!record) return { ok: false, code: 'unknown_sender' };
+  if (record.v !== 2) return { ok: false, code: 'unauthorised' };
   const refused = await signedRefusal(record, auth, now);
   if (refused) return refused;
   const replay = await remember(store, auth, now);
@@ -340,17 +351,24 @@ export async function forgetSigned(store, auth, now) {
 
 /**
  * A registration started: the owner's invite has been checked by the Worker
- * (relay.js, `beginSender`), and here it is checked unused, the registration
+ * (relay.js, `beginSender`), and here it is checked unused, the invite's own
  * cap is spent, and a challenge is issued that the sender's proof (and, for an
  * `invite+domain` app, the domain's answer) must cover. The invite is NOT
  * marked used yet: that is `enrol`, so a failed domain check does not burn it.
+ *
+ * PER INVITE, NOT ACROSS EVERYBODY. Nothing here proves possession of the key:
+ * the invite is printed in a public Actions run and the key is public, so
+ * anybody can replay this. What a replay may spend is therefore that one
+ * invite's few registrations an hour, which also bounds the pending rows one
+ * invite can make. The cap across everybody is spent in `enrol`, which only
+ * the key's holder reaches.
  *
  * @param {Store} store @param {Omit<Pending, 'expires'>} row @param {number} now
  * @returns {Promise<{ ok: true, challenge: string, expiresAt: number } | { ok: false, code: 'invite_used' } | Verdict>}
  */
 export async function begin(store, row, now) {
   if (await store.get(`i:${row.invite}`)) return { ok: false, code: 'invite_used' };
-  const over = await spend(store, [{ key: 'n:register:all', kind: 'register', cap: 'everybody', max: LIMITS.register.max, n: 1 }], now);
+  const over = await spend(store, [{ key: `n:register:invite:${row.invite}`, kind: 'register', cap: 'invite', max: LIMITS.registerInvite.max, n: 1 }], now);
   if (over) return over;
   await sweepSenders(store, now);
   await sweepCounters(store, now);
@@ -376,22 +394,36 @@ export async function pending(store, challenge, now) {
 
 /**
  * The registration finished, IN ONE STORAGE-ONLY STEP: the challenge still
- * pending, the invite still unused, then the invite marked used, the sender
- * written and the challenge deleted. Two proofs racing for one invite (two
- * challenges begun from it) make one sender. The Worker has already checked
- * the proof and the domain; this only commits.
+ * pending, the invite still current and unused, the cap across everybody
+ * spent, then the invite marked used, the sender written and the challenge
+ * marked done with it. Two proofs racing for one invite (two challenges begun
+ * from it) make one sender. The Worker has already checked the proof and the
+ * domain; this only commits.
+ *
+ * THE SAME ANSWER TWICE. A sender whose 201 was lost on the way asks again
+ * with the same challenge and a fresh proof, and gets the sender it already
+ * has: nothing is spent or written again. Without this it would be stranded,
+ * its challenge gone and its invite used. The marked row is kept only until
+ * the challenge would have expired, and a sender forgotten since is not
+ * answered for.
  *
  * @param {Store} store @param {string} challenge @param {number} now
- * @returns {Promise<{ ok: true, sender: string } | { ok: false, code: 'challenge_unknown'|'invite_used' }>}
+ * @returns {Promise<{ ok: true, sender: string } | { ok: false, code: 'challenge_unknown'|'invite_used'|'invite_expired' } | Verdict>}
  */
 export async function enrol(store, challenge, now) {
   const row = await pending(store, challenge, now);
   if (!row) return { ok: false, code: 'challenge_unknown' };
+  if (row.done) return (await store.get(`s:${row.done}`)) ? { ok: true, sender: row.done } : { ok: false, code: 'challenge_unknown' };
+  // The invite was current when the registration began; it may have expired
+  // in the ten minutes since, and an expired invite registers nobody.
+  if (!(now < row.inviteExpires)) return { ok: false, code: 'invite_expired' };
   if (await store.get(`i:${row.invite}`)) return { ok: false, code: 'invite_used' };
+  const over = await spend(store, [{ key: 'n:register:all', kind: 'register', cap: 'everybody', max: LIMITS.register.max, n: 1 }], now);
+  if (over) return over;
   await store.put(`i:${row.invite}`, { expires: row.inviteExpires });
   const sender = randomB64url(16);
   await store.put(`s:${sender}`, { v: 2, app: row.app, key: row.key, made: now, used: now });
-  await store.delete(`p:${challenge}`);
+  await store.put(`p:${challenge}`, { ...row, done: sender });
   return { ok: true, sender };
 }
 
@@ -479,7 +511,7 @@ async function remove(store, sender) {
 }
 
 /**
- * @typedef {{ key: string, kind: 'push'|'activity'|'register', cap: 'sender'|'scope'|'app'|'everybody', max: number, n: number }} Spend
+ * @typedef {{ key: string, kind: 'push'|'activity'|'register', cap: 'sender'|'scope'|'app'|'everybody'|'invite', max: number, n: number }} Spend
  */
 
 /**

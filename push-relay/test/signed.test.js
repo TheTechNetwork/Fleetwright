@@ -117,6 +117,37 @@ test('a forged signature uses up nothing: the genuine request with the same nonc
   });
 });
 
+test('a sender the relay has no row for is told unknown_sender, and nothing else is: a bad header, a bad signature or a v1 id signed are unauthorised', async (t) => {
+  // A coordinator forgets its sender id on unknown_sender and registers
+  // again; on unauthorised it must not, since anybody can send a request
+  // with its id and a wrong signature. So the two are never the same code.
+  t.mock.timers.enable({ apis: ['Date'], now: NOON });
+  const { owner, r } = await setUp();
+  await withProviders(async (seen) => {
+    const a = await r.registerV2(owner, seen);
+    const v1 = await r.register();
+    const unauthorised = {
+      'a signature that does not verify': await r.signed(a, 'POST', '/v2/push', push('t'), { signature: 'A'.repeat(86) }),
+      'a header that does not parse': await r.call('POST', '/v2/push', push('t'), { headers: { authorization: `Signed ${a.sender}.nonsense` } }),
+      'a v1 sender\'s id, signed': await r.signed({ sender: v1.sender, key: a.key }, 'POST', '/v2/push', push('t')),
+    };
+    for (const [name, got] of Object.entries(unauthorised)) {
+      assert.equal(got.status, 401, name);
+      assert.equal(got.body.error.code, 'unauthorised', name);
+    }
+    const never = { sender: 'Z'.repeat(22), key: a.key };
+    for (const [method, path, body] of /** @type {const} */ ([['POST', '/v2/push', push('t')], ['DELETE', '/v2/senders/self', undefined]])) {
+      const got = await r.signed(never, method, path, body);
+      assert.equal(got.status, 401, `${method} ${path}`);
+      assert.equal(got.body.error.code, 'unknown_sender', `${method} ${path}`);
+    }
+    // Forgotten, as after 180 days unused: the same answer.
+    assert.equal((await r.signed(a, 'DELETE', '/v2/senders/self')).status, 200);
+    assert.equal((await r.signed(a, 'POST', '/v2/push', push('t'))).body.error.code, 'unknown_sender');
+    assert.equal(seen.apns.length, 0);
+  });
+});
+
 test('a request a cap refused is remembered, so it cannot be sent again once the hour turns', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOON + 58 * 60_000 });
   const { owner, r } = await setUp();

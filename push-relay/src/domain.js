@@ -64,7 +64,11 @@ export function domainProblem(domain) {
   if (!labels.every((l) => LABEL_RE.test(l))) {
     return 'A domain is lower-case letters, digits and hyphens (IDNA A-labels for anything else), in labels of 1 to 63 that neither start nor end with a hyphen, with no port and no trailing dot.';
   }
-  if (PRIVATE_TLDS.has(/** @type {string} */ (labels.at(-1)))) return 'That name resolves only inside somebody\'s network, or nowhere.';
+  const last = /** @type {string} */ (labels.at(-1));
+  // No top-level domain is all digits, and a name ending in one is an
+  // address in somebody's spelling (`1.2.3.010`, `foo.123`) or nothing.
+  if (/^[0-9]+$/.test(last)) return 'A domain\'s last label is a name, not a number.';
+  if (PRIVATE_TLDS.has(last)) return 'That name resolves only inside somebody\'s network, or nowhere.';
   if (domain === OWN_ZONE || domain.endsWith(`.${OWN_ZONE}`)) return 'The relay does not check a domain of its own.';
   return null;
 }
@@ -146,7 +150,11 @@ export async function checkDomain(domain, challenge, key) {
       await reader?.cancel().catch(() => {});
       return refused('timeout', url);
     }
-    return refused('tls', url);
+    // THE ANSWER BROKE OFF PART-WAY. The connection, and its certificate,
+    // were good by then, so this is not `tls`: what arrived is not the
+    // document, which is what `mismatch` says.
+    await reader?.cancel().catch(() => {});
+    return refused('mismatch', url);
   } finally {
     clock.stop();
   }
@@ -199,10 +207,23 @@ function refused(reason, url) {
 }
 
 /**
- * Whether an address is one this relay must not be pointed at: loopback,
- * private, link-local, shared, benchmarking, multicast, reserved, unspecified,
- * or an IPv4-mapped IPv6 address of any of those. Anything it cannot parse
- * counts as private, so a resolver answer in an odd spelling fails closed.
+ * Whether an address is one this relay must not be pointed at. Anything it
+ * cannot parse counts as private, so a resolver answer in an odd spelling
+ * fails closed.
+ *
+ * IPv4: loopback, private, link-local, shared, benchmarking, documentation,
+ * the old 6to4 relay, multicast, reserved and unspecified.
+ *
+ * IPv6 FAILS CLOSED: an address is public only inside 2000::/3, the global
+ * unicast space, and outside the parts of it IANA set aside (2001::/23 for
+ * protocols, Teredo included; 2001:db8::/32 and 3fff::/20 for
+ * documentation). Everything else, loopback, unique-local, link-local,
+ * site-local, multicast, discard and whatever is assigned next, is refused
+ * without being named. Except that an IPv6 address CARRYING an IPv4 one is
+ * judged by the IPv4 one, which is where it leads: mapped (::ffff:a.b.c.d),
+ * translated (::ffff:0:a.b.c.d), compatible (::a.b.c.d, which is also how
+ * `::` and `::1` are read), NAT64 (64:ff9b::a.b.c.d) and 6to4
+ * (2002:aabb:ccdd::). So none of them is a way to name 127.0.0.1.
  *
  * @param {string} address
  */
@@ -211,13 +232,19 @@ export function isPrivate(address) {
   if (v4) return privateV4(v4);
   const v6 = ipv6(address);
   if (!v6) return true;
-  // ::ffff:a.b.c.d, an IPv4 address in IPv6 clothing.
-  if (v6.slice(0, 10).every((b) => b === 0) && v6[10] === 0xff && v6[11] === 0xff) return privateV4(v6.slice(12));
-  if (v6.every((b) => b === 0)) return true; // ::
-  if (v6.slice(0, 15).every((b) => b === 0) && v6[15] === 1) return true; // ::1
-  if ((v6[0] & 0xfe) === 0xfc) return true; // fc00::/7
-  if (v6[0] === 0xfe && (v6[1] & 0xc0) === 0x80) return true; // fe80::/10
-  if (v6[0] === 0xff) return true; // ff00::/8
+  const zero = (/** @type {number} */ from, /** @type {number} */ to) => v6.slice(from, to).every((b) => b === 0);
+  // ::a.b.c.d, ::ffff:a.b.c.d and ::ffff:0:a.b.c.d.
+  if (zero(0, 8) && ((zero(8, 12)) || (v6[8] === 0 && v6[9] === 0 && v6[10] === 0xff && v6[11] === 0xff) || (v6[8] === 0xff && v6[9] === 0xff && v6[10] === 0 && v6[11] === 0))) {
+    return privateV4(v6.slice(12));
+  }
+  // 64:ff9b::/96, the well-known NAT64 prefix.
+  if (v6[0] === 0 && v6[1] === 0x64 && v6[2] === 0xff && v6[3] === 0x9b && zero(4, 12)) return privateV4(v6.slice(12));
+  // 2002::/16, 6to4: the IPv4 address is the next four bytes.
+  if (v6[0] === 0x20 && v6[1] === 0x02) return privateV4(v6.slice(2, 6));
+  if ((v6[0] & 0xe0) !== 0x20) return true; // outside 2000::/3
+  if (v6[0] === 0x20 && v6[1] === 0x01 && v6[2] < 0x02) return true; // 2001::/23
+  if (v6[0] === 0x20 && v6[1] === 0x01 && v6[2] === 0x0d && v6[3] === 0xb8) return true; // 2001:db8::/32
+  if (v6[0] === 0x3f && v6[1] === 0xff && v6[2] < 0x10) return true; // 3fff::/20
   return false;
 }
 
@@ -227,9 +254,12 @@ function privateV4([a, b, c]) {
     || (a === 100 && b >= 64 && b <= 127)
     || (a === 169 && b === 254)
     || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 0 && c === 0)
+    || (a === 192 && b === 0 && (c === 0 || c === 2))
+    || (a === 192 && b === 88 && c === 99)
     || (a === 192 && b === 168)
-    || (a === 198 && (b === 18 || b === 19));
+    || (a === 198 && (b === 18 || b === 19))
+    || (a === 198 && b === 51 && c === 100)
+    || (a === 203 && b === 0 && c === 113);
 }
 
 /** Four octets, or null. @param {string} text @returns {number[]|null} */

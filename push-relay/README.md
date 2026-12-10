@@ -212,12 +212,19 @@ make them; the relay is not ready for strangers without them.
   - `http.host eq "push.consultinc.group" and starts_with(http.request.uri.path, "/v2/")`:
     the same, 300 a minute;
   - the same host, `http.request.uri.path in {"/v1/senders" "/v2/senders"}`
-    and `http.request.method eq "POST"`: block above 5 an hour, so one
-    address cannot spend the 100 registrations an hour everybody shares;
+    and `http.request.method eq "POST"`: block above 5 an hour. The relay
+    already holds each invite to 3 registrations begun an hour and spends the
+    100 senders an hour everybody shares only once a key's proof checks out,
+    so this is for the load, not the caps;
   - the same host, `http.request.uri.path eq "/v2/senders/verify"` and
     `http.request.method eq "POST"`: block above 20 an hour, so one address
     cannot make the relay check a domain over and over, while a coordinator
     that retries every 10 minutes is not stopped.
+
+  `GET /v2/status` needs no rule of its own: the Worker answers it from the
+  colo's cache for 60 seconds (`cache-control: public, max-age=60`), so a
+  flood of it asks the shared object about once a minute per colo, and the
+  `/v2/` rule above bounds the rest.
 
   The central coordinator calls through the binding, which never reaches the
   edge or the shared object, so none of these rules can stop it.
