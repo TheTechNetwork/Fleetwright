@@ -482,15 +482,99 @@ test('a delegation is kept only for this fleet, and one made for it goes only to
   assert.equal(refused.r.error?.code, 'host_outdated');
   assert.match(refused.r.text, /^box-strict is too old to read what nina@example\.test allowed for this start: it speaks protocol 26, and a delegation made for this fleet needs 27\./);
   assert.deepEqual(refused.frames, []);
-  // One made before 27 is a grant of its own beside it, and the one carried there.
+  // One made before 27 is kept beside it, the other form of the same grant, and is the one carried there.
   const before = await delegation('mcp-grant-before-0001');
   assert.equal(core.keepDelegation(NINA, before).ok, true);
-  assert.deepEqual(core.delegationsFor({ email: NINA }).map((g) => g.fleet ?? null), [FLEET_A, null]);
+  assert.deepEqual(core.delegations.listFor(NINA).map((g) => g.fleet ?? null), [FLEET_A, null]);
   assert.deepEqual((await ask('start', { name: 'job' }, 'box-strict', { unsigned: true })).frames.map((f) => f.delegation?.grant.id), [before.grant.id]);
 
   // A fleet with no id keeps none made for one.
   core.fleetId = null;
   assert.equal(/** @type {any} */ (core.keepDelegation(NINA, ours)).error?.code, 'wrong_fleet');
+});
+
+// ONE GRANT MADE BOTH WAYS IS ONE DELEGATION. A phone that cannot tell that
+// every box speaks 27 signs each grant for the fleet and without it, and the
+// two were counted as two of a person's eight: an MCP client and machines
+// kept ready took six, and a request the fleet placed, whose other form is
+// kept a round trip ahead of it, pushed that other form out to make room for
+// itself, or was refused. The list showed the two as identical rows.
+test('one grant made both ways is one delegation: counted once, listed once, revoked together, and never pushed out by its own other form', async () => {
+  const { MAX_DELEGATIONS_PER_PERSON } = await import('../src/fleet/coordinator/delegations.js');
+  const now = Date.now();
+  let n = 0;
+  /** A coordinator with this fleet's id, and Nina's phone to sign with. */
+  const coordinator = async () => {
+    const f = await fleet();
+    f.core.fleetId = FLEET_A;
+    /** Signed as a phone signs it, a few milliseconds after the last. @param {Record<string, any>} over */
+    const signed = async (over) => {
+      const at = now + ++n;
+      const grant = { v: 1, id: `twin-grant-${String(n).padStart(8, '0')}`, actor: NINA, verbs: ['provision'], hosts: ['*'], match: {}, issuedAt: at, expires: at + 30 * 86_400_000, ...over };
+      return { grant, sig: await sign(f.privateJwk, delegationSigningInput(grant)), kid: f.kid };
+    };
+    /** Both forms of one grant, the one without the fleet first, as a phone sends them. @param {Record<string, any>} over */
+    const bothWays = async (over) => {
+      const without = await signed(over);
+      const lived = without.grant.expires - without.grant.issuedAt;
+      const at = without.grant.issuedAt + 400;
+      return { without, made: await signed({ ...over, fleet: FLEET_A, issuedAt: at, expires: at + lived }) };
+    };
+    /** A request the fleet places, for ten minutes, both ways. */
+    const placed = () => bothWays({ verbs: ['start'], match: { title: 'nightly' }, issuedAt: now + n + 1, expires: now + n + 1 + 600_000 });
+    const ids = () => f.core.delegations.listFor(NINA).map((g) => g.id);
+    return { core: f.core, signed, bothWays, placed, ids };
+  };
+
+  // SEVEN STANDING, AND A REQUEST THE FLEET PLACES: the form it does not
+  // carry is kept first, and the one it carries took its place.
+  {
+    const { core, signed, placed, ids } = await coordinator();
+    for (let i = 0; i < MAX_DELEGATIONS_PER_PERSON - 1; i++) assert.equal(core.keepDelegation(NINA, await signed({ match: { template: `t-${i}` } })).ok, true, `standing ${i}`);
+    const request = await placed();
+    assert.equal(core.keepDelegation(NINA, request.without).ok, true);
+    assert.equal(core.keepDelegation(NINA, request.made).ok, true);
+    assert.deepEqual([request.without, request.made].map((d) => ids().includes(d.grant.id)), [true, true], 'a grant pushed out its own other form');
+    // LISTED ONCE: the form made for the fleet, with the other beside it for the phone to revoke at the minter.
+    const rows = core.delegationsFor({ email: NINA });
+    assert.equal(rows.length, MAX_DELEGATIONS_PER_PERSON);
+    assert.deepEqual(rows.find((g) => g.id === request.made.grant.id)?.twin, { id: request.without.grant.id, expires: request.without.grant.expires });
+    assert.equal(rows.some((g) => g.id === request.without.grant.id), false, 'the other form was listed as a row of its own');
+  }
+
+  // THREE MADE BOTH WAYS AND FOUR NOT: seven of the eight, and room for a placed request beside them.
+  const { core, signed, bothWays, placed, ids } = await coordinator();
+  const pairs = [];
+  for (let i = 0; i < 3; i++) {
+    const pair = await bothWays({ match: { template: `t-${i}` } });
+    pairs.push(pair);
+    for (const d of [pair.without, pair.made]) assert.equal(core.keepDelegation(NINA, d).ok, true, `both ways ${i}`);
+  }
+  for (let i = 3; i < MAX_DELEGATIONS_PER_PERSON - 1; i++) assert.equal(core.keepDelegation(NINA, await signed({ match: { template: `t-${i}` } })).ok, true, `standing ${i}`);
+  const request = await placed();
+  for (const d of [request.without, request.made]) assert.equal(core.keepDelegation(NINA, d).ok, true, 'a placed request had no room');
+  assert.equal(core.delegationsFor({ email: NINA }).length, MAX_DELEGATIONS_PER_PERSON);
+
+  // A NINTH: the short one gives way, both forms of it, and the standing ones stay.
+  assert.equal(core.keepDelegation(NINA, await signed({ match: { template: 't-ninth' } })).ok, true);
+  assert.deepEqual([request.without, request.made].map((d) => ids().includes(d.grant.id)), [false, false]);
+  assert.equal(core.delegationsFor({ email: NINA }).length, MAX_DELEGATIONS_PER_PERSON);
+  assert.equal(/** @type {any} */ (core.keepDelegation(NINA, await signed({ match: { template: 't-tenth' } }))).error?.code, 'too_many');
+
+  // REVOKED TOGETHER, by either id.
+  assert.equal(core.dropDelegation({ email: NINA }, pairs[0].without.grant.id).ok, true);
+  assert.deepEqual([pairs[0].without, pairs[0].made].map((d) => ids().includes(d.grant.id)), [false, false]);
+  assert.equal(core.dropDelegation({ email: NINA }, pairs[1].made.grant.id).ok, true);
+  assert.deepEqual([pairs[1].without, pairs[1].made].map((d) => ids().includes(d.grant.id)), [false, false]);
+
+  // NOT EVERY GRANT ALIKE BUT FOR THE FLEET IS THE OTHER FORM OF IT: two
+  // signed a week apart are two delegations, each revoked by itself.
+  const earlier = await signed({ match: { template: 't-week' }, issuedAt: now - 7 * 86_400_000, expires: now + 23 * 86_400_000 });
+  const fresh = await signed({ match: { template: 't-week' }, fleet: FLEET_A });
+  for (const d of [earlier, fresh]) assert.equal(core.keepDelegation(NINA, d).ok, true);
+  assert.equal(core.delegationsFor({ email: NINA }).length, MAX_DELEGATIONS_PER_PERSON);
+  assert.equal(core.dropDelegation({ email: NINA }, fresh.grant.id).ok, true);
+  assert.equal(ids().includes(earlier.grant.id), true, 'a grant signed a week apart was revoked with it');
 });
 
 test('a full delegation store still fits in one Durable Object value', async () => {

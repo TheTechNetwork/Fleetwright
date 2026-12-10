@@ -11234,6 +11234,8 @@ export class CoordinatorCore {
     if (kept.ok === false) return kept;
     this.#sweepSpawning();
     this.onStateChanged?.();
+    // The other form of one kept already is the same delegation, said once.
+    if (kept.twin) return { ok: true, id: kept.id, text: 'Kept. The fleet carries it with what it covers.' };
     const g = /** @type {any} */ (raw).grant;
     const until = new Date(Number(g.expires)).toISOString().slice(0, 16).replace('T', ' ');
     this.record({
@@ -11244,8 +11246,9 @@ export class CoordinatorCore {
   }
 
   /**
-   * Stop carrying one. What makes a box refuse it is the minter listing it as
-   * revoked, which the phone asks for itself.
+   * Stop carrying one, both forms of it when it was made both ways
+   * (delegations.js `remove`). What makes a box refuse it is the minter
+   * listing it as revoked, which the phone asks for itself.
    *
    * @param {{ email?: string|null }|null} requester @param {string} id
    */
@@ -11260,16 +11263,17 @@ export class CoordinatorCore {
   }
 
   /**
-   * A person's grants, for their app to list. A grant for a session to start
-   * sessions carries `session` beside it, unsigned: where the session it was
-   * made with is, as its start's reply said, or null when that is not known
-   * (org-spawning.js). Display only.
+   * A person's grants, for their app to list, a grant made both ways once
+   * with `twin` beside it (delegations.js `rowsFor`). A grant for a session
+   * to start sessions carries `session` beside it, unsigned: where the
+   * session it was made with is, as its start's reply said, or null when
+   * that is not known (org-spawning.js). Display only.
    *
    * @param {{ email?: string|null }|null} requester
    */
   delegationsFor(requester) {
     const email = String(requester?.email || '').toLowerCase();
-    return this.delegations.listFor(email).map((g) => (g.spawn ? { ...g, session: this.spawning.rootOf(email, g.spawn.tree) } : g));
+    return this.delegations.rowsFor(email).map((g) => (g.spawn ? { ...g, session: this.spawning.rootOf(email, g.spawn.tree) } : g));
   }
 
   /**
