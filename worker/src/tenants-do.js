@@ -281,14 +281,29 @@ export function objectOf(env, row) {
 /** How long an isolate keeps a row, or the knowledge that there is none (CONTRACT-T §3.2). */
 export const ROW_CACHE_MS = 60_000;
 
-/** The most rows one isolate keeps before it starts again. Bounds a flood of made-up names. */
+/** The most rows, and separately the most absences, one isolate keeps before it starts that list again. */
 const ROW_CACHE_MAX = 1_000;
+
+/**
+ * What rowFor answers when the directory was not asked because the address
+ * had spent its lookups (limit-key.js, mayLookUp): not a row, and not "no
+ * such fleet" either, because nobody knows which it would have been.
+ */
+export const NOT_ASKED = Symbol('the directory was not asked');
 
 /**
  * One cache per directory binding, so two deployments in one process (the
  * tests) never read each other's rows.
  *
- * @type {WeakMap<object, Map<string, { row: TenantRow|null, at: number }>>}
+ * ROWS AND ABSENCES ARE KEPT APART. They were one map, cleared whole when it
+ * reached a thousand entries, so a thousand made-up names from anybody
+ * emptied it and every real fleet's row with it: the flood both cost the
+ * directory a thousand lookups and made the next request to each real fleet
+ * cost another. A made-up name can only ever add an absence, so absences now
+ * fill and clear a map of their own, and the rows of fleets that exist are
+ * cleared only by more fleets than that existing.
+ *
+ * @type {WeakMap<object, { rows: Map<string, { row: TenantRow, at: number }>, absent: Map<string, number> }>}
  */
 const caches = new WeakMap();
 
@@ -297,16 +312,33 @@ const caches = new WeakMap();
  * Absent rows are kept too, so the same made-up name asked for again does not
  * reach the directory again.
  *
+ * ASKING COSTS THE ASKER FIRST. A name this isolate holds nothing about is
+ * looked up only once `mayLookUp` says this request may spend a lookup
+ * (limit-key.js), so an address sending new made-up names is refused by its
+ * own allowance before the one directory object is asked about each of them.
+ * The answer then is NOT_ASKED, never null: the name may well be a fleet.
+ *
  * @param {any} env @param {string} slug @param {number} [now]
- * @returns {Promise<TenantRow|null>}
+ * @param {() => Promise<boolean>} [mayLookUp]
+ * @returns {Promise<TenantRow|null|typeof NOT_ASKED>}
  */
-export async function rowFor(env, slug, now = Date.now()) {
+export async function rowFor(env, slug, now = Date.now(), mayLookUp = async () => true) {
   let cache = caches.get(env.TENANTS);
-  if (!cache) caches.set(env.TENANTS, (cache = new Map()));
-  const kept = cache.get(slug);
+  if (!cache) caches.set(env.TENANTS, (cache = { rows: new Map(), absent: new Map() }));
+  const kept = cache.rows.get(slug);
   if (kept && now - kept.at < ROW_CACHE_MS) return kept.row;
+  const missed = cache.absent.get(slug);
+  if (missed !== undefined && now - missed < ROW_CACHE_MS) return null;
+  if (!(await mayLookUp())) return NOT_ASKED;
   const { row } = await askDirectory(env, 'get', { slug });
-  if (cache.size >= ROW_CACHE_MAX) cache.clear();
-  cache.set(slug, { row: row ?? null, at: now });
-  return row ?? null;
+  if (row) {
+    cache.absent.delete(slug);
+    if (cache.rows.size >= ROW_CACHE_MAX) cache.rows.clear();
+    cache.rows.set(slug, { row, at: now });
+    return row;
+  }
+  cache.rows.delete(slug);
+  if (cache.absent.size >= ROW_CACHE_MAX) cache.absent.clear();
+  cache.absent.set(slug, now);
+  return null;
 }

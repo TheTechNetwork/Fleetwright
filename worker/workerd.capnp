@@ -3,10 +3,11 @@
 # THIS IS CONFIGURATION, NOT A SECOND IMPLEMENTATION. The module it loads is the
 # bundle `wrangler deploy` ships; what differs from worker/wrangler.toml is only
 # where the Durable Object keeps its SQLite (a directory, mounted as a volume)
-# and how variables arrive (the process environment, every one of them). Two
+# and how variables arrive (the process environment, every one of them). Three
 # Cloudflare bindings have no counterpart and are deliberately absent — the
-# ratelimit binding SIGNIN_RATE_LIMIT and the send_email binding EMAIL — and the
-# code treats both as optional; see the Containerfile for what that costs.
+# ratelimit bindings SIGNIN_RATE_LIMIT and DIRECTORY_RATE_LIMIT and the
+# send_email binding EMAIL — and the code treats all three as optional; see the
+# Containerfile for what that costs.
 #
 # The variable list below is GENERATED from the code: every `env.FLEETWRIGHT_*`
 # and `env.SENTRY_*` the Worker and the shared coordinator code read. Adding a
