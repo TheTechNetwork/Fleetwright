@@ -143,6 +143,17 @@ running any package's scripts, runs `wrangler deploy` here, and puts the app's
 four secrets on the Worker from stdin. Unset, nothing deploys it. No session
 deploys it either (CLAUDE.md).
 
+**A failed deploy of it stops nothing else.** The step carries on past its
+own failure and says why, as a warning and in the run's summary: otherwise
+every push to `main` would stop before the coordinator's deploy. The
+coordinator's step checks whether this relay is there and binds to it only
+then. The usual cause is the token: it has to be able to edit Workers routes
+in `consultinc.group` for the Custom Domain.
+
+Its workflow pins third-party actions by tag, as the rest of this repository's
+do; the test that held this repository's own workflows to full commit SHAs
+went with those workflows.
+
 What it uses, all of which Fleetwright's `production` environment already has:
 
 | Secret or variable | What | For |
@@ -172,10 +183,10 @@ make them; the relay is not ready for strangers without them.
 
   The central coordinator calls through the binding, which never reaches the
   edge or the shared object, so neither rule can stop it.
-- **Fleetwright's `production` environment's deployment branches** set to
-  `main` only. The deploy job also refuses to run from any other ref, but the
-  environment is what stops a workflow edited on a branch from reaching the
-  secrets.
+- **Fleetwright's `production` environment** with the owner as required
+  reviewer and its deployment branches set to `main` only. The deploy job also
+  refuses to run from any other ref, but the environment is what stops a
+  workflow edited on a branch from reaching the secrets.
 
 ## If Apple answers TooManyProviderTokenUpdates
 
@@ -211,6 +222,10 @@ At most 64 KiB a call, so it pages. A sender already here is kept as it is, so
 running it again adds only fleets registered since, and it is run again just
 before Fleetwright's old relay starts forwarding. After the hour the Worker
 refuses the route whether or not the keys were deleted.
+
+A dispatched run waits in the Worker workflow's queue like any other run on
+`main`, and a newer push to `main` replaces a run that is still waiting: if
+the run shows as cancelled, dispatch it again.
 
 ## Layout
 

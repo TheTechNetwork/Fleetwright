@@ -340,8 +340,17 @@ jobs:
       # the Worker, and said. Its route, push.consultinc.group, is a Custom
       # Domain in its wrangler.toml, so CLOUDFLARE_API_TOKEN has to be able to
       # edit Workers routes in the consultinc.group zone.
+      #
+      # ITS FAILURE STOPS NOTHING AFTER IT, and is said. A failed step would
+      # otherwise skip every step below it on every push to main: the
+      # coordinator's deploy, its runtime secrets and the sign-in relay. The
+      # coordinator's step asks Cloudflare whether push-apn-relay is there and
+      # deploys without the binding when it is not, so going on is safe. The
+      # cause is said as a warning and in the run's summary, because the usual
+      # one (a token that cannot make the Custom Domain) is the owner's to fix.
       - name: Deploy push-apn-relay
         if: steps.creds.outputs.have == 'true' && vars.FLEETWRIGHT_PUSH_RELAY == '1'
+        continue-on-error: true
         working-directory: push-relay
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -353,6 +362,11 @@ jobs:
           FLEETWRIGHT_FCM_SERVICE_ACCOUNT: ${{ secrets.FLEETWRIGHT_FCM_SERVICE_ACCOUNT }}
         run: |
           set -euo pipefail
+          said() {
+            echo "::warning::push-apn-relay was not deployed (step failed: $1). The coordinator is deployed without its PUSH binding if the relay is not already there, and keeps sending with its own credentials. The usual cause is CLOUDFLARE_API_TOKEN not being able to edit Workers routes in the consultinc.group zone, which the push.consultinc.group Custom Domain needs (push-relay/README.md, \"Deploying\")."
+            printf '### push-apn-relay was not deployed\n\nStep failed: `%s`. Most often CLOUDFLARE_API_TOKEN cannot edit Workers routes in the `consultinc.group` zone. The coordinator was deployed after it all the same.\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          trap 'said "$BASH_COMMAND"' ERR
           npm ci --ignore-scripts --no-audit --no-fund
           npx wrangler deploy
           for name in FLEETWRIGHT_APNS_KEY FLEETWRIGHT_APNS_KEY_ID FLEETWRIGHT_APNS_TEAM_ID FLEETWRIGHT_FCM_SERVICE_ACCOUNT; do

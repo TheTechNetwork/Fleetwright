@@ -76,6 +76,17 @@ test('it is deployed only from main, only once the owner turns it on, and instal
   }
 });
 
+test('a failed deploy of it is said and does not stop the coordinator\'s deploy after it', () => {
+  // On every push to main: a step that failed would skip the coordinator,
+  // its secrets and the sign-in relay behind it.
+  assert.equal(deployStep['continue-on-error'], true);
+  assert.match(deployStep.run, /trap '[^']*' ERR/);
+  assert.match(deployStep.run, /::warning::push-apn-relay was not deployed/);
+  assert.match(deployStep.run, /GITHUB_STEP_SUMMARY/);
+  const all = steps('deploy');
+  assert.ok(all.indexOf(deployStep) < all.findIndex((s) => s.name === 'Deploy'), 'the relay has to be deployed before the coordinator that binds to it');
+});
+
 test('the deploy puts exactly the app\'s four secrets, each from stdin', () => {
   const names = /for name in ([A-Z_ ]+); do/.exec(deployStep.run)?.[1].trim().split(/\s+/);
   assert.deepEqual(names, ['FLEETWRIGHT_APNS_KEY', 'FLEETWRIGHT_APNS_KEY_ID', 'FLEETWRIGHT_APNS_TEAM_ID', 'FLEETWRIGHT_FCM_SERVICE_ACCOUNT']);

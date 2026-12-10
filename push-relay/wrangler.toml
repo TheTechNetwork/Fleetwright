@@ -1,8 +1,9 @@
 # push-apn-relay: delivers already-sealed notifications to APNs and FCM with
 # each registered app's own credentials, and keeps nothing about them
-# (TERMS.md). Deployed ONLY by .github/workflows/deploy.yml, dispatched by
-# hand and approved in the `production` environment. Never from a session,
-# never from a laptop: CLAUDE.md.
+# (TERMS.md). Deployed ONLY by Fleetwright's .github/workflows/worker.yml
+# (the deploy job, from main, in the `production` environment, once the
+# variable FLEETWRIGHT_PUSH_RELAY is 1) while it lives in push-relay/. Never
+# from a session, never from a laptop: CLAUDE.md.
 name = "push-apn-relay"
 main = "src/worker.js"
 compatibility_date = "2026-01-15"
@@ -36,4 +37,5 @@ new_sqlite_classes = ["RelayState"]
 #   FLEETWRIGHT_FCM_SERVICE_ACCOUNT                     SECRET. Unset → Android items refused
 #
 # And, only while the one-time import runs, RELAY_IMPORT_KEY and
-# RELAY_IMPORT_OPENED_AT (import.yml). The route closes an hour after the second.
+# RELAY_IMPORT_OPENED_AT (Fleetwright's worker.yml, the push-relay-import job,
+# which puts and deletes both). The route closes an hour after the second.
