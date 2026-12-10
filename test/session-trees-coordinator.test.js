@@ -221,6 +221,37 @@ test('a child under a grant made for this fleet is placed only on a box that can
   assert.deepEqual(intents.map((i) => [i.host, i.delegation?.grant.id]), [['box-27', grant.grant.id]]);
 });
 
+test('a child under a grant made without the fleet, where the coordinator holds several, goes to no box pinned to a fleet', async () => {
+  // The phones make a tree's grant without the fleet while any box is below
+  // 27, and a box pinned to a fleet refuses every child under such a grant
+  // (host intent-keys.js). Placement asked only for 26, so the pinned box,
+  // with more room, was chosen, and the child refused there with
+  // fleet_signature_required, the unpinned box standing idle beside it.
+  const FLEET = 'k3v9q2m7x4t8w1p6r5zc';
+  const pinned = { fleet: { id: FLEET, pinnedIn: 'state' } };
+  const f = await fleet({ 'box-pinned': { ...pinned, free: 9 }, 'box-26': {} });
+  f.core.fleetId = FLEET;
+  const grant = await f.spawnGrant();
+  const root = await f.startRoot({ tree: TREE }, grant, 'box-26');
+  assert.equal(root.ok, true, root.text);
+  const { answer, intents } = await f.ask('box-26', { session: root.sessions[0].name });
+  assert.equal(answer.ok, true, answer.text);
+  assert.deepEqual(intents.map((i) => [i.host, i.delegation?.grant.id]), [['box-26', grant.grant.id]]);
+
+  // With every box pinned, nothing is placed, and the refusal says which
+  // machines could take it and what makes the grant one they all check.
+  const only = await fleet({ 'box-pinned': pinned });
+  only.core.fleetId = FLEET;
+  const theirs = await only.spawnGrant();
+  const top = await only.startRoot({ tree: TREE }, theirs, 'box-pinned');
+  assert.equal(top.ok, true, top.text);
+  const refused = await only.ask('box-pinned', { session: top.sessions[0].name });
+  assert.deepEqual([refused.answer.ok, refused.answer.error?.code], [false, 'no_machine']);
+  assert.equal(refused.answer.text, 'No machine that could take this child can check the grant its session was started with, so nothing was started. That grant was made without this fleet, which the app does while any machine speaks below protocol 27, and a machine pinned to the fleet takes no grant made that way, so the machines still able to take a child under it are the ones not yet on protocol 27. Once they are updated, and both apps, a session’s grant is made for this fleet and every machine can check it.');
+  assert.deepEqual(refused.intents, []);
+  assert.equal(only.core.spawning.count(NINA, theirs.grant.id), 0, 'a child that went nowhere was counted');
+});
+
 test('depth holds at three below the person’s session, however shallow the box says the asker is', async () => {
   const f = await fleet({ 'box-26': {} });
   const grant = await f.spawnGrant();

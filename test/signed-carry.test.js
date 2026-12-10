@@ -608,6 +608,25 @@ test('a box that has dialled again is sent nothing made for this fleet until it 
   assert.deepEqual(sent['box-strict'].slice(before).filter((m) => m.kind === 'intent'), []);
 });
 
+test('a request signed for this fleet, at a box that takes only signed ones and has just dialled again, is to be asked again, and is not called changed', async () => {
+  // Stripped of its signature until the box is told its fleet, it was then
+  // refused here as a request "changed on its way there", which nobody did,
+  // to a person who had only to ask again. Said as the grant path says it.
+  const { core, sent, privateJwk, kid, tell } = await fleet();
+  core.fleetId = FLEET_A;
+  await tell('box-strict');
+  core.hostConnected('box-strict', (/** @type {any} */ msg) => void sent['box-strict'].push(msg));
+  const id = 'redial-strict-000001';
+  const issuedAt = Date.now();
+  const params = { name: 'build' };
+  const sig = await sign(privateJwk, intentSigningInput({ actor: NINA, id, issuedAt, params, verb: 'stop' }, 'box-strict', FLEET_A));
+  const before = sent['box-strict'].length;
+  const r = await core.send(core.registry.hosts.get('box-strict'), { verb: 'stop', params, actor: NINA, id, sig, kid, issuedAt, signedOver: { id, actor: NINA, host: 'box-strict', params, fleet: FLEET_A } });
+  assert.equal(r.error?.code, 'host_not_ready', r.text);
+  assert.equal(r.text, 'box-strict has just connected and has not yet been told which fleet it is in, so it cannot check what nina@example.test allowed for this stop here. Ask again in a moment. Nothing was sent.');
+  assert.deepEqual(sent['box-strict'].slice(before).filter((m) => m.kind === 'intent'), []);
+});
+
 test('a box whose own report names another fleet is sent nothing made for this one, and a refusal says which fleet is the trouble', async () => {
   const { ask, core, privateJwk, kid, tell } = await fleet();
   core.fleetId = FLEET_A;
