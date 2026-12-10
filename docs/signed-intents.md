@@ -159,32 +159,62 @@ alone.
 phones read the fleet's id from `GET /api/me` (`fleet.id`, present only on a
 coordinator that holds several fleets) and sign an intent v2 when the id is
 known and the box it names says it speaks 27 or above; otherwise v1. A list
-of boxes read more than ten minutes ago is no answer, and nothing is signed
-for the fleet on it. **A grant to every box is made both ways while any box
-is older than 27**: v2 for the boxes that check the fleet, which refuse a v1
+of boxes read more than ten minutes ago is no answer, and no intent is
+signed for the fleet on it. **A grant to every box is made both ways while
+any box is older than 27, or while the phone does not know what the boxes
+speak**: no list yet, a list that did not answer, or one read more than ten
+minutes ago. v2 is for the boxes that check the fleet, which refuse a v1
 grant to every box ([below](#what-a-pinned-box-takes-without-its-fleet)), and
-v1 for the older ones. A request carries at most two grants, so the second
-form is sent ahead of it to `POST /api/delegations`, and one permission can
-take two of the eight grants a person keeps. With every box at 27 or above it
-is made once, for the fleet. A tree's grant is made one way: a tree is bound
-to the one grant it was started with. No sentence a person reads changed for
-any of this. The browser's signing page reads the same through `/me` and
-signs v2 only for a box that has said 27. A device that signs v2 sends `fleet` beside `sig` on
-`POST /api/intent`, because the coordinator has no key list and compares
-bytes: it carries a signature made for this fleet to a box at 27 or above,
-sends one made for another fleet unsigned, and sends one made for this fleet
-unsigned to a box below 27, which would rebuild the bytes without the fleet
-and call a genuine signature forged. A grant made for another fleet is not
-kept (`wrong_fleet`), and one made for this fleet is not carried to a box
-below 27.
+v1 for the older ones. Made v1 alone while the boxes were unknown, a grant
+was refused by every box pinned to the fleet until it was allowed again.
+With the fleet's id known and every box listed at 27 or above it is made
+once, for the fleet; with no id, once, v1.
+
+Which of the two is kept first depends on what the grant is for. **A grant
+that stands on its own**, Allow for a day or Allow for a week under An MCP
+client and the grants Keep machines ready sends, keeps the one asked for, the
+fleet's, first. The one without the fleet is kept after it, only once the
+first is kept and only if the person has room for it among the eight grants
+they keep; a refusal of the second leaves the first standing. **A grant
+carried with a request** keeps its other form first, at `POST
+/api/delegations`, because a request carries at most two grants and the box
+needs that form there when the request arrives. Both last an hour at most,
+and a full allowance makes room for a grant that short by letting another
+short one go rather than refusing it. Either way one permission can take two
+of the eight.
+
+The browser's signing page reads the same through `/me` and signs v2 only
+for a box that has said 27. A device that signs v2 sends `fleet` beside `sig`
+on `POST /api/intent`, because the coordinator has no key list and compares
+bytes: it carries a signature made for this fleet to a box at 27 or above
+that has been told its fleet, sends one made for another fleet unsigned, and
+sends one made for this fleet unsigned to a box below 27, which would rebuild
+the bytes without the fleet and call a genuine signature forged. To a box at
+27 that has just connected and not yet been told its fleet, the coordinator
+sends one made for this fleet unsigned where the box takes unsigned work, and
+otherwise holds it with `host_not_ready` (below). A grant made for another
+fleet is not kept (`wrong_fleet`), and one made for this fleet is not carried
+to a box below 27.
+
+A tree's grant is made one way: a tree is bound to the one grant it was
+started with, and it is made for the fleet only when every box is listed at
+27 or above. In a coordinator that holds several fleets, a child under a
+tree's grant made without the fleet is never placed on a box whose report
+says it is pinned to a fleet, which would refuse it; when that alone leaves
+the child nowhere, the start is refused as `no_machine`
+([session-trees.md](./session-trees.md#the-words), C5b). Apart from the
+refusals this page names, no sentence a person reads changed for any of
+this.
 
 **The coordinator says why it will not carry a grant made for the fleet** to
-a box that cannot check it yet, and sends nothing:
+a box that cannot check it yet, and sends nothing. A request a person signed
+for the fleet is held the same way at a box that has just connected, when
+that box does not take unsigned work:
 
 | code | when | what it says |
 |---|---|---|
 | `host_outdated` | the box speaks below 27 | that it is too old to read what the person allowed, and to update it |
-| `host_not_ready` | the box speaks 27 but has just connected and not yet been told its fleet | "… has just connected and has not yet been told which fleet it is in, so it cannot check what … allowed for this … here. Ask again in a moment. Nothing was sent." |
+| `host_not_ready` | the box speaks 27 but has just connected and not yet been told its fleet; for a grant made for the fleet, and for a request signed for this fleet when the box takes only signed requests (`signatures.enforcing` is `true` or `signers`) or the request is a start as a member. That request used to go unsigned and be refused as "changed on its way there", which nobody had done | "… has just connected and has not yet been told which fleet it is in, so it cannot check what … allowed for this … here. Ask again in a moment. Nothing was sent." |
 | `fleet_mismatch` | the box says it is pinned to another fleet | "… says it belongs to another fleet, and only whoever runs it can change that, by changing the fleet it is pinned to on the box. Until then it cannot check what … allowed for this … here. Nothing was sent." |
 
 The same "says it belongs to another fleet" sentence is added after any other

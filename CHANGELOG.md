@@ -37,10 +37,12 @@ when that version is cut.
   one, set `FLEETWRIGHT_FLEET_ID` to that fleet's id in
   `/etc/fleetwright-sidecar.env`, and restart it. A machine in a fleet
   does not take a delegation to every machine unless it was made for its
-  fleet, so while any machine is behind both apps make such a delegation
-  twice, once for the fleet and once as before. Once your phones are updated and a machine's health
-  shows `signatures.v1` staying at 0, `FLEETWRIGHT_FLEET_SIGNATURES=required`
-  in the same file makes it take only what names its fleet.
+  fleet, so while any machine is behind, or the app has not heard from your
+  machines in the last ten minutes, both apps make such a delegation twice,
+  once for the fleet and once as before. Once your phones are updated and a
+  machine's health shows `signatures.v1` staying at 0,
+  `FLEETWRIGHT_FLEET_SIGNATURES=required` in the same file makes it take only
+  what names its fleet.
 
 - **A fleet's admins can read who may sign in to it.** `GET /api/settings`
   answers the allowlist and the fleet's name, and says they come from the

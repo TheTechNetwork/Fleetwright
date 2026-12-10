@@ -177,17 +177,25 @@ has the refusal and the steps to `required`.
 **A phone** is the address it signed in at. It reads the fleet's id from
 `GET /api/me` and keeps it in memory, by address, for ten minutes; nothing is
 kept across launches, and a list of boxes read more than ten minutes ago is
-no answer, so nothing is signed for the fleet on it. It signs the fleet's id
-into an intent (v2) only when the id is known and the one box the intent
+no answer, so no intent is signed for the fleet on it. It signs the fleet's
+id into an intent (v2) only when the id is known and the one box the intent
 names says it speaks 27 or above; otherwise it signs exactly what it signed
-before (v1). A grant to every box is made for the fleet when every box says
-27 or above, and both ways while any box is older: with the fleet for the
-boxes that check it, without for the rest. The extra one goes to
-`POST /api/delegations` first, because a request carries at most two grants,
-so one permission given on a phone can take two of the eight grants a person
-keeps. Admins see who may sign in and the fleet's name under People; a
-change is offered only where the fleet keeps them itself, and a coordinator
-in single mode is shown as naming the two settings where it is deployed.
+before (v1). A grant to every box is made for the fleet when every box is
+listed at 27 or above, and both ways while any box is older or the phone
+does not know what they speak (no list yet, no answer, or a list older than
+ten minutes): with the fleet for the boxes that check it, without for the
+rest. Allow for a day, Allow for a week and Keep machines ready keep the one
+with the fleet first, and the other after it only if there is room; a
+refusal of the other leaves the first standing. A grant carried with a
+request keeps its other form at `POST /api/delegations` ahead of the
+request, because a request carries at most two grants. Either way one
+permission given on a phone can take two of the eight grants a person keeps.
+A tree's grant is made one way, and a child under one made without the
+fleet is placed on no box pinned to a fleet
+([`signed-intents.md`](./signed-intents.md#the-fleet-in-the-signature-from-protocol-27)).
+Admins see who may sign in and the fleet's name under People; a change is
+offered only where the fleet keeps them itself, and a coordinator in single
+mode is shown as naming the two settings where it is deployed.
 
 **An MCP client** is the URL it was added with, `https://<address>/mcp`. The
 discovery documents and the sign-in page come from that fleet, and the access
@@ -345,7 +353,8 @@ fleet has is the audit row and the notice to its admins.
 token on every request, verified as a fleet's sign-in is, for an address on
 `FLEETWRIGHT_OPERATORS`; nothing is issued for it, for the reason there is no
 admin token. **Each ID token is good for one request.** The directory keeps
-a hash of every one used until it would have expired, so a token seen once
+a hash of every one used until verification would stop taking it, a minute
+past its `exp` (`CLOCK_TOLERANCE_S` in `oidc.js`), so a token seen once
 cannot be the operator for the rest of its hour; a reused one is a 401,
 `token_reused`, "That sign-in token has already been used. Sign in again.",
 and every request needs a fresh sign-in. The same paths at a fleet's address

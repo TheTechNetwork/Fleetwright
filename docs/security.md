@@ -1469,11 +1469,14 @@ parsing bug that degrades a verified member into the box row is the failure
 `http.js` guards at limit 134 — keep that test.
 
 **SEC-ID-7** — An ID token MUST buy at most one credential. Its hash is kept
-until the token would have expired, on both coordinators and across a restart
-or an eviction, and a second presentation is refused as `token_reused`. The
-token is spent only after every other check has passed, so a refusal does not
-burn it. This is not the OIDC nonce — it does not stop a token intercepted
-before its first presentation — and `identity.md` records why the nonce waits.
+until verification would stop taking it, its `exp` plus the 60 seconds every
+verification allows for a clock that is out (`CLOCK_TOLERANCE_S`, `oidc.js`),
+on both coordinators and across a restart or an eviction, and a second
+presentation is refused as `token_reused`. An operator's token at the ops host
+is kept the same way. The token is spent only after every other check has
+passed, so a refusal does not burn it. This is not the OIDC nonce — it does
+not stop a token intercepted before its first presentation — and
+`identity.md` records why the nonce waits.
 *Falsify:* `spent-tokens.js` is consulted last in `identity.js:identify`; the
 Node state file and the Durable Object both persist `spentTokens`;
 `test/identity.test.js` drives the same token twice across a restart.

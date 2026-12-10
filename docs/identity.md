@@ -33,11 +33,14 @@ So: federated sign-in, and the coordinator checks the email it gets.
 ```
 
 The ID token is used **once**, to obtain a credential, and the coordinator
-holds it to that: each token's hash is kept until the token would have expired
-anyway, and a second presentation is refused as `token_reused`
-(`spent-tokens.js`). Everything after that is the per-device token from
-`clients.js` — which means revoking one phone stays a local act, and an intent
-can still say who sent it without re-verifying a third party on every request.
+holds it to that: each token's hash is kept until verification would stop
+taking the token, which is a minute past its `exp` because verification
+allows that much for a clock that is out (`CLOCK_TOLERANCE_S` in `oidc.js`),
+and a second presentation is refused as `token_reused` (`spent-tokens.js`).
+Forgotten at `exp`, a token could be spent once more in that minute.
+Everything after that is the per-device token from `clients.js` — which
+means revoking one phone stays a local act, and an intent can still say who
+sent it without re-verifying a third party on every request.
 
 ## Provider-agnostic on purpose
 
