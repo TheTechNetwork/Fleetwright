@@ -349,8 +349,9 @@ credentials themselves, and it is no more than the app's store listing says.
 | Counted | Per hour | Default |
 |---|---|---|
 | Notifications, per sender | 600, or the sender's `push` in `bindingSenders` | today's per-fleet cap |
-| Notifications, per (sender, scope), when a scope is sent | 600 | today's per-fleet cap, so one tenant cannot spend another's |
-| Live Activity updates, per sender and per (sender, scope) | 1,200, or the sender's `activity` in `bindingSenders` | today's |
+| Notifications, per (sender, scope), when a scope is sent | 600, or a binding sender's `scope.push` in `bindingSenders` (`fltwrt-central`: 6,000) | today's per-fleet cap, so one tenant cannot spend another's. A binding sender's own, when `apps.json` gives it one, because the central coordinator sends each fleet behind it as a scope; never above the sender's own cap, which still holds across its scopes |
+| Live Activity updates, per sender | 1,200, or the sender's `activity` in `bindingSenders` | today's |
+| Live Activity updates, per (sender, scope) | 1,200, or a binding sender's `scope.activity` in `bindingSenders` (`fltwrt-central`: 12,000) | today's, and a binding sender's own as above |
 | Every HTTPS sender of one app together, v1 and v2 | 12,000 notifications and 24,000 Live Activity updates | twenty senders' worth, so that many senders do not multiply the cap. Binding senders are not counted in it |
 | Registrations begun, per invite | 3 | a coordinator needs one, or a few when its domain was not answering yet; anybody holding the public invite can spend this, and nothing else |
 | Senders made, across everybody, counted when a registration finishes | 100 | today's |

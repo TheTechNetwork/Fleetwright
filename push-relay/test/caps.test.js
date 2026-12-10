@@ -8,6 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { APPS } from '../src/apps.js';
 import { APP_CEILING, LIMITS, MAX_ITEMS, WINDOW } from '../src/limits.js';
 import { admit, register } from '../src/state.js';
 import { activityItem, credentials, iosItem, keyPair, memoryStorage, mint, proof, relay, withApp, withProviders } from './support/relay.mjs';
@@ -38,24 +39,57 @@ test('a sender over its cap is refused and told the cap and when it resets, and 
   });
 });
 
-test('a scope over its cap is refused whole, and another scope of the same sender is not', async (t) => {
+test('a fleet behind the binding sender may spend apps.json\'s per-scope cap, past LIMITS, and is refused whole after it; another fleet\'s count is its own', async (t) => {
+  // In tenant mode every fleet behind the central coordinator is a scope of
+  // its one sender, so LIMITS' 600 would be the owner's own fleet's ceiling
+  // there. The owner set it in apps.json on 2026-12-10 (apps.js, `BindingCaps`).
   t.mock.timers.enable({ apis: ['Date'], now: NOON });
+  const caps = APPS.get('fleetwright')?.bindingSenders['fltwrt-central'];
+  assert.deepEqual(caps?.scope, { push: 6000, activity: 12000 }, 'the owner\'s per-fleet cap for fltwrt-central');
   const r = relay();
   const central = r.binding();
+  // Filled at the binding sender's own object, where the counting is, to one
+  // short of the cap: 6,000 deliveries is a slow way to say a number.
+  const own = /** @type {any} */ (r.env.RELAY.get('binding:fltwrt-central'));
+  const rows = () => r.objects.get('binding:fltwrt-central')?.storage.rows;
+  assert.deepEqual(await own.admit({ auth: { kind: 'binding', sender: 'fltwrt-central', caps }, app: 'fleetwright', scope: 'bbb', push: 5999, activity: 11999 }), { ok: true });
   await withProviders(async () => {
-    for (let i = 0; i < LIMITS.push.max / MAX_ITEMS; i++) {
-      assert.deepEqual(await central.push({ app: 'fleetwright', scope: 'bbb', items: page(MAX_ITEMS) }), { ok: true, sent: MAX_ITEMS, dead: [] });
-    }
+    assert.deepEqual(await central.push({ app: 'fleetwright', scope: 'bbb', items: [iosItem('t'), activityItem('u')] }), { ok: true, sent: 2, dead: [] }, 'the 6,000th notification of the hour');
     const over = /** @type {any} */ (await central.push({ app: 'fleetwright', scope: 'bbb', items: page(1) }));
     assert.equal(over.limited, true);
-    assert.equal(over.limit, LIMITS.push.max);
-    assert.match(over.error.text, /^Scope bbb of this sender is over the relay's cap of 600 notifications an hour/);
-    // Refused whole: the sender's own counter did not move for the refused call.
-    assert.deepEqual(r.objects.get('binding:fltwrt-central')?.storage.rows.get('n:push:fltwrt-central'), { window: NOON, used: LIMITS.push.max });
+    assert.equal(over.limit, 6000);
+    assert.match(over.error.text, /^Scope bbb of this sender is over the relay's cap of 6000 notifications an hour/);
+    const updates = /** @type {any} */ (await central.push({ app: 'fleetwright', scope: 'bbb', items: page(1, activityItem) }));
+    assert.equal(updates.limit, 12000);
+    assert.match(updates.error.text, /^Scope bbb of this sender is over the relay's cap of 12000 Live Activity updates an hour/);
+    // Refused whole: the sender's own counter did not move for the refused calls.
+    assert.deepEqual(rows()?.get('n:push:fltwrt-central'), { window: NOON, used: 6000 });
     assert.deepEqual(await central.push({ app: 'fleetwright', scope: 'yumi', items: page(1) }), { ok: true, sent: 1, dead: [] }, 'one tenant spent another\'s');
     // With no scope, only the sender's own cap applies, and it is apps.json's.
     assert.deepEqual(await central.push({ app: 'fleetwright', items: page(1) }), { ok: true, sent: 1, dead: [] });
   });
+});
+
+test('the binding sender\'s own cap still holds across all of its fleets together', async () => {
+  // Four fleets at 6,000 each would be 24,000; the sender has 20,000.
+  const store = memoryStorage();
+  const caps = /** @type {import('../src/apps.js').BindingCaps} */ (APPS.get('fleetwright')?.bindingSenders['fltwrt-central']);
+  const auth = /** @type {const} */ ({ kind: 'binding', sender: 'fltwrt-central', caps });
+  for (const scope of ['a', 'b', 'c']) assert.deepEqual(await admit(store, { auth, app: 'fleetwright', scope, push: 6000, activity: 0 }, NOON), { ok: true }, scope);
+  assert.deepEqual(await admit(store, { auth, app: 'fleetwright', scope: 'd', push: 2000, activity: 0 }, NOON), { ok: true });
+  const over = await admit(store, { auth, app: 'fleetwright', scope: 'd', push: 1, activity: 0 }, NOON);
+  assert.deepEqual(over, { ok: false, code: 'limited', kind: 'push', cap: 'sender', limit: 20000, resetAt: NOON + WINDOW });
+});
+
+test('a binding sender with no per-scope cap in apps.json holds each scope to LIMITS', async () => {
+  // The default stays the default: only an entry that names `scope` changes it.
+  const store = memoryStorage();
+  const auth = /** @type {const} */ ({ kind: 'binding', sender: 'other-central', caps: { push: 20000, activity: 40000 } });
+  assert.deepEqual(await admit(store, { auth, app: 'fleetwright', scope: 'bbb', push: LIMITS.push.max, activity: LIMITS.activity.max }, NOON), { ok: true });
+  assert.deepEqual(await admit(store, { auth, app: 'fleetwright', scope: 'bbb', push: 1, activity: 0 }, NOON),
+    { ok: false, code: 'limited', kind: 'push', cap: 'scope', limit: LIMITS.push.max, resetAt: NOON + WINDOW });
+  assert.deepEqual(await admit(store, { auth, app: 'fleetwright', scope: 'bbb', push: 0, activity: 1 }, NOON),
+    { ok: false, code: 'limited', kind: 'activity', cap: 'scope', limit: LIMITS.activity.max, resetAt: NOON + WINDOW });
 });
 
 test('Live Activity updates are counted against their own cap, not the notifications\'', async (t) => {

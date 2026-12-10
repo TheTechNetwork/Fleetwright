@@ -75,12 +75,12 @@ import { randomB64url, verifyP256 } from './signing.js';
  * signature over `text`, which the Worker built from the request
  * (worker.js, `signedCaller`); `binding` is a sender the Worker already
  * identified from the binding's props and found in apps.json, with the caps
- * listed there.
+ * listed there: its own, and its per-scope ones when it has them.
  *
  * @typedef {{ kind: 'signed', sender: string, ts: number, nonce: string, signature: string, text: string }} Signed
  * @typedef {{ kind: 'secret', sender: string, secret: string }
  *   | Signed
- *   | { kind: 'binding', sender: string, caps: { push: number, activity: number } }} Auth
+ *   | { kind: 'binding', sender: string, caps: import('./apps.js').BindingCaps }} Auth
  */
 
 /**
@@ -231,6 +231,8 @@ export async function register(store, app, now) {
 export async function admit(store, { auth, app, scope, push, activity }, now) {
   /** @type {{ push: number, activity: number }} */
   let caps = { push: LIMITS.push.max, activity: LIMITS.activity.max };
+  /** @type {{ push: number, activity: number }} */
+  let scopeCaps = caps;
   if (auth.kind === 'secret') {
     const record = await proven(store, auth.sender, auth.secret);
     if (!record) return { ok: false, code: 'unauthorised' };
@@ -254,6 +256,7 @@ export async function admit(store, { auth, app, scope, push, activity }, now) {
     await touch(store, auth.sender, record, now);
   } else {
     caps = auth.caps;
+    if (auth.caps.scope) scopeCaps = auth.caps.scope;
   }
   /** @type {Spend[]} */
   const spends = [];
@@ -261,8 +264,11 @@ export async function admit(store, { auth, app, scope, push, activity }, now) {
     if (!n) continue;
     spends.push({ key: `n:${kind}:${auth.sender}`, kind, cap: 'sender', max: caps[kind], n });
     // PER SCOPE, so one tenant of a shared sender cannot spend the others'
-    // allowance. The scope's cap is today's per-fleet one whoever sends.
-    if (scope) spends.push({ key: `n:${kind}:${auth.sender}:${scope}`, kind, cap: 'scope', max: LIMITS[kind].max, n });
+    // allowance. The scope's cap is LIMITS', today's per-fleet one, unless
+    // the sender is a binding sender whose apps.json entry gives it a
+    // `scope` of its own (apps.js, `BindingCaps`): counted in this same
+    // step, beside the sender's own cap, which still holds across scopes.
+    if (scope) spends.push({ key: `n:${kind}:${auth.sender}:${scope}`, kind, cap: 'scope', max: scopeCaps[kind], n });
     // AND PER APP, for the senders anybody can register: all of them
     // together, counted in the same step, so many registrations are not many
     // caps. `app` cannot be a sender here: a registered sender's id is 22
