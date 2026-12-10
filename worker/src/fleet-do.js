@@ -560,7 +560,7 @@ export class Fleet {
       await this.state.storage.put(TENANT_SELF, moved);
       this.#adopt(moved);
     }
-    tagFleet(Sentry, this.tenant?.slug);
+    tagFleet(Sentry.setTag, this.tenant?.slug);
     return null;
   }
 

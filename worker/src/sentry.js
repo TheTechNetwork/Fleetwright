@@ -156,11 +156,21 @@ export function scrubTransaction(event) {
  * or its origin, which say nothing more and are one more thing in a third
  * party. Nothing in single mode, whose reports read exactly as before.
  *
- * @param {{ setTag: (key: string, value: string) => void }} sentry
+ * HANDED THE ONE FUNCTION, `Sentry.setTag`, NEVER THE SDK'S NAMESPACE. It
+ * took `Sentry` itself for a while, and a namespace passed as a value is one
+ * the bundler can no longer prune: every export of @sentry/cloudflare came
+ * into the Worker, its Node integrations with them, and those import
+ * node:diagnostics_channel, node:net and more that a Worker under
+ * `nodejs_als` alone does not have. The module failed to load, so the
+ * coordinator did not start, and the bundle check passed because it leaves
+ * every node: import to the runtime (test/worker-runtime-imports.test.js
+ * now asks which ones).
+ *
+ * @param {(key: string, value: string) => void} setTag
  * @param {string|null|undefined} slug
  */
-export function tagFleet(sentry, slug) {
-  if (slug) sentry.setTag('fleet', slug);
+export function tagFleet(setTag, slug) {
+  if (slug) setTag('fleet', slug);
 }
 
 /**

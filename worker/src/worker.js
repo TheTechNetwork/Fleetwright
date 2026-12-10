@@ -690,7 +690,7 @@ const guarded = {
       // address that names none.
       const fleet = await resolveTenant(request, env);
       if (fleet instanceof Response) return fleet;
-      tagFleet(Sentry, fleet.slug);
+      tagFleet(Sentry.setTag, fleet.slug);
       return neverCached(new URL(request.url).pathname, await handler.fetch(request, env, fleet));
     } catch (e) {
       const message = String(/** @type {any} */ (e)?.message || e);
