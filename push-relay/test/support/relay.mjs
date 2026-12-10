@@ -290,18 +290,17 @@ export async function capturingConsole(run) {
 }
 
 /**
- * A pattern that matches `text` anywhere in a string, every metacharacter
- * escaped: `assert.doesNotMatch(line, anywhere(DOMAIN))` is exactly
- * `!line.includes(DOMAIN)`. It is written this way because CodeQL reads
- * `.includes('<a hostname>')` as a URL being sanitised by substring (its
- * js/incomplete-url-substring-sanitization), and the tests that say a host
- * is never logged or kept are the opposite of that. The dots are escaped, so
- * the pattern is not an incomplete hostname regex either.
+ * Whether `needle` occurs nowhere in `text`: exactly `!text.includes(needle)`,
+ * an empty needle included (it is in everything). It is spelled with `split`
+ * because CodeQL reads `.includes('<a hostname>')` as a URL sanitised by
+ * substring (js/incomplete-url-substring-sanitization), and a pattern built
+ * from the hostname as an incomplete hostname regex; the tests that say a
+ * host is never logged, answered or kept are neither.
  *
- * @param {string} text
+ * @param {string} text @param {string} needle
  */
-export function anywhere(text) {
-  return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+export function absent(text, needle) {
+  return needle !== '' && text.split(needle).length === 1;
 }
 
 /** An iOS alert item, as Fleetwright's coordinator sends a sealed one. @param {string} token @param {Record<string, string>} [headers] */

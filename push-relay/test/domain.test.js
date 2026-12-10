@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { canonical } from '../src/signing.js';
-import { anywhere, capturingConsole, credentials, forgeInvite, keyPair, mint, proof, relay, serveKey, withApp, withProviders } from './support/relay.mjs';
+import { absent, capturingConsole, credentials, forgeInvite, keyPair, mint, proof, relay, serveKey, withApp, withProviders } from './support/relay.mjs';
 
 const NOON = Date.UTC(2026, 11, 10, 12, 0, 0);
 const DOMAIN = 'fleet.example.org';
@@ -218,5 +218,5 @@ test('nothing the host answers is kept or logged, and an app whose senders prove
     assert.equal(seen.fetched.length, before, 'an app with no domain to prove was fetched for');
   }));
   assert.ok(!JSON.stringify([...r.storage.rows]).includes(marker), 'the host\'s answer is kept');
-  for (const line of lines) for (const text of [marker, DOMAIN]) assert.doesNotMatch(line, anywhere(text), line);
+  for (const line of lines) assert.ok(absent(line, marker) && absent(line, DOMAIN), line);
 });
