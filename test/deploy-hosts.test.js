@@ -55,7 +55,7 @@ fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'npx', args, conf
 const CURL = `#!/usr/bin/env node
 const fs = require('fs');
 const url = process.argv.slice(2).find((a) => a.startsWith('https://'));
-fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'curl', url }) + '\\n');
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'curl', url, args: process.argv.slice(2) }) + '\\n');
 const u = new URL(url);
 const say = (body) => { process.stdout.write(typeof body === 'string' ? body : JSON.stringify(body)); process.exit(0); };
 if (u.hostname === 'api.cloudflare.com' && u.pathname.endsWith('/zones')) {
@@ -173,6 +173,9 @@ const FORK_DOMAIN = {
     .replace(/^(main = .*)$/m, '$1\nroutes = [\n  { pattern = "fleet.example.org", custom_domain = true }\n]'),
 };
 
+/** Production's config in tenant mode with no legacy fleet named at all. */
+const NO_LEGACY = { 'wrangler.nolegacy.toml': PRODUCTION.replace(/^FLEETWRIGHT_LEGACY_(HOST|TENANT|OBJECT) = .*\n/gm, '') };
+
 const LEGACY_ZONE = { 'thetech.network': 'active' };
 const BOTH_ZONES = { 'thetech.network': 'active', 'fltwrt.com': 'active' };
 
@@ -283,6 +286,10 @@ test('after the deploy, the job fails unless the minter\'s key answers on the le
     ['zone, a different key on the tenant address', { zones: BOTH_ZONES, keys: { 'fleet.thetech.network': KEY, 'bbb.fltwrt.com': { ...KEY, key: 'another' } } }, 1, ['fleet.thetech.network', 'bbb.fltwrt.com'], /::error::https:\/\/bbb\.fltwrt\.com\/\S+ answers a different key/],
     ['an error from the minter is not its key', { zones: LEGACY_ZONE, keys: { 'fleet.thetech.network': { ok: false, error: { code: 'no_deposit_key' } } } }, 1, ['fleet.thetech.network'], /::error::https:\/\/fleet\.thetech\.network\/\S+ does not answer/],
     ['a fork with one fleet is not checked', { config: 'wrangler.toml', zones: LEGACY_ZONE }, 0, [], null],
+    // Tenant mode with no legacy fleet: no address to ask, and the zone's
+    // routes unchecked, is a failure and not a quiet pass.
+    ['zone, and no legacy fleet to ask', { config: 'wrangler.nolegacy.toml', write: NO_LEGACY, zones: BOTH_ZONES }, 1, [], /::error::fltwrt\.com is active, but this config names no legacy fleet/],
+    ['no zone, and no legacy fleet', { config: 'wrangler.nolegacy.toml', write: NO_LEGACY, zones: LEGACY_ZONE }, 0, [], null],
   ];
   for (const [label, o, status, hosts, error] of cases) {
     const r = run(step, o);
@@ -290,5 +297,20 @@ test('after the deploy, the job fails unless the minter\'s key answers on the le
     assert.deepEqual(asked(r.calls), hosts, label);
     if (error) assert.match(r.out, error, label);
     else assert.doesNotMatch(r.out, /::error::/, label);
+  }
+  // The www name is not routed by this round, and the check says so when the zone is there.
+  const zone = run(step, { zones: BOTH_ZONES, keys: { 'fleet.thetech.network': KEY, 'bbb.fltwrt.com': KEY } });
+  assert.match(zone.out, /::notice::www\.fltwrt\.com has no route of its own yet/);
+  assert.doesNotMatch(run(step, { zones: LEGACY_ZONE, keys: { 'fleet.thetech.network': KEY } }).out, /www\./);
+});
+
+test('asking Cloudflare about a zone gives up after twenty seconds rather than holding the deploy', () => {
+  const r = run('Deploy', { zones: BOTH_ZONES });
+  assert.equal(r.status, 0, r.out);
+  const asked = r.calls.filter((c) => c.tool === 'curl' && /\/zones\?/.test(c.url));
+  assert.ok(asked.length > 0, 'no zone was asked about, so nothing was checked');
+  for (const c of asked) {
+    const at = c.args.indexOf('--max-time');
+    assert.ok(at >= 0 && Number(c.args[at + 1]) > 0, `asked with no time limit: ${c.args.join(' ')}`);
   }
 });
