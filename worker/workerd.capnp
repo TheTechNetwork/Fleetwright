@@ -35,13 +35,19 @@ const fleet :Workerd.Worker = (
   # import node:async_hooks.
   compatibilityDate = "2026-01-15",
   compatibilityFlags = ["nodejs_als"],
-  # One class, SQLite-backed, as `new_sqlite_classes = ["Fleet"]` in the
-  # migrations. The uniqueKey names the namespace on disk; changing it is
-  # starting a new fleet with an empty membership list.
-  durableObjectNamespaces = [ (className = "Fleet", uniqueKey = "fleetwright-fleet-v1", enableSql = true) ],
+  # Two classes, SQLite-backed, as `new_sqlite_classes` in the migrations:
+  # the fleet, and the directory a coordinator holding several fleets keeps
+  # (FLEETWRIGHT_TENANT_DOMAIN; untouched while that is unset, which is how a
+  # container runs). The uniqueKey names a namespace on disk; changing the
+  # fleet's is starting a new fleet with an empty membership list.
+  durableObjectNamespaces = [
+    (className = "Fleet", uniqueKey = "fleetwright-fleet-v1", enableSql = true),
+    (className = "Tenants", uniqueKey = "fleetwright-tenants-v1", enableSql = true),
+  ],
   durableObjectStorage = (localDisk = "state"),
   bindings = [
     (name = "FLEET", durableObjectNamespace = "Fleet"),
+    (name = "TENANTS", durableObjectNamespace = "Tenants"),
     (name = "FLEETWRIGHT_ACTIONS_AUDIENCE", fromEnvironment = "FLEETWRIGHT_ACTIONS_AUDIENCE"),
     (name = "FLEETWRIGHT_ACTIONS_REPOS", fromEnvironment = "FLEETWRIGHT_ACTIONS_REPOS"),
     (name = "FLEETWRIGHT_ACTIONS_WORKFLOW", fromEnvironment = "FLEETWRIGHT_ACTIONS_WORKFLOW"),
@@ -63,11 +69,15 @@ const fleet :Workerd.Worker = (
     (name = "FLEETWRIGHT_GITHUB_CLIENT_SECRET", fromEnvironment = "FLEETWRIGHT_GITHUB_CLIENT_SECRET"),
     (name = "FLEETWRIGHT_INSTALL_URL", fromEnvironment = "FLEETWRIGHT_INSTALL_URL"),
     (name = "FLEETWRIGHT_INVITE_FROM", fromEnvironment = "FLEETWRIGHT_INVITE_FROM"),
+    (name = "FLEETWRIGHT_LEGACY_HOST", fromEnvironment = "FLEETWRIGHT_LEGACY_HOST"),
+    (name = "FLEETWRIGHT_LEGACY_OBJECT", fromEnvironment = "FLEETWRIGHT_LEGACY_OBJECT"),
+    (name = "FLEETWRIGHT_LEGACY_TENANT", fromEnvironment = "FLEETWRIGHT_LEGACY_TENANT"),
     (name = "FLEETWRIGHT_NAME", fromEnvironment = "FLEETWRIGHT_NAME"),
     (name = "FLEETWRIGHT_PUBLIC_ORIGIN", fromEnvironment = "FLEETWRIGHT_PUBLIC_ORIGIN"),
     (name = "FLEETWRIGHT_PUSH", fromEnvironment = "FLEETWRIGHT_PUSH"),
     (name = "FLEETWRIGHT_RUNNER_LARGE", fromEnvironment = "FLEETWRIGHT_RUNNER_LARGE"),
     (name = "FLEETWRIGHT_RUNNER_REPO", fromEnvironment = "FLEETWRIGHT_RUNNER_REPO"),
+    (name = "FLEETWRIGHT_TENANT_DOMAIN", fromEnvironment = "FLEETWRIGHT_TENANT_DOMAIN"),
     (name = "SENTRY_DSN", fromEnvironment = "SENTRY_DSN"),
     (name = "SENTRY_ENVIRONMENT", fromEnvironment = "SENTRY_ENVIRONMENT"),
     (name = "SENTRY_TRACES_SAMPLE_RATE", fromEnvironment = "SENTRY_TRACES_SAMPLE_RATE"),

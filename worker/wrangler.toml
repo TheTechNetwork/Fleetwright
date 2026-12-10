@@ -281,13 +281,28 @@ service = "fleetwright-minter"
 name = "FLEET"
 class_name = "Fleet"
 
+# The directory of fleets, for a deployment that holds more than one
+# (FLEETWRIGHT_TENANT_DOMAIN; CONTRACT-T §3.2). One object, which nothing asks
+# anything while that is unset, so declaring it changes nothing for a
+# deployment with one fleet.
+[[durable_objects.bindings]]
+name = "TENANTS"
+class_name = "Tenants"
+
 # One DO instance holds every host socket and the device registry, so there is
 # exactly one place that knows the fleet. A fleet is tens of hosts, not
 # thousands — sharding this would add a consistency problem to buy headroom
-# nobody needs.
+# nobody needs. A deployment holding several fleets has one such object for
+# each, never one object sharded by fleet.
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Fleet"]
+
+# The directory's class. Added, never renamed: a migration tag that has been
+# applied is history, and the next class is v3.
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Tenants"]
 
 [observability]
 enabled = true

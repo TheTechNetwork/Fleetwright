@@ -151,6 +151,19 @@ export function scrubTransaction(event) {
 }
 
 /**
+ * WHICH FLEET A REPORT CAME FROM, on a coordinator that holds several: its
+ * slug, which is the name a person reads, under the tag `fleet`. Never its id
+ * or its origin, which say nothing more and are one more thing in a third
+ * party. Nothing in single mode, whose reports read exactly as before.
+ *
+ * @param {{ setTag: (key: string, value: string) => void }} sentry
+ * @param {string|null|undefined} slug
+ */
+export function tagFleet(sentry, slug) {
+  if (slug) sentry.setTag('fleet', slug);
+}
+
+/**
  * The options, from the environment.
  *
  * NO DSN, NO SENTRY. A fresh clone, a contributor's `wrangler dev`, and a

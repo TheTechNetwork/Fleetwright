@@ -17,11 +17,13 @@
 // the request that lost its fleet, which is loud and is reported; the shared
 // bucket is silent until somebody is locked out by a stranger.
 //
-// ONE FLEET TODAY. A deployment that is not split into fleets — production
+// WHICH FLEET. A deployment that is not split into fleets — production
 // until it is, and every fork — passes SINGLE_FLEET, so `signin:<address>`
 // became `single:signin:<address>` and every bucket counts exactly as before.
-// A real fleet id is twenty characters of [a-z0-9], so the constant can never
-// be one.
+// One that is passes the fleet's id from its directory row (worker.js,
+// resolveTenant), and the object passes the id it stored as its own. A real
+// fleet id is twenty characters of [a-z0-9], so neither constant here can
+// ever be one.
 //
 // THE WORKER'S LIMITS LIVE HERE TOO, and not beside its routes in worker.js,
 // because worker.js may export nothing but its handler and its Durable Object
@@ -100,4 +102,39 @@ export async function overLimit(request, env, fleet) {
     status: 429,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
   });
+}
+
+/**
+ * THE BUCKET FOR NO FLEET (CONTRACT-T §3.4, L10). A request to an address
+ * that names no fleet (a reserved label, a made-up one, a host under some
+ * other domain) belongs to nobody, so it spends a bucket of its own on the
+ * sign-in binding: a flood of made-up names from one address runs that out,
+ * and never the address's allowance in a fleet it really uses. Not a real
+ * fleet id either, which is twenty characters.
+ */
+export const NO_FLEET = 'none';
+
+const PLAIN = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' };
+
+/**
+ * The one answer for an address that names no fleet: a plain 404, the same
+ * bytes whatever the reason, so it says nothing about which fleets exist; a
+ * 429 once this address has spent the no-fleet bucket this minute.
+ *
+ * SPENT ONCE THE ADDRESS IS KNOWN TO NAME NOTHING, and not before the
+ * directory is asked. Spending it first would refuse a flooding address its
+ * sign-in to a fleet this isolate had not looked up yet, which is the one
+ * thing this bucket exists not to do; the directory is asked about a name at
+ * most once a minute per isolate either way (tenants-do.js, rowFor), and a
+ * name that cannot be a fleet is never asked about at all.
+ *
+ * @param {Request} request
+ * @param {{ SIGNIN_RATE_LIMIT?: { limit: (o: { key: string }) => Promise<{ success: boolean }> } }} env
+ */
+export async function noFleet(request, env) {
+  const address = request.headers.get('cf-connecting-ip') || 'unknown';
+  if (env.SIGNIN_RATE_LIMIT && !(await env.SIGNIN_RATE_LIMIT.limit({ key: limitKey(NO_FLEET, 'host', address) })).success) {
+    return new Response('Too many requests for addresses that are not a fleet. Try again in a minute.\n', { status: 429, headers: PLAIN });
+  }
+  return new Response('Not found.\n', { status: 404, headers: PLAIN });
 }

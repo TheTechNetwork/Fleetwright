@@ -39,6 +39,10 @@ import { emailOf, installCommand, canInstall, runAsRefusal, PINS_FULL, RUN_AS_DE
 import { mcpRoutes, isMcpPath } from '../../src/mcp/routes.js';
 import { HEARTBEAT_PING, HEARTBEAT_PONG } from '../../src/fleet/protocol/heartbeat.js';
 import { decideRequest, DECIDE_MODEL, DECIDE_MODEL_FIELD } from '../../src/core/decide-questions.js';
+import { FLEET_HEADER, readFleetHeader } from '../../src/fleet/coordinator/tenants.js';
+import { exportRows, TENANT_SELF } from '../../src/fleet/coordinator/tenant-export.js';
+import * as Sentry from '@sentry/cloudflare';
+import { tagFleet } from './sentry.js';
 
 /** How often to ask hosts for health if they have gone quiet. */
 const ALARM_MS = 30_000;
@@ -123,6 +127,12 @@ export class Fleet {
     // will learn which from the Worker's first request, after this has run.
     /** @type {string} */
     this.fleet = SINGLE_FLEET;
+    // WHICH FLEET THIS OBJECT IS, as the Worker first told it (TENANT_SELF):
+    // its id, slug and address, and the first admin a new tenant was made
+    // with. Undefined until storage has been read; null in single mode, where
+    // the Worker tells it nothing and it is the deployment's one fleet.
+    /** @type {{ id: string, slug: string, origin: string, firstAdmin?: string, since: number }|null|undefined} */
+    this.tenant = undefined;
     const logger = {
       info: (/** @type {any[]} */ ...a) => console.log(...a),
       warn: (/** @type {any[]} */ ...a) => console.warn(...a),
@@ -359,6 +369,9 @@ export class Fleet {
       // Which first-admin setting has already made somebody admin, so one left
       // in place does not do it again after an eviction.
       this.core.firstAdminUsed = /** @type {string|null} */ ((await this.state.storage.get('firstAdminUsed')) ?? null);
+      // Which fleet this is, when it has been told: before anything that
+      // reads its first admin or spends a rate limit.
+      this.#adopt((await this.state.storage.get(TENANT_SELF)) ?? null);
       // Separate store, separate key. A runner token that did not survive a
       // deploy would break every repository holding one, silently.
       this.core.runnerTokens.restore(/** @type {any[]} */ ((await this.state.storage.get('runnerTokens')) || []));
@@ -466,8 +479,102 @@ export class Fleet {
    * because the allowlist was left empty would make the setting a trap.
    */
   #allowed() {
-    const first = String(this.env.FLEETWRIGHT_FIRST_ADMIN || '').toLowerCase().trim();
+    const first = this.#firstAdmin();
     return [...split(this.env.FLEETWRIGHT_AUTH_ALLOW), ...(first ? [first] : [])];
+  }
+
+  /**
+   * WHOSE FIRST SIGN-IN MAKES AN ADMIN HERE. A fleet made with a first admin
+   * named (a new tenant's) has that address and only that address: the
+   * deployment's FLEETWRIGHT_FIRST_ADMIN names the person for the fleet the
+   * deployment was made for, and reading it in every tenant's object would
+   * make that person the founder, or the recovered admin, of every fleet on
+   * the coordinator. Every other fleet, the legacy one included, reads the
+   * setting as it always did.
+   */
+  #firstAdmin() {
+    return this.tenant?.firstAdmin || String(this.env.FLEETWRIGHT_FIRST_ADMIN || '').toLowerCase().trim() || null;
+  }
+
+  /**
+   * Become the fleet `tenant` describes: its id keys every rate limit this
+   * object spends, and its first admin, when it was made with one, is the one
+   * the core founds the fleet with.
+   *
+   * @param {{ id: string, slug: string, origin: string, firstAdmin?: string, since: number }|null} tenant
+   */
+  #adopt(tenant) {
+    this.tenant = tenant;
+    if (!tenant) return;
+    this.fleet = tenant.id;
+    this.core.firstAdmin = this.#firstAdmin();
+  }
+
+  /**
+   * WHO THE WORKER SAYS THIS IS, checked against who this object already is.
+   *
+   * The first request that names a fleet makes this object that fleet, for
+   * good (TENANT_SELF). A later one naming a different fleet is refused with a
+   * 500 and reported: the Worker reached the wrong object, and answering it
+   * would serve one fleet's request from another's data. A routing bug becomes
+   * a loud refusal rather than a read.
+   *
+   * A request with no header is served. That is single mode, the object's own
+   * calls to itself (#mcpDeps localFetch), and tenant mode switched off again,
+   * which is how switching it off is a rollback.
+   *
+   * @param {Request} request
+   * @returns {Promise<Response|null>} the refusal, or null to carry on
+   */
+  async #knowTenant(request) {
+    const raw = request.headers.get(FLEET_HEADER);
+    if (raw === null) return null;
+    const told = readFleetHeader(raw);
+    if (this.tenant === undefined) this.#adopt((await this.state.storage.get(TENANT_SELF)) ?? null);
+    if (!told || (this.tenant && this.tenant.id !== told.id)) {
+      const why = !told ? 'a fleet header the Worker could not have written' : `a request for fleet ${told.slug} (${told.id}) reached the object of fleet ${this.tenant?.slug} (${this.tenant?.id})`;
+      console.error(`fleet: refused ${why}`);
+      try {
+        Sentry.captureException(new Error(`fleet: refused ${why}`));
+      } catch {
+        // Reporting must never be the thing that fails the request.
+      }
+      return json(
+        {
+          ok: false,
+          error: { code: 'wrong_fleet' },
+          text: 'This request reached the wrong fleet, so it was refused rather than answered. That is a fault in the coordinator, and it has been reported.',
+        },
+        500,
+      );
+    }
+    if (!this.tenant) {
+      const self = { id: told.id, slug: told.slug, origin: told.origin, ...(told.firstAdmin ? { firstAdmin: told.firstAdmin } : {}), since: Date.now() };
+      await this.state.storage.put(TENANT_SELF, self);
+      this.#adopt(self);
+    } else if (this.tenant.slug !== told.slug || this.tenant.origin !== told.origin) {
+      // The directory's row is the authority on a fleet's name and address
+      // (a fleet moves to its own address when the legacy one retires); the
+      // id is what this object is, and that matched above.
+      const moved = { ...this.tenant, slug: told.slug, origin: told.origin };
+      await this.state.storage.put(TENANT_SELF, moved);
+      this.#adopt(moved);
+    }
+    tagFleet(Sentry, this.tenant?.slug);
+    return null;
+  }
+
+  /**
+   * THE ADDRESS THIS FLEET HANDS OUT, in every URL it builds: the install
+   * line, an OAuth redirect, the MCP metadata, a runner's coordinator. A
+   * fleet's own, from its directory row, when the Worker has said which fleet
+   * this is; otherwise what it always was, which in single mode is the
+   * request's (`publicFirst` when the configured public origin came first).
+   *
+   * @param {URL} url @param {boolean} [publicFirst]
+   */
+  #origin(url, publicFirst = false) {
+    return this.tenant?.origin || (publicFirst && this.env.FLEETWRIGHT_PUBLIC_ORIGIN) || url.origin;
   }
 
   /**
@@ -502,7 +609,7 @@ export class Fleet {
       // configured, so the exposure is far smaller here than on the Node
       // coordinator, but "smaller" is not a reason to keep the shape that was
       // wrong there.
-      selfOrigin: this.env.FLEETWRIGHT_PUBLIC_ORIGIN || url.origin,
+      selfOrigin: this.#origin(url, true),
       // REACH THE COORDINATOR WITHOUT LEAVING THE PROCESS.
       //
       // We are already inside the object that answers /api/intent. Going out to
@@ -553,6 +660,8 @@ export class Fleet {
   /** @param {Request} request */
   async fetch(request) {
     const url = new URL(request.url);
+    const wrongFleet = await this.#knowTenant(request);
+    if (wrongFleet) return wrongFleet;
 
     // --- the remote MCP endpoint --------------------------------------------
     //
@@ -571,7 +680,7 @@ export class Fleet {
         {
           method: request.method,
           path: url.pathname,
-          origin: url.origin,
+          origin: this.#origin(url),
           query: url.searchParams,
           body: request.method === 'POST' ? await readMcpBody(request) : null,
           authorization: request.headers.get('authorization'),
@@ -957,6 +1066,21 @@ export class Fleet {
       return json({ ok: true, hosts: this.core.enrolledHostsFor(requesterFor(client)) });
     }
 
+    // A COPY OF THIS FLEET for its admin to keep off Cloudflare (CONTRACT-T
+    // §6, and the first step of moving Eli's fleet to being one tenant of
+    // several). Every row this object keeps, less every credential and the
+    // hash of one, with the name of each row left out and why
+    // (src/fleet/coordinator/tenant-export.js). The same in single mode, which
+    // is where that first copy is taken.
+    if (url.pathname === '/api/tenant/export' && request.method === 'GET') {
+      if (!client?.admin) {
+        return json({ ok: false, error: { code: 'not_admin' }, text: 'A copy of the whole fleet is for its admins to take.' }, 403);
+      }
+      const { rows, withheld } = exportRows(this.state.storage.list ? await this.state.storage.list() : []);
+      const fleet = this.tenant ? { id: this.tenant.id, slug: this.tenant.slug, origin: this.tenant.origin } : null;
+      return json({ ok: true, fleet, exportedAt: new Date().toISOString(), rows, withheld });
+    }
+
     // The destructive routes, checked BEFORE any of them run.
     //
     // This sat ninety lines further down, after the /api/hosts/ DELETE it was
@@ -1012,7 +1136,7 @@ export class Fleet {
           // Configuration, never the request's Host header: this address is
           // emailed to somebody who has never seen this fleet, and a spoofed
           // one would send them to sign in somewhere else.
-          origin: this.env.FLEETWRIGHT_PUBLIC_ORIGIN || null,
+          origin: this.tenant?.origin || this.env.FLEETWRIGHT_PUBLIC_ORIGIN || null,
         })
         : { sent: false, why: 'not invited' };
       const text = r.ok
@@ -1229,7 +1353,7 @@ export class Fleet {
         return json({ ok: false, error: { code: 'not_signed_in' }, text: 'Sign in first \u2014 a GitHub sign-in belongs to a person.' }, 403);
       }
       if (request.method === 'GET') {
-        const r = this.core.githubDeviceStart(url.origin);
+        const r = this.core.githubDeviceStart(this.#origin(url));
         return json(r, r.ok ? 200 : 503);
       }
       if (request.method === 'POST') {
@@ -1245,7 +1369,7 @@ export class Fleet {
       if (!client?.email) {
         return json({ ok: false, error: { code: 'not_signed_in' }, text: 'Sign in first \u2014 a Cloudflare sign-in belongs to a person.' }, 403);
       }
-      const r = this.core.cloudflareDeviceStart(url.origin);
+      const r = this.core.cloudflareDeviceStart(this.#origin(url));
       return json(r, r.ok ? 200 : 503);
     }
 
@@ -1269,7 +1393,7 @@ export class Fleet {
       }
       // The ticket and any held session are saved by onStateChanged, before
       // this answers, as they are for `provision`.
-      const r = await this.core.prepareRunnerDispatch(requesterFor(client), await readJson(request), url.origin);
+      const r = await this.core.prepareRunnerDispatch(requesterFor(client), await readJson(request), this.#origin(url));
       return json(r, r.ok ? 200 : /** @type {any} */ (r).error?.code === 'bad_params' ? 400 : 422);
     }
 
@@ -1476,7 +1600,7 @@ export class Fleet {
       // answer is that the field does not belong there, not what is wrong
       // with it. Then the name itself. Then whether there is a command to
       // carry it, since an account reaches the box only inside the line.
-      const origin = this.env.FLEETWRIGHT_PUBLIC_ORIGIN || url.origin;
+      const origin = this.#origin(url, true);
       const installUrl = this.env.FLEETWRIGHT_INSTALL_URL;
       const named = body?.runAs !== undefined && body?.runAs !== null && body?.runAs !== '';
       if (kind === 'device' && named) {
@@ -1632,7 +1756,7 @@ export class Fleet {
         code: body?.code,
         state: body?.state,
         sealed: body?.sealed,
-        origin: url.origin,
+        origin: this.#origin(url),
         requester: requesterFor(client),
         delegation: body?.delegation,
       });
@@ -1798,7 +1922,7 @@ export class Fleet {
               reply,
               typeof body.host === 'string' ? body.host : (reply?.hostId ?? ''),
               client?.email ?? null,
-              url.origin,
+              this.#origin(url),
             )
           : reply,
       );

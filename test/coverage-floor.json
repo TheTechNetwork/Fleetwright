@@ -85,6 +85,8 @@
   "src/fleet/coordinator/scheduler.js": 100,
   "src/fleet/coordinator/spec.js": 100,
   "src/fleet/coordinator/spent-tokens.js": 100,
+  "src/fleet/coordinator/tenant-export.js": 100,
+  "src/fleet/coordinator/tenants.js": 100,
   "src/fleet/crypto.js": 98,
   "src/fleet/host/auto-labels.js": 100,
   "src/fleet/host/claude-dialogs.js": 99,
@@ -133,5 +135,6 @@
   "worker/src/minter.js": 93,
   "worker/src/pages.js": 100,
   "worker/src/sentry.js": 100,
+  "worker/src/tenants-do.js": 100,
   "worker/src/worker.js": 99
 }

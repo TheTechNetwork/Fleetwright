@@ -144,7 +144,7 @@ finding a laptop.</p>
 
 <h2>What it does not do</h2>
 <ul>
-  <li><b>It is not a hosting service.</b> There is no server of ours in the middle holding your work. The coordinator you talk to is one you deploy.</li>
+  <li><b>You do not have to use our server.</b> Deploy your own coordinator and nothing of ours sits between you and your machines. On the coordinator we run, which is by invitation, each fleet is kept in a store of its own that no other fleet can reach. We deploy the code that keeps it that way, so using it means trusting us, not something your own keys prove.</li>
   <li><b>It never holds your Claude password.</b> Signing in happens with Apple, Google or Anthropic directly.</li>
   <li><b>A credential belongs to one device.</b> Lose a phone and you revoke that phone, not everything.</li>
 </ul>

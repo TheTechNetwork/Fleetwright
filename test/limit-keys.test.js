@@ -61,10 +61,10 @@ test('every rate limit under worker/src is keyed by limitKey, with the demo Work
       keyed.push(file);
     }
   }
-  // The Worker's anonymous POSTs, all spent in the one call, and the
-  // decision model. Fewer would mean the scan stopped finding them, not that
-  // they went.
-  assert.deepEqual(keyed.sort(), ['fleet-do.js', 'limit-key.js']);
+  // The Worker's anonymous POSTs, all spent in the one call; the bucket for
+  // addresses that name no fleet (L10); and the decision model. Fewer would
+  // mean the scan stopped finding them, not that they went.
+  assert.deepEqual(keyed.sort(), ['fleet-do.js', 'limit-key.js', 'limit-key.js']);
 });
 
 test('a key with no fleet is refused, never quietly the shared bucket', () => {
@@ -163,4 +163,47 @@ test('the decision model: one fleet spending its allowance leaves the next fleet
   assert.equal([...limit.spent.values()].reduce((x, y) => x + y, 0), n + 1, 'the refusal was not the binding\'s');
   const first = await b();
   assert.equal(first.ok, true, `fleet b's first decision was refused (${first.why}) because fleet a had spent its ${n}`);
+});
+
+test('L10: an address sending names that are no fleet spends a bucket of its own, and still signs in to the fleet it uses', async () => {
+  // On a coordinator that holds several fleets, a request to an address that
+  // names none belongs to nobody. It is answered before any fleet's object,
+  // from a bucket of its own, so a flood of made-up names from one address
+  // runs that out and never the address's allowance in a fleet it really uses.
+  const n = allowance('SIGNIN_RATE_LIMIT');
+  const limit = binding(n);
+  const { Tenants } = await import('../worker/src/tenants-do.js');
+  const TENANT_MODE = {
+    FLEETWRIGHT_TENANT_DOMAIN: 'fltwrt.com',
+    FLEETWRIGHT_LEGACY_HOST: 'fleet.example',
+    FLEETWRIGHT_LEGACY_TENANT: 'bbb',
+    FLEETWRIGHT_LEGACY_OBJECT: 'fleet',
+  };
+  /** @type {Map<string, any>} */
+  const rows = new Map();
+  const tenants = new Tenants(/** @type {any} */ ({
+    storage: { get: async (/** @type {string} */ k) => rows.get(k), put: async (/** @type {string} */ k, /** @type {any} */ v) => void rows.set(k, v) },
+    blockConcurrencyWhile: (/** @type {() => Promise<any>} */ fn) => fn(),
+  }), TENANT_MODE);
+  await new Promise((r) => setImmediate(r));
+  const c = coordinator(limit);
+  const env = {
+    ...c.env,
+    ...TENANT_MODE,
+    TENANTS: { idFromName: (/** @type {string} */ x) => x, get: () => ({ fetch: (/** @type {string} */ u, /** @type {RequestInit} */ i) => tenants.fetch(new Request(u, i)) }) },
+  };
+  const at = (/** @type {string} */ host, /** @type {string} */ path, method = 'GET') =>
+    worker.fetch(new Request(`https://${host}${path}`, { method, headers: { 'cf-connecting-ip': '203.0.113.7' }, body: method === 'POST' ? '{}' : undefined }), /** @type {any} */ (env));
+
+  // Reserved, malformed and unknown alike: n of them, then refused.
+  const names = ['auth.fltwrt.com', 'a.b.fltwrt.com', 'nobody.fltwrt.com', 'x.workers.dev'];
+  for (let i = 0; i < n; i++) assert.equal((await at(names[i % names.length], '/healthz')).status, 404, `name ${i + 1} of ${n}`);
+  assert.equal((await at('somebody-else.fltwrt.com', '/healthz')).status, 429, `name ${n + 1} was answered`);
+  assert.equal(c.reached(), 0, 'an address that names no fleet reached a fleet\'s object');
+
+  // The same address, signing in to the fleet it uses: its own bucket, keyed
+  // by that fleet's id, untouched by the flood.
+  assert.equal((await at('fleet.example', '/api/session', 'POST')).status, 200, 'the flood spent this address\'s sign-ins to its own fleet');
+  const id = rows.get('row:bbb').id;
+  assert.deepEqual([...limit.spent.keys()].sort(), [`${id}:signin:203.0.113.7`, 'none:host:203.0.113.7']);
 });

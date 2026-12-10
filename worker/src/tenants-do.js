@@ -1,0 +1,217 @@
+// The directory of fleets: one Durable Object, one row a fleet.
+//
+// A coordinator that holds more than one fleet keeps each in its own object
+// (CONTRACT-T §3.2): a fleet's hosts, people, sessions and settings are a
+// separate store, not rows filtered by a key, so code that forgets which
+// fleet it is in reaches an empty object rather than somebody else's. This is
+// the one place that says which object a fleet is. The Worker asks it by
+// slug, caches the answer for a minute, and names the object after the row's
+// `doName`, never after anything in the request.
+//
+// THE ROW, NOT THE NAME, IS THE FLEET. A new fleet's object is named after a
+// random id (`tenant:<id>`), so a rename never moves data. Eli's fleet is the
+// exception that proves the rule: its object has been `fleet` since before
+// there was a directory, and its row says so, so the same object serves it
+// whichever address it arrives by. That name exists as data in the row and in
+// FLEETWRIGHT_LEGACY_OBJECT, and as a literal only in the Worker's
+// singleFleet(), which is single mode (test/tenants.test.js holds that).
+//
+// NO ROUTE REACHES THIS OBJECT. The Worker never forwards a request here; it
+// asks over the stub, on paths that exist only between the two. Making a fleet
+// is the operator's, from a control plane that is not built yet (Round D);
+// until then `create` is called by tests.
+
+import { tenantMode, slugRefusal, newFleetId } from '../../src/fleet/coordinator/tenants.js';
+
+/** @typedef {import('../../src/fleet/coordinator/tenants.js').TenantRow} TenantRow */
+
+/** One row a fleet, under its slug. A deleted fleet's row stays, so its slug is never given to anybody else. */
+const ROW = 'row:';
+
+/** What a fleet's status may be. A deleted one is a tombstone and stays one. */
+const STATUSES = new Set(['active', 'suspended', 'deleted']);
+
+export class Tenants {
+  /**
+   * @param {DurableObjectState} state
+   * @param {Record<string, any>} env
+   */
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+    // The legacy fleet's row before anything is asked: every deploy rebuilds
+    // this object, so a deployment that has just been given its legacy host
+    // has the row by the time the first request for it arrives.
+    state.blockConcurrencyWhile(() => this.#seed());
+  }
+
+  /**
+   * THE LEGACY FLEET'S ROW, made once. Idempotent: an existing row is the
+   * authority and is never rewritten, so its id (which the fleet's object has
+   * stored as its own) cannot change under it, whatever the settings later say.
+   */
+  async #seed() {
+    const legacy = tenantMode(this.env)?.legacy;
+    if (!legacy) return;
+    if (await this.state.storage.get(ROW + legacy.slug)) return;
+    /** @type {TenantRow} */
+    const row = {
+      slug: legacy.slug,
+      id: newFleetId(),
+      doName: legacy.object,
+      status: 'active',
+      createdAt: Date.now(),
+      canonicalOrigin: `https://${legacy.host}`,
+      legacyHosts: [legacy.host],
+    };
+    await this.state.storage.put(ROW + legacy.slug, row);
+  }
+
+  /**
+   * @param {string} slug
+   * @returns {Promise<TenantRow|null>}
+   */
+  async get(slug) {
+    return (await this.state.storage.get(ROW + String(slug))) ?? null;
+  }
+
+  /**
+   * A new fleet, and who its first admin is. Only that address's verified
+   * sign-in is made admin there, and it is allowed to sign in by being named
+   * (CONTRACT-T §3.9, §6).
+   *
+   * @param {string} slug @param {string} firstAdmin
+   * @returns {Promise<{ ok: true, row: TenantRow } | { ok: false, code: string, text: string }>}
+   */
+  async create(slug, firstAdmin) {
+    const mode = tenantMode(this.env);
+    if (!mode) return { ok: false, code: 'not_tenant_mode', text: 'This deployment holds one fleet. Set FLEETWRIGHT_TENANT_DOMAIN to hold more.' };
+    const why = slugRefusal(slug);
+    if (why) return { ok: false, code: 'bad_slug', text: why };
+    const admin = String(firstAdmin ?? '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+$/.test(admin)) return { ok: false, code: 'bad_admin', text: 'Name the first admin by the address they will sign in with.' };
+    // A slug once used is never reused, deleted or not: a box or a phone
+    // that still knows the old fleet's address must not reach a new one.
+    if (await this.get(slug)) return { ok: false, code: 'taken', text: `"${slug}" is taken.` };
+    const id = newFleetId();
+    /** @type {TenantRow} */
+    const row = {
+      slug,
+      id,
+      doName: `tenant:${id}`,
+      status: 'active',
+      createdAt: Date.now(),
+      canonicalOrigin: `https://${slug}.${mode.domain}`,
+      legacyHosts: [],
+      firstAdmin: admin,
+    };
+    await this.state.storage.put(ROW + slug, row);
+    return { ok: true, row };
+  }
+
+  /**
+   * @param {string} slug @param {string} status
+   * @returns {Promise<{ ok: true, row: TenantRow } | { ok: false, code: string, text: string }>}
+   */
+  async setStatus(slug, status) {
+    if (!STATUSES.has(status)) return { ok: false, code: 'bad_status', text: 'A fleet is active, suspended or deleted.' };
+    const row = await this.get(slug);
+    if (!row) return { ok: false, code: 'unknown', text: `There is no fleet "${slug}".` };
+    if (row.status === 'deleted') return { ok: false, code: 'deleted', text: `"${slug}" was deleted, and stays deleted.` };
+    const next = { ...row, status: /** @type {TenantRow['status']} */ (status) };
+    await this.state.storage.put(ROW + slug, next);
+    return { ok: true, row: next };
+  }
+
+  /**
+   * The three calls, over the stub. Never reached from outside: no route in
+   * the Worker forwards here.
+   *
+   * @param {Request} request
+   */
+  async fetch(request) {
+    const { pathname } = new URL(request.url);
+    /** @type {any} */
+    const ask = request.method === 'POST' ? await request.json().catch(() => ({})) : {};
+    const answer =
+      pathname === '/get' ? { ok: true, row: await this.get(String(ask.slug)) }
+        : pathname === '/create' ? await this.create(ask.slug, ask.firstAdmin)
+          : pathname === '/status' ? await this.setStatus(String(ask.slug), String(ask.status))
+            : null;
+    if (!answer) return new Response('{"ok":false}', { status: 404, headers: { 'content-type': 'application/json' } });
+    return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } });
+  }
+}
+
+/**
+ * The directory object. One for the deployment, by name.
+ *
+ * @param {{ TENANTS: DurableObjectNamespace }} env
+ */
+export function directory(env) {
+  return env.TENANTS.get(env.TENANTS.idFromName('directory'));
+}
+
+/**
+ * Ask the directory something, over its stub.
+ *
+ * @param {any} env @param {'get'|'create'|'status'} what @param {Record<string, unknown>} ask
+ */
+export async function askDirectory(env, what, ask) {
+  const res = await directory(env).fetch(`https://directory.internal/${what}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(ask),
+  });
+  return /** @type {any} */ (await res.json());
+}
+
+/**
+ * The object that holds the fleet a row describes.
+ *
+ * THROWS WITHOUT A ROW, and that is the point of it. A lookup that found
+ * nothing falling back to some default object is how one fleet's request is
+ * served from another's; a throw is a 500 that is reported, which is loud and
+ * leaks nothing.
+ *
+ * @param {{ FLEET: DurableObjectNamespace }} env @param {TenantRow|null|undefined} row
+ */
+export function objectOf(env, row) {
+  if (!row || typeof row.doName !== 'string' || !row.doName) {
+    throw new Error('a fleet’s object was asked for with no directory row, which would be somebody else’s');
+  }
+  return env.FLEET.get(env.FLEET.idFromName(row.doName));
+}
+
+/** How long an isolate keeps a row, or the knowledge that there is none (CONTRACT-T §3.2). */
+export const ROW_CACHE_MS = 60_000;
+
+/** The most rows one isolate keeps before it starts again. Bounds a flood of made-up names. */
+const ROW_CACHE_MAX = 1_000;
+
+/**
+ * One cache per directory binding, so two deployments in one process (the
+ * tests) never read each other's rows.
+ *
+ * @type {WeakMap<object, Map<string, { row: TenantRow|null, at: number }>>}
+ */
+const caches = new WeakMap();
+
+/**
+ * The row for `slug`, from this isolate's minute-old copy when it has one.
+ * Absent rows are kept too, so the same made-up name asked for again does not
+ * reach the directory again.
+ *
+ * @param {any} env @param {string} slug @param {number} [now]
+ * @returns {Promise<TenantRow|null>}
+ */
+export async function rowFor(env, slug, now = Date.now()) {
+  let cache = caches.get(env.TENANTS);
+  if (!cache) caches.set(env.TENANTS, (cache = new Map()));
+  const kept = cache.get(slug);
+  if (kept && now - kept.at < ROW_CACHE_MS) return kept.row;
+  const { row } = await askDirectory(env, 'get', { slug });
+  if (cache.size >= ROW_CACHE_MAX) cache.clear();
+  cache.set(slug, { row: row ?? null, at: now });
+  return row ?? null;
+}
