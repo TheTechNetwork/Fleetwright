@@ -601,14 +601,27 @@ variable **`FLEETWRIGHT_RELAY_FORWARD_PUSH`** to `1` after the import
 after it hands those paths on to push-apn-relay and reads the credentials no
 more. Deleting them from that Worker
 (`npx wrangler secret delete … --config wrangler.relay.toml`) is part of the
-step below. The one-time export the import reads is opened by hand with two
-secrets on it, `RELAY_EXPORT_KEY` and `RELAY_EXPORT_OPENED_AT` (`date
-+%s000`), and closes itself an hour later.
+step below. The one-time import is a manual run of this workflow with
+**push_relay_import** ticked (the `push-relay-import` job): it makes a key for
+that run alone, opens our relay's export (`RELAY_EXPORT_KEY`,
+`RELAY_EXPORT_OPENED_AT`) and push-apn-relay's import (`RELAY_IMPORT_KEY`,
+`RELAY_IMPORT_OPENED_AT`) with it, runs `scripts/relay-import.mjs`, and
+deletes all four on the way out. Each end also closes itself an hour after it
+was opened. Run it, then run it again just before setting the forwarding
+variable.
 
-**The push relay is push-apn-relay**, deployed from its own repository
-(`TheTechNetwork/push-apn-relay`) by a run the owner starts by hand and
-approves, which puts the APNs key and the Firebase account on its Worker from
-that repository's `production` environment. Nothing here deploys it. The
+**The push relay is push-apn-relay**, which lives in `push-relay/` of this
+repository for now (decided 10 December 2026, so no new key was needed) and
+moves to a repository of its own later. The `push-relay` job runs its checks on
+every pull request with no secret. The `deploy` job deploys it from `main`,
+before the coordinator, only once the owner sets the repository **variable
+`FLEETWRIGHT_PUSH_RELAY`** to `1`, and puts on it, from stdin, the four
+credentials this repository already holds: `FLEETWRIGHT_APNS_KEY`,
+`FLEETWRIGHT_APNS_KEY_ID`, `FLEETWRIGHT_FCM_SERVICE_ACCOUNT`, and the team id
+from the `APPLE_TEAM_ID` variable. Its route, `push.consultinc.group`, is a
+Custom Domain in `push-relay/wrangler.toml`, so `consultinc.group` has to be a
+zone in the same Cloudflare account and **`CLOUDFLARE_API_TOKEN` has to be
+able to edit Workers routes in that zone** as well as the coordinator's. The
 coordinator binds to it (`PUSH` in `wrangler.production.toml`), and **the
 deploy checks first**: it asks Cloudflare whether push-apn-relay is in the
 account, and when it is not, or the token cannot list the account's Workers,

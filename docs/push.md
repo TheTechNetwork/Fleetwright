@@ -262,10 +262,14 @@ only happen once nothing is registered under an old-style token.
 
 Since 10 December 2026 our coordinator holds no APNs key and no Firebase
 account of its own for sending, or will once the week below is over. Both are
-held by **push-apn-relay**, at `https://push.consultinc.group`: a relay in a
-private repository of its own (`TheTechNetwork/push-apn-relay`) that delivers
-notifications for any app registered with it, ours first, with that app's
-credentials, and keeps nothing about them. It relays FCM as well as APNs,
+held by **push-apn-relay**, at `https://push.consultinc.group`: a relay that
+delivers notifications for any app registered with it, ours first, with that
+app's credentials, and keeps nothing about them. **It lives in this
+repository for now**, in [`push-relay/`](../push-relay/README.md),
+self-contained, with its own package, tests and contract, and is deployed by
+this repository's CI with the APNs key and Firebase account it already holds,
+so the move needed no new key (decided 10 December 2026). It moves to a
+repository of its own later, and the move is a copy. It relays FCM as well as APNs,
 whatever the name says. What it is told and keeps is
 [`relay-terms.md`](./relay-terms.md), which stays here, public.
 
@@ -281,7 +285,7 @@ before ("Live Activities", below).
 
 **Two doors, one request.** The body is the same either way, `{ app, items }`,
 one item a device, each the provider's payload and nothing more
-(`contracts/push-apn-relay/v1.json`):
+(`push-relay/contract/v1.json`):
 
 | Who | How | Who it is to the relay |
 |---|---|---|
@@ -327,13 +331,17 @@ empty for ours.
 
 **The order of the move**, each step the owner's:
 
-1. push-apn-relay is deployed from its own repository, by the owner.
+1. push-apn-relay is deployed: the owner sets the repository variable
+   `FLEETWRIGHT_PUSH_RELAY=1`, and the next deploy from `main` deploys it
+   before the coordinator, with the credentials this repository already has.
 2. This repository's coordinator and sign-in relay are deployed. The
    coordinator binds to push-apn-relay; the old relay keeps delivering
    `/relay/v1/push` exactly as before, because `FLEETWRIGHT_RELAY_FORWARD_PUSH`
    is not set, and offers the export for an hour once the owner opens it.
-3. The import, `scripts/relay-import.mjs`, copies each fleet's id, its
-   secret's hash and two dates to push-apn-relay.
+3. The import copies each fleet's id, its secret's hash and two dates to
+   push-apn-relay: the owner runs the Worker workflow by hand with
+   **push_relay_import** ticked, which opens both ends with a key made for
+   that run, runs `scripts/relay-import.mjs`, and closes them again.
 4. The import again, just before the next step, which copies any fleet
    registered since the first run and leaves the rest as they are.
 5. The owner sets the repository variable `FLEETWRIGHT_RELAY_FORWARD_PUSH=1`
@@ -364,9 +372,10 @@ curl -sS https://push.consultinc.group/v1/senders \
 whose answer is `{ "ok": true, "sender": …, "secret": … }`: the sender is
 `FLEETWRIGHT_PUSH_RELAY_SENDER`, the secret, shown once, is
 `FLEETWRIGHT_PUSH_RELAY_SECRET`, and `FLEETWRIGHT_PUSH_RELAY_URL` is
-`https://push.consultinc.group`. push-apn-relay has a command for this as
-well, `push-apn-relay sender register`, but it is in that private repository
-and nobody outside can run it. **One registered before 10 December 2026** registers nothing:
+`https://push.consultinc.group`. push-apn-relay's own command makes the same
+call, from a checkout of this repository: `node
+push-relay/bin/push-apn-relay.mjs sender register --relay
+https://push.consultinc.group --app fleetwright`. **One registered before 10 December 2026** registers nothing:
 its `FLEETWRIGHT_RELAY_FLEET` and `_SECRET` are copied to push-apn-relay as a
 sender with the same secret's hash by the import above, and are read for
 push when the new names are not set. Once the import has run, it sets one
@@ -389,18 +398,22 @@ into the contract's request by the same functions, so its phones get the same
 notification, and a refusal comes back with the relay's words in `text`, where
 a coordinator from before Round A reads them.
 
-**Two repositories, one contract.** push-apn-relay publishes the contract, and
-a pull request updates the copy here, `contracts/push-apn-relay/v1.json`, with
-its checksum in `contracts/push-apn-relay/SHA256`. `test/push-relay-contract.test.js`
+**One contract, checked from both ends.** push-apn-relay publishes its
+contract, `push-relay/contract/v1.json`, and this side imports nothing of the
+relay's code, so the move to its own repository stays a copy.
+`test/push-relay-contract.test.js`
 builds every request this repository can send (an iPhone with and without a
 key, a category, a wake, both kinds of Live Activity update, an Android phone
 with and without a key, setup progress, both kinds at once, through the
 binding and over HTTPS, and what the old relay hands on), checks each against
-the copy, and writes them to `test/fixtures/push-apn-relay/v1/`. It fails when
-they differ from what is committed, so a change to what is sent shows as a
-diff to read and commit. push-apn-relay's CI reads those files from this
-public repository and requires each to validate, so a change there that would
-refuse what is sent here fails there first. A breaking change is a `/v2/`,
+the contract, and writes them to `test/fixtures/push-apn-relay/v1/`. It fails
+when they differ from what is committed, so a change to what is sent shows as
+a diff to read and commit. push-apn-relay's own fixture check
+(`npm run fixtures` in `push-relay/`, which `verify.sh` and CI run) requires
+each of those files to pass the contract and the relay's own validator, so a
+change on either side that breaks the other fails in the same run. When the
+relay moves out, it reads them from this public repository instead, and a
+copy of its contract comes back here with its checksum. A breaking change is a `/v2/`,
 served beside `/v1/` until no sender uses it.
 
 **What the relay answers** is `{ ok, sent, dead }`, the tokens a provider says

@@ -456,8 +456,8 @@ secret), with `FLEETWRIGHT_PUSH=1`. Without a checkout of this repository it
 is the same single call, `curl -sS https://push.consultinc.group/v1/senders
 -H 'content-type: application/json' -d '{"app":"fleetwright"}'`, whose answer
 holds the `sender` and the `secret` ([`push.md`](./push.md) has it in full).
-push-apn-relay's own command for it is in its private repository, so nobody
-outside can run it. Push then works with no Apple or Google
+push-apn-relay's own command does the same from a checkout of this
+repository, where the relay lives for now (`push-relay/`). Push then works with no Apple or Google
 account of yours. Your coordinator builds each notification and seals it to a
 phone that registered a key before it leaves, so the relay forwards
 ciphertext and adds only the token, the topic and its credentials.

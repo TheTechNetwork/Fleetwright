@@ -5,17 +5,19 @@ Two services, for coordinators that are not ours: a **push relay** and an
 purpose: it is the specification the implementation had to satisfy, and the
 order mattered because the promises below are the kind that are easy to make
 and easy to break by adding a log line. **They are built now.** The push relay
-is **push-apn-relay**, at `https://push.consultinc.group`, in a private
-repository of its own since 10 December 2026 ([the next
-section](#changed-10-december-2026-the-push-relay-is-push-apn-relay)). The OAuth
+is **push-apn-relay**, at `https://push.consultinc.group`, since 10 December
+2026 ([the next
+section](#changed-10-december-2026-the-push-relay-is-push-apn-relay)); its code
+is in [`push-relay/`](../push-relay/README.md) of this repository for now. The OAuth
 callback relay is `src/fleet/relay/relay.js` here, a Worker of its own in
 `worker/wrangler.relay.toml`, which the docs call `fleetwright-auth`. [How
 they were built](#how-they-were-built) at the end says where each promise below
 is kept and what is not proven yet.
 
-**These terms stay here, public, for both.** push-apn-relay's repository is
-private, and a private repository cannot be where people read the promises made
-to them; its `TERMS.md` points here.
+**These terms are here, public, for both**, and stay here when push-apn-relay
+moves to a repository of its own, which will be private: a private repository
+cannot be where people read the promises made to them. Its `TERMS.md` points
+here.
 
 Tracked as [#348](https://github.com/TheTechNetwork/Fleetwright/issues/348).
 
@@ -28,9 +30,13 @@ binds to it is, the push relay is still the one described in [How they were
 built](#how-they-were-built), and everything below about push-apn-relay is
 what will be true when they are.
 
-**What moves.** The push relay leaves this repository for
-`TheTechNetwork/push-apn-relay`, a relay of its own that serves other apps as
-well as ours, with their own APNs and Firebase credentials. It relays: a
+**What moves.** The push relay becomes push-apn-relay, a relay of its own
+that serves other apps as well as ours, with their own APNs and Firebase
+credentials. For now it lives in `push-relay/` of this repository, deployed by
+this repository's CI with the credentials it already holds, so that the move
+needed no new key; it moves to a repository of its own,
+`TheTechNetwork/push-apn-relay`, later, and the change that moves it is written
+here first, with its date. It relays: a
 sender posts a notification it has already built, sealed where the phone has a
 key, addressed to a device token, and the relay delivers it with that app's
 credentials. It no longer knows anything about Fleetwright. What a
@@ -38,10 +44,9 @@ notification says, the categories and buttons, `drawnByApp` and `wake` are made
 into Apple's and Google's own fields by the coordinator before anything leaves
 (`relayItem`, `src/fleet/push.js`), and the relay adds only the token, the
 topic from its own record of the app, and its credentials. Its API is
-published as a versioned contract, a copy of which is here
-(`contracts/push-apn-relay/v1.json`), and every request this repository sends
-it is written to `test/fixtures/push-apn-relay/v1/`, which the relay's own CI
-reads ([`push.md`](./push.md), "Through push-apn-relay").
+published as a versioned contract (`push-relay/contract/v1.json`), and every
+request this repository sends it is written to
+`test/fixtures/push-apn-relay/v1/`, which the relay's own fixture check reads ([`push.md`](./push.md), "Through push-apn-relay").
 
 **What does not change**, and these carry over word for word: nothing about a
 notification is written down; the device token is used and dropped; a sealed
@@ -53,8 +58,10 @@ secret and its counters.
 | What changes | Why |
 |---|---|
 | **New kept state: app records, and senders instead of fleets.** An app is a record of its public identifiers (bundle id, package name, whether anybody may register as its sender), committed in push-apn-relay's `apps.json`, and its credentials, which are that Worker's secrets. A sender is an id bound to one app, its secret's hash, and the days it was made and last used, forgotten after 180 days unused, as a fleet was | The relay serves more than one app |
-| **Where each promise is kept is in a private repository, so the promises are no longer checkable by reading code.** Until now [Where each promise is kept](#where-each-promise-is-kept) pointed at files anybody could read. For push-apn-relay it points at its `TERMS.md`, which maps each promise to the file and test there that keeps it, and nobody outside can read either. What is still checkable here is what this side sends: the contract, the requests, and that the sealing happens before they leave | push-apn-relay is private. Said plainly rather than left for somebody to discover |
+| **Where each promise is kept moves, and will stop being readable.** For push-apn-relay, [Where each promise is kept](#where-each-promise-is-kept) points at its `TERMS.md`, which maps each promise to the file and test that keeps it. While the relay is in `push-relay/` here, anybody can read both. Once it moves to its own repository, which will be private, nobody outside can, and the promises are **no longer checkable by reading code**; what stays checkable here then is what this side sends: the contract, the requests, and that the sealing happens before they leave | Said now, and plainly, rather than left for somebody to discover at the move |
 | **The relay may be told a `scope`.** A sender may name one, a string of at most 64 letters, digits, `-` and `_`, used only as a counter key so that one party behind a sender cannot use up its cap. Our coordinator will send a tenant id there when tenants exist (CONTRACT-T, Round B), which is an identifier and not a name or an address. Today it sends none | Per-tenant caps on the one sender our coordinator is |
+| **A counter per app**, of all of its HTTPS senders together, beside each sender's own | Registering is open, so the per-sender caps alone could be multiplied by registering many senders |
+| **Counters for a window that has passed are deleted**, by the relay's own hourly sweep, not only overwritten | A scope is the sender's word, so without this one sender could fill storage with invented scopes |
 | **Our coordinator is a sender with no secret.** It reaches push-apn-relay through a Cloudflare service binding whose configuration names it, which only somebody who can deploy our coordinator can set. Every other coordinator is a sender with a secret, over HTTPS, as a fleet was | Both are ours, in one Cloudflare account |
 | **`fleet.thetech.network/relay/v1/push` and `/activity` are handed on, then gone.** A coordinator that registered there keeps posting there. The old relay keeps delivering it itself, as before, until the fleets' registrations, each an id, a secret's hash and two dates, have been copied to push-apn-relay by an import the owner runs (`scripts/relay-import.mjs`), and runs again just before the next step for any fleet registered in between. Then the owner switches the old relay's forwarding on, and it translates what is posted into push-apn-relay's contract and forwards it with the fleet's own Authorization, unread, until the old address is retired (CONTRACT-T §5). Proxied rather than redirected, because a redirect drops Authorization. So a self-hoster keeps `FLEETWRIGHT_RELAY_FLEET` and `FLEETWRIGHT_RELAY_SECRET` and changes only the address. The export the import reads gives only those hashes and dates, only to the owner's key, and closes itself an hour after it is opened. The old relay's own rows do not follow it, and a fleet that only sent notifications is forgotten there after 180 days unused | Moving the relay must not stop anybody's notifications without a word |
 | **A device token is not bound to a fleet, and now not to an app either, at the relay.** A sender for one app that names another app is refused by the relay, and a token of another app's under this app's topic is refused by Apple. [The section below](#a-device-token-is-not-bound-to-a-fleet) says the rest | The relay serves more than one app |
@@ -373,7 +380,7 @@ Written 7 October 2026, against everything above. Where a promise is kept, and
 how a coordinator uses them. The push relay's half of this section describes
 the relay that was in this repository until 10 December 2026, and is served
 until push-apn-relay is; [the next
-part](#since-10-december-2026-the-push-relay-in-a-private-repository) is what
+part](#since-10-december-2026-the-push-relay-is-push-apn-relay) is what
 replaces it.
 
 ### Where each promise is kept
@@ -420,28 +427,31 @@ replaces it.
   sign-ins. Registering is open, since there is nothing to sign in to, so its
   cap of 100 an hour is across everybody.
 
-### Since 10 December 2026: the push relay, in a private repository
+### Since 10 December 2026: the push relay is push-apn-relay
 
-push-apn-relay keeps the promises above in code nobody outside can read. What
-there is instead:
+push-apn-relay keeps the promises above in `push-relay/` of this repository
+for now, where anybody can read the code that keeps them. What there is:
 
 - **Its `TERMS.md`** names, for each promise in this document, the file and the
-  test in push-apn-relay that keeps it. It is in the private repository too.
-  Asking to see it is a fair request and the answer will be this document.
+  test in `push-relay/` that keeps it. When the relay moves to a private
+  repository of its own, that table and the code behind it move out of
+  sight, and this section says so then, dated.
 - **The same caps**: 600 notifications and 1,200 Live Activity updates an
   hour per sender, the same again per sender and scope, a higher pair for our
-  coordinator's one binding sender, and 100 new senders an hour across
-  everybody. A call over either cap is refused whole, with the cap and when it
+  coordinator's one binding sender, a ceiling on all of an app's HTTPS senders
+  together (12,000 notifications and 24,000 Live Activity updates an hour for
+  ours), and 100 new senders an hour across everybody. Counters whose hour has
+  passed are deleted. A call over either cap is refused whole, with the cap and when it
   resets.
 - **Observability is off** in its config and a test there holds it, as one
   here did. No KV, analytics, queue or AI binding: a new binding is a change to
   this document first.
-- **What is checkable here** is what is sent to it. `src/fleet/push.js` builds
+- **What stays checkable here after the move** is what is sent to it. `src/fleet/push.js` builds
   every provider payload and seals it before the request leaves (`relayItem`,
   `relayPusher`); `test/push-relay-contract.test.js` builds every request this
   repository can send, validates each against the published contract, and
-  writes them to `test/fixtures/push-apn-relay/v1/`, which push-apn-relay's CI
-  must accept. A sealed envelope in those requests is ciphertext the relay has
+  writes them to `test/fixtures/push-apn-relay/v1/`, which push-apn-relay's own
+  fixture check must accept. A sealed envelope in those requests is ciphertext the relay has
   no key to.
 - **The sign-in relay**, here, keeps a hash per fleet, a counter per window
   and nothing else, as before. Handing a push on keeps nothing there either
