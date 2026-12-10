@@ -5340,7 +5340,7 @@ export class CoordinatorCore {
     // an own child carries the list as `engines`, or none for Claude Code.
     if (spec.verb === 'start' && spec.spawnGrant && placement.host) {
       const run = this.#childEnginesOn(spec, placement.host);
-      if (run.ok === false) return this.#notSpawnable(spec, null, run.why === 'none');
+      if (run.ok === false) return this.#notSpawnable(spec, null, { noEngine: run.why === 'none', pinned: false });
       if (spec.params?.member !== undefined) spec = { ...spec, memberEngines: run.engines };
       else if (run.engines) spec = { ...spec, ownEngines: run.engines, params: { ...spec.params, engines: encodeEngines(run.engines) } };
       else {
