@@ -139,6 +139,23 @@ const says = (/** @type {string} */ engine) => ENGINES[/** @type {keyof typeof E
  */
 const PERSON_PREFIX = 'person.';
 const PERSON_RE = /^person\.[0-9a-f]{16}$/;
+/**
+ * What one member's sign-in to one engine is kept under, `<member>/<engine>`,
+ * or NULL FOR A NAME THAT IS NOT ONE: a member's id or a person's own tag
+ * (`person: false` refuses the tag), and an engine that is signed in on a
+ * machine. A name from outside is held to it before anything is looked up
+ * or written under it: a request (#answer), and a session's own word that
+ * its engine is not signed in (ended). What is reported is held to it too
+ * (report). Neither half can hold a `/`, so a key is one member and one engine.
+ *
+ * @param {unknown} member @param {unknown} engine @param {boolean} [person]
+ * @returns {string|null}
+ */
+function signinKey(member, engine, person = true) {
+  if (typeof member !== 'string' || typeof engine !== 'string') return null;
+  if (!(MEMBER_ID_RE.test(member) || (person && PERSON_RE.test(member))) || !SIGNIN_ENGINES.includes(engine)) return null;
+  return `${member}/${engine}`;
+}
 /** Whom a sentence names: a member by its id, and a person's own sign-in as "you", since only they may ask after it. */
 const shown = (/** @type {string} */ owner) => (owner.startsWith(PERSON_PREFIX) ? 'you' : owner);
 /** Whose, in a sentence: "debbie’s", or "your". */
@@ -312,8 +329,11 @@ export class EngineSignins {
    * @returns {boolean} whether it is on disk now
    */
   #record(key, change, volume = null) {
+    // OWED HOLDS NOTHING BUT CHANGES THIS PUT THERE, and one is still called
+    // only once it is seen to be a function: a key read back from the file
+    // (recover, report) is not held to signinKey, and reaches here and #entry.
     const before = this.owed.get(key);
-    const both = before ? (/** @type {Entry} */ e) => (before(e), change(e)) : change;
+    const both = typeof before === 'function' ? (/** @type {Entry} */ e) => (before(e), change(e)) : change;
     try {
       this.#write(key, both, volume);
       this.owed.delete(key);
@@ -381,7 +401,8 @@ export class EngineSignins {
     // from its member record.
     const self = ask?.member === '';
     const member = self && account && !memberOfAccount(account) ? `${PERSON_PREFIX}${ownerTag(account)}` : String(ask?.member ?? '');
-    if (!(MEMBER_ID_RE.test(member) || (self && PERSON_RE.test(member))) || !SIGNIN_ENGINES.includes(engine) || !SIGNIN_ACTIONS.includes(action) || !account) {
+    const key = signinKey(member, engine, self);
+    if (!key || !SIGNIN_ACTIONS.includes(action) || !account) {
       return { ok: false, error: { code: 'bad_params' }, text: 'An engine sign-in names a member or nobody, the account its sessions run as here, codex or opencode, and start, status, cancel or signout.' };
     }
     // An agent's account says which agent it is, and it must be this one: a
@@ -418,7 +439,6 @@ export class EngineSignins {
         text: `${box} does not run ${says(engine)}${off}. Until it does, ${says(engine)} is signed in on a machine that runs it.`,
       };
     }
-    const key = `${member}/${engine}`;
     // Before anything is asked of it: a code this box's clock says is over
     // is ended here, so that what follows waits for the home's answer (#overdue).
     this.#overdue(key);
@@ -526,7 +546,7 @@ export class EngineSignins {
   #entry(key) {
     const kept = this.#read()?.[key] ?? null;
     const owed = this.owed.get(key);
-    if (!owed) return kept;
+    if (typeof owed !== 'function') return kept;
     const [member, engine] = key.split('/');
     const entry = /** @type {Entry} */ (structuredClone(kept ?? { member, engine, signedIn: null, last: null, attempt: null }));
     owed(entry);
@@ -1217,8 +1237,9 @@ export class EngineSignins {
    * @returns {boolean} whether there was one to end
    */
   ended(member, engine) {
-    const key = `${String(member ?? '')}/${String(engine ?? '')}`;
-    if (!this.#entry(key)?.signedIn) return false;
+    // A name that is not one is no sign-in kept here, whatever the file holds under it (signinKey).
+    const key = signinKey(member, engine);
+    if (!key || !this.#entry(key)?.signedIn) return false;
     // Never thrown into the session's event that told it (sessions.js): a
     // record that cannot be written is owed, not a reason to drop the event.
     const at = this.now();
@@ -1254,7 +1275,7 @@ export class EngineSignins {
     // What is on disk, and what happened since that could not be put there.
     return [...new Set([...Object.keys(kept), ...this.owed.keys()])]
       .map((key) => /** @type {Entry} */ (this.#entry(key)))
-      .filter((e) => e && (MEMBER_ID_RE.test(String(e.member)) || PERSON_RE.test(String(e.member))) && SIGNIN_ENGINES.includes(String(e.engine)))
+      .filter((e) => e && signinKey(e.member, e.engine))
       .map((e) => ({
         ...(PERSON_RE.test(e.member) ? { owner: e.member } : { member: e.member }),
         engine: e.engine, state: e.last?.state ?? null, at: e.last?.at ?? null, since: e.signedIn?.since ?? null,
