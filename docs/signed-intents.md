@@ -141,11 +141,13 @@ browser's signing page are held to it.
 
 **A box checks against the fleet it pinned.** The coordinator tells a box at
 protocol 27 its fleet's id in a config frame, and the box keeps the first one
-it is told, as `FLEETWRIGHT_FLEET_ID` in `/etc/fleetwright-sidecar.env` (or in
-`fleet-id` beside its key where that file cannot be written). A later frame
-naming another fleet is refused, the box goes on checking against the one it
-pinned, and its health says `fleet_changed`; only an operator editing the
-pin changes it ([`sidecar.md`](./sidecar.md#which-fleet-it-is-in)). The box
+it is told, in `fleet-id` in the sidecar's state directory beside its key,
+never in `/etc`, which stays read-only to the sidecar. A later frame naming
+another fleet is refused, the box goes on checking against the one it
+pinned, and its health says `fleet_changed`; only its operator changes it,
+by setting `FLEETWRIGHT_FLEET_ID` in `/etc/fleetwright-sidecar.env` by hand,
+which wins over `fleet-id`, and restarting the sidecar
+([`sidecar.md`](./sidecar.md#which-fleet-it-is-in)). The box
 tries v2 with its own fleet, then v1, and counts which held in health
 (`signatures.v1`, `signatures.v2`), so an operator can see v1 still in use.
 For a grant the fleet tried is always the box's own, never the grant's, so a
@@ -155,11 +157,19 @@ alone.
 
 **A device signs v2 only where every box it can reach will check it.** Both
 phones read the fleet's id from `GET /api/me` (`fleet.id`, present only on a
-coordinator that holds several fleets) and sign v2 when the id is known and
-the box the intent names, or for a grant to all of them every box in the
-fleet, says it speaks 27 or above; otherwise v1, which every box takes. The
-browser's signing page reads the same through `/me` and signs v2 only for a
-box that has said 27. A device that signs v2 sends `fleet` beside `sig` on
+coordinator that holds several fleets) and sign an intent v2 when the id is
+known and the box it names says it speaks 27 or above; otherwise v1. A list
+of boxes read more than ten minutes ago is no answer, and nothing is signed
+for the fleet on it. **A grant to every box is made both ways while any box
+is older than 27**: v2 for the boxes that check the fleet, which refuse a v1
+grant to every box ([below](#what-a-pinned-box-takes-without-its-fleet)), and
+v1 for the older ones. A request carries at most two grants, so the second
+form is sent ahead of it to `POST /api/delegations`, and one permission can
+take two of the eight grants a person keeps. With every box at 27 or above it
+is made once, for the fleet. A tree's grant is made one way: a tree is bound
+to the one grant it was started with. No sentence a person reads changed for
+any of this. The browser's signing page reads the same through `/me` and
+signs v2 only for a box that has said 27. A device that signs v2 sends `fleet` beside `sig` on
 `POST /api/intent`, because the coordinator has no key list and compares
 bytes: it carries a signature made for this fleet to a box at 27 or above,
 sends one made for another fleet unsigned, and sends one made for this fleet
@@ -167,6 +177,54 @@ unsigned to a box below 27, which would rebuild the bytes without the fleet
 and call a genuine signature forged. A grant made for another fleet is not
 kept (`wrong_fleet`), and one made for this fleet is not carried to a box
 below 27.
+
+**The coordinator says why it will not carry a grant made for the fleet** to
+a box that cannot check it yet, and sends nothing:
+
+| code | when | what it says |
+|---|---|---|
+| `host_outdated` | the box speaks below 27 | that it is too old to read what the person allowed, and to update it |
+| `host_not_ready` | the box speaks 27 but has just connected and not yet been told its fleet | "… has just connected and has not yet been told which fleet it is in, so it cannot check what … allowed for this … here. Ask again in a moment. Nothing was sent." |
+| `fleet_mismatch` | the box says it is pinned to another fleet | "… says it belongs to another fleet, and only whoever runs it can change that, by changing the fleet it is pinned to on the box. Until then it cannot check what … allowed for this … here. Nothing was sent." |
+
+The same "says it belongs to another fleet" sentence is added after any other
+refusal from a box pinned elsewhere, since signing or allowing again will not
+change which fleet it is in. A session's start in a tree, under a grant made
+for the fleet, that finds no box to take it says "No machine that runs
+sessions in a container, speaks protocol 27 and has been told it is in this
+fleet takes sessions for … now, so nothing was started." (`no_machine`).
+
+### What a pinned box takes without its fleet
+
+**`FLEETWRIGHT_FLEET_SIGNATURES`**, in the box's own env file and nowhere the
+coordinator reaches, decides what a box pinned to a fleet takes that was
+signed without it (v1). The coordinator is what the fleet in the signature is
+there to keep honest, so it does not get a say.
+
+- `transition`, the default, takes a v1 signature, counted in health as
+  `signatures.v1`, and a v1 grant that names this box by name. It refuses a
+  v1 grant for every box (`*`): that names no box and no fleet, so it would
+  hold at a box of this name in any fleet its maker is in.
+- `required` takes only what names this box's fleet.
+
+Any other value stops the sidecar starting. A box pinned to no fleet, which
+is every box behind a coordinator that holds one, takes v1 as it always did
+whatever this says. Health shows the setting as `fleet.signatures`.
+
+**The refusal is `fleet_signature_required`**, in a sentence that names the
+setting and says to send or allow it again from an up-to-date app, and it is
+given only where a signature is what lets the request in: on a box that takes
+only signed requests from this person, and on any box for a start as a
+member, a start in a tree and an engine sign-in. Where the box would take the
+request unsigned anyway it gains nothing by refusing, so there it does what
+it does with any signature that does not hold: counts it, under
+`signatures.checked['fleet-required']`, logs it, and takes the request as
+unsigned.
+
+**Moving a box to `required`**: update both apps to the release that signs
+for the fleet, watch each box's `signatures.v1` in health until it stays at
+0, set `FLEETWRIGHT_FLEET_SIGNATURES=required` in
+`/etc/fleetwright-sidecar.env`, and restart the sidecar.
 
 What this does not change is the trust root: the minter still says whose keys
 are real, and the operator of a coordinator that holds several fleets runs the
@@ -692,6 +750,11 @@ refused before it is kept. It is carried only with a request the fleet
 makes for its own tree, and then it is the only grant carried: never with
 anything else a person asks, and a request for the tree never under an MCP
 client's grant ([session-trees.md](./session-trees.md), "The grant").
+
+**Whether a grant was made for the fleet is kept the same way.** One made
+each way for the same thing are two grants, side by side, and a box that can
+check the fleet is carried the one made for it ahead of the one made
+without; a box that cannot is never carried the first.
 
 **Whether a grant names members is part of what it covers; which ones is
 not.** A grant that names members and one that names nobody are two grants,

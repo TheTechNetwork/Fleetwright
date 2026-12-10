@@ -31,10 +31,16 @@ when that version is cut.
   called `pi` in one fleet does not run on a machine called `pi` in
   another. The phone does this only where every machine it reaches has the
   update, and signs as before otherwise, so nothing is refused while some
-  are behind. A machine keeps the first fleet it is told, in
-  `/etc/fleetwright-sidecar.env`, and refuses a different one, saying
-  `fleet_changed`. To move a machine to another fleet, remove that line and
-  restart it after joining the new one.
+  are behind. A machine keeps the first fleet it is told, in `fleet-id`
+  beside its key, and refuses a different one, saying `fleet_changed`; it
+  never writes to `/etc`. To move a machine to another fleet, join the new
+  one, set `FLEETWRIGHT_FLEET_ID` to that fleet's id in
+  `/etc/fleetwright-sidecar.env`, and restart it. A machine in a fleet
+  does not take a delegation to every machine unless it was made for its
+  fleet, so while any machine is behind both apps make such a delegation
+  twice, once for the fleet and once as before. Once your phones are updated and a machine's health
+  shows `signatures.v1` staying at 0, `FLEETWRIGHT_FLEET_SIGNATURES=required`
+  in the same file makes it take only what names its fleet.
 
 - **A fleet's admins can read who may sign in to it.** `GET /api/settings`
   answers the allowlist and the fleet's name, and says they come from the

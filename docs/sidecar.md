@@ -173,7 +173,7 @@ node bin/fleetwright-sidecar doctor       # check this box can drive its fleetwr
 node bin/fleetwright-sidecar              # run
 ```
 
-Every setting is in `src/fleet/host/config.js`. Six are worth calling out:
+Every setting is in `src/fleet/host/config.js`. Seven are worth calling out:
 
 - **`FLEETWRIGHT_COORDINATOR_URL` is required.** §5: the agent pins the origin
   it will talk to. A transport that will talk to whoever answers is the same
@@ -195,6 +195,16 @@ Every setting is in `src/fleet/host/config.js`. Six are worth calling out:
   says how many unsigned and delegated intents the box has had, which is what
   turning it on would refuse. A value that is none of the three stops the
   sidecar starting rather than being read as `off`.
+- **`FLEETWRIGHT_FLEET_SIGNATURES` decides what a box pinned to a fleet takes
+  that was signed without it** ([`signed-intents.md`](signed-intents.md#what-a-pinned-box-takes-without-its-fleet)).
+  `transition`, the default, takes such a signature, counted in health as
+  `signatures.v1`, and such a grant when it names this box, and refuses one
+  for every box. `required` takes only what names the box's fleet: set it
+  once both apps are updated and `signatures.v1` has stayed at 0, then
+  restart the sidecar. Any other value stops the sidecar starting. A box
+  pinned to no fleet takes what it always took. `FLEETWRIGHT_FLEET_ID`, the
+  fleet a box is in, is set here by hand only to move a box
+  ([below](#which-fleet-it-is-in)).
 - **`FLEETWRIGHT_ADMINS` names the first admins this box pins**
   ([`signed-intents.md`](signed-intents.md#pinned-admins)), by fleet address,
   comma-separated: the people it takes reboot, `upgrade apply` or `held`, update, a new
@@ -394,43 +404,56 @@ The box learns that fleet from the coordinator, once, and keeps it.
 
 **The first fleet it is told is pinned.** After the box's first report says 27
 or above, a coordinator holding several fleets sends a config frame naming the
-fleet's id. The sidecar writes it to `/etc/fleetwright-sidecar.env` as
+fleet's id. The sidecar writes it to `fleet-id` in its own state directory,
+beside its key (`/var/lib/fleetwright-sidecar/` on a packaged box). Where that
+cannot be written it is held in memory, and a restart takes the next fleet it
+is told.
+
+**`/etc` stays read-only to the sidecar**, its own env file included. That file
+holds `FLEETWRIGHT_REQUIRE_SIGNED` and `FLEETWRIGHT_ADMINS`, which exist so
+that nothing reaching the sidecar can choose them, and a sidecar that could
+rewrite the file could be talked out of them. So the sidecar reads that file
+and never writes it, and the pin lives in the state directory.
+
+**A coordinator that names another fleet later is refused.** The connection is
+kept, signatures are still checked against the pinned fleet, and health's
+`fleet` block gains `refused`, with the code `fleet_changed`, until somebody
+looks. A coordinator could otherwise move a box into another fleet and have it
+take that fleet's signatures, which is what the id is there to stop.
+
+**Moving a box to another fleet is therefore an operator's edit.** Enrol it at
+the other fleet's address with a pin minted there, set its id in
+`/etc/fleetwright-sidecar.env` by hand,
 
 ```
 FLEETWRIGHT_FLEET_ID=k3v9q2m7x4t8w1p6r5zc
 ```
 
-appending the line and never replacing one already there; its unit opens that
-one file for writing (`ReadWritePaths=`). Where the file cannot be written (a
-unit from before this, a Mac whose `/etc` the account does not own, a runner
-with no file), the pin goes in `fleet-id` in the sidecar's state directory,
-beside its key; where neither can be, it is held in memory and a restart takes
-the next fleet it is told. `config.js` reads the line at the next start and
-refuses to start on a value that is not a fleet's id. The installer leaves an
-existing env file as it is, so an upgrade keeps it.
+and restart the sidecar. That line wins over `fleet-id`, whatever it says, and
+pins a box before any coordinator has said too. The fleet's id is `fleet.id`
+in `GET /api/me` at the new fleet's address. Removing the line goes back to
+`fleet-id`; removing both, the box takes the next fleet it is told. A value
+that is not a fleet's id stops the sidecar starting. The installer leaves an
+existing env file as it is, so an upgrade keeps the line. Leave the box pinned
+to the old fleet and it stays connected to the new one, refuses its id, and
+goes on checking every signature against the old one, so nothing signed in
+the new fleet as v2 runs there.
 
-**A coordinator that names another fleet later is refused.** The connection is
-kept, signatures are still checked against the pinned fleet, and health's
-`fleet` block (`{ id, pinnedIn }`) gains `refused`, with the code
-`fleet_changed`, until somebody looks. A coordinator could otherwise move a box
-into another fleet and have it take that fleet's signatures, which is what the
-id is there to stop.
-
-**Moving a box to another fleet is therefore an operator's edit.** Enrol it at
-the other fleet's address with a pin minted there, remove the
-`FLEETWRIGHT_FLEET_ID` line (and `fleet-id`, if health names it as where the
-pin is), and restart the sidecar; it pins the next fleet it is told. Leave the
-line and the box stays connected to the new fleet, refuses its id, and goes on
-checking every signature against the old one, so nothing signed in the new
-fleet as v2 runs there.
-
-Health's `signatures` block counts how many held as `v1` and as `v2`, so an
-operator can see when phones still signing without the fleet are in use. A
-box behind a coordinator that holds one fleet, as every fork does, is told no
-fleet, pins nothing, writes nothing and checks v1 alone.
+Health's `fleet` block is `{ id, pinnedIn, signatures }`. `pinnedIn` says where
+the pin is in a word, `env`, `state` or `memory`, never a path: every member
+of the fleet reads health, and how a box lays out its disk is its operator's
+to read in its log. `signatures` is `FLEETWRIGHT_FLEET_SIGNATURES`. The
+`signatures` block counts how many held as `v1` and as `v2`, so an operator
+can see when phones still signing without the fleet are in use. A box behind
+a coordinator that holds one fleet, as every fork does, is told no fleet,
+pins nothing, writes nothing and checks v1 alone.
 
 A runner told a fleet binds its id into the audience of its GitHub job token
-(`bindingFor`), so the minter checks that fleet's owner list and no other.
+(`bindingFor`), so the minter checks that fleet's owner list and no other. A
+box that holds the GitHub App key checks a bound token against its own fleet,
+and also takes one bound to no fleet, which it cannot tell apart from a
+runner of the legacy fleet or one never told a fleet
+([`tenancy.md`](./tenancy.md#where-it-stops) has the gap and what still holds).
 
 ## A session asking the fleet
 

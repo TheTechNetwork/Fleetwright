@@ -310,12 +310,13 @@ serves, mints a pin, enrols a real host with `fleetwright-sidecar enrol`,
 restarts the container, and shows the host is still known and a pin minted
 before the restart still spends after it. So the build, the boot, signing in,
 pin minting, enrolment and the state on `/data` are proven on every commit, under docker in CI and podman where it was first run.
-It has **not** carried a real host's socket for a week. Three Cloudflare
+It has **not** carried a real host's socket for a week. Four Cloudflare
 bindings have no counterpart here and are absent rather than emulated:
 
 | binding | on Cloudflare | here |
 |---|---|---|
 | `SIGNIN_RATE_LIMIT` | ten sign-ins a minute per address | unmetered — `worker.js` guards every use; rate-limit at your proxy |
+| `DIRECTORY_RATE_LIMIT` | in tenant mode only: sixty lookups a minute per address of fleets this coordinator has not looked up lately, spent before the directory is asked; past it, a 429 saying "Too many requests from this address for fleets this coordinator has not looked up lately" | unmetered, guarded the same way: a container in tenant mode asks its directory about every name it is sent, so rate-limit at your proxy |
 | `EMAIL` | invitations are sent | an invite says no mailer is configured, and carries no email |
 | Sentry | reports to the project's DSN | silent unless you set `SENTRY_DSN` |
 
@@ -625,17 +626,36 @@ Three more are read only in tenant mode:
 | `FLEETWRIGHT_AUTH_HOST` | `[vars]` | the one host every fleet's GitHub, Cloudflare and browser sign-ins come back through, `auth.<domain>`. Unset, each fleet uses its own callbacks. Ours is not set yet: it waits for the providers to list the address |
 | `FLEETWRIGHT_INVITE_FROM` | `[vars]`, as before | still one address for the deployment; each invitation names its own fleet and address |
 
+**And one binding, `DIRECTORY_RATE_LIMIT`, spent only in tenant mode.** One
+directory object answers every lookup of a fleet by its address, so asking
+it about a name this isolate has not looked up lately costs the address
+that sent the request one of sixty a minute, spent before the directory is
+asked. A flood of made-up names runs out there and stops reaching the
+directory; the answer is a 429, "Too many requests from this address for
+fleets this coordinator has not looked up lately", because whether the name
+is a fleet was never found out. Sixty rather than sign-in's ten, because
+people spend it too, the first time an isolate serves each fleet they use,
+and one address can be a whole office. Both configs declare it, and the
+container runs without it ([above](#in-a-container-the-same-worker-on-a-box-you-own)).
+
 **The routes for the domain are not committed.** At deploy, the workflow asks
 Cloudflare whether the zone is in the account and active, and only then adds,
 in copies of the configs, `*.<domain>/*` and `ops.<domain>/*` for the
 coordinator, the minter's key path on every fleet's address,
 `demo.<domain>/*`, and `auth.<domain>/*` when the relay's Worker is deployed.
-Without the zone each Worker gets the routes it always had, with a notice. The
-zone also needs a proxied wildcard DNS record, `*` `AAAA` `100::`, which the
-deploy cannot make; ours was made by hand on 10 December 2026. After deploy, a
-check fetches `/.well-known/fleetwright-minter` on the legacy host and, with
-the zone, on the legacy fleet's own address under it, and fails the job unless
-both answer the minter's key.
+Without the zone each Worker gets the routes it always had, with a notice.
+Each question about the zone gives up after 20 seconds and is read as no
+zone, so a hung connection cannot hold the deploy until the job's own
+timeout. The zone also needs a proxied wildcard DNS record, `*` `AAAA`
+`100::`, which the deploy cannot make; ours was made by hand on 10 December
+2026. After deploy, a check fetches `/.well-known/fleetwright-minter` on the
+legacy host and, with the zone, on the legacy fleet's own address under it,
+and fails the job unless both answer the minter's key. With the zone active
+and no legacy fleet named there is no address to ask, and that fails the job
+too rather than passing with the routes unchecked. `www.<domain>` has no route
+of its own yet: it falls under the coordinator's wildcard, which answers it
+404, and the check says so in a notice until its redirect to the apex is added
+in Round C.
 
 **Switching on is a deploy, and so is switching back.** Ours switches when
 the deploy carrying the four lines runs, a go-ahead of the owner's: the
@@ -646,6 +666,17 @@ admins change both under People on a phone. Take `GET /api/tenant/export`
 first, with an admin's credential, and keep it off Cloudflare. To roll back,
 delete the four lines and deploy: single mode, the same object, which serves
 a request with no fleet header and reads the environment again.
+
+**The fleet's copy and the deployment's settings are never synced**, either
+way. In tenant mode the fleet's own allowlist and name are read, so a change
+to `FLEETWRIGHT_AUTH_ALLOW` or `FLEETWRIGHT_NAME` after the copy was made is
+not seen. Switched off, the environment is read again, so a change the
+fleet's admins made under People is not seen; switched on again, the fleet's
+copy is read once more, with their change in it. Syncing would make one of
+two people's edits vanish without a word. Instead, when the two differ, the
+fleet's object says once in the log which settings differ and which copy it
+is reading. Before rolling back, put any change made under People into the
+deployment's settings too, or the rollback undoes it for as long as it lasts.
 
 What tenant mode does, and what it does not yet do, is [`tenancy.md`](./tenancy.md).
 

@@ -88,6 +88,7 @@ Every refusal is an answer with a `why`, so a host can tell them apart.
 | per host | 20 an hour | `ratelimited` |
 | the day's budget | `DECIDE_NEURONS_PER_DAY`, default 8,000, clamped to 100,000 | `budget` |
 | the platform rate limit | 30 a minute, namespace 1003, kept by Cloudflare, and only asked once the three walls above allow the call | `ratelimited` |
+| the deployment's ceiling | on a coordinator that holds several fleets only: `DECIDE_NEURONS_PER_DAY` for every fleet together, kept by the directory of fleets, and asked only once this fleet's own walls have taken the call. A refusal gives this fleet's charge back at once, and a ceiling that cannot be asked is a no | `ceiling` |
 | the call | one, 8-second timeout, no retry | `error` |
 
 The gate refuses and never cleans. A refusal is logged as
@@ -107,7 +108,12 @@ DO value at their widest (`test/do-key-bounds.test.js`).
 questions themselves cost about 400 input tokens, so a 166-byte pane billed 423
 tokens in the first harness run. A call that never comes back stays charged.
 The day turns over at 00:00 UTC, with Cloudflare's free allowance. At 80% of the
-budget the coordinator logs one warning a day.
+budget the coordinator logs one warning a day. A correction applies to the
+UTC day the call was charged on and no other. One that arrives after
+midnight, a call that came back late or was given back late, is about a day
+that is over and changes nothing, in the fleet's own sum or the
+deployment's: yesterday's spend is not given back out of today's, and a late
+correction upward does not spend today's on yesterday's call.
 
 The masked state is dropped after the call. The coordinator keeps counters and
 nothing else.

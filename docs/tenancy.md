@@ -42,7 +42,9 @@ everything around it:
    sentence was written. A box set to `FLEETWRIGHT_REQUIRE_SIGNED=signers` (the
    default) or `all` refuses an intent no listed key signed, and from protocol
    27 the signature names the fleet as well as the box. Boxes in a tenant's
-   fleet should pin their own admins and run `all`.
+   fleet should pin their own admins, run `all`, and, once no phone signs
+   without the fleet, take only what names it
+   (`FLEETWRIGHT_FLEET_SIGNATURES=required`, [below](#how-each-client-finds-its-fleet)).
 3. **A fleet is a Durable Object of its own**, not rows in a shared one
    filtered by a key. The code inside it has no tenant parameter to forget.
 4. **The operator has no way into a fleet's contents.** Round B gives the
@@ -93,7 +95,7 @@ One setting decides which a coordinator is.
 | Which fleet | one object, `idFromName('fleet')`, no directory | the directory row the request's address names |
 | An address that names no fleet | not asked: there is one fleet | a plain 404 with `cache-control: no-store`, the same bytes for a reserved label, an unknown slug, two labels, a port, punycode, another domain, and a suspended or deleted fleet |
 | Who may sign in, and the fleet's name | `FLEETWRIGHT_AUTH_ALLOW` and `FLEETWRIGHT_NAME`, read from the environment; `PUT /api/settings/*` answers 409 naming the setting to change | kept in the fleet's own object and changed by its admins (`GET /api/settings`, `PUT /api/settings/allow`, `PUT /api/settings/name`; on both phones under People, "Who may sign in" and "This fleet's name") |
-| Rate limits | keyed `single:<kind>:<part>` | keyed by the fleet's id first, so one fleet can spend only its own; an address that names no fleet spends a bucket of its own |
+| Rate limits | keyed `single:<kind>:<part>` | keyed by the fleet's id first, so one fleet can spend only its own; an address that names no fleet spends a bucket of its own. Asking the directory about a name this isolate has not looked up lately spends `DIRECTORY_RATE_LIMIT` first, sixty a minute per address, and past it the answer is a 429 rather than a 404, because whether the name is a fleet was never asked |
 | Push through push-apn-relay | no `scope`, byte for byte as before | `scope` is the fleet's id, so the relay counts each fleet's share apart |
 | `GET /api/me` | no `fleet` | `fleet: { id, slug, origin }` |
 | Config frame to a box at protocol 27 | names no fleet | names the fleet's id, which the box pins |
@@ -109,6 +111,14 @@ and People on a phone is where its allowlist changes. **To roll back**, delete
 the four lines and deploy. The object serves a request that carries no fleet
 header, which is what single mode sends, and goes back to reading the
 environment.
+
+**The two copies are never synced.** Tenant mode reads the fleet's copy, so
+an edit to `FLEETWRIGHT_AUTH_ALLOW` or `FLEETWRIGHT_NAME` after the copy is
+not seen. Rolled back, the coordinator reads the environment, so an edit an
+admin made under People is not seen. Switched on again, it reads the fleet's
+copy, admin's edit included. When the two differ the fleet's object logs once
+which settings differ and which copy it is reading, so an edit that seems to
+have vanished has a line saying where it went.
 
 ## The legacy host
 
@@ -140,27 +150,44 @@ refusal, not a read of the wrong fleet.
 its key is known only to that fleet's object. From protocol 27 the
 coordinator also tells it the fleet's id, in a config frame of its own sent
 after the box's first report says 27 or above. The box **pins** the first id
-it is told, as `FLEETWRIGHT_FLEET_ID` in that same file, or in `fleet-id`
-beside its key where the file cannot be written, and checks every signature
-against it. A coordinator that later names another fleet is refused: the
-connection stays, signatures are still checked against the pinned fleet, and
-health says `fleet_changed`. **Moving a box to another fleet is therefore an
-operator's edit**: enrol it at the new fleet's address with a pin from there,
-remove the `FLEETWRIGHT_FLEET_ID` line (and `fleet-id`, if health names it),
-and restart the sidecar. [`sidecar.md`](./sidecar.md#which-fleet-it-is-in) has
-the details. Behind a coordinator in single mode no frame names a fleet and
-nothing is pinned.
+it is told, in `fleet-id` in the sidecar's own state directory beside its key,
+and checks every signature against it. The sidecar never writes to `/etc`,
+which its unit keeps read-only to it: the env file holds
+`FLEETWRIGHT_REQUIRE_SIGNED` and `FLEETWRIGHT_ADMINS`, which exist so that
+nothing reaching the sidecar can choose them. A coordinator that later names
+another fleet is refused: the connection stays, signatures are still checked
+against the pinned fleet, and health says `fleet_changed`. **Moving a box to
+another fleet is therefore an operator's edit**: enrol it at the new fleet's
+address with a pin from there, set `FLEETWRIGHT_FLEET_ID` to that fleet's id
+in `/etc/fleetwright-sidecar.env` by hand, and restart the sidecar. That line
+wins over `fleet-id`. Health's `fleet.pinnedIn` says where the pin is in a
+word: `env`, `state`, or `memory` where `fleet-id` could not be written.
+[`sidecar.md`](./sidecar.md#which-fleet-it-is-in) has the details. Behind a
+coordinator in single mode no frame names a fleet and nothing is pinned.
+
+**What a pinned box takes that was signed without the fleet** is the box's
+own setting, `FLEETWRIGHT_FLEET_SIGNATURES` in that same file, never the
+coordinator's. `transition`, the default, takes a signature made without the
+fleet (v1) and a v1 grant that names the box, and refuses a v1 grant for
+every box (`*`), which names no box and no fleet and so would hold at a box
+of the same name in any fleet its maker is in. `required` takes only what
+names the box's fleet. [`signed-intents.md`](./signed-intents.md#what-a-pinned-box-takes-without-its-fleet)
+has the refusal and the steps to `required`.
 
 **A phone** is the address it signed in at. It reads the fleet's id from
 `GET /api/me` and keeps it in memory, by address, for ten minutes; nothing is
-kept across launches. It signs the fleet's id into an intent or a grant (v2)
-only when the id is known and every box the signature can reach says it speaks
-27 or above: the one box an intent names, or every box in the fleet for a
-grant to all of them. Otherwise it signs exactly what it signed before (v1),
-which every box takes. Admins see who may sign in and the fleet's name under
-People; a change is offered only where the fleet keeps them itself, and a
-coordinator in single mode is shown as naming the two settings where it is
-deployed.
+kept across launches, and a list of boxes read more than ten minutes ago is
+no answer, so nothing is signed for the fleet on it. It signs the fleet's id
+into an intent (v2) only when the id is known and the one box the intent
+names says it speaks 27 or above; otherwise it signs exactly what it signed
+before (v1). A grant to every box is made for the fleet when every box says
+27 or above, and both ways while any box is older: with the fleet for the
+boxes that check it, without for the rest. The extra one goes to
+`POST /api/delegations` first, because a request carries at most two grants,
+so one permission given on a phone can take two of the eight grants a person
+keeps. Admins see who may sign in and the fleet's name under People; a
+change is offered only where the fleet keeps them itself, and a coordinator
+in single mode is shown as naming the two settings where it is deployed.
 
 **An MCP client** is the URL it was added with, `https://<address>/mcp`. The
 discovery documents and the sign-in page come from that fleet, and the access
@@ -192,6 +219,14 @@ sign-in on a fleet under `fltwrt.com` opens `/signin` on the auth host, the
 one registered JavaScript origin, which hands the ID token back only to a
 window on that fleet's own address. [`github-app.md`](./github-app.md) and
 [`mcp.md`](./mcp.md) say what each provider has to list.
+
+A sign-in in flight when the auth host is switched on or off still finishes.
+One started before it was on comes back to the fleet's own callback, as it
+was authorized. A phone's or the signing page's started through it before it
+was off also comes back to the fleet's own callback, with no route there to
+read the state by; the marker in front (`d.`, `s.`) is read either way, so it
+is still that phone's or that page's, and each checks it against the state it
+made.
 
 ## What keeps two fleets apart
 
@@ -249,6 +284,16 @@ What would make it stronger, none of it built:
   any other fleet has no row until the operator's control plane can write
   one, which Round B does not build. Its runners reach public code, or its
   own boxes if one holds the key.
+- **A box that mints cannot tell which fleet a runner was told.** A runner
+  at protocol 27 binds its fleet's id into its job token's audience, and a
+  box that holds the GitHub App key checks that binding against the fleet it
+  is pinned to. It also takes a job token bound to no fleet, as every runner
+  from before 27 sends, because it cannot tell whether its own fleet is the
+  legacy one or whether the runner was ever told a fleet. A runner of another
+  fleet that sends no binding is therefore not refused for that. What still
+  holds: the box mints only for the GitHub account that started the job, only
+  where the connection that person has on the box can read the repository,
+  and only within the box's own owner list. A known gap.
 - **A person's vault is theirs, not a fleet's.** It follows the person, and a
   box is given anything from it only after that person approved that box's
   key, so being in two fleets lets neither fleet's boxes see the other's.
@@ -261,7 +306,9 @@ What would make it stronger, none of it built:
   coordinator's fleets with the relay's change in #2006.
 - **Cloudflare's allowances are shared**: the Workers plan, Durable Object
   requests and the Workers AI daily allowance are per account, which is why
-  the decision model's budgets sum to one ceiling.
+  the decision model's budgets sum to one ceiling. It is asked only after a
+  fleet's own limits have taken a call, so a fleet over its own never spends
+  the others' ([`decide.md`](./decide.md#the-coordinators-walls-in-order)).
 - **Every deploy evicts every fleet's object**, one per fleet now, as it
   always evicted the one.
 
@@ -279,11 +326,30 @@ mode only, and unreachable until that name has DNS:
 | `GET /ops/tenants` | each fleet's slug, status, when it was made and last asked anything, and how many machines and phones it has, read from the directory. It never opens a fleet |
 | `POST /ops/tenants/<slug>/recovery-admin` | on a fleet's own request, names the person whose next verified sign-in makes them its admin. The fleet's object writes it to its own operator audit (`opaudit:` rows) and tells its admins' phones. It grants the operator nothing |
 
+**A recovery admin is for a fleet that has lost its admins.** For a fleet that
+has never had one, the fleet refuses with a 409, `never_had_admin`: "This
+fleet has never had an admin: it is waiting for the first admin it was made
+with to sign in. A recovery admin is for a fleet that has lost its admins."
+Otherwise the person named may sign in beside the fleet's founder, never in
+the founder's place. Their first verified sign-in makes them admin, recorded
+as `admin.recovered`; the name is then cleared, and their address goes onto
+the fleet's own allowlist, where its admins can see it and take it off. Naming
+somebody who is already an admin changes nothing and says so.
+
+**"On a fleet's own request" is the operator's word for now.** Nothing in the
+product lets a tenant ask, or grant the operator anything; that is Round D.
+Until then the request reaches the operator some other way, and what the
+fleet has is the audit row and the notice to its admins.
+
 **Signing in is the only way in.** The operator presents an Apple or Google ID
 token on every request, verified as a fleet's sign-in is, for an address on
 `FLEETWRIGHT_OPERATORS`; nothing is issued for it, for the reason there is no
-admin token. The same paths at a fleet's address are not found, whoever asks,
-and the rest of the ops host answers what an address naming no fleet does.
+admin token. **Each ID token is good for one request.** The directory keeps
+a hash of every one used until it would have expired, so a token seen once
+cannot be the operator for the rest of its hour; a reused one is a 401,
+`token_reused`, "That sign-in token has already been used. Sign in again.",
+and every request needs a fresh sign-in. The same paths at a fleet's address
+are not found, whoever asks, and the rest of the ops host answers what an address naming no fleet does.
 These routes are not in `openapi.json`, whose every route is run against a
 fleet's address.
 

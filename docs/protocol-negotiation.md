@@ -160,7 +160,9 @@ the browser's signing page sign v2 only when `GET /api/me` named the fleet and
 every box the signature can reach has reported 27 or above, which
 `GET /api/hosts` and `GET /api/hosts/enrolled` carry as each box's
 `protocol`, null before it has reported; a box that has not said counts as
-older. A coordinator that holds one fleet names none, so against it nothing
+older. A phone's grant to every box is the exception: while any box is older
+it is made both ways, v2 for the boxes at 27 and v1 for the rest, because a
+box at 27 pinned to a fleet takes no v1 grant to every box. A coordinator that holds one fleet names none, so against it nothing
 at 27 changes what anybody signs or checks
 ([`signed-intents.md`](./signed-intents.md#the-fleet-in-the-signature-from-protocol-27)).
 

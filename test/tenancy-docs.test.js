@@ -16,6 +16,13 @@
 // coordinator-deploy.md and the changelog, which is the one place a
 // self-hoster still needs the name, to delete it. And the note itself must be
 // there, or deleting every mention would pass.
+//
+// AND ONE TABLE A SELF-HOSTER DECIDES BY. coordinator-deploy.md lists the
+// Cloudflare bindings the container runs without, and what each absence costs
+// there. Round B added DIRECTORY_RATE_LIMIT to the configs and not to that
+// table, so a reader choosing the container was told sign-in was the only
+// thing left unmetered. The list is read from the fork-safe config, which is
+// the one a container mirrors, so a binding added there without a row fails.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -80,4 +87,17 @@ test('the deprecation note is where a self-hoster looks, and says what to do', (
   assert.ok(note, 'docs/coordinator-deploy.md no longer carries the deprecation note');
   assert.match(note, /wrangler secret delete FLEETWRIGHT_API_TOKEN/, 'the note no longer says how to delete it');
   assert.match(note, /FLEETWRIGHT_FIRST_ADMIN/, 'the note no longer says how an admin is recovered');
+});
+
+test('every binding the container runs without has a row saying what that costs', () => {
+  const config = readFileSync(path.join(ROOT, 'worker/wrangler.toml'), 'utf8');
+  const absent = [...config.matchAll(/^\[\[(?:ratelimits|send_email)\]\]\s*\nname\s*=\s*"([A-Z_]+)"/gm)].map((m) => m[1]);
+  // Named, so a config this regex stopped reading cannot pass with nothing to check.
+  assert.ok(absent.includes('SIGNIN_RATE_LIMIT') && absent.includes('EMAIL'), `read no bindings from worker/wrangler.toml: ${absent.join(', ')}`);
+  const deploy = readFileSync(path.join(ROOT, 'docs/coordinator-deploy.md'), 'utf8');
+  const section = deploy.split(/^## /m).find((s) => s.startsWith('In a container'));
+  assert.ok(section, 'docs/coordinator-deploy.md has no section on the container');
+  const rows = new Set([...section.matchAll(/^\| `([A-Z_]+)` \|/gm)].map((m) => m[1]));
+  const missing = absent.filter((name) => !rows.has(name));
+  assert.deepEqual(missing, [], `the container runs without these, and its table in docs/coordinator-deploy.md does not say so:\n${missing.join('\n')}`);
 });
