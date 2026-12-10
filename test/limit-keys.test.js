@@ -61,10 +61,11 @@ test('every rate limit under worker/src is keyed by limitKey, with the demo Work
       keyed.push(file);
     }
   }
+  // Fewer would mean the scan stopped finding them, not that they went.
   // The Worker's anonymous POSTs, all spent in the one call; the bucket for
-  // addresses that name no fleet (L10); and the decision model. Fewer would
-  // mean the scan stopped finding them, not that they went.
-  assert.deepEqual(keyed.sort(), ['fleet-do.js', 'limit-key.js', 'limit-key.js']);
+  // addresses that name no fleet (L10); the directory's lookups; and the
+  // decision model.
+  assert.deepEqual(keyed.sort(), ['fleet-do.js', 'limit-key.js', 'limit-key.js', 'limit-key.js']);
 });
 
 test('a key with no fleet is refused, never quietly the shared bucket', () => {
@@ -205,5 +206,74 @@ test('L10: an address sending names that are no fleet spends a bucket of its own
   // by that fleet's id, untouched by the flood.
   assert.equal((await at('fleet.example', '/api/session', 'POST')).status, 200, 'the flood spent this address\'s sign-ins to its own fleet');
   const id = rows.get('row:bbb').id;
-  assert.deepEqual([...limit.spent.keys()].sort(), [`${id}:signin:203.0.113.7`, 'none:host:203.0.113.7']);
+  // Both sides sorted: the id is random, and sorts before `none` about half
+  // the time, which made this fail on about one run in three.
+  assert.deepEqual([...limit.spent.keys()].sort(), [`${id}:signin:203.0.113.7`, 'none:host:203.0.113.7'].sort());
+});
+
+test('L10: a flood of made-up names runs out its own lookups before the directory is asked, and never evicts a real fleet', async () => {
+  // There is one directory object for the deployment. The no-fleet bucket
+  // above is spent only once the directory has said a name is nobody's, so
+  // it cannot protect the directory: an address that had run it out still had
+  // the directory asked about every new name it sent. And the Worker's copy of
+  // the rows was one map, cleared whole at a thousand entries, so the same
+  // flood emptied real fleets' rows out of it too.
+  const n = allowance('DIRECTORY_RATE_LIMIT');
+  assert.ok(n > allowance('SIGNIN_RATE_LIMIT'), 'a lookup allowance no larger than sign-in\'s would refuse an office its own fleets');
+  const { Tenants } = await import('../worker/src/tenants-do.js');
+  const TENANT_MODE = {
+    FLEETWRIGHT_TENANT_DOMAIN: 'fltwrt.com',
+    FLEETWRIGHT_LEGACY_HOST: 'fleet.example',
+    FLEETWRIGHT_LEGACY_TENANT: 'bbb',
+    FLEETWRIGHT_LEGACY_OBJECT: 'fleet',
+  };
+  /** A deployment of its own, so no other test's copy of a row is read; with the directory counting what it is asked. */
+  const deployment = async (/** @type {Record<string, any>} */ limits) => {
+    /** @type {Map<string, any>} */
+    const rows = new Map();
+    const tenants = new Tenants(/** @type {any} */ ({
+      storage: { get: async (/** @type {string} */ k) => rows.get(k), put: async (/** @type {string} */ k, /** @type {any} */ v) => void rows.set(k, v) },
+      blockConcurrencyWhile: (/** @type {() => Promise<any>} */ fn) => fn(),
+    }), TENANT_MODE);
+    await new Promise((r) => setImmediate(r));
+    const asked = { n: 0 };
+    const c = coordinator(binding(1e9));
+    const env = {
+      ...c.env,
+      ...TENANT_MODE,
+      ...limits,
+      TENANTS: { idFromName: (/** @type {string} */ x) => x, get: () => ({ fetch: (/** @type {string} */ u, /** @type {RequestInit} */ i) => (asked.n++, tenants.fetch(new Request(u, i))) }) },
+    };
+    const at = (/** @type {string} */ host, address = '203.0.113.7') =>
+      worker.fetch(new Request(`https://${host}/healthz`, { headers: { 'cf-connecting-ip': address } }), /** @type {any} */ (env));
+    return { asked, at };
+  };
+
+  // ONE ADDRESS, A THOUSAND NAMES: the directory is asked its n times, and then
+  // not at all; the rest are told to come back, not that no fleet is there.
+  const one = await deployment({ DIRECTORY_RATE_LIMIT: binding(n) });
+  assert.equal((await one.at('fleet.example')).status, 200);
+  const before = one.asked.n;
+  /** @type {Map<number, number>} */
+  const statuses = new Map();
+  for (let i = 0; i < 1000; i++) {
+    const { status } = await one.at(`made-up-${i}.fltwrt.com`);
+    statuses.set(status, (statuses.get(status) || 0) + 1);
+  }
+  // One of its n went on looking up the fleet it uses, a moment ago.
+  assert.equal(one.asked.n - before, n - 1, 'the directory was asked about names past the address\'s allowance');
+  assert.deepEqual([...statuses], [[404, n - 1], [429, 1000 - (n - 1)]]);
+  // The fleet this address really uses is still served, from the copy the
+  // isolate already held.
+  assert.equal((await one.at('fleet.example')).status, 200);
+  assert.equal(one.asked.n - before, n - 1, 'the real fleet had to be looked up again');
+
+  // MANY ADDRESSES, EACH WITHIN ITS ALLOWANCE: more absences than the copy
+  // holds, and the real fleet's row is still in it.
+  const many = await deployment({});
+  assert.equal((await many.at('fleet.example')).status, 200);
+  for (let i = 0; i < 1100; i++) assert.equal((await many.at(`made-up-${i}.fltwrt.com`, `198.51.100.${i % 250}`)).status, 404);
+  const asked = many.asked.n;
+  assert.equal((await many.at('fleet.example')).status, 200);
+  assert.equal(many.asked.n, asked, 'a flood of names that are nobody\'s evicted a real fleet\'s row');
 });
