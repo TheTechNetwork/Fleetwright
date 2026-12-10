@@ -1,0 +1,41 @@
+{
+  "name": "An Android data-only message, sealed to the phone",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer EXAMPLEsenderID0000000.EXAMPLEsecret000000000000000000000000000000"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "android",
+          "token": "dXJxZ3Rlc3Q6QVBBOTFiR2V4YW1wbGVfdG9rZW5fZm9yX3RoZV9jb250cmFjdA",
+          "fcm": {
+            "message": {
+              "data": {
+                "e": "BNa9v1cQ3m0s3Yd2vJ6r8kXyQ0w_sealed-to-the-phone-example",
+                "category": "answer.yesno"
+              },
+              "android": {
+                "priority": "HIGH",
+                "ttl": "3600s",
+                "collapse_key": "cc-brave-otter"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "sent": 1,
+      "dead": []
+    }
+  }
+}

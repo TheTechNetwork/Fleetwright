@@ -1,0 +1,46 @@
+{
+  "name": "A sender over its hourly cap",
+  "transport": "https",
+  "setup": {
+    "sentThisHour": 600
+  },
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer EXAMPLEsenderID0000000.EXAMPLEsecret000000000000000000000000000000"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "android",
+          "token": "dXJxZ3Rlc3Q6QVBBOTFiR2V4YW1wbGVfdG9rZW5fZm9yX3RoZV9jb250cmFjdA",
+          "fcm": {
+            "message": {
+              "data": {
+                "e": "BNa9v1cQ3m0s3Yd2vJ6r8kXyQ0w_sealed-to-the-phone-example"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 429,
+    "headers": {
+      "retry-after": "2700"
+    },
+    "body": {
+      "ok": false,
+      "limited": true,
+      "limit": 600,
+      "resetAt": 1796907600000,
+      "error": {
+        "code": "limited",
+        "text": "This sender is over the relay's cap of 600 notifications an hour. It resets at 2026-12-10T13:00:00.000Z."
+      }
+    }
+  }
+}

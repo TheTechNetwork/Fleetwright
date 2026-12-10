@@ -192,6 +192,21 @@ else
   printf 'FAILED\n%s\n' "$out"; fail=1
 fi
 
+# PUSH-APN-RELAY, in push-relay/ while it lives in this repository: a Worker
+# of its own with its own package.json, lockfile and tests, kept apart so that
+# moving it to its own repository later is a copy (push-relay/README.md). Its
+# `check` is its whole gate: the typecheck, the contract is valid OpenAPI, its
+# fixtures validate, and its tests, one of them in workerd. Its own dependencies, so they have to be
+# installed: `npm ci --prefix push-relay`, which CI does.
+printf 'push-relay ... '
+if [ ! -d push-relay/node_modules ]; then
+  printf 'FAILED\n  push-relay/node_modules is missing. Run: npm ci --ignore-scripts --prefix push-relay\n'; fail=1
+elif out=$(cd push-relay && npm run -s check 2>&1); then
+  printf '%s tests pass; contract and fixtures valid\n' "$(printf '%s' "$out" | grep -oE '^(ℹ|#) pass [0-9]+' | tail -1 | grep -oE '[0-9]+$')"
+else
+  printf 'FAILED\n%s\n' "$(printf '%s' "$out" | tail -30)"; fail=1
+fi
+
 # The contract, and the copy of it the Worker ships. openapi.json is the source
 # and test/openapi.test.js executes it against BOTH coordinators — but the
 # Worker inlines its own copy, and a copy of a contract is a thing that drifts.

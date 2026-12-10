@@ -1,0 +1,11 @@
+{
+  "apps": [
+    {
+      "id": "fleetwright",
+      "ios": { "bundle": "network.thetech.fleetwright", "apnsEnvironment": "production" },
+      "android": { "package": "network.thetech.fleetwright" },
+      "senders": "open",
+      "bindingSenders": { "fltwrt-central": { "push": 20000, "activity": 40000 } }
+    }
+  ]
+}

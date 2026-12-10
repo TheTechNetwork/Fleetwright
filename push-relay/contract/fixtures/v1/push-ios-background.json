@@ -1,0 +1,40 @@
+{
+  "name": "An iOS background push that wakes the app",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer EXAMPLEsenderID0000000.EXAMPLEsecret000000000000000000000000000000"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9",
+          "apns": {
+            "headers": {
+              "apns-push-type": "background",
+              "apns-priority": "5"
+            },
+            "payload": {
+              "aps": {
+                "content-available": 1
+              },
+              "e": "BNa9v1cQ3m0s3Yd2vJ6r8kXyQ0w_sealed-to-the-phone-example"
+            }
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "sent": 1,
+      "dead": []
+    }
+  }
+}

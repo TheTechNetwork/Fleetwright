@@ -1,0 +1,21 @@
+{
+  "name": "Registering for an app the relay does not have",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v1/senders",
+    "body": {
+      "app": "no-such-app"
+    }
+  },
+  "response": {
+    "status": 404,
+    "body": {
+      "ok": false,
+      "error": {
+        "code": "unknown_app",
+        "text": "This relay has no app by that id."
+      }
+    }
+  }
+}

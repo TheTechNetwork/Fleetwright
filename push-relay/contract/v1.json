@@ -1,0 +1,223 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "push-apn-relay",
+    "version": "1.0.0",
+    "summary": "Relays already-sealed notifications to APNs and FCM for registered apps, and keeps nothing about them.",
+    "description": "A sender posts provider-shaped items it has already built (and, usually, sealed to the phone); the relay adds the device token, the APNs topic from its own app registry and the app's credentials, delivers, and answers how many were sent and which tokens are dead. It checks shape and size, never content. CONTRACT.md is the prose version of this file; contract/CHANGELOG.md is its history. A breaking change is /v2/, served beside /v1/ until no sender uses v1."
+  },
+  "servers": [{ "url": "https://push.consultinc.group" }],
+  "paths": {
+    "/v1/senders": {
+      "post": {
+        "operationId": "registerSender",
+        "summary": "A new sender, for an app whose registration is open.",
+        "description": "Open to anybody for an app with `senders: open`, capped at 100 new senders an hour across everybody. The secret is shown once and kept only as a SHA-256 hash.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RegisterRequest" } } } },
+        "responses": {
+          "201": { "description": "Registered.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SenderCreated" } } } },
+          "400": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Limited" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/senders/self": {
+      "delete": {
+        "operationId": "forgetSender",
+        "summary": "This sender, and every counter it has, deleted.",
+        "security": [{ "sender": [] }],
+        "responses": {
+          "200": { "description": "Forgotten.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Forgotten" } } } },
+          "401": { "$ref": "#/components/responses/Error" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/push": {
+      "post": {
+        "operationId": "push",
+        "summary": "Deliver items to devices of the named app.",
+        "description": "Validated, then authorised, then counted, then delivered. The whole call is refused, and nothing counted, if any item is malformed, the sender is not the app's, or any cap that applies would be passed. Rules a schema cannot say: an `apns.payload` is at most 4096 bytes as JSON; the APNs topic is the app's bundle id from the relay's registry, with `.push-type.liveactivity` for a Live Activity, and never the sender's; the relay sets `fcm.message.token`. Live Activity items are counted under the activity cap, every other item under the push cap.",
+        "security": [{ "sender": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PushRequest" } } } },
+        "responses": {
+          "200": { "description": "Delivered as far as the providers allowed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PushReply" } } } },
+          "400": { "$ref": "#/components/responses/Error" },
+          "401": { "$ref": "#/components/responses/Error" },
+          "403": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "413": { "$ref": "#/components/responses/Error" },
+          "422": { "$ref": "#/components/responses/Error" },
+          "429": { "$ref": "#/components/responses/Limited" },
+          "500": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/contract.json": {
+      "get": {
+        "operationId": "contract",
+        "summary": "This document.",
+        "responses": { "200": { "description": "The contract.", "content": { "application/json": { "schema": { "type": "object" } } } } }
+      }
+    }
+  },
+  "x-bindings": {
+    "description": "The same push, for a Worker on the relay's Cloudflare account: a service binding to the entrypoint `Sender`, with the sender named in the binding's `[services.props]` as `sender`. That name must be listed under the app's `bindingSenders`, which also sets its per-sender caps. No secret. `push(body)` takes a PushRequest and returns the object `POST /v1/push` would answer with; a refusal's status is not returned, its `error.code` says it.",
+    "Sender": {
+      "push": {
+        "request": { "$ref": "#/components/schemas/PushRequest" },
+        "reply": { "oneOf": [{ "$ref": "#/components/schemas/PushReply" }, { "$ref": "#/components/schemas/LimitedReply" }, { "$ref": "#/components/schemas/ErrorReply" }] }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sender": { "type": "http", "scheme": "bearer", "description": "`Authorization: Bearer <sender>.<secret>`, as `POST /v1/senders` issued them." }
+    },
+    "responses": {
+      "Error": { "description": "Refused, with a code and a sentence.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorReply" } } } },
+      "Limited": {
+        "description": "Over a cap. Nothing in the call was delivered or counted.",
+        "headers": { "retry-after": { "description": "Seconds until the cap resets.", "schema": { "type": "string", "pattern": "^[0-9]+$" } } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LimitedReply" } } }
+      }
+    },
+    "schemas": {
+      "AppId": { "type": "string", "minLength": 1, "description": "An app's id in the relay's registry, apps.json, e.g. `fleetwright`." },
+      "Scope": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "The sender's word for whom it is sending (the central coordinator sends a tenant id). Used only as a counter key: a scope has its own caps within the sender's." },
+      "Token": { "type": "string", "minLength": 1, "maxLength": 400, "description": "An APNs device token or Live Activity push token, or an FCM registration token. Used for the one delivery and dropped." },
+      "ApnsHeaders": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["apns-push-type", "apns-priority"],
+        "properties": {
+          "apns-push-type": { "enum": ["alert", "background", "liveactivity"] },
+          "apns-priority": { "enum": ["5", "10"] },
+          "apns-expiration": { "type": "string", "pattern": "^[0-9]{1,10}$", "description": "Seconds since the epoch after which Apple drops it." },
+          "apns-collapse-id": { "type": "string", "pattern": "^[\\x20-\\x7e]{1,64}$" }
+        },
+        "description": "The headers a sender sets. `apns-topic` is not one of them: the relay sets it from its registry."
+      },
+      "IosItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["platform", "token", "apns"],
+        "properties": {
+          "platform": { "const": "ios" },
+          "token": { "$ref": "#/components/schemas/Token" },
+          "apns": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["headers", "payload"],
+            "properties": {
+              "headers": { "$ref": "#/components/schemas/ApnsHeaders" },
+              "payload": { "type": "object", "description": "The APNs payload, `aps` and all, exactly as Apple is to receive it. At most 4096 bytes as JSON. Never read or logged by the relay." }
+            }
+          }
+        }
+      },
+      "AndroidItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["platform", "token", "fcm"],
+        "properties": {
+          "platform": { "const": "android" },
+          "token": { "$ref": "#/components/schemas/Token" },
+          "fcm": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["message"],
+            "properties": {
+              "message": {
+                "type": "object",
+                "description": "An FCM v1 `message`, exactly as Google is to receive it, without `token`, `topic` or `condition`: the relay sets `token` and a sender may not aim elsewhere. Never read or logged by the relay.",
+                "not": { "anyOf": [{ "required": ["token"] }, { "required": ["topic"] }, { "required": ["condition"] }] }
+              }
+            }
+          }
+        }
+      },
+      "PushRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["app", "items"],
+        "properties": {
+          "app": { "$ref": "#/components/schemas/AppId" },
+          "scope": { "$ref": "#/components/schemas/Scope" },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "oneOf": [{ "$ref": "#/components/schemas/IosItem" }, { "$ref": "#/components/schemas/AndroidItem" }]
+            }
+          }
+        }
+      },
+      "RegisterRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["app"],
+        "properties": { "app": { "$ref": "#/components/schemas/AppId" } }
+      },
+      "PushReply": {
+        "type": "object",
+        "required": ["ok", "sent", "dead"],
+        "properties": {
+          "ok": { "const": true },
+          "sent": { "type": "integer", "minimum": 0, "description": "Items the provider accepted." },
+          "dead": { "type": "array", "items": { "$ref": "#/components/schemas/Token" }, "description": "Tokens the provider says will never be delivered to again (APNs 410, BadDeviceToken, Unregistered, ExpiredToken; FCM 404, UNREGISTERED). The sender should forget them. An item neither sent nor dead failed for another reason and may be retried." }
+        }
+      },
+      "SenderCreated": {
+        "type": "object",
+        "required": ["ok", "sender", "secret"],
+        "properties": {
+          "ok": { "const": true },
+          "sender": { "type": "string", "pattern": "^[A-Za-z0-9_-]{22}$" },
+          "secret": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$", "description": "Shown once." },
+          "text": { "type": "string" }
+        }
+      },
+      "Forgotten": {
+        "type": "object",
+        "required": ["ok"],
+        "properties": { "ok": { "const": true }, "text": { "type": "string" } }
+      },
+      "ErrorCode": {
+        "enum": ["invalid_json", "invalid_request", "unauthorised", "unknown_app", "app_mismatch", "registration_closed", "app_has_no_apns", "app_has_no_fcm", "too_large", "not_found", "method_not_allowed", "failed"]
+      },
+      "ErrorReply": {
+        "type": "object",
+        "required": ["ok", "error"],
+        "properties": {
+          "ok": { "const": false },
+          "error": {
+            "type": "object",
+            "required": ["code", "text"],
+            "properties": { "code": { "$ref": "#/components/schemas/ErrorCode" }, "text": { "type": "string" } }
+          }
+        }
+      },
+      "LimitedReply": {
+        "type": "object",
+        "required": ["ok", "limited", "limit", "resetAt", "error"],
+        "properties": {
+          "ok": { "const": false },
+          "limited": { "const": true },
+          "limit": { "type": "integer", "minimum": 1, "description": "The cap that would have been passed, per hour." },
+          "resetAt": { "type": "integer", "description": "When it resets, in milliseconds since the epoch." },
+          "error": {
+            "type": "object",
+            "required": ["code", "text"],
+            "properties": { "code": { "const": "limited" }, "text": { "type": "string" } }
+          }
+        }
+      }
+    }
+  }
+}

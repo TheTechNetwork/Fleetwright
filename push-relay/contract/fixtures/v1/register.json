@@ -1,0 +1,20 @@
+{
+  "name": "A sender registers for an app that takes them",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v1/senders",
+    "body": {
+      "app": "fleetwright"
+    }
+  },
+  "response": {
+    "status": 201,
+    "body": {
+      "ok": true,
+      "sender": "EXAMPLEsenderID0000000",
+      "secret": "EXAMPLEsecret000000000000000000000000000000",
+      "text": "Keep the secret with the sender: it is shown once and kept here only as a hash."
+    }
+  }
+}

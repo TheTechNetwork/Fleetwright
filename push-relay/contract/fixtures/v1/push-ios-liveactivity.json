@@ -1,0 +1,46 @@
+{
+  "name": "A Live Activity update, which is not sealed: ActivityKit reads it itself",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer EXAMPLEsenderID0000000.EXAMPLEsecret000000000000000000000000000000"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "80c4f2a1b3d5e7f90a2c4e6f8a0b2d4f6a8c0e2f4a6b8d0f2a4c6e8a0c2e4f6a8",
+          "apns": {
+            "headers": {
+              "apns-push-type": "liveactivity",
+              "apns-priority": "5",
+              "apns-expiration": "1765371600"
+            },
+            "payload": {
+              "aps": {
+                "timestamp": 1765368000,
+                "event": "update",
+                "content-state": {
+                  "step": 3,
+                  "of": 7,
+                  "key": "installing"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "ok": true,
+      "sent": 1,
+      "dead": []
+    }
+  }
+}
