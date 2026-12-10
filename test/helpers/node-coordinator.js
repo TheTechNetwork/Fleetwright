@@ -1359,7 +1359,7 @@ export class Coordinator {
     // What a person signed for the fleet to do in their name — the Worker's
     // listing, which a person's app reads.
     if (p === '/api/delegations' && req.method === 'GET') {
-      return json(res, 200, { ok: true, delegations: this.core.delegationsFor(requesterFor(client)) });
+      return json(res, 200, { ok: true, delegations: this.core.delegationsFor(requesterFor(client), { pairs: url.searchParams.get('pairs') === '1' }) });
     }
 
     if (p === '/api/runner-repo') {

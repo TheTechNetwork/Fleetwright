@@ -814,6 +814,19 @@ test('any of the pinned workflows may admit a host', async (t) => {
   }
 });
 
+test('a job token with no expiry cannot admit a host', async (t) => {
+  // It would verify for as long as GitHub's key does. Every token verified in
+  // oidc.js is held to an expiry, this one by the same rule as a sign-in.
+  forgetJwks();
+  const { sign, restore } = await actionsIssuer();
+  t.after(restore);
+  const token = await sign({ repository: 'me/runners', job_workflow_ref: `${PINS[0]}refs/heads/main`, exp: undefined });
+  await assert.rejects(
+    () => verifyActionsToken(token, { audiences: ['fleetwright'], repositories: ['me/runners'], workflowRef: PINS }),
+    /^Error: the token says nothing about when it expires/,
+  );
+});
+
 test('a workflow that is not pinned cannot admit one', async (t) => {
   // The case the pin exists for: a file somebody added to the runner repository,
   // in a pull request or otherwise, must not be able to put a machine in a fleet.

@@ -320,7 +320,7 @@ test('the auth host’s browser sign-in hands an ID token only to a fleet’s ow
   const html = await ok.text();
   assert.match(html, /accounts\.google\.com\/gsi\/client/);
   assert.match(html, /postMessage\(\{ type: "fleetwright-signin", idToken: idToken \}, ORIGIN\)/);
-  assert.match(html, new RegExp(`var ORIGIN = "https://alpha\\.${DOMAIN.replace('.', '\\.')}";`));
+  assert.ok(html.includes(`var ORIGIN = "https://alpha.${DOMAIN}";`), 'the page posts to an origin other than the fleet that opened it');
   for (const origin of [
     'https://evil.com', `https://alpha.${DOMAIN}.evil.com`, `https://a.b.${DOMAIN}`, `http://alpha.${DOMAIN}`, `https://auth.${DOMAIN}`,
     `https://alpha.${DOMAIN}:8443`, `https://alpha.${DOMAIN}/x`, `https://ALPHA.${DOMAIN}`, `https://evil.com/.${DOMAIN}`, `https://${DOMAIN}`, '',
@@ -335,7 +335,7 @@ test('the auth host’s browser sign-in hands an ID token only to a fleet’s ow
   const me = await (await d.call(`alpha.${DOMAIN}`, '/me')).text();
   assert.doesNotMatch(me, /accounts\.google\.com\/gsi\/client/);
   assert.match(me, /id="signin-auth"/);
-  assert.match(me, new RegExp(`var AUTH = "https://${AUTH.replace(/\./g, '\\.')}";`));
+  assert.ok(me.includes(`var AUTH = "https://${AUTH}";`), 'the fleet’s page opens another sign-in host than the auth host');
   assert.match(await (await d.call(LEGACY, '/me')).text(), /accounts\.google\.com\/gsi\/client/);
   // And the MCP sign-in page the same way.
   const registered = await d.ask(`alpha.${DOMAIN}`, '/oauth/register', { method: 'POST', body: { redirect_uris: ['https://client.example/cb'], client_name: 'test' } });

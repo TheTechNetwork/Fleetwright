@@ -719,7 +719,7 @@ const guarded = {
       // address that names none.
       const fleet = await resolveTenant(request, env);
       if (fleet instanceof Response) return fleet;
-      tagFleet(Sentry, fleet.slug);
+      tagFleet(Sentry.setTag, fleet.slug);
       return neverCached(new URL(request.url).pathname, await handler.fetch(request, env, fleet));
     } catch (e) {
       const message = String(/** @type {any} */ (e)?.message || e);
@@ -4850,7 +4850,21 @@ const OPENAPI = JSON.stringify({
           "identity"
         ],
         "summary": "What you signed for the fleet to send in your name",
-        "description": "Your live delegations (docs/signed-intents.md, \"Delegations\"), each the grant as you signed it. A grant for a session to start sessions carries `spawn` with it, and beside it, unsigned, `session`: where the session it was made with is, as its start's reply said, or null when the fleet does not know. A grant made both ways (protocol 27), once for the fleet and once without it, is one delegation and one item: the form made for the fleet, with the other beside it, unsigned, as `twin`. `DELETE /api/delegations/{id}` with either id withdraws both.",
+        "description": "Your live delegations (docs/signed-intents.md, \"Delegations\"), each the grant as you signed it. A grant for a session to start sessions carries `spawn` with it, and beside it, unsigned, `session`: where the session it was made with is, as its start's reply said, or null when the fleet does not know. A grant made both ways (protocol 27), once for the fleet and once without it, is one delegation, and counts once against the eight a person may keep. Listed with `pairs=1`, by an app that revokes both forms at the minter, it is one item: the form made for the fleet, with the other beside it, unsigned, as `twin`, and `DELETE /api/delegations/{id}?pairs=1` with either id withdraws both. Without it, each form is an item of its own, and `DELETE /api/delegations/{id}` withdraws only the one named: an app that reads no `twin` revokes each form at the minter by itself, and withdrawing both on the first would stop the fleet carrying a form the minter was never asked to revoke.",
+        "parameters": [
+          {
+            "name": "pairs",
+            "in": "query",
+            "required": false,
+            "description": "`1` to list a grant made both ways as one item, with its other form as `twin`. Sent by an app that revokes both forms at the minter, and with `DELETE` too, to withdraw both.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The grants.",
@@ -4977,7 +4991,7 @@ const OPENAPI = JSON.stringify({
                               "id",
                               "expires"
                             ],
-                            "description": "Beside a grant made for the fleet whose other form, made without it, the fleet keeps too, and not signed: that form's `id` and `expires`. The two are counted, listed and withdrawn as one delegation; a phone revoking it at the minter revokes both ids. Absent on a grant made one way.",
+                            "description": "With `pairs=1`, beside a grant made for the fleet whose other form, made without it, the fleet keeps too, and not signed: that form's `id` and `expires`. The two are counted, listed and withdrawn as one delegation; a phone revoking it at the minter revokes both ids. Absent on a grant made one way.",
                             "properties": {
                               "id": {
                                 "type": "string"
