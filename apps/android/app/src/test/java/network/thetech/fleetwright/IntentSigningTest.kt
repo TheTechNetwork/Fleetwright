@@ -175,6 +175,40 @@ class IntentSigningTest {
         assertEquals("k3v9q2m7x4t8w1p6r5zc", SigningFleet.fleet(here))
     }
 
+    /**
+     * A LIST OF ANY AGE IS NOT AN ANSWER. Read eleven minutes ago, it may not
+     * hold a box added or updated since, so nothing is signed for the fleet
+     * on it: it was used whenever reading the list again failed.
+     */
+    @Test
+    fun anOldListOfBoxesIsNoAnswer() {
+        val here = "https://signing-fleet-old.test"
+        SigningFleet.heardBoxes(here, mapOf("pi" to 27), System.currentTimeMillis() - SigningFleet.FRESH_FOR_MS - 60_000L)
+        assertFalse(SigningFleet.knowsBoxes(here))
+        assertEquals("a list older than ten minutes was read as current", emptyList<Int?>(), SigningFleet.speaks(listOf("*"), here))
+        assertNull(SigningFleet.choose("k3v9q2m7x4t8w1p6r5zc", SigningFleet.speaks(listOf("pi"), here)))
+        SigningFleet.heardBoxes(here, mapOf("pi" to 27))
+        assertEquals(listOf<Int?>(27), SigningFleet.speaks(listOf("pi"), here))
+    }
+
+    /**
+     * A GRANT TO EVERY BOX, MADE EACH WAY THE BOXES NEED: with the fleet, for
+     * the boxes at 27 that check it, and without, for the ones below, while
+     * both are in the fleet. Made only without, it was refused by every box
+     * pinned to the fleet. The same lines on iOS.
+     */
+    @Test
+    fun aGrantToEveryBoxIsMadeEachWayTheBoxesNeed() {
+        val fleet = "k3v9q2m7x4t8w1p6r5zc"
+        assertEquals(listOf<String?>(fleet), SigningFleet.forms(fleet, listOf(27, 28)))
+        assertEquals(listOf<String?>(fleet, null), SigningFleet.forms(fleet, listOf(27, 26)))
+        assertEquals("a box that has not said may be older", listOf<String?>(fleet, null), SigningFleet.forms(fleet, listOf(27, null)))
+        assertEquals(listOf<String?>(fleet, null), SigningFleet.forms(fleet, listOf(26)))
+        assertEquals("no answer about the boxes is v1 alone", listOf<String?>(null), SigningFleet.forms(fleet, emptyList()))
+        assertEquals("no fleet, no v2: C-5", listOf<String?>(null), SigningFleet.forms(null, listOf(27)))
+        assertEquals(listOf<String?>(null), SigningFleet.forms("bbb", listOf(27)))
+    }
+
     @Test
     fun namesItsKeyAsTheMinterFilesIt() {
         val key = fixture.getJSONObject("key")
