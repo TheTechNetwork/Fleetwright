@@ -3382,6 +3382,25 @@ struct Fleet {
         /// Beside a grant with `spawn` only, and not signed: the session it
         /// was made with, as the fleet recorded it. Nil when not known.
         var session: Where? = nil
+        /// THE OTHER FORM OF A GRANT MADE BOTH WAYS (protocol 27), beside
+        /// the row and not signed: this phone signs a grant for the fleet
+        /// and without it while it cannot tell that every box speaks 27, and
+        /// the fleet keeps the two as one delegation and lists the one made
+        /// for the fleet. Nil for a grant made one way, and from a fleet
+        /// older than the field.
+        var twin: Form? = nil
+
+        /// One signed form of a delegation: what the minter revokes it by,
+        /// and until when.
+        struct Form: Codable, Hashable {
+            let id: String
+            let expires: Double
+        }
+
+        /// What revoking it asks the minter to list as revoked: this grant,
+        /// and its other form when there is one. Either alone leaves a box
+        /// taking the other. The same on Android (Fleet.Delegation.forms).
+        var forms: [Form] { [Form(id: id, expires: expires)] + (twin.map { [$0] } ?? []) }
 
         struct Spawn: Codable, Hashable {
             let depth: Int
@@ -3459,9 +3478,16 @@ struct Fleet {
     }
 
     /// Take one back: at the minter first, which is what makes boxes refuse
-    /// it, and then here, which stops the coordinator carrying it.
+    /// it, every form of it (`Delegation.forms`), and then here, which stops
+    /// the coordinator carrying it. The minter's answer to the first is what
+    /// is said.
     func revokeDelegation(_ d: Delegation) async throws -> Reply {
-        let said = try await PhoneVault(settings: settings).revokeDelegation(self, id: d.id, until: d.expires)
+        let vault = PhoneVault(settings: settings)
+        var said: String? = nil
+        for form in d.forms {
+            let text = try await vault.revokeDelegation(self, id: form.id, until: form.expires)
+            if said == nil { said = text }
+        }
         let path = "/api/delegations/\(d.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? d.id)"
         _ = try? await send("DELETE", path, body: nil)
         return Reply(ok: true, text: said, sessions: nil)
