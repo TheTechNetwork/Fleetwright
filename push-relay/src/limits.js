@@ -17,7 +17,8 @@ export const WINDOW = 3600_000;
 /**
  * The default caps, per window. A binding sender's own caps come from
  * apps.json (`bindingSenders`) and replace the per-sender ones; the per-scope
- * caps are these whoever the sender is.
+ * caps are these too, unless that binding sender's entry has a `scope` of
+ * its own. An HTTPS sender's scope is always held to these.
  */
 export const LIMITS = Object.freeze({
   /** Notifications per sender per hour. A busy fleet asks for a person a few dozen times a day; this is a loop, not a fleet. */

@@ -40,9 +40,26 @@ import { keyOf } from './signing.js';
  * @property {readonly string[]} revokedKeys  v2 sender keys, 87 characters each,
  *   that the relay refuses from the deploy that lists them: how the owner
  *   revokes a sender without any admin route
- * @property {Record<string, { push: number, activity: number }>} bindingSenders
+ * @property {Record<string, BindingCaps>} bindingSenders
  *   senders that call through a service binding, by the name the caller's
  *   `[services.props]` gives, with their hourly caps
+ */
+
+/**
+ * A binding sender's caps, per hour: `push` and `activity` for everything it
+ * sends, and `scope`, when given, for each scope it names. Without `scope`
+ * a scope is held to LIMITS, as an HTTPS sender's is (limits.js).
+ *
+ * WHY A BINDING SENDER MAY CARRY ITS OWN PER-SCOPE CAP. In tenant mode the
+ * central coordinator names each fleet behind it as a scope of its one
+ * sender, so LIMITS' 600 notifications an hour, sized for one HTTPS sender,
+ * would be every such fleet's ceiling, the owner's own included, which has
+ * the sender's whole 20,000 while it sends unscoped. The owner chose on
+ * 2026-12-10 that the per-fleet cap behind a binding sender is apps.json's
+ * to set (6,000 and 12,000 for `fltwrt-central`), so it changes by config
+ * alone; the sender's own cap still holds across all of its scopes.
+ *
+ * @typedef {{ push: number, activity: number, scope?: { push: number, activity: number } }} BindingCaps
  */
 
 const ID_RE = /^[a-z][a-z0-9-]{1,30}$/;
@@ -83,6 +100,8 @@ export function loadApps(raw) {
     const revokedKeys = a.revokedKeys ?? [];
     if (!Array.isArray(revokedKeys) || !revokedKeys.every((k) => keyOf(k))) throw new Error(`${where}: revokedKeys is a list of 87-character public keys`);
     const bindingSenders = a.bindingSenders ?? {};
+    /** @type {Map<string, BindingCaps>} */
+    const checked = new Map();
     for (const [name, caps] of Object.entries(bindingSenders)) {
       if (!BINDING_SENDER_RE.test(name)) throw new Error(`${where}: binding sender ${name} is not a plain name`);
       // ONE APP PER SENDER, binding senders included: the relay refuses a
@@ -90,9 +109,7 @@ export function loadApps(raw) {
       // sender that is bound to neither.
       if (bound.has(name)) throw new Error(`${where}: binding sender ${name} is already ${bound.get(name)}'s`);
       bound.set(name, a.id);
-      for (const kind of ['push', 'activity']) {
-        if (!Number.isSafeInteger(caps?.[kind]) || caps[kind] < 1) throw new Error(`${where}: binding sender ${name} needs a ${kind} cap`);
-      }
+      checked.set(name, bindingCaps(`${where}: binding sender ${name}`, caps));
     }
     apps.set(a.id, Object.freeze({
       id: a.id,
@@ -101,10 +118,40 @@ export function loadApps(raw) {
       senders: a.senders,
       v1Until: a.v1Until ?? null,
       revokedKeys: Object.freeze([...revokedKeys]),
-      bindingSenders: Object.freeze({ ...bindingSenders }),
+      bindingSenders: Object.freeze(Object.fromEntries(checked)),
     }));
   }
   return apps;
+}
+
+/**
+ * One binding sender's caps, checked, or why not. NO KEY IT DOES NOT KNOW,
+ * here or in `scope`: a misspelt `scope` would otherwise load, and every
+ * fleet behind the sender would be held to LIMITS with nothing saying why.
+ * A scope's cap is no more than the sender's own, which would be reached
+ * first and make it a number nothing could spend.
+ *
+ * @param {string} where @param {any} caps @returns {BindingCaps}
+ */
+function bindingCaps(where, caps) {
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) throw new Error(`${where} needs a push cap`);
+  for (const key of Object.keys(caps)) {
+    if (!['push', 'activity', 'scope'].includes(key)) throw new Error(`${where}: ${key} is not a cap; a binding sender has push, activity and, if it has one, scope`);
+  }
+  for (const kind of /** @type {const} */ (['push', 'activity'])) {
+    if (!Number.isSafeInteger(caps[kind]) || caps[kind] < 1) throw new Error(`${where} needs a ${kind} cap`);
+  }
+  if (caps.scope === undefined) return Object.freeze({ push: caps.push, activity: caps.activity });
+  const scope = caps.scope;
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) throw new Error(`${where}: scope is { push, activity }, a cap per scope`);
+  for (const key of Object.keys(scope)) {
+    if (!['push', 'activity'].includes(key)) throw new Error(`${where}: scope.${key} is not a cap; scope has push and activity`);
+  }
+  for (const kind of /** @type {const} */ (['push', 'activity'])) {
+    if (!Number.isSafeInteger(scope[kind]) || scope[kind] < 1) throw new Error(`${where}: scope needs a ${kind} cap, a whole number above 0`);
+    if (scope[kind] > caps[kind]) throw new Error(`${where}: scope's ${kind} cap of ${scope[kind]} is above the sender's own ${caps[kind]}`);
+  }
+  return Object.freeze({ push: caps.push, activity: caps.activity, scope: Object.freeze({ push: scope.push, activity: scope.activity }) });
 }
 
 /** The registered apps, from the committed apps.json. */
