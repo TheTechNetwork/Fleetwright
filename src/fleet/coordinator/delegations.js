@@ -19,15 +19,19 @@
 // BOUNDED as every Durable Object value here is (test/do-key-bounds.test.js):
 // MAX_DELEGATIONS_PER_PERSON live ones a person, MAX_DELEGATION_STORE_BYTES
 // in all, refused past either rather than dropping a live one to make room, and
-// a delegation that has run out is swept on every change.
+// a delegation that has run out is swept on every change. Those are rules for
+// taking one in (`put`). What was taken comes back from storage whole
+// (`restore`): put through `put` again, a grant renewed after its pair had
+// been counted could find the allowance full and be dropped with nobody told.
 //
 // ONE GRANT MADE BOTH WAYS IS ONE DELEGATION (protocol 27, `twins`). A
 // phone that cannot tell that every box speaks 27 signs a grant twice, once
 // for the fleet and once without it, and sends both. The two are counted as
-// one of the eight, listed as one row (`rowsFor`), revoked together
-// (`remove`), and never parted to make room: counted apart, a person with an
-// MCP client and machines kept ready had six of eight gone, and a request
-// the fleet placed could push out the other form of its own grant.
+// one of the eight, revoked together by a phone that asks for them as one
+// (`rowsFor`, `remove`), and never parted to make room: counted apart, a
+// person with an MCP client and machines kept ready had six of eight gone,
+// and a request the fleet placed could push out the other form of its own
+// grant. Nor parted by renewing one form of them (`put`).
 //
 // A SESSION'S GRANT TO START SESSIONS (`spawn`, protocol 26) is kept here
 // too, under rules of its own: an allowance of MAX_SPAWN_GRANTS_PER_PERSON
@@ -139,9 +143,10 @@ function counted(list) {
 }
 
 export class Delegations {
-  /** @param {{ now?: () => number }} [opts] */
-  constructor({ now = () => Date.now() } = {}) {
+  /** @param {{ now?: () => number, log?: { error: Function } }} [opts] */
+  constructor({ now = () => Date.now(), log = console } = {}) {
     this.now = now;
+    this.log = log;
     /** @type {Map<string, Delegation[]>} email → that person's, soonest to run out first */
     this.byPerson = new Map();
   }
@@ -183,12 +188,24 @@ export class Delegations {
     // longer, and keeping both would only fill the person's allowance. So
     // does one that names other members than the one it follows (sameCover).
     const kept = this.byPerson.get(who) ?? [];
-    let others = kept.filter((x) => x.grant.id !== d.grant.id && !sameCover(x.grant, d.grant));
-    // AND IT NEEDS NO ROOM, ever. Renewing one form of a grant kept both
-    // ways parts it from the other form until that is renewed too, which
-    // counts one more for a moment; refused for that, the daily renewal of
-    // machines kept ready failed at a full allowance.
-    const renews = others.length < kept.length;
+    const replaced = kept.filter((x) => x.grant.id === d.grant.id || sameCover(x.grant, d.grant));
+    // AND THE OTHER FORM OF WHAT IT RENEWS GOES WITH IT, when that was kept
+    // both ways (`twins`). Left, it was no longer the other form of
+    // anything, an hour on, and counted one more: a person at eight had
+    // nine, every pair could be parted the same way, and the ninth was the
+    // one a restart dropped. The phone renews both ways, so the other
+    // renewal follows as the other form of this one, and needs no room. One
+    // that is the other form of this renewal too is kept: the same pair,
+    // sent again.
+    const parted = replaced.flatMap((x) => {
+      const its = twinIn(kept, x);
+      return its && !replaced.includes(its) && !twins(its.grant, d.grant) ? [its] : [];
+    });
+    let others = kept.filter((x) => !replaced.includes(x) && !parted.includes(x));
+    // SO IT NEEDS NO ROOM, ever: it takes the place of what it renews.
+    // Refused room, the daily renewal of machines kept ready failed at a
+    // full allowance.
+    const renews = replaced.length > 0;
     // ITS OWN ALLOWANCE, AND IT NEVER GIVES WAY (C15): a spawn grant is what
     // a running session may start children under, and dropping one to make
     // room would strand that session's work mid-tree.
@@ -223,20 +240,24 @@ export class Delegations {
   }
 
   /**
-   * Stop carrying one, and the other form of it when it was made both ways
-   * (`twins`): the person revoked a delegation, and it is one. The box stops
+   * Stop carrying one. With `pairs`, from a phone that lists a grant made
+   * both ways as one (`rowsFor`), the other form goes too (`twins`): the
+   * person revoked a delegation, and it is one. Without, only the one named:
+   * an app from before pairs lists each form as a row and revokes each at
+   * the minter by itself, so taking both here on the first would stop this
+   * side carrying a form the minter was never asked to revoke. The box stops
    * taking either only when the minter lists it as revoked, which the phone
-   * asks for itself, for both (`rowsFor`): this is the honest half.
+   * asks for itself: this is the honest half.
    *
-   * @param {string} email @param {string} id
+   * @param {string} email @param {string} id @param {{ pairs?: boolean }} [opts]
    */
-  remove(email, id) {
+  remove(email, id, { pairs = false } = {}) {
     const who = actorEmail(email);
     const list = who ? this.byPerson.get(who) : undefined;
     if (!who || !list) return false;
     const named = list.find((d) => d.grant.id === id);
     if (!named) return false;
-    const its = twinIn(list, named);
+    const its = pairs ? twinIn(list, named) : null;
     const left = list.filter((d) => d !== named && d !== its);
     if (left.length) this.byPerson.set(who, left);
     else this.byPerson.delete(who);
@@ -262,20 +283,27 @@ export class Delegations {
   }
 
   /**
-   * A person's delegations, for their app to list: one row each, the form
-   * made for the fleet standing for a grant made both ways (`twins`), with
-   * `twin`, unsigned, beside it: the other form's id and when it runs out,
-   * for the phone to revoke at the minter too. Either id withdraws both here
-   * (`remove`). A phone that reads no `twin` still lists one row, and
-   * revokes the one at the minter it names.
+   * A person's delegations, for their app to list.
    *
-   * @param {string} email
+   * WITH `pairs`, asked for by a phone that revokes both forms of a grant
+   * made both ways: one row each, the form made for the fleet standing for
+   * the pair (`twins`), with `twin`, unsigned, beside it: the other form's id
+   * and when it runs out, for the phone to revoke at the minter too.
+   *
+   * WITHOUT, each form a row of its own, as before pairs. An app from before
+   * them reads no `twin`: listed one row for two, it revoked one id at the
+   * minter, the fleet stopped carrying both, and the other stayed good at
+   * every box for as long as it was signed for. Listed both, it revokes both,
+   * each by itself (`remove`). Counted as one of the eight either way.
+   *
+   * @param {string} email @param {{ pairs?: boolean }} [opts]
    * @returns {Array<import('../protocol/intent-signature.js').Grant & { twin?: { id: string, expires: number } }>}
    */
-  rowsFor(email) {
+  rowsFor(email, { pairs = false } = {}) {
     this.#sweep();
     const who = actorEmail(email);
     const list = who ? this.byPerson.get(who) ?? [] : [];
+    if (!pairs) return list.map((d) => ({ ...d.grant }));
     return list.flatMap((d) => {
       const its = twinIn(list, d);
       if (!its) return [{ ...d.grant }];
@@ -325,8 +353,13 @@ export class Delegations {
    * THAT CANNOT CHECK IT (`readsFleet` false: from before 27, or not told
    * this fleet, or pinned to another), for the same reason: the fleet is in
    * the bytes. And to one that can, that one before any made without.
- *
- * AND FIRST ONE THAT NAMES THE MEMBER A SESSION RUNS AS (`asMember`), when
+   *
+   * NOR, WITH `anyHost` false, ONE FOR EVERY BOX (`hosts: ['*']`): what a
+   * box pinned to a fleet takes made without it is a grant that names it
+   * (host/intent-keys.js), and the caller asks this of a box that may be
+   * pinned and has not yet been told this fleet (core.js, `send`).
+   *
+   * AND FIRST ONE THAT NAMES THE MEMBER A SESSION RUNS AS (`asMember`), when
    * the intent is about such a session: a box that takes only signed requests
    * refuses a grant that does not name it (docs/members.md), and a person may
    * hold one of each.
@@ -340,15 +373,16 @@ export class Delegations {
    *
    * @param {{ actor?: string, verb: string, params?: Record<string, unknown> }} intent
    * @param {string} host
-   * @param {{ readsMembers?: boolean, readsFleet?: boolean, asMember?: string|null, tree?: string|null }} [box]
+   * @param {{ readsMembers?: boolean, readsFleet?: boolean, anyHost?: boolean, asMember?: string|null, tree?: string|null }} [box]
    * @returns {Delegation|null}
    */
-  cover(intent, host, { readsMembers = true, readsFleet = true, asMember = null, tree = null } = {}) {
+  cover(intent, host, { readsMembers = true, readsFleet = true, anyHost = true, asMember = null, tree = null } = {}) {
     const who = actorEmail(intent.actor);
     if (!who) return null;
     const t = this.now();
     const covering = (this.byPerson.get(who) ?? []).filter((d) => (tree ? d.grant.spawn?.tree === tree : !d.grant.spawn)
-      && delegationGap(d.grant, intent, host, t) === null && (readsMembers || d.grant.members === undefined) && (readsFleet || d.grant.fleet === undefined));
+      && delegationGap(d.grant, intent, host, t) === null && (readsMembers || d.grant.members === undefined) && (readsFleet || d.grant.fleet === undefined)
+      && (anyHost || !d.grant.hosts.includes('*')));
     // THE ONE MADE FOR THE FLEET FIRST, to a box that can check it. A phone
     // that still sees a box below 27 sends a grant both ways (with the fleet
     // and without), and the coordinator keeps both (sameCover); the one
@@ -362,12 +396,46 @@ export class Delegations {
     return [...this.byPerson.entries()];
   }
 
-  /** @param {unknown} rows */
+  /**
+   * What `serialise` wrote, back as it was taken.
+   *
+   * NOT THROUGH `put`. Everything here was admitted once, under the rules
+   * for taking one in; applied again, they are a second judgement on the
+   * same grants with the allowance already full of them. A fleet form
+   * renewed beside a pair was the ninth, refused `too_many` with nobody
+   * told, and what was left was the form a box pinned to its fleet refuses.
+   * So nothing is refused here but what is not a delegation of the person
+   * it is filed under, and what has run out is swept as it always is.
+   *
+   * THE BYTE BOUND HOLDS STILL, being what keeps the store one Durable
+   * Object value, and `put` never wrote past it. Should a store come back
+   * wider (a bound lowered since it was written), the ones nearest their
+   * end go until it fits, each logged as an error, because a box would then
+   * refuse what the person allowed and somebody has to be able to say why.
+   *
+   * @param {unknown} rows
+   */
   restore(rows) {
     this.byPerson.clear();
     for (const row of Array.isArray(rows) ? rows : []) {
       if (!Array.isArray(row) || typeof row[0] !== 'string' || !Array.isArray(row[1])) continue;
-      for (const d of row[1]) this.put(row[0], d);
+      const who = actorEmail(row[0]);
+      /** @type {Delegation[]} */
+      const kept = [];
+      for (const raw of row[1]) {
+        const d = delegationShape(raw);
+        if (who && d && actorEmail(d.grant.actor) === who) kept.push(d);
+        else this.log.error(`delegations: dropped one filed under ${row[0]} on restore: it is not a delegation of that person in the shape a box takes`);
+      }
+      if (who && kept.length) this.byPerson.set(who, [...(this.byPerson.get(who) ?? []), ...kept].sort((a, b) => a.grant.expires - b.grant.expires));
+    }
+    this.#sweep();
+    while (this.byPerson.size && JSON.stringify(this.serialise()).length > MAX_DELEGATION_STORE_BYTES) {
+      const [email, list] = [...this.byPerson].reduce((a, b) => (a[1][0].grant.expires <= b[1][0].grant.expires ? a : b));
+      const [gone, ...left] = list;
+      if (left.length) this.byPerson.set(email, left);
+      else this.byPerson.delete(email);
+      this.log.error(`delegations: dropped ${email}'s ${gone.grant.id} on restore: the store came back wider than ${MAX_DELEGATION_STORE_BYTES} bytes, and it ran out soonest. The fleet no longer carries it, so a box that takes only signed requests refuses what it covered until it is allowed again`);
     }
   }
 }
