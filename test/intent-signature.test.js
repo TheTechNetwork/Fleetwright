@@ -34,7 +34,7 @@ test('a box takes an intent signed for it by a key the minter lists for the pers
   const sig = await sign(nina.privateJwk, intentSigningInput(intent(), 'box-a'));
 
   const at = (/** @type {any} */ over) => checkIntentSignature({ intent: intent(), sig, kid: nina.kid, host: 'box-a', directory, ...over });
-  assert.deepEqual(await at({}), { verdict: 'signed', label: 'Nina’s iPhone' });
+  assert.deepEqual(await at({}), { verdict: 'signed', label: 'Nina’s iPhone', held: 'v1' });
   // Another box, other parameters, another person, another key.
   assert.equal((await at({ host: 'box-b' })).verdict, 'bad-signature');
   assert.equal((await at({ intent: intent({ params: { name: 'prod' } }) })).verdict, 'bad-signature');
@@ -83,7 +83,7 @@ test('a delegation covers only what its maker signed, here, inside its window, u
     delegation, host: 'holder-1', directory, now, ...over,
   });
 
-  assert.deepEqual(await ask(), { verdict: 'delegated', label: 'Nina’s Pixel', id: grant.id });
+  assert.deepEqual(await ask(), { verdict: 'delegated', label: 'Nina’s Pixel', id: grant.id, held: 'v1' });
   // Each thing it names, missed one at a time.
   assert.equal((await ask({ host: 'holder-2' })).verdict, 'not-covered');
   assert.equal((await ask({ intent: { actor: NINA, verb: 'start', params: { template: 'debian-13' } } })).verdict, 'not-covered');

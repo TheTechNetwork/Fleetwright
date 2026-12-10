@@ -189,6 +189,22 @@ test('a session’s child goes only to a 26 container box, under the tree’s gr
   assert.deepEqual(listed.answer.sessions.map((/** @type {any} */ s) => [s.hostId, s.depth]).sort(), [['box-26', 0], ['box-26', 1]]);
 });
 
+test('a child under a grant made for this fleet goes to no box from before 27, which would call the grant forged, and costs the day nothing', async () => {
+  // Protocol 27: the fleet's id is in the bytes a phone signs, and a box
+  // that speaks 26 rebuilds them without it.
+  const f = await fleet({ 'box-26': {} });
+  f.core.fleetId = 'k3v9q2m7x4t8w1p6r5zc';
+  const grant = await f.spawnGrant({ fleet: f.core.fleetId });
+  const root = await f.startRoot({ tree: TREE }, grant);
+  assert.equal(root.ok, true, root.text);
+  await f.core.onHostMessage('box-26', { v: 26, kind: 'health', hostId: 'box-26', health: health('box-26', { protocol: 26, sessions: f.sessions['box-26'] }) });
+  const { answer, intents } = await f.ask('box-26', { session: root.sessions[0].name });
+  assert.equal(answer.ok, false);
+  assert.match(answer.text, /^box-26 is too old to read what nina@example\.test allowed for this start: it speaks protocol 26, and a delegation made for this fleet needs 27\./);
+  assert.deepEqual(intents, []);
+  assert.equal(f.core.spawning.count(NINA, grant.grant.id), 0, 'a child that went nowhere was counted');
+});
+
 test('depth holds at three below the person’s session, however shallow the box says the asker is', async () => {
   const f = await fleet({ 'box-26': {} });
   const grant = await f.spawnGrant();

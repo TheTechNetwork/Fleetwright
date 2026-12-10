@@ -50,6 +50,9 @@ export const SHORT_DELEGATION_MS = 60 * 60_000;
  * list are different grants too, because the list is in the bytes that were
  * signed.
  *
+ * WHETHER IT WAS MADE FOR THE FLEET IS PART OF IT TOO (protocol 27), for
+ * the same reason: a box from before 27 can read only the one made without.
+ *
  * WHICH MEMBERS IT NAMES IS NOT. For a while it was, and allowing again with
  * fewer members stopped narrowing anything: a person who allowed Debbie and
  * Loose, turned Loose off and allowed again kept both grants, and a start
@@ -66,7 +69,7 @@ function sameCover(a, b) {
   // Renewed only by one for the same tree.
   const key = (/** @type {import('../protocol/intent-signature.js').Grant} */ g) => JSON.stringify([
     [...g.verbs].sort(), [...g.hosts].sort(), Object.entries(g.match).sort(([x], [y]) => (x < y ? -1 : 1)),
-    g.members !== undefined, g.spawn?.tree ?? null,
+    g.members !== undefined, g.spawn?.tree ?? null, g.fleet !== undefined,
   ]);
   return key(a) === key(b);
 }
@@ -220,7 +223,11 @@ export class Delegations {
    * grant with no list or none at all, and the caller says why when the only
    * grant that covers is one it cannot read (core.js, `send`).
    *
-   * AND FIRST ONE THAT NAMES THE MEMBER A SESSION RUNS AS (`asMember`), when
+   * NOR ONE MADE FOR THE FLEET (`fleet` on the grant, protocol 27), TO A BOX
+ * FROM BEFORE 27 (`readsFleet` false), for the same reason: the fleet is in
+ * the bytes, and such a box checks them without it.
+ *
+ * AND FIRST ONE THAT NAMES THE MEMBER A SESSION RUNS AS (`asMember`), when
    * the intent is about such a session: a box that takes only signed requests
    * refuses a grant that does not name it (docs/members.md), and a person may
    * hold one of each.
@@ -234,15 +241,15 @@ export class Delegations {
    *
    * @param {{ actor?: string, verb: string, params?: Record<string, unknown> }} intent
    * @param {string} host
-   * @param {{ readsMembers?: boolean, asMember?: string|null, tree?: string|null }} [box]
+   * @param {{ readsMembers?: boolean, readsFleet?: boolean, asMember?: string|null, tree?: string|null }} [box]
    * @returns {Delegation|null}
    */
-  cover(intent, host, { readsMembers = true, asMember = null, tree = null } = {}) {
+  cover(intent, host, { readsMembers = true, readsFleet = true, asMember = null, tree = null } = {}) {
     const who = actorEmail(intent.actor);
     if (!who) return null;
     const t = this.now();
     const covering = (this.byPerson.get(who) ?? []).filter((d) => (tree ? d.grant.spawn?.tree === tree : !d.grant.spawn)
-      && delegationGap(d.grant, intent, host, t) === null && (readsMembers || d.grant.members === undefined));
+      && delegationGap(d.grant, intent, host, t) === null && (readsMembers || d.grant.members === undefined) && (readsFleet || d.grant.fleet === undefined));
     return (asMember ? covering.find((d) => (d.grant.members ?? []).includes(asMember)) : null) ?? covering[0] ?? null;
   }
 

@@ -606,6 +606,13 @@
               "number",
               "null"
             ]
+          },
+          "protocol": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The protocol the machine last said it speaks, or null when it has not reported since the coordinator started: cannot tell, not none. The browser's signing page signs for the fleet (protocol 27) only for a machine at 27 or above."
           }
         }
       },
@@ -1989,10 +1996,62 @@
           "identity"
         ],
         "summary": "Who this credential belongs to, whether they are an admin, and which view this request is answered in",
-        "description": "So an app draws admin-only controls for admins and nothing for members, instead of drawing them for everyone and refusing after the tap. `admin` is the same check the destructive routes make, and it grants nothing. Any request carrying `x-fleetwright-view: member` from an admin is answered as a member's would be (filtered lists, admin routes refused), so an admin can see what the people they invite see; `viewing` says which view this reply is in, and `admin` keeps the real role so the app can offer the way back. The header can only take privilege away.",
+        "description": "So an app draws admin-only controls for admins and nothing for members, instead of drawing them for everyone and refusing after the tap. `admin` is the same check the destructive routes make, and it grants nothing. Any request carrying `x-fleetwright-view: member` from an admin is answered as a member's would be (filtered lists, admin routes refused), so an admin can see what the people they invite see; `viewing` says which view this reply is in, and `admin` keeps the real role so the app can offer the way back. The header can only take privilege away. `fleet`, where this fleet has an id (a coordinator that holds several fleets): `{ id, slug, origin }`, the id being twenty characters of `[a-z0-9]` that never changes. A device signs `id` beside a machine's name, in intents and in delegations, so what it signs for a machine here holds at no machine of the same name in another fleet (docs/signed-intents.md). Absent where the fleet has none, and a device then signs without it, as before protocol 27.",
         "responses": {
           "200": {
-            "description": "email, admin, viewing"
+            "description": "email, admin, viewing, and fleet where the fleet has an id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "email": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "admin": {
+                      "type": "boolean"
+                    },
+                    "viewing": {
+                      "type": "string",
+                      "enum": [
+                        "admin",
+                        "member"
+                      ]
+                    },
+                    "fleet": {
+                      "type": "object",
+                      "description": "Present only where this fleet has an id; never made up.",
+                      "required": [
+                        "id",
+                        "slug",
+                        "origin"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9]{20}$",
+                          "description": "What a device signs beside a machine's name (protocol 27)."
+                        },
+                        "slug": {
+                          "type": "string",
+                          "description": "The fleet's name in its address. It can change; the id cannot."
+                        },
+                        "origin": {
+                          "type": "string",
+                          "description": "The fleet's own address, https://\u2026"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": {
             "description": "no credential"
@@ -2298,7 +2357,7 @@
                   "params": {
                     "type": "object",
                     "additionalProperties": true,
-                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-…); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `start` (protocol 25): `engines`, a person's own engines for a session that names no `member`, in order, as `memberEngines` is written (`claude-code,codex=<model>,opencode=<provider>/<model>`); signed with the rest and never cut by the coordinator, which places the start where the first runs. With `member` as well it is refused (`bad_params`), and a machine older than 25 is refused by name (`host_outdated`), as is one that says it runs none of them (`no_engine`). For `sandbox`: `to`, one of `minimal`, `browser`, `engines` and `browser-engines`; the last two from protocol 25, refused by name for an older machine. For `boxengines` (protocol 25, the machine's admins only): `engines` and `providers`, each a comma list of what to turn off on that machine (`codex`, `opencode`; `openrouter`, `ai-gateway`) or an empty string for nothing; with neither it is a read, and the answer is `enginesOff` and `apiProvidersOff`. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required before protocol 25 and `member` optional from it, when the engine is the signer's own, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it. For `start` (protocol 26): `tree`, signed, the id of the tree a session heads when its person lets it start sessions of its own; only with a grant for that tree\u2019s sessions in `delegation`, signed by the same person (`spawn`), and otherwise refused (`bad_params`), as it is on a start held for a new machine. `treeDepth` and `treeParent` are set by the coordinator on a start it makes for a session\u2019s ask, and removed from anything sent. A start with `tree` goes only to a machine that speaks 26 and says its sessions may start others: one named that is older is refused `host_outdated`, and one that runs sessions without a container `needs_container`. For `boxengines` (protocol 26): `spawnEngines`, an engines line or an empty string, what sessions started by sessions run on when they land on that machine; refused `host_outdated` for an older machine."
+                    "description": "The verb's parameters. For `endrunner` (protocol 23): `runner`, the runner's name as status shows it (gha-\u2026); `repo` and `run` are set by the coordinator from that runner's enrolment, replacing anything sent, and only the runner's owner may ask. For `start` (protocol 25): `engines`, a person's own engines for a session that names no `member`, in order, as `memberEngines` is written (`claude-code,codex=<model>,opencode=<provider>/<model>`); signed with the rest and never cut by the coordinator, which places the start where the first runs. With `member` as well it is refused (`bad_params`), and a machine older than 25 is refused by name (`host_outdated`), as is one that says it runs none of them (`no_engine`). For `sandbox`: `to`, one of `minimal`, `browser`, `engines` and `browser-engines`; the last two from protocol 25, refused by name for an older machine. For `boxengines` (protocol 25, the machine's admins only): `engines` and `providers`, each a comma list of what to turn off on that machine (`codex`, `opencode`; `openrouter`, `ai-gateway`) or an empty string for nothing; with neither it is a read, and the answer is `enginesOff` and `apiProvidersOff`. For `enginesignin`: `member` (a member's id), `engine` (`codex` or `opencode`) and `action` (`start`, `status`, `cancel` or `signout`), all three required before protocol 25 and `member` optional from it, when the engine is the signer's own, and signed by the device with the rest of the intent. And `reply`, optional: an uncompressed P-256 public key, 87 characters of base64url, made by the asking device for this one request, as a vault request's `reply` is. With it the machine seals what it says of the page, the code and the account to that key (`sealed`) and says nothing of them in the clear. It is signed with the rest, so nobody between can change it. For `start` (protocol 26): `tree`, signed, the id of the tree a session heads when its person lets it start sessions of its own; only with a grant for that tree\u2019s sessions in `delegation`, signed by the same person (`spawn`), and otherwise refused (`bad_params`), as it is on a start held for a new machine. `treeDepth` and `treeParent` are set by the coordinator on a start it makes for a session\u2019s ask, and removed from anything sent. A start with `tree` goes only to a machine that speaks 26 and says its sessions may start others: one named that is older is refused `host_outdated`, and one that runs sessions without a container `needs_container`. For `boxengines` (protocol 26): `spawnEngines`, an engines line or an empty string, what sessions started by sessions run on when they land on that machine; refused `host_outdated` for an older machine."
                   },
                   "actor": {
                     "type": "string"
@@ -2338,7 +2397,7 @@
                   "sig": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{86}$",
-                    "description": "The asking device's signature over this intent: ECDSA P-256 with SHA-256, the 64 raw bytes r||s in base64url without padding, over the UTF-8 of `agent-fleet/v1/intent\\n` followed by the JSON of `{actor, host, id, issuedAt, params, verb}` with keys sorted and no spaces, `actor` being the signed-in address and `host` the machine named beside the intent (docs/signed-intents.md). Sent with `kid` and `issuedAt`, all three or none. This API does not check it: the machine does, against keys the minter lists. A machine that takes only signed requests refuses one without it (`signature_required`), and every machine refuses an unsigned `enginesignin` or a `start` as a member, whatever its mode."
+                    "description": "The asking device's signature over this intent: ECDSA P-256 with SHA-256, the 64 raw bytes r||s in base64url without padding, over the UTF-8 of `agent-fleet/v1/intent\\n` followed by the JSON of `{actor, host, id, issuedAt, params, verb}` with keys sorted and no spaces, `actor` being the signed-in address and `host` the machine named beside the intent (docs/signed-intents.md). A device that knows its fleet's id (`fleet` on `GET /api/me`) signs `{actor, fleet, host, id, issuedAt, params, verb}` instead, and says so in `fleet` (protocol 27). Sent with `kid` and `issuedAt`, all three or none. This API does not check it: the machine does, against keys the minter lists. A machine that takes only signed requests refuses one without it (`signature_required`), and every machine refuses an unsigned `enginesignin` or a `start` as a member, whatever its mode."
                   },
                   "kid": {
                     "type": "string",
@@ -2348,6 +2407,11 @@
                   "issuedAt": {
                     "type": "integer",
                     "description": "When the device signed, epoch ms. It is in what `sig` covers, and a machine refuses one too far from its own clock."
+                  },
+                  "fleet": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]{20}$",
+                    "description": "The id of the fleet `sig` was made for, when the device signed it in (protocol 27): `fleet` on `GET /api/me`. Sent only with `sig`. A signature made for another fleet, or for this one to a machine below protocol 27, goes to the machine unsigned rather than as one it would call forged."
                   },
                   "delegation": {
                     "description": "What the asking person's device signed earlier to let the fleet send this in their name, for a request the device cannot sign itself because the fleet chooses the machine: `{ grant, sig, kid }`, or a list of at most two (docs/signed-intents.md, \"Delegations\"). Taken only from a signed-in person, and only their own. A machine takes an `enginesignin` or a `start` as a member under one only when its grant names that member.",
@@ -3330,7 +3394,7 @@
                       "number",
                       "null"
                     ],
-                    "description": "The member’s budget for a UTC month, in dollars at API prices, or `null` for none. What its sessions cost is counted against it whatever the fleet’s settings (`GET /api/budgets`). What a start past it meets is the fleet’s `budgets` setting (`PUT /api/budgets/settings`): `off`, the default, stops nothing; `ask` has the start wait for an approval; `refuse` refuses it until the month turns or the budget is raised. No session already running is stopped by it. A member made under an id one was removed from has what that id spent this month, and the budget the removed one had when this field is left out, which `text` then says; `null` sent here means none (docs/budgets.md)."
+                    "description": "The member\u2019s budget for a UTC month, in dollars at API prices, or `null` for none. What its sessions cost is counted against it whatever the fleet\u2019s settings (`GET /api/budgets`). What a start past it meets is the fleet\u2019s `budgets` setting (`PUT /api/budgets/settings`): `off`, the default, stops nothing; `ask` has the start wait for an approval; `refuse` refuses it until the month turns or the budget is raised. No session already running is stopped by it. A member made under an id one was removed from has what that id spent this month, and the budget the removed one had when this field is left out, which `text` then says; `null` sent here means none (docs/budgets.md)."
                   }
                 }
               }
@@ -4071,6 +4135,11 @@
                           "match": {
                             "type": "object",
                             "additionalProperties": true
+                          },
+                          "fleet": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9]{20}$",
+                            "description": "The id of the fleet it was made for, signed with the rest (protocol 27). Absent on a grant made without one."
                           },
                           "members": {
                             "type": "array",
