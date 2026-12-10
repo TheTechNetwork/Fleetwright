@@ -8,6 +8,8 @@ import java.security.spec.ECGenParameterSpec
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -65,6 +67,112 @@ class IntentSigningTest {
             val made = IntentSigning.delegationInput(grant.keys().asSequence().associateWith { grant.get(it) })
             assertEquals(d.getString("why"), d.getString("input"), made)
         }
+    }
+
+    /**
+     * test/fixtures/parity/intent-signing-fleet.json: the same intents and
+     * delegations signed with the fleet's id (protocol 27, v2) and without it
+     * (v1), as intent-signature.js makes both. test/intent-signing-fleet.test.js
+     * keeps the file what that function makes; the host builds against it
+     * too, so a byte apart here is a signature a box at 27 refuses.
+     */
+    private val fleetFixture: JSONObject by lazy {
+        val stream = javaClass.classLoader!!.getResourceAsStream("parity/intent-signing-fleet.json")
+            ?: error("parity/intent-signing-fleet.json is not on the test classpath")
+        JSONObject(stream.bufferedReader().use { it.readText() })
+    }
+
+    @Test
+    fun signsAnIntentForTheFleetInTheBytesABoxAt27Checks() {
+        val cases = fleetFixture.getJSONArray("cases")
+        assertTrue("the fixture lost its cases", cases.length() >= 4)
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            val intent = c.getJSONObject("intent")
+            val p = intent.getJSONObject("params")
+            fun made(fleet: String?) = IntentSigning.input(
+                actor = intent.getString("actor"),
+                id = intent.getString("id"),
+                issuedAt = intent.getLong("issuedAt"),
+                params = p.keys().asSequence().associateWith { p.get(it) },
+                verb = intent.getString("verb"),
+                host = c.getString("host"),
+                fleet = fleet,
+            )
+            assertEquals(c.getString("why"), c.getString("v2"), made(c.getString("fleet")))
+            // Without the fleet the bytes are v1's to the byte, which every box takes.
+            assertEquals(c.getString("why"), c.getString("v1"), made(null))
+        }
+    }
+
+    @Test
+    fun signsADelegationForTheFleetInTheBytesABoxAt27Checks() {
+        val delegations = fleetFixture.getJSONArray("delegations")
+        assertTrue("the fixture lost its delegations", delegations.length() >= 2)
+        for (i in 0 until delegations.length()) {
+            val d = delegations.getJSONObject(i)
+            val grant = d.getJSONObject("grant").let { g -> g.keys().asSequence().associateWith { g.get(it) } }
+            assertEquals(d.getString("why"), d.getString("v1"), IntentSigning.delegationInput(grant))
+            assertEquals(d.getString("why"), d.getString("v2"), IntentSigning.delegationInput(grant + ("fleet" to d.getString("fleet"))))
+        }
+    }
+
+    /** Two fleets' boxes of the same name are two sets of bytes, so a signature made for one holds at neither the other nor a v1 check. */
+    @Test
+    fun theSameIntentInTwoFleetsIsTwoSetsOfBytes() {
+        val fleets = fleetFixture.getJSONObject("fleets")
+        val a = fleets.getString("a")
+        val b = fleets.getString("b")
+        val one = IntentSigning.input("nina@example.test", "app-1", 1, emptyMap(), "stop", "pi", a)
+        val other = IntentSigning.input("nina@example.test", "app-1", 1, emptyMap(), "stop", "pi", b)
+        val none = IntentSigning.input("nina@example.test", "app-1", 1, emptyMap(), "stop", "pi")
+        assertNotEquals(one, other)
+        assertNotEquals(one, none)
+        assertTrue(SigningFleet.isFleetId(a))
+        assertTrue(SigningFleet.isFleetId(b))
+    }
+
+    /**
+     * WHEN THE PHONE SIGNS FOR THE FLEET (SigningFleet): only with an id the
+     * fleet gave, and only where every box the signature can reach checks
+     * v2. Each line here is a way of getting that wrong: an id made up or
+     * mangled, a box that has not said what it speaks taken as new, an empty
+     * list taken as "all of them are new", one older box among many.
+     */
+    @Test
+    fun signsForTheFleetOnlyWhereEveryBoxItCanReachChecksIt() {
+        val fleet = "k3v9q2m7x4t8w1p6r5zc"
+        assertEquals(fleet, SigningFleet.choose(fleet, listOf(27)))
+        assertEquals(fleet, SigningFleet.choose(fleet, listOf(27, 28, 30)))
+        assertNull("a box below 27 rebuilds the bytes without the fleet", SigningFleet.choose(fleet, listOf(26)))
+        assertNull("a grant to * can land on the older box", SigningFleet.choose(fleet, listOf(27, 26)))
+        assertNull("a box that has not said is not a box at 27", SigningFleet.choose(fleet, listOf(null)))
+        assertNull("no boxes is no answer", SigningFleet.choose(fleet, emptyList()))
+        assertNull("no fleet, no v2: C-5", SigningFleet.choose(null, listOf(27)))
+        assertNull(SigningFleet.choose("", listOf(27)))
+        assertNull("a slug is not a fleet id", SigningFleet.choose("bbb", listOf(27)))
+        assertNull("an id is lower case", SigningFleet.choose("K3V9Q2M7X4T8W1P6R5ZC", listOf(27)))
+        assertNull(SigningFleet.choose(fleet + "x", listOf(27)))
+    }
+
+    /**
+     * The boxes a signature can reach, from what the fleet last listed: `*`
+     * is every one, a name is that one, and a name the list does not hold is
+     * a box that has not said.
+     */
+    @Test
+    fun readsWhatTheBoxesItCanReachSpeak() {
+        val here = "https://signing-fleet.test"
+        assertEquals("nothing listed yet is no answer", emptyList<Int?>(), SigningFleet.speaks(listOf("*"), here))
+        SigningFleet.heardBoxes(here, mapOf("pi" to 27, "mac" to 26, "new" to null))
+        assertEquals(listOf<Int?>(27), SigningFleet.speaks(listOf("pi"), here))
+        assertEquals(listOf<Int?>(null), SigningFleet.speaks(listOf("gone"), here))
+        assertEquals(listOf(null, 26, 27), SigningFleet.speaks(listOf("*"), here).sortedBy { it ?: -1 })
+        SigningFleet.heardFleet(here, "not an id")
+        assertTrue(SigningFleet.knowsFleet(here))
+        assertNull("a malformed id is kept as none", SigningFleet.fleet(here))
+        SigningFleet.heardFleet(here, "k3v9q2m7x4t8w1p6r5zc")
+        assertEquals("k3v9q2m7x4t8w1p6r5zc", SigningFleet.fleet(here))
     }
 
     @Test

@@ -43,16 +43,26 @@ import org.json.JSONObject
  * every tap is how a safety feature gets switched off.
  */
 object IntentSigning {
-    /** The bytes signed for one intent to one box, as `intentSigningInput`. */
-    fun input(actor: String, id: String, issuedAt: Long, params: Map<String, Any?>, verb: String, host: String): String =
-        signingInput("intent", mapOf("actor" to actor, "host" to host, "id" to id, "issuedAt" to issuedAt, "params" to params, "verb" to verb))
+    /**
+     * The bytes signed for one intent to one box, as `intentSigningInput`.
+     *
+     * [fleet], WHEN GIVEN, IS IN THEM (protocol 27, v2): the id of the fleet
+     * the box is in, which sorts between `actor` and `host`. Null or empty,
+     * the key is left out and the bytes are v1's to the byte, which every box
+     * takes. [SigningFleet] says which a signature is made with.
+     */
+    fun input(actor: String, id: String, issuedAt: Long, params: Map<String, Any?>, verb: String, host: String, fleet: String? = null): String {
+        val payload = mapOf("actor" to actor, "host" to host, "id" to id, "issuedAt" to issuedAt, "params" to params, "verb" to verb)
+        return signingInput("intent", if (fleet.isNullOrEmpty()) payload else payload + ("fleet" to fleet))
+    }
 
     /**
      * The bytes signed for a delegation, as `delegationSigningInput`: the
      * grant, every field of it (`v`, `id`, `actor`, `verbs`, `hosts`, `match`,
-     * `issuedAt`, `expires`, and `members` when the grant names any). A key
-     * the grant does not carry is not in the bytes, so a grant that names no
-     * member signs exactly what it signed before members could be named.
+     * `issuedAt`, `expires`, `members` when the grant names any, and `fleet`
+     * when it was made for one, protocol 27). A key the grant does not carry
+     * is not in the bytes, so a grant that names no member and no fleet signs
+     * exactly what it signed before either could be named.
      */
     fun delegationInput(grant: Map<String, Any?>): String = signingInput("delegation", grant)
 
@@ -148,6 +158,94 @@ object IntentSigning {
     }
 }
 
+/**
+ * WHICH FLEET THIS PHONE SIGNS FOR (protocol 27), and when it says so.
+ *
+ * One coordinator may hold several fleets, and two of them may each have a
+ * box called `pi`. A signature named only the box, so one made for `pi` in one
+ * fleet held at `pi` in the other (CONTRACT-T, isolation 12). From 27 the
+ * bytes can carry the fleet's id beside the box's name (v2), and a box at 27
+ * checks them with its own fleet first and with none second. A box below 27
+ * rebuilds them without the fleet and would call a genuine v2 signature
+ * forged, so the coordinator sends such a box a v2 intent unsigned and keeps
+ * a v2 grant from it (core.js `send`).
+ *
+ * THE RULE, the same on iOS (DeviceSigning.swift, SigningFleet): sign v2 with
+ * the fleet's id only when
+ *
+ * - the id is known, from GET /api/me `fleet.id`, and is one: twenty
+ *   characters of [a-z0-9]. A coordinator with one fleet, an older one, a
+ *   read that failed and anything malformed are all no id, and then nothing
+ *   is signed with one. C-5: an id is never made up or guessed at;
+ * - and every box the signature can reach says, in /api/hosts, that it speaks
+ *   27 or above: the one box an intent names, or for a grant to `*` every box
+ *   this phone sees, since the fleet may place the work on any of them. A box
+ *   that has not said counts as one below 27, and no boxes at all is no
+ *   answer.
+ *
+ * Otherwise v1, exactly as before 27, which every box still checks. So while
+ * one box in the fleet is older, a grant to `*` stays v1 and that box keeps a
+ * grant it can read; the fleet goes v2 as its last box updates.
+ *
+ * WHAT IS REMEMBERED is what the fleet last said, in memory and by the
+ * coordinator's address, for ten minutes: the reads the screens already make
+ * ([Fleet.me], [Fleet.fleetHosts]) refresh it, and a tap asks only for what is
+ * older. Nothing is kept across launches, so an address that is pointed
+ * somewhere else is asked again rather than signed for from memory.
+ */
+object SigningFleet {
+    /** FLEET_PROTOCOL in src/fleet/protocol/intents.js: the first protocol whose boxes check v2. */
+    const val FIRST_PROTOCOL = 27
+
+    /** How long an answer is taken as current. */
+    const val FRESH_FOR_MS = 600_000L
+
+    /** A fleet's id as FLEET_ID_RE has it: twenty characters of [a-z0-9]. */
+    fun isFleetId(s: String?): Boolean = s != null && s.length == 20 && s.all { it in 'a'..'z' || it in '0'..'9' }
+
+    /**
+     * The rule: [fleet] when it is an id and every box in [boxes] (what each
+     * speaks, null for one that has not said) is at 27 or above; null, which
+     * signs v1, otherwise.
+     */
+    fun choose(fleet: String?, boxes: List<Int?>): String? =
+        if (isFleetId(fleet) && boxes.isNotEmpty() && boxes.all { (it ?: 0) >= FIRST_PROTOCOL }) fleet else null
+
+    private class Heard<T>(val value: T, val at: Long)
+
+    private val fleets = java.util.concurrent.ConcurrentHashMap<String, Heard<String?>>()
+    private val speaking = java.util.concurrent.ConcurrentHashMap<String, Heard<Map<String, Int?>>>()
+
+    /** What [coordinator] said its fleet is: an id, or nothing (no fleet, an older coordinator, a read that failed), kept as null. */
+    fun heardFleet(coordinator: String, fleet: String?) {
+        fleets[coordinator] = Heard(fleet.takeIf { isFleetId(it) }, System.currentTimeMillis())
+    }
+
+    /** What each box at [coordinator] said it speaks, from /api/hosts. */
+    fun heardBoxes(coordinator: String, boxes: Map<String, Int?>) {
+        speaking[coordinator] = Heard(boxes, System.currentTimeMillis())
+    }
+
+    /** Whether [coordinator] has said which fleet it is in the last ten minutes. */
+    fun knowsFleet(coordinator: String): Boolean = fleets[coordinator]?.let { System.currentTimeMillis() - it.at < FRESH_FOR_MS } ?: false
+
+    /** Whether [coordinator] has said what its boxes speak in the last ten minutes. */
+    fun knowsBoxes(coordinator: String): Boolean = speaking[coordinator]?.let { System.currentTimeMillis() - it.at < FRESH_FOR_MS } ?: false
+
+    /** The fleet's id as [coordinator] last said it, or null. */
+    fun fleet(coordinator: String): String? = fleets[coordinator]?.value
+
+    /**
+     * What the boxes a signature can reach speak: `["*"]` is every box
+     * [coordinator] listed, anything else those boxes by name. Empty when the
+     * list has never been read.
+     */
+    fun speaks(hosts: List<String>, coordinator: String): List<Int?> {
+        val boxes = speaking[coordinator]?.value ?: return emptyList()
+        return if ("*" in hosts) boxes.values.toList() else hosts.map { boxes[it] }
+    }
+}
+
 /** This phone's signing key, made once and kept in the Keystore. */
 class DeviceKey(
     val x: String,
@@ -217,8 +315,15 @@ class DeviceKey(
     }
 }
 
-/** When this phone signs, and listing its key so that it can. */
-internal class DeviceSigning(private val settings: Settings) {
+/**
+ * When this phone signs, and listing its key so that it can.
+ *
+ * [fleet] is the fleet what is signed here is signed for (protocol 27), as
+ * [Fleet.signingFleet] chose it for the boxes it can reach: the one box a
+ * signature names, or every box a grant to `*` can land on. Null signs v1, as
+ * before 27 ([SigningFleet]).
+ */
+internal class DeviceSigning(private val settings: Settings, private val fleet: String? = null) {
     data class Signed(val sig: String, val kid: String, val issuedAt: Long)
 
     private val email: String get() = settings.signedInAs.trim()
@@ -230,13 +335,18 @@ internal class DeviceSigning(private val settings: Settings) {
      * The signature for an intent to [host], when this phone's key is listed
      * for the account it is signed in as. Null otherwise, and the intent goes
      * as it always has.
+     *
+     * With [fleet] the bytes are v2, for that fleet's box [host] (protocol
+     * 27), and the caller sends `fleet` beside the signature, since nothing
+     * else tells the coordinator which bytes were signed. Null is v1.
      */
     fun signature(verb: String, params: Map<String, Any?>, id: String, host: String): Signed? {
         if (email.isEmpty() || host.isBlank()) return null
         val key = runCatching { DeviceKey.load() }.getOrNull() ?: return null
         if (!isListed(key)) return null
         val issuedAt = System.currentTimeMillis()
-        val sig = runCatching { key.sign(IntentSigning.input(email, id, issuedAt, params, verb, host)) }.getOrNull() ?: return null
+        val signedFor = fleet.takeIf { SigningFleet.isFleetId(it) }
+        val sig = runCatching { key.sign(IntentSigning.input(email, id, issuedAt, params, verb, host, signedFor)) }.getOrNull() ?: return null
         return Signed(sig, key.kid, issuedAt)
     }
 
@@ -271,9 +381,13 @@ internal class DeviceSigning(private val settings: Settings) {
         if (!isListed(key)) return null
         val now = System.currentTimeMillis()
         // A delegation's id is what it is revoked by, so never reused.
-        val unnamed: Map<String, Any> = grant(
+        val made: Map<String, Any> = grant(
             java.util.UUID.randomUUID().toString().replace("-", ""), email, verbs, hosts, match, now, now + lifetimeMs, spawn,
         )
+        // MADE FOR THE FLEET when it was chosen (protocol 27): in the grant as
+        // sent and in the bytes signed. Left out otherwise, never sent empty,
+        // so the grant is what it was before 27 and every box reads it.
+        val unnamed = if (fleet != null && SigningFleet.isFleetId(fleet)) made + ("fleet" to fleet) else made
         val named = members.distinct().sorted()
         val grant = if (named.isEmpty()) unnamed else unnamed + ("members" to named)
         val sig = runCatching { key.sign(IntentSigning.delegationInput(grant)) }.getOrNull() ?: return null

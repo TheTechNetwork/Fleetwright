@@ -95,15 +95,6 @@ const NOT_A_CLIENT_ROUTE = {
     'a MACHINE IMAGE\u2019S BUILD VM reports each step of its install here, from the script its cloud-init runs, with the token the box running the build gave it. The phone sees the step as that box\u2019s progress, never by calling this.',
   '/api/holder/join':
     'a POOL\u2019S OWN MACHINE asks to join here, from its sidecar on first start, with the key it made and the proof its cloud-init drive let it make. The phone reads the request from /api/holders and answers it there.',
-  // FOR THIS ROUND: a fleet's allowlist and name (CONTRACT-T §15.7, B4). Both
-  // phones' screens for them are layers stacked on this one in the same
-  // round (B10, B11), and each takes these entries out when it calls them.
-  '/api/settings':
-    'who may sign in and the fleet\u2019s name, for its admins. The phones read it in the stacked iOS and Android layers of this round, which remove this entry.',
-  '/api/settings/allow':
-    'a fleet\u2019s own allowlist, changed by its admins where it keeps one. The phones change it in the stacked iOS and Android layers of this round, which remove this entry.',
-  '/api/settings/name':
-    'a fleet\u2019s own name, changed by its admins where it keeps one. The phones change it in the stacked iOS and Android layers of this round, which remove this entry.',
 };
 
 /**
@@ -119,6 +110,17 @@ const ONE_PHONE_ROUTE = {
   // which takes this entry out when it calls it too.
   '/api/spawning':
     'what sessions started by sessions run on. iOS reads it for New session and You › Organization; Android lands in the stacked branch after this one, which removes this entry.',
+  // FOR THIS ROUND: a fleet's allowlist and name (CONTRACT-T §15.7, B4),
+  // read and changed on People by both phones. Their layers (B10 iOS, B11
+  // Android) are two branches on one base, so each is checked here with
+  // only its own phone calling; once both have merged both call all three,
+  // and these entries are what is left to take out.
+  '/api/settings':
+    'who may sign in and the fleet\u2019s name, for its admins, on People. Both phones read it; their layers are two branches on one base, each green with only its own phone calling.',
+  '/api/settings/allow':
+    'a fleet\u2019s own allowlist, changed by its admins on People where it keeps one. Both phones change it; their layers are two branches on one base, each green alone.',
+  '/api/settings/name':
+    'a fleet\u2019s own name, changed by its admins on People where it keeps one. Both phones change it; their layers are two branches on one base, each green alone.',
   '/api/xosetup/activity':
     'a Live Activity exists only on iOS, and this registers its push token. Android shows the same progress as an ' +
     'ongoing notification the coordinator already sends to every registered device, which needs no registration.',
