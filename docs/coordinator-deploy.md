@@ -441,12 +441,12 @@ project, Apple team and store listings. That is a real cost and it is
 out of proportion to changing one hostname, which is why there is a **push
 relay** ([#348](https://github.com/TheTechNetwork/Fleetwright/issues/348)):
 your coordinator posts a notification and it is delivered with our
-credentials. Today that is the relay on our coordinator's address, and it is
-moving: once the owner switches the move on, the relay is
-**push-apn-relay**, at `https://push.consultinc.group`, which holds the APNs
-key and the Firebase account and serves other apps besides ours
-([`push.md`](./push.md), "Through push-apn-relay"). Until then the address
-does not answer and the old relay is the one to use.
+credentials. That relay is **push-apn-relay**, at
+`https://push.consultinc.group`, which holds the APNs key and the Firebase
+account and serves other apps besides ours ([`push.md`](./push.md), "Through
+push-apn-relay"). It has been deployed and answering there since 10
+December 2026. A fleet registered on the old relay, on our coordinator's
+address, keeps using that one until the owner finishes the move.
 
 **A new coordinator sends through it with an invite, for a key it makes
 itself.** Nobody registers a sender on their own: since 10 December 2026

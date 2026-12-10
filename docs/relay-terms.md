@@ -29,7 +29,8 @@ Tracked as [#348](https://github.com/TheTechNetwork/Fleetwright/issues/348).
 Written before push-apn-relay's contract v2 is deployed, as [the end of this
 document](#what-this-is-not-and-cannot-become-without-saying-so) requires,
 and the same entry, with the same date, as push-apn-relay's
-[`TERMS.md`](../push-relay/TERMS.md). Until v2 is deployed,
+[`TERMS.md`](../push-relay/TERMS.md). push-apn-relay itself has been deployed
+and answering since 10 December 2026, on v1. Until v2 is deployed,
 `https://push.consultinc.group/v2/status` does not answer, v1 is what runs,
 and the section after this one describes it.
 
@@ -47,7 +48,7 @@ three and is unchanged: only whoever can deploy it can name it.
 | **A sender is a public key.** A v2 sender's row is its app, its public key, and the days it was made and last used: nothing secret, and nothing that names a person, a domain or an address | It proves itself by signing with a private key the relay never sees, so nothing the relay keeps can send as it |
 | **A sender exists only because the relay's owner signed an invite** for its key. Invites are minted in GitHub Actions in this repository, which is public ("Mint relay invite", [`ci.md`](./ci.md)), so **the run's inputs and summary are public**: the app, the sender's public key, the invite and, for Fleetwright's app, the **domain**. Anybody can read there that the operator of that host asked to use the relay | The owner decides who sends with an app's credentials. The owner's key is a secret of this repository's `production` environment, and every mint waits for the owner's approval |
 | **For an app whose senders prove a domain, Fleetwright's among them, the relay fetches one URL on the sender's host, once, at registration**: `https://<domain>/.well-known/push-apn-relay/<challenge>`, after reading the name's addresses over DNS over HTTPS (Cloudflare's resolver). It refuses a private address and follows no redirect. **Only pass or fail is kept**, and only as whether the sender was made; nothing of the answer is stored or logged | Shows, at that moment, that whoever holds the key also answers for the host the owner invited |
-| **New kept rows, each with an end.** A registration waiting for its proof (the app, the key, the domain, the invite's nonce and expiry), **10 minutes**, and the only place the domain is ever held. An invite that has been used, by its nonce, **until it would have expired**, 30 days at most, so it is used once. A sender's recent request nonces and their times, **5 minutes**, overwritten. Two counts, how many v1 and v2 senders there are, and the last UTC day any v1 call was admitted, overwritten | Registration; refusing a signed request sent twice; and knowing when v1 can close. A nonce kept for five minutes says that a sender sent then, and nothing about what |
+| **New kept rows, each with an end.** A registration waiting for its proof (the app, the key, the domain, the invite's nonce and expiry, and once it has finished, the sender id it made, so a sender whose answer was lost can ask again and be told the same id), **10 minutes** from its challenge either way, and the only place the domain is ever held. An invite that has been used, by its nonce, **until it would have expired**, 30 days at most, so it is used once. A sender's recent request nonces and their times, **5 minutes**, overwritten. Two counts, how many v1 and v2 senders there are, and the last UTC day any v1 call was admitted, overwritten | Registration; refusing a signed request sent twice; and knowing when v1 can close. A nonce kept for five minutes says that a sender sent then, and nothing about what |
 | **v1 ends on 10 March 2027** for Fleetwright's app, the `v1Until` in `apps.json`. Until then v1 senders keep their secret's hash; the next hourly sweep after it **deletes them, hash and all** | v1 is retired |
 | **`GET /v2/status` is public**: how many senders of each version there are, the owner key's kid, and the last day v1 was used. No sender id, key or domain | So the owner can see when v1 can close, and so can anybody |
 | **The owner revokes a sender** by adding its public key to the app's `revokedKeys` in `apps.json`, which is a commit, as public as the mint that invited it | There is no admin route to do it any other way |
@@ -62,12 +63,14 @@ fetch).
 
 ## Changed 10 December 2026: the push relay is push-apn-relay
 
-Written before push-apn-relay is deployed, as [the end of
+Written before push-apn-relay was deployed, as [the end of
 this document](#what-this-is-not-and-cannot-become-without-saying-so) requires
-of any change to it. Until push-apn-relay is deployed and the coordinator that
-binds to it is, the push relay is still the one described in [How they were
-built](#how-they-were-built), and everything below about push-apn-relay is
-what will be true when they are.
+of any change to it. push-apn-relay has been deployed, and answering at
+`https://push.consultinc.group`, since 10 December 2026, and the same day its
+v1 registration was closed (#2005). Until the owner's last steps of the move
+([`push.md`](./push.md), "The order of the move"), a fleet registered on our
+coordinator's address is still served by the relay described in [How they
+were built](#how-they-were-built).
 
 **What moves.** The push relay becomes push-apn-relay, a relay of its own
 that serves other apps as well as ours, with their own APNs and Firebase
@@ -493,7 +496,9 @@ for now, where anybody can read the code that keeps them. What there is:
   hour per sender, the same again per sender and scope, a higher pair for our
   coordinator's one binding sender, a ceiling on all of an app's HTTPS senders
   together (12,000 notifications and 24,000 Live Activity updates an hour for
-  ours), and 100 new senders an hour across everybody. Counters whose hour has
+  ours), and 100 new senders an hour across everybody, which since contract v2
+is counted when a registration finishes, with 3 registrations begun an hour
+for any one invite before that. Counters whose hour has
   passed are deleted. A call over either cap is refused whole, with the cap and when it
   resets.
 - **Observability is off** in its config and a test there holds it, as one
@@ -564,8 +569,10 @@ cap ([`push.md`](./push.md)).
 - **Neither has run against the real services.** Both are exercised end to
   end in this repository, the sign-in through the relay's own code and back
   into a coordinator, and nothing here has delivered through Apple or Google
-  or exchanged a real GitHub code via the relay. On 10 December 2026
-  push-apn-relay is written and not deployed. The relay's callback also has
+  or exchanged a real GitHub code via the relay. push-apn-relay has been
+  deployed and answering at `https://push.consultinc.group` since 10 December
+  2026; what it has delivered is not something this repository's tests can
+  see. The relay's callback also has
   to be added to the App's list of callback URLs before the first sign-in.
 - **A notification is not authenticated as its coordinator's.** The seal gives
   the relay nothing to read; it gives the phone nothing that says who sealed

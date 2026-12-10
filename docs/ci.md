@@ -651,20 +651,27 @@ access runs from any branch, and `production` runs from `main` only and
 waits for the owner. The owner set it on 10 December 2026, the same key on
 `TheTechNetwork/Fleetwright` and on `TheTechNetwork/push-apn-relay`, where it
 waits for the relay to move there. **Nothing else is configured**: the
-public half is not stored anywhere. Two jobs read the secret, each through
+public half is not stored anywhere. Two steps read the secret, each through
 `env:` only:
 
-- **The relay's deploy step** ("Deploy push-apn-relay" in `worker.yml`) runs
-  `node scripts/invite.mjs public`, which prints the public half and its kid,
-  and deploys with `--var RELAY_INVITE_KEY:<public half>`. Its notice names
-  the kid, and `https://push.consultinc.group/v2/status` shows the same one
-  under `invites`. With the secret unset, the notice says invites are off and
-  every registration is refused `invites_not_configured`; senders already
-  registered keep working, and the step does not fail. A secret that is not a
-  key the script can read stops the step before it deploys, so the relay
-  keeps the key it had, and, like any failure of that step, it stops nothing
-  after it.
-- **"Mint relay invite"** (`relay-invite.yml`), which the owner runs from
+- **"Derive push-apn-relay's invite key"** in `worker.yml`, a step of its own
+  just before the relay's deploy and the only step of that job the secret
+  reaches. It runs `node push-relay/scripts/invite.mjs public`, which prints
+  the public half and its kid, and hands the public half on to "Deploy
+  push-apn-relay", which deploys with `--var RELAY_INVITE_KEY:<public half>`.
+  So `npm ci`, wrangler and the loop that puts the app's credentials never
+  hold the private key. Its notice names the kid, and
+  `https://push.consultinc.group/v2/status` shows the same one under
+  `invites`, within the minute the relay caches that answer for. With the
+  secret unset, the notice says invites are off, the relay is deployed
+  without the variable, and every registration is refused
+  `invites_not_configured`; senders already registered keep working. With
+  the secret set but not a P-256 private key in PKCS#8 PEM, **the relay is
+  not deployed at all**, so it keeps the invite key it had: a warning and the
+  run's summary name the secret, and the job still passes, with the
+  coordinator's deploy after it. Neither case fails the job.
+- **"Mint relay invite"** (`relay-invite.yml`), the one job of that
+  workflow, which the owner runs from
   **Actions → Mint relay invite → Run workflow** on `main`, with four inputs:
   `app` (`fleetwright` unless said), `domain` (the sender's host, which
   Fleetwright's app requires), `key` (the sender's public key, 87
@@ -673,7 +680,9 @@ public half is not stored anywhere. Two jobs read the secret, each through
   the owner's approval, and a run from any other branch is skipped. It writes the invite,
   `invite1.…`, to the run's summary, with what it says and when it expires,
   and warns, without failing, when the host's page shows a different key or
-  cannot be read yet. The owner sends that line to the sender's operator.
+  cannot be read: it reads at most 4 KiB of that page within 5 seconds, so a
+  host that is not up yet, or a page larger than that, gives the warning and
+  the invite is printed all the same. The owner sends that line to the sender's operator.
   Printing it in a public run is harmless: it binds the sender's public key,
   and only the holder of the private half can register with it, once. **What
   the run does make public is the domain**, as an input and in the summary,
@@ -681,7 +690,7 @@ public half is not stored anywhere. Two jobs read the secret, each through
   self-hosters so before they ask. The inputs reach the script through `env:`
   and never through `${{ }}` in `run:`, so a typed input cannot become a
   shell command in a job that holds the key. `test/relay-workflows.test.js`
-  holds both jobs to what this paragraph and the one before it say, and runs
+  holds both steps to what this paragraph and the one before it say, and runs
   the mint step with a crafted input.
 
 **Rotating the invite key** is replacing the secret and letting the next

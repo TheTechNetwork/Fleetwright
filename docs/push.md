@@ -260,10 +260,13 @@ only happen once nothing is registered under an old-style token.
 
 ## Through push-apn-relay
 
-**This is the move decided on 10 December 2026, and it happens when the owner
-switches it on** ("The order of the move", below). Until then everything
-here sends as it did before, and the old relay on our coordinator's address
-is still the push relay. Once it is done, our coordinator holds no APNs key
+**This is the move decided on 10 December 2026, and it finishes when the
+owner switches it on** ("The order of the move", below). push-apn-relay
+itself has been deployed, and answering at `https://push.consultinc.group`,
+since 10 December 2026, and its v1 registration was closed the same day
+(#2005). Until the owner's last steps, a fleet registered on our
+coordinator's address sends as it did before, and the old relay there is
+still its push relay. Once it is done, our coordinator holds no APNs key
 and no Firebase account of its own for sending, after a week's overlap. Both
 are held by **push-apn-relay**, at `https://push.consultinc.group`: a relay that
 delivers notifications for any app registered with it, ours first, with that
@@ -445,7 +448,9 @@ it.
 **It works once push-apn-relay's v2 is deployed with an owner key.**
 `curl https://push.consultinc.group/v2/status` shows that key's kid under
 `invites`. While `invites` is null, every registration is refused with
-`invites_not_configured`, and there is nothing to do on your side.
+`invites_not_configured`, and there is nothing to do on your side. The
+answer can be up to a minute old: the relay serves it from its cache for 60
+seconds.
 
 1. **Deploy with `FLEETWRIGHT_PUSH=1`** and no APNs or Firebase credentials
    of your own. On its first start the coordinator makes its relay key and
@@ -480,15 +485,24 @@ it.
    Cloudflare keeps the two in one namespace. Nothing else changes.
    `FLEETWRIGHT_PUSH_RELAY_URL` defaults to `https://push.consultinc.group`
    and is only for another relay.
-5. **The coordinator registers by itself**: on the first notification after a
-   start, when a phone sends a test notification, and from its alarm at most
-   every ten minutes while an invite is set and nothing is registered. It
-   never holds a notification up. In the middle, the relay fetches
+5. **The coordinator registers by itself**, and never holds a notification
+   up. It tries a new invite at once, from the next notification, test
+   notification or alarm. After a refusal it waits ten minutes, then twenty,
+   then forty, and then an hour at most between tries. The wait is kept in
+   its Durable Object, so a restart does not cut it short, but a test
+   notification from a phone may skip it, once a minute at most. In the
+   middle of a registration, the relay fetches
    `https://<host>/.well-known/push-apn-relay/<challenge>` once, and the
    coordinator answers it. That URL has to reach the coordinator at the root
    of the host the invite names, over HTTPS with a publicly valid
-   certificate, at a public address, and **with no redirect**: the relay
-   follows none. When it is done, the log says
+   certificate, and **with no redirect**: the relay follows none. Every
+   address the name resolves to has to be public: an IPv4 address that is
+   not private, shared, documentation or otherwise reserved, or an IPv6
+   address in global unicast (`2000::/3`, less its reserved parts), and an
+   IPv6 address that carries an IPv4 one is judged as that IPv4 address. If
+   the relay's answer to the last step is lost, the coordinator asks again
+   with the same challenge, and the relay answers with the same sender. When
+   it is done, the log says
    `push: registered with push-apn-relay as sender <id>, for <host>`, and
    every request from then on is signed.
 
@@ -513,19 +527,27 @@ after the code when there is one.
 | `invite_wrong_key` | The invite is for another key. Ask for one for the key the page shows. The coordinator finds this itself, before it asks the relay |
 | `invite_wrong_domain` | The invite names another host. With `FLEETWRIGHT_PUBLIC_ORIGIN` set, the coordinator finds this itself |
 | `invite_unreadable` | `FLEETWRIGHT_PUSH_RELAY_INVITE` is not the `invite1.…` line as the owner sent it |
-| `invite_expired`, `invite_used`, `invite_invalid` | Ask for a new invite. `invite_invalid` is expected for one minted before the owner changed their key |
-| `domain_check_failed` | `reason` says which part failed: `redirect`, `status`, `mismatch`, `timeout`, `tls`, `private_address`, `unresolvable` or `too_large`. Fix the route. A failed check does not use the invite up, and the coordinator tries again by itself |
+| `invite_expired`, `invite_used`, `invite_invalid` | Ask for a new invite. `invite_expired` can also come at the last step, when the invite ran out after the registration began. `invite_invalid` is expected for one minted before the owner changed their key |
+| `domain_check_failed` | `reason` says which part failed: `redirect`, `status`, `timeout`, `tls` (no connection could be made), `private_address`, `unresolvable`, `too_large`, or `mismatch` (the page was not the expected document, or broke off part-way). Fix the route. A failed check does not use the invite up, and the coordinator tries again by itself |
+| `limited` | Too many tries: one invite may begin 3 registrations an hour, and the relay makes at most 100 senders an hour across everybody. The coordinator waits and tries again by itself |
 | `invites_not_configured` | The relay has no owner key yet. Nothing to do on your side |
 
-A refusal the same invite would meet again is not tried again until
-`FLEETWRIGHT_PUSH_RELAY_INVITE` changes.
+A refusal the same invite would meet again, here or at the relay, is said
+once and not tried again until `FLEETWRIGHT_PUSH_RELAY_INVITE` changes. The
+one exception is `invite_wrong_domain` found by the coordinator itself: that
+is held against the host as well, so correcting `FLEETWRIGHT_PUBLIC_ORIGIN`
+tries the same invite again.
 
-**What starts over.** The relay forgets a sender unused for 180 days. The
-next signed request is then answered `401`, and the coordinator clears its
-sender, keeps its key, and logs a request for a new invite for the same key.
-If the owner revokes the key, the answer is `401 revoked`, and that needs a
-new key: set `FLEETWRIGHT_PUSH_RELAY_RESET` to any value it has not had
-before, today's date for instance, and deploy. The coordinator asks the relay
+**What starts over.** The relay forgets a sender unused for 180 days, or one
+that has been deleted. The next signed request is then answered `401
+unknown_sender`, and the coordinator clears its sender, keeps its key, and
+logs a request for a new invite for the same key. A plain `401 unauthorised`
+clears nothing: anybody can provoke it by sending your sender's id with a
+signature that is not yours, so the coordinator keeps its sender and logs a
+warning. If the owner revokes the key, the answer is `401 revoked`, and that
+needs a new key: set `FLEETWRIGHT_PUSH_RELAY_RESET` to any value it has not had
+before (the log suggests `1`, which serves the first time; today's date
+serves every time) and deploy. The coordinator asks the relay
 to forget its sender, makes a new key, and you start again from step 2. The
 value is read once, so leaving it set makes no more keys, and a later reset
 takes a different value. A key you think has leaked is reset the same way.
