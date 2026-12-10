@@ -19,7 +19,10 @@
 #      admin, and a public origin
 #   3. /healthz answers; the named admin signs in through a stub issuer this
 #      script starts, the way a phone does, and /api/hosts answers the
-#      credential that sign-in issued
+#      credential that sign-in issued. The issuer is on loopback, so this is
+#      the one place the image runs under a config of the smoke's own, which
+#      lets the Worker reach loopback and changes nothing else; smoke_config
+#      says why the image's own refuses it
 #   4. mint a pin — the reply carries the one-line install command, with the
 #      pin as an environment variable and not in the URL
 #   5. enrol a REAL host with it — bin/fleetwright-sidecar, the code a box
@@ -125,6 +128,33 @@ make_issuer() {
     writeFileSync(`${dir}/issuer-key.json`, JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey)));
   ' "$WORK" "$ISSUER"
 }
+# THE ONE THING THE SMOKE RUNS DIFFERENTLY FROM AN OPERATOR: what the Worker may
+# reach. The image's config.capnp names no outbound network, so workerd gives
+# the Worker its default, public addresses only, which is what a coordinator in
+# production needs (Google, Apple, GitHub, APNs, FCM) and keeps a forged issuer
+# URL from turning sign-in into a probe of the box's own network. The stub
+# issuer is on loopback, so under that default the sign-in fails with
+# "connecting to 127.0.0.1:18788 is not allowed". This config, written here and
+# never into the image, is the image's own: it imports config.capnp and serves
+# the same `fleet` Worker, the same disk and the same socket, and adds only
+# loopback to what it may reach. capnp cannot take a field out of an imported
+# constant, so the two services and the socket are repeated from it.
+smoke_config() {
+  cat >"$WORK/smoke.capnp" <<'EOF'
+using Workerd = import "/workerd/workerd.capnp";
+using Coordinator = import "config.capnp";
+
+const config :Workerd.Config = (
+  services = [
+    (name = "fleet", worker = Coordinator.fleet),
+    (name = "state", disk = (path = "/data", writable = true)),
+    (name = "internet", network = (allow = ["public", "local"], tlsOptions = (trustBrowserCas = true))),
+  ],
+  sockets = [ (name = "http", address = "0.0.0.0:8787", http = (), service = "fleet") ],
+);
+EOF
+  chmod 644 "$WORK/smoke.capnp"
+}
 serve_issuer() {
   "$ENGINE" create --name "$ISSUER_NAME" --network "container:$NAME" "$NODE_IMAGE" node -e '
     const docs = JSON.parse(require("fs").readFileSync("/tmp/issuer.json", "utf8"));
@@ -195,13 +225,21 @@ ok "$TAG"
 step "Starting it with a volume on /data"
 "$ENGINE" volume create "$VOLUME" >/dev/null
 make_issuer || die "could not make the stub issuer's key"
-"$ENGINE" run -d --name "$NAME" -p "$BIND:$PORT:8787" -v "$VOLUME:/data" \
+smoke_config
+# Created, given the smoke's config beside the image's, then started: the
+# config is copied in rather than mounted, as the issuer's documents are, so no
+# volume label or host permission stands between it and the coordinator user,
+# and it is still there after the restart below.
+"$ENGINE" create --name "$NAME" -p "$BIND:$PORT:8787" -v "$VOLUME:/data" \
   -e "FLEETWRIGHT_AUTH_ISSUERS=$ISSUER" \
   -e "FLEETWRIGHT_AUTH_AUDIENCES=$AUDIENCE" \
   -e "FLEETWRIGHT_FIRST_ADMIN=$FIRST_ADMIN" \
   -e "FLEETWRIGHT_PUBLIC_ORIGIN=$URL" \
   -e "FLEETWRIGHT_INSTALL_URL=https://example.invalid/install/bootstrap.sh" \
-  "$TAG" >/dev/null
+  --entrypoint /usr/local/bin/workerd \
+  "$TAG" serve /opt/coordinator/smoke.capnp >/dev/null
+"$ENGINE" cp "$WORK/smoke.capnp" "$NAME:/opt/coordinator/smoke.capnp"
+"$ENGINE" start "$NAME" >/dev/null
 wait_healthy || die "/healthz did not answer within 30s"
 ok "/healthz: $(cat "$WORK/healthz.json")"
 
