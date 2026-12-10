@@ -38,6 +38,18 @@ taking the token, which is a minute past its `exp` because verification
 allows that much for a clock that is out (`CLOCK_TOLERANCE_S` in `oidc.js`),
 and a second presentation is refused as `token_reused` (`spent-tokens.js`).
 Forgotten at `exp`, a token could be spent once more in that minute.
+
+The table remembers a token for a day at most, so a token that would still
+verify after a day is not taken at all: one whose `exp`, with that minute,
+is more than a day away is refused with "the token is good for more than a
+day, and this coordinator remembers a used one for a day at most, so it
+could be used twice. Sign-in takes only tokens that expire within a day, and
+… has to issue those", naming the issuer (`SPENT_TOKEN_MEMORY_MS` in
+`oidc.js`, which `spent-tokens.js` reads for its ceiling). Apple's tokens
+last ten minutes and Google's an hour, so this is for an issuer an operator
+added to `FLEETWRIGHT_AUTH_ISSUERS` whose tokens live longer. Taken, a token
+good for thirty hours was forgotten after twenty-four and could buy a second
+credential in the six after.
 Everything after that is the per-device token from `clients.js` — which
 means revoking one phone stays a local act, and an intent can still say who
 sent it without re-verifying a third party on every request.

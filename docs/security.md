@@ -1473,13 +1473,19 @@ until verification would stop taking it, its `exp` plus the 60 seconds every
 verification allows for a clock that is out (`CLOCK_TOLERANCE_S`, `oidc.js`),
 on both coordinators and across a restart or an eviction, and a second
 presentation is refused as `token_reused`. An operator's token at the ops host
-is kept the same way. The token is spent only after every other check has
+is kept the same way. A hash is kept for a day at most
+(`SPENT_TOKEN_MEMORY_MS`, `oidc.js`), so a token whose `exp`, with those 60
+seconds, is more than a day away MUST be refused at verification: kept, a
+token from an issuer whose tokens live thirty hours could be spent again
+after twenty-four. The token is spent only after every other check has
 passed, so a refusal does not burn it. This is not the OIDC nonce — it does
 not stop a token intercepted before its first presentation — and
 `identity.md` records why the nonce waits.
 *Falsify:* `spent-tokens.js` is consulted last in `identity.js:identify`; the
 Node state file and the Durable Object both persist `spentTokens`;
-`test/identity.test.js` drives the same token twice across a restart.
+`test/identity.test.js` drives the same token twice across a restart;
+`verifyIdToken` refuses a token that would outlive the table's memory of it
+(`test/oidc.test.js`).
 
 **SEC-ID-8** — A provider sign-in a person starts MUST be finished only by
 that person's own verified credential. The callback a provider redirects to

@@ -407,7 +407,12 @@ or above, a coordinator holding several fleets sends a config frame naming the
 fleet's id. The sidecar writes it to `fleet-id` in its own state directory,
 beside its key (`/var/lib/fleetwright-sidecar/` on a packaged box). Where that
 cannot be written it is held in memory, and a restart takes the next fleet it
-is told.
+is told. Having pinned it, the sidecar sends a health report at once, so the
+coordinator reads the pin straight away rather than at the next report, up
+to a health interval later: placement leaves a child under a grant made
+without the fleet off every box whose report says it is pinned, and in that
+gap one could be placed here and refused. A frame naming the fleet already
+pinned, as every connection sends, changes nothing and sends nothing.
 
 **`/etc` stays read-only to the sidecar**, its own env file included. That file
 holds `FLEETWRIGHT_REQUIRE_SIGNED` and `FLEETWRIGHT_ADMINS`, which exist so

@@ -174,14 +174,13 @@ Which of the two is kept first depends on what the grant is for. **A grant
 that stands on its own**, Allow for a day or Allow for a week under An MCP
 client and the grants Keep machines ready sends, keeps the one asked for, the
 fleet's, first. The one without the fleet is kept after it, only once the
-first is kept and only if the person has room for it among the eight grants
-they keep; a refusal of the second leaves the first standing. **A grant
+first is kept; a refusal of the second leaves the first standing. **A grant
 carried with a request** keeps its other form first, at `POST
 /api/delegations`, because a request carries at most two grants and the box
 needs that form there when the request arrives. Both last an hour at most,
 and a full allowance makes room for a grant that short by letting another
-short one go rather than refusing it. Either way one permission can take two
-of the eight.
+short one go rather than refusing it. Either way the two forms are one
+delegation of the eight ([below](#delegations), "One grant made both ways").
 
 The browser's signing page reads the same through `/me` and signs v2 only
 for a box that has said 27. A device that signs v2 sends `fleet` beside `sig`
@@ -191,8 +190,10 @@ that has been told its fleet, sends one made for another fleet unsigned, and
 sends one made for this fleet unsigned to a box below 27, which would rebuild
 the bytes without the fleet and call a genuine signature forged. To a box at
 27 that has just connected and not yet been told its fleet, the coordinator
-sends one made for this fleet unsigned where the box takes unsigned work, and
-otherwise holds it with `host_not_ready` (below). A grant made for another
+sends one made for this fleet without its signature, under a grant made
+without the fleet when one covers it. Where none does, it sends it bare to a
+box that takes unsigned work, and otherwise refuses it with `host_not_ready`
+(below). A grant made for another
 fleet is not kept (`wrong_fleet`), and one made for this fleet is not carried
 to a box below 27.
 
@@ -208,13 +209,13 @@ this.
 
 **The coordinator says why it will not carry a grant made for the fleet** to
 a box that cannot check it yet, and sends nothing. A request a person signed
-for the fleet is held the same way at a box that has just connected, when
-that box does not take unsigned work:
+for the fleet is refused the same way at a box that has just connected, when
+nothing it can read carries it there:
 
 | code | when | what it says |
 |---|---|---|
 | `host_outdated` | the box speaks below 27 | that it is too old to read what the person allowed, and to update it |
-| `host_not_ready` | the box speaks 27 but has just connected and not yet been told its fleet; for a grant made for the fleet, and for a request signed for this fleet when the box takes only signed requests (`signatures.enforcing` is `true` or `signers`) or the request is a start as a member. That request used to go unsigned and be refused as "changed on its way there", which nobody had done | "… has just connected and has not yet been told which fleet it is in, so it cannot check what … allowed for this … here. Ask again in a moment. Nothing was sent." |
+| `host_not_ready` | the box speaks 27 but has just connected and not yet been told its fleet; for a grant made for the fleet, and for a request signed for this fleet that no grant made without the fleet covers, when the box takes only signed requests (`signatures.enforcing` is `true` or `signers`) or the request is one every box takes only signed: a start as a member or in a tree, or an engine sign-in. The signature is set aside and the person's grants are looked at first, so a grant made without the fleet that names the box still carries it. Such a request used to go unsigned and be refused as "changed on its way there", which nobody had done | "… has just connected and has not yet been told which fleet it is in, so it cannot check what … allowed for this … here. Ask again in a moment. Nothing was sent." |
 | `fleet_mismatch` | the box says it is pinned to another fleet | "… says it belongs to another fleet, and only whoever runs it can change that, by changing the fleet it is pinned to on the box. Until then it cannot check what … allowed for this … here. Nothing was sent." |
 
 The same "says it belongs to another fleet" sentence is added after any other
@@ -768,10 +769,10 @@ agent-fleet/v1/delegation
 
 **The coordinator keeps them** (`delegations.js`): per person, at most eight
 live at once, under one Durable Object value. A renewal covering exactly what an
-older one covers replaces it, and a short one (an hour or less) gives way when a
-person's allowance is full. A standing one is never dropped to make room. `send`
-carries, with an intent that would go unsigned, the delegation that covers it
-and runs out soonest, and nothing when none does.
+older one covers replaces it, and needs no room to do so. A short one (an hour
+or less) gives way when a person's allowance is full. A standing one is never
+dropped to make room. `send` carries, with an intent that would go unsigned,
+the delegation that covers it and runs out soonest, and nothing when none does.
 
 **A spawn grant has an allowance of its own**: eight live ones a person,
 beside the eight others, and it never gives way to make room, because a
@@ -785,6 +786,29 @@ client's grant ([session-trees.md](./session-trees.md), "The grant").
 each way for the same thing are two grants, side by side, and a box that can
 check the fleet is carried the one made for it ahead of the one made
 without; a box that cannot is never carried the first.
+
+**One grant made both ways is one delegation.** A phone that cannot tell
+that every box speaks 27 signs a grant twice, once for the fleet and once
+without it ([above](#the-fleet-in-the-signature-from-protocol-27)). The
+coordinator treats the two as the other form of each other when they cover
+the same verbs, boxes and parameters, name the same members or none, run
+for as long, and were signed within a minute of each other, one with the
+fleet and one without. Such a pair:
+
+- takes one place of the eight, not two;
+- is one row at `GET /api/delegations`: the form made for the fleet, with
+  the other's `id` and `expires` beside it, unsigned, as `twin`;
+- is withdrawn whole by `DELETE /api/delegations/{id}` with either id, and
+  both phones revoke both ids at the minter when the person revokes the row;
+- gives way whole when it is short and the allowance is full, and a grant
+  whose other form is kept already needs no room, so a request the fleet
+  places never pushes out the other form of its own grant.
+
+Two grants alike but for the fleet and signed a week apart are two
+delegations, each revoked by itself. Counted as two, the forms of an MCP
+client's grant and of machines kept ready for two templates took six of the
+eight, and a request placed at seven dropped the other form of its own grant
+to make room for itself.
 
 **Whether a grant names members is part of what it covers; which ones is
 not.** A grant that names members and one that names nobody are two grants,

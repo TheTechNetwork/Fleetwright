@@ -151,7 +151,8 @@ its key is known only to that fleet's object. From protocol 27 the
 coordinator also tells it the fleet's id, in a config frame of its own sent
 after the box's first report says 27 or above. The box **pins** the first id
 it is told, in `fleet-id` in the sidecar's own state directory beside its key,
-and checks every signature against it. The sidecar never writes to `/etc`,
+reports it in a health report sent at once, and checks every signature
+against it. The sidecar never writes to `/etc`,
 which its unit keeps read-only to it: the env file holds
 `FLEETWRIGHT_REQUIRE_SIGNED` and `FLEETWRIGHT_ADMINS`, which exist so that
 nothing reaching the sidecar can choose them. A coordinator that later names
@@ -188,8 +189,11 @@ rest. Allow for a day, Allow for a week and Keep machines ready keep the one
 with the fleet first, and the other after it only if there is room; a
 refusal of the other leaves the first standing. A grant carried with a
 request keeps its other form at `POST /api/delegations` ahead of the
-request, because a request carries at most two grants. Either way one
-permission given on a phone can take two of the eight grants a person keeps.
+request, because a request carries at most two grants. Either way the
+coordinator keeps the two forms as one delegation: one of the eight a
+person keeps, one row under You › Delegations, and revoked whole from either
+([`signed-intents.md`](./signed-intents.md#delegations), "One grant made both
+ways").
 A tree's grant is made one way, and a child under one made without the
 fleet is placed on no box pinned to a fleet
 ([`signed-intents.md`](./signed-intents.md#the-fleet-in-the-signature-from-protocol-27)).
@@ -354,7 +358,8 @@ token on every request, verified as a fleet's sign-in is, for an address on
 `FLEETWRIGHT_OPERATORS`; nothing is issued for it, for the reason there is no
 admin token. **Each ID token is good for one request.** The directory keeps
 a hash of every one used until verification would stop taking it, a minute
-past its `exp` (`CLOCK_TOLERANCE_S` in `oidc.js`), so a token seen once
+past its `exp` (`CLOCK_TOLERANCE_S` in `oidc.js`), and takes no token that
+would still verify after the day it keeps a hash for, so a token seen once
 cannot be the operator for the rest of its hour; a reused one is a 401,
 `token_reused`, "That sign-in token has already been used. Sign in again.",
 and every request needs a fresh sign-in. The same paths at a fleet's address

@@ -208,6 +208,14 @@ H9 at once.
    fleet: such a machine takes no grant to every box that names no fleet,
    and would refuse the child after it had been placed there
    ([signed-intents.md](./signed-intents.md#what-a-pinned-box-takes-without-its-fleet)).
+   A machine reports its pin as soon as it has pinned the fleet it is told,
+   not at its next report, so no child is placed on it in between
+   ([sidecar.md](./sidecar.md#which-fleet-it-is-in)). C5b names no machine
+   as the cause: the phones make a tree's grant without the fleet whenever
+   they cannot tell that every machine speaks 27, which may be an older
+   machine, a list of machines that was empty, stale or did not load, or a
+   listed machine that has said nothing, and the coordinator cannot tell
+   which.
    Nowhere to go is C5, or C16 for a member's child left out only for its
    engines, or C5b when a machine that would have taken the child was left
    out only for being pinned; an own child with no machine is C5.
@@ -445,7 +453,7 @@ what the machine's admins ruled out. Nothing left is H11.
 | C3 | `too_deep` | This session is {d} deep, and sessions it starts may go only {max} deep, so nothing was started. Do this part of the work here. |
 | C4 | `daily_cap` | This session’s grant has started {n} sessions today, which is its limit, so nothing was started. It may start more after midnight UTC. |
 | C5 | `no_machine` | No machine that runs sessions in a container and speaks protocol 26 takes sessions for {person} now, so nothing was started. |
-| C5b | `no_machine` | No machine that could take this child can check the grant its session was started with, so nothing was started. That grant was made without this fleet, which the app does while any machine speaks below protocol 27, and a machine pinned to the fleet takes no grant made that way, so the machines still able to take a child under it are the ones not yet on protocol 27. Once they are updated, and both apps, a session’s grant is made for this fleet and every machine can check it. |
+| C5b | `no_machine` | No machine that could take this child can check the grant its session was started with, so nothing was started. That grant was made without this fleet, which the app does when it cannot tell that every machine speaks protocol 27: one is older, or the app had not heard from them all. A machine pinned to the fleet takes no grant made that way. Start the session again once the app lists every machine at protocol 27, or remove a machine that is enrolled but gone. |
 | C6 | `host_outdated` | {host} is too old for its sessions to start others — it speaks protocol {n}, and this needs 26. Update it, or pick another machine. |
 | C7 | `needs_container` | {host} runs sessions without a container, so a session there cannot start others. Pick a machine that runs them in one. |
 | C8 | `bad_params` | A session may start others only under the grant a phone signs with its start, and this start carried none for it. |

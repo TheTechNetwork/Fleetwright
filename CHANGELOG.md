@@ -39,7 +39,9 @@ when that version is cut.
   does not take a delegation to every machine unless it was made for its
   fleet, so while any machine is behind, or the app has not heard from your
   machines in the last ten minutes, both apps make such a delegation twice,
-  once for the fleet and once as before. Once your phones are updated and a
+  once for the fleet and once as before. The two count as one of the eight
+  delegations you may keep, show as one row under You › Delegations, and
+  Revoke takes back both. Once your phones are updated and a
   machine's health shows `signatures.v1` staying at 0,
   `FLEETWRIGHT_FLEET_SIGNATURES=required` in the same file makes it take only
   what names its fleet.
@@ -69,7 +71,9 @@ when that version is cut.
   `FLEETWRIGHT_FIRST_ADMIN` to their address and deploy; their next sign-in
   is made admin once. A new deploy asks for `FLEETWRIGHT_FIRST_ADMIN` and
   `FLEETWRIGHT_AUTH_ALLOW`, and the address named first may sign in by
-  being named.
+  being named. A sign-in token that would still be good in a day is refused,
+  because a used one is remembered for a day; Apple's and Google's last an
+  hour at most, so this touches only an issuer you added yourself.
 
 - **Notifications come through a relay of their own.** push-apn-relay, at
   push.consultinc.group, now holds the keys Apple and Google deliver with,
