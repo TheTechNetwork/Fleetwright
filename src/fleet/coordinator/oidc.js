@@ -73,6 +73,18 @@ export const DEFAULT_ACTIONS_AUDIENCES = Object.freeze([DEFAULT_ACTIONS_AUDIENCE
  */
 export const CLOCK_TOLERANCE_S = 60;
 
+/**
+ * The longest a used ID token is remembered, in ms (spent-tokens.js), and so
+ * how far off a token's `exp` may be when it is taken for sign-in: that, less
+ * the minute past `exp` it still verifies. The table keeps a hash until the
+ * token stops verifying or for this long, whichever comes first, so a token
+ * that would still verify after this long could be spent again once the
+ * table had let it go. Its issuers are the operator's to set
+ * (FLEETWRIGHT_AUTH_ISSUERS), and nothing else bounds how long one of them
+ * makes a token live.
+ */
+export const SPENT_TOKEN_MEMORY_MS = 24 * 3_600_000;
+
 /** @type {Map<string, any>} */
 const jwks = new Map();
 /** Where each discovered issuer keeps its keys, once asked. @type {Map<string, Promise<string>>} */
@@ -321,6 +333,12 @@ export async function verifyIdToken(token, { issuers, audiences }) {
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));
+  }
+  // NO LONGER THAN A USED ONE IS REMEMBERED (SPENT_TOKEN_MEMORY_MS). Taken,
+  // a token good for thirty hours was forgotten by the spent-token table
+  // after twenty-four and bought a second credential in the six after.
+  if (Number(payload.exp) * 1000 + CLOCK_TOLERANCE_S * 1000 > Date.now() + SPENT_TOKEN_MEMORY_MS) {
+    throw new Error(`the token is good for more than a day, and this coordinator remembers a used one for a day at most, so it could be used twice. Sign-in takes only tokens that expire within a day, and ${issuer} has to issue those`);
   }
 
   const email = String(payload.email || '').toLowerCase();

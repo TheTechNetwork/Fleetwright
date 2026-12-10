@@ -21,7 +21,7 @@ import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
 import { oneLine } from '../../core/text.js';
 import { RC_URL_RE } from '../../core/pane.js';
 import { place, mayActOn } from './scheduler.js';
-import { actorEmail, delegationShape, intentSigningInput, needsSignature, MCP_UNDELEGATED_VERBS } from '../protocol/intent-signature.js';
+import { actorEmail, delegationShape, intentSigningInput, needsSignature, takenOnlySigned, MCP_UNDELEGATED_VERBS } from '../protocol/intent-signature.js';
 import { Delegations } from './delegations.js';
 import { OrgSpawning } from './org-spawning.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, childEngines, spawnSettingFor } from '../protocol/spawn.js';
@@ -4485,6 +4485,8 @@ export class CoordinatorCore {
     // call a genuine signature forged, so such a box is sent the request
     // unsigned, which it treats as what it is.
     let intent = built;
+    /** Signed for this fleet, at a box not told it yet that would refuse it unsigned. */
+    let untold = false;
     if (signed) {
       const over = /** @type {{ id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }} */ (spec.signedOver);
       const asSigned = intentSigningInput({ id: String(over.id ?? ''), actor: over.actor, params: over.params, issuedAt: /** @type {number} */ (spec.issuedAt), verb: spec.verb }, over.host, over.fleet);
@@ -4492,18 +4494,22 @@ export class CoordinatorCore {
       const held = this.fleetId && asSigned === intentSigningInput(built, hostId, this.fleetId) ? 'v2'
         : asSigned === intentSigningInput(built, hostId) ? 'v1' : null;
       const reads = this.#readsFleet(host);
-      // JUST CONNECTED, AT A BOX THAT WOULD REFUSE IT UNSIGNED: held for a
-      // moment rather than stripped. Sent unsigned, it was refused below as a
-      // request "changed on its way there", which nobody did; the box is only
-      // waiting to be told its fleet (#tellFleet), and the grant path says so
-      // in the same words (grantUnreadable). Which boxes refuse it is the
-      // grant path's rule too.
+      // JUST CONNECTED, AT A BOX THAT WOULD REFUSE IT UNSIGNED: asked again
+      // for in a moment rather than sent stripped. Sent unsigned, it was
+      // refused below as a request "changed on its way there", which nobody
+      // did; the box is only waiting to be told its fleet (#tellFleet), and
+      // the grant path says so in the same words (grantUnreadable). Which
+      // boxes refuse it is the grant path's rule too, an engine sign-in and
+      // a start in a tree among them (takenOnlySigned).
+      //
+      // NOT BEFORE A GRANT HAS BEEN LOOKED FOR. The signature is stripped
+      // as before and the request goes on to `cover` below, with what a box
+      // not told its fleet reads: a grant made without the fleet that covers
+      // it still carries it, as it did before this was held. Only when
+      // nothing does is the person told to ask again (`untold`, below).
       if (held === 'v2' && !reads.ok && reads.why === 'untold') {
         const enforces = host?.health?.signatures?.enforcing;
-        if (enforces === true || enforces === 'signers' || (built.verb === 'start' && built.params?.member !== undefined)) {
-          this.log.warn(`coordinator: ${built.verb} ${built.id} not sent to ${hostId || 'a box'}: it was signed for this fleet, and ${hostId || 'the box'} has not been told which fleet it is in since it connected`);
-          return Promise.resolve(grantUnreadable(hostId, Number(host?.health?.protocol), built, 'untold'));
-        }
+        untold = enforces === true || enforces === 'signers' || takenOnlySigned(built);
       }
       if (held === 'v2' && !reads.ok) {
         this.log.warn(`coordinator: ${built.verb} ${built.id} goes to ${hostId || 'a box'} without its signature: it was signed for this fleet, which ${hostId || 'the box'} cannot check (${reads.why === 'old' ? `it speaks below protocol ${FLEET_PROTOCOL}` : reads.why === 'untold' ? 'it has not been told which fleet it is in since it connected' : 'it is pinned to another fleet'})`);
@@ -4580,12 +4586,18 @@ export class CoordinatorCore {
         // person who had just allowed exactly this on their phone. A box
         // that takes unsigned work is sent the rest without a grant, as it
         // takes it.
-        const asks = enforcing === true || enforcing === 'signers' || (intent.verb === 'start' && intent.params?.member !== undefined);
+        const asks = enforcing === true || enforcing === 'signers' || takenOnlySigned(intent);
         // Named by what fixes it: a grant made for the fleet needs 27, which
         // reads members too, and then the box told, or pinned, to this fleet.
         const why = unreadable.grant.fleet !== undefined ? fleetWhy(readsFleet) : 'members';
         if (asks) return Promise.resolve(grantUnreadable(hostId, speaks, intent, why));
       }
+    }
+    // SIGNED FOR THIS FLEET, TO A BOX NOT TOLD IT YET, and no grant it can
+    // read carries it (above): ask again in a moment, once it has been told.
+    if (untold && !intent.delegation) {
+      this.log.warn(`coordinator: ${built.verb} ${built.id} not sent to ${String(host?.hostId ?? '') || 'a box'}: it was signed for this fleet, ${String(host?.hostId ?? '') || 'the box'} has not been told which fleet it is in since it connected, and no grant made without the fleet covers it`);
+      return Promise.resolve(grantUnreadable(String(host?.hostId ?? ''), Number(host?.health?.protocol), built, 'untold'));
     }
     // `signers` (the box enforces for people it has seen a key for) is the
     // box's own to apply, from a list this side does not keep; what this side
@@ -9551,15 +9563,22 @@ export class CoordinatorCore {
     // coordinator of several is a box below 27: a box at 27 pins the first
     // fleet it is told (host fleet-pin.js). Said when a machine that would
     // otherwise have taken the child was left out for that alone.
+    //
+    // WITHOUT NAMING A CAUSE IT CANNOT KNOW. The phones make a tree's grant
+    // without the fleet whenever they cannot tell that every machine speaks
+    // 27: one is older, or the list of machines was empty, stale or did not
+    // load, or one listed has said nothing. This blamed machines "not yet on
+    // protocol 27" in a fleet of nothing but pinned 27 boxes, whose tree was
+    // started while the list blipped.
     if (pinned) {
       return {
         ok: false,
         error: { code: 'no_machine' },
         text:
           `No machine that could take this child can check the grant its session was started with, so nothing was started. ` +
-          `That grant was made without this fleet, which the app does while any machine speaks below protocol ${FLEET_PROTOCOL}, ` +
-          `and a machine pinned to the fleet takes no grant made that way, so the machines still able to take a child under it are the ones not yet on protocol ${FLEET_PROTOCOL}. ` +
-          `Once they are updated, and both apps, a session’s grant is made for this fleet and every machine can check it.`,
+          `That grant was made without this fleet, which the app does when it cannot tell that every machine speaks protocol ${FLEET_PROTOCOL}: ` +
+          `one is older, or the app had not heard from them all. A machine pinned to the fleet takes no grant made that way. ` +
+          `Start the session again once the app lists every machine at protocol ${FLEET_PROTOCOL}, or remove a machine that is enrolled but gone.`,
       };
     }
     return {
@@ -11234,6 +11253,8 @@ export class CoordinatorCore {
     if (kept.ok === false) return kept;
     this.#sweepSpawning();
     this.onStateChanged?.();
+    // The other form of one kept already is the same delegation, said once.
+    if (kept.twin) return { ok: true, id: kept.id, text: 'Kept. The fleet carries it with what it covers.' };
     const g = /** @type {any} */ (raw).grant;
     const until = new Date(Number(g.expires)).toISOString().slice(0, 16).replace('T', ' ');
     this.record({
@@ -11244,8 +11265,9 @@ export class CoordinatorCore {
   }
 
   /**
-   * Stop carrying one. What makes a box refuse it is the minter listing it as
-   * revoked, which the phone asks for itself.
+   * Stop carrying one, both forms of it when it was made both ways
+   * (delegations.js `remove`). What makes a box refuse it is the minter
+   * listing it as revoked, which the phone asks for itself.
    *
    * @param {{ email?: string|null }|null} requester @param {string} id
    */
@@ -11260,16 +11282,17 @@ export class CoordinatorCore {
   }
 
   /**
-   * A person's grants, for their app to list. A grant for a session to start
-   * sessions carries `session` beside it, unsigned: where the session it was
-   * made with is, as its start's reply said, or null when that is not known
-   * (org-spawning.js). Display only.
+   * A person's grants, for their app to list, a grant made both ways once
+   * with `twin` beside it (delegations.js `rowsFor`). A grant for a session
+   * to start sessions carries `session` beside it, unsigned: where the
+   * session it was made with is, as its start's reply said, or null when
+   * that is not known (org-spawning.js). Display only.
    *
    * @param {{ email?: string|null }|null} requester
    */
   delegationsFor(requester) {
     const email = String(requester?.email || '').toLowerCase();
-    return this.delegations.listFor(email).map((g) => (g.spawn ? { ...g, session: this.spawning.rootOf(email, g.spawn.tree) } : g));
+    return this.delegations.rowsFor(email).map((g) => (g.spawn ? { ...g, session: this.spawning.rootOf(email, g.spawn.tree) } : g));
   }
 
   /**
