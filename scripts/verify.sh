@@ -195,8 +195,10 @@ fi
 # PUSH-APN-RELAY, in push-relay/ while it lives in this repository: a Worker
 # of its own with its own package.json, lockfile and tests, kept apart so that
 # moving it to its own repository later is a copy (push-relay/README.md). Its
-# `check` is its whole gate: the typecheck, the contract is valid OpenAPI, its
-# fixtures validate, and its tests, one of them in workerd. Its own dependencies, so they have to be
+# `check` is its whole gate: the typecheck, the contract is valid OpenAPI, the
+# fixtures validate (its own, and the requests this repository's coordinator
+# records under test/fixtures/push-apn-relay/v1, against the relay's own
+# validator as well as the contract), and its tests, one of them in workerd. Its own dependencies, so they have to be
 # installed: `npm ci --prefix push-relay`, which CI does.
 printf 'push-relay ... '
 if [ ! -d push-relay/node_modules ]; then

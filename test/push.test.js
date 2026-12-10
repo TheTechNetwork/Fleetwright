@@ -60,8 +60,8 @@ test('a push token longer than any provider issues is refused', async () => {
   // Durable Object value holding all of them past 128KiB — after which every
   // save throws, for ever (#351).
   const c = core();
-  assert.equal((await c.registerDevice({ platform: 'ios', token: 'a'.repeat(512) })).ok, true);
-  assert.equal((await c.registerDevice({ platform: 'ios', token: 'b'.repeat(513) })).ok, false);
+  assert.equal((await c.registerDevice({ platform: 'ios', token: 'a'.repeat(400) })).ok, true);
+  assert.equal((await c.registerDevice({ platform: 'ios', token: 'b'.repeat(401) })).ok, false);
   // And the bounds that were already right are still right.
   assert.equal((await c.registerDevice({ platform: 'ios', token: 'c'.repeat(7) })).ok, false);
 });
@@ -73,7 +73,7 @@ test('a full device store serialises to less than a Durable Object value holds',
   // both break, weeks after the change, on a box where nothing happened.
   const c = core({ newId: () => Math.random().toString(36).slice(2) });
   for (let i = 0; i < 150; i++) {
-    const r = await c.registerDevice({ platform: 'android', token: `${i}`.padStart(512, 'x'), actor: `p${i}@example.com` });
+    const r = await c.registerDevice({ platform: 'android', token: `${i}`.padStart(400, 'x'), actor: `p${i}@example.com` });
     assert.equal(r.ok, true, `row ${i} should fit`);
   }
   assert.equal(c.devices.size, 150);
@@ -710,6 +710,32 @@ test('an APNs push sends what Apple expects and drops a token Apple has buried',
   assert.match(first.headers.authorization, /^bearer eyJ/);
   assert.equal(first.payload.aps.alert.title, 'cc-brave-otter');
   assert.equal(first.payload.name, 'cc-brave-otter', 'data rides alongside aps so the app can deep-link');
+});
+
+test('a Live Activity update goes to the activity topic as its own push type, and an ended one’s token comes back dead', async () => {
+  // Apple rejects a `liveactivity` push to the bare bundle id and never
+  // delivers an `alert` to an activity token, so both of these are the
+  // difference between a bar that moves and one that silently never does.
+  const { pem } = await apnsKey();
+  /** @type {any[]} */
+  const calls = [];
+  const pusher = apnsPusher(
+    { keyId: 'K', teamId: 'T', bundleId: 'network.thetech.fleetwright', privateKey: pem },
+    {
+      logger: { info() {}, warn() {} },
+      now: () => Date.UTC(2026, 11, 10, 12),
+      deliver: async (token, payload, headers) => {
+        calls.push({ token, payload: JSON.parse(payload), headers });
+        return token === 'ended' ? { status: 400, body: '{"reason":"ExpiredToken"}' } : { status: 200, body: '' };
+      },
+    },
+  );
+  const r = await /** @type {any} */ (pusher).activity(['live', 'ended'], { event: 'end', state: { step: 5, of: 5 }, dismissAt: Date.UTC(2026, 11, 10, 12, 15), priority: 5 });
+  assert.deepEqual(r, { sent: 1, dead: ['ended'] });
+  assert.equal(calls[0].headers['apns-topic'], 'network.thetech.fleetwright.push-type.liveactivity');
+  assert.equal(calls[0].headers['apns-push-type'], 'liveactivity');
+  assert.equal(calls[0].headers['apns-priority'], '5', 'the bar moving spent Apple’s priority-10 budget');
+  assert.deepEqual(calls[0].payload.aps, { timestamp: Date.UTC(2026, 11, 10, 12) / 1000, event: 'end', 'content-state': { step: 5, of: 5 }, 'dismissal-date': Date.UTC(2026, 11, 10, 12, 15) / 1000 });
 });
 
 test('the bearer token is reused rather than minted per notification', async () => {

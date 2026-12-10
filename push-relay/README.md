@@ -123,7 +123,7 @@ npm ci
 npm test               # node:test, including one run in workerd; no network, no credentials
 npm run typecheck      # tsc over the JSDoc
 npm run contract       # contract/v1.json is valid OpenAPI
-npm run fixtures       # contract/fixtures/v1 validate
+npm run fixtures       # contract/fixtures/v1, and Fleetwright's ../test/fixtures/push-apn-relay/v1, validate
 npm run check          # all four
 npm run bundle         # wrangler deploy --dry-run: builds, contacts no account
 ```

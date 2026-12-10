@@ -1,0 +1,45 @@
+{
+  "name": "An Android phone with no key and nothing to answer: the tray draws it.",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+      "content-type": "application/json"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "android",
+          "token": "fcm-registration-token:APA91b-example",
+          "fcm": {
+            "message": {
+              "notification": {
+                "title": "build-server",
+                "body": "Finished."
+              },
+              "data": {
+                "name": "build-server",
+                "sentAt": "1796904000000"
+              },
+              "android": {
+                "priority": "HIGH",
+                "ttl": "3600s",
+                "collapse_key": "build-server"
+              },
+              "apns": {
+                "payload": {
+                  "aps": {
+                    "sound": "default"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -36,17 +36,28 @@
  */
 
 import { sealTo } from './push-crypto.js';
-import { relayFromEnv } from './relay/client.js';
+import { PUSH_RELAY_APP, pushRelayFromEnv } from './relay/client.js';
 
 /**
  * @typedef {object} Pusher
- * @property {(devices: Array<{token: string, platform: string, pushKey?: string, wire?: Wire}>, message: PushMessage) => Promise<{sent: number, dead: string[]}>} send
+ * @property {(devices: Array<{token: string, platform: string, pushKey?: string, wire?: Wire}>, message: PushMessage) => Promise<Sent>} send
  *   A device that arrives with its `wire` already made is sent exactly that:
- *   the push relay's case (src/fleet/relay/relay.js), where the coordinator
- *   that owns the phone sealed it, and the relay must not see what it sealed.
- * @property {(tokens: string[], update: ActivityUpdate) => Promise<{sent: number, dead: string[]}>} [activity]
+ *   the old push relay's case (src/fleet/relay/relay.js), where the
+ *   coordinator that owns the phone sealed it, and the relay must not see
+ *   what it sealed. Kept until the old relay forwards to push-apn-relay.
+ * @property {(tokens: string[], update: ActivityUpdate) => Promise<Sent>} [activity]
  *   A Live Activity update, iOS only. Optional: a sender without it simply has
  *   no Live Activities, and the notification at the end still arrives.
+ */
+
+/**
+ * What a sender did. `refused` is set only by push-apn-relay's sender
+ * (relayPusher), when the relay turned some of it away and nothing else sent
+ * it: its code (`limited`, `unauthorised`, `app_has_no_apns`, … or
+ * `unreachable`), so whoever asked can be told the relay refused rather than
+ * that nothing is configured.
+ *
+ * @typedef {{ sent: number, dead: string[], refused?: string }} Sent
  */
 
 /**
@@ -167,6 +178,95 @@ export function logPusher(logger) {
 }
 
 /**
+ * The FCM v1 `message` for one device, without its `token`: everything Google
+ * is told about a notification. Built here for the coordinator's own Firebase
+ * account (fcmPusher) and for the push relay alike (relayItem), so the two
+ * cannot drift: the relay adds the token and nothing else.
+ *
+ * @param {Wire} wire  envelopeFor's answer for the device
+ * @param {PushMessage} message
+ */
+export function fcmMessage(wire, message) {
+  const category = message.category ? { category: message.category } : {};
+  // WAKE THE APP, on iOS, for a notification it has work behind
+  // (PushMessage.wake); the alert still shows.
+  const wake = message.wake ? { 'content-available': 1 } : {};
+  // THE WORDS HAVE TO TRAVEL SOMEHOW. Dropping the `notification` block
+  // below is what lets the app draw the buttons, and it is also what
+  // takes the title and body away from it — the tray was the only thing
+  // reading them. So they move into `data`, where onMessageReceived
+  // gets them, alongside the category it reads to know which two words
+  // the buttons say.
+  //
+  // Not on the encrypted branch, where they are inside the envelope
+  // already and putting them here in the clear would undo the point of
+  // sealing them. The category is in the clear either way, because iOS
+  // reads it before anything could be decrypted — said at length in
+  // promptForPush() — and inside the envelope as well, where a phone
+  // that opens it checks this copy against it (envelopeFor).
+  const appDraws = Boolean(message.category || message.drawnByApp);
+  const forTheApp = appDraws && !wire.encrypted
+    ? { title: wire.title, body: wire.body }
+    : {};
+  // DATA-ONLY WHEN ENCRYPTED, and this is not a detail. A `notification`
+  // block is rendered by the system before the app is consulted, so an
+  // encrypted body would be displayed as base64. A data message is
+  // handed to onMessageReceived, which decrypts and posts the real
+  // notification itself.
+  //
+  // The cost is honest: a data message needs the app to run, so it is
+  // not delivered to a force-stopped app and Doze can delay it. HIGH
+  // priority is what buys a wake in Doze, and it is set either way.
+  return {
+    // NO `notification` BLOCK WHEN THERE ARE BUTTONS, and this is the
+    // one place Android costs something iOS does not.
+    //
+    // A `notification` block is drawn by the system tray before the
+    // app is consulted, which is why it is the default here: it
+    // arrives even for an app that has been force-stopped. It also
+    // cannot carry actions. Android builds those in
+    // onMessageReceived, and onMessageReceived does not run for a
+    // backgrounded app when the tray has already drawn the message.
+    //
+    // So an answerable notification is data-only, and pays exactly
+    // what the encrypted path beside it already pays: not delivered
+    // to a force-stopped app, and delayable by Doze. HIGH priority is
+    // what buys the wake and is set either way. Everything with
+    // nothing to answer keeps the tray's own delivery.
+    ...(wire.encrypted || appDraws ? {} : { notification: { title: wire.title, body: wire.body } }),
+    // Data rides alongside so the app can deep-link to the session
+    // rather than just opening. When encrypted it carries the whole
+    // notification instead, and when it is answerable it carries the
+    // title and body the tray is no longer drawing.
+    data: { ...wire.data, ...category, ...forTheApp },
+    // AN HOUR, THEN NOTHING. A notification held by FCM while a
+    // phone is off and delivered next morning asks a question the
+    // host stopped asking; the promptId refuses the answer, but the
+    // person still read it. Past the TTL the provider drops it.
+    // The collapse key makes a newer word about the same session
+    // replace the older one rather than stack under it.
+    android: {
+      priority: 'HIGH',
+      ttl: `${PUSH_TTL_S}s`,
+      ...(wire.data.name ? { collapse_key: String(wire.data.name) } : {}),
+    },
+    apns: {
+      // The alert is STILL SENT on the APNs side of the bridge, because
+      // iOS needs something to show if the extension fails — and
+      // mutable-content is what runs the extension at all.
+      //
+      // The category rides on both branches: it is what makes iOS
+      // draw the answer buttons, and a notification that arrives
+      // through the bridge is no less answerable than one that came
+      // straight from Apple.
+      payload: wire.encrypted
+        ? { aps: { alert: { title: wire.title, body: wire.body }, sound: 'default', 'mutable-content': 1, ...category, ...wake } }
+        : { aps: { sound: 'default', ...category, ...wake } },
+    },
+  };
+}
+
+/**
  * Firebase Cloud Messaging, HTTP v1.
  *
  * Wants a service-account JSON — the one Firebase gives you under Project
@@ -229,86 +329,7 @@ export function fcmPusher(serviceAccount, { logger, fetchImpl, now = () => Date.
         // failure mode for the thing the trust argument rests on (#351).
         try {
           const wire = device.wire ?? (await envelopeFor(device, message, { now }));
-          const category = message.category ? { category: message.category } : {};
-          // WAKE THE APP, on iOS, for a notification it has work behind
-          // (PushMessage.wake); the alert still shows.
-          const wake = message.wake ? { 'content-available': 1 } : {};
-          // THE WORDS HAVE TO TRAVEL SOMEHOW. Dropping the `notification` block
-          // below is what lets the app draw the buttons, and it is also what
-          // takes the title and body away from it — the tray was the only thing
-          // reading them. So they move into `data`, where onMessageReceived
-          // gets them, alongside the category it reads to know which two words
-          // the buttons say.
-          //
-          // Not on the encrypted branch, where they are inside the envelope
-          // already and putting them here in the clear would undo the point of
-          // sealing them. The category is in the clear either way, because iOS
-          // reads it before anything could be decrypted — said at length in
-          // promptForPush() — and inside the envelope as well, where a phone
-          // that opens it checks this copy against it (envelopeFor).
-          const appDraws = Boolean(message.category || message.drawnByApp);
-          const forTheApp = appDraws && !wire.encrypted
-            ? { title: wire.title, body: wire.body }
-            : {};
-          // DATA-ONLY WHEN ENCRYPTED, and this is not a detail. A `notification`
-          // block is rendered by the system before the app is consulted, so an
-          // encrypted body would be displayed as base64. A data message is
-          // handed to onMessageReceived, which decrypts and posts the real
-          // notification itself.
-          //
-          // The cost is honest: a data message needs the app to run, so it is
-          // not delivered to a force-stopped app and Doze can delay it. HIGH
-          // priority is what buys a wake in Doze, and it is set either way.
-          const payload = {
-            message: {
-              token: device.token,
-              // NO `notification` BLOCK WHEN THERE ARE BUTTONS, and this is the
-              // one place Android costs something iOS does not.
-              //
-              // A `notification` block is drawn by the system tray before the
-              // app is consulted, which is why it is the default here: it
-              // arrives even for an app that has been force-stopped. It also
-              // cannot carry actions. Android builds those in
-              // onMessageReceived, and onMessageReceived does not run for a
-              // backgrounded app when the tray has already drawn the message.
-              //
-              // So an answerable notification is data-only, and pays exactly
-              // what the encrypted path beside it already pays: not delivered
-              // to a force-stopped app, and delayable by Doze. HIGH priority is
-              // what buys the wake and is set either way. Everything with
-              // nothing to answer keeps the tray's own delivery.
-              ...(wire.encrypted || appDraws ? {} : { notification: { title: wire.title, body: wire.body } }),
-              // Data rides alongside so the app can deep-link to the session
-              // rather than just opening. When encrypted it carries the whole
-              // notification instead, and when it is answerable it carries the
-              // title and body the tray is no longer drawing.
-              data: { ...wire.data, ...category, ...forTheApp },
-              // AN HOUR, THEN NOTHING. A notification held by FCM while a
-              // phone is off and delivered next morning asks a question the
-              // host stopped asking; the promptId refuses the answer, but the
-              // person still read it. Past the TTL the provider drops it.
-              // The collapse key makes a newer word about the same session
-              // replace the older one rather than stack under it.
-              android: {
-                priority: 'HIGH',
-                ttl: `${PUSH_TTL_S}s`,
-                ...(wire.data.name ? { collapse_key: String(wire.data.name) } : {}),
-              },
-              apns: {
-                // The alert is STILL SENT on the APNs side of the bridge, because
-                // iOS needs something to show if the extension fails — and
-                // mutable-content is what runs the extension at all.
-                //
-                // The category rides on both branches: it is what makes iOS
-                // draw the answer buttons, and a notification that arrives
-                // through the bridge is no less answerable than one that came
-                // straight from Apple.
-                payload: wire.encrypted
-                  ? { aps: { alert: { title: wire.title, body: wire.body }, sound: 'default', 'mutable-content': 1, ...category, ...wake } }
-                  : { aps: { sound: 'default', ...category, ...wake } },
-              },
-            },
-          };
+          const payload = { message: { token: device.token, ...fcmMessage(wire, message) } };
           const res = await doFetch(url, {
             method: 'POST',
             headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -348,6 +369,99 @@ export function fcmPusher(serviceAccount, { logger, fetchImpl, now = () => Date.
         }
       }
       return { sent, dead };
+    },
+  };
+}
+
+/**
+ * What Apple is told about one notification, without the device token, the
+ * topic or the provider token: the headers and the payload. Built here for
+ * the coordinator's own APNs key (apnsPusher) and for the push relay alike
+ * (relayItem), so the two cannot drift; the relay adds the token, the topic
+ * from its own record of the app, and its key, and nothing else.
+ *
+ * @param {Wire} wire  envelopeFor's answer for the device
+ * @param {PushMessage} message
+ * @param {number} nowMs
+ * @returns {{ headers: Record<string, string>, payload: Record<string, unknown> }}
+ */
+export function apnsAlert(wire, message, nowMs) {
+  return {
+    headers: {
+      'apns-push-type': 'alert',
+      // 10 is "deliver now". The whole point is a session waiting on a
+      // person, so there is nothing to gain by letting Apple batch it.
+      'apns-priority': '10',
+      // Seconds since the epoch, after which Apple drops it rather than
+      // delivering a question the host stopped asking — the FCM ttl,
+      // in Apple's units. The collapse id is the session name, so a
+      // newer word about the same session replaces the older one.
+      'apns-expiration': String(Math.floor(nowMs / 1000) + PUSH_TTL_S),
+      ...(wire.data.name ? { 'apns-collapse-id': String(wire.data.name).slice(0, 64) } : {}),
+    },
+    // `mutable-content: 1` IS WHAT RUNS THE EXTENSION. Without it iOS
+    // renders the alert below and the ciphertext is never opened — the
+    // person sees the fallback line and nothing else, forever, with
+    // delivery reporting success. Set only when there is something to
+    // decrypt, so an unencrypted notification does not pay for an
+    // extension launch that has no work to do.
+    payload: {
+      aps: {
+        alert: { title: wire.title, body: wire.body },
+        sound: 'default',
+        ...(wire.encrypted ? { 'mutable-content': 1 } : {}),
+        // THE CATEGORY IS THE BUTTONS. iOS draws actions under an alert
+        // only when the payload names a category the app registered at
+        // launch, and draws none at all when it does not — so this is the
+        // difference between a notification you can answer and one you
+        // can only open. Named by the kind of question, because the words
+        // on the buttons differ by kind and a category is where iOS keeps
+        // them.
+        //
+        // Only when there is something to answer: a category with no
+        // answers behind it is two buttons that would do nothing.
+        ...(message.category ? { category: message.category } : {}),
+        // WAKE THE APP for a notification it has work behind (PushMessage.wake).
+        ...(message.wake ? { 'content-available': 1 } : {}),
+      },
+      ...wire.data,
+    },
+  };
+}
+
+/**
+ * What Apple is told about one Live Activity update, without the token, the
+ * topic or the provider token, for apnsPusher and the push relay alike.
+ *
+ * A different push type and a different topic, both required: Apple rejects
+ * a `liveactivity` push sent to the bare bundle id, and silently never
+ * delivers an `alert` to an activity token. The topic is the sender's to add
+ * (`<bundle>.push-type.liveactivity`). Priority 10 for news, a step or a part
+ * finishing; 5 for the bar moving, which the caller asks for (`priority`).
+ * Apple budgets priority 10 and throttles an app past it, which is how a
+ * build that sent every 5% at 10 froze the Lock Screen.
+ *
+ * NOT SEALED, and ActivityUpdate says why.
+ *
+ * @param {ActivityUpdate} update
+ * @param {number} nowMs
+ * @returns {{ headers: Record<string, string>, payload: Record<string, unknown> }}
+ */
+export function apnsActivity(update, nowMs) {
+  const nowS = Math.floor(nowMs / 1000);
+  return {
+    headers: {
+      'apns-push-type': 'liveactivity',
+      'apns-priority': update.priority === 5 ? '5' : '10',
+      'apns-expiration': String(nowS + PUSH_TTL_S),
+    },
+    payload: {
+      aps: {
+        timestamp: nowS,
+        event: update.event,
+        'content-state': update.state,
+        ...(update.event === 'end' && update.dismissAt ? { 'dismissal-date': Math.floor(update.dismissAt / 1000) } : {}),
+      },
     },
   };
 }
@@ -410,47 +524,8 @@ export function apnsPusher(config, { deliver, logger, now = () => Date.now() } =
         // failure mode for the thing the trust argument rests on (#351).
         try {
           const wire = device.wire ?? (await envelopeFor(device, message, { now }));
-          // `mutable-content: 1` IS WHAT RUNS THE EXTENSION. Without it iOS
-          // renders the alert below and the ciphertext is never opened — the
-          // person sees the fallback line and nothing else, forever, with
-          // delivery reporting success. Set only when there is something to
-          // decrypt, so an unencrypted notification does not pay for an
-          // extension launch that has no work to do.
-          const payload = JSON.stringify({
-            aps: {
-              alert: { title: wire.title, body: wire.body },
-              sound: 'default',
-              ...(wire.encrypted ? { 'mutable-content': 1 } : {}),
-              // THE CATEGORY IS THE BUTTONS. iOS draws actions under an alert
-              // only when the payload names a category the app registered at
-              // launch, and draws none at all when it does not — so this is the
-              // difference between a notification you can answer and one you
-              // can only open. Named by the kind of question, because the words
-              // on the buttons differ by kind and a category is where iOS keeps
-              // them.
-              //
-              // Only when there is something to answer: a category with no
-              // answers behind it is two buttons that would do nothing.
-              ...(message.category ? { category: message.category } : {}),
-              // WAKE THE APP for a notification it has work behind (PushMessage.wake).
-              ...(message.wake ? { 'content-available': 1 } : {}),
-            },
-            ...wire.data,
-          });
-          const res = await send(device.token, payload, {
-            authorization,
-            'apns-topic': config.bundleId,
-            'apns-push-type': 'alert',
-            // 10 is "deliver now". The whole point is a session waiting on a
-            // person, so there is nothing to gain by letting Apple batch it.
-            'apns-priority': '10',
-            // Seconds since the epoch, after which Apple drops it rather than
-            // delivering a question the host stopped asking — the FCM ttl,
-            // in Apple's units. The collapse id is the session name, so a
-            // newer word about the same session replaces the older one.
-            'apns-expiration': String(Math.floor(now() / 1000) + PUSH_TTL_S),
-            ...(wire.data.name ? { 'apns-collapse-id': String(wire.data.name).slice(0, 64) } : {}),
-          });
+          const { headers, payload } = apnsAlert(wire, message, now());
+          const res = await send(device.token, JSON.stringify(payload), { authorization, 'apns-topic': config.bundleId, ...headers });
 
           if (res.status === 200) {
             sent++;
@@ -474,38 +549,19 @@ export function apnsPusher(config, { deliver, logger, now = () => Date.now() } =
       return { sent, dead };
     },
 
-    // A LIVE ACTIVITY UPDATE, to the tokens the app registered for one job.
-    //
-    // A different push type and a different topic, both required: Apple
-    // rejects a `liveactivity` push sent to the bare bundle id, and silently
-    // never delivers an `alert` to an activity token. Priority 10 for news, a
-    // step or a part finishing; 5 for the bar moving, which the caller asks
-    // for (`priority`). Apple budgets priority 10 and throttles an app past
-    // it, which is how a build that sent every 5% at 10 froze the Lock Screen.
+    // A LIVE ACTIVITY UPDATE, to the tokens the app registered for one job
+    // (apnsActivity says what each is sent, and why the topic differs).
     async activity(tokens, update) {
       if (!tokens.length) return { sent: 0, dead: [] };
       const authorization = `bearer ${await bearer()}`;
-      const nowS = Math.floor(now() / 1000);
-      const payload = JSON.stringify({
-        aps: {
-          timestamp: nowS,
-          event: update.event,
-          'content-state': update.state,
-          ...(update.event === 'end' && update.dismissAt ? { 'dismissal-date': Math.floor(update.dismissAt / 1000) } : {}),
-        },
-      });
+      const { headers, payload } = apnsActivity(update, now());
+      const body = JSON.stringify(payload);
       let sent = 0;
       /** @type {string[]} */
       const dead = [];
       for (const token of tokens) {
         try {
-          const res = await send(token, payload, {
-            authorization,
-            'apns-topic': `${config.bundleId}.push-type.liveactivity`,
-            'apns-push-type': 'liveactivity',
-            'apns-priority': update.priority === 5 ? '5' : '10',
-            'apns-expiration': String(nowS + PUSH_TTL_S),
-          });
+          const res = await send(token, body, { authorization, 'apns-topic': `${config.bundleId}.push-type.liveactivity`, ...headers });
           if (res.status === 200) {
             sent++;
             continue;
@@ -537,8 +593,7 @@ export function apnsPusher(config, { deliver, logger, now = () => Date.now() } =
  * serialisation removed the dot segments from `zz/../<token>` and dropped the
  * fragment from `<token>#zz`, so a string the fleet stored as one row was
  * delivered as another phone's address. Registration now refuses anything but
- * hex; this still holds for a row stored before it did, and for whatever a
- * fleet hands the relay, which sends through here too.
+ * hex; this still holds for a row stored before it did.
  *
  * @param {string} host
  */
@@ -620,73 +675,279 @@ export function routingPusher({ ios, other, logger }) {
 }
 
 /**
- * Through the push relay, for a coordinator that is not ours
- * (src/fleet/relay/relay.js, docs/relay-terms.md).
+ * One item of a push-apn-relay request (contract v1, `POST /v1/push`) for a
+ * device whose envelope is already made: the provider's payload exactly as
+ * apnsPusher or fcmPusher would send it, built by the same functions, with
+ * only the token beside it. The relay adds the token where the provider wants
+ * it, the APNs topic from its own record of the app, and its credentials. It
+ * does not read the rest, and could not read a sealed envelope if it did.
  *
- * THE ENVELOPES ARE MADE HERE, before anything leaves: a phone that
- * registered a key gets its notification sealed by this coordinator, and the
- * relay forwards ciphertext. What the relay is sent for a phone without a key
- * is what Apple or Google would be sent anyway.
+ * `android` is the contract's word for FCM. A `web` registration, which no
+ * app makes today, is FCM's too, as it is in routingPusher.
  *
- * A FLEET OVER THE RELAY'S CAP IS TOLD, and this says so in the log with the
- * cap and when it resets: a refusal that looked like a delivery failure is
- * one nobody could act on.
+ * @param {{ token: string, platform: string }} device
+ * @param {Wire} wire
+ * @param {PushMessage} message
+ * @param {number} nowMs
+ */
+export function relayItem(device, wire, message, nowMs) {
+  if (device.platform === 'ios') return { platform: 'ios', token: device.token, apns: apnsAlert(wire, message, nowMs) };
+  return { platform: 'android', token: device.token, fcm: { message: fcmMessage(wire, message) } };
+}
+
+/**
+ * A Live Activity update as push-apn-relay items: one `ios` item a token,
+ * `apns-push-type: liveactivity`, for which the relay sets the activity topic.
  *
- * @param {{ url: string, fleet: string, secret: string }} relay
- * @param {{ logger?: { info: Function, warn: Function }, fetchImpl?: typeof fetch, now?: () => number }} [opts]
+ * @param {string[]} tokens @param {ActivityUpdate} update @param {number} nowMs
+ */
+export function relayActivityItems(tokens, update, nowMs) {
+  const apns = apnsActivity(update, nowMs);
+  return tokens.map((token) => ({ platform: 'ios', token, apns }));
+}
+
+/**
+ * The push relay's door: its service binding, or its address and this
+ * coordinator's sender id and secret. `legacy` is the old relay on our
+ * coordinator's address, which a fleet registered there reaches with only the
+ * old names set (relay/client.js): it is spoken to as it always was, so it
+ * delivers as before until it forwards to push-apn-relay, and translates
+ * what it is sent once it does.
+ *
+ * @typedef {{ binding: { push: (body: unknown) => Promise<any> } } | { url: string, sender: string, secret: string, legacy?: boolean }} RelayDoor
+ */
+
+/**
+ * push-apn-relay's limits on one request and one item (its src/limits.js and
+ * src/validate.js, and contract v1). A request over any of them is refused
+ * WHOLE, so they are kept here, before anything is sent: a page never holds
+ * more than the relay takes, and one item the relay would refuse is left out,
+ * said, rather than taking every other phone's notification with it (#351).
+ */
+export const RELAY_LIMITS = Object.freeze({
+  items: 100,
+  /** The body, in bytes; this much is kept back for `{ app, items }` around the items. */
+  body: 64 * 1024 - 256,
+  token: 400,
+  apnsPayload: 4096,
+});
+
+/**
+ * Why push-apn-relay would refuse this item, in words that quote none of it,
+ * or null. An `apns-collapse-id` it would refuse is not a reason: it is taken
+ * off and the notification goes without it, because losing the collapse is
+ * better than losing the notification.
+ *
+ * The old relay applies it too, to what it hands on (relay.js, `proxyPush`).
+ *
+ * @param {any} item  relayItem's answer, changed in place for the collapse id
+ * @returns {string|null}
+ */
+export function relayItemProblem(item) {
+  if (item.token.length > RELAY_LIMITS.token) return `its token is ${item.token.length} characters and the relay takes ${RELAY_LIMITS.token}`;
+  const headers = item.apns?.headers;
+  if (headers?.['apns-collapse-id'] !== undefined && !/^[\x20-\x7e]{1,64}$/.test(headers['apns-collapse-id'])) delete headers['apns-collapse-id'];
+  if (item.apns && new TextEncoder().encode(JSON.stringify(item.apns.payload)).byteLength > RELAY_LIMITS.apnsPayload) {
+    return `its payload is over Apple's ${RELAY_LIMITS.apnsPayload} bytes`;
+  }
+  return null;
+}
+
+/**
+ * Entries in pages the relay takes: at most RELAY_LIMITS.items each, and at
+ * most RELAY_LIMITS.body bytes of items.
+ *
+ * @template T
+ * @param {T[]} entries @param {(e: T) => unknown} itemOf
+ * @returns {T[][]}
+ */
+function pages(entries, itemOf) {
+  /** @type {T[][]} */
+  const out = [];
+  /** @type {T[]} */
+  let page = [];
+  let bytes = 0;
+  for (const e of entries) {
+    const size = new TextEncoder().encode(JSON.stringify(itemOf(e))).byteLength + 1;
+    if (page.length && (page.length === RELAY_LIMITS.items || bytes + size > RELAY_LIMITS.body)) {
+      out.push(page);
+      page = [];
+      bytes = 0;
+    }
+    page.push(e);
+    bytes += size;
+  }
+  if (page.length) out.push(page);
+  return out;
+}
+
+/**
+ * Through push-apn-relay (contract v1, push-relay/contract/v1.json):
+ * ours by its service binding, everybody else's over HTTPS.
+ *
+ * THE ENVELOPES ARE MADE HERE, before anything leaves, and so is everything
+ * the providers are told: a phone that registered a key gets its notification
+ * sealed by this coordinator, and the relay forwards ciphertext. What the
+ * relay is sent for a phone without a key is what Apple or Google would be
+ * sent anyway. The relay holds the credentials and nothing about Fleetwright.
+ *
+ * PAGED. The relay refuses a request of more than 100 items, or 64 KiB, whole,
+ * and a fleet holds up to 150 phones, so a notification to all of them is
+ * sent in pages and the answers added up.
+ *
+ * A REFUSAL IS SAID, AND RETURNED. Over a cap, the cap and when it resets go to
+ * the log; any other refusal, its code and the relay's words. Either way the
+ * code comes back as `refused`, so a test notification can say the relay
+ * refused it (core.js, testPush) instead of that nothing is configured. With a
+ * `fallback`, the coordinator's own credentials, a page refused for any
+ * reason but its cap, or a relay that cannot be reached, is sent with those
+ * instead, and the log says so: a relay that stopped taking our notifications
+ * must not stop the notifications while the old way to send them still exists.
+ *
+ * @param {RelayDoor} relay
+ * @param {{ logger?: { info: Function, warn: Function }, fetchImpl?: typeof fetch, now?: () => number, fallback?: Pusher }} [opts]
  * @returns {Pusher}
  */
-export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now() } = {}) {
+export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), fallback } = {}) {
   const log = logger || { info() {}, warn() {} };
   const doFetch = fetchImpl || globalThis.fetch;
-  /** @param {string} path @param {any} body */
+  const legacy = 'url' in relay && relay.legacy === true;
+
+  /**
+   * One request, and what it came to.
+   *
+   * @param {'/push'|'/activity'} path  the old relay's path; push-apn-relay has only /push
+   * @param {unknown} body
+   * @returns {Promise<Sent>}
+   */
   async function post(path, body) {
-    const res = await doFetch(`${relay.url}/relay/v1${path}`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${relay.fleet}.${relay.secret}`, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const answer = /** @type {any} */ (await res.json().catch(() => null));
-    if (res.ok && answer?.ok) return { sent: Number(answer.sent) || 0, dead: Array.isArray(answer.dead) ? answer.dead.map(String) : [] };
-    if (res.status === 429) {
-      log.warn(`push: the relay is limiting this fleet to ${answer?.limit ?? 'its cap'} an hour, until ${answer?.resetAt ? new Date(answer.resetAt).toISOString() : 'the hour turns'}`);
-    } else {
-      log.warn(`push: the relay refused (${res.status}): ${String(answer?.text ?? '').slice(0, 200)}`);
+    /** @type {any} */
+    let answer;
+    let status = 0;
+    try {
+      if ('binding' in relay) {
+        // THE SAME BODY AND THE SAME ANSWER as over HTTPS, without either
+        // crossing the internet. Who is asking is the binding's to say: its
+        // props name the sender, and nobody but whoever can deploy this
+        // Worker can set them.
+        answer = await relay.binding.push(body);
+      } else {
+        const res = await doFetch(`${relay.url}/v1${legacy ? path : '/push'}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${relay.sender}.${relay.secret}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        status = res.status;
+        answer = await res.json().catch(() => null);
+      }
+    } catch (err) {
+      log.warn(`push: the relay could not be reached — ${err instanceof Error ? err.message : String(err)}`);
+      return { sent: 0, dead: [], refused: 'unreachable' };
     }
-    return { sent: 0, dead: [] };
+    if (answer?.ok === true) return { sent: Number(answer.sent) || 0, dead: Array.isArray(answer.dead) ? answer.dead.map(String) : [] };
+    if (answer?.limited) {
+      log.warn(`push: the relay is limiting this fleet to ${answer.limit ?? 'its cap'} an hour, until ${answer.resetAt ? new Date(answer.resetAt).toISOString() : 'the hour turns'}`);
+      return { sent: 0, dead: [], refused: 'limited' };
+    }
+    // The old relay answers a refusal in a sentence and a status; push-apn-relay
+    // with a code as well.
+    const code = typeof answer?.error?.code === 'string' ? answer.error.code : status === 401 ? 'unauthorised' : `http_${status || 'unknown'}`;
+    const said = answer?.error?.text ?? answer?.text ?? '';
+    log.warn(`push: the relay refused (${code}, ${status || 'binding'}): ${String(said).slice(0, 200)}`);
+    return { sent: 0, dead: [], refused: code };
   }
+
+  /**
+   * Pages of the same request, added up, each refused page handed to the
+   * fallback when there is one.
+   *
+   * @template T
+   * @param {T[][]} paged
+   * @param {(page: T[]) => Promise<Sent>} viaRelay
+   * @param {(page: T[]) => Promise<Sent>|null} viaFallback  null when there is none
+   * @returns {Promise<Sent>}
+   */
+  async function each(paged, viaRelay, viaFallback) {
+    /** @type {Sent} */
+    const total = { sent: 0, dead: [] };
+    for (const page of paged) {
+      let r = await viaRelay(page);
+      if (r.refused && r.refused !== 'limited') {
+        const instead = viaFallback(page);
+        if (instead) {
+          log.warn(`push: sent with this coordinator's own credentials instead, because the relay refused (${r.refused})`);
+          r = await instead;
+        }
+      }
+      total.sent += r.sent;
+      total.dead.push(...r.dead);
+      if (r.refused && !total.refused) total.refused = r.refused;
+    }
+    return total;
+  }
+
   return {
     async send(devices, message) {
       if (!devices.length) return { sent: 0, dead: [] };
-      /** @type {any[]} */
-      const items = [];
+      /** @type {{ device: typeof devices[number], item: any }[]} */
+      const entries = [];
       for (const device of devices) {
         // One device's bad key costs that device, as in the senders above.
         try {
-          items.push({ token: device.token, platform: device.platform, wire: await envelopeFor(device, message, { now }) });
+          const wire = await envelopeFor(device, message, { now });
+          const item = legacy ? { token: device.token, platform: device.platform, wire } : relayItem(device, wire, message, now());
+          const problem = legacy ? (device.token.length > RELAY_LIMITS.token ? `its token is ${device.token.length} characters and the relay takes ${RELAY_LIMITS.token}` : null) : relayItemProblem(item);
+          if (problem) {
+            log.warn(`push: a ${device.platform} device was left out, because ${problem}`);
+            continue;
+          }
+          entries.push({ device, item });
         } catch (err) {
           log.warn(`push: a ${device.platform} device was skipped — ${err instanceof Error ? err.message : String(err)}`);
         }
       }
-      if (!items.length) return { sent: 0, dead: [] };
-      return post('/push', {
-        items,
-        ...(message.category ? { category: message.category } : {}),
-        ...(message.drawnByApp ? { drawnByApp: true } : {}),
-        ...(message.wake ? { wake: true } : {}),
-      });
+      if (!entries.length) return { sent: 0, dead: [] };
+      return each(
+        pages(entries, (e) => e.item),
+        (page) => post('/push', legacy
+          ? {
+            items: page.map((e) => e.item),
+            ...(message.category ? { category: message.category } : {}),
+            ...(message.drawnByApp ? { drawnByApp: true } : {}),
+            ...(message.wake ? { wake: true } : {}),
+          }
+          : { app: PUSH_RELAY_APP, items: page.map((e) => e.item) }),
+        (page) => (fallback ? fallback.send(page.map((e) => e.device), message) : null),
+      );
     },
     async activity(tokens, update) {
       if (!tokens.length) return { sent: 0, dead: [] };
-      return post('/activity', { tokens, update });
+      const fine = tokens.filter((t) => t.length <= RELAY_LIMITS.token);
+      if (fine.length < tokens.length) log.warn(`push: ${tokens.length - fine.length} live activity token(s) left out, longer than the relay takes`);
+      const items = relayActivityItems(fine, update, now());
+      const entries = fine.map((token, i) => ({ token, item: items[i] }));
+      return each(
+        pages(entries, (e) => e.item),
+        (page) => post('/activity', legacy ? { tokens: page.map((e) => e.token), update } : { app: PUSH_RELAY_APP, items: page.map((e) => e.item) }),
+        (page) => (fallback?.activity ? fallback.activity(page.map((e) => e.token), update) : null),
+      );
     },
   };
 }
 
 /**
- * Build whichever sender the environment is configured for.
+ * Build whichever sender the environment is configured for, in this order:
+ * push-apn-relay's binding, then credentials of this coordinator's own, then
+ * push-apn-relay over HTTPS.
  *
- * @param {Record<string, string|undefined>} env
+ * THE BINDING FIRST, and own credentials second rather than gone, for the
+ * week CONTRACT-T §14.10 gives the move: our coordinator is deployed with
+ * both, sends through the relay, and goes back to its own key by losing one
+ * block of wrangler.production.toml and nothing else. A coordinator deployed
+ * before the relay exists is deployed without the binding (worker.yml checks)
+ * and keeps sending with its own.
+ *
+ * @param {Record<string, any>} env  the Worker's env, bindings and all, or process.env
  * @param {{ info: Function, warn: Function }} logger
  * @param {{ apnsDeliver?: Deliver }} [opts] the APNs transport, injected by the
  *   Node coordinator because push.js also runs in a Worker
@@ -719,6 +980,18 @@ export function pusherFromEnv(env, logger, opts = {}) {
   const apns = apnsFromEnv(env, logger, apnsDeliver);
   const fcm = fcmFromEnv(env, logger);
 
+  // OURS: a service binding to push-apn-relay's `Sender` entrypoint, whose
+  // props say which sender this is. Only a Worker has bindings. While this
+  // coordinator still holds credentials of its own, they are the fallback for
+  // anything the relay refuses other than its cap, so a relay that stopped
+  // taking our notifications is said in the log and costs nobody one.
+  const binding = env.PUSH;
+  if (binding && (typeof binding === 'object' || typeof binding === 'function')) {
+    const own = apns || fcm ? routingPusher({ ios: apns ?? logPusher(logger), other: fcm ?? logPusher(logger), logger }) : undefined;
+    logger.info(`push: through push-apn-relay, by its service binding${own ? ', with this coordinator\'s own credentials for what it refuses' : ''}`);
+    return relayPusher({ binding }, { logger, ...(own ? { fallback: own } : {}) });
+  }
+
   if (apns && fcm) {
     logger.info('push: APNs for iOS, FCM for everything else');
     return routingPusher({ ios: apns, other: fcm, logger });
@@ -732,8 +1005,7 @@ export function pusherFromEnv(env, logger, opts = {}) {
 
   // THROUGH THE RELAY, for a coordinator with no credentials of its own,
   // which is every one that is not ours (relay/client.js says what to set).
-  // Own credentials first, so ours never routes through a relay it runs.
-  const relay = relayFromEnv(env);
+  const relay = pushRelayFromEnv(env, logger);
   if (relay) {
     logger.info(`push: through the relay at ${relay.url}`);
     return relayPusher(relay, { logger });
@@ -756,7 +1028,7 @@ export function pusherFromEnv(env, logger, opts = {}) {
   logger.warn(
     'push: FLEETWRIGHT_PUSH is set but no provider is configured — notifications are logged, not sent. ' +
       'APNs needs FLEETWRIGHT_APNS_KEY, _KEY_ID and _TEAM_ID; FCM needs FLEETWRIGHT_FCM_SERVICE_ACCOUNT; ' +
-      'the relay needs FLEETWRIGHT_RELAY_URL, _FLEET and _SECRET (docs/relay-terms.md). ' +
+      'push-apn-relay needs FLEETWRIGHT_PUSH_RELAY_URL, _SENDER and _SECRET (docs/push.md). ' +
       'Unset FLEETWRIGHT_PUSH if that is deliberate.',
   );
   return logPusher(logger);

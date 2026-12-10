@@ -100,6 +100,31 @@ test('the deploy puts exactly the app\'s four secrets, each from stdin', () => {
   assert.doesNotMatch(deployStep.run, /RELAY_IMPORT_KEY/, 'the deploy puts the import key');
 });
 
+test('the import runs only when dispatched, from main, with a key made for the run, and closes what it opened', () => {
+  const job = workflow.jobs['push-relay-import'];
+  // Only once both Workers are meant to exist, and only once they do: a
+  // secret put to a Worker that is not there makes an empty one of its name.
+  assert.equal(job.if, "github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.push_relay_import && vars.FLEETWRIGHT_PUSH_RELAY == '1' && vars.FLEETWRIGHT_RELAY == '1'");
+  assert.equal(job.environment, 'production');
+  const run = job.steps.map((/** @type {any} */ s) => s.run ?? '').join('\n');
+  assert.match(run, /for worker in fleetwright-relay push-apn-relay; do/);
+  assert.ok(run.indexOf('grep -qx "$worker"') > 0 && run.indexOf('grep -qx "$worker"') < run.indexOf('wrangler secret put'), 'a secret is put before both Workers are known to be there');
+  // No stored key: one made for the run and masked, never echoed.
+  assert.match(run, /key=\$\(openssl rand -hex 32\)/);
+  assert.match(run, /::add-mask::\$key/);
+  assert.doesNotMatch(JSON.stringify(job), /secrets\.RELAY_IMPORT_KEY/);
+  // Opened with the time it was opened, so the code closes it after an hour,
+  // and deleted on the way out whatever happened.
+  assert.match(run, /printf '%s' "\$key" \| npx wrangler secret put RELAY_IMPORT_KEY/);
+  assert.match(run, /npx wrangler secret put RELAY_IMPORT_OPENED_AT/);
+  assert.match(run, /trap close EXIT/);
+  assert.match(run, /wrangler secret delete RELAY_IMPORT_KEY/);
+  assert.match(run, /wrangler secret delete RELAY_IMPORT_OPENED_AT/);
+  for (const s of job.steps.filter((/** @type {any} */ s) => /\bnpm (ci|install)\b/.test(s.run ?? ''))) {
+    for (const line of s.run.split('\n').filter((/** @type {string} */ l) => /\bnpm (ci|install)\b/.test(l))) assert.match(line, /--ignore-scripts/, line);
+  }
+});
+
 test('apps.json is a registry the relay can load, and refuses one it cannot', () => {
   const fleetwright = APPS.get('fleetwright');
   assert.equal(fleetwright?.ios?.bundle, 'network.thetech.fleetwright');

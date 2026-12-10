@@ -1,35 +1,58 @@
-// The relays: push and the GitHub OAuth callback, for coordinators that are
-// not ours. docs/relay-terms.md is the specification, written before this
-// file on purpose, and every promise in it is one a log line breaks; read it
-// first. Issue #348.
+// The sign-in relay, for coordinators that are not ours, and the push relay
+// as it was before push-apn-relay, until the fleets registered here are
+// copied there and this starts handing their notifications on. docs/relay-terms.md is the specification, written
+// before this file on purpose, and every promise in it is one a log line
+// breaks; read it first. Issue #348.
 //
-// WHY THEY EXIST. A push notification is addressed to a specific app, and
-// ours is woken only with our APNs key and our Firebase service account, so
-// somebody else's coordinator cannot wake these apps on a phone. And GitHub
-// sends a person back only to a `redirect_uri` registered on our App, so
-// somebody else's coordinator cannot use the App's sign-in. Those two are the
-// only parts of this product that cannot be self-hosted, and this is all of
-// what we run for them. There is no shared coordinator here and there will
-// not be one (docs/trust.md: a coordinator is trusted absolutely by its hosts).
+// WHY IT EXISTS. GitHub sends a person back only to a `redirect_uri`
+// registered on our App, so somebody else's coordinator cannot use the App's
+// sign-in. That, and waking our apps, are the only parts of this product that
+// cannot be self-hosted. This is the first; the second moved in Round A to
+// push-apn-relay at https://push.consultinc.group, a relay of its own that
+// serves other apps as well (docs/push.md, CONTRACT-T §8). The docs call what
+// is left here `fleetwright-auth`. Its script keeps the name
+// fleetwright-relay, because the Durable Object namespace with every fleet's
+// registration in it belongs to the script's name.
+//
+// THE PUSH PATHS, TWO WAYS, ONE SWITCH. A coordinator that registered here
+// posts /relay/v1/push and /relay/v1/activity with its fleet's secret.
+//
+//   FLEETWRIGHT_RELAY_FORWARD_PUSH unset (the default): delivered here, with
+//   our APNs key and Firebase account, exactly as before Round A (`push`,
+//   `activity`). This is what the relay does from the deploy that brings this
+//   file until the fleets are copied, so not one notification waits on the
+//   copy.
+//
+//   FLEETWRIGHT_RELAY_FORWARD_PUSH=1, set by the owner only after the fleets'
+//   registrations are copied to push-apn-relay with the same ids and the same
+//   hashes (scripts/relay-import.mjs, run and then run again just before the
+//   switch, to catch a fleet that registered in between): `proxyPush`
+//   translates what was sent into the relay's contract and forwards it,
+//   Authorization and all, and hands back the answer. Proxied rather than
+//   redirected: a redirect would drop the Authorization header, and every
+//   self-hoster's notifications would stop in silence.
+//
+// With forwarding on, the delivering half here is dead code and goes in the
+// change after; the hand-on goes when the old address is retired.
 //
 // PORTABLE, like push.js. Nothing imports from `node:`, so the same code runs
 // in its Worker (worker/src/relay.js) and in the tests.
 //
 // WHAT IS KEPT, which is the whole design:
 //
-//   f:<fleet>     a fleet: a hash of its secret, and, if it uses the OAuth
-//                 relay, where its coordinator wants the person sent back and
-//                 the public key the token is sealed to, and the day it was
-//                 last used. No person, no email, no account: nothing here is
-//                 linked to anybody. Forgotten after IDLE unused.
+//   f:<fleet>     a fleet: a hash of its secret, where its coordinator wants
+//                 the person sent back and the public key the token is
+//                 sealed to, and the day it was last used. No person, no
+//                 email, no account: nothing here is linked to anybody.
+//                 Forgotten after IDLE unused.
 //   n:<scope>     a counter for the current window, which is overwritten when
 //                 the window turns. Never appended to, so it is not a log of
-//                 when anybody was notified.
+//                 when anybody signed in.
 //   s:sweep       the last fleet the idle sweep looked at (`sweep` below).
 //
 // WHAT IS NEVER KEPT: a notification, a device token, an authorization code, a
 // token, a `state`. They arrive in a request and leave in a request, and the
-// only thing that touches the log is a status code (`quiet` below).
+// only thing that touches the log is a status code.
 //
 // THE OAUTH TOKEN IS SEALED before it leaves, to the key the fleet registered,
 // with the same scheme a notification is sealed to a phone with
@@ -38,8 +61,9 @@
 // forwards only ciphertext. relay-terms.md names the version that forwards
 // the token in the clear, so it is not written by accident: this is not it.
 
-import { apnsPusher, fcmPusher, logPusher, parseServiceAccount, routingPusher } from '../push.js';
+import { apnsPusher, fcmPusher, logPusher, parseServiceAccount, relayActivityItems, relayItem, relayItemProblem, routingPusher } from '../push.js';
 import { checkPublicKey, sealTo, toBase64Url } from '../push-crypto.js';
+import { PUSH_RELAY_APP, PUSH_RELAY_ORIGIN } from './client.js';
 
 /** Every path this answers is under here. */
 export const RELAY_PREFIX = '/relay/v1';
@@ -48,7 +72,8 @@ export const RELAY_PREFIX = '/relay/v1';
  * The caps, per window, and the reason for each. Both relays send with our
  * credentials, and a loop upstream is indistinguishable from abuse: both end
  * with our APNs key throttled and everybody's notifications stopping. So a
- * fleet over its cap is refused, and nobody else is.
+ * fleet over its cap is refused, and nobody else is. push-apn-relay keeps the
+ * same push numbers (CONTRACT-T §14.6) once this forwards to it.
  */
 export const LIMITS = Object.freeze({
   /** Notifications per fleet per hour. A busy fleet asks for a person a few dozen times a day; this is a loop, not a fleet. */
@@ -61,7 +86,7 @@ export const LIMITS = Object.freeze({
   register: Object.freeze({ max: 100, window: 3600_000 }),
 });
 
-/** A request is a page of notifications, in bytes. Anything bigger is not one. */
+/** A request, in bytes: a page of notifications was the largest, and push-apn-relay keeps the same cap. */
 export const MAX_BODY = 64 * 1024;
 
 /**
@@ -78,6 +103,10 @@ export const MAX_CALLBACK = 2048;
  * shares, so a row that never expires is storage any stranger can fill. A
  * fleet in use is touched at most once a day; one forgotten registers again
  * with scripts/relay-register.mjs.
+ *
+ * A fleet that only ever sent notifications is used here no more, since those
+ * go to push-apn-relay, and is forgotten here after IDLE. Its copy there is
+ * the one in use.
  */
 export const IDLE = 180 * 24 * 3600_000;
 const TOUCH_EVERY = 24 * 3600_000;
@@ -90,8 +119,14 @@ const SIGN_IN_COOKIE = '__Host-fleetwright-relay';
 /** As long as the coordinator keeps its own state (oauth.js, STATE_TTL_MS). */
 const SIGN_IN_SECONDS = 600;
 
-/** Notifications in one request: a fleet has tens of phones, not thousands. */
+/** Notifications in one request, as push-apn-relay counts them: a fleet has tens of phones, not thousands. */
 export const MAX_ITEMS = 100;
+
+/** Fleets in one page of the one-time export (`exportFleets`). */
+const EXPORT_PAGE = 100;
+
+/** How long the export stays open after the owner opens it, as push-apn-relay's import does. */
+export const EXPORT_OPEN_FOR = 3600_000;
 
 /** What a fleet id and its secret look like: 16 and 32 random bytes, base64url. */
 const FLEET_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -114,7 +149,7 @@ const INNER_STATE_RE = /^[A-Za-z0-9_-]{8,128}$/;
  * @property {RelayStore} store
  * @property {Record<string, string|undefined>} env
  * @property {import('../push.js').Pusher} [pusher]  injected by tests; otherwise built from env
- * @property {typeof fetch} [fetchImpl]  for GitHub's token endpoint
+ * @property {typeof fetch} [fetchImpl]  for GitHub's token endpoint, and push-apn-relay
  * @property {() => number} [now]
  * @property {(n: number) => Uint8Array} [random]
  */
@@ -131,11 +166,13 @@ export async function answerRelay(request, deps) {
   try {
     if (request.method === 'GET' && path === '/github/callback') return await githubCallback(request, url, deps);
     if (request.method === 'GET' && path === '/github/start') return await githubStartPage(url, deps);
+    if (request.method === 'GET' && path === '/export') return await exportFleets(request, url, deps);
     if (request.method !== 'POST' && request.method !== 'DELETE') return reply(405, { ok: false, text: 'Not a method this relay answers.' });
     const text = await readText(request);
     if (text === undefined) return tooBig();
     if (request.method === 'POST' && path === '/github/start') return await githubStart(request, url, text, deps);
     const body = parseJson(text);
+    if (request.method === 'POST' && (path === '/push' || path === '/activity') && forwarding(deps.env)) return await proxyPush(request, path, body, deps);
     if (request.method === 'POST' && path === '/fleets') return await register(body, deps);
     const fleet = await authorise(request, deps);
     if (!fleet) return reply(401, { ok: false, text: 'That is not a fleet this relay knows, or not its secret.' });
@@ -156,8 +193,26 @@ export async function answerRelay(request, deps) {
 }
 
 /**
+ * Whether the push paths are handed on to push-apn-relay (the header says
+ * when the owner sets it). Anything but `1`, `true`, `yes` or `on` is off.
+ *
+ * @param {Record<string, string|undefined>} env
+ */
+function forwarding(env) {
+  return /^(1|true|yes|on)$/i.test(String(env.FLEETWRIGHT_RELAY_FORWARD_PUSH ?? '').trim());
+}
+
+/** What a registration for push alone is told once forwarding is on: that is push-apn-relay's to make now. */
+const PUSH_MOVED = `Notifications are sent by push-apn-relay now: register a sender at ${PUSH_RELAY_ORIGIN} (docs/push.md). This relay signs people in to GitHub, and needs a callback and a key for that.`;
+
+/**
  * A new fleet. Open to anybody, because there is nothing to sign in to and
  * nobody to vouch for a stranger's coordinator, so the cap is across everybody.
+ *
+ * A CALLBACK AND A KEY, ONCE FORWARDING IS ON, when push is registered at
+ * push-apn-relay: a fleet with neither is then a row this relay has no use
+ * for. Until then a fleet for push alone registers here as before, and is
+ * copied with the rest by the import run just before the switch.
  *
  * @param {any} body @param {RelayDeps} deps
  */
@@ -166,6 +221,7 @@ async function register(body, deps) {
   if (limited) return limited;
   const fields = await oauthFields(body ?? {});
   if (typeof fields === 'string') return reply(400, { ok: false, text: fields });
+  if (!fields.callback && forwarding(deps.env)) return reply(400, { ok: false, text: PUSH_MOVED });
   const now = (deps.now ?? Date.now)();
   await sweep(deps, now);
   const random = deps.random ?? ((/** @type {number} */ n) => crypto.getRandomValues(new Uint8Array(n)));
@@ -184,6 +240,7 @@ async function register(body, deps) {
 async function update(fleet, body, deps) {
   const fields = await oauthFields(body ?? {});
   if (typeof fields === 'string') return reply(400, { ok: false, text: fields });
+  if (!fields.callback && forwarding(deps.env)) return reply(400, { ok: false, text: PUSH_MOVED });
   const { secret, made } = fleet.record;
   await deps.store.put(`f:${fleet.id}`, { secret, made, used: (deps.now ?? Date.now)(), ...fields });
   return reply(200, { ok: true, text: fields.callback ? 'Changed. Sign-ins come back to the new address.' : 'Changed. This fleet uses the push relay only.' });
@@ -245,10 +302,14 @@ async function touch(deps, id, record) {
   return touched;
 }
 
-/** A fleet and its counters, gone. @param {RelayDeps} deps @param {string} id */
+/**
+ * A fleet and its counters, gone.
+ *
+ * @param {RelayDeps} deps @param {string} id
+ */
 async function forget(deps, id) {
   await deps.store.delete(`f:${id}`);
-  for (const scope of /** @type {(keyof typeof LIMITS)[]} */ (['push', 'activity', 'oauth'])) await deps.store.delete(`n:${scope}:${id}`);
+  for (const scope of ['push', 'activity', 'oauth']) await deps.store.delete(`n:${scope}:${id}`);
 }
 
 /**
@@ -274,8 +335,130 @@ async function sweep(deps, now) {
 }
 
 /**
- * Notifications, delivered. Each arrives with its envelope already made by
- * the sending coordinator (push.js, envelopeFor), so a phone that registered
+ * A notification posted here the way it was before Round A, handed on to
+ * push-apn-relay and its answer handed back. The fleet's own Authorization
+ * goes with it unread: its registration was copied there with the same id and
+ * the same hash, and push-apn-relay is what checks it and counts it now.
+ *
+ * WHAT IT SENT IS TRANSLATED, NOT EDITED. A coordinator from before Round A
+ * posts each device's envelope already made (push.js, envelopeFor) with the
+ * category and the two flags beside it, and push-apn-relay takes provider
+ * payloads instead. They are built from the envelope by the same functions a
+ * coordinator of today builds them with (push.js, relayItem), so a phone gets
+ * the same notification either way, and a sealed one is forwarded as the
+ * ciphertext it arrived as. A coordinator of today that still has only the
+ * old address set posts here in the same old words (relay/client.js).
+ *
+ * @param {Request} request @param {string} path @param {any} body @param {RelayDeps} deps
+ */
+async function proxyPush(request, path, body, deps) {
+  // THE SHAPE OF A FLEET'S CREDENTIAL FIRST. Checking it is push-apn-relay's,
+  // which holds the copied hashes, but nothing without one is a request this
+  // forwards: the relay's address and path are fixed here either way.
+  const m = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(request.headers.get('authorization') ?? '');
+  if (!m || !FLEET_RE.test(m[1]) || !SECRET_RE.test(m[2])) return reply(401, { ok: false, text: 'That is not a fleet this relay knows, or not its secret.' });
+  const items = path === '/push' ? pushItems(body, deps) : activityItems(body, deps);
+  if (!items) {
+    return reply(400, { ok: false, text: path === '/push'
+      ? `A push is 1 to ${MAX_ITEMS} items, each a token, a platform and an envelope.`
+      : `An activity update is 1 to ${MAX_ITEMS} tokens and an update.` });
+  }
+  // AN ITEM THE RELAY WOULD REFUSE IS LEFT OUT, as the coordinator's own sender
+  // leaves it out (push.js, relayItemProblem): push-apn-relay refuses a request
+  // with one such item whole, so forwarding it would cost every other phone in
+  // the request its notification. Nothing about which is said, here or in a
+  // log. With none left there is nothing to send.
+  const fine = items.filter((item) => relayItemProblem(item) === null);
+  if (!fine.length) return reply(200, { ok: true, sent: 0, dead: [] });
+  const res = await (deps.fetchImpl ?? fetch)(`${PUSH_RELAY_ORIGIN}/v1/push`, {
+    method: 'POST',
+    headers: { authorization: request.headers.get('authorization') ?? '', 'content-type': 'application/json' },
+    body: JSON.stringify({ app: PUSH_RELAY_APP, items: fine }),
+  });
+  const retryAfter = res.headers.get('retry-after');
+  // IN THE WORDS A COORDINATOR FROM BEFORE ROUND A READS. It logs `text`,
+  // and push-apn-relay says a refusal in `error.text`, so that goes in both.
+  const answered = await res.text();
+  /** @type {any} */
+  let parsed = null;
+  try {
+    parsed = JSON.parse(answered);
+  } catch {
+    // Not JSON: handed back as it came.
+  }
+  const said = parsed && typeof parsed === 'object' && typeof parsed.error?.text === 'string' && parsed.text === undefined
+    ? JSON.stringify({ ...parsed, text: parsed.error.text })
+    : answered;
+  return new Response(said, {
+    status: res.status,
+    headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...(retryAfter ? { 'retry-after': retryAfter } : {}) },
+  });
+}
+
+/**
+ * The contract's items for an old `/push`, or null when it is not one.
+ *
+ * @param {any} body @param {RelayDeps} deps
+ * @returns {any[]|null}
+ */
+function pushItems(body, deps) {
+  const items = Array.isArray(body?.items) ? body.items : null;
+  if (!items || !items.length || items.length > MAX_ITEMS || !items.every(isItem)) return null;
+  const message = {
+    title: '',
+    body: '',
+    ...(typeof body.category === 'string' && body.category ? { category: body.category } : {}),
+    ...(body.drawnByApp === true ? { drawnByApp: true } : {}),
+    ...(body.wake === true ? { wake: true } : {}),
+  };
+  const now = (deps.now ?? Date.now)();
+  return items.map((/** @type {any} */ i) => relayItem({ token: i.token, platform: i.platform }, i.wire, message, now));
+}
+
+/** The items of an old `/activity`, or null. @param {any} body @param {RelayDeps} deps */
+function activityItems(body, deps) {
+  const tokens = Array.isArray(body?.tokens) ? body.tokens : null;
+  const update = body?.update;
+  if (!tokens || !tokens.length || tokens.length > MAX_ITEMS || !tokens.every((/** @type {any} */ t) => isToken(t))
+    || (update?.event !== 'update' && update?.event !== 'end') || !update.state || typeof update.state !== 'object') return null;
+  // One object per token, so leaving one out or changing one changes no other.
+  return relayActivityItems(tokens, update, (deps.now ?? Date.now)()).map((i) => structuredClone(i));
+}
+
+/**
+ * THE ONE-TIME EXPORT, for copying the fleets' registrations to push-apn-relay
+ * (scripts/relay-import.mjs, CONTRACT-T §14.6). A page of fleets, each its id,
+ * its secret's hash and its two dates, and never its callback or key, which
+ * stay here with the sign-in relay that uses them.
+ *
+ * TEMPORARY, AND OFF unless it is open: the RELAY_EXPORT_KEY secret is set on
+ * this Worker, and RELAY_EXPORT_OPENED_AT, milliseconds since the epoch set
+ * beside it, is less than EXPORT_OPEN_FOR ago. So an export nobody closes
+ * closes itself an hour after it was opened, as push-apn-relay's import
+ * does, and a key with no opening time opens nothing. Otherwise this path is
+ * answered as one that does not exist. Reading changes nothing, so it can be
+ * run again, and is, just before forwarding is switched on. The route itself
+ * goes in the change after the switch.
+ *
+ * @param {Request} request @param {URL} url @param {RelayDeps} deps
+ */
+async function exportFleets(request, url, deps) {
+  const key = deps.env.RELAY_EXPORT_KEY;
+  const since = (deps.now ?? Date.now)() - Number(deps.env.RELAY_EXPORT_OPENED_AT);
+  if (!key || !Number.isFinite(since) || since < 0 || since > EXPORT_OPEN_FOR) return reply(404, { ok: false, text: 'Not a path this relay answers.' });
+  const given = /^Bearer (.+)$/.exec(request.headers.get('authorization') ?? '')?.[1] ?? '';
+  // Compared as hashes, as a fleet's secret is (`authorise`).
+  if ((await sha256(given)) !== (await sha256(key))) return reply(401, { ok: false, text: 'That is not the export key.' });
+  const after = url.searchParams.get('after');
+  const page = await deps.store.list({ prefix: 'f:', ...(after && FLEET_RE.test(after) ? { startAfter: `f:${after}` } : {}), limit: EXPORT_PAGE });
+  const fleets = [...page].map(([k, row]) => ({ fleet: k.slice(2), secret: row?.secret, made: row?.made ?? null, used: row?.used ?? null }));
+  return reply(200, { ok: true, fleets, next: page.size < EXPORT_PAGE ? null : fleets.at(-1)?.fleet ?? null });
+}
+
+/**
+ * Notifications, delivered here, while forwarding is off. Each arrives with
+ * its envelope already made by the sending coordinator (push.js,
+ * envelopeFor), so a phone that registered
  * a key gets ciphertext this relay cannot read; one that did not gets what
  * its coordinator chose to send it in the clear. Not edited here: a relay
  * that changed a notification could change what somebody is agreeing to.

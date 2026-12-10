@@ -172,7 +172,13 @@ test('the structural half is identical in both, key by key', () => {
   // holds the default to having neither.
   const DECIDE_BLOCK = /\n\[ai\]\nbinding = "AI"\n\n\[\[ratelimits\]\]\nname = "DECIDE_RATE_LIMIT"\n[^\n]*\n[^\n]*\n/;
   assert.match(PRODUCTION, DECIDE_BLOCK, 'the decide bindings moved or were reworded; this exception has to follow them');
-  assert.deepEqual(structural(PRODUCTION.replace(DECIDE_BLOCK, '\n')), structural(DEFAULT));
+  // AND THE SECOND: the binding to push-apn-relay, which is in our account and
+  // no fork's. Cut between the markers the deploy cuts it by (worker.yml), so
+  // this exception and that one cannot disagree about where it ends.
+  const PUSH_BLOCK = /\n# push-apn-relay binding: begin\n[\s\S]*?\n# push-apn-relay binding: end\n/;
+  assert.match(PRODUCTION, PUSH_BLOCK, 'the push-apn-relay binding lost its markers; the deploy cuts it by them');
+  assert.deepEqual(structural(PRODUCTION.replace(DECIDE_BLOCK, '\n').replace(PUSH_BLOCK, '\n')), structural(DEFAULT));
+  assert.ok(!/push-apn-relay/.test(settings(DEFAULT)), 'wrangler.toml binds push-apn-relay, which no fork\'s account has');
 
   // Named so the list cannot quietly become empty and pass — `deepEqual([], [])`
   // is true, and two files that both stopped declaring a Durable Object would
@@ -247,6 +253,19 @@ test('the deploy button asks for the two required secrets, and every copy agrees
   for (const name of declared) {
     assert.ok(DEFAULT.includes(name), `wrangler.toml never mentions ${name}`);
   }
+});
+
+test('the coordinator binds to push-apn-relay only when its own code answers there, not merely its name', () => {
+  // A Worker of that name can exist with no code in it: a secret put to one
+  // that was never deployed makes it. Bound to that, the coordinator would
+  // call a Sender that is not there, so the deploy also asks the relay's
+  // address for its contract before keeping the binding.
+  const yml = read('.github/workflows/worker.yml');
+  const guard = yml.slice(yml.indexOf("if grep -q '^# push-apn-relay binding: begin$'"), yml.indexOf('npx wrangler deploy --config "$coordinator_config"'));
+  assert.match(guard, /w\.id==="push-apn-relay"/);
+  assert.match(guard, /https:\/\/push\.consultinc\.group\/v1\/contract\.json/);
+  assert.match(guard, /info\?\.title==="push-apn-relay"/);
+  assert.match(guard, /sed '\/\^# push-apn-relay binding: begin\$\/,\/\^# push-apn-relay binding: end\$\/d'/);
 });
 
 test('CI deploys the production config, and it is a variable rather than a constant', () => {
