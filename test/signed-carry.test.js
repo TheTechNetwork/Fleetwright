@@ -711,6 +711,51 @@ test('a request signed for this fleet, at a box that takes only signed ones and 
   assert.deepEqual(sent['box-strict'].slice(before).filter((m) => m.kind === 'intent'), []);
 });
 
+test('while a box waits to be told its fleet, a request signed for it still goes under a grant made without the fleet, and one taken only signed is asked for again rather than sent bare', async () => {
+  // Held at once, a request signed for the fleet was refused here as
+  // host_not_ready before any grant was looked for, though a grant made
+  // without the fleet, naming the box, carried it before it was held. And an
+  // engine sign-in, which every box takes only signed, went stripped and
+  // bare to a box that takes unsigned work, which then refused it.
+  const { core, sent, privateJwk, kid, tell } = await fleet();
+  core.fleetId = FLEET_A;
+  const answering = (/** @type {string} */ id) => (/** @type {any} */ msg) => {
+    sent[id].push(msg);
+    if (msg.kind === 'intent') queueMicrotask(() => void core.onHostMessage(id, { v: PROTOCOL_VERSION, kind: 'reply', id: msg.id, ok: true, text: 'done' }));
+  };
+  let n = 0;
+  /** Signed for this fleet, to `hostId`, and sent; what reached the box. @param {string} hostId @param {string} verb @param {Record<string, unknown>} params */
+  const signedTo = async (hostId, verb, params) => {
+    const id = `untold-cover-${String(++n).padStart(6, '0')}`;
+    const issuedAt = Date.now();
+    const sig = await sign(privateJwk, intentSigningInput({ actor: NINA, id, issuedAt, params, verb }, hostId, FLEET_A));
+    const before = sent[hostId].length;
+    const r = await core.send(core.registry.hosts.get(hostId), { verb, params, actor: NINA, id, sig, kid, issuedAt, signedOver: { id, actor: NINA, host: hostId, params, fleet: FLEET_A } });
+    return { r, frames: sent[hostId].slice(before).filter((m) => m.kind === 'intent') };
+  };
+
+  // A box that takes only signed requests, dialled again, and a grant Nina made without the fleet that names it.
+  await tell('box-strict');
+  core.hostConnected('box-strict', answering('box-strict'));
+  const now = Date.now();
+  const grant = { v: 1, id: 'v1-grant-untold-0001', actor: NINA, verbs: ['stop'], hosts: ['box-strict'], match: {}, issuedAt: now, expires: now + 86_400_000 };
+  assert.equal(core.keepDelegation(NINA, { grant, sig: await sign(privateJwk, delegationSigningInput(grant)), kid }).ok, true);
+  const stop = await signedTo('box-strict', 'stop', { name: 'build' });
+  assert.equal(stop.r.ok, true, stop.r.text);
+  assert.deepEqual(stop.frames.map((f) => [f.sig ?? null, f.delegation?.grant.id]), [[null, grant.id]]);
+
+  // A box that takes unsigned work, dialled again: an engine sign-in is not sent to it bare.
+  await tell('box-a');
+  core.hostConnected('box-a', answering('box-a'));
+  const signin = await signedTo('box-a', 'enginesignin', { engine: 'codex', action: 'start' });
+  assert.equal(signin.r.error?.code, 'host_not_ready', signin.r.text);
+  assert.deepEqual(signin.frames, []);
+  // Anything else goes there unsigned, as it takes it.
+  const plain = await signedTo('box-a', 'stop', { name: 'build' });
+  assert.equal(plain.r.ok, true, plain.r.text);
+  assert.deepEqual(plain.frames.map((f) => f.sig ?? null), [null]);
+});
+
 test('a box whose own report names another fleet is sent nothing made for this one, and a refusal says which fleet is the trouble', async () => {
   const { ask, core, privateJwk, kid, tell } = await fleet();
   core.fleetId = FLEET_A;
