@@ -23,7 +23,7 @@ normative.
 
 | Actor | Is | Trusted to | Explicitly NOT trusted to |
 |---|---|---|---|
-| **Coordinator** | Cloudflare Worker + Durable Object, internet-facing at `fleet.thetech.network` | Route intents, hold device-token hashes, host public keys, enrolment pins, the GitHub App **client secret**, and relay OAuth. Authenticate phones and hosts. | Read any session secret; hold a refresh token, a GitHub App private key, or a member's Claude credential. It is **treated as compromised** for custody decisions. |
+| **Coordinator** | Cloudflare Worker + Durable Object, internet-facing at `fleet.thetech.network` and, once its routes are deployed, at `<slug>.fltwrt.com`: one Durable Object per fleet, chosen by a directory from the Host ([`tenancy.md`](./tenancy.md)), or one object for the only fleet on a coordinator in single mode | Route intents, hold device-token hashes, host public keys, enrolment pins, the GitHub App **client secret**, and relay OAuth. Authenticate phones and hosts. | Read any session secret; hold a refresh token, a GitHub App private key, or a member's Claude credential. It is **treated as compromised** for custody decisions. |
 | **Push relay** | push-apn-relay at `push.consultinc.group`, a Worker of ours, in the coordinator's Cloudflare account, the push relay once the owner switches the move decided on 10 December 2026 on (until then the sign-in relay below is); its code is `push-relay/` in this repository for now and moves to a private repository of its own later; holds our APNs key and our Firebase service account, and other apps' | Deliver a notification a sender built and sealed, with the named app's credentials and its topic, never the sender's; take our coordinator as sender `fltwrt-central` by its service binding and every other coordinator by a sender secret; count per sender and per sender and scope. Keep a hash per sender and counters and nothing else (`relay-terms.md`). Its code is readable here while it lives here, with its own tests (`push-relay/TERMS.md` maps each promise to one); what it is sent is held to its contract (`test/push-relay-contract.test.js`). | Read a sealed notification; reach any fleet, host, session or person; know which device belongs to which sender or app. It **can originate** a notification to any device token it is shown, under our app's identity, and nothing on a phone yet refuses one (§4.10, §9-G15). |
 | **Sign-in relay** | `fleetwright-auth` in the docs, the `fleetwright-relay` Worker of ours (`worker/wrangler.relay.toml`, `src/fleet/relay/relay.js`), answering coordinators that are not ours; holds the GitHub App **client secret**, and our APNs key and Firebase service account until the owner deletes them from it (`ci.md`, "The push credentials leave this repository"); until then it is the push relay for fleets registered on it, and §4.10 applies to it in full | Exchange a GitHub code and seal the token to the key that fleet registered, count per fleet; deliver the old push paths itself until its forwarding is switched on after the import, then hand them on to the push relay, unread, until the old address is retired. Keep a hash per fleet and a counter per window and nothing else (`relay-terms.md`). | Read a sealed token or notification; reach any fleet, host, session or person. |
 | **Host** | Debian box: fleetwright + sidecar + rootless podman | Be the sole authority on its own tmux, hold its own P-256 key, hold at rest the credentials of members who linked on it. | Speak for any host but itself (a reply is taken only for an intent sent to it); speak for, or be given the work or credentials of, a member it does not act for (`mayActFor`, `hosts.js`); hold a fleet-wide admin credential. |
@@ -32,14 +32,16 @@ normative.
 | **Phone app** | iOS/Android, App Store / Play, holds one per-device credential | Act as the member it was issued to, until revoked. | Contain any baked-in fleet secret (an IPA/APK is public). |
 | **Member** | A verified email on the allowlist | Drive their own sessions, see their own sessions, mint enrolment pins; administer a box that acts for them alone. | See or act on another member's sessions; link a Claude account for anyone but themselves; change the release channel, image or labels of, update, upgrade or reboot a box that does not act for them alone, since each reaches everybody's work on it and a reboot names and ends every session there (`place`, `scheduler.js`); and on a box that pins its admins, update, upgrade, reboot, change its release channel or image, or restore somebody else's work unless pinned there (`pinned-admins.js`), which binds the admin as well. |
 | **Guest** | A member who brings their own Claude/GitHub/Cloudflare and has no shell on any box | Same as a member. Never inherits shared GitHub/Cloudflare credentials. | Inherit anyone's provider tokens; get OS-level isolation from other members on the same host. |
-| **Admin** | First verified member on a fresh fleet; the `admin` bit | Remove hosts and other people's devices; see every session; administer any box. | Update, upgrade, reboot, change the release channel or image of, or restore somebody else's work on a box that pins its admins and not them (`pinned-admins.js`): the box's operator, not the fleet, decides who is pinned. Otherwise admin is the ceiling; there is no super-admin |
+| **Admin** | The person named as a fleet's first admin, once they sign in (`FLEETWRIGHT_FIRST_ADMIN` on a fresh deployment, the address given when a fleet is made on one that holds several), and whoever an admin makes one; the `admin` bit | Remove hosts and other people's devices; see every session; administer any box. | Update, upgrade, reboot, change the release channel or image of, or restore somebody else's work on a box that pins its admins and not them (`pinned-admins.js`): the box's operator, not the fleet, decides who is pinned. Otherwise admin is the ceiling inside a fleet; there is no super-admin, and no admin token (removed 10 December 2026) |
+| **Operator** | Whoever deploys the coordinator's Workers and holds the Cloudflare account; on ours, the people on `FLEETWRIGHT_OPERATORS`, signed in with an Apple or Google ID token presented on every request at `ops.fltwrt.com`, in tenant mode only ([`tenancy.md`](./tenancy.md#the-operator)) | List the fleets on a coordinator that holds several: slug, status, when made and last asked anything, how many machines and phones, from the directory only. Name a recovery admin for a fleet on that fleet's own request, which the fleet records in its operator audit and tells its admins; the named person becomes admin only by signing in. | Open a fleet's object through any route: read its hosts, sessions, events, members, settings, tasks or budgets, mint a pin, or start, stop or see a session. Be any fleet's admin. **This is enforced by the coordinator the operator deploys, not by cryptography**: the operator can deploy code that ignores it, and runs the minter, the trust root of signed intents. What bounds the operator on a box is the box: signed intents with the fleet in the signature, and pinned admins (§4.1). |
 | **Platform parties** | Cloudflare, Apple, Google, GitHub, Anthropic | Nobody chose them; everybody depends on them. Compromise or coercion of any is out of scope (§10). | — |
 
 **SEC-ACTOR-1** — Every component MUST be designed so that its own compromise
 has a written, bounded cost in §4. A component whose compromise cost is "total,
 everywhere" is a design error, not a risk to accept.
-*Falsify:* find a component in §4 whose bound is "everything" and is not the
-coordinator's break-glass token or a platform party.
+*Falsify:* find a component in §4 whose bound is "everything" and is not a
+platform party, or the operator, whose bound is the deployment it controls
+(§1).
 
 ---
 
@@ -88,7 +90,6 @@ on disk or in durable KV; "in flight" means in a process or on a wire.
 | Secret | At rest where | Readable by | Rotation | Revocation | Detection |
 |---|---|---|---|---|---|
 | **Device token** (`fwk_…`) | phone Keychain/Keystore; **hash only** in the DO | the phone; nobody via the DO | re-issue | `revoke(id)`, per-device | `lastSeenAt`, client list |
-| **Break-glass admin token** (`FLEETWRIGHT_API_TOKEN`) | Cloudflare secret | the Worker; whoever holds the Worker's secrets | `wrangler secret put` under this name + redeploy | delete the secret, which leaves no break-glass and never an older one (SEC-CRED-4) | none; it is unattributed by design |
 | **GitHub App client secret** | Cloudflare secret; on hosts, sidecar **memory only** — delivered on the config frame, never written (§9-G2, fixed) | the Worker; each connected sidecar on a box the operator runs, in memory (and root on that box, via process memory). Not a box a member enrolled, a pool's own machine or a runner (`actsFor`, `hosts.js`), and not a box enrolled by an admin since removed: the tier wants an admin holding a credential that still works, and is decided again when they are removed (`#isOperator`, `core.js`) | change in Cloudflare + redeploy; hosts pick it up on reconnect | none scoped: a box that leaves the operator's tier when its admin is removed keeps it in memory until it restarts, so the removal records `host.demoted` naming the box and saying to rotate, worked out from the enrolments so that a box offline at the time, or missing from the registry after a restart, is named too (`#forgetPerson`, `core.js`) | none |
 | **Host private key** (P-256) | `/var/lib/fleetwright-sidecar/host-key.json`, `0600` in `0700`, mode re-checked every load | the sidecar's own account (`fleetwright-sidecar`) only — not the session user, so neither the hub nor a session escape landing as it can read this, **on a packaged Linux box**, where the sidecar runs a root-owned copy of a verified release from `/usr/local/lib/fleetwright-sidecar` that the session user cannot change. On a git checkout, or a box whose node lives in the session user's home, the session user can change what the sidecar runs and so reach this key through it; the installer says so in those words (`hardening.md`) | re-enrol the host | `revoke` at coordinator, per-host | mode check refuses to start if loosened |
 | **Host public key** | coordinator DO | anyone who reads the DO (public half; harmless) | with re-enrol | with revoke | host list |
@@ -140,11 +141,15 @@ store now — `Connections` re-checks mode on every read, tightens, and warns
 name. A deleted or blank secret is absent, and no other name stands in for it,
 least of all one from before the rename: a coordinator migrated off
 `AGENT_FLEET_*` still holds those copies, and when the Worker fell back to them,
-deleting `FLEETWRIGHT_API_TOKEN` brought the token it replaced back as admin.
-Removing or rotating a credential is only real if nothing else can supply it.
-*Falsify:* give the Worker `AGENT_FLEET_API_TOKEN` and a deleted or blank
-`FLEETWRIGHT_API_TOKEN`, and present the old value; it must be refused
-(`test/optional-admin-token.test.js`). The Durable Object must not read its
+deleting the admin token's secret brought the token it replaced back as admin.
+Removing or rotating a credential is only real if nothing else can supply it. A
+removed credential is the same case: the admin token was removed on 10 December
+2026, and a value still set on a Worker, under its current name or its old one,
+MUST open nothing.
+*Falsify:* give the Worker the old admin token's value under both its names,
+set, deleted or blank, with and without sign-in configured, and present it to
+`/api/hosts`, `/api/enroll`, `/api/intent` and `/mcp`; every one must be
+refused, 401 with sign-in and 503 without (`test/no-admin-token.test.js`). The Durable Object must not read its
 sign-in settings or allowlist under an old name either (`test/fleet-do.test.js`),
 and the deploy's secret sync reads no `AGENT_FLEET_*` name
 (`.github/workflows/worker.yml`).
@@ -1199,7 +1204,8 @@ a host compromise costs that host's access." SEC-HOST-1 makes it a rule.
 **SEC-HOST-1** — A host MUST hold credentials for no principal but itself and the
 members who chose it. No host may hold a fleet-wide credential.
 *Falsify:* `fleet-identity.js` refuses coordinator operations; assert no host
-code reads `FLEETWRIGHT_API_TOKEN` or another host's key.
+code reads another host's key. There is no fleet-wide admin credential left to
+read: the admin token was removed on 10 December 2026.
 
 ### 4.3 Local process on a host reaching loopback (NEW — see §6.4)
 
@@ -1477,8 +1483,7 @@ that person's own verified credential. The callback a provider redirects to
 carries no fleet credential, so it MUST NOT exchange, link or renew: it hands
 the code and state to the app, or to `/me` on the same origin, and
 `POST /api/oauth/finish` behind the credential gate redeems the state only when
-the requester's email is the one it was minted for (an admin-token flow, only
-with the admin token). The state alone used to be the proof, and a member who
+the requester's email is the one it was minted for. The state alone used to be the proof, and a member who
 forwarded the authorize URL from their own Connect had whoever completed it
 connected under the member's name, on a box the member enrolled. What remains:
 on Android a custom scheme can be claimed by another installed app, so an app
@@ -2091,8 +2096,7 @@ served the operator's, and their own vault secret of that name was hidden
 behind it. **Fixed in protocol 14:** `start` and `resume` carry
 `boxSecrets: yes|no`, set by the coordinator once the box is chosen and removed
 from anything a caller sent: `yes` when the session's owner administers the box
-(`#boxSecrets`, `core.js`; the break-glass token, which names nobody,
-administers every box), decided again on a resume for the session's owner
+(`#boxSecrets`, `core.js`), decided again on a resume for the session's owner
 rather than whoever pressed it. The hub keeps it on the record
 (`--box-secrets`), and `sessionSecret` (`secret-store.js`) reads the box's
 store only for a record that says yes, or for a session somebody on the box

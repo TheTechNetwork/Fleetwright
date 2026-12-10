@@ -60,9 +60,9 @@ Two shortcuts while testing:
   sessions, built for App Review). One tap, nothing to type, and it exercises
   everything downstream of sign-in without sign-in working yet. The old
   collapsed "use a credential instead" field is gone from both apps.
-- The admin token still works over curl for whatever the demo cannot show:
-  it is the `FLEETWRIGHT_API_TOKEN` GitHub Actions secret for the production
-  Worker, and whatever `wrangler secret put` set on yours.
+- For whatever the demo cannot show, sign in to a real fleet. There is no
+  admin token to fall back on: it was removed on 10 December 2026, and a
+  coordinator still holding one ignores it.
 
 Two things that will stop a real sign-in, both worth checking before debugging
 the app:

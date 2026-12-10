@@ -119,6 +119,59 @@ The envelope gains two fields, `sig` and `kid`, appended as every field has
 been (`test/protocol-appendonly.test.js`). A box that does not know them
 ignores them, which is the observe phase on an older box for free.
 
+### The fleet in the signature, from protocol 27
+
+**`host` names a box only within its fleet.** A coordinator that holds several
+fleets ([`tenancy.md`](./tenancy.md)) may hold two boxes called `pi`, and a
+person in both fleets would have made a signature for one that held at the
+other. So from protocol 27 a device that knows its fleet signs the fleet's id
+beside the box's name. That is **v2**, the same object with one more key, and
+canonical JSON puts it between `actor` and `host`:
+
+```
+agent-fleet/v1/intent
+{"actor":"nina@example.test","fleet":"k3v9q2m7x4t8w1p6r5zc","host":"pi","id":"…","issuedAt":…,"params":{…},"verb":"start"}
+```
+
+Without a fleet the bytes are **v1**'s, exactly as above, so every signature
+made before 27 still holds. A delegation's grant gains `fleet` the same way,
+signed with the rest. `test/fixtures/parity/intent-signing-fleet.json` pins
+both forms for the same intents and grants; the box, both phones and the
+browser's signing page are held to it.
+
+**A box checks against the fleet it pinned.** The coordinator tells a box at
+protocol 27 its fleet's id in a config frame, and the box keeps the first one
+it is told, as `FLEETWRIGHT_FLEET_ID` in `/etc/fleetwright-sidecar.env` (or in
+`fleet-id` beside its key where that file cannot be written). A later frame
+naming another fleet is refused, the box goes on checking against the one it
+pinned, and its health says `fleet_changed`; only an operator editing the
+pin changes it ([`sidecar.md`](./sidecar.md#which-fleet-it-is-in)). The box
+tries v2 with its own fleet, then v1, and counts which held in health
+(`signatures.v1`, `signatures.v2`), so an operator can see v1 still in use.
+For a grant the fleet tried is always the box's own, never the grant's, so a
+grant relabelled on the way holds as neither. A box with no pinned fleet,
+which is every box behind a coordinator that holds one fleet, checks v1
+alone.
+
+**A device signs v2 only where every box it can reach will check it.** Both
+phones read the fleet's id from `GET /api/me` (`fleet.id`, present only on a
+coordinator that holds several fleets) and sign v2 when the id is known and
+the box the intent names, or for a grant to all of them every box in the
+fleet, says it speaks 27 or above; otherwise v1, which every box takes. The
+browser's signing page reads the same through `/me` and signs v2 only for a
+box that has said 27. A device that signs v2 sends `fleet` beside `sig` on
+`POST /api/intent`, because the coordinator has no key list and compares
+bytes: it carries a signature made for this fleet to a box at 27 or above,
+sends one made for another fleet unsigned, and sends one made for this fleet
+unsigned to a box below 27, which would rebuild the bytes without the fleet
+and call a genuine signature forged. A grant made for another fleet is not
+kept (`wrong_fleet`), and one made for this fleet is not carried to a box
+below 27.
+
+What this does not change is the trust root: the minter still says whose keys
+are real, and the operator of a coordinator that holds several fleets runs the
+minter ([`tenancy.md`](./tenancy.md#where-it-stops)).
+
 ## What is signed
 
 **Every intent a phone or the console sends**, read-only ones included. The
@@ -710,6 +763,12 @@ coordinator's binding reaches them, so on the signing host the minter answers
 four GETs, the page, GitHub's and Cloudflare's ways back to it and the public
 key, and every other path is a 404. Unset, there is no signing page, and a
 browser cannot reach the vault: `/me` says so and sends its members to the app.
+On a coordinator that holds several fleets, one signing page serves them all:
+the deploy adds `https://*.<domain>` to `FLEETWRIGHT_FLEET_ORIGIN` once the
+domain's zone is active, the page answers a `/me` on any fleet's address whose
+name passes the fleet-name rules, and a signing host under that domain is
+given a route beside its Custom Domain so the domain's wildcard route cannot
+take it.
 
 **Listing the browser's key** is a phone's listing, done by the page:
 
@@ -719,7 +778,10 @@ browser cannot reach the vault: `/me` says so and sends its members to the app.
 2. It signs in to GitHub with a PKCE verifier it keeps, in a window of its own.
    The App's callback is the coordinator's, and a state starting `s.` is sent
    on to the configured signing origin and nowhere else (`oauth.js`,
-   `signerReturnUrl`). The code is worth nothing without the verifier, so the
+   `signerReturnUrl`). On a coordinator that holds several fleets and has an
+   auth host, the callback is the auth host's and the state is
+   `s.<slug>.<nonce>`, which the auth host hands to that fleet's own address
+   first ([`tenancy.md`](./tenancy.md#sign-in-through-one-address)). The code is worth nothing without the verifier, so the
    coordinator seeing it changes nothing; no change to the GitHub App is
    needed.
 3. It seals the code and verifier to the minter's deposit key, read from its
@@ -740,12 +802,15 @@ signed for that machine, the second carrying a key the page made, so the
 sign-in comes back sealed to the page. Nothing `/me` sends is signed any more.
 It used to send the page each change to an account, to link on machines, and
 every machine now refuses a person's link (the vault holds it), so that went,
-and a `/me` from before is told so rather than left waiting. `/me` carries five
+and a `/me` from before is told so rather than left waiting. `/me` carries six
 requests for the page and no others: `/api/github/device`, `/api/vault`,
-`GET /api/hosts/enrolled`, `/api/intent` for `setuptoken` alone, and
+`GET /api/hosts/enrolled`, `/api/intent` for `setuptoken` alone,
 `GET /api/members`, which everybody in the fleet reads, for the name beside
-each member whose vault the person manages ([members.md](./members.md)). The
-page reads that list and cannot write it.
+each member whose vault the person manages ([members.md](./members.md)), and
+`GET /api/me`, for the fleet's id the page signs beside a machine's name at
+protocol 27, which it does only for a machine `GET /api/hosts/enrolled` says
+speaks 27 (its `protocol`, null before the machine has reported). The page
+reads those lists and cannot write them.
 
 **What it does not stop.** The coordinator serves `/me`, which carries
 everything the page sends, so it can drop or delay it, and it answers the list

@@ -246,7 +246,7 @@ account — the worst a leaked list does is say who was invited. There is no lin
 to send; you send them the app.
 
 **And an invitation is never admin.** The admin seat is assigned once, to the
-first person to sign in. An invited person is a member: they see their own work
+person named as the fleet's first admin, when they sign in. An invited person is a member: they see their own work
 and cannot invite anybody else, or "invite" would be a way to hand out the fleet
 one step removed. Whole domains cannot be invited from a phone either — that
 blast radius is invisible at the moment somebody taps, and the env list keeps

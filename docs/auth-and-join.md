@@ -15,8 +15,10 @@ down so the code that follows can be checked against it.
 
 ## What is actually here
 
-Five kinds of credential, each answering a different question, none of them
-shared:
+Four kinds of credential, each answering a different question, none of them
+shared. There was a fifth, a shared admin token for whoever deployed the
+coordinator; it was removed on 10 December 2026, and a person with no phone
+now signs in at `/me` in a browser:
 
 | who | proves it with | issued by | lives |
 |---|---|---|---|
@@ -24,7 +26,6 @@ shared:
 | that person's **device** afterwards | `fwk_…` bearer credential | `/api/session`, or the MCP `/oauth/token` | until revoked; never expires |
 | a **host** | ECDSA P-256 keypair, signs an HMAC nonce per connection | the host itself; admitted by a 6-digit pin | until revoked; 30-day tombstone |
 | a **GitHub Actions runner** | GitHub's OIDC job token plus a `fwt_` ticket or `fwr_` token | GitHub, and `provision` | retired on disconnect |
-| the **operator with no phone** | `FLEETWRIGHT_API_TOKEN` | `wrangler secret put` | until rotated |
 
 The coordinator holds no password, no refresh token and no session secret. What
 it does hold is hashes of the `fwk_` secrets, host public keys, spent ID-token

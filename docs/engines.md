@@ -966,9 +966,8 @@ full stop), so the runner's own sentences have no subject and no full
 stop. An engine's own words are passed on as they are.
 
 **Refused before anything is sent**, by the coordinator, where it can
-tell: a sign-in for yourself asked with no signed-in identity, the
-break-glass token included (`not_signed_in`: it is kept for the person who
-signs it in), or sent to a machine older than 25, which requires `member`
+tell: a sign-in for yourself asked with no signed-in identity
+(`not_signed_in`: it is kept for the person who signs it in), or sent to a machine older than 25, which requires `member`
 and would refuse the request as malformed (`host_outdated`, saying to
 update fleetwright there); no such member (`no_member`), an asker who may not act for it
 (`not_custodian`, `custody_unknown`, `not_signed_in`), a machine older than
@@ -1092,8 +1091,8 @@ entry of its own shape, `{ owner: "person.<tag>", engine, since }`, where
 the tag is the same `ownerTag` the person's engine home is named by. No
 address is on the wire. The coordinator works out each person's tag from
 their address itself and shows such an entry only to the person whose tag
-it is, from a box that speaks 25 and acts for them, an admin not included
-and the break-glass token shown none, so nobody else learns that they are signed in to an engine, on
+it is, from a box that speaks 25 and acts for them, an admin not included,
+so nobody else learns that they are signed in to an engine, on
 which machine or since when. A member's entries are unchanged.
 
 **A machine sends the list only to a coordinator that has shown it speaks
@@ -1326,8 +1325,8 @@ their own list, in the order to try, in the same form as `memberEngines`
 the person signs, so the coordinator passes it on as it was signed and
 never cuts it, which would break the signature. A start that carries both
 `member` and `engines` is refused (`bad_params`): a member's engines are
-its record's. One with no signed-in identity behind it, the break-glass
-token included, is refused (`not_signed_in`): it runs on somebody's own
+its record's. One with no signed-in identity behind it is refused
+(`not_signed_in`): it runs on somebody's own
 sign-ins.
 
 **A start with no member and no `engines` runs Claude Code.** `memberEngines`
@@ -1749,8 +1748,8 @@ old or running none of them refused by name; the images with engines and
 `boxengines` read and set by a box's own admins; what a box says it runs
 held to names the fleet knows, with null kept),
 `test/engine-signin-coordinator.test.js` (a sign-in with no member, for
-whoever asks, on a machine new enough; the break-glass token names
-nobody; a person's own entry shown to that person alone, the admin
+whoever asks, on a machine new enough; a request with no signed-in
+identity names nobody; a person's own entry shown to that person alone, the admin
 included), `test/own-engines-protocol.test.js`, `test/owner-tag.test.js`,
 and `worker/test/live.test.js` (the same filter in workerd).
 

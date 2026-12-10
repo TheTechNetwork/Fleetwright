@@ -11,7 +11,7 @@ this coordinator carries a credential on nearly every request:
 | where | what |
 | --- | --- |
 | `?token=fwk_…` | a device credential **in the URL**. Deliberate — a Shortcut calls this through "Get Contents of URL" and cannot set headers (`openapi.json`). |
-| `Authorization` | the same credential, or the admin token. |
+| `Authorization` | the same credential, or anything else a caller puts there, which is refused and scrubbed all the same. |
 | `POST /oauth/token` | an authorization code and its PKCE verifier. |
 | `POST /api/session` | an Apple or Google ID token. |
 | `POST /api/intent` | `link github <token>` — which `src/core/redact.js` already exists to keep out of this fleet's own journal. |

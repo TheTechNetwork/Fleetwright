@@ -1,0 +1,329 @@
+# Tenancy: one coordinator, a fleet for each address
+
+On 9 December 2026 the owner decided that the coordinator we run will hold
+more than one fleet: one deployment on `fltwrt.com`, a fleet for each invited
+tenant, each at an address of its own (`yumi.fltwrt.com`), and none able to
+see another. Round B built the parts that make that possible, and the deploy
+that carries them switches the one fleet that exists, Eli's, onto them. There
+is still one tenant. Nobody else's fleet is on it, and there is no way yet to
+make one.
+
+This page is for people who use a fleet, run one, or review the trust it asks
+for. It says what a tenant is, what keeps two apart, where that stops, and
+what the owner has to do before any of it is reachable. The code is the
+authority where this page and it disagree; the comments in
+`src/fleet/coordinator/tenants.js` and `worker/src/tenants-do.js` are where it
+starts.
+
+**If you run your own coordinator, none of this applies to you.** A
+coordinator holds one fleet unless it is told otherwise, and every fork, and
+the fork-safe `worker/wrangler.toml`, is that. Self-hosting stays the answer
+for anybody who will not extend the trust described under [where it
+stops](#where-it-stops).
+
+## Why this reverses "no shared coordinator"
+
+Until 9 December 2026, [`coordinator-deploy.md`](./coordinator-deploy.md),
+[`relay-terms.md`](./relay-terms.md), the product page and
+[`ROADMAP.md`](../ROADMAP.md) all said we would never run a coordinator for
+anybody else. The reason was [`trust.md`](./trust.md)'s table, where
+coordinator → host is *trusted absolutely*: a coordinator can start a
+dangerous-mode session on any host in its fleet and read the credential file
+out of it. That is still true of a coordinator, ours included. What changed is
+everything around it:
+
+1. **Tenants are invited, not strangers.** Only the operator makes a tenant,
+   and Round B gives even the operator no way to make one yet. The coordinator
+   still holds the power `trust.md` describes over every box in every fleet on
+   it, and this page says so rather than leaving it to be inferred.
+2. **The box, not the coordinator, now has the last word on what matters.**
+   [Signed intents](./signed-intents.md) and [pinned
+   admins](./signed-intents.md#pinned-admins) did not exist when the old
+   sentence was written. A box set to `FLEETWRIGHT_REQUIRE_SIGNED=signers` (the
+   default) or `all` refuses an intent no listed key signed, and from protocol
+   27 the signature names the fleet as well as the box. Boxes in a tenant's
+   fleet should pin their own admins and run `all`.
+3. **A fleet is a Durable Object of its own**, not rows in a shared one
+   filtered by a key. The code inside it has no tenant parameter to forget.
+4. **The operator has no way into a fleet's contents.** Round B gives the
+   operator a list of fleets and one recovery action, both
+   [below](#the-operator), and nothing that opens a fleet's object.
+5. **What does not change**: the operator deploys the code and runs the
+   minter, so everything above is enforced by code the operator controls, not
+   by cryptography the tenant holds. [Where it stops](#where-it-stops) says
+   what that means.
+
+## What a tenant is
+
+A tenant is a fleet: its machines, sessions, members and their tree,
+invitations, who may sign in, its name, budgets and spend, tasks, routing,
+runner repositories, linked repositories and approvals. All of it lives in
+the fleet's own Durable Object, as it did when there was only one.
+
+| | |
+|---|---|
+| **Fleet id** | twenty characters of `[a-z0-9]`, random, made once, never changed. It is what a device signs and what a box pins. It is never the slug |
+| **Slug** | the fleet's name in its address: 3 to 30 characters of lower-case letters, digits and single hyphens, starting with a letter and not ending with a hyphen. No `--`, which also refuses every `xn--` punycode label. Never changed once made. Eli's is `bbb` |
+| **Reserved** | labels no fleet may have, because each is or may become a host of the deployment's own: `www`, `auth`, `sign`, `demo`, `docs`, `api`, `admin`, `ops`, `operator`, `push`, `relay`, `mail`, `invites`, `status`, `apt`, `install`, `help`, `support`, `static`, `assets`, `cdn`, `mcp`, `app`, `apps`, `minter`, `fleet`, `root`, `test`, `staging`, `dev`, `eu`, `us` |
+| **Canonical origin** | the address the fleet hands out in every URL it builds: the install line, OAuth redirects, the MCP metadata, invitation links, a runner's coordinator. `https://<slug>.fltwrt.com` for a new fleet, and `https://fleet.thetech.network` for Eli's |
+| **Status** | `active`, `suspended` or `deleted`. A deleted fleet's slug is never given to anybody else |
+
+The fleets are listed in a directory, a Durable Object of its own (`Tenants`,
+`worker/src/tenants-do.js`) that holds one row per fleet and nothing from
+inside any of them. A new fleet's object is named after its id, so renaming
+one later would move no data. Eli's row names the object the coordinator has
+always used, `fleet`, so nothing was moved to make it a tenant.
+
+**Making a fleet is not built yet.** The directory can make one
+(`Tenants.create`, with the address of its first admin), and the tests do;
+nothing a person can reach calls it. A new fleet's first admin is the person
+named when it was made and nobody else: the first sign-in of anybody else is a
+member, and `FLEETWRIGHT_FIRST_ADMIN` is never read for it. Its allowlist
+starts empty apart from that person, and its name is its slug until an admin
+gives it one.
+
+## Single mode and tenant mode
+
+One setting decides which a coordinator is.
+
+| | Single mode | Tenant mode |
+|---|---|---|
+| Set by | `FLEETWRIGHT_TENANT_DOMAIN` unset | `FLEETWRIGHT_TENANT_DOMAIN` set; with a fleet from before, also `FLEETWRIGHT_LEGACY_HOST`, `FLEETWRIGHT_LEGACY_TENANT` and `FLEETWRIGHT_LEGACY_OBJECT`, which go together, and the Worker answers 503 saying so to some of them without the rest |
+| Who runs it | every fork, the container, and every coordinator before Round B | ours, from the deploy that carries `worker/wrangler.production.toml`'s four settings |
+| Which fleet | one object, `idFromName('fleet')`, no directory | the directory row the request's address names |
+| An address that names no fleet | not asked: there is one fleet | a plain 404 with `cache-control: no-store`, the same bytes for a reserved label, an unknown slug, two labels, a port, punycode, another domain, and a suspended or deleted fleet |
+| Who may sign in, and the fleet's name | `FLEETWRIGHT_AUTH_ALLOW` and `FLEETWRIGHT_NAME`, read from the environment; `PUT /api/settings/*` answers 409 naming the setting to change | kept in the fleet's own object and changed by its admins (`GET /api/settings`, `PUT /api/settings/allow`, `PUT /api/settings/name`; on both phones under People, "Who may sign in" and "This fleet's name") |
+| Rate limits | keyed `single:<kind>:<part>` | keyed by the fleet's id first, so one fleet can spend only its own; an address that names no fleet spends a bucket of its own |
+| Push through push-apn-relay | no `scope`, byte for byte as before | `scope` is the fleet's id, so the relay counts each fleet's share apart |
+| `GET /api/me` | no `fleet` | `fleet: { id, slug, origin }` |
+| Config frame to a box at protocol 27 | names no fleet | names the fleet's id, which the box pins |
+
+**Switching ours is one deploy, and so is switching back.** The four
+settings are in `worker/wrangler.production.toml`. Deploying them puts
+`fleet.thetech.network` in front of the directory, which seeds Eli's row once
+and points it at the object single mode always used: same object, same hosts,
+devices and people. The first time Eli's fleet is seen in tenant mode it
+copies `FLEETWRIGHT_AUTH_ALLOW` and `FLEETWRIGHT_NAME` into its own rows, so
+nobody's access changes; from then on the environment is not read for it,
+and People on a phone is where its allowlist changes. **To roll back**, delete
+the four lines and deploy. The object serves a request that carries no fleet
+header, which is what single mode sends, and goes back to reading the
+environment.
+
+## The legacy host
+
+`fleet.thetech.network` is fleet `bbb`. Every phone, box and MCP client that
+existed before Round B knows that address, and none of them has had to change
+anything. Its canonical origin is still `https://fleet.thetech.network`, so
+even reached at `bbb.fltwrt.com` it hands out URLs naming the old address.
+Moving those clients to the new one, and retiring the old address after a
+fixed period, are later rounds and not built.
+
+The legacy host keeps its own sign-in buttons. With the [auth
+host](#sign-in-through-one-address) set, a fleet under `fltwrt.com` signs in
+in a window on `auth.fltwrt.com`; the legacy host is already a registered
+origin with every provider and signs in on its own page as it always did.
+
+## How each client finds its fleet
+
+**By the address it was given, and nothing else.** The Worker reads the Host
+of every request before any route, `/install`, `/docs`, `/privacy`,
+`/openapi.json`, MCP and OAuth included, and hands the request to that fleet's
+object with a header naming the fleet (`x-fleetwright-fleet`). It deletes any
+copy of that header that arrived from outside, in both modes. The object
+stores which fleet it is the first time it is told, and answers a request
+naming another with a 500 reported to Sentry: a routing mistake is a loud
+refusal, not a read of the wrong fleet.
+
+**A host** is the address in `FLEETWRIGHT_COORDINATOR_URL` in
+`/etc/fleetwright-sidecar.env`. It enrols with a pin minted in that fleet and
+its key is known only to that fleet's object. From protocol 27 the
+coordinator also tells it the fleet's id, in a config frame of its own sent
+after the box's first report says 27 or above. The box **pins** the first id
+it is told, as `FLEETWRIGHT_FLEET_ID` in that same file, or in `fleet-id`
+beside its key where the file cannot be written, and checks every signature
+against it. A coordinator that later names another fleet is refused: the
+connection stays, signatures are still checked against the pinned fleet, and
+health says `fleet_changed`. **Moving a box to another fleet is therefore an
+operator's edit**: enrol it at the new fleet's address with a pin from there,
+remove the `FLEETWRIGHT_FLEET_ID` line (and `fleet-id`, if health names it),
+and restart the sidecar. [`sidecar.md`](./sidecar.md#which-fleet-it-is-in) has
+the details. Behind a coordinator in single mode no frame names a fleet and
+nothing is pinned.
+
+**A phone** is the address it signed in at. It reads the fleet's id from
+`GET /api/me` and keeps it in memory, by address, for ten minutes; nothing is
+kept across launches. It signs the fleet's id into an intent or a grant (v2)
+only when the id is known and every box the signature can reach says it speaks
+27 or above: the one box an intent names, or every box in the fleet for a
+grant to all of them. Otherwise it signs exactly what it signed before (v1),
+which every box takes. Admins see who may sign in and the fleet's name under
+People; a change is offered only where the fleet keeps them itself, and a
+coordinator in single mode is shown as naming the two settings where it is
+deployed.
+
+**An MCP client** is the URL it was added with, `https://<address>/mcp`. The
+discovery documents and the sign-in page come from that fleet, and the access
+token it is issued is a device credential of that fleet: presented at another
+fleet's address it is a 401.
+
+**A browser** at `/me` is the fleet whose address it opened. The signing page
+asks `/me` for `GET /api/me` and signs with the fleet's id only for a box that
+has said it speaks 27, saying so beside the signature.
+
+**A runner** started by a fleet at protocol 27 puts the fleet's id in the
+binding its GitHub job token's audience is made from, so the minter knows
+which fleet's owners to check without taking the coordinator's word for it.
+
+### Sign-in through one address
+
+GitHub, Cloudflare and Google each take a short list of callbacks or origins,
+and Google no wildcard, so a deployment with a fleet per address cannot
+register every fleet's. With `FLEETWRIGHT_AUTH_HOST` set (it is not, yet),
+every flow's redirect is `auth.fltwrt.com`'s, served by the relay's Worker,
+which holds no fleet. The state carries the fleet in front: `<slug>.<nonce>`
+for a box's sign-in, `d.<slug>.<nonce>` for a phone's, `s.<slug>.<nonce>` for
+the signing page's. The auth host sends the person on to that fleet's own
+callback, and only to `https://<slug>.fltwrt.com`; any other state is a 400
+that names no host. The fleet's object then checks the state is one it
+minted, so a state from one fleet presented at another is an expired link.
+Flows through the auth host need PKCE; a box keeps its paste route. Browser
+sign-in on a fleet under `fltwrt.com` opens `/signin` on the auth host, the
+one registered JavaScript origin, which hands the ID token back only to a
+window on that fleet's own address. [`github-app.md`](./github-app.md) and
+[`mcp.md`](./mcp.md) say what each provider has to list.
+
+## What keeps two fleets apart
+
+Each of these is held by a test that fails if the fleet is dropped from the
+key; the numbers are CONTRACT-T's isolation tests.
+
+| | Held by |
+|---|---|
+| A host enrolled in one fleet is not in another's list (1); a device credential, a host key or an MCP token from one fleet is refused at another (2, 3, 10) | `worker/test/tenants.test.js`, in workerd |
+| An address that names no fleet answers nothing, the same way every time (4) | `test/tenants.test.js`, `worker/test/tenants.test.js` |
+| An object told it is a different fleet refuses (5); an inbound fleet header is deleted | `worker/test/tenants.test.js` |
+| Every `/api/*`, `/mcp`, `/oauth/*`, `/host/*` and `/install` answer is `no-store`, because Workers' cache key does not include the host (11) | `worker/test/tenants.test.js` |
+| An invitation names its own fleet and address (13) | `test/tenants.test.js` |
+| Who may sign in is each fleet's own list, and another fleet's admits nobody | `test/tenant-settings.test.js` |
+| Sign-ins, MCP sign-ins, registrations and decisions are limited per fleet | `test/limit-keys.test.js` |
+| The decision model's daily budget is per fleet, under a ceiling for all of them together | `test/tenant-settings.test.js` |
+| An OAuth state minted in one fleet does not finish in another (8) | `test/auth-host.test.js` |
+| A runner bound to one fleet is not minted into another fleet's owners (7) | `test/minter-fleets.test.js` |
+| A signature made for box `pi` in one fleet does not hold at a `pi` in another (12) | `test/intent-signing-fleet.test.js`, `test/host-fleet.test.js` |
+| The old admin token, still set on the Worker, opens nothing (9, in part) | `test/no-admin-token.test.js` |
+
+## Where it stops
+
+**This is enforced by the coordinator, not by cryptography.** The operator
+deploys the coordinator and the minter and holds the Cloudflare account, so
+the operator can deploy code that ignores everything above, or lists keys of
+its choosing from the minter, which is the trust root of signed intents. What
+a tenant gets is a separate store, an operator with no route into it, and
+boxes that check what a person signed. No document may claim more.
+
+What would make it stronger, none of it built:
+
+1. **Keys pinned on the box out of band**, extending pinned admins from an
+   address to the admin's key fingerprint, which takes the minter out of the
+   trust path for those verbs.
+2. **Session output sealed to the phones' keys**, as notifications already
+   are, so the coordinator relays ciphertext.
+3. **Deploy transparency**: deploys only from tagged commits through CI, each
+   Worker version published against its commit, and the running version shown
+   in the apps.
+4. **A minter key per tenant**, so a minter bug cannot sign one tenant's list
+   with another's key. It does not stop the operator.
+5. **Self-hosting**, which remains the answer for anybody who will not trust
+   the operator.
+
+**Shared between fleets, by design or not yet split:**
+
+- **The minter's organization tree is still one tree.** The minter keeps
+  members' vault custody (who manages whose sign-ins, and its own list of org
+  admins) once, not per fleet. With one fleet that is the same thing; before
+  a second fleet is made it has to be split, or that fleet's admins and
+  managers file into Eli's tree. A known gap.
+- **Fleets other than Eli's mint into nobody.** The minter keeps an owner
+  list per fleet; Eli's is `FLEETWRIGHT_GITHUB_MINT_OWNERS`, as before, and
+  any other fleet has no row until the operator's control plane can write
+  one, which Round B does not build. Its runners reach public code, or its
+  own boxes if one holds the key.
+- **A person's vault is theirs, not a fleet's.** It follows the person, and a
+  box is given anything from it only after that person approved that box's
+  key, so being in two fleets lets neither fleet's boxes see the other's.
+- **Invitations come from one address.** `FLEETWRIGHT_INVITE_FROM` is the
+  deployment's; each invitation names its own fleet and address.
+- **Delivery is the deployment's.** Every fleet's notifications go through one
+  binding sender at push-apn-relay, counted per fleet by `scope`: 600
+  notifications and 1,200 Live Activity updates an hour each, the caps any
+  scope has, and 6,000 and 12,000 an hour for each of the central
+  coordinator's fleets with the relay's change in #2006.
+- **Cloudflare's allowances are shared**: the Workers plan, Durable Object
+  requests and the Workers AI daily allowance are per account, which is why
+  the decision model's budgets sum to one ceiling.
+- **Every deploy evicts every fleet's object**, one per fleet now, as it
+  always evicted the one.
+
+## The operator
+
+Whoever deploys the Workers and holds the Cloudflare account. Inside a fleet,
+admin is still the ceiling and there is no super-admin
+([`security.md`](./security.md) §1 has the row).
+
+In Round B the operator has two routes, on `ops.fltwrt.com` only, in tenant
+mode only, and unreachable until that name has DNS:
+
+| | |
+|---|---|
+| `GET /ops/tenants` | each fleet's slug, status, when it was made and last asked anything, and how many machines and phones it has, read from the directory. It never opens a fleet |
+| `POST /ops/tenants/<slug>/recovery-admin` | on a fleet's own request, names the person whose next verified sign-in makes them its admin. The fleet's object writes it to its own operator audit (`opaudit:` rows) and tells its admins' phones. It grants the operator nothing |
+
+**Signing in is the only way in.** The operator presents an Apple or Google ID
+token on every request, verified as a fleet's sign-in is, for an address on
+`FLEETWRIGHT_OPERATORS`; nothing is issued for it, for the reason there is no
+admin token. The same paths at a fleet's address are not found, whoever asks,
+and the rest of the ops host answers what an address naming no fleet does.
+These routes are not in `openapi.json`, whose every route is run against a
+fleet's address.
+
+**Not built in Round B**: making, suspending or deleting a fleet from the ops
+host; a tenant granting the operator access to look or fix for a while, its
+expiry, and the audit screen on both phones. Until those exist the operator
+has no access to a fleet's contents through any route.
+
+## The admin token, which is gone
+
+There is no deployment admin token and no per-fleet one. A fresh
+deployment's first admin is the address in `FLEETWRIGHT_FIRST_ADMIN`; a new
+fleet's is the person named when it is made. On a fleet that has had an admin,
+`FLEETWRIGHT_FIRST_ADMIN` recovers one, once. What is lost, plainly: there is
+no way into a fleet when sign-in itself is broken. Device credentials already
+issued, hosts, sessions and MCP clients keep working; new sign-ins stop. The
+fix is the configuration, by whoever can deploy.
+[`coordinator-deploy.md`](./coordinator-deploy.md#the-admin-token-is-gone) has
+the note for self-hosters.
+
+## What the owner does, in order
+
+Nothing on this list is done by an agent or by CI, except where it says CI
+does it. Each step that touches production is a go-ahead of its own.
+
+| # | Step | State |
+|---|---|---|
+| 1 | Before the release that removed the admin token: sign in to `fleet.thetech.network` on a phone as an admin | before that deploy |
+| 2 | After the deploy carrying the directory (B3) and before the one that switches modes (B5): take `GET /api/tenant/export` of Eli's fleet with an admin's credential, and keep it somewhere other than Cloudflare | |
+| 3 | Approve the deploy that switches the legacy host to tenant mode. Then check `GET /api/me` and `GET /api/hosts` on a phone, a host still connected, and a session started | go-ahead |
+| 4 | After the release: delete the old admin token's secret from the coordinator Worker and from the repository's Actions secrets | go-ahead |
+| 5 | Put `fltwrt.com` on Cloudflare, full setup, in the same account, nameservers at the registrar. The deploy adds no route until Cloudflare says the zone is **active** | |
+| 6 | DNS on `fltwrt.com`: a proxied `AAAA` record for `*` pointing at `100::`, which the tenant route answers on. CI's token cannot make DNS records | **done 10 December 2026** |
+| 7 | Widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: Workers Routes edit, zone read. The next deploy then adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys. The apex and `www` are not routed | |
+| 8 | Optionally, the repository variable `FLEETWRIGHT_SIGNING_HOST=sign.fltwrt.com`: the minter gets it as a Custom Domain, with a `sign.fltwrt.com/*` route beside it so the wildcard cannot take it, once the zone is active | |
+| 9 | `npx wrangler secret put FLEETWRIGHT_OPERATORS` on the coordinator, your own address. CI does not sync it | |
+| 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`; with Apple's web sign-in on, the Services ID gains the return URL `https://auth.fltwrt.com/signin`. Keep every old entry | |
+| 11 | Set `FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"` in `worker/wrangler.production.toml` and deploy | go-ahead |
+| 12 | Ship both apps (TestFlight and the App Store, Play) with the Round B changes | |
+
+`FLEETWRIGHT_GITHUB_MINT_OWNERS` needs nothing: it stays Eli's fleet's owner
+list. `FLEETWRIGHT_INVITE_FROM` is unchanged; moving invitations to
+`fltwrt.com` is Cloudflare Email Sending's onboarding, a later step.

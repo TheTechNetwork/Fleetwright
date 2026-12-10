@@ -29,7 +29,7 @@ cd Fleetwright/worker
 npm install
 npx wrangler deploy --config wrangler.minter.toml  # opens a browser login the first time
 npx wrangler deploy
-npx wrangler secret put FLEETWRIGHT_API_TOKEN      # openssl rand -hex 24
+npx wrangler secret put FLEETWRIGHT_FIRST_ADMIN    # your own address: you@gmail.com
 ```
 
 The first line is the **minting Worker**, which the coordinator is bound to and
@@ -40,30 +40,31 @@ for and how to give it the key.
 
 That deploys `worker/wrangler.toml`, which is **the fork-safe default on
 purpose**: no routes, so it answers on the workers.dev URL the deploy prints;
-an empty `[vars]`, so it admits nobody and reaches nothing of ours. What each
-absence means, and what to set, is a comment in that file — the rest of this
-page walks the ones that matter.
+`[vars]` holding only our two public sign-in identifiers, so it admits nobody
+you have not named and reaches nothing of ours. What each absence means, and
+what to set, is a comment in that file — the rest of this page walks the ones
+that matter.
 
-**What the Worker refuses to run without is any way in at all.** Until either
-the admin token or the sign-in pair below is set, it answers 503 to
-everything and the refusal names both remedies — a coordinator nobody can
-authenticate to is not open, it is unusable, and it should say so at boot
-rather than one 401 at a time. On a fresh deploy of the fork-safe config,
-`[vars]` is empty, so the admin token *is* the first way in — which is why it
-is the second command rather than a footnote.
+**Signing in is the only way in.** Without `FLEETWRIGHT_AUTH_ISSUERS` and
+`FLEETWRIGHT_AUTH_AUDIENCES` the Worker answers 503 to everything and says
+sign-in is what is missing — a coordinator nobody can authenticate to is not
+open, it is unusable, and it should say so at boot rather than one 401 at a
+time. The fork-safe config carries both, so a fresh deploy runs.
 
-The token itself is **break-glass and optional, not the everyday credential**.
-It can stop every session and revoke every host; phones sign in and are
-issued their own, and hosts never have it at all. Once sign-in is configured
-you may run without it — the trade is having no way back when sign-in itself
-is what broke.
+**The first admin is the person you name, and only them.**
+`FLEETWRIGHT_FIRST_ADMIN` is your address. It is not a credential: knowing it
+opens nothing. That address is allowed to sign in by being named, and its
+first verified sign-in, on a phone or at `/me`, is made the fleet's admin.
+Anybody else who signs in first is a member. There is no admin token to fall
+back on; [below](#the-admin-token-is-gone) says what that costs and how an
+admin is recovered.
 
 **A coordinator deployed before the rename holds its secrets twice, and reads
 only one of them.** Its first secrets were put as `AGENT_FLEET_*`, and CI has
 since put the same ones as `FLEETWRIGHT_*`. The Worker reads the new names and
 nothing else. It used to fall back to an old name whenever the new one was
-missing or empty, so deleting or blanking `FLEETWRIGHT_API_TOKEN` brought back
-the `AGENT_FLEET_API_TOKEN` it had replaced, and blanking
+missing or empty, so deleting or blanking the admin token's secret brought
+back the `AGENT_FLEET_API_TOKEN` it had replaced, and blanking
 `FLEETWRIGHT_AUTH_ALLOW` brought back the old allowlist. Now deleting the new
 name leaves the fleet without that secret, which is what deleting it means.
 The deploy reads only the new names from the repository's Actions secrets too.
@@ -75,10 +76,10 @@ repository's Actions secrets and variables. Nothing in CI does this for you,
 because it changes a live deployment.
 
 **A coordinator that still has only the old names** loses each setting that has
-no new copy. With no `FLEETWRIGHT_API_TOKEN` there is no break-glass, and if
-sign-in is not configured either it answers 503 to everything and names both
-remedies. With no `FLEETWRIGHT_AUTH_ALLOW` a new sign-in is refused unless the
-person was invited, though phones already signed in keep their credentials.
+no new copy. An old admin token is ignored under either name. With no
+`FLEETWRIGHT_AUTH_ALLOW` a new sign-in is refused unless the person was
+invited or named as the first admin, though phones already signed in keep
+their credentials.
 Without the push keys notifications go to the log, and without the client
 secrets a person links GitHub or Cloudflare by pasting a token rather than
 signing in to it. Put each one under its new name, with `wrangler secret put`
@@ -101,19 +102,18 @@ at the subdirectory would break the imports. The root `package.json`'s
 pre-fill: it installs the Worker's dependencies and deploys from `worker/`,
 with the whole repository present.
 
-**The dialog asks for the two required secrets up front** —
-`FLEETWRIGHT_API_TOKEN` and `FLEETWRIGHT_AUTH_ALLOW` — because
-`.dev.vars.example` declares them and `package.json`'s `cloudflare` field
-describes them, which is the mechanism Cloudflare's deploy flow reads. So a
-button deploy comes up already holding its admin token rather than refusing
-every request, and already knowing who may sign in.
+**The dialog asks for two values up front** — `FLEETWRIGHT_FIRST_ADMIN` and
+`FLEETWRIGHT_AUTH_ALLOW` — because `.dev.vars.example` declares them and
+`package.json`'s `cloudflare` field describes them, which is the mechanism
+Cloudflare's deploy flow reads. So a button deploy comes up already knowing
+who its admin is and who else may sign in. Neither is a credential.
 
 Deliberately not asked for: the two sign-in identifiers. They are `[vars]`,
-copied into your `worker/wrangler.toml` as below — public values whose changes
+already in `worker/wrangler.toml` as below — public values whose changes
 should be a reviewable diff, and collecting them as dialog secrets would set
 up exactly the vars-versus-secrets namespace collision that file warns about.
-So after the button, what remains is those two lines and a host pointed at
-the URL.
+So after the button, what remains is signing in as the address you named and
+adding a machine from the app.
 
 #### How updates reach a button deployment — they do not, until you merge
 
@@ -151,16 +151,16 @@ auto-deploy-on-push in exchange for being the one who pushes.
 
 ### Sign-in
 
-Three more values. Until they are set, sign-in answers 503 and says so, which
-leaves the admin token as the only way in.
+Three values besides the first admin. Without the first two the coordinator
+answers 503 to everything and says so, because there is no other way in.
 
 **Two are `[vars]`, not secrets.** `FLEETWRIGHT_AUTH_ISSUERS` and
 `FLEETWRIGHT_AUTH_AUDIENCES` are public identifiers — who may vouch for a
-person, and which app the ID token must be for. Copy these two lines into
-`[vars]` in `worker/wrangler.toml` **verbatim** and run `npx wrangler deploy`;
-they are ours, and using them is what lets people sign in to *your* coordinator
-with the App Store and Play builds, with no Apple or Google setup of your own
-(the fork section below explains why that works):
+person, and which app the ID token must be for. `worker/wrangler.toml` already
+has these two lines in `[vars]`, **verbatim**; keep them as they are. They are
+ours, and using them is what lets people sign in to *your* coordinator with
+the App Store and Play builds, with no Apple or Google setup of your own (the
+fork section below explains why that works):
 
 ```toml
 FLEETWRIGHT_AUTH_ISSUERS = "https://accounts.google.com,https://appleid.apple.com"
@@ -201,9 +201,9 @@ who owns this fleet, whose Google account is a gmail one — and the refusal rea
 Sign in with Apple will present whatever address that Apple ID uses, which may
 be a third address again. Add it once it is known.
 
-`FLEETWRIGHT_AUTH_ALLOW` empty allows **nobody**. That is deliberate: a
-coordinator that has not been told who is allowed should refuse everyone rather
-than everyone.
+`FLEETWRIGHT_AUTH_ALLOW` empty allows **nobody** but the first admin and the
+people invited. That is deliberate: a coordinator that has not been told who
+is allowed should refuse everyone rather than everyone.
 
 ### Hosts
 
@@ -211,9 +211,10 @@ There is nothing to set. A host generates its own keypair, presents the public
 half once with a six-digit pin, and signs a fresh nonce on every connection —
 see [`trust.md`](./trust.md).
 
-**Sign in on a phone first, then add machines from it.** The first person to
-sign in is the fleet's admin; Machines › Add a machine mints a pin and shows, beside
-it, the one line that installs a fresh box and joins it:
+**Sign in on a phone first, then add machines from it.** The address named in
+`FLEETWRIGHT_FIRST_ADMIN` is the fleet's admin once it signs in; Machines ›
+Add a machine mints a pin and shows, beside it, the one line that installs a
+fresh box and joins it:
 
 ```sh
 curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
@@ -232,36 +233,38 @@ fleetwright-sidecar enrol 123456
 The line appears only when this coordinator publishes an installer
 (`FLEETWRIGHT_INSTALL_URL`); without one the app shows the two-step form.
 
-#### Break-glass: minting a pin with the admin token
-
-For the fleet whose phone is the thing that got lost, or a first host on a
-coordinator nobody has signed in to yet, the admin token mints a pin over
-curl. It is not the everyday path, which is why it is down here rather than
-up there:
-
-```sh
-curl -sX POST https://your-coordinator/api/enroll \
-     -H "authorization: Bearer $FLEETWRIGHT_API_TOKEN" \
-     -H 'content-type: application/json' -d '{"kind":"host"}'
-# {"ok":true,"code":"123456","install":"curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh",…}
-```
-
-The reply carries the same one line the app would show. To have the box run
-as an account that already exists on it, rather than as whoever runs the
-line, name it as Add a machine's "Account on the machine" does:
-
-```sh
-curl -sX POST https://your-coordinator/api/enroll \
-     -H "authorization: Bearer $FLEETWRIGHT_API_TOKEN" \
-     -H 'content-type: application/json' -d '{"kind":"host","runAs":"fleetbox"}'
-# {"ok":true,"code":"123456","install":"curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=123456 /bin/sh","runAs":"fleetbox",…}
-```
-
-An account that is not a plain name, or is `root`, `toor` or
-`fleetwright-sidecar`, is refused with 400 and no pin; a coordinator with no
-`FLEETWRIGHT_INSTALL_URL` refuses any account with 409 `no_installer`, since
-it has no line to carry one. What the installer checks on the machine is in
+**With no phone to hand**, sign in in a browser at `/me` on the coordinator's
+address and use Add a machine there; it mints the same pin and the same line.
+Minting a pin always takes a credential issued to somebody signed in, a
+phone's or an MCP client's; [`deployment.md`](./deployment.md#credentials)
+has the curl with one. What the installer checks on the machine, and how to
+name the account it runs as, is in
 [`deployment.md`](./deployment.md#which-account-runs-the-line).
+
+### The admin token is gone
+
+The coordinator used to accept a shared break-glass admin token. It was removed
+on 10 December 2026, because it named nobody, could stop every session and
+revoke every host, and could not be revoked from one person.
+
+**For anybody running their own coordinator:** from this release the
+coordinator ignores `FLEETWRIGHT_API_TOKEN`. Before you update, make sure an
+admin can sign in on a phone, and that `FLEETWRIGHT_AUTH_ISSUERS` and
+`FLEETWRIGHT_AUTH_AUDIENCES` are set, or the coordinator will answer 503 to
+everything. After you update, `npx wrangler secret delete
+FLEETWRIGHT_API_TOKEN`, and delete the repository secret of that name if CI
+synced it. In a container, drop the `-e FLEETWRIGHT_API_TOKEN=` line. To
+recover an admin later, set `FLEETWRIGHT_FIRST_ADMIN` to their address and
+deploy (or restart the container with it): their next verified sign-in is
+made admin once, recorded as `admin.recovered`, and leaving the setting in
+place does nothing more.
+
+**What is lost, plainly**: there is no way into a fleet when sign-in itself is
+broken, a provider outage or a wrong audience in the config. What still works
+then is every device credential already issued, every host and session, and
+every MCP client holding a token. What stops is new sign-ins, and anybody
+whose only phone is lost at the same time. The fix is the configuration, by
+whoever can deploy.
 
 Optionally, for push:
 
@@ -285,7 +288,7 @@ reads arrives as an environment variable.
 # from the repository root, not worker/ — the Worker imports ../src
 podman build -f worker/Containerfile -t fleetwright-coordinator .
 podman run -d --name coordinator -p 8787:8787 -v coordinator-state:/data \
-  -e FLEETWRIGHT_API_TOKEN=$(openssl rand -hex 24) \
+  -e FLEETWRIGHT_FIRST_ADMIN=you@example.com \
   -e FLEETWRIGHT_AUTH_ISSUERS=https://accounts.google.com,https://appleid.apple.com \
   -e FLEETWRIGHT_AUTH_AUDIENCES=network.thetech.fleetwright,654943059314-kosvngt4ggmdguksogppoiglo48nvm2i.apps.googleusercontent.com \
   -e FLEETWRIGHT_AUTH_ALLOW=you@example.com \
@@ -302,11 +305,11 @@ from it.
 [`auth-and-join.md`](./auth-and-join.md) was to put this in the install guide
 only after a week under real hosts. On every change to the bundle,
 `scripts/container-smoke.sh` — the `container` job in `worker.yml` — builds this
-image, starts it with a volume, mints a pin, enrols a real host with
-`fleetwright-sidecar enrol`, restarts the container, and shows the host is still
-known and a pin minted before the restart still spends after it. So the build,
-the boot, the admin token, pin minting, enrolment and the state on `/data` are
-proven on every commit, under docker in CI and podman where it was first run.
+image, starts it with a volume, signs an admin in through a stub issuer it
+serves, mints a pin, enrols a real host with `fleetwright-sidecar enrol`,
+restarts the container, and shows the host is still known and a pin minted
+before the restart still spends after it. So the build, the boot, signing in,
+pin minting, enrolment and the state on `/data` are proven on every commit, under docker in CI and podman where it was first run.
 It has **not** carried a real host's socket for a week. Three Cloudflare
 bindings have no counterpart here and are absent rather than emulated:
 
@@ -377,15 +380,16 @@ by `test/demo-button.test.js`, so changing the host or the token without
 shipping both apps fails CI rather than silently leaving installed builds
 pointed at a domain that answers nothing.
 
-Getting back in when sign-in itself is broken is now curl with
-`FLEETWRIGHT_API_TOKEN`, not a field on every user's settings screen.
+Getting back in when sign-in itself is broken is not a field on every user's
+settings screen either: it is fixing the configuration, by whoever can deploy
+([the admin token is gone](#the-admin-token-is-gone)).
 
 ## The demo token, which no longer authorises anything
 
 App Store review needs credentials that work, and no reviewer's address is on
-anybody's allowlist — so signing in cannot be the answer, and
-`FLEETWRIGHT_API_TOKEN` can stop every session in the fleet. That is why a
-third token exists, in `wrangler.demo.toml`, committed rather than kept secret:
+anybody's allowlist — so signing in cannot be the answer, and the admin
+token that existed then could stop every session in the fleet. That is why a
+token of its own exists, in `wrangler.demo.toml`, committed rather than kept secret:
 
 ```toml
 FLEETWRIGHT_DEMO_TOKEN = "demo-3a2ec7773eabcd4e38a9a880296a4e4b"
@@ -528,11 +532,10 @@ something:
 | `FLEETWRIGHT_APP_IOS` / `_ANDROID` | Invitations point at **our** store listings |
 | `FLEETWRIGHT_PUSH` | Set, with no credentials — the coordinator now says so at startup rather than falling silent, but it cannot send |
 
-**`FLEETWRIGHT_API_TOKEN` is optional**, for a fork like for us — the Deploy
-section above has the rule: what a coordinator refuses to run without is any
-way in at all, an admin token or an issuer-and-audience pair. It used to
-refuse without the token specifically, which was right when the token was the
-only credential and stopped being right when sign-in shipped.
+**There is no admin token to set**, for a fork as for us — the Deploy section
+above has the rule: what a coordinator refuses to run without is a way to sign
+in, an issuer-and-audience pair, and the fork-safe config carries ours. The
+first admin is `FLEETWRIGHT_FIRST_ADMIN`.
 
 **That list WAS the defect, and it is fixed rather than documented.** A
 committed config one deploy away from admitting strangers to somebody's fleet is
@@ -575,11 +578,76 @@ Two more, outside `wrangler.toml`:
   Rebuilding them is a different exercise — a new bundle id breaks the committed
   `google-services.json`, and iOS device builds need an Apple team.
 
-**There is no shared coordinator and there is not going to be one.**
-[`trust.md`](./trust.md) has coordinator → host as *trusted absolutely*: a
-coordinator can start a dangerous-mode session on any host in its fleet and
-read the credential file out of it. That is a fine thing to hold over your own
-machines and not something to hold over a stranger's.
+### Changed 9 December 2026: we run a coordinator that holds other people's fleets
+
+This page used to end the fork section by saying we would never run a
+coordinator for anybody else, because [`trust.md`](./trust.md) has
+coordinator → host as *trusted absolutely*: a coordinator can start a
+dangerous-mode session on any host in its fleet and read the credential file
+out of it. That is still true, of ours as of yours. The owner decided on 9
+December 2026 to run one anyway, on `fltwrt.com`, with a fleet for each
+invited tenant, and Round B built it with one tenant. What replaced the
+reasoning, in full in [`tenancy.md`](./tenancy.md):
+
+1. **Tenants are invited, not strangers.** Only the operator makes one.
+2. **The box has the last word for what matters.** Signed intents and pinned
+   admins mean a box in `signers` (the default) or `all` refuses an intent no
+   listed key signed, and from protocol 27 the signature names the fleet too.
+   Neither existed when the old sentence was written.
+3. **Each fleet is a Durable Object of its own**, not rows filtered by a key.
+4. **The operator has no route into a fleet's contents**: a list of fleets by
+   counts and times, and naming a recovery admin on a fleet's request.
+5. **What does not change**: the operator deploys the code and runs the
+   minter, so all of it is enforced by code the operator controls, not by
+   cryptography the tenant holds. Self-hosting stays first-class for anybody
+   who will not extend that trust, and nothing about it changed.
+
+## Holding several fleets: tenant mode
+
+A coordinator holds one fleet unless `FLEETWRIGHT_TENANT_DOMAIN` says
+otherwise, and every fork should leave it unset. The other three name a fleet
+that existed before the domain was set, and go together: the Worker answers
+503, saying why, to a config with the domain and only some of them. All four
+are `[vars]`.
+
+| Setting | Ours | What it does |
+|---|---|---|
+| `FLEETWRIGHT_TENANT_DOMAIN` | `fltwrt.com` | the domain fleets answer under, one label deep: `<slug>.fltwrt.com`. Set, the Worker reads the Host of every request and asks the directory which fleet it names |
+| `FLEETWRIGHT_LEGACY_HOST` | `fleet.thetech.network` | the address the fleet that existed before has always had, which keeps answering for it |
+| `FLEETWRIGHT_LEGACY_TENANT` | `bbb` | that fleet's slug. The deploy tells the minting Worker too, so `FLEETWRIGHT_GITHUB_MINT_OWNERS` stays that fleet's owner list and no other's |
+| `FLEETWRIGHT_LEGACY_OBJECT` | `fleet` | the Durable Object that fleet already lives in, the one single mode uses, so nothing moves |
+
+Three more are read only in tenant mode:
+
+| Setting | Kind | What it does |
+|---|---|---|
+| `FLEETWRIGHT_OPERATORS` | secret, whole addresses | who may sign in on `ops.<domain>` to list the fleets and name a recovery admin for one. Unset is nobody. Not synced by CI: `npx wrangler secret put FLEETWRIGHT_OPERATORS` |
+| `FLEETWRIGHT_AUTH_HOST` | `[vars]` | the one host every fleet's GitHub, Cloudflare and browser sign-ins come back through, `auth.<domain>`. Unset, each fleet uses its own callbacks. Ours is not set yet: it waits for the providers to list the address |
+| `FLEETWRIGHT_INVITE_FROM` | `[vars]`, as before | still one address for the deployment; each invitation names its own fleet and address |
+
+**The routes for the domain are not committed.** At deploy, the workflow asks
+Cloudflare whether the zone is in the account and active, and only then adds,
+in copies of the configs, `*.<domain>/*` and `ops.<domain>/*` for the
+coordinator, the minter's key path on every fleet's address,
+`demo.<domain>/*`, and `auth.<domain>/*` when the relay's Worker is deployed.
+Without the zone each Worker gets the routes it always had, with a notice. The
+zone also needs a proxied wildcard DNS record, `*` `AAAA` `100::`, which the
+deploy cannot make; ours was made by hand on 10 December 2026. After deploy, a
+check fetches `/.well-known/fleetwright-minter` on the legacy host and, with
+the zone, on the legacy fleet's own address under it, and fails the job unless
+both answer the minter's key.
+
+**Switching on is a deploy, and so is switching back.** Ours switches when
+the deploy carrying the four lines runs, a go-ahead of the owner's: the
+directory seeds the legacy fleet's row once, pointing at the object single
+mode used, and that fleet copies `FLEETWRIGHT_AUTH_ALLOW` and
+`FLEETWRIGHT_NAME` into its own rows the first time it is seen, after which the environment is not read for it and its
+admins change both under People on a phone. Take `GET /api/tenant/export`
+first, with an admin's credential, and keep it off Cloudflare. To roll back,
+delete the four lines and deploy: single mode, the same object, which serves
+a request with no fleet header and reads the environment again.
+
+What tenant mode does, and what it does not yet do, is [`tenancy.md`](./tenancy.md).
 
 ## Point a host at it
 
@@ -624,12 +692,14 @@ completely different direction — *the coordinator's registry is a cache with
 provenance, never the authority* — and the two agreeing is a good sign the rule
 was right.
 
-## One instance
+## One instance per fleet
 
-`idFromName('fleet')`, so there is exactly one place that knows the fleet. That
-is also the only way "resume is pinned to the box holding the volume" can be
-enforced at all. A fleet is tens of hosts, not thousands; sharding would buy
-headroom nobody needs at the cost of a consistency problem.
+`idFromName('fleet')` in single mode, so there is exactly one place that knows
+the fleet. In tenant mode it is one object per fleet, named in that fleet's
+directory row, and still exactly one place for each. That is also the only way
+"resume is pinned to the box holding the volume" can be enforced at all. A
+fleet is tens of hosts, not thousands; sharding one would buy headroom nobody
+needs at the cost of a consistency problem.
 
 ## What is not done
 

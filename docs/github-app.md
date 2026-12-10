@@ -93,6 +93,27 @@ now get from the installation itself.
 Then: **Generate a private key**, and note the **App ID** and **Client ID**,
 and generate a **Client secret**.
 
+### More callbacks, for a coordinator that holds several fleets
+
+One App serves every fleet on our coordinator, and GitHub takes a short fixed
+list of callback URLs with no room for one per fleet's address
+([`tenancy.md`](./tenancy.md)). So every fleet under `fltwrt.com` signs in
+through one address, `auth.fltwrt.com`, once `FLEETWRIGHT_AUTH_HOST` is set,
+and the App lists that address alongside the ones above:
+
+| field | add | why |
+|---|---|---|
+| Callback URL | `https://auth.fltwrt.com/oauth/github/callback` | the auth host hands the code to the fleet the state names (`<slug>.<nonce>`), and that fleet checks the state is one it minted |
+| Callback URL | `https://auth.fltwrt.com/relay/v1/github/callback` | the sign-in relay for coordinators that are not ours: the same Worker serves its paths on the auth host, and listing this lets it move there without a gap. The old address keeps serving |
+| Homepage URL | `https://fltwrt.com` | |
+
+**Keep every callback that is there.** `fleet.thetech.network` signs in at its
+own address whatever the auth host does, and a flow keeps the redirect it was
+authorized with, so one in flight across the switch still finishes. A flow
+through the auth host must carry PKCE; a box that cannot keeps its paste
+route. Setting `FLEETWRIGHT_AUTH_HOST` before these are listed sends every
+fleet's GitHub sign-in to a callback GitHub refuses, which is why it waits.
+
 ## Where each piece may live, which is the whole design
 
 This is the part to get right, and it follows directly from
@@ -272,7 +293,12 @@ needs no slug at all.
 > against GitHub rather than against the coordinator's word.
 > `FLEETWRIGHT_GITHUB_MINT_OWNERS` restricts it to the accounts it may mint
 > into, which is how "guests keep their own tokens" is kept while the App stays
-> installable by any account. One permanent box can hold the key instead, for
+> installable by any account. On a coordinator that holds several fleets the
+> list is per fleet (`owners:<fleet id>` in the minter): that variable is the
+> legacy fleet's, every other fleet's is empty until something writes it, and
+> a runner at protocol 27 binds its fleet into its job token's audience, so a
+> coordinator that names another fleet to read its list gets `bad_job`
+> ([`tenancy.md`](./tenancy.md#where-it-stops)). One permanent box can hold the key instead, for
 > a fleet that would rather keep it off Cloudflare. What that moves is where
 > the trust sits: the Cloudflare account, and whoever can deploy to it, can
 > replace the minter's code. The key itself is an environment secret of

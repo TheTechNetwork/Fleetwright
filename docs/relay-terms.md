@@ -83,11 +83,26 @@ Sign-in, by contrast, needs nothing from us; see
 [`coordinator-deploy.md`](./coordinator-deploy.md). The OAuth callback is a
 convenience rather than a wall — anybody can register their own GitHub App.
 
-**There is no shared coordinator and there is not going to be one.**
-[`trust.md`](./trust.md) has coordinator → host as *trusted absolutely*: a
-coordinator can start a dangerous-mode session on any host in its fleet and read
-the credential file out of it. That is a reasonable thing to hold over your own
-machines and not something to hold over a stranger's.
+**Changed 9 December 2026: there is a coordinator of ours that holds other
+people's fleets.** This paragraph used to say there would never be one,
+because [`trust.md`](./trust.md) has coordinator → host as *trusted
+absolutely*: a coordinator can start a dangerous-mode session on any host in
+its fleet and read the credential file out of it. That is still true. The
+owner decided to run one on `fltwrt.com` anyway, a fleet for each invited
+tenant, because what surrounds that power changed: tenants are invited by the
+operator; boxes refuse what no listed key signed, and from protocol 27 a
+signature names the fleet; each fleet is a Durable Object of its own; the
+operator has no route into a fleet's contents; and all of that is enforced by
+code the operator deploys, not by cryptography the tenant holds.
+[`tenancy.md`](./tenancy.md) has it in full.
+
+**None of it is in the relays.** That coordinator is a different Worker. The
+push relay and the sign-in relay still hold no fleet, no session and no host,
+can start nothing on anybody's machine, and keep what this document says and
+nothing more, for coordinators that are ours and coordinators that are not.
+Once `fltwrt.com`'s routes are deployed, the sign-in relay's Worker also
+answers `auth.fltwrt.com` for that coordinator's fleets, where it sends a
+provider's code on to the fleet the state names and keeps nothing ([`tenancy.md`](./tenancy.md#sign-in-through-one-address)).
 
 ---
 
@@ -361,10 +376,12 @@ coordinator cannot fix what it is not told about.
 ## What this is not, and cannot become without saying so
 
 - Not a coordinator. It holds no sessions, no hosts, no credentials of yours.
-- Not a place your work is stored. The line on the public page — *"there is no
-  server of ours in the middle holding your work"* — stays true precisely
-  because of the retention rules above, which is why they are the load-bearing
-  part of this document rather than the polite part.
+- Not a place your work is stored. The retention rules above are why, and
+  they are the load-bearing part of this document rather than the polite part.
+  The public page no longer says there is no server of ours in the middle
+  holding anybody's work, because since 9 December 2026 there is one for the
+  fleets on `fltwrt.com` ([`tenancy.md`](./tenancy.md)). It was never one of
+  these relays, and nothing here changed with it.
 - Not free of Apple and Google. They deliver the notification and they see it,
   here and everywhere else.
 

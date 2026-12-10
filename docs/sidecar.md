@@ -383,6 +383,55 @@ Do not copy the key file to another machine. Two boxes with one identity is the
 problem this replaced — the whole point is that they are distinguishable and
 revocable one at a time.
 
+## Which fleet it is in
+
+A coordinator may hold several fleets, each at an address of its own
+([`tenancy.md`](./tenancy.md)), and two of them may each have a box called
+`pi`. From protocol 27 a person's device signs the fleet's id beside the box's
+name, and the box checks a signature against the fleet it is in
+([`signed-intents.md`](./signed-intents.md#the-fleet-in-the-signature-from-protocol-27)).
+The box learns that fleet from the coordinator, once, and keeps it.
+
+**The first fleet it is told is pinned.** After the box's first report says 27
+or above, a coordinator holding several fleets sends a config frame naming the
+fleet's id. The sidecar writes it to `/etc/fleetwright-sidecar.env` as
+
+```
+FLEETWRIGHT_FLEET_ID=k3v9q2m7x4t8w1p6r5zc
+```
+
+appending the line and never replacing one already there; its unit opens that
+one file for writing (`ReadWritePaths=`). Where the file cannot be written (a
+unit from before this, a Mac whose `/etc` the account does not own, a runner
+with no file), the pin goes in `fleet-id` in the sidecar's state directory,
+beside its key; where neither can be, it is held in memory and a restart takes
+the next fleet it is told. `config.js` reads the line at the next start and
+refuses to start on a value that is not a fleet's id. The installer leaves an
+existing env file as it is, so an upgrade keeps it.
+
+**A coordinator that names another fleet later is refused.** The connection is
+kept, signatures are still checked against the pinned fleet, and health's
+`fleet` block (`{ id, pinnedIn }`) gains `refused`, with the code
+`fleet_changed`, until somebody looks. A coordinator could otherwise move a box
+into another fleet and have it take that fleet's signatures, which is what the
+id is there to stop.
+
+**Moving a box to another fleet is therefore an operator's edit.** Enrol it at
+the other fleet's address with a pin minted there, remove the
+`FLEETWRIGHT_FLEET_ID` line (and `fleet-id`, if health names it as where the
+pin is), and restart the sidecar; it pins the next fleet it is told. Leave the
+line and the box stays connected to the new fleet, refuses its id, and goes on
+checking every signature against the old one, so nothing signed in the new
+fleet as v2 runs there.
+
+Health's `signatures` block counts how many held as `v1` and as `v2`, so an
+operator can see when phones still signing without the fleet are in use. A
+box behind a coordinator that holds one fleet, as every fork does, is told no
+fleet, pins nothing, writes nothing and checks v1 alone.
+
+A runner told a fleet binds its id into the audience of its GitHub job token
+(`bindingFor`), so the minter checks that fleet's owner list and no other.
+
 ## A session asking the fleet
 
 Since protocol 26 a session its person let start sessions asks the fleet

@@ -165,8 +165,10 @@ repository variable and re-run, or set it directly:
 cd worker && printf '%s' '@thetech.network,…' | npx wrangler secret put FLEETWRIGHT_AUTH_ALLOW
 ```
 
-**Everything answers 503** — `FLEETWRIGHT_API_TOKEN` is missing, which is
-unrelated to this change but is what a 503 always means.
+**Everything answers 503** — `FLEETWRIGHT_AUTH_ISSUERS` or
+`FLEETWRIGHT_AUTH_AUDIENCES` is missing from `[vars]`, which is unrelated to
+this change but is what a 503 always means now that signing in is the only
+way in.
 
 **Full revert:** `git revert` the merge and re-run the Worker workflow. The old
 config carried every value inline, so a revert restores the deployment without

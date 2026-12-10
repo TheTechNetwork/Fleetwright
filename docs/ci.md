@@ -511,9 +511,10 @@ revocable on its own.
 ### The Worker's runtime secrets are a different thing
 
 These live in Cloudflare, not GitHub, and `wrangler deploy` does not touch them.
-**A Worker with no way for anybody to authenticate — no admin token and no
-sign-in pair — answers 503 to everything**, deliberately, and the refusal
-names both remedies.
+**A Worker with no way for anybody to sign in — no issuer-and-audience pair —
+answers 503 to everything**, deliberately, and the refusal names sign-in.
+Signing in is the only way in: there is no admin token, and a coordinator
+that still holds one ignores it ([`coordinator-deploy.md`](./coordinator-deploy.md#the-admin-token-is-gone)).
 
 Two ways to set them, and you only need one.
 
@@ -523,7 +524,6 @@ unset:
 
 | secret | |
 |---|---|
-| `FLEETWRIGHT_API_TOKEN` | break-glass admin. `openssl rand -hex 24`. Not what phones use |
 | `FLEETWRIGHT_FCM_SERVICE_ACCOUNT` | the Firebase service-account JSON, or base64 of it. Optional; without it, and without push-apn-relay's binding, push is logged rather than sent. **Leaving**: see below |
 | `FLEETWRIGHT_APNS_KEY` / `_KEY_ID` / `_TEAM_ID` | the `.p8` and its identifiers, for push to iOS. Optional, same fallback. **Leaving**: see below |
 | `FLEETWRIGHT_GITHUB_CLIENT_SECRET` | the GitHub App's client secret, for the OAuth code exchange. Optional; without it `connect github` offers the paste route |
@@ -660,7 +660,7 @@ And five repository **variables**:
 | `WRANGLER_CONFIG` | which config the deploy uses. Ours sets `wrangler.production.toml`; unset falls back to the fork-safe `wrangler.toml` — no routes, empty `[vars]` — so a fork running this workflow can never deploy our config by accident |
 | `FLEETWRIGHT_AUTH_ALLOW` | who may sign in: `@yourdomain.com`, or whole addresses. **Empty allows nobody.** A repository variable here, synced to the Worker **as a secret** — it decides who can reach a fleet and must not be a committed var, because Cloudflare keeps vars and secrets in one namespace and a committed var clobbers the synced secret on every deploy |
 | `FLEETWRIGHT_GITHUB_CLIENT_ID` | the GitHub App's client id, passed to the minting Worker at deploy as the issuer of the JWT it signs. Public |
-| `FLEETWRIGHT_GITHUB_MINT_OWNERS` | the GitHub accounts whose repositories the minting Worker may mint runner tokens into, comma separated. **Empty mints for nobody** — the App is installable by any account, and this is where "not a guest's" is decided |
+| `FLEETWRIGHT_GITHUB_MINT_OWNERS` | the GitHub accounts whose repositories the minting Worker may mint runner tokens into, comma separated. **Empty mints for nobody** — the App is installable by any account, and this is where "not a guest's" is decided. On a coordinator that holds several fleets it is the legacy fleet's list only (`FLEETWRIGHT_LEGACY_TENANT`, which the deploy passes the minter), and every other fleet has a list of its own in the minter, empty until something writes it ([`tenancy.md`](./tenancy.md)) |
 | `FLEETWRIGHT_SIGNING_HOST` | optional: a hostname, in a zone the Cloudflare account holds, for the browser's signing page (`docs/signed-intents.md`, "The browser"). The deploy gives it to the minting Worker as a Custom Domain and tells the coordinator its origin. Unset, a browser cannot reach the vault, and `/me` says so |
 
 The other two sign-in settings — `FLEETWRIGHT_AUTH_ISSUERS` and
@@ -674,10 +674,17 @@ reviewable diff. One home per name; see
 
 ```sh
 cd worker
-npx wrangler secret put FLEETWRIGHT_API_TOKEN
 npx wrangler secret put FLEETWRIGHT_AUTH_ALLOW
 npx wrangler secret put FLEETWRIGHT_FCM_SERVICE_ACCOUNT
 ```
+
+**Two are only ever set directly, and the deploy syncs neither.**
+`FLEETWRIGHT_FIRST_ADMIN` names who becomes admin; ours has had admins for as
+long as it has existed, and on such a fleet the setting recovers one, which is
+a deliberate act with `wrangler secret put`, not something every deploy
+should repeat. `FLEETWRIGHT_OPERATORS` is read only by a coordinator that
+holds several fleets: the addresses that may sign in on `ops.<domain>`
+([`tenancy.md`](./tenancy.md#the-operator)).
 
 **Hosts need none of this.** There is no shared host token to keep in step any
 more: a host generates a keypair, enrols once with a six-digit pin, and signs a

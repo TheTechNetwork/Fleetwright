@@ -151,6 +151,19 @@ device that has not updated keeps working against every host. The fixtures
 that pin those bytes are `test/fixtures/parity/intent-signing.json` and, for
 27, `test/fixtures/parity/intent-signing-fleet.json`.
 
+27 is the first of these that a device decides, not the coordinator: the
+coordinator only knows which bytes were signed because the device says so
+(`fleet` beside `sig` on `POST /api/intent`). So each side holds its own half.
+A host at 27 pins the first fleet a config frame names and checks v2 with it,
+then v1 ([`sidecar.md`](./sidecar.md#which-fleet-it-is-in)). Both phones and
+the browser's signing page sign v2 only when `GET /api/me` named the fleet and
+every box the signature can reach has reported 27 or above, which
+`GET /api/hosts` and `GET /api/hosts/enrolled` carry as each box's
+`protocol`, null before it has reported; a box that has not said counts as
+older. A coordinator that holds one fleet names none, so against it nothing
+at 27 changes what anybody signs or checks
+([`signed-intents.md`](./signed-intents.md#the-fleet-in-the-signature-from-protocol-27)).
+
 ## Migration
 
 The first deploy of range-aware code is the last exact-match transition, and it

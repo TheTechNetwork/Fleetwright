@@ -378,25 +378,26 @@ the private half at `/var/lib/fleetwright-sidecar/host-key.json` (0600), and sig
 nonce on every connection. Joining is a six-digit pin, spent once.
 
 The installer holds no credential that could mint a pin — a box never runs
-the coordinator, so there is no admin token on it — and every enrolment is
-asked for. The pin comes from the coordinator: handed out by the app (Machines ›
-Add a machine), or minted with the break-glass `FLEETWRIGHT_API_TOKEN` that
-[`coordinator-deploy.md`](./coordinator-deploy.md) sets on the Worker.
+the coordinator — and every enrolment is asked for. The pin comes from the
+coordinator, minted by somebody signed in: on a phone (Machines › Add a
+machine), or in a browser at `/me` on the coordinator's address for whoever
+has no phone to hand. There is no admin token to mint one with any more.
 
-The app does not want that token. It signs in — Sign in with Apple, or the
-system account picker on Android — and is issued a credential of its own, which
-can be revoked without disturbing any other device. Sign-in needs
-`FLEETWRIGHT_AUTH_ISSUERS`, `FLEETWRIGHT_AUTH_AUDIENCES` and
-`FLEETWRIGHT_AUTH_ALLOW`; see [`identity.md`](./identity.md).
+The app does not want a shared credential. It signs in — Sign in with Apple, or
+the system account picker on Android — and is issued a credential of its own,
+which can be revoked without disturbing any other device. Sign-in needs
+`FLEETWRIGHT_AUTH_ISSUERS`, `FLEETWRIGHT_AUTH_AUDIENCES` and, for anybody but
+the first admin, `FLEETWRIGHT_AUTH_ALLOW`; see [`identity.md`](./identity.md).
 
-**With the admin token, that is one curl** — written down here because a beta
+**From a terminal, that is one curl with a credential issued to somebody
+signed in** — a phone's or an MCP client's — written down here because a beta
 tester with no app and no Telegram had to find it by reading `openapi.json`,
 and nobody should need the API contract to join their own box to their own
 coordinator:
 
 ```sh
 curl -sX POST https://your-coordinator/api/enroll \
-  -H "authorization: Bearer $FLEETWRIGHT_API_TOKEN" \
+  -H "authorization: Bearer $CREDENTIAL" \
   -H 'content-type: application/json' -d '{"kind":"host"}'
 # {"ok":true,"code":"...","expiresAt":...,…,"install":"curl -fsSL …","runAs":null}
 ```
@@ -407,7 +408,7 @@ echoes it and the install line carries it:
 
 ```sh
 curl -sX POST https://your-coordinator/api/enroll \
-  -H "authorization: Bearer $FLEETWRIGHT_API_TOKEN" \
+  -H "authorization: Bearer $CREDENTIAL" \
   -H 'content-type: application/json' -d '{"kind":"host","runAs":"fleetbox"}'
 # {"ok":true,"code":"123456",…,"install":"curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_USER=fleetbox FLEETWRIGHT_ENROL_PIN=123456 /bin/sh","runAs":"fleetbox"}
 ```
@@ -722,8 +723,8 @@ fleetwright-sidecar doctor
  ok   host id unabandoned  — labels: gpu, debian13
 ```
 
-Then drive the fleet through the coordinator, with a device credential from the
-app or the break-glass admin token:
+Then drive the fleet through the coordinator, with a device credential issued to
+somebody signed in, a phone's or an MCP client's:
 
 ```sh
 C=https://your-coordinator; H='authorization: Bearer fwk_…'

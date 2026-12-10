@@ -16,6 +16,26 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **The coordinator we run can hold more than one fleet, and yours is the
+  first.** Each fleet keeps its own machines, sessions, people and settings
+  in a store of its own, picked by the address it is reached at, and no
+  fleet can see another. Nothing changes on a phone, a machine or an MCP
+  client: `fleet.thetech.network` is the same fleet it was. Who may sign in
+  is now changed under People in the app, by an admin, where it used to be
+  a setting on the server. Nobody else's fleet is on it yet. What keeps
+  fleets apart, and where that stops, is `docs/tenancy.md`. **Running your
+  own coordinator?** Nothing changes: it holds one fleet unless you set
+  `FLEETWRIGHT_TENANT_DOMAIN`, and you should not.
+- **A request you sign names your fleet as well as the machine.** Once a
+  machine and your phone are both updated, a signature made for a machine
+  called `pi` in one fleet does not run on a machine called `pi` in
+  another. The phone does this only where every machine it reaches has the
+  update, and signs as before otherwise, so nothing is refused while some
+  are behind. A machine keeps the first fleet it is told, in
+  `/etc/fleetwright-sidecar.env`, and refuses a different one, saying
+  `fleet_changed`. To move a machine to another fleet, remove that line and
+  restart it after joining the new one.
+
 - **A fleet's admins can read who may sign in to it.** `GET /api/settings`
   answers the allowlist and the fleet's name, and says they come from the
   coordinator's configuration. Nothing changes for a coordinator that holds
