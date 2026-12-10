@@ -441,10 +441,13 @@ project, Apple team and store listings. That is a real cost and it is
 out of proportion to changing one hostname, which is why there is a **push
 relay** ([#348](https://github.com/TheTechNetwork/Fleetwright/issues/348)):
 your coordinator posts a notification and it is delivered with our
-credentials. Since 10 December 2026 that relay is **push-apn-relay**, at
-`https://push.consultinc.group`, which holds the APNs key and the Firebase
-account and serves other apps besides ours ([`push.md`](./push.md), "Through
-push-apn-relay"). Register a sender once:
+credentials. Today that is the relay on our coordinator's address, and it is
+moving: once the owner switches the move on, the relay is
+**push-apn-relay**, at `https://push.consultinc.group`, which holds the APNs
+key and the Firebase account and serves other apps besides ours
+([`push.md`](./push.md), "Through push-apn-relay"). Until then the address
+does not answer and the old relay is the one to use. Once it does, register a
+sender once:
 
 ```sh
 node scripts/relay-register.mjs
@@ -462,11 +465,13 @@ account of yours. Your coordinator builds each notification and seals it to a
 phone that registered a key before it leaves, so the relay forwards
 ciphertext and adds only the token, the topic and its credentials.
 
-**Registered before 10 December 2026?** Then you need register nothing. Your
-fleet id and secret are copied to push-apn-relay as a sender, by a one-time
-import the operator runs before the old relay starts forwarding
-([`push.md`](./push.md), "The order of the move"). After that you can change
-one line: `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group`, keeping
+**Registered before 10 December 2026?** Then you need register nothing, and
+change nothing until the move is announced as done. Your fleet id and secret
+are copied to push-apn-relay as a sender, by a one-time import the operator
+runs before the old relay starts forwarding ([`push.md`](./push.md), "The
+order of the move"). Pointed at the new address before that, your
+coordinator is refused there (401) with nothing to fall back to. After it,
+you can change one line: `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group`, keeping
 `FLEETWRIGHT_RELAY_FLEET` and `FLEETWRIGHT_RELAY_SECRET` as they are, since
 they are read for push when the new names are not set. Leave
 `FLEETWRIGHT_RELAY_URL` where it is: it is the sign-in relay's address too.

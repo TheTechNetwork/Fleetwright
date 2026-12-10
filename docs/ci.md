@@ -602,7 +602,9 @@ after it hands those paths on to push-apn-relay and reads the credentials no
 more. Deleting them from that Worker
 (`npx wrangler secret delete … --config wrangler.relay.toml`) is part of the
 step below. The one-time import is a manual run of this workflow with
-**push_relay_import** ticked (the `push-relay-import` job): it makes a key for
+**push_relay_import** ticked (the `push-relay-import` job). It runs only while
+both `FLEETWRIGHT_RELAY` and `FLEETWRIGHT_PUSH_RELAY` are `1`, and refuses,
+before putting any secret, unless both Workers are already deployed. It makes a key for
 that run alone, opens our relay's export (`RELAY_EXPORT_KEY`,
 `RELAY_EXPORT_OPENED_AT`) and push-apn-relay's import (`RELAY_IMPORT_KEY`,
 `RELAY_IMPORT_OPENED_AT`) with it, runs `scripts/relay-import.mjs`, and
@@ -621,11 +623,21 @@ credentials this repository already holds: `FLEETWRIGHT_APNS_KEY`,
 from the `APPLE_TEAM_ID` variable. Its route, `push.consultinc.group`, is a
 Custom Domain in `push-relay/wrangler.toml`, so `consultinc.group` has to be a
 zone in the same Cloudflare account and **`CLOUDFLARE_API_TOKEN` has to be
-able to edit Workers routes in that zone** as well as the coordinator's. The
+able to edit Workers routes in that zone** as well as the coordinator's. If it
+cannot, that step fails, says so as a warning and in the run's summary, and
+the rest of the deploy goes on: the step carries on past its own failure, so
+it never stops the coordinator's deploy, its secrets or the sign-in relay
+behind it. The `production` environment these jobs run in holds the push
+credentials the relay is given, so limit its deployment branches to `main`,
+and give it the owner as required reviewer if every deploy from `main`
+should wait for one; push-relay/README.md asks for the second as well. The
 coordinator binds to it (`PUSH` in `wrangler.production.toml`), and **the
 deploy checks first**: it asks Cloudflare whether push-apn-relay is in the
-account, and when it is not, or the token cannot list the account's Workers,
-it deploys the coordinator without the lines between the `push-apn-relay
+account and whether `push.consultinc.group` answers its contract as
+push-apn-relay (a Worker of that name with no code in it, which a secret put
+to a Worker that was never deployed makes, would pass the first alone), and
+when either answer is no, or the token cannot list the account's Workers, it
+deploys the coordinator without the lines between the `push-apn-relay
 binding` markers and says so in a warning. A binding to a Worker that does
 not exist would fail the whole deploy.
 

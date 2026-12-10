@@ -260,9 +260,12 @@ only happen once nothing is registered under an old-style token.
 
 ## Through push-apn-relay
 
-Since 10 December 2026 our coordinator holds no APNs key and no Firebase
-account of its own for sending, or will once the week below is over. Both are
-held by **push-apn-relay**, at `https://push.consultinc.group`: a relay that
+**This is the move decided on 10 December 2026, and it happens when the owner
+switches it on** ("The order of the move", below). Until then everything
+here sends as it did before, and the old relay on our coordinator's address
+is still the push relay. Once it is done, our coordinator holds no APNs key
+and no Firebase account of its own for sending, after a week's overlap. Both
+are held by **push-apn-relay**, at `https://push.consultinc.group`: a relay that
 delivers notifications for any app registered with it, ours first, with that
 app's credentials, and keeps nothing about them. **It lives in this
 repository for now**, in [`push-relay/`](../push-relay/README.md),
@@ -334,14 +337,23 @@ empty for ours.
 1. push-apn-relay is deployed: the owner sets the repository variable
    `FLEETWRIGHT_PUSH_RELAY=1`, and the next deploy from `main` deploys it
    before the coordinator, with the credentials this repository already has.
+   If that step fails (most often a token that cannot make the
+   `push.consultinc.group` Custom Domain), it says so in a warning and the
+   run's summary and the rest of the deploy goes on without it.
 2. This repository's coordinator and sign-in relay are deployed. The
-   coordinator binds to push-apn-relay; the old relay keeps delivering
+   coordinator binds to push-apn-relay only when it is in the account and
+   answers its contract at `push.consultinc.group`, and otherwise goes out
+   without the binding and sends with its own credentials; the old relay keeps delivering
    `/relay/v1/push` exactly as before, because `FLEETWRIGHT_RELAY_FORWARD_PUSH`
    is not set, and offers the export for an hour once the owner opens it.
 3. The import copies each fleet's id, its secret's hash and two dates to
    push-apn-relay: the owner runs the Worker workflow by hand with
-   **push_relay_import** ticked, which opens both ends with a key made for
-   that run, runs `scripts/relay-import.mjs`, and closes them again.
+   **push_relay_import** ticked, which runs only while both
+   `FLEETWRIGHT_RELAY` and `FLEETWRIGHT_PUSH_RELAY` are set and refuses
+   unless both Workers are already deployed. It opens both ends with a key
+   made for that run, runs `scripts/relay-import.mjs`, and closes them again.
+   A dispatched run can be replaced in the queue by a newer push to `main`;
+   if it shows as cancelled, dispatch it again.
 4. The import again, just before the next step, which copies any fleet
    registered since the first run and leaves the rest as they are.
 5. The owner sets the repository variable `FLEETWRIGHT_RELAY_FORWARD_PUSH=1`
@@ -353,7 +365,13 @@ address, and a coordinator with only the old names keeps speaking the old
 relay's own words in both states, so it is never refused for a registration
 that has not been copied yet.
 
-**A self-hosted coordinator** registers a sender once,
+**A self-hosted coordinator keeps its old settings until push-apn-relay is
+live and its registration has been copied**: until the owner's announcement
+that the move is done, or until `https://push.consultinc.group/v1/contract.json`
+answers and the import has run. Pointed at the new address before the
+import, a fleet registered on the old one is refused there (401), with
+nothing to fall back to. A new one, once the relay is live, registers a
+sender once,
 
 ```sh
 node scripts/relay-register.mjs
@@ -406,9 +424,10 @@ builds every request this repository can send (an iPhone with and without a
 key, a category, a wake, both kinds of Live Activity update, an Android phone
 with and without a key, setup progress, both kinds at once, through the
 binding and over HTTPS, and what the old relay hands on), checks each against
-the contract, and writes them to `test/fixtures/push-apn-relay/v1/`. It fails
-when they differ from what is committed, so a change to what is sent shows as
-a diff to read and commit. push-apn-relay's own fixture check
+the contract, and compares them with `test/fixtures/push-apn-relay/v1/`. It
+fails when they differ from what is committed, and touches nothing; a
+deliberate change runs it with `UPDATE_FIXTURES=1`, which writes them, and the
+diff is read and committed. push-apn-relay's own fixture check
 (`npm run fixtures` in `push-relay/`, which `verify.sh` and CI run) requires
 each of those files to pass the contract and the relay's own validator, so a
 change on either side that breaks the other fails in the same run. When the

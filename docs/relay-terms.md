@@ -5,10 +5,11 @@ Two services, for coordinators that are not ours: a **push relay** and an
 purpose: it is the specification the implementation had to satisfy, and the
 order mattered because the promises below are the kind that are easy to make
 and easy to break by adding a log line. **They are built now.** The push relay
-is **push-apn-relay**, at `https://push.consultinc.group`, since 10 December
-2026 ([the next
+becomes **push-apn-relay**, at `https://push.consultinc.group`, by a move
+decided on 10 December 2026 and switched on by the owner ([the next
 section](#changed-10-december-2026-the-push-relay-is-push-apn-relay)); its code
-is in [`push-relay/`](../push-relay/README.md) of this repository for now. The OAuth
+is in [`push-relay/`](../push-relay/README.md) of this repository for now, and
+until the switch the push relay is the one on our coordinator's address. The OAuth
 callback relay is `src/fleet/relay/relay.js` here, a Worker of its own in
 `worker/wrangler.relay.toml`, which the docs call `fleetwright-auth`. [How
 they were built](#how-they-were-built) at the end says where each promise below
