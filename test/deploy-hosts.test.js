@@ -128,6 +128,28 @@ function run(name, o = {}) {
 }
 
 /**
+ * Is this, the inside of a `routes = [...]` block, a list of inline tables
+ * the way wrangler will read it: commas between, one allowed after the last,
+ * and nothing else but space between them? Anything else is a config the
+ * deploy would refuse.
+ *
+ * IN ONE PASS. It was /^\s*(\{[^{}]*\}\s*,?\s*)*$/, whose optional comma
+ * left two runs of space side by side inside a repeated group, so a long run
+ * of tables could be split every way before the match failed (CodeQL,
+ * "Inefficient regular expression", alert 86). Then each table was made the
+ * letter T and held to /^(?:T,?)*$/, which also took a T written between the
+ * tables. Now the text between tables is cut out whole, and each piece, space
+ * taken out, must be nothing, or a comma after a table.
+ *
+ * @param {string} inside
+ */
+function inlineTables(inside) {
+  const [before, ...between] = inside.split(/\{[^{}]*\}/);
+  const bare = (/** @type {string} */ s) => s.replace(/\s+/g, '');
+  return bare(before) === '' && between.every((s) => bare(s) === '' || bare(s) === ',');
+}
+
+/**
  * Every Worker deployed, by script name, and the routes its config carried,
  * each as `pattern [zone]` or `pattern (custom domain)`.
  *
@@ -143,14 +165,8 @@ function deployed(calls) {
     const block = /^routes = \[([\s\S]*?)\]/m.exec(c.text);
     const routes = [];
     if (block) {
-      // TOML THE WAY WRANGLER WILL READ IT: inline tables, commas between,
-      // one allowed after the last. Anything else between them is a config
-      // the deploy would refuse. Each table made one letter and the space
-      // between them taken out first, so what is left is read in one pass:
-      // a pattern that let the space repeat inside a repeated group could
-      // try every way of splitting a long run of it (CodeQL, alert 86).
-      const shape = block[1].replace(/\{[^{}]*\}/g, 'T').replace(/\s+/g, '');
-      assert.match(shape, /^(?:T,?)*$/, `${c.config}'s routes are not a list of inline tables:\n${block[1]}`);
+      // TOML THE WAY WRANGLER WILL READ IT (`inlineTables`).
+      assert.ok(inlineTables(block[1]), `${c.config}'s routes are not a list of inline tables:\n${block[1]}`);
       for (const [, table] of block[1].matchAll(/\{([^{}]*)\}/g)) {
         const pattern = /pattern = "([^"]+)"/.exec(table)?.[1];
         const zone = /zone_name = "([^"]+)"/.exec(table)?.[1];
@@ -317,4 +333,33 @@ test('asking Cloudflare about a zone gives up after twenty seconds rather than h
     const at = c.args.indexOf('--max-time');
     assert.ok(at >= 0 && Number(c.args[at + 1]) > 0, `asked with no time limit: ${c.args.join(' ')}`);
   }
+});
+
+// THE SHAPE CHECK ITSELF. Every config above is a list it takes, so what it
+// refuses is pinned here: the one-pass check that replaced the backtracking
+// pattern took a literal T between the tables, which the pattern refused.
+test('the routes check takes a list of inline tables and nothing else, and reads a long one in one pass', () => {
+  /** @type {Array<[string, boolean]>} */
+  const cases = [
+    ['', true],
+    ['\n  { pattern = "a", zone_name = "z" }\n', true],
+    ['{ pattern = "a" }, { pattern = "b" },', true],
+    ['{ pattern = "a" }\n\t{ pattern = "b" }', true],
+    ['T', false],
+    ['{ pattern = "a" }, T', false],
+    [' T ,{ pattern = "a" }', false],
+    [',{ pattern = "a" }', false],
+    ['{ pattern = "a" },,{ pattern = "b" }', false],
+    ['{ pattern = "a" } "b"', false],
+    ['{ pattern = { "a" } }', false],
+  ];
+  for (const [inside, takes] of cases) assert.equal(inlineTables(inside), takes, JSON.stringify(inside));
+
+  // A hundred thousand tables with runs of space between, refused at the
+  // very end: the pattern this replaced would try every split of them.
+  const long = `${Array.from({ length: 100_000 }, () => '{ pattern = "a" }').join(' \t,\t ')} \t \tx`;
+  const started = performance.now();
+  assert.equal(inlineTables(long), false);
+  assert.equal(inlineTables(long.slice(0, -1)), true);
+  assert.ok(performance.now() - started < 2_000, 'a long list of routes took seconds to check');
 });
