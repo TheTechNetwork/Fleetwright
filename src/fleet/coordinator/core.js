@@ -787,7 +787,7 @@ export class CoordinatorCore {
     // What people signed on their phones to let the fleet send things in their
     // name while they are not there (delegations.js), carried by `send` with
     // the intents each one covers.
-    this.delegations = new Delegations({ now });
+    this.delegations = new Delegations({ now, log: this.log });
     // AND THE OTHER TWO ROLES a person can link a repository for — the
     // private archive a session is pushed to, and templates. See
     // linked-repos.js for why `runners` stays in the store above.
@@ -4573,7 +4573,19 @@ export class CoordinatorCore {
         ? this.registry.findSessions(intent.params.name).find((c) => c.host?.hostId === hostId)
         : null;
       const asMember = typeof (/** @type {any} */ (about)?.member) === 'string' ? /** @type {any} */ (about).member : null;
-      const covering = this.delegations.cover(intent, hostId, { readsMembers, readsFleet: readsFleet.ok, asMember });
+      // AND, TO A BOX NOT YET TOLD THIS FLEET, ONLY A GRANT MADE WITHOUT IT
+      // THAT NAMES THE BOX. It speaks 27 or above (#readsFleet), and may be
+      // pinned to this fleet on its own disk, and then it takes a grant made
+      // without the fleet only when the grant names it (host/intent-keys.js).
+      // Sent one for every box, it refused it as made without its fleet,
+      // though the person had signed for the fleet: it was this side holding
+      // that back until the box was told. Below 27 a box takes either, as
+      // before, and so does every box of a fleet with no id, which nothing
+      // could have pinned to it. With nothing that names it, a box that
+      // would refuse the request unsigned is to be asked again in a moment,
+      // below.
+      const untoldBox = Boolean(this.fleetId) && readsFleet.ok === false && readsFleet.why === 'untold';
+      const covering = this.delegations.cover(intent, hostId, { readsMembers, readsFleet: readsFleet.ok, anyHost: !untoldBox, asMember });
       const unreadable = covering || readsFleet.ok ? null : this.delegations.cover(intent, hostId);
       if (covering) intent = { ...intent, delegation: covering };
       else if (unreadable) {
@@ -4589,7 +4601,9 @@ export class CoordinatorCore {
         const asks = enforcing === true || enforcing === 'signers' || takenOnlySigned(intent);
         // Named by what fixes it: a grant made for the fleet needs 27, which
         // reads members too, and then the box told, or pinned, to this fleet.
-        const why = unreadable.grant.fleet !== undefined ? fleetWhy(readsFleet) : 'members';
+        // At a box not yet told, a grant held back for every box is fixed by
+        // the telling too.
+        const why = unreadable.grant.fleet !== undefined || untoldBox ? fleetWhy(readsFleet) : 'members';
         if (asks) return Promise.resolve(grantUnreadable(hostId, speaks, intent, why));
       }
     }
@@ -11265,16 +11279,17 @@ export class CoordinatorCore {
   }
 
   /**
-   * Stop carrying one, both forms of it when it was made both ways
-   * (delegations.js `remove`). What makes a box refuse it is the minter
-   * listing it as revoked, which the phone asks for itself.
+   * Stop carrying one, and with `pairs` both forms of it when it was made
+   * both ways (delegations.js `remove`): only a phone that asked for the
+   * list in pairs revokes both at the minter. What makes a box refuse it is
+   * the minter listing it as revoked, which the phone asks for itself.
    *
-   * @param {{ email?: string|null }|null} requester @param {string} id
+   * @param {{ email?: string|null }|null} requester @param {string} id @param {{ pairs?: boolean }} [opts]
    */
-  dropDelegation(requester, id) {
+  dropDelegation(requester, id, { pairs = false } = {}) {
     const email = String(requester?.email || '').toLowerCase();
     if (!email) return { ok: false, error: { code: 'not_signed_in' }, text: 'A delegation is a person’s, so this needs a signed-in identity.' };
-    if (!this.delegations.remove(email, String(id))) return { ok: false, error: { code: 'not_found' }, text: 'You keep no delegation with that id.' };
+    if (!this.delegations.remove(email, String(id), { pairs })) return { ok: false, error: { code: 'not_found' }, text: 'You keep no delegation with that id.' };
     this.#sweepSpawning();
     this.onStateChanged?.();
     this.record({ event: 'delegation.dropped', actor: email, text: `${email} withdrew a delegation` });
@@ -11282,17 +11297,18 @@ export class CoordinatorCore {
   }
 
   /**
-   * A person's grants, for their app to list, a grant made both ways once
-   * with `twin` beside it (delegations.js `rowsFor`). A grant for a session
+   * A person's grants, for their app to list: each form a row, or with
+   * `pairs` a grant made both ways once with `twin` beside it
+   * (delegations.js `rowsFor`). A grant for a session
    * to start sessions carries `session` beside it, unsigned: where the
    * session it was made with is, as its start's reply said, or null when
    * that is not known (org-spawning.js). Display only.
    *
-   * @param {{ email?: string|null }|null} requester
+   * @param {{ email?: string|null }|null} requester @param {{ pairs?: boolean }} [opts]
    */
-  delegationsFor(requester) {
+  delegationsFor(requester, { pairs = false } = {}) {
     const email = String(requester?.email || '').toLowerCase();
-    return this.delegations.rowsFor(email).map((g) => (g.spawn ? { ...g, session: this.spawning.rootOf(email, g.spawn.tree) } : g));
+    return this.delegations.rowsFor(email, { pairs }).map((g) => (g.spawn ? { ...g, session: this.spawning.rootOf(email, g.spawn.tree) } : g));
   }
 
   /**

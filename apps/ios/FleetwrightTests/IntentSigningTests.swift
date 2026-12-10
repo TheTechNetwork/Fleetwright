@@ -254,6 +254,23 @@ final class IntentSigningTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Fleet.Delegation.self, from: Data(one.utf8)).forms, [
             Fleet.Delegation.Form(id: "made-for-the-fleet", expires: 2000),
         ])
+        // A `twin` in another shape is left out and the row kept, as Android
+        // reads it: it failed the whole list here.
+        for odd in [#""twin":"made-without-it""#, #""twin":{"id":7,"expires":2400}"#, #""twin":{"id":"made-without-it"}"#, #""twin":{"id":"","expires":2400}"#] {
+            let row = #"{"id":"made-for-the-fleet","verbs":["provision"],"hosts":["*"],"issuedAt":1000,"expires":2000,"#
+            let read = try JSONDecoder().decode(Fleet.Delegation.self, from: Data((row + odd + "}").utf8))
+            XCTAssertEqual(read.forms, [Fleet.Delegation.Form(id: "made-for-the-fleet", expires: 2000)], odd)
+        }
+    }
+
+    /// THE LIST AND A WITHDRAWAL ASK IN PAIRS (`?pairs=1`), because this
+    /// phone revokes both forms at the minter: without it the fleet lists each
+    /// form as a row and withdraws only the one named, which is right only for
+    /// an app that revokes one id at a time. `IntentSigningTest.kt` asks the
+    /// same of Android.
+    func testListsAndWithdrawsDelegationsInPairs() {
+        XCTAssertEqual(Fleet.delegationPath(), "/api/delegations?pairs=1")
+        XCTAssertEqual(Fleet.delegationPath("grant 1/a"), "/api/delegations/grant%201%2Fa?pairs=1")
     }
 
     func testNamesItsKeyAsTheMinterFilesIt() throws {
