@@ -24,7 +24,8 @@ normative.
 | Actor | Is | Trusted to | Explicitly NOT trusted to |
 |---|---|---|---|
 | **Coordinator** | Cloudflare Worker + Durable Object, internet-facing at `fleet.thetech.network` | Route intents, hold device-token hashes, host public keys, enrolment pins, the GitHub App **client secret**, and relay OAuth. Authenticate phones and hosts. | Read any session secret; hold a refresh token, a GitHub App private key, or a member's Claude credential. It is **treated as compromised** for custody decisions. |
-| **Relay** | A Worker of ours, answering coordinators that are not ours (`worker/wrangler.relay.toml`, `src/fleet/relay/relay.js`); holds our APNs key, our Firebase service account and the GitHub App **client secret** | Deliver a notification another coordinator made, exchange a GitHub code and seal the token to the key that fleet registered, count per fleet. Keep a hash per fleet and a counter per window and nothing else (`relay-terms.md`). | Read a sealed notification or token; reach any fleet, host, session or person; know which device belongs to which fleet. It **can originate** a notification to any device token it is shown, under our app's identity, and nothing on a phone yet refuses one (§4.10, §9-G15). |
+| **Push relay** | push-apn-relay at `push.consultinc.group`, a Worker of ours, in the coordinator's Cloudflare account, the push relay once the owner switches the move decided on 10 December 2026 on (until then the sign-in relay below is); its code is `push-relay/` in this repository for now and moves to a private repository of its own later; holds our APNs key and our Firebase service account, and other apps' | Deliver a notification a sender built and sealed, with the named app's credentials and its topic, never the sender's; take our coordinator as sender `fltwrt-central` by its service binding and every other coordinator by a sender secret; count per sender and per sender and scope. Keep a hash per sender and counters and nothing else (`relay-terms.md`). Its code is readable here while it lives here, with its own tests (`push-relay/TERMS.md` maps each promise to one); what it is sent is held to its contract (`test/push-relay-contract.test.js`). | Read a sealed notification; reach any fleet, host, session or person; know which device belongs to which sender or app. It **can originate** a notification to any device token it is shown, under our app's identity, and nothing on a phone yet refuses one (§4.10, §9-G15). |
+| **Sign-in relay** | `fleetwright-auth` in the docs, the `fleetwright-relay` Worker of ours (`worker/wrangler.relay.toml`, `src/fleet/relay/relay.js`), answering coordinators that are not ours; holds the GitHub App **client secret**, and our APNs key and Firebase service account until the owner deletes them from it (`ci.md`, "The push credentials leave this repository"); until then it is the push relay for fleets registered on it, and §4.10 applies to it in full | Exchange a GitHub code and seal the token to the key that fleet registered, count per fleet; deliver the old push paths itself until its forwarding is switched on after the import, then hand them on to the push relay, unread, until the old address is retired. Keep a hash per fleet and a counter per window and nothing else (`relay-terms.md`). | Read a sealed token or notification; reach any fleet, host, session or person. |
 | **Host** | Debian box: fleetwright + sidecar + rootless podman | Be the sole authority on its own tmux, hold its own P-256 key, hold at rest the credentials of members who linked on it. | Speak for any host but itself (a reply is taken only for an intent sent to it); speak for, or be given the work or credentials of, a member it does not act for (`mayActFor`, `hosts.js`); hold a fleet-wide admin credential. |
 | **Host on a Mac** | A Mac under launchd: fleetwright, the sidecar and every session as the one account the install line names or was run for (`SIDECAR_USER=$RUN_USER`), with no session container. Homebrew, when the line installs it, comes from Homebrew's installer script pinned to one commit and checked by SHA-256 before it runs as the administrator; brew itself is cloned by that script from upstream, unpinned (`hardening.md`) | The same as a host. | Everything a host is not; and keep a session from what that account holds, since there is no sandbox: only its admins start sessions there (`runsSessionsFor`), and pinned admins do not hold against a session (§4.1). Reach root other than through the update helper, with no arguments, a reset environment, root's `HOME` and Apple's `PATH` (its sudoers file, `install.sh` `write_migrate_sudoers`); have root run a binary it can replace (`root_may_run`); be rebooted or upgraded from the fleet (`platform_unavailable`, `core.js`). |
 | **Session** | A Claude Code agent in a container, root inside, reading untrusted input, holding live credentials | Do the work it was asked to. Nothing else. It is the **least trusted component in the system**. | Be believed about who it is (it reports over a bind-mounted socket it cannot forge); hold anything whose leak must outlive it. |
@@ -103,6 +104,7 @@ on disk or in durable KV; "in flight" means in a process or on a wire.
 | **Enrolment pin** | coordinator DO, **plaintext**, 10-min TTL. A host pin may carry the account the box will run as (`runAs`): letters, digits and `._-`, starting with a letter or `_`, at most 32, never `root`, `toor` or `fleetwright-sidecar`. The coordinator enforces that when it mints, the installer checks it again with the account's existence, uid and home on the machine, and the person who pastes the line is the point of consent: the account is in plain sight after `sudo` | the Worker | single-use, expires | expiry; `DELETE /api/enroll/{id}` by its minter or an admin; dropped when its minter is removed (`#forgetPerson`) | `outstanding()` (masked) |
 | **Telegram bot token** (archived) | host env (`FLEETWRIGHT_TELEGRAM_TOKEN`), **read by nothing** | host service user | manual | delete the line | `fleetwright doctor` names it |
 | **GitHub App private key** | **nowhere in this system** (ASPIRATIONAL: waits for the broker) | — | regenerate at first use | delete in GitHub | — |
+| **APNs key, Firebase service account** (push) | push-apn-relay's Worker secrets, put there from this repository's Actions secrets by the deploy job, only while the variable `FLEETWRIGHT_PUSH_RELAY` is `1`; **leaving the coordinator**: its copies (`FLEETWRIGHT_APNS_*`, `FLEETWRIGHT_FCM_SERVICE_ACCOUNT`) are the fallback for the week after the move and are then deleted, from the Worker and from this repository's Actions secrets (`ci.md`). A fork's coordinator with apps of its own holds its own | push-apn-relay; until the deletion, the coordinator Worker too | a new key in the Apple Developer account or the Firebase console, put on push-apn-relay | revoke the old one at Apple or Google | none here; push-apn-relay keeps no delivery history |
 
 **SEC-CRED-1** — The coordinator MUST NOT hold, at rest or in flight, any secret
 from which a session credential can be derived: no refresh token, no App private
@@ -1360,6 +1362,16 @@ the sandbox base image) MUST be pinned and MUST NOT float.
 
 ### 4.10 Compromised relay
 
+Two relays since 10 December 2026: push-apn-relay holds what delivers to our
+apps, and the sign-in relay what exchanges a GitHub code. The bound below is
+both together, which is the worst case and was the one Worker before then,
+and it is still the sign-in relay's alone until the owner deletes the push
+credentials from it; after that each has its half. push-apn-relay's code is
+in `push-relay/` here for now, so what it holds and keeps can be read and is
+held by its own tests (`push-relay/TERMS.md`); once it moves to a private
+repository of its own, only what is sent to it
+(`test/push-relay-contract.test.js`) and its terms (`relay-terms.md`) will be.
+
 **Bound:** send, not read. The relay holds what delivers to our apps (the APNs
 key, the Firebase service account) and what exchanges a GitHub code (the
 client secret), so a party holding it can: deliver a notification of its own
@@ -1383,16 +1395,22 @@ the digits, the swap the sealed category refuses and a keyless phone does not.
 Detection: nothing on a phone marks a notification as unauthenticated and the
 relay keeps no delivery history by design, so a forgery is noticed by the
 person it reaches or not at all. Revocation: rotate the APNs key, the Firebase
-service account and the client secret, which the coordinator shares with it,
-and every fleet's relay secret, which each request shows it in the clear. Raised in #350 before it
+service account and the client secret, which the coordinator shares with it
+(the push credentials only until the coordinator's copies are deleted), and
+every fleet's and sender's relay secret, which each request shows it in the
+clear. Raised in #350 before it
 was built; built without the sender authentication that issue asked for; G15.
 **SEC-RELAY-1** — The relay MUST be able to deny and to originate and never to
 read: nothing it holds opens a notification or a token. A phone that holds a
 key SHOULD draw no buttons for, and SHOULD say it could not read, a
 notification that arrived without an envelope that key opens. The first clause
 holds; the second is G15.
-*Falsify:* `test/relay.test.js` reads the store after a push and a sign-in and
-finds a hash and a counter; show a sealed envelope the relay opens. For the
+*Falsify:* `test/relay.test.js` reads the sign-in relay's store after a
+sign-in and after a push handed on and finds a hash and a counter;
+`test/push-relay-contract.test.js` shows that every request push-apn-relay is
+sent carries a sealed envelope where the phone has a key; show a sealed
+envelope either relay opens. push-apn-relay's own store is held by its tests,
+which are not readable here. For the
 second clause, send a phone that registered a key a notification with no
 envelope and watch it draw the buttons — today it does.
 

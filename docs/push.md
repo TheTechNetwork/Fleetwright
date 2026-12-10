@@ -17,7 +17,9 @@ session hits a prompt
    ├─ sidecar sends {kind:"event", event:"session.awaiting-input"}
    │     over the same websocket it already holds open
    ├─ coordinator records it and fans out to registered devices  src/fleet/coordinator/core.js
-   └─ FCM → the phone                                            src/fleet/push.js
+   ├─ seals it to each phone's key, builds what Apple and Google  src/fleet/push.js
+   │     are sent, and hands it to push-apn-relay
+   └─ push-apn-relay → APNs or FCM → the phone                    push.consultinc.group
 ```
 
 Every step is built and tested, and the app end is wired on both platforms —
@@ -85,8 +87,9 @@ asking to join is let in by the phone that made it, from the push
 instead of it, so a phone iOS does not wake still shows the ask; and
 `drawnByApp`, so Android gets it as data, which runs the app. Both carry the
 category `fleet.holder.join`, whose one button, Let it in, opens Machines for a
-phone that could not settle it by itself. The relay forwards `wake` as it does
-the other two.
+phone that could not settle it by itself. All three become Apple's and
+Google's own fields on the coordinator, before anything is handed to
+push-apn-relay, which forwards them without knowing what they are.
 
 **The category is the one field in the clear.** iOS reads it to decide which
 buttons to draw, which happens before anything could be decrypted. It names the
@@ -142,7 +145,7 @@ accepted only as hex (stored lower case) and an Android one only in FCM's
 base64url-and-colon alphabet. Before that, `zz/../<token>` and `<token>#zz` were
 new rows that the APNs sender's URL turned back into a colleague's phone. The
 sender also encodes the token as one path segment, which covers a row stored
-before the check and anything a fleet hands the relay.
+before the check.
 
 ## Android: the token is becoming an installation ID
 
@@ -255,6 +258,188 @@ outlives its literal meaning on purpose.
 Moving the sender to the `fid` field is a later, separate change, and it can
 only happen once nothing is registered under an old-style token.
 
+## Through push-apn-relay
+
+**This is the move decided on 10 December 2026, and it happens when the owner
+switches it on** ("The order of the move", below). Until then everything
+here sends as it did before, and the old relay on our coordinator's address
+is still the push relay. Once it is done, our coordinator holds no APNs key
+and no Firebase account of its own for sending, after a week's overlap. Both
+are held by **push-apn-relay**, at `https://push.consultinc.group`: a relay that
+delivers notifications for any app registered with it, ours first, with that
+app's credentials, and keeps nothing about them. **It lives in this
+repository for now**, in [`push-relay/`](../push-relay/README.md),
+self-contained, with its own package, tests and contract, and is deployed by
+this repository's CI with the APNs key and Firebase account it already holds,
+so the move needed no new key (decided 10 December 2026). It moves to a
+repository of its own later, and the move is a copy. It relays FCM as well as APNs,
+whatever the name says. What it is told and keeps is
+[`relay-terms.md`](./relay-terms.md), which stays here, public.
+
+**Everything that is Fleetwright's stays here.** What a notification says,
+which category and buttons it has, `drawnByApp`, `wake`, the hour it lives and
+the session it collapses into are made into Apple's headers and payload and
+Google's message on the coordinator, by the same functions that send with
+credentials of its own (`apnsAlert`, `apnsActivity` and `fcmMessage` in
+`src/fleet/push.js`), and sealed to the phone's key first (`envelopeFor`). The
+relay adds the device token, the APNs topic from its own record of the app and
+its credentials, and reads nothing else. A Live Activity is not sealed, as
+before ("Live Activities", below).
+
+**Two doors, one request.** The body is the same either way, `{ app, items }`,
+one item a device, each the provider's payload and nothing more
+(`push-relay/contract/v1.json`):
+
+| Who | How | Who it is to the relay |
+|---|---|---|
+| Our coordinator | a service binding, `PUSH`, to push-apn-relay's `Sender` entrypoint (`wrangler.production.toml`); both Workers are in one Cloudflare account | `fltwrt-central`, named in the binding's props, which only somebody who can deploy our coordinator can set. No secret |
+| Every other coordinator | HTTPS, `POST https://push.consultinc.group/v1/push` | a sender, by `Authorization: Bearer <sender>.<secret>` |
+
+**Which one a coordinator uses**, in `pusherFromEnv`, and nothing sends at all
+until `FLEETWRIGHT_PUSH` is set:
+
+1. the `PUSH` binding, when the Worker has one;
+2. credentials of its own, `FLEETWRIGHT_APNS_*` and
+   `FLEETWRIGHT_FCM_SERVICE_ACCOUNT` (the sections below), for a fork with
+   apps of its own, and for ours as the way back;
+3. push-apn-relay over HTTPS, with `FLEETWRIGHT_PUSH_RELAY_URL`, `_SENDER` and
+   `_SECRET`.
+
+**What the relay refuses is not lost while there is another way.** For a
+week after the move our coordinator is deployed with the binding and its own
+credentials both, and sends through the binding. Anything the relay refuses
+for a reason other than its cap (unauthorised, no APNs key for the app, a
+failure, a relay that cannot be reached) is sent with the coordinator's own
+credentials instead, and the log says so. Over its cap is waited out. With no
+credentials of its own left, a refusal is said in the log with its code, and
+a test notification from a phone says the relay refused it and why rather
+than that nothing is configured.
+
+**Pages, and a phone the relay would refuse.** The relay takes at most 100
+notifications, or 64 KiB, in a request and refuses a larger one whole, and a
+fleet holds up to 150 phones, so the coordinator sends in pages. One item the
+relay would refuse would refuse its whole page, so a phone whose token is
+over the relay's 400 characters, or whose payload is over Apple's 4,096
+bytes, is left out and said in the log, without its token, and the rest go.
+A fleet stores no token over 400 characters in the first place.
+
+**The way back is one block.** Deleting the lines between the `push-apn-relay binding` markers in
+`wrangler.production.toml` and deploying sends with its own credentials again.
+The deploy does the same by itself when push-apn-relay is not in the account,
+because a service binding to a Worker that does not exist fails the whole
+deploy: it asks Cloudflare first, and deploys without the binding, with a
+warning, when the answer is no or it cannot tell. After the week the owner
+deletes the coordinator's push credentials ([`ci.md`](./ci.md)), and step 2 is
+empty for ours.
+
+**The order of the move**, each step the owner's:
+
+1. push-apn-relay is deployed: the owner sets the repository variable
+   `FLEETWRIGHT_PUSH_RELAY=1`, and the next deploy from `main` deploys it
+   before the coordinator, with the credentials this repository already has.
+   If that step fails (most often a token that cannot make the
+   `push.consultinc.group` Custom Domain), it says so in a warning and the
+   run's summary and the rest of the deploy goes on without it.
+2. This repository's coordinator and sign-in relay are deployed. The
+   coordinator binds to push-apn-relay only when it is in the account and
+   answers its contract at `push.consultinc.group`, and otherwise goes out
+   without the binding and sends with its own credentials; the old relay keeps delivering
+   `/relay/v1/push` exactly as before, because `FLEETWRIGHT_RELAY_FORWARD_PUSH`
+   is not set, and offers the export for an hour once the owner opens it.
+3. The import copies each fleet's id, its secret's hash and two dates to
+   push-apn-relay: the owner runs the Worker workflow by hand with
+   **push_relay_import** ticked, which runs only while both
+   `FLEETWRIGHT_RELAY` and `FLEETWRIGHT_PUSH_RELAY` are set and refuses
+   unless both Workers are already deployed. It opens both ends with a key
+   made for that run, runs `scripts/relay-import.mjs`, and closes them again.
+   A dispatched run can be replaced in the queue by a newer push to `main`;
+   if it shows as cancelled, dispatch it again.
+4. The import again, just before the next step, which copies any fleet
+   registered since the first run and leaves the rest as they are.
+5. The owner sets the repository variable `FLEETWRIGHT_RELAY_FORWARD_PUSH=1`
+   and deploys: from then on the old relay hands push on to push-apn-relay and
+   registers no fleet for push alone.
+
+Until step 5 nothing about push changes for a fleet registered on the old
+address, and a coordinator with only the old names keeps speaking the old
+relay's own words in both states, so it is never refused for a registration
+that has not been copied yet.
+
+**A self-hosted coordinator keeps its old settings until push-apn-relay is
+live and its registration has been copied**: until the owner's announcement
+that the move is done, or until `https://push.consultinc.group/v1/contract.json`
+answers and the import has run. Pointed at the new address before the
+import, a fleet registered on the old one is refused there (401), with
+nothing to fall back to. A new one, once the relay is live, registers a
+sender once,
+
+```sh
+node scripts/relay-register.mjs
+```
+
+which prints the three values to set, beside `FLEETWRIGHT_PUSH=1`. It is the
+open registration in push-apn-relay's contract, `POST /v1/senders`, capped
+across everybody, and nothing more, so without this repository it is one
+call:
+
+```sh
+curl -sS https://push.consultinc.group/v1/senders \
+  -H 'content-type: application/json' -d '{"app":"fleetwright"}'
+```
+
+whose answer is `{ "ok": true, "sender": …, "secret": … }`: the sender is
+`FLEETWRIGHT_PUSH_RELAY_SENDER`, the secret, shown once, is
+`FLEETWRIGHT_PUSH_RELAY_SECRET`, and `FLEETWRIGHT_PUSH_RELAY_URL` is
+`https://push.consultinc.group`. push-apn-relay's own command makes the same
+call, from a checkout of this repository: `node
+push-relay/bin/push-apn-relay.mjs sender register --relay
+https://push.consultinc.group --app fleetwright`. **One registered before 10 December 2026** registers nothing:
+its `FLEETWRIGHT_RELAY_FLEET` and `_SECRET` are copied to push-apn-relay as a
+sender with the same secret's hash by the import above, and are read for
+push when the new names are not set. Once the import has run, it sets one
+line and keeps the rest:
+
+```sh
+FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group
+```
+
+Not `FLEETWRIGHT_RELAY_URL`, which is the sign-in relay's address as well. The
+sender and its secret are read as a pair: the new names when either is set,
+the old ones otherwise, and half a new pair, or a `FLEETWRIGHT_PUSH_RELAY_URL`
+that is not an https origin, is said in the log and sends nowhere. One that
+changes nothing keeps working until the old address is retired: its
+notifications go to `<FLEETWRIGHT_RELAY_URL>/relay/v1/push` as before, in the
+old relay's own words, and the old relay delivers them itself until step 5 and
+hands them on to push-apn-relay after it, Authorization and all, rather than
+redirecting, because a redirect would drop it. What it hands on is translated
+into the contract's request by the same functions, so its phones get the same
+notification, and a refusal comes back with the relay's words in `text`, where
+a coordinator from before Round A reads them.
+
+**One contract, checked from both ends.** push-apn-relay publishes its
+contract, `push-relay/contract/v1.json`, and this side imports nothing of the
+relay's code, so the move to its own repository stays a copy.
+`test/push-relay-contract.test.js`
+builds every request this repository can send (an iPhone with and without a
+key, a category, a wake, both kinds of Live Activity update, an Android phone
+with and without a key, setup progress, both kinds at once, through the
+binding and over HTTPS, and what the old relay hands on), checks each against
+the contract, and compares them with `test/fixtures/push-apn-relay/v1/`. It
+fails when they differ from what is committed, and touches nothing; a
+deliberate change runs it with `UPDATE_FIXTURES=1`, which writes them, and the
+diff is read and committed. push-apn-relay's own fixture check
+(`npm run fixtures` in `push-relay/`, which `verify.sh` and CI run) requires
+each of those files to pass the contract and the relay's own validator, so a
+change on either side that breaks the other fails in the same run. When the
+relay moves out, it reads them from this public repository instead, and a
+copy of its contract comes back here with its checksum. A breaking change is a `/v2/`,
+served beside `/v1/` until no sender uses it.
+
+**What the relay answers** is `{ ok, sent, dead }`, the tokens a provider says
+are gone for good coming back to be forgotten as before; or, over a cap,
+`429` with the cap and when it resets, which the coordinator says in its log;
+or a refusal with a code and a sentence, said the same way.
+
 ## iOS: APNs, directly
 
 The iOS app registers with APNs and posts the raw device token. That is not an
@@ -318,6 +503,11 @@ deleting it — see below. From APNs, a `410` or `BadDeviceToken` does mean the
 registration is gone for good, and it is pruned.
 
 ## Configuring the sender
+
+This is the coordinator's own credentials: step 2 above, for a fork with apps
+of its own and for ours until the week after the move is over. Through
+push-apn-relay a coordinator configures the three values in the section
+before.
 
 Two things, not one. **`FLEETWRIGHT_PUSH` is the switch** — until it is set to
 `1`/`true`/`yes`/`on`, nothing is sent at all and the coordinator logs that it

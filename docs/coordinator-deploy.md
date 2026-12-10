@@ -440,21 +440,55 @@ The alternative is building your own apps: your own bundle id, Firebase
 project, Apple team and store listings. That is a real cost and it is
 out of proportion to changing one hostname, which is why there is a **push
 relay** ([#348](https://github.com/TheTechNetwork/Fleetwright/issues/348)):
-your coordinator posts a notification and we deliver it with our credentials.
-Register once with `node scripts/relay-register.mjs --relay
-https://fleet.thetech.network`, set the three values it prints and
-`FLEETWRIGHT_PUSH=1`, and push works with no Apple or Google account of yours.
-Your coordinator seals each notification to a phone that registered a key
-before it leaves, so the relay forwards ciphertext.
+your coordinator posts a notification and it is delivered with our
+credentials. Today that is the relay on our coordinator's address, and it is
+moving: once the owner switches the move on, the relay is
+**push-apn-relay**, at `https://push.consultinc.group`, which holds the APNs
+key and the Firebase account and serves other apps besides ours
+([`push.md`](./push.md), "Through push-apn-relay"). Until then the address
+does not answer and the old relay is the one to use. Once it does, register a
+sender once:
+
+```sh
+node scripts/relay-register.mjs
+```
+
+and set the three values it prints, `FLEETWRIGHT_PUSH_RELAY_URL`,
+`FLEETWRIGHT_PUSH_RELAY_SENDER` and `FLEETWRIGHT_PUSH_RELAY_SECRET` (a
+secret), with `FLEETWRIGHT_PUSH=1`. Without a checkout of this repository it
+is the same single call, `curl -sS https://push.consultinc.group/v1/senders
+-H 'content-type: application/json' -d '{"app":"fleetwright"}'`, whose answer
+holds the `sender` and the `secret` ([`push.md`](./push.md) has it in full).
+push-apn-relay's own command does the same from a checkout of this
+repository, where the relay lives for now (`push-relay/`). Push then works with no Apple or Google
+account of yours. Your coordinator builds each notification and seals it to a
+phone that registered a key before it leaves, so the relay forwards
+ciphertext and adds only the token, the topic and its credentials.
+
+**Registered before 10 December 2026?** Then you need register nothing, and
+change nothing until the move is announced as done. Your fleet id and secret
+are copied to push-apn-relay as a sender, by a one-time import the operator
+runs before the old relay starts forwarding ([`push.md`](./push.md), "The
+order of the move"). Pointed at the new address before that, your
+coordinator is refused there (401) with nothing to fall back to. After it,
+you can change one line: `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group`, keeping
+`FLEETWRIGHT_RELAY_FLEET` and `FLEETWRIGHT_RELAY_SECRET` as they are, since
+they are read for push when the new names are not set. Leave
+`FLEETWRIGHT_RELAY_URL` where it is: it is the sign-in relay's address too.
+Change nothing at all and it keeps working until the old address is retired:
+the old relay delivers what you post there as before, and once the import is
+done and its forwarding is on, hands it on to push-apn-relay.
 
 It carries the real payload — a contentless wake was the first design and it is
 useless, because the whole point is answering from a lock screen and a wake
 cannot carry the options to answer with. So the promise is about **retention**:
 nothing about a notification is written down, the device token is used and
-dropped, and the only stored state is a rate-limit counter per fleet. That is
-specified in [`relay-terms.md`](./relay-terms.md), written before the code
-existed, because it is the kind of promise one log line breaks; its last
-section says where each promise is kept.
+dropped, and the only stored state is a hash of each sender's secret and a
+rate-limit counter. That is specified in [`relay-terms.md`](./relay-terms.md),
+written before the code existed, because it is the kind of promise one log
+line breaks. It stays here, public, though push-apn-relay's repository is
+private, and it says plainly what that costs: where each promise is kept can
+no longer be checked by reading code.
 
 **The OAuth callbacks are the third case, and they are only a convenience.**
 Both authorize URLs send `redirect_uri` explicitly and the provider matches it

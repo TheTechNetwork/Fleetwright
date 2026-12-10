@@ -16,6 +16,19 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **Notifications come through a relay of their own.** push-apn-relay, at
+  push.consultinc.group, now holds the keys Apple and Google deliver with,
+  and the fleet sends it each notification already written and, where your
+  phone has a key, already sealed, so nothing changes on a phone and the
+  relay still cannot read what it forwards. **Running your own
+  coordinator?** Registered with the relay before: nothing changes until
+  your registration is carried over, and the old address keeps delivering
+  until then; after it, add
+  `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group` and keep the
+  rest. New: `node
+  scripts/relay-register.mjs` prints the three values to set. What the relay
+  keeps is unchanged and still written down in `docs/relay-terms.md`.
+
 - **A session's port opened from a phone no longer runs anything inside the
   session.** The machine reaches it from a container of its own, made from the
   session image and joined only to the session's network, instead of running a
