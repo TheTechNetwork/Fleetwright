@@ -22,6 +22,8 @@
 // PORTABLE, like the rest of the core: both coordinators construct it, and
 // the Node stand-in, which has one fleet, only ever reads the environment.
 
+import { isAllowed } from './oidc.js';
+
 /** Entries an allowlist holds: far past a team's domains and the people outside them. */
 export const MAX_ALLOW_ENTRIES = 200;
 
@@ -136,6 +138,33 @@ export class FleetSettings {
     this.dirty = true;
   }
 
+  /**
+   * WHICH OF THE DEPLOYMENT'S SETTINGS THIS FLEET'S OWN COPY NO LONGER
+   * MATCHES, for the fleet that copied them (the legacy one): the names of
+   * the variables, empty when they agree or when this fleet never copied
+   * anything.
+   *
+   * The two are never synced, either way. Tenant mode reads the copy, so a
+   * change made to the variable after the copy is not seen; switching tenant
+   * mode off reads the variable again, so a change the fleet's admins made
+   * to the copy is not seen until it is switched on again, when the copy,
+   * not the variable, is read once more. Syncing them would make one of two
+   * people's edits vanish silently; this lets the object say, once, which
+   * one it is reading (worker/src/fleet-do.js #adopt).
+   *
+   * @returns {Array<'FLEETWRIGHT_AUTH_ALLOW'|'FLEETWRIGHT_NAME'>}
+   */
+  divergence() {
+    if (!this.kept || this.kept.from !== 'environment') return [];
+    /** @type {Array<'FLEETWRIGHT_AUTH_ALLOW'|'FLEETWRIGHT_NAME'>} */
+    const out = [];
+    const env = keptAllow(this.environment.allow);
+    const own = this.kept.allow;
+    if (env.length !== own.length || env.some((e) => !own.includes(e))) out.push('FLEETWRIGHT_AUTH_ALLOW');
+    if ((this.kept.name || null) !== (this.environment.name || null)) out.push('FLEETWRIGHT_NAME');
+    return out;
+  }
+
   /** Who may sign in, by this fleet's settings. */
   allow() {
     return this.own && this.kept ? this.kept.allow : this.environment.allow;
@@ -180,6 +209,22 @@ export class FleetSettings {
     }
     this.dirty = true;
     return { ok: true };
+  }
+
+  /**
+   * Put one address on this fleet's own list, when it is not on it already
+   * and the list has room: a recovery admin who has signed in (core.js
+   * issueClient), allowed until then only by being named. Nothing in single
+   * mode, where the list is the environment's and is changed there.
+   *
+   * @param {string} email
+   * @returns {boolean} whether the list changed
+   */
+  admit(email) {
+    if (!this.own || !this.kept || isAllowed(email, this.kept.allow) || this.kept.allow.length >= MAX_ALLOW_ENTRIES) return false;
+    this.kept = { ...this.kept, allow: [...this.kept.allow, String(email).toLowerCase().trim()] };
+    this.dirty = true;
+    return true;
   }
 
   /** Whether anything changed since this was last asked, and forget that it did. */
