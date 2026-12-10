@@ -16,7 +16,8 @@ routes = [ { pattern = "push.consultinc.group", custom_domain = true } ]
 [observability]
 enabled = false
 
-# The senders and the counters, and nothing else (src/state.js). One object
+# The senders, the counters and the registration and nonce rows, and nothing
+# else (src/state.js). One object
 # for every HTTPS sender and one per binding sender, each serialising its own
 # counts, so a cap is exact.
 #
@@ -35,6 +36,11 @@ new_sqlite_classes = ["RelayState"]
 #
 #   FLEETWRIGHT_APNS_KEY, _APNS_KEY_ID, _APNS_TEAM_ID   SECRET. Unset → iOS items refused
 #   FLEETWRIGHT_FCM_SERVICE_ACCOUNT                     SECRET. Unset → Android items refused
+#
+# The owner's PUBLIC invite key, RELAY_INVITE_KEY, as a variable the deploy
+# passes with `wrangler deploy --var` (derived from the PUSH_RELAY_INVITE_KEY
+# secret by scripts/invite.mjs public), not here: test/config.test.js refuses
+# a [vars] table. Unset → every registration is refused, invites_not_configured.
 #
 # And, only while the one-time import runs, RELAY_IMPORT_KEY and
 # RELAY_IMPORT_OPENED_AT (Fleetwright's worker.yml, the push-relay-import job,

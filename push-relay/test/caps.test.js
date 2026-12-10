@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 
 import { APP_CEILING, LIMITS, MAX_ITEMS, WINDOW } from '../src/limits.js';
 import { admit, register } from '../src/state.js';
-import { activityItem, iosItem, memoryStorage, relay, withProviders } from './support/relay.mjs';
+import { activityItem, credentials, iosItem, keyPair, memoryStorage, mint, relay, withProviders } from './support/relay.mjs';
 
 const NOON = Date.UTC(2026, 11, 10, 12, 0, 0);
 const page = (/** @type {number} */ n, /** @type {(t: string) => any} */ make = iosItem) => Array.from({ length: n }, (_, i) => make(`t${i}`));
@@ -128,11 +128,21 @@ test('every secret sender of an app together has an hourly ceiling, so registeri
   });
 });
 
-test('registering is open and capped across everybody', async (t) => {
+test('registering is capped across everybody: every registration begun counts, invited or not', async (t) => {
+  // An owner can mint many invites, and a leaked owner key many more: the
+  // cap across everybody still bounds what the relay is made to do for them,
+  // domain checks included.
   t.mock.timers.enable({ apis: ['Date'], now: NOON + 30 * 60_000 });
-  const r = relay();
-  for (let i = 0; i < LIMITS.register.max; i++) await r.register();
-  const over = await r.call('POST', '/v1/senders', { app: 'fleetwright' });
+  const owner = await keyPair();
+  const r = relay(credentials({ RELAY_INVITE_KEY: owner.public }));
+  const begin = async () => {
+    const key = await keyPair();
+    const { invite } = await mint(owner, { key: key.public, domain: 'fleet.example.org' });
+    return r.call('POST', '/v2/senders', { app: 'fleetwright', invite, key: key.public, domain: 'fleet.example.org' });
+  };
+  for (let i = 0; i < LIMITS.register.max; i++) assert.equal((await begin()).status, 202);
+  const over = await begin();
   assert.equal(over.status, 429);
   assert.match(over.body.error.text, /^Registering is over the relay's cap of 100 new senders an hour/);
+  assert.equal([...r.storage.rows.keys()].filter((k) => k.startsWith('p:')).length, LIMITS.register.max, 'a refused registration was kept');
 });

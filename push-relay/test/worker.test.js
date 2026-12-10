@@ -10,9 +10,11 @@ import { readFileSync } from 'node:fs';
 
 import { MAX_BODY } from '../src/limits.js';
 import { sha256 } from '../src/state.js';
-import { credentials, iosItem, relay, withProviders } from './support/relay.mjs';
+import { credentials, iosItem, relay, withProviders, V1_OPEN } from './support/relay.mjs';
 
-test('a path it does not answer is 404, and a method a path does not take is 405 with what it does', async () => {
+test('a path it does not answer is 404, and a method a path does not take is 405 with what it does', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const r = relay();
   assert.equal((await r.call('GET', '/relay/v1/push')).status, 404, 'the old prefix');
   assert.equal((await r.call('GET', '/')).status, 404);
@@ -22,7 +24,9 @@ test('a path it does not answer is 404, and a method a path does not take is 405
   assert.equal(wrong.body.error.code, 'method_not_allowed');
 });
 
-test('a bearer not shaped like a sender is refused without asking the object every sender shares', async () => {
+test('a bearer not shaped like a sender is refused without asking the object every sender shares', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const r = relay();
   const body = { app: 'fleetwright', items: [iosItem('t')] };
   for (const bearer of ['x.y', `${'A'.repeat(22)}.short`, `${'A'.repeat(21)}.${'B'.repeat(43)}`, `${'A'.repeat(22)}.${'B'.repeat(43)}.extra`, 'no-dot']) {
@@ -81,7 +85,9 @@ test('the import route closes an hour after it was opened, whether or not anybod
   assert.equal(await status({ RELAY_IMPORT_OPENED_AT: 'soon' }), 404);
 });
 
-test('an imported Fleetwright registration sends with the secret it already had, and only hashes arrive', async () => {
+test('an imported Fleetwright registration sends with the secret it already had, and only hashes arrive', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   // What self-hosters are promised: keep FLEETWRIGHT_RELAY_FLEET and
   // _SECRET, change the URL. The fleet id and secret are what Fleetwright's
   // relay issued, the same shape a sender here has.

@@ -132,7 +132,15 @@ test('apps.json is a registry the relay can load, and refuses one it cannot', ()
   const app = { id: 'one', ios: { bundle: 'com.example.one', apnsEnvironment: 'production' }, senders: 'open' };
   assert.throws(() => loadApps({ apps: [app, app] }), /listed twice/);
   assert.throws(() => loadApps({ apps: [{ ...app, ios: { bundle: 'com.example.one', apnsEnvironment: 'staging' } }] }), /apnsEnvironment/);
-  assert.throws(() => loadApps({ apps: [{ ...app, senders: 'anybody' }] }), /open or invite/);
+  assert.throws(() => loadApps({ apps: [{ ...app, senders: 'anybody' }] }), /open, invite or invite\+domain/);
+  // A malformed v1Until or revoked key stops the Worker loading, rather than
+  // closing v1 on the wrong day or leaving a revoked sender able to send.
+  for (const v1Until of ['2027-3-10', '2027-02-30', '10 March 2027', 20270310]) {
+    assert.throws(() => loadApps({ apps: [{ ...app, v1Until }] }), /v1Until is a day/, String(v1Until));
+  }
+  assert.equal(loadApps({ apps: [{ ...app, v1Until: '2027-03-10' }] }).get('one')?.v1Until, '2027-03-10');
+  assert.throws(() => loadApps({ apps: [{ ...app, revokedKeys: ['not-a-key'] }] }), /revokedKeys/);
+  assert.equal(fleetwright?.senders, 'invite+domain', 'Fleetwright\'s senders prove a domain (CONTRACT.md, "Who may be a sender")');
   // A binding sender bound to two apps would be bound to neither.
   const bound = { 'central': { push: 1, activity: 1 } };
   assert.throws(() => loadApps({ apps: [{ ...app, bindingSenders: bound }, { ...app, id: 'two', bindingSenders: bound }] }), /already one's/);

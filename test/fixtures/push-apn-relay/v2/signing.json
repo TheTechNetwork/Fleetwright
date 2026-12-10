@@ -1,0 +1,152 @@
+{
+  "name": "push-apn-relay v2 signing: the three signed strings, exactly, with a fixed test key pair. TEST KEYS ONLY: these private keys are published here and sign nothing real.",
+  "signing": {
+    "prefix": "push-apn-relay/v1/",
+    "keys": {
+      "owner": {
+        "public": "BNsn4AWbxpGMq1AB4dHMD4sNZFrPewLLxQHQpJD110kgl0bPKx1qRuU7tZMkulFrZ47SaKQWH4KA1Cu_zhxvv50",
+        "kid": "6f1b17e84b9e2e42",
+        "privateJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "2yfgBZvGkYyrUAHh0cwPiw1kWs97AsvFAdCkkPXXSSA",
+          "y": "l0bPKx1qRuU7tZMkulFrZ47SaKQWH4KA1Cu_zhxvv50",
+          "d": "X_W-iFNDROej7KnVBaLnTZ6VTXHnPqw3vqWMqgeE4BU"
+        }
+      },
+      "sender": {
+        "public": "BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY",
+        "kid": "1f2bb8da33e6f1d4",
+        "privateJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "y-BFDAQSqFulYPmZwJ9tLeV-aG_M97-0ZznB178X4mk",
+          "y": "prOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY",
+          "d": "ucu7mbKe1OuVs8vu3rDUEsWtM4YELPbV51Ktqkc_b0w"
+        }
+      }
+    },
+    "cases": [
+      {
+        "name": "an invite for an invite+domain app",
+        "context": "invite",
+        "payload": {
+          "v": 1,
+          "app": "fleetwright",
+          "domain": "fleet.example.org",
+          "key": "BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY",
+          "kid": "6f1b17e84b9e2e42",
+          "nonce": "AAECAwQFBgcICQoLDA0ODw",
+          "issuedAt": 1796907600000,
+          "expires": 1797512400000
+        },
+        "text": "push-apn-relay/v1/invite\n{\"app\":\"fleetwright\",\"domain\":\"fleet.example.org\",\"expires\":1797512400000,\"issuedAt\":1796907600000,\"key\":\"BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY\",\"kid\":\"6f1b17e84b9e2e42\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"v\":1}",
+        "signedBy": "owner",
+        "signature": "YSV0zwno7gMOT3rshjAbW_GbPX83KBotHEwKfi5mC0v0KJeEbj91SOe6qMeYofCC_IQUQ6uxpjQCUIspd3fOYg",
+        "wire": "invite1.eyJhcHAiOiJmbGVldHdyaWdodCIsImRvbWFpbiI6ImZsZWV0LmV4YW1wbGUub3JnIiwiZXhwaXJlcyI6MTc5NzUxMjQwMDAwMCwiaXNzdWVkQXQiOjE3OTY5MDc2MDAwMDAsImtleSI6IkJNdmdSUXdFRXFoYnBXRDVtY0NmYlMzbGZtaHZ6UGVfdEdjNXdkZV9GLUpwcHJPUFRrdnkzcjFyZnlVeWVQbURZZzJnQndYV0hCdlRpUXR6MktzcVVFWSIsImtpZCI6IjZmMWIxN2U4NGI5ZTJlNDIiLCJub25jZSI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHciLCJ2IjoxfQ.YSV0zwno7gMOT3rshjAbW_GbPX83KBotHEwKfi5mC0v0KJeEbj91SOe6qMeYofCC_IQUQ6uxpjQCUIspd3fOYg"
+      },
+      {
+        "name": "an invite for an invite app, which names no domain",
+        "context": "invite",
+        "payload": {
+          "v": 1,
+          "app": "another-app",
+          "key": "BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY",
+          "kid": "6f1b17e84b9e2e42",
+          "nonce": "EBESExQVFhcYGRobHB0eHw",
+          "issuedAt": 1796907600000,
+          "expires": 1797512400000
+        },
+        "text": "push-apn-relay/v1/invite\n{\"app\":\"another-app\",\"expires\":1797512400000,\"issuedAt\":1796907600000,\"key\":\"BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY\",\"kid\":\"6f1b17e84b9e2e42\",\"nonce\":\"EBESExQVFhcYGRobHB0eHw\",\"v\":1}",
+        "signedBy": "owner",
+        "signature": "ux2XUhvHvR3SQAvPQdy1iRQXTB4aQdHMHIbO1eS9Q4lRC21nil2CDBjCx6IxPUaP8rToemMF49MlfL1yxF982w",
+        "wire": "invite1.eyJhcHAiOiJhbm90aGVyLWFwcCIsImV4cGlyZXMiOjE3OTc1MTI0MDAwMDAsImlzc3VlZEF0IjoxNzk2OTA3NjAwMDAwLCJrZXkiOiJCTXZnUlF3RUVxaGJwV0Q1bWNDZmJTM2xmbWh2elBlX3RHYzV3ZGVfRi1KcHByT1BUa3Z5M3IxcmZ5VXllUG1EWWcyZ0J3WFdIQnZUaVF0ejJLc3FVRVkiLCJraWQiOiI2ZjFiMTdlODRiOWUyZTQyIiwibm9uY2UiOiJFQkVTRXhRVkZoY1lHUm9iSEIwZUh3IiwidiI6MX0.ux2XUhvHvR3SQAvPQdy1iRQXTB4aQdHMHIbO1eS9Q4lRC21nil2CDBjCx6IxPUaP8rToemMF49MlfL1yxF982w"
+      },
+      {
+        "name": "the registration proof for an invite+domain app",
+        "context": "register",
+        "payload": {
+          "app": "fleetwright",
+          "challenge": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+          "domain": "fleet.example.org",
+          "host": "push.consultinc.group",
+          "invite": "AAECAwQFBgcICQoLDA0ODw",
+          "key": "BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY",
+          "ts": 1796907660000
+        },
+        "text": "push-apn-relay/v1/register\n{\"app\":\"fleetwright\",\"challenge\":\"ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8\",\"domain\":\"fleet.example.org\",\"host\":\"push.consultinc.group\",\"invite\":\"AAECAwQFBgcICQoLDA0ODw\",\"key\":\"BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY\",\"ts\":1796907660000}",
+        "signedBy": "sender",
+        "signature": "91MaW0sfp4u4RoBaEqFeSLo5t1-iYdpvaVvqVU9FKO3Am6uizdnEy8AIzocIohp37bQ5CZMQ0M_pjdsJ58sr1g"
+      },
+      {
+        "name": "the registration proof for an invite app, which names no domain",
+        "context": "register",
+        "payload": {
+          "app": "another-app",
+          "challenge": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+          "host": "push.consultinc.group",
+          "invite": "EBESExQVFhcYGRobHB0eHw",
+          "key": "BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY",
+          "ts": 1796907660000
+        },
+        "text": "push-apn-relay/v1/register\n{\"app\":\"another-app\",\"challenge\":\"ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8\",\"host\":\"push.consultinc.group\",\"invite\":\"EBESExQVFhcYGRobHB0eHw\",\"key\":\"BMvgRQwEEqhbpWD5mcCfbS3lfmhvzPe_tGc5wde_F-JpprOPTkvy3r1rfyUyePmDYg2gBwXWHBvTiQtz2KsqUEY\",\"ts\":1796907660000}",
+        "signedBy": "sender",
+        "signature": "ivWSUY3ldV12FbCtdxu79L3COL49EogH_TGIMog1hBBSJu5z3EaB-JCT3MLGVaaFqga-Yrbm55fsvx-xL-AtBg"
+      },
+      {
+        "name": "a signed push",
+        "context": "request",
+        "payload": {
+          "body": "e1aa5b0e05b359b8d289bdc0229b1035e5a601b2c8f57ccf23d23217687051e6",
+          "host": "push.consultinc.group",
+          "method": "POST",
+          "nonce": "MDEyMzQ1Njc4OWFiY2RlZg",
+          "path": "/v2/push",
+          "sender": "c2VuZGVyLWlkLTAxMjM0NQ",
+          "ts": 1796907700000
+        },
+        "text": "push-apn-relay/v1/request\n{\"body\":\"e1aa5b0e05b359b8d289bdc0229b1035e5a601b2c8f57ccf23d23217687051e6\",\"host\":\"push.consultinc.group\",\"method\":\"POST\",\"nonce\":\"MDEyMzQ1Njc4OWFiY2RlZg\",\"path\":\"/v2/push\",\"sender\":\"c2VuZGVyLWlkLTAxMjM0NQ\",\"ts\":1796907700000}",
+        "signedBy": "sender",
+        "signature": "_-BZW3DXVpjOJ7mZuFKAcOx3rlYHHxyKyDjSsX5jSRxVcPwIPBc8EDGJdKweGjNxrd2ujtEWsdDdRwy8njh3nQ",
+        "bodyText": "{\"app\":\"fleetwright\",\"items\":[{\"platform\":\"ios\",\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"apns\":{\"headers\":{\"apns-push-type\":\"alert\",\"apns-priority\":\"10\"},\"payload\":{\"aps\":{\"alert\":{\"title\":\"Fleetwright\",\"body\":\"Something needs you. Open to see.\"},\"mutable-content\":1},\"e\":\"AAAA\"}}}]}",
+        "header": "Signed c2VuZGVyLWlkLTAxMjM0NQ.1796907700000.MDEyMzQ1Njc4OWFiY2RlZg._-BZW3DXVpjOJ7mZuFKAcOx3rlYHHxyKyDjSsX5jSRxVcPwIPBc8EDGJdKweGjNxrd2ujtEWsdDdRwy8njh3nQ"
+      },
+      {
+        "name": "a signed push with a scope, which the signature covers",
+        "context": "request",
+        "payload": {
+          "body": "4bf94be067861a2908cb27dfbcf56b018f56ea4226361c145d6943950fc724cb",
+          "host": "push.consultinc.group",
+          "method": "POST",
+          "nonce": "ZmVkY2JhOTg3NjU0MzIxMA",
+          "path": "/v2/push",
+          "sender": "c2VuZGVyLWlkLTAxMjM0NQ",
+          "ts": 1796907700000
+        },
+        "text": "push-apn-relay/v1/request\n{\"body\":\"4bf94be067861a2908cb27dfbcf56b018f56ea4226361c145d6943950fc724cb\",\"host\":\"push.consultinc.group\",\"method\":\"POST\",\"nonce\":\"ZmVkY2JhOTg3NjU0MzIxMA\",\"path\":\"/v2/push\",\"sender\":\"c2VuZGVyLWlkLTAxMjM0NQ\",\"ts\":1796907700000}",
+        "signedBy": "sender",
+        "signature": "PPgFCYvPlIzpAqeFWloj6o80KeUvPwOW4gagoWAc7uXcpNpKcD-xy_kSh_O6kZbnoep22BY9KwEpMg5SOQRwZA",
+        "bodyText": "{\"app\":\"fleetwright\",\"scope\":\"bbb\",\"items\":[{\"platform\":\"ios\",\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"apns\":{\"headers\":{\"apns-push-type\":\"alert\",\"apns-priority\":\"10\"},\"payload\":{\"aps\":{\"alert\":{\"title\":\"Fleetwright\",\"body\":\"Something needs you. Open to see.\"},\"mutable-content\":1},\"e\":\"AAAA\"}}}]}",
+        "header": "Signed c2VuZGVyLWlkLTAxMjM0NQ.1796907700000.ZmVkY2JhOTg3NjU0MzIxMA.PPgFCYvPlIzpAqeFWloj6o80KeUvPwOW4gagoWAc7uXcpNpKcD-xy_kSh_O6kZbnoep22BY9KwEpMg5SOQRwZA"
+      },
+      {
+        "name": "a signed DELETE, whose body is zero bytes",
+        "context": "request",
+        "payload": {
+          "body": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "host": "push.consultinc.group",
+          "method": "DELETE",
+          "nonce": "cXdlcnR5dWlvcGFzZGZnaA",
+          "path": "/v2/senders/self",
+          "sender": "c2VuZGVyLWlkLTAxMjM0NQ",
+          "ts": 1796907700000
+        },
+        "text": "push-apn-relay/v1/request\n{\"body\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"host\":\"push.consultinc.group\",\"method\":\"DELETE\",\"nonce\":\"cXdlcnR5dWlvcGFzZGZnaA\",\"path\":\"/v2/senders/self\",\"sender\":\"c2VuZGVyLWlkLTAxMjM0NQ\",\"ts\":1796907700000}",
+        "signedBy": "sender",
+        "signature": "e7SiIiBx6hpP_5zrYLGaEO5ddWQS7HX54Eg9BVrViXuKhLTvQbPcNbSrM6fk0i4KIWGnjCKqeBMVtl_DBDYWfg",
+        "bodyText": "",
+        "header": "Signed c2VuZGVyLWlkLTAxMjM0NQ.1796907700000.cXdlcnR5dWlvcGFzZGZnaA.e7SiIiBx6hpP_5zrYLGaEO5ddWQS7HX54Eg9BVrViXuKhLTvQbPcNbSrM6fk0i4KIWGnjCKqeBMVtl_DBDYWfg"
+      }
+    ]
+  }
+}

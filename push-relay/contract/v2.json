@@ -1,0 +1,836 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "push-apn-relay",
+    "version": "2.0.0",
+    "summary": "Relays already-sealed notifications to APNs and FCM for registered apps, and keeps nothing about them.",
+    "description": "Version 2: a sender exists only because the relay's owner signed an invite for its public key (and, for an app whose `senders` is `invite+domain`, because the host the invite names showed that key under the relay's challenge), and it signs every request with that key. There is no secret. The push itself, its body and its replies, are v1's unchanged. v1 is served beside this until each app's `v1Until`. CONTRACT.md is the prose version of this file; contract/CHANGELOG.md is its history."
+  },
+  "servers": [
+    {
+      "url": "https://push.consultinc.group"
+    }
+  ],
+  "paths": {
+    "/v2/senders": {
+      "post": {
+        "operationId": "beginRegistration",
+        "summary": "A registration begun, for a key the relay's owner invited.",
+        "description": "Checked in this order, before anything is kept: invites are configured (503 invites_not_configured); the request and the invite are well formed (400 invalid_request); the owner signed the invite, in its one canonical spelling (403 invite_invalid, naming both kids); it is current: issued no more than 5 minutes ahead, not expired, at most 30 days long (403 invite_expired); it is for this app (403 invite_wrong_app), which takes invites (403 registration_closed); for this key (403 invite_wrong_key); for this domain, or for none when the app proves none (403 invite_wrong_domain); not revoked (401 revoked); unused (409 invite_used); then the registration cap, 100 an hour across everybody (429). The invite is marked used only when the registration finishes. The challenge is good for 10 minutes.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BeginRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "A challenge, for the proof and, for an `invite+domain` app, for the domain's answer at `https://<domain>/.well-known/push-apn-relay/<challenge>`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Begun"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Limited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v2/senders/verify": {
+      "post": {
+        "operationId": "finishRegistration",
+        "summary": "A registration finished, with the new key's proof of possession and, for an `invite+domain` app, the domain check.",
+        "description": "`proof` signs `push-apn-relay/v1/register\\n` + canonical `{ app, challenge, domain?, host, invite, key, ts }`, where `invite` is the invite's nonce and `host` is the relay's host. Checked: the challenge is pending (404 challenge_unknown); `ts` is within 5 minutes (401 stale); the proof verifies (401 proof_invalid); the key is not revoked (401 revoked); for an `invite+domain` app, `GET https://<domain>/.well-known/push-apn-relay/<challenge>` answers 200 with exactly canonical `{ challenge, key, v: 1 }`, fetched over HTTPS from a public address with no redirect, in 5 seconds and 1,024 bytes (422 domain_check_failed, with `error.reason`); the invite is still unused (409 invite_used). A failed check leaves the registration pending and the invite unused until the challenge expires.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "A sender, proved by its key from now on.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Registered"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "description": "The domain did not show the key. Nothing from its answer is kept or returned but the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainCheckFailed"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v2/senders/self": {
+      "delete": {
+        "operationId": "forgetSender",
+        "summary": "This sender, and every counter it has, deleted.",
+        "security": [
+          {
+            "signed": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Forgotten.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Forgotten"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Limited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v2/push": {
+      "post": {
+        "operationId": "push",
+        "summary": "Deliver items to devices of the named app: v1's push, signed.",
+        "description": "Validated, then authorised, then counted, then delivered. The whole call is refused, and nothing counted, if any item is malformed, the sender is not the app's, or any cap that applies would be passed. Rules a schema cannot say: an `apns.payload` is at most 4096 bytes as JSON; the APNs topic is the app's bundle id from the relay's registry, with `.push-type.liveactivity` for a Live Activity, and never the sender's; the relay sets `fcm.message.token`. Live Activity items are counted under the activity cap, every other item under the push cap. Signed: the header parses (401 unauthorised; a Bearer header is 401 too); the sender is a v2 sender of this app (401 unauthorised, 403 app_mismatch); `ts` is within 5 minutes (401 stale); its key is not revoked (401 revoked); the signature verifies (401 unauthorised); its nonce has not been seen (401 replayed), remembered even when a cap then refuses the call. `scope` is read only from the signed body.",
+        "security": [
+          {
+            "signed": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PushRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Delivered as far as the providers allowed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PushReply"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/Limited"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v2/contract.json": {
+      "get": {
+        "operationId": "contract",
+        "summary": "This document.",
+        "responses": {
+          "200": {
+            "description": "The contract.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v2/status": {
+      "get": {
+        "operationId": "status",
+        "summary": "Public counts: whether invites are on, and how many senders of each version there are.",
+        "responses": {
+          "200": {
+            "description": "Counted by the relay's hourly sweep.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "signed": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "`Signed <sender>.<ts>.<nonce>.<signature>`: the 22-character sender id, milliseconds since the epoch in decimal, 16 random bytes in base64url (22 characters), and the sender key's ECDSA P-256 signature, raw r‖s in base64url (86 characters), over `push-apn-relay/v1/request\\n` + canonical `{ body, host, method, nonce, path, sender, ts }`. `body` is the SHA-256 in hex of the exact body bytes (of zero bytes for none); `path` is the exact path, and a v2 path takes no query string; `method` is upper case; `host` is the relay's host. Canonical JSON: keys sorted, no whitespace."
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "Refused, with a code and a sentence.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorReply"
+            }
+          }
+        }
+      },
+      "Limited": {
+        "description": "Over a cap. Nothing in the call was delivered or counted.",
+        "headers": {
+          "retry-after": {
+            "description": "Seconds until the cap resets.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/LimitedReply"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "AppId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "An app's id in the relay's registry, apps.json, e.g. `fleetwright`."
+      },
+      "Scope": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,64}$",
+        "description": "The sender's word for whom it is sending (the central coordinator sends a tenant id). Used only as a counter key: a scope has its own caps within the sender's."
+      },
+      "Token": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 400,
+        "description": "An APNs device token or Live Activity push token, or an FCM registration token. Used for the one delivery and dropped."
+      },
+      "ApnsHeaders": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "apns-push-type",
+          "apns-priority"
+        ],
+        "properties": {
+          "apns-push-type": {
+            "enum": [
+              "alert",
+              "background",
+              "liveactivity"
+            ]
+          },
+          "apns-priority": {
+            "enum": [
+              "5",
+              "10"
+            ]
+          },
+          "apns-expiration": {
+            "type": "string",
+            "pattern": "^[0-9]{1,10}$",
+            "description": "Seconds since the epoch after which Apple drops it."
+          },
+          "apns-collapse-id": {
+            "type": "string",
+            "pattern": "^[\\x20-\\x7e]{1,64}$"
+          }
+        },
+        "description": "The headers a sender sets. `apns-topic` is not one of them: the relay sets it from its registry."
+      },
+      "IosItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "platform",
+          "token",
+          "apns"
+        ],
+        "properties": {
+          "platform": {
+            "const": "ios"
+          },
+          "token": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "apns": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "headers",
+              "payload"
+            ],
+            "properties": {
+              "headers": {
+                "$ref": "#/components/schemas/ApnsHeaders"
+              },
+              "payload": {
+                "type": "object",
+                "description": "The APNs payload, `aps` and all, exactly as Apple is to receive it. At most 4096 bytes as JSON. Never read or logged by the relay."
+              }
+            }
+          }
+        }
+      },
+      "AndroidItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "platform",
+          "token",
+          "fcm"
+        ],
+        "properties": {
+          "platform": {
+            "const": "android"
+          },
+          "token": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "fcm": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "message"
+            ],
+            "properties": {
+              "message": {
+                "type": "object",
+                "description": "An FCM v1 `message`, exactly as Google is to receive it, without `token`, `topic` or `condition`: the relay sets `token` and a sender may not aim elsewhere. Never read or logged by the relay.",
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "token"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "topic"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "condition"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "PushRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "app",
+          "items"
+        ],
+        "properties": {
+          "app": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/IosItem"
+                },
+                {
+                  "$ref": "#/components/schemas/AndroidItem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "PublicKey": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{87}$",
+        "description": "A P-256 public key: the uncompressed point 0x04‖x‖y, base64url without padding."
+      },
+      "Domain": {
+        "type": "string",
+        "maxLength": 253,
+        "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+        "description": "A public host name: lower case, IDNA A-labels, no port, no trailing dot. Not an address, not under a private-use last label (localhost, local, internal, lan, home, arpa, test, example, invalid, onion), not the relay's own zone."
+      },
+      "Invite": {
+        "type": "string",
+        "pattern": "^invite1\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{86}$",
+        "description": "`invite1.<base64url(payload)>.<base64url(signature)>`, as the owner's mint printed it. The payload is canonical `{ app, domain?, expires, issuedAt, key, kid, nonce, v: 1 }`, signed with the owner's key over `push-apn-relay/v1/invite\\n` + the payload. Not a secret."
+      },
+      "BeginRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "app",
+          "invite",
+          "key"
+        ],
+        "properties": {
+          "app": {
+            "$ref": "#/components/schemas/AppId"
+          },
+          "invite": {
+            "$ref": "#/components/schemas/Invite"
+          },
+          "key": {
+            "$ref": "#/components/schemas/PublicKey"
+          },
+          "domain": {
+            "$ref": "#/components/schemas/Domain"
+          }
+        }
+      },
+      "Begun": {
+        "type": "object",
+        "required": [
+          "ok",
+          "challenge",
+          "expiresAt"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "challenge": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "description": "32 random bytes the proof and the domain's answer must both cover."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "description": "When the registration stops waiting, in milliseconds since the epoch."
+          }
+        }
+      },
+      "VerifyRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "challenge",
+          "ts",
+          "proof"
+        ],
+        "properties": {
+          "challenge": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "ts": {
+            "type": "integer",
+            "description": "Milliseconds since the epoch."
+          },
+          "proof": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{86}$",
+            "description": "The new key's signature over the registration."
+          }
+        }
+      },
+      "Registered": {
+        "type": "object",
+        "required": [
+          "ok",
+          "sender"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "sender": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{22}$",
+            "description": "The sender id every signed request names."
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "Forgotten": {
+        "type": "object",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "PushReply": {
+        "type": "object",
+        "required": [
+          "ok",
+          "sent",
+          "dead"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "sent": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Items the provider accepted."
+          },
+          "dead": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Token"
+            },
+            "description": "Tokens the provider says will never be delivered to again (APNs 410, BadDeviceToken, Unregistered, ExpiredToken; FCM 404, UNREGISTERED). The sender should forget them. An item neither sent nor dead failed for another reason and may be retried."
+          }
+        }
+      },
+      "Status": {
+        "type": "object",
+        "required": [
+          "ok",
+          "invites",
+          "senders",
+          "v1",
+          "countedAt"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "invites": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{16}$",
+            "description": "The kid of the owner key invites are checked against, or null: invites are off and every registration is refused."
+          },
+          "senders": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "v1",
+                  "v2"
+                ],
+                "properties": {
+                  "v1": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "v2": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            ],
+            "description": "How many senders of each version the last sweep counted; null until a sweep has counted."
+          },
+          "v1": {
+            "type": "object",
+            "required": [
+              "until",
+              "lastUsedDay"
+            ],
+            "properties": {
+              "until": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "description": "The latest day any app's v1 closes, or null when no app has a date."
+              },
+              "lastUsedDay": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+                "description": "The last UTC day any v1 call was admitted, or null for none since it was first counted."
+              }
+            }
+          },
+          "countedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "When the counts were made, in milliseconds since the epoch."
+          }
+        }
+      },
+      "ErrorCode": {
+        "enum": [
+          "invalid_json",
+          "invalid_request",
+          "unauthorised",
+          "unknown_app",
+          "app_mismatch",
+          "registration_closed",
+          "app_has_no_apns",
+          "app_has_no_fcm",
+          "too_large",
+          "not_found",
+          "method_not_allowed",
+          "failed",
+          "invites_not_configured",
+          "invite_invalid",
+          "invite_expired",
+          "invite_wrong_app",
+          "invite_wrong_key",
+          "invite_wrong_domain",
+          "invite_used",
+          "challenge_unknown",
+          "proof_invalid",
+          "domain_check_failed",
+          "stale",
+          "replayed",
+          "revoked",
+          "version_retired"
+        ]
+      },
+      "ErrorReply": {
+        "type": "object",
+        "required": [
+          "ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "text"
+            ],
+            "properties": {
+              "code": {
+                "$ref": "#/components/schemas/ErrorCode"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "DomainCheckFailed": {
+        "type": "object",
+        "required": [
+          "ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "reason",
+              "text"
+            ],
+            "properties": {
+              "code": {
+                "const": "domain_check_failed"
+              },
+              "reason": {
+                "enum": [
+                  "private_address",
+                  "unresolvable",
+                  "redirect",
+                  "status",
+                  "too_large",
+                  "timeout",
+                  "mismatch",
+                  "tls"
+                ]
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "LimitedReply": {
+        "type": "object",
+        "required": [
+          "ok",
+          "limited",
+          "limit",
+          "resetAt",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "limited": {
+            "const": true
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The cap that would have been passed, per hour."
+          },
+          "resetAt": {
+            "type": "integer",
+            "description": "When it resets, in milliseconds since the epoch."
+          },
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "text"
+            ],
+            "properties": {
+              "code": {
+                "const": "limited"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

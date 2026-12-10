@@ -2,8 +2,9 @@
 // its Durable Object on SQLite storage, its HTTPS entrypoint, and its
 // `Sender` entrypoint reached through a real service binding whose props
 // name the sender, from a second Worker playing the central coordinator.
-// Apple and Google are a stand-in for the Worker's outbound fetch, so nothing
-// leaves this machine and no credential is real.
+// Apple, Google, the DNS-over-HTTPS resolver and the sender's own host are a
+// stand-in for the Worker's outbound fetch, so nothing leaves this machine and
+// no credential is real.
 //
 //   npm test -- test/workerd.test.js
 //
@@ -20,9 +21,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 
-import { credentials } from './support/relay.mjs';
+import { canonical } from '../src/signing.js';
+import { credentials, keyPair, mint, proof, signRequest } from './support/relay.mjs';
 
-test('in workerd, a sender registers and delivers over HTTPS, the coordinator delivers through the binding, and a cap holds under concurrency', async (t) => {
+const HOST = 'push.consultinc.group';
+const DOMAIN = 'fleet.example.org';
+
+test('in workerd, an invited sender registers with its domain checked and delivers signed, the coordinator delivers through the binding, and a replay and a cap hold under concurrency', async (t) => {
   const out = mkdtempSync(join(tmpdir(), 'push-apn-relay-'));
   t.after(() => rmSync(out, { recursive: true, force: true }));
   // `--dry-run` builds the bundle and contacts no account.
@@ -34,6 +39,9 @@ test('in workerd, a sender registers and delivers over HTTPS, the coordinator de
 
   /** @type {Array<{ host: string, path: string, topic: string|null, body: any }>} */
   const reached = [];
+  const owner = await keyPair();
+  /** The key each pending challenge's host shows. @type {Map<string, string>} */
+  const keyFor = new Map();
   const mf = new Miniflare(convertV4MiniflareOptions({
     workers: [
       {
@@ -43,10 +51,18 @@ test('in workerd, a sender registers and delivers over HTTPS, the coordinator de
         modulesRoot: out,
         compatibilityDate: '2026-01-15',
         durableObjects: { RELAY: { className: 'RelayState', useSQLite: true } },
-        bindings: credentials(),
+        bindings: credentials({ RELAY_INVITE_KEY: owner.public }),
         outboundService: async (/** @type {Request} */ request) => {
           const url = new URL(request.url);
           if (url.hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'ya29.stand-in', expires_in: 3600 });
+          if (url.hostname === 'cloudflare-dns.com') {
+            return Response.json({ Status: 0, Answer: url.searchParams.get('type') === 'A' ? [{ name: DOMAIN, type: 1, TTL: 60, data: '93.184.215.14' }] : [] });
+          }
+          if (url.hostname === DOMAIN) {
+            // The sender's coordinator, answering the challenge with its key.
+            const challenge = url.pathname.split('/').at(-1);
+            return new Response(canonical({ challenge, key: keyFor.get(String(challenge)), v: 1 }), { headers: { 'content-type': 'application/json' } });
+          }
           const body = await request.json();
           reached.push({ host: url.hostname, path: url.pathname, topic: request.headers.get('apns-topic'), body });
           if (url.pathname.endsWith('/gone')) return Response.json({ reason: 'Unregistered' }, { status: 410 });
@@ -70,15 +86,26 @@ test('in workerd, a sender registers and delivers over HTTPS, the coordinator de
   t.after(() => mf.dispose());
 
   const ios = (/** @type {string} */ token) => ({ platform: 'ios', token, apns: { headers: { 'apns-push-type': 'alert', 'apns-priority': '10' }, payload: { aps: { alert: 'x', 'mutable-content': 1 }, e: 'sealed' } } });
-  const made = await mf.dispatchFetch('https://push.consultinc.group/v1/senders', { method: 'POST', body: JSON.stringify({ app: 'fleetwright' }) });
-  assert.equal(made.status, 201);
-  const { sender, secret } = /** @type {any} */ (await made.json());
-
-  const pushed = await mf.dispatchFetch('https://push.consultinc.group/v1/push', {
+  const post = (/** @type {string} */ path, /** @type {unknown} */ body) => mf.dispatchFetch(`https://${HOST}${path}`, { method: 'POST', body: JSON.stringify(body) });
+  /** A sender, registered as a coordinator does it: invited, begun, its domain checked, proved. */
+  const registered = async () => {
+    const key = await keyPair();
+    const { invite } = await mint(owner, { key: key.public, domain: DOMAIN });
+    const begun = /** @type {any} */ (await (await post('/v2/senders', { app: 'fleetwright', invite, key: key.public, domain: DOMAIN })).json());
+    keyFor.set(begun.challenge, key.public);
+    const done = await post('/v2/senders/verify', await proof(key, { app: 'fleetwright', challenge: begun.challenge, domain: DOMAIN, invite, host: HOST }));
+    assert.equal(done.status, 201, await done.clone().text());
+    return { sender: /** @type {string} */ ((/** @type {any} */ (await done.json())).sender), key };
+  };
+  /** @param {{ sender: string, key: { privateKey: CryptoKey } }} who @param {string} body @param {string} [nonce] */
+  const signedPush = async (who, body, nonce) => mf.dispatchFetch(`https://${HOST}/v2/push`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${sender}.${secret}` },
-    body: JSON.stringify({ app: 'fleetwright', items: [ios('abc123'), ios('gone'), { platform: 'android', token: 'fcm-1', fcm: { message: { data: { e: 'sealed' } } } }] }),
+    headers: { authorization: await signRequest(who, 'POST', '/v2/push', body, { host: HOST, ...(nonce ? { nonce } : {}) }) },
+    body,
   });
+
+  const sender = await registered();
+  const pushed = await signedPush(sender, JSON.stringify({ app: 'fleetwright', items: [ios('abc123'), ios('gone'), { platform: 'android', token: 'fcm-1', fcm: { message: { data: { e: 'sealed' } } } }] }));
   assert.deepEqual(await pushed.json(), { ok: true, sent: 2, dead: ['gone'] });
   assert.equal(reached.find((r) => r.path === '/3/device/abc123')?.topic, 'network.thetech.fleetwright');
   assert.equal(reached.find((r) => r.host === 'fcm.googleapis.com')?.body.message.token, 'fcm-1');
@@ -93,16 +120,21 @@ test('in workerd, a sender registers and delivers over HTTPS, the coordinator de
   assert.equal(unlisted.error?.code, 'unauthorised');
   assert.equal(reached.filter((r) => r.path === '/3/device/def456').length, 1);
 
-  // THE CAP IS EXACT under concurrency, in the runtime whose input gate is
-  // what makes it so (state.js, "One call, no interleaving"): ten pages of a
-  // hundred, all at once, against a cap of 600, and exactly six are admitted.
-  const racer = /** @type {any} */ (await (await mf.dispatchFetch('https://push.consultinc.group/v1/senders', { method: 'POST', body: JSON.stringify({ app: 'fleetwright' }) })).json());
+  // ONE REQUEST IS DELIVERED ONCE under concurrency, in the runtime whose
+  // input gate makes the nonce check and the caps one step (state.js, "Why a
+  // count is exact"): ten copies of one signed request, all at once, and
+  // exactly one is admitted.
+  const once = JSON.stringify({ app: 'fleetwright', items: [ios('once')] });
+  const header = await signRequest(sender, 'POST', '/v2/push', once, { host: HOST });
+  const copies = await Promise.all(Array.from({ length: 10 }, async () => (await mf.dispatchFetch(`https://${HOST}/v2/push`, { method: 'POST', headers: { authorization: header }, body: once })).status));
+  assert.deepEqual(copies.sort(), [200, 401, 401, 401, 401, 401, 401, 401, 401, 401]);
+  assert.equal(reached.filter((r) => r.path === '/3/device/once').length, 1);
+
+  // THE CAP IS EXACT under concurrency: ten different pages of a hundred,
+  // all at once, against a cap of 600, and exactly six are admitted.
+  const racer = await registered();
   const page = JSON.stringify({ app: 'fleetwright', items: Array.from({ length: 100 }, (_, i) => ({ platform: 'android', token: `race-${i}`, fcm: { message: {} } })) });
-  const statuses = await Promise.all(Array.from({ length: 10 }, async () => (await mf.dispatchFetch('https://push.consultinc.group/v1/push', {
-    method: 'POST',
-    headers: { authorization: `Bearer ${racer.sender}.${racer.secret}` },
-    body: page,
-  })).status));
+  const statuses = await Promise.all(Array.from({ length: 10 }, async () => (await signedPush(racer, page)).status));
   assert.deepEqual(statuses.sort(), [200, 200, 200, 200, 200, 200, 429, 429, 429, 429]);
   assert.equal(reached.filter((r) => r.body?.message?.token?.startsWith('race-')).length, 600);
 });

@@ -21,13 +21,25 @@
 
 import registry from '../apps.json' with { type: 'json' };
 import { parseServiceAccount } from './fcm.js';
+import { keyOf } from './signing.js';
 
 /**
  * @typedef {object} App
  * @property {string} id
  * @property {{ bundle: string, apnsEnvironment: 'production'|'development' }|null} ios
  * @property {{ package: string }|null} android
- * @property {'open'|'invite'} senders  `open`: anybody may register a sender (capped); `invite`: nobody may in v1
+ * @property {'open'|'invite'|'invite+domain'} senders  who may register an HTTPS sender.
+ *   `open`: anybody, through v1 only (capped), and nobody through v2.
+ *   `invite`: through v2 only, with an owner's invite for the sender's key.
+ *   `invite+domain`: the same, and the invite names a host that must show the
+ *   key (domain.js). Either way every v2 request is signed. No app keeps
+ *   `open`: it is here for the v1 code that still reads it.
+ * @property {string|null} v1Until  a UTC day, `YYYY-MM-DD`. From the start of
+ *   that day this app's v1 senders are answered `410 version_retired`, and the
+ *   next sweep deletes them (state.js). null: no date set.
+ * @property {readonly string[]} revokedKeys  v2 sender keys, 87 characters each,
+ *   that the relay refuses from the deploy that lists them: how the owner
+ *   revokes a sender without any admin route
  * @property {Record<string, { push: number, activity: number }>} bindingSenders
  *   senders that call through a service binding, by the name the caller's
  *   `[services.props]` gives, with their hourly caps
@@ -37,6 +49,7 @@ const ID_RE = /^[a-z][a-z0-9-]{1,30}$/;
 /** Reverse-DNS, as Apple and Google both require of a bundle id or package. */
 const REVERSE_DNS_RE = /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/;
 const BINDING_SENDER_RE = /^[a-z][a-z0-9-]{1,62}$/;
+const DAY_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 
 /**
  * apps.json, checked. A malformed entry stops the Worker loading rather than
@@ -60,7 +73,15 @@ export function loadApps(raw) {
     }
     if (a.android != null && !REVERSE_DNS_RE.test(a.android.package ?? '')) throw new Error(`${where}: android is { package }`);
     if (a.ios == null && a.android == null) throw new Error(`${where}: an app is on iOS, Android or both`);
-    if (a.senders !== 'open' && a.senders !== 'invite') throw new Error(`${where}: senders is open or invite`);
+    if (!['open', 'invite', 'invite+domain'].includes(a.senders)) throw new Error(`${where}: senders is open, invite or invite+domain`);
+    // A DAY THAT IS A DAY: 2027-02-30 would parse as 2 March and close v1
+    // two days later than the commit said.
+    const day = typeof a.v1Until === 'string' && DAY_RE.test(a.v1Until) ? Date.parse(`${a.v1Until}T00:00:00Z`) : NaN;
+    if (a.v1Until != null && (Number.isNaN(day) || new Date(day).toISOString().slice(0, 10) !== a.v1Until)) {
+      throw new Error(`${where}: v1Until is a day, YYYY-MM-DD`);
+    }
+    const revokedKeys = a.revokedKeys ?? [];
+    if (!Array.isArray(revokedKeys) || !revokedKeys.every((k) => keyOf(k))) throw new Error(`${where}: revokedKeys is a list of 87-character public keys`);
     const bindingSenders = a.bindingSenders ?? {};
     for (const [name, caps] of Object.entries(bindingSenders)) {
       if (!BINDING_SENDER_RE.test(name)) throw new Error(`${where}: binding sender ${name} is not a plain name`);
@@ -78,6 +99,8 @@ export function loadApps(raw) {
       ios: a.ios == null ? null : Object.freeze({ bundle: a.ios.bundle, apnsEnvironment: a.ios.apnsEnvironment }),
       android: a.android == null ? null : Object.freeze({ package: a.android.package }),
       senders: a.senders,
+      v1Until: a.v1Until ?? null,
+      revokedKeys: Object.freeze([...revokedKeys]),
       bindingSenders: Object.freeze({ ...bindingSenders }),
     }));
   }
@@ -86,6 +109,16 @@ export function loadApps(raw) {
 
 /** The registered apps, from the committed apps.json. */
 export const APPS = loadApps(registry);
+
+/**
+ * Whether this app's v1 senders are retired at `now`: from the start, in UTC,
+ * of its `v1Until` day.
+ *
+ * @param {App} app @param {number} now
+ */
+export function v1Retired(app, now) {
+  return app.v1Until !== null && now >= Date.parse(`${app.v1Until}T00:00:00Z`);
+}
 
 /** The prefix of an app's secret names: `fleetwright` → `FLEETWRIGHT`. @param {string} id */
 export function secretPrefix(id) {

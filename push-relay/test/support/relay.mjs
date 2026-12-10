@@ -1,13 +1,31 @@
 // What the tests run the relay in: the real Worker, the real `Sender`
 // entrypoint and the real `RelayState` object, over storage that lives in a
-// Map, with Apple, Google and Google's token endpoint played by a stand-in
-// put where `fetch` is. Nothing here reaches a network.
+// Map, with Apple, Google, Google's token endpoint, the DNS-over-HTTPS
+// resolver and the senders' own hosts played by a stand-in put where `fetch`
+// is. Nothing here reaches a network.
+
+import assert from 'node:assert/strict';
 
 import worker from '../../src/worker.js';
-import { RelayState } from '../../src/state.js';
+import { APPS, loadApps } from '../../src/apps.js';
+import { mintInvite } from '../../src/invites.js';
+import { canonical, kidOf, publicOf, randomB64url, relaySigningInput, sha256Hex, signP256 } from '../../src/signing.js';
+import { RelayState, register as registerV1 } from '../../src/state.js';
 import { Sender } from '../../src/sender.js';
+import { contractsByPath } from '../../scripts/contract.mjs';
 
 export const ORIGIN = 'https://push.test';
+export const HOST = 'push.test';
+
+/**
+ * A moment while v1 is open for fleetwright: the tests of v1 behaviour run at
+ * it, so they do not start failing on the day v1 closes.
+ */
+export const V1_OPEN = Date.UTC(2026, 11, 10, 12);
+assert.ok(APPS.get('fleetwright')?.v1Until == null || V1_OPEN < Date.parse(`${APPS.get('fleetwright')?.v1Until}T00:00:00Z`),
+  'fleetwright\'s v1Until is before the moment the v1 tests run at: move V1_OPEN, or retire those tests with v1');
+
+const contractFor = contractsByPath();
 
 /**
  * Durable Object storage as RelayState uses it: values copied in and out, as
@@ -103,22 +121,71 @@ export function relay(secrets = credentials()) {
       broken = true;
     },
     /**
+     * A call to the Worker. EVERY v2 ANSWER IS HELD TO contract/v2.json here,
+     * whatever the test is about, so no v2 reply can leave the contract
+     * without some test failing.
+     *
      * @param {string} method @param {string} path @param {unknown} [body]
-     * @param {{ bearer?: string, headers?: Record<string, string>, raw?: BodyInit }} [opts]
+     * @param {{ bearer?: string, headers?: Record<string, string>, raw?: BodyInit, origin?: string }} [opts]
      */
-    async call(method, path, body, { bearer, headers = {}, raw } = {}) {
-      const res = await worker.fetch(new Request(`${ORIGIN}${path}`, {
+    async call(method, path, body, { bearer, headers = {}, raw, origin = ORIGIN } = {}) {
+      const res = await worker.fetch(new Request(`${origin}${path}`, {
         method,
         headers: { ...(body === undefined && raw === undefined ? {} : { 'content-type': 'application/json' }), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...headers },
         ...(raw !== undefined ? { body: raw, ...(raw instanceof ReadableStream ? { duplex: 'half' } : {}) } : body === undefined ? {} : { body: JSON.stringify(body) }),
       }), env);
-      return { status: res.status, headers: res.headers, body: /** @type {any} */ (await res.json()) };
+      const got = { status: res.status, headers: res.headers, body: /** @type {any} */ (await res.json()) };
+      const route = new URL(`${origin}${path}`).pathname;
+      if (route.startsWith('/v2/') && route !== '/v2/contract.json' && res.status !== 404 && res.status !== 405) {
+        const v = contractFor(route);
+        const validate = v.reply(route, method, res.status);
+        assert.ok(validate(got.body), `${method} ${route} ${res.status} is not v2's contract: ${v.errors(validate)}`);
+      }
+      return got;
     },
-    /** A sender, registered as anybody would. @returns {Promise<{ sender: string, secret: string, bearer: string }>} */
+    /**
+     * A v1 sender, AS ONE ALREADY EXISTS: written into the shared object as
+     * v1 registration or the import made them before v2. v1 registration is
+     * closed for every app the committed apps.json has.
+     *
+     * @returns {Promise<{ sender: string, secret: string, bearer: string }>}
+     */
     async register(app = 'fleetwright') {
-      const made = await this.call('POST', '/v1/senders', { app });
-      if (made.status !== 201) throw new Error(`registering failed: ${JSON.stringify(made.body)}`);
-      return { sender: made.body.sender, secret: made.body.secret, bearer: `${made.body.sender}.${made.body.secret}` };
+      const made = /** @type {any} */ (await registerV1(/** @type {any} */ (storage), app, Date.now()));
+      if (!made.ok) throw new Error(`making a v1 sender failed: ${JSON.stringify(made)}`);
+      return { sender: made.sender, secret: made.secret, bearer: `${made.sender}.${made.secret}` };
+    },
+    /**
+     * A v2 sender, registered as a coordinator does it: an invite from
+     * `owner` for a new key, begun, proved, and for an `invite+domain` app
+     * checked at `domain`, which `seen` (withProviders) is told to answer.
+     *
+     * @param {Awaited<ReturnType<typeof keyPair>>} owner
+     * @param {any} seen @param {{ app?: string, domain?: string }} [opts]
+     */
+    async registerV2(owner, seen, { app = 'fleetwright', domain = 'fleet.example.org' } = {}) {
+      const key = await keyPair();
+      const policy = APPS.get(app)?.senders;
+      const { invite } = await mint(owner, { app, key: key.public, ...(policy === 'invite+domain' ? { domain } : {}) });
+      const begun = await this.call('POST', '/v2/senders', { app, invite, key: key.public, ...(policy === 'invite+domain' ? { domain } : {}) });
+      assert.equal(begun.status, 202, JSON.stringify(begun.body));
+      if (policy === 'invite+domain') serveKey(seen, domain, begun.body.challenge, key.public);
+      const done = await this.call('POST', '/v2/senders/verify', await proof(key, { app, challenge: begun.body.challenge, domain: policy === 'invite+domain' ? domain : undefined, invite }));
+      assert.equal(done.status, 201, JSON.stringify(done.body));
+      return { sender: /** @type {string} */ (done.body.sender), key };
+    },
+    /**
+     * A signed v2 call, as a sender makes one. `tamper` changes the request
+     * after it is signed, as somebody in between would.
+     *
+     * @param {{ sender: string, key: { privateKey: CryptoKey } }} who
+     * @param {string} method @param {string} path @param {unknown} [body]
+     * @param {{ ts?: number, nonce?: string, host?: string, origin?: string, bytes?: string, signature?: string }} [opts]
+     */
+    async signed(who, method, path, body, opts = {}) {
+      const header = await signRequest(who, method, path, opts.bytes ?? (body === undefined ? '' : JSON.stringify(body)), opts);
+      const raw = opts.bytes ?? (body === undefined ? undefined : JSON.stringify(body));
+      return this.call(method, path, undefined, { headers: { authorization: header, ...(raw === undefined ? {} : { 'content-type': 'application/json' }) }, ...(raw === undefined ? {} : { raw }), origin: opts.origin });
     },
     /** The binding entrypoint, as a Worker whose props name `sender` reaches it. @param {unknown} props */
     binding(props = { sender: 'fltwrt-central' }) {
@@ -128,18 +195,42 @@ export function relay(secrets = credentials()) {
 }
 
 /**
+ * What the stand-ins were sent, and what they answer.
+ *
+ * @typedef {{ apns: any[], fcm: any[], exchanges: number, refuseExchange: boolean,
+ *   answers: Map<string, { status?: number, body?: unknown, drop?: boolean }>,
+ *   dns: Map<string, string[]>, hosts: Map<string, (init: RequestInit) => Response|Promise<Response>>,
+ *   fetched: Array<{ url: string, init: RequestInit }> }} Seen
+ */
+
+/**
  * Apple, Google and Google's token endpoint, standing where `fetch` is for
  * the length of `run`. Each records what it was sent; each answers 200
  * unless `answers` names the token, in which case it answers that, or drops
  * the connection for `{ drop: true }`. Google's token endpoint refuses while
- * `refuseExchange` is set.
+ * `refuseExchange` is set. The resolver answers from `dns`, and a sender's
+ * host from `hosts` (404 for a path it does not have), recording each
+ * request in `fetched`.
  *
  * @template T
- * @param {(p: { apns: any[], fcm: any[], exchanges: number, refuseExchange: boolean, answers: Map<string, { status?: number, body?: unknown, drop?: boolean }> }) => Promise<T>} run
+ * @param {(p: Seen) => Promise<T>} run
  * @returns {Promise<T>}
  */
 export async function withProviders(run) {
-  const seen = { apns: /** @type {any[]} */ ([]), fcm: /** @type {any[]} */ ([]), exchanges: 0, refuseExchange: false, answers: new Map() };
+  /** @type {Seen} */
+  const seen = {
+    apns: /** @type {any[]} */ ([]),
+    fcm: /** @type {any[]} */ ([]),
+    exchanges: 0,
+    refuseExchange: false,
+    answers: new Map(),
+    /** The resolver's A and AAAA answers, by name. */
+    dns: /** @type {Map<string, string[]>} */ (new Map()),
+    /** Senders' hosts: `<host><path>` to what it answers. */
+    hosts: /** @type {Map<string, (init: RequestInit) => Response|Promise<Response>>} */ (new Map()),
+    /** Every request to a sender's host, with its options. */
+    fetched: /** @type {Array<{ url: string, init: RequestInit }>} */ ([]),
+  };
   const real = globalThis.fetch;
   globalThis.fetch = /** @type {any} */ (async (/** @type {string|URL|Request} */ input, /** @type {RequestInit} */ init = {}) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
@@ -158,6 +249,17 @@ export async function withProviders(run) {
       const token = decodeURIComponent(url.pathname.replace(/^\/3\/device\//, ''));
       seen.apns.push({ url: url.toString(), host: url.hostname, path: url.pathname, token, headers: { ...(/** @type {any} */ (init.headers)) }, body });
       return answer(token);
+    }
+    if (url.origin === 'https://cloudflare-dns.com' && url.pathname === '/dns-query') {
+      const addresses = seen.dns.get(String(url.searchParams.get('name'))) ?? [];
+      const type = url.searchParams.get('type') === 'AAAA' ? 28 : 1;
+      const Answer = addresses.filter((a) => a.includes(':') === (type === 28)).map((data) => ({ name: url.searchParams.get('name'), type, TTL: 60, data }));
+      return Response.json({ Status: 0, Answer });
+    }
+    const served = seen.hosts.get(`${url.host}${url.pathname}`);
+    if (served || seen.dns.has(url.hostname)) {
+      seen.fetched.push({ url: url.toString(), init });
+      return served ? served(init) : new Response('not here', { status: 404 });
     }
     if (url.origin === 'https://fcm.googleapis.com') {
       const sent = JSON.parse(body);
@@ -211,4 +313,86 @@ export function activityItem(token) {
 /** An Android data-only item. @param {string} token */
 export function androidItem(token) {
   return { platform: 'android', token, fcm: { message: { data: { e: 'sealed-envelope' }, android: { priority: 'HIGH', ttl: '3600s' } } } };
+}
+
+/** A P-256 key pair, with its public key in the 87-character form and its kid. */
+export async function keyPair() {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const pub = publicOf(await crypto.subtle.exportKey('jwk', pair.publicKey));
+  return { privateKey: pair.privateKey, public: pub, kid: /** @type {string} */ (await kidOf(pub)) };
+}
+
+/**
+ * An invite from `owner`, as the mint signs one, issued now and good for 7
+ * days unless said otherwise.
+ *
+ * @param {Awaited<ReturnType<typeof keyPair>>} owner
+ * @param {{ app?: string, domain?: string, key: string, days?: number, now?: number }} what
+ */
+export async function mint(owner, { app = 'fleetwright', domain, key, days = 7, now = Date.now() }) {
+  return mintInvite({ app, ...(domain === undefined ? {} : { domain }), key, days, now }, owner.privateKey, owner.public);
+}
+
+/**
+ * An invite signed over exactly the payload given, with nothing checked: for
+ * the invites the mint refuses to make (31 days, issued in the future), or
+ * whose bytes are not canonical.
+ *
+ * @param {Awaited<ReturnType<typeof keyPair>>} owner @param {Record<string, unknown>} payload
+ * @param {string} [bytes] the payload's bytes on the wire, when they are not its canonical JSON
+ */
+export async function forgeInvite(owner, payload, bytes = canonical(payload)) {
+  const signature = await signP256(owner.privateKey, relaySigningInput('invite', payload));
+  return `invite1.${Buffer.from(bytes).toString('base64url')}.${signature}`;
+}
+
+/**
+ * The body of POST /v2/senders/verify: the key's proof over the registration.
+ *
+ * @param {{ privateKey: CryptoKey, public: string }} key
+ * @param {{ app: string, challenge: string, domain?: string, invite: string, host?: string, ts?: number }} what
+ */
+export async function proof(key, { app, challenge, domain, invite, host = HOST, ts = Date.now() }) {
+  const nonce = JSON.parse(Buffer.from(invite.split('.')[1], 'base64url').toString()).nonce;
+  const text = relaySigningInput('register', { app, challenge, domain, host, invite: nonce, key: key.public, ts });
+  return { challenge, ts, proof: await signP256(key.privateKey, text) };
+}
+
+/**
+ * The `Authorization: Signed …` header for a request, as a sender builds it.
+ *
+ * @param {{ sender: string, key: { privateKey: CryptoKey } }} who
+ * @param {string} method @param {string} path @param {string} bytes the body as sent
+ * @param {{ ts?: number, nonce?: string, host?: string, signature?: string }} [opts]
+ */
+export async function signRequest(who, method, path, bytes, { ts = Date.now(), nonce = randomB64url(16), host = HOST, signature } = {}) {
+  const body = await sha256Hex(new TextEncoder().encode(bytes));
+  const text = relaySigningInput('request', { body, host, method, nonce, path, sender: who.sender, ts });
+  return `Signed ${who.sender}.${ts}.${nonce}.${signature ?? await signP256(who.key.privateKey, text)}`;
+}
+
+/**
+ * Has the stand-in host at `domain` answer the relay's check for this
+ * challenge with the right document, from a public address.
+ *
+ * @param {any} seen @param {string} domain @param {string} challenge @param {string} key
+ */
+export function serveKey(seen, domain, challenge, key) {
+  if (!seen.dns.has(domain)) seen.dns.set(domain, ['93.184.215.14']);
+  seen.hosts.set(`${domain}/.well-known/push-apn-relay/${challenge}`, () => new Response(canonical({ challenge, key, v: 1 }), { status: 200, headers: { 'content-type': 'application/json' } }));
+}
+
+/**
+ * An app put into the registry for the length of a test, checked as
+ * apps.json is, and the one it replaced put back after: for the policies the
+ * committed apps.json has no app of, and for a revoked key.
+ *
+ * @param {import('node:test').TestContext} t @param {Record<string, unknown>} entry
+ */
+export function withApp(t, entry) {
+  const app = /** @type {any} */ (loadApps({ apps: [entry] }).get(String(entry.id)));
+  const was = APPS.get(app.id);
+  APPS.set(app.id, app);
+  t.after(() => (was ? APPS.set(app.id, was) : APPS.delete(app.id)));
+  return app;
 }

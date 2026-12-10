@@ -1,6 +1,7 @@
-// The command a sender's operator runs once: it registers, prints the three
-// values to set and nothing else of the relay's answer, and forgets with the
-// secret read from the environment, never from an argument.
+// The v1 command a sender's operator ran once: it registers (for an `open`
+// app, which none is any more) and prints the three values to set and
+// nothing else of the relay's answer, and forgets with the secret read from
+// the environment, never from an argument.
 //
 //   npm test -- test/cli.test.js
 //
@@ -14,7 +15,7 @@ import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 
 import worker from '../src/worker.js';
-import { relay } from './support/relay.mjs';
+import { V1_OPEN, relay } from './support/relay.mjs';
 
 const run = promisify(execFile);
 const BIN = new URL('../bin/push-apn-relay.mjs', import.meta.url).pathname;
@@ -36,14 +37,14 @@ async function serve(t) {
   return { r, origin: `http://127.0.0.1:${port}` };
 }
 
-test('register prints what to set, and forget, given those, leaves nothing behind', async (t) => {
+test('register says why the relay refused it, and forget, given an existing sender\'s values, leaves nothing behind', async (t) => {
+  // v1 registration is closed: a sender now needs an owner's invite (v2).
+  // Forgetting an existing v1 sender is still this command's job until v1Until.
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const { r, origin } = await serve(t);
-  const made = await run(process.execPath, [BIN, 'sender', 'register', '--relay', origin, '--app', 'fleetwright']);
-  const values = Object.fromEntries(made.stdout.split('\n').filter((l) => /^PUSH_RELAY_[A-Z]+=/.test(l)).map((l) => l.split('=')));
-  assert.deepEqual(Object.keys(values), ['PUSH_RELAY_URL', 'PUSH_RELAY_SENDER', 'PUSH_RELAY_SECRET']);
-  assert.equal(values.PUSH_RELAY_URL, origin);
-  assert.ok(r.storage.rows.has(`s:${values.PUSH_RELAY_SENDER}`));
-
+  await assert.rejects(run(process.execPath, [BIN, 'sender', 'register', '--relay', origin, '--app', 'fleetwright']), /did not register this sender \(403\): This app does not take new senders here/);
+  const made = await r.register();
+  const values = { PUSH_RELAY_SENDER: made.sender, PUSH_RELAY_SECRET: made.secret };
   const gone = await run(process.execPath, [BIN, 'sender', 'forget', '--relay', origin], { env: { ...process.env, ...values } });
   assert.match(gone.stdout, /Forgotten/);
   assert.ok(![...r.storage.rows.keys()].some((k) => k.startsWith('s:')), 'the sender is still kept');

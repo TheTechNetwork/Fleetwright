@@ -1,7 +1,8 @@
-// contract/v1.json as validators: the request schema of each operation, the
-// reply schema of each answer, and the binding's. Shared by the contract
+// contract/v1.json and contract/v2.json as validators: the request schema of
+// each operation, the reply schema of each answer, and the binding's (which
+// is v1's: the binding is not versioned by path). Shared by the contract
 // checks (scripts/check-contract.mjs, scripts/check-fixtures.mjs) and the
-// tests, so all three read the contract the same way.
+// tests, so all three read the contracts the same way.
 //
 // JSON Schema 2020-12, which is what OpenAPI 3.1 schemas are.
 
@@ -9,10 +10,18 @@ import { readFileSync } from 'node:fs';
 import { Ajv2020 } from 'ajv/dist/2020.js';
 
 export const CONTRACT_PATH = new URL('../contract/v1.json', import.meta.url);
+export const CONTRACT_V2_PATH = new URL('../contract/v2.json', import.meta.url);
 
-/** @returns {any} */
-export function loadContract() {
-  return JSON.parse(readFileSync(CONTRACT_PATH, 'utf8'));
+/** @param {URL} [path] @returns {any} */
+export function loadContract(path = CONTRACT_PATH) {
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+/** The validators of the contract a request path belongs to: `/v2/…` is v2's, anything else v1's. */
+export function contractsByPath() {
+  const v1 = contractValidators();
+  const v2 = contractValidators(loadContract(CONTRACT_V2_PATH));
+  return /** @param {string} path */ (path) => (String(path).startsWith('/v2/') ? v2 : v1);
 }
 
 /**
@@ -59,10 +68,12 @@ export function contractValidators(contract = loadContract()) {
       if (!ref) throw new Error(`the contract's ${status} for ${method} ${path} names no schema`);
       return schema(ref);
     },
-    /** The binding's push: its request and its reply. */
-    binding: {
-      request: schema('#/x-bindings/Sender/push/request'),
-      reply: schema('#/x-bindings/Sender/push/reply'),
+    /** The binding's push: its request and its reply. Only v1 describes it. */
+    get binding() {
+      return {
+        request: schema('#/x-bindings/Sender/push/request'),
+        reply: schema('#/x-bindings/Sender/push/reply'),
+      };
     },
     /** @param {import('ajv').ValidateFunction} validate */
     errors(validate) {

@@ -76,3 +76,23 @@ export const SWEEP_EVERY = 3600_000;
  * and the text says it is the app's ceiling, not the sender's cap.
  */
 export const APP_CEILING = Object.freeze({ push: 12000, activity: 24000 });
+
+/**
+ * How far a signed request's `ts`, or a registration proof's, may be from the
+ * relay's clock: five minutes, Fleetwright's skew allowance for anything it
+ * signs (DELEGATION_SKEW_MS). Senders run on Workers or workerd, whose clocks
+ * are synchronised. It is also how long a request's nonce is remembered: one
+ * older than this is refused as stale before its nonce is looked at.
+ */
+export const SIGNED_SKEW = 5 * 60_000;
+
+/**
+ * Nonces remembered per sender. The caps allow a few hundred calls in five
+ * minutes; a sender that makes more signed calls than this in that time is
+ * told `429 limited` (cap `replay`), because a nonce the relay forgot would be
+ * a request somebody could send again.
+ */
+export const REPLAY_MAX = 1024;
+
+/** How long a registration waits for its proof (and its domain check) after its challenge is issued. */
+export const PENDING_FOR = 10 * 60_000;

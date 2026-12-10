@@ -1,5 +1,6 @@
 // The promise everything else rests on (TERMS.md): after any of it, the
-// relay holds a hash per sender and a counter per window, and nothing about
+// relay holds a public key (v2) or a hash (v1) per sender, a counter per
+// window, and the few rows registration and signing need, and nothing about
 // any notification; no log line carries a token, a payload or who sent it;
 // and what is kept does not outlive its use.
 //
@@ -8,14 +9,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { IDLE, SWEEP_PAGE, WINDOW } from '../src/limits.js';
-import { activityItem, androidItem, capturingConsole, iosItem, relay, withProviders } from './support/relay.mjs';
+import { IDLE, PENDING_FOR, SIGNED_SKEW, SWEEP_PAGE, WINDOW } from '../src/limits.js';
+import { activityItem, androidItem, capturingConsole, credentials, iosItem, keyPair, mint, relay, withProviders } from './support/relay.mjs';
+
+/** Every row the relay may keep, by its key (TERMS.md). */
+const KEPT = /^(s:[A-Za-z0-9_-]{22}|n:(push|activity|register):[A-Za-z0-9_-]+(:[A-Za-z0-9_-]+)?|i:[A-Za-z0-9_-]{22}|p:[A-Za-z0-9_-]{43}|r:[A-Za-z0-9_-]{22}|stats|v1used|sweep)$/;
 
 const NOON = Date.UTC(2026, 11, 10, 12, 0, 0);
 
-test('after a run, storage holds senders, counters and the sweep row, and no log line names a token or a payload', async (t) => {
+test('after a run, storage holds only senders, counters and the rows registration and signing need, and no log line names a token, a payload or a domain', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOON });
-  const r = relay();
+  const owner = await keyPair();
+  const r = relay(credentials({ RELAY_INVITE_KEY: owner.public }));
   const words = ['ios-token-31f2', 'droid-token-77aa', 'activity-token-0c0c', 'gone-token-dd01', 'sealed-envelope', 'Something needs you', 'tenant-bbb'];
   const { lines } = await capturingConsole(() => withProviders(async (seen) => {
     seen.answers.set('gone-token-dd01', { status: 410, body: { reason: 'Unregistered' } });
@@ -28,39 +33,84 @@ test('after a run, storage holds senders, counters and the sweep row, and no log
     seen.answers.set('ios-token-31f2', { drop: true });
     await r.call('POST', '/v1/push', { app: 'fleetwright', items: [iosItem('ios-token-31f2')] }, { bearer: a.bearer });
     words.push(a.sender, a.secret);
+    // A v2 sender, registered with its domain checked, and sending signed.
+    seen.answers.delete('ios-token-31f2');
+    const b = await r.registerV2(owner, seen, { domain: 'fleet-31f2.example.org' });
+    assert.equal((await r.signed(b, 'POST', '/v2/push', { app: 'fleetwright', scope: 'tenant-bbb', items })).status, 200);
+    words.push(b.sender, 'fleet-31f2.example.org');
+    // And one pending, so its row is in the run too.
+    const c = await keyPair();
+    const { invite } = await mint(owner, { key: c.public, domain: 'fleet-31f2.example.org' });
+    assert.equal((await r.call('POST', '/v2/senders', { app: 'fleetwright', invite, key: c.public, domain: 'fleet-31f2.example.org' })).status, 202);
   }));
   assert.ok(lines.length > 0, 'nothing was logged, so this proved nothing about what is logged');
   for (const line of lines) {
     assert.match(line, /^relay: [a-z-]+ (refused one \((\d{3}|no status)\)|delivery failed)$/, line);
     for (const w of words) assert.ok(!line.includes(w), `${w} in the log: ${line}`);
   }
-  for (const key of r.storage.rows.keys()) assert.match(key, /^(s:[A-Za-z0-9_-]{22}|n:(push|activity|register):[A-Za-z0-9_-]+(:[A-Za-z0-9_-]+)?|sweep)$/, key);
-  const kept = JSON.stringify([...r.storage.rows]);
-  for (const w of words.slice(0, 6)) assert.ok(!kept.includes(w), `${w} is kept`);
-  const [, senderRow] = [...r.storage.rows].find(([k]) => k.startsWith('s:')) ?? [];
-  assert.deepEqual(Object.keys(senderRow).sort(), ['app', 'made', 'secret', 'used']);
+  for (const key of r.storage.rows.keys()) assert.match(key, KEPT, key);
+  for (const prefix of ['i:', 'p:', 'r:']) assert.ok([...r.storage.rows.keys()].some((k) => k.startsWith(prefix)), `the run made no ${prefix} row, so it proved nothing about one`);
+  // The domain is held while a registration is pending, and nowhere else.
+  const kept = JSON.stringify([...r.storage.rows].filter(([k]) => !k.startsWith('p:')));
+  for (const w of [...words.slice(0, 6), 'fleet-31f2.example.org']) assert.ok(!kept.includes(w), `${w} is kept`);
+  const senders = [...r.storage.rows].filter(([k]) => k.startsWith('s:')).map(([, row]) => Object.keys(row).sort());
+  assert.deepEqual(senders.sort(), [['app', 'key', 'made', 'used', 'v'], ['app', 'made', 'secret', 'used']], 'a v2 sender is its public key and nothing secret; a v1 sender its hash');
+});
+
+test('a used invite is kept until it would have expired, a registration for ten minutes, and a nonce for five, and then the alarm sweeps them', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOON });
+  const owner = await keyPair();
+  const r = relay(credentials({ RELAY_INVITE_KEY: owner.public }));
+  const shared = /** @type {any} */ (r.objects.get('relay')?.object);
+  const rows = (/** @type {string} */ prefix) => [...r.storage.rows.keys()].filter((k) => k.startsWith(prefix));
+  await withProviders(async (seen) => {
+    const a = await r.registerV2(owner, seen);
+    assert.equal((await r.signed(a, 'POST', '/v2/push', { app: 'fleetwright', items: [iosItem('t')] })).status, 200);
+    const key = await keyPair();
+    const { invite } = await mint(owner, { key: key.public, domain: 'fleet.example.org' });
+    assert.equal((await r.call('POST', '/v2/senders', { app: 'fleetwright', invite, key: key.public, domain: 'fleet.example.org' })).status, 202);
+    assert.equal(rows('p:').length, 1);
+    assert.equal(rows('r:').length, 1);
+    assert.equal(rows('i:').length, 1);
+
+    t.mock.timers.setTime(NOON + SIGNED_SKEW + 1);
+    await shared.alarm();
+    assert.deepEqual(rows('r:'), [], 'a nonce outlived the five minutes a request is good for');
+    assert.equal(rows('p:').length, 1, 'a pending registration was swept inside its ten minutes');
+
+    t.mock.timers.setTime(NOON + PENDING_FOR);
+    await shared.alarm();
+    assert.deepEqual(rows('p:'), [], 'a registration outlived its ten minutes');
+    assert.equal(rows('i:').length, 1, 'a used invite was forgotten before it expired, so it could be used again');
+
+    // The first sender's invite was minted at NOON for the default 7 days.
+    t.mock.timers.setTime(NOON + 7 * 24 * 3600_000);
+    await shared.alarm();
+    assert.deepEqual(rows('i:'), [], 'a used invite outlived its expiry');
+  });
 });
 
 test('a sender unused for 180 days is forgotten by the object\'s own alarm, with no traffic needed, and one in use is not', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: NOON });
-  const r = relay();
-  const idle = await r.register();
-  const busy = await r.register();
-  const shared = /** @type {any} */ (r.objects.get('relay')?.object);
-  // Any call to the object leaves its sweep scheduled.
-  assert.ok(Number(await r.storage.getAlarm()) > NOON, 'no alarm is scheduled');
-  await withProviders(async () => {
-    for (const s of [idle, busy]) await r.call('POST', '/v1/push', { app: 'fleetwright', scope: 'x', items: [iosItem('t')] }, { bearer: s.bearer });
+  const owner = await keyPair();
+  const r = relay(credentials({ RELAY_INVITE_KEY: owner.public }));
+  await withProviders(async (seen) => {
+    const idle = await r.registerV2(owner, seen);
+    const busy = await r.registerV2(owner, seen);
+    const shared = /** @type {any} */ (r.objects.get('relay')?.object);
+    // Any call to the object leaves its sweep scheduled.
+    assert.ok(Number(await r.storage.getAlarm()) > NOON, 'no alarm is scheduled');
+    for (const s of [idle, busy]) assert.equal((await r.signed(s, 'POST', '/v2/push', { app: 'fleetwright', scope: 'x', items: [iosItem('t')] })).status, 200);
     // One keeps sending and one goes quiet, until the quiet one is past IDLE.
     t.mock.timers.setTime(NOON + IDLE - 24 * 3600_000);
-    assert.equal((await r.call('POST', '/v1/push', { app: 'fleetwright', items: [iosItem('t')] }, { bearer: busy.bearer })).status, 200);
+    assert.equal((await r.signed(busy, 'POST', '/v2/push', { app: 'fleetwright', items: [iosItem('t')] })).status, 200);
+    t.mock.timers.setTime(NOON + IDLE + 24 * 3600_000);
+    // Nobody registers and nobody sends: only the alarm runs.
+    await shared.alarm();
+    assert.equal(r.storage.rows.has(`s:${idle.sender}`), false, 'a sender idle past IDLE is still kept');
+    assert.equal(r.storage.rows.has(`s:${busy.sender}`), true, 'a sender in use was forgotten');
+    assert.ok(Number(await r.storage.getAlarm()) > NOON + IDLE + 24 * 3600_000, 'the alarm did not schedule the next sweep');
   });
-  t.mock.timers.setTime(NOON + IDLE + 24 * 3600_000);
-  // Nobody registers and nobody sends: only the alarm runs.
-  await shared.alarm();
-  assert.equal(r.storage.rows.has(`s:${idle.sender}`), false, 'a sender idle past IDLE is still kept');
-  assert.equal(r.storage.rows.has(`s:${busy.sender}`), true, 'a sender in use was forgotten');
-  assert.ok(Number(await r.storage.getAlarm()) > NOON + IDLE + 24 * 3600_000, 'the alarm did not schedule the next sweep');
 });
 
 test('counters whose hour has passed are deleted by the alarm, with no traffic after them', async (t) => {

@@ -8,12 +8,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { activityItem, androidItem, credentials, iosItem, keys, relay, withProviders } from './support/relay.mjs';
+import { activityItem, androidItem, credentials, iosItem, keys, relay, withProviders, V1_OPEN } from './support/relay.mjs';
 
 /** A service account nothing has exchanged yet, so a test sees its own exchanges. @param {string} who */
 const freshAccount = (who) => JSON.stringify({ client_email: `${who}@project.iam.gserviceaccount.com`, private_key: keys.fcm.pem, project_id: 'fleetwright-test' });
 
-test('APNs is sent the topic from apps.json, the sender\'s headers, its payload as it was, and a provider token that verifies', async () => {
+test('APNs is sent the topic from apps.json, the sender\'s headers, its payload as it was, and a provider token that verifies', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   // A key id no other test uses, so the provider token is not already cached
   // in this isolate whichever test ran first, and the one-token assertion
   // below sees this call's deliveries start together on a cold cache.
@@ -42,7 +44,9 @@ test('APNs is sent the topic from apps.json, the sender\'s headers, its payload 
   });
 });
 
-test('FCM is sent the sender\'s message with the token the relay was given, after one exchange for the whole call', async () => {
+test('FCM is sent the sender\'s message with the token the relay was given, after one exchange for the whole call', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const r = relay(credentials({ FLEETWRIGHT_FCM_SERVICE_ACCOUNT: freshAccount('one-exchange') }));
   const { bearer } = await r.register();
   await withProviders(async (seen) => {
@@ -56,7 +60,9 @@ test('FCM is sent the sender\'s message with the token the relay was given, afte
   });
 });
 
-test('what a provider says is gone comes back as dead, and what it refused for another reason does not', async () => {
+test('what a provider says is gone comes back as dead, and what it refused for another reason does not', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const r = relay();
   const { bearer } = await r.register();
   await withProviders(async (seen) => {
@@ -80,7 +86,9 @@ test('what a provider says is gone comes back as dead, and what it refused for a
   });
 });
 
-test('one device\'s failure costs that device, not the page behind it', async () => {
+test('one device\'s failure costs that device, not the page behind it', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const r = relay(credentials({ FLEETWRIGHT_FCM_SERVICE_ACCOUNT: freshAccount('refused') }));
   const { bearer } = await r.register();
   await withProviders(async (seen) => {
@@ -97,7 +105,9 @@ test('one device\'s failure costs that device, not the page behind it', async ()
   });
 });
 
-test('a token is one path segment at Apple, whatever a sender hands over', async () => {
+test('a token is one path segment at Apple, whatever a sender hands over', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   // Fleetwright #351: interpolated, `zz/../<token>` became another phone's
   // address once the URL was serialised.
   const victim = '9b1f3c7e5a2d4806'.repeat(4);
@@ -110,7 +120,9 @@ test('a token is one path segment at Apple, whatever a sender hands over', async
   });
 });
 
-test('an app with no credentials for a platform refuses that platform\'s items before counting them', async () => {
+test('an app with no credentials for a platform refuses that platform\'s items before counting them', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const noApple = relay(credentials({ FLEETWRIGHT_APNS_KEY: '' }));
   const a = await noApple.register();
   const before = new Map(noApple.storage.rows);
@@ -124,7 +136,9 @@ test('an app with no credentials for a platform refuses that platform\'s items b
   assert.equal((await noGoogle.call('POST', '/v1/push', { app: 'fleetwright', items: [androidItem('t')] }, { bearer: b.bearer })).body.error.code, 'app_has_no_fcm');
 });
 
-test('a service account is taken as JSON or as base64 of it', async () => {
+test('a service account is taken as JSON or as base64 of it', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const r = relay(credentials({ FLEETWRIGHT_FCM_SERVICE_ACCOUNT: Buffer.from(freshAccount('base64')).toString('base64') }));
   const { bearer } = await r.register();
   await withProviders(async () => {

@@ -7,10 +7,22 @@
 //
 // WHAT IS KEPT, which is the whole design (TERMS.md):
 //
-//   s:<sender>     a registered sender: the app it sends for, a SHA-256 of its
-//                  secret, when it was made and the day it was last used. No
-//                  person, no email, no address: nothing here is linked to
-//                  anybody. Forgotten after IDLE unused.
+//   s:<sender>     a registered sender: the app it sends for, when it was made
+//                  and the day it was last used, and how it is proved. A v2
+//                  sender (`v: 2`) is its PUBLIC key and nothing secret; a v1
+//                  sender is a SHA-256 of its secret, until its app's v1Until.
+//                  No person, no email, no address, no domain: nothing here is
+//                  linked to anybody. Forgotten after IDLE unused.
+//   p:<challenge>  a registration waiting for its proof: the app, the key, the
+//                  domain the invite named, the invite's nonce and expiry.
+//                  PENDING_FOR, then swept. The only place a domain is held.
+//   i:<nonce>      an invite that has been used, until it would have expired,
+//                  so it is used once.
+//   r:<sender>     the nonces of a v2 sender's signed requests of the last
+//                  SIGNED_SKEW, and their times. Overwritten, never appended.
+//   stats, v1used  how many v1 and v2 senders the last sweep counted, and the
+//                  last UTC day any v1 call was admitted: GET /v2/status, so
+//                  the owner can tell when v1 can close. Overwritten.
 //   n:<kind>:<sender>[:<scope>], n:<kind>:app:<app>
 //                  a counter for the current window, per sender, per scope,
 //                  and for all of an app's HTTPS senders together. Overwritten
@@ -40,7 +52,9 @@
 // `authorise`, `touch`, `forget`, `sweep`, `count`).
 
 import { DurableObject } from 'cloudflare:workers';
-import { APP_CEILING, IDLE, LIMITS, SWEEP_EVERY, SWEEP_PAGE, TOUCH_EVERY, WINDOW } from './limits.js';
+import { APPS, v1Retired } from './apps.js';
+import { APP_CEILING, IDLE, LIMITS, PENDING_FOR, REPLAY_MAX, SIGNED_SKEW, SWEEP_EVERY, SWEEP_PAGE, TOUCH_EVERY, WINDOW } from './limits.js';
+import { randomB64url, verifyP256 } from './signing.js';
 
 /**
  * Durable Object storage, as far as this uses it.
@@ -53,18 +67,29 @@ import { APP_CEILING, IDLE, LIMITS, SWEEP_EVERY, SWEEP_PAGE, TOUCH_EVERY, WINDOW
  */
 
 /**
- * Who is asking to spend. `secret` is a registered sender over HTTPS, proved
- * here against its hash; `binding` is a sender the Worker already identified
- * from the binding's props and found in apps.json, with the caps listed there.
+ * Who is asking to spend. `secret` is a v1 sender over HTTPS, proved here
+ * against its hash; `signed` is a v2 sender over HTTPS, proved here by its
+ * signature over `text`, which the Worker built from the request
+ * (worker.js, `signedCaller`); `binding` is a sender the Worker already
+ * identified from the binding's props and found in apps.json, with the caps
+ * listed there.
  *
+ * @typedef {{ kind: 'signed', sender: string, ts: number, nonce: string, signature: string, text: string }} Signed
  * @typedef {{ kind: 'secret', sender: string, secret: string }
+ *   | Signed
  *   | { kind: 'binding', sender: string, caps: { push: number, activity: number } }} Auth
  */
 
 /**
  * @typedef {{ ok: true }
- *   | { ok: false, code: 'unauthorised'|'app_mismatch' }
- *   | { ok: false, code: 'limited', kind: 'push'|'activity'|'register', cap: 'sender'|'scope'|'app'|'everybody', limit: number, resetAt: number }} Verdict
+ *   | { ok: false, code: 'unauthorised'|'app_mismatch'|'stale'|'revoked'|'replayed' }
+ *   | { ok: false, code: 'limited', kind: 'push'|'activity'|'register', cap: 'sender'|'scope'|'app'|'everybody'|'replay', limit: number, resetAt: number }} Verdict
+ */
+
+/**
+ * A registration waiting for its proof.
+ *
+ * @typedef {{ app: string, key: string, domain?: string, invite: string, inviteExpires: number, expires: number }} Pending
  */
 
 /** What a sender id and its secret look like: 16 and 32 random bytes, base64url. Fleetwright's fleets have the same shape, so they import as they are. */
@@ -88,7 +113,38 @@ export class RelayState extends DurableObject {
   /** @param {string} sender @param {string} secret */
   async forget(sender, secret) {
     await this.#scheduled();
-    return forget(storeOf(this.ctx.storage), sender, secret);
+    return forget(storeOf(this.ctx.storage), sender, secret, Date.now());
+  }
+
+  /** @param {Signed} auth */
+  async forgetSigned(auth) {
+    await this.#scheduled();
+    return forgetSigned(storeOf(this.ctx.storage), auth, Date.now());
+  }
+
+  /** @param {Omit<Pending, 'expires'>} row */
+  async begin(row) {
+    await this.#scheduled();
+    return begin(storeOf(this.ctx.storage), row, Date.now());
+  }
+
+  /** @param {string} challenge */
+  async pending(challenge) {
+    await this.#scheduled();
+    return pending(storeOf(this.ctx.storage), challenge, Date.now());
+  }
+
+  /** @param {string} challenge */
+  async enrol(challenge) {
+    await this.#scheduled();
+    return enrol(storeOf(this.ctx.storage), challenge, Date.now());
+  }
+
+  /** What GET /v2/status shows: the last sweep's counts and the last day v1 was used. */
+  async status() {
+    await this.#scheduled();
+    const store = storeOf(this.ctx.storage);
+    return { stats: (await store.get('stats')) ?? null, v1used: (await store.get('v1used')) ?? null };
   }
 
   /** @param {string} app @param {Array<{ id: string, secret: string, made?: number, used?: number }>} rows */
@@ -174,6 +230,18 @@ export async function admit(store, { auth, app, scope, push, activity }, now) {
     // holds; Apple refuses the topic too, but FCM has no such check.
     if (record.app !== app) return { ok: false, code: 'app_mismatch' };
     await touch(store, auth.sender, record, now);
+  } else if (auth.kind === 'signed') {
+    const record = await store.get(`s:${auth.sender}`);
+    if (record?.v !== 2) return { ok: false, code: 'unauthorised' };
+    if (record.app !== app) return { ok: false, code: 'app_mismatch' };
+    const refused = await signedRefusal(record, auth, now);
+    if (refused) return refused;
+    // FROM HERE TO THE LAST WRITE, NOTHING BUT STORAGE IS AWAITED (above,
+    // "Why a count is exact"): the nonce and the caps are one step, so ten
+    // copies of one request admit exactly one.
+    const replay = await remember(store, auth, now);
+    if (replay) return replay;
+    await touch(store, auth.sender, record, now);
   } else {
     caps = auth.caps;
   }
@@ -189,25 +257,158 @@ export async function admit(store, { auth, app, scope, push, activity }, now) {
     // together, counted in the same step, so many registrations are not many
     // caps. `app` cannot be a sender here: a registered sender's id is 22
     // characters, and binding senders count in objects of their own.
-    if (auth.kind === 'secret') spends.push({ key: `n:${kind}:app:${app}`, kind, cap: 'app', max: APP_CEILING[kind], n });
+    if (auth.kind !== 'binding') spends.push({ key: `n:${kind}:app:${app}`, kind, cap: 'app', max: APP_CEILING[kind], n });
   }
   const over = await spend(store, spends, now);
   // Only an admitted call sweeps: a refused one writes nothing, so a sender
-  // looping over its cap costs the shared object reads and no writes.
+  // looping over its cap costs the shared object reads and no writes (a
+  // signed one has written its nonce, which is the point of it).
   if (over) return over;
+  // THE LAST DAY v1 WAS USED, for the owner deciding when v1 can close
+  // (GET /v2/status). A day, overwritten at most once a day.
+  if (auth.kind === 'secret') {
+    const day = new Date(now).toISOString().slice(0, 10);
+    if ((await store.get('v1used')) !== day) await store.put('v1used', day);
+  }
   await sweepCounters(store, now);
   return { ok: true };
 }
 
 /**
- * A sender and every counter it has, gone, when its secret is proved.
+ * Why a v2 sender's signed request is refused before anything is counted, or
+ * null: too far from now, a key the app has revoked, or a signature that does
+ * not verify. The verify awaits WebCrypto, so another call may run while it
+ * does; that is harmless, as hashing a secret is in `proven`, because nothing
+ * has been counted or remembered yet. A request refused here records nothing,
+ * so a forger cannot use up a genuine sender's nonces.
  *
- * @param {Store} store @param {string} sender @param {string} secret
+ * @param {any} record the sender's row, `v: 2` @param {Signed} auth @param {number} now
+ * @returns {Promise<Verdict|null>}
  */
-export async function forget(store, sender, secret) {
-  if (!(await proven(store, sender, secret))) return false;
+async function signedRefusal(record, auth, now) {
+  if (!Number.isSafeInteger(auth.ts) || Math.abs(now - auth.ts) > SIGNED_SKEW) return { ok: false, code: 'stale' };
+  if (APPS.get(record.app)?.revokedKeys.includes(record.key)) return { ok: false, code: 'revoked' };
+  if (!(await verifyP256(record.key, auth.signature, auth.text))) return { ok: false, code: 'unauthorised' };
+  return null;
+}
+
+/**
+ * The request's nonce, remembered, or why it cannot be: it was seen already
+ * (`replayed`), or the sender has more nonces in the window than are kept.
+ * Remembered BEFORE the caps are asked, so a request a cap refuses cannot be
+ * sent again once the hour turns. Entries older than SIGNED_SKEW are dropped
+ * on the way: a request that old is refused as stale before this is reached.
+ *
+ * @param {Store} store @param {Signed} auth @param {number} now
+ * @returns {Promise<Verdict|null>}
+ */
+async function remember(store, auth, now) {
+  const key = `r:${auth.sender}`;
+  /** @type {Record<string, number>} */
+  const was = (await store.get(key)) ?? {};
+  if (Object.hasOwn(was, auth.nonce)) return { ok: false, code: 'replayed' };
+  /** @type {Record<string, number>} */
+  const kept = {};
+  for (const [nonce, ts] of Object.entries(was)) if (Number(ts) + SIGNED_SKEW >= now) kept[nonce] = Number(ts);
+  if (Object.keys(kept).length >= REPLAY_MAX) {
+    const resetAt = Math.min(...Object.values(kept)) + SIGNED_SKEW;
+    return { ok: false, code: 'limited', kind: 'push', cap: 'replay', limit: REPLAY_MAX, resetAt };
+  }
+  kept[auth.nonce] = auth.ts;
+  await store.put(key, kept);
+  return null;
+}
+
+/**
+ * A v2 sender and every counter it has, gone, when its signed request
+ * proves it. The request's nonce is checked like any other, so a captured
+ * DELETE cannot be replayed against a sender registered again later.
+ *
+ * @param {Store} store @param {Signed} auth @param {number} now
+ * @returns {Promise<Verdict>}
+ */
+export async function forgetSigned(store, auth, now) {
+  const record = await store.get(`s:${auth.sender}`);
+  if (record?.v !== 2) return { ok: false, code: 'unauthorised' };
+  const refused = await signedRefusal(record, auth, now);
+  if (refused) return refused;
+  const replay = await remember(store, auth, now);
+  if (replay) return replay;
+  await remove(store, auth.sender);
+  return { ok: true };
+}
+
+/**
+ * A registration started: the owner's invite has been checked by the Worker
+ * (relay.js, `beginSender`), and here it is checked unused, the registration
+ * cap is spent, and a challenge is issued that the sender's proof (and, for an
+ * `invite+domain` app, the domain's answer) must cover. The invite is NOT
+ * marked used yet: that is `enrol`, so a failed domain check does not burn it.
+ *
+ * @param {Store} store @param {Omit<Pending, 'expires'>} row @param {number} now
+ * @returns {Promise<{ ok: true, challenge: string, expiresAt: number } | { ok: false, code: 'invite_used' } | Verdict>}
+ */
+export async function begin(store, row, now) {
+  if (await store.get(`i:${row.invite}`)) return { ok: false, code: 'invite_used' };
+  const over = await spend(store, [{ key: 'n:register:all', kind: 'register', cap: 'everybody', max: LIMITS.register.max, n: 1 }], now);
+  if (over) return over;
+  await sweepSenders(store, now);
+  await sweepCounters(store, now);
+  const challenge = randomB64url(32);
+  const expires = now + PENDING_FOR;
+  /** @type {Pending} */
+  const kept = { app: row.app, key: row.key, ...(row.domain === undefined ? {} : { domain: row.domain }), invite: row.invite, inviteExpires: row.inviteExpires, expires };
+  await store.put(`p:${challenge}`, kept);
+  return { ok: true, challenge, expiresAt: expires };
+}
+
+/**
+ * The registration waiting on this challenge, or null when there is none or
+ * it has expired.
+ *
+ * @param {Store} store @param {string} challenge @param {number} now
+ * @returns {Promise<Pending|null>}
+ */
+export async function pending(store, challenge, now) {
+  const row = await store.get(`p:${challenge}`);
+  return row && now < row.expires ? row : null;
+}
+
+/**
+ * The registration finished, IN ONE STORAGE-ONLY STEP: the challenge still
+ * pending, the invite still unused, then the invite marked used, the sender
+ * written and the challenge deleted. Two proofs racing for one invite (two
+ * challenges begun from it) make one sender. The Worker has already checked
+ * the proof and the domain; this only commits.
+ *
+ * @param {Store} store @param {string} challenge @param {number} now
+ * @returns {Promise<{ ok: true, sender: string } | { ok: false, code: 'challenge_unknown'|'invite_used' }>}
+ */
+export async function enrol(store, challenge, now) {
+  const row = await pending(store, challenge, now);
+  if (!row) return { ok: false, code: 'challenge_unknown' };
+  if (await store.get(`i:${row.invite}`)) return { ok: false, code: 'invite_used' };
+  await store.put(`i:${row.invite}`, { expires: row.inviteExpires });
+  const sender = randomB64url(16);
+  await store.put(`s:${sender}`, { v: 2, app: row.app, key: row.key, made: now, used: now });
+  await store.delete(`p:${challenge}`);
+  return { ok: true, sender };
+}
+
+/**
+ * A v1 sender and every counter it has, gone, when its secret is proved.
+ * After its app's v1Until it is `retired` instead, and the sweep deletes it.
+ *
+ * @param {Store} store @param {string} sender @param {string} secret @param {number} now
+ * @returns {Promise<'forgotten'|'unauthorised'|'retired'>}
+ */
+export async function forget(store, sender, secret, now) {
+  const record = await proven(store, sender, secret);
+  if (!record) return 'unauthorised';
+  const app = APPS.get(record.app);
+  if (app && v1Retired(app, now)) return 'retired';
   await remove(store, sender);
-  return true;
+  return 'forgotten';
 }
 
 /**
@@ -265,6 +466,7 @@ async function touch(store, sender, record, now) {
 /** @param {Store} store @param {string} sender */
 async function remove(store, sender) {
   await store.delete(`s:${sender}`);
+  await store.delete(`r:${sender}`);
   for (const kind of ['push', 'activity']) {
     await store.delete(`n:${kind}:${sender}`);
     // Its scopes' counters too: listed until none are left, a page at a time.
@@ -314,7 +516,7 @@ async function sweepSenders(store, now) {
   const cursor = (await store.get('sweep')) ?? {};
   const page = await store.list({ prefix: 's:', ...(cursor.s ? { startAfter: cursor.s } : {}), limit: SWEEP_PAGE });
   for (const [key, row] of page) {
-    if (now - (row?.used ?? row?.made ?? 0) > IDLE) await remove(store, key.slice(2));
+    if (senderGone(row, now)) await remove(store, key.slice(2));
   }
   // A short page is the end of the senders: the next pass starts again.
   await moveCursor(store, 's', page.size < SWEEP_PAGE ? undefined : [...page.keys()].at(-1));
@@ -338,25 +540,47 @@ async function sweepCounters(store, now) {
 }
 
 /**
- * Every idle sender and every counter whose window has passed, all of the
- * object, a page at a time: the alarm's sweep.
+ * Whether a sender row is to be forgotten: unused for IDLE, or a v1 sender
+ * whose app's v1 is retired, which takes its secret's hash with it.
+ *
+ * @param {any} row @param {number} now
+ */
+function senderGone(row, now) {
+  if (now - (row?.used ?? row?.made ?? 0) > IDLE) return true;
+  const app = row?.v === 2 ? undefined : APPS.get(row?.app);
+  return app !== undefined && v1Retired(app, now);
+}
+
+/**
+ * Every row of the object whose time is up, a page at a time: the alarm's
+ * sweep. Idle and retired senders, counters whose window has passed, used
+ * invites past their expiry, registrations past theirs, and nonces older than
+ * SIGNED_SKEW. Then the senders left are counted, v1 and v2, for
+ * GET /v2/status: two numbers and a time, overwritten.
  *
  * @param {Store} store @param {number} now
  */
 async function sweepAll(store, now) {
-  for (const prefix of ['s:', 'n:']) {
+  const counted = { v1: 0, v2: 0 };
+  for (const prefix of ['s:', 'n:', 'i:', 'p:', 'r:']) {
     /** @type {string|undefined} */
     let after;
     for (;;) {
       const page = await store.list({ prefix, ...(after ? { startAfter: after } : {}), limit: 128 });
       for (const [key, row] of page) {
-        if (prefix === 's:' && now - (row?.used ?? row?.made ?? 0) > IDLE) await remove(store, key.slice(2));
+        if (prefix === 's:') {
+          if (senderGone(row, now)) await remove(store, key.slice(2));
+          else counted[row?.v === 2 ? 'v2' : 'v1']++;
+        }
         if (prefix === 'n:' && !(now < (Number(row?.window) || 0) + WINDOW)) await store.delete(key);
+        if ((prefix === 'i:' || prefix === 'p:') && !(now < Number(row?.expires))) await store.delete(key);
+        if (prefix === 'r:' && !Object.values(row ?? {}).some((ts) => Number(ts) + SIGNED_SKEW >= now)) await store.delete(key);
       }
       if (page.size < 128) break;
       after = [...page.keys()].at(-1);
     }
   }
+  await store.put('stats', { ...counted, at: now });
 }
 
 /** @param {Store} store @param {'s'|'n'} which @param {string|undefined} at */
