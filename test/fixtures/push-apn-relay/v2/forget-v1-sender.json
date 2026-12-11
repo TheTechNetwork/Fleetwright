@@ -1,0 +1,11 @@
+{
+  "name": "A v1 sender the coordinator held, forgotten once its v2 registration completes.",
+  "transport": "https",
+  "request": {
+    "method": "DELETE",
+    "path": "/v1/senders/self",
+    "headers": {
+      "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS"
+    }
+  }
+}
