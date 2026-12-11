@@ -1,0 +1,40 @@
+{
+  "name": "A notification for one fleet of a coordinator that holds several: the scope is in the body, so the signature covers it.",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v2/push",
+    "headers": {
+      "authorization": "Signed DDDDDDDDDDDDDDDDDDDDDD.1796907660000.NNNNNNNNNNNNNNNNNNNNNN.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+      "content-type": "application/json"
+    },
+    "body": {
+      "app": "fleetwright",
+      "scope": "f1eet0id0of0twenty0x",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "apns": {
+            "headers": {
+              "apns-push-type": "alert",
+              "apns-priority": "10",
+              "apns-expiration": "1796911260"
+            },
+            "payload": {
+              "aps": {
+                "alert": {
+                  "title": "Fleetwright",
+                  "body": "Something needs you. Open to see."
+                },
+                "sound": "default",
+                "mutable-content": 1
+              },
+              "e": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

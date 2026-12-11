@@ -1,0 +1,39 @@
+{
+  "name": "A Live Activity update, signed the same way.",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v2/push",
+    "headers": {
+      "authorization": "Signed DDDDDDDDDDDDDDDDDDDDDD.1796907660000.NNNNNNNNNNNNNNNNNNNNNN.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+      "content-type": "application/json"
+    },
+    "body": {
+      "app": "fleetwright",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "apns": {
+            "headers": {
+              "apns-push-type": "liveactivity",
+              "apns-priority": "5",
+              "apns-expiration": "1796911260"
+            },
+            "payload": {
+              "aps": {
+                "timestamp": 1796907660,
+                "event": "update",
+                "content-state": {
+                  "step": 2,
+                  "of": 5,
+                  "key": "pull"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
