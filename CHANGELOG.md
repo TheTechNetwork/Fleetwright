@@ -16,6 +16,13 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **An admin can take a copy of their whole fleet.** `GET /api/tenant/export`,
+  with an admin's credential, returns every row the coordinator keeps for the
+  fleet as JSON: people, machines, invitations and settings. It leaves out
+  every credential, the hashes they are checked against and any pin still
+  waiting to be typed, and lists each row it left out with the reason. Keep
+  it somewhere other than Cloudflare. Nothing else changes for a phone, a
+  machine or an MCP client.
 - **Signing in is the only way into a fleet, and its first admin is the
   person named for it.** The admin token is gone, and the first person to
   sign in is no longer the admin unless they are the one named. Nothing

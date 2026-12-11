@@ -296,12 +296,15 @@ test('the document names whoever serves it, not whoever wrote it', async () => {
   assert.equal(hits, 1, `openapi.json mentions ${fromWorker} ${hits} times; the replace only fixes the first`);
   assert.equal(SPEC.servers[0].url, fromWorker, 'the constant is not what servers[0] actually says');
 
-  // AND THE ENTRYPOINT EXPORTS NOTHING BUT ITS HANDLER AND ITS DURABLE OBJECT.
+  // AND THE ENTRYPOINT EXPORTS NOTHING BUT ITS HANDLER AND ITS DURABLE OBJECTS.
   // This is the assertion that would have caught the outage above, and it is
   // cheap: a named export added to worker.js for any reason breaks the Worker
-  // at load, in a way nothing short of workerd can see.
+  // at load, in a way nothing short of workerd can see. Two objects: the
+  // fleet, and the directory of fleets a coordinator holding several keeps
+  // (worker/src/tenants-do.js), each a class both wrangler configs declare in
+  // a migration. A third name here is a third class those configs declare.
   const worker = readFileSync(new URL('../worker/src/worker.js', import.meta.url), 'utf8');
   const exported = [...worker.matchAll(/^export\s+(?:const|let|var|function|class)\s+(\w+)/gm)].map((m) => m[1]);
-  assert.deepEqual(exported, ['Fleet'], `worker.js exports ${exported.join(', ')} — workerd reads each as a binding`);
+  assert.deepEqual(exported, ['Fleet', 'Tenants'], `worker.js exports ${exported.join(', ')} — workerd reads each as a binding`);
   assert.match(worker, /^export default /m, 'worker.js has no default export — nothing would handle a request');
 });

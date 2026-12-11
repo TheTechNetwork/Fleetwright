@@ -151,6 +151,29 @@ export function scrubTransaction(event) {
 }
 
 /**
+ * WHICH FLEET A REPORT CAME FROM, on a coordinator that holds several: its
+ * slug, which is the name a person reads, under the tag `fleet`. Never its id
+ * or its origin, which say nothing more and are one more thing in a third
+ * party. Nothing in single mode, whose reports read exactly as before.
+ *
+ * HANDED THE ONE FUNCTION, `Sentry.setTag`, NEVER THE SDK'S NAMESPACE. It
+ * took `Sentry` itself for a while, and a namespace passed as a value is one
+ * the bundler can no longer prune: every export of @sentry/cloudflare came
+ * into the Worker, its Node integrations with them, and those import
+ * node:diagnostics_channel, node:net and more that a Worker under
+ * `nodejs_als` alone does not have. The module failed to load, so the
+ * coordinator did not start, and the bundle check passed because it leaves
+ * every node: import to the runtime (test/worker-runtime-imports.test.js
+ * now asks which ones).
+ *
+ * @param {(key: string, value: string) => void} setTag
+ * @param {string|null|undefined} slug
+ */
+export function tagFleet(setTag, slug) {
+  if (slug) setTag('fleet', slug);
+}
+
+/**
  * The options, from the environment.
  *
  * NO DSN, NO SENTRY. A fresh clone, a contributor's `wrangler dev`, and a

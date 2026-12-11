@@ -14,6 +14,13 @@
 // fleetwright-relay, because the Durable Object namespace with every fleet's
 // registration in it belongs to the script's name.
 //
+// IT HOLDS NO FLEET, and that has not changed. This file used to say there
+// was no shared coordinator and would not be one; since CONTRACT-T there is
+// (the coordinator on fltwrt.com, one Durable Object per invited fleet, and
+// a different Worker with the trust docs/trust.md describes). None of that
+// is here: this Worker still relays a sign-in for coordinators that are not
+// ours and can start nothing on anybody's machine.
+//
 // THE PUSH PATHS, TWO WAYS, ONE SWITCH. A coordinator that registered here
 // posts /relay/v1/push and /relay/v1/activity with its fleet's secret.
 //

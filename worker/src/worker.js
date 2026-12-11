@@ -10,24 +10,154 @@
 //     phone ──https─▶ /api/intent       one round trip, flat JSON
 //
 // Both on one origin, because a host pins exactly one.
+//
+// ONE FLEET, OR ONE PER ADDRESS. A deployment with FLEETWRIGHT_TENANT_DOMAIN
+// unset holds one fleet in one object, as every fork and every coordinator
+// before CONTRACT-T did, and nothing below changes that (single mode). With
+// it set, the Host picks a row in the directory (tenants-do.js) before any
+// route runs, every route included, and that row names the fleet's own
+// object; an address that names no fleet is a plain 404 and reaches nothing
+// (tenant mode, resolveTenant below).
 
 import { Fleet as FleetObject } from './fleet-do.js';
+import { Tenants as TenantsObject, objectOf, rowFor, NOT_ASKED } from './tenants-do.js';
 import { credentialFrom, isClientCredential } from '../../src/fleet/coordinator/credential.js';
 import { PROTOCOL_VERSION } from '../../src/fleet/protocol/intents.js';
 import { isMcpPath } from '../../src/mcp/routes.js';
 import { memberRoutes, isMemberPath, signInClients } from '../../src/fleet/coordinator/member-page.js';
 import * as Sentry from '@sentry/cloudflare';
-import { sentryOptions } from './sentry.js';
+import { sentryOptions, tagFleet } from './sentry.js';
 import { PRIVACY, NOT_FRAMED } from './pages.js';
 import { SPEC_ORIGIN } from '../../src/fleet/coordinator/spec.js';
 import { normaliseOrigin } from '../../src/fleet/coordinator/oauth.js';
-import { overLimit, SINGLE_FLEET } from './limit-key.js';
+import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader } from '../../src/fleet/coordinator/tenants.js';
+import { overLimit, noFleet, mayLookUp, tooManyLookups, SINGLE_FLEET } from './limit-key.js';
 import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
 // THE DURABLE OBJECT REPORTS TOO, and it is where the interesting failures
 // live: the socket handling, the intent routing, the storage. An unhandled
 // throw in here used to be a 500 with a console line nobody was reading.
 export const Fleet = Sentry.instrumentDurableObjectWithSentry(sentryOptions, FleetObject);
+
+// THE DIRECTORY OF FLEETS, the second and last class this entrypoint exports
+// (workerd reads every named export as a binding, and only Durable Object
+// classes may be one; test/openapi.test.js holds the list). Untouched in
+// single mode: nothing asks it anything unless FLEETWRIGHT_TENANT_DOMAIN is set.
+export const Tenants = Sentry.instrumentDurableObjectWithSentry(sentryOptions, TenantsObject);
+
+/**
+ * @typedef {{
+ *   fleet: string,
+ *   slug: string|null,
+ *   origin: string|null,
+ *   header: string|null,
+ *   object: () => DurableObjectStub,
+ * }} FleetRoute
+ *   Which fleet a request is for: `fleet` is the first part of every
+ *   rate-limit key (limit-key.js), `origin` the address every URL handed out
+ *   is built from, `header` what the object is told (null in single mode), and
+ *   `object` a fresh stub for it each time it is called.
+ */
+
+/**
+ * THE ONE OBJECT OF A DEPLOYMENT THAT HOLDS ONE FLEET, and the only place its
+ * name is written as a literal: in tenant mode the same object is reached by
+ * its directory row's `doName`, which is data (FLEETWRIGHT_LEGACY_OBJECT), and
+ * no other object name appears in code (test/tenants.test.js).
+ *
+ * @param {{ FLEET: DurableObjectNamespace }} env
+ * @returns {FleetRoute}
+ */
+function singleFleet(env) {
+  return { fleet: SINGLE_FLEET, slug: null, origin: null, header: null, object: () => env.FLEET.get(env.FLEET.idFromName('fleet')) };
+}
+
+/**
+ * Which fleet this request is for, or the answer to give it instead.
+ *
+ * Run before every route, the unauthenticated ones included: /install hands
+ * out an address, /openapi.json and the MCP metadata name one, and a fleet
+ * that answered them for an address it does not hold would hand out the
+ * wrong fleet's. CONTRACT-T §3.1 is the table, and test/tenants.test.js and
+ * worker/test/tenants.test.js walk it.
+ *
+ * @param {Request} request @param {any} env
+ * @returns {Promise<FleetRoute|Response>}
+ */
+async function resolveTenant(request, env) {
+  const mode = tenantMode(env);
+  if (!mode) return singleFleet(env);
+  if (mode.refusal) {
+    return json({ ok: false, error: { code: 'not_configured' }, text: `This coordinator's fleets are half configured. ${mode.refusal}` }, 503);
+  }
+  const at = fleetAt(new URL(request.url).host, mode);
+  if (!at) return noFleet(request, env);
+  const row = await rowFor(env, at.slug, Date.now(), () => mayLookUp(request, env));
+  if (row === NOT_ASKED) return tooManyLookups();
+  // A suspended or deleted fleet answers what a fleet that never existed
+  // does, from here, until the object enforces suspension itself with words
+  // of its own (CONTRACT-T §6).
+  if (!row || row.status !== 'active') return noFleet(request, env);
+  return { fleet: row.id, slug: row.slug, origin: row.canonicalOrigin, header: fleetHeader(row), object: () => objectOf(env, row) };
+}
+
+/**
+ * THE PUSH RELAY'S PAGES BELONG TO A ONE-FLEET DEPLOYMENT, AND IN TENANT MODE
+ * TO NOBODY.
+ *
+ * push-apn-relay proves a sender's host by reading
+ * `/.well-known/push-apn-relay/<challenge>` there (CONTRACT-T §16.5). On a
+ * deployment holding many fleets that page would be answered by whichever
+ * fleet's object the address picked, so a tenant could prove an address it
+ * shares with everybody, or the legacy one, as its own. So in tenant mode the
+ * path and anything under it is a plain 404, the same words as an address
+ * that names no fleet, answered here before the directory is asked or any
+ * object reached. Central sends through its service binding and needs no
+ * page (§16.10). Single mode, every fork, serves the page as before.
+ *
+ * @param {Request} request @param {any} env
+ */
+function relayPageInTenantMode(request, env) {
+  return tenantMode(env) !== null && /^\/\.well-known\/push-apn-relay(?:\/|$)/.test(new URL(request.url).pathname);
+}
+
+const NOT_A_RELAY_SENDER = () =>
+  new Response('Not found.\n', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
+
+/**
+ * Never cached, whoever asks: Workers' cache key does not include the host,
+ * so a cacheable answer from one fleet's address could be served at
+ * another's (CONTRACT-T §2.1, isolation test 11). Most of these already said
+ * so; this makes it true of every one, an object's 404 and a provider's
+ * callback page included.
+ */
+const NEVER_CACHED = /^\/(?:api\/|oauth\/|host\/|mcp$|install(?:\.sh)?$)/;
+
+/** @param {string} path @param {Response} res */
+function neverCached(path, res) {
+  if (!NEVER_CACHED.test(path) || res.status === 101 || /** @type {any} */ (res).webSocket || res.headers.get('cache-control') === 'no-store') return res;
+  const kept = new Response(res.body, res);
+  kept.headers.set('cache-control', 'no-store');
+  return kept;
+}
+
+/**
+ * The request as its fleet's object is to see it: with the Worker's word on
+ * which fleet it is, and never with a copy of that header from outside, which
+ * is somebody's guess at another fleet's id.
+ *
+ * In single mode nothing is added and a request that brought none goes
+ * through untouched, so turning tenant mode off is a rollback.
+ *
+ * @param {Request} request @param {FleetRoute} fleet
+ */
+function toObject(request, fleet) {
+  if (fleet.header === null && !request.headers.has(FLEET_HEADER)) return request;
+  const headers = new Headers(request.headers);
+  headers.delete(FLEET_HEADER);
+  if (fleet.header !== null) headers.set(FLEET_HEADER, fleet.header);
+  return new Request(request, { headers });
+}
 
 /**
  * Reach the Durable Object, surviving a deploy that lands mid-request.
@@ -73,9 +203,11 @@ export const Fleet = Sentry.instrumentDurableObjectWithSentry(sentryOptions, Fle
  * then the same 503: a deploy takes longer than a request should wait.
  *
  * @param {any} env
- * @param {Request} request
+ * @param {Request} incoming
+ * @param {FleetRoute} fleet which fleet's object, and what it is told about itself
  */
-async function callFleet(env, request) {
+async function callFleet(env, incoming, fleet) {
+  const request = toObject(incoming, fleet);
   const url = new URL(request.url);
   const replayable =
     ((request.method === 'GET' || request.method === 'HEAD') && !MUTATING_SHORTHAND.test(url.pathname)) ||
@@ -86,16 +218,15 @@ async function callFleet(env, request) {
   // otherwise streams straight through.
   const spare = replayable ? request.clone() : null;
 
-  const id = env.FLEET.idFromName('fleet');
   try {
-    return await env.FLEET.get(id).fetch(request);
+    return await fleet.object().fetch(request);
   } catch (e) {
     if (!isObjectReset(e)) throw e;
     if (spare) {
       try {
         // A FRESH STUB, not the old one: the point is to reach the object as
         // rebuilt by the deploy. Storage is durable and unaffected.
-        return await env.FLEET.get(env.FLEET.idFromName('fleet')).fetch(spare);
+        return await fleet.object().fetch(spare);
       } catch (again) {
         // AND THE REPLAY CAN RESET TOO, which is not hypothetical: this is the
         // second error report on this route, and it named this function. The
@@ -149,8 +280,8 @@ function isObjectReset(e) {
 const handler = {
   /**
    * @param {Request} request
-   * @param {{ FLEET: DurableObjectNamespace, FLEETWRIGHT_DOCS_URL?: string, FLEETWRIGHT_INSTALL_URL?: string, FLEETWRIGHT_PUBLIC_ORIGIN?: string, SIGNIN_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> } }} env
-   * @param {string} fleet which fleet the request is for: the first part of every rate-limit key (limit-key.js)
+   * @param {{ FLEET: DurableObjectNamespace, TENANTS?: DurableObjectNamespace, FLEETWRIGHT_DOCS_URL?: string, FLEETWRIGHT_INSTALL_URL?: string, FLEETWRIGHT_PUBLIC_ORIGIN?: string, SIGNIN_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> }, DIRECTORY_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> } }} env
+   * @param {FleetRoute} fleet which fleet the request is for (resolveTenant): its id is the first part of every rate-limit key (limit-key.js), and its origin, when it has one, is the address every URL below is built from
    */
   async fetch(request, env, fleet) {
     const url = new URL(request.url);
@@ -314,7 +445,11 @@ const handler = {
       // coordinator chooses what you run as root" — it could send you
       // anywhere. Serving six lines that fetch the same script is the same
       // authority, spent more usefully.
-      const origin = normaliseOrigin(env.FLEETWRIGHT_PUBLIC_ORIGIN || url.origin);
+      //
+      // A FLEET'S OWN ADDRESS FIRST, in tenant mode: its directory row's, so
+      // a box installed from `bbb.fltwrt.com/install` and one installed from
+      // the legacy host both pin the address that fleet answers on for good.
+      const origin = normaliseOrigin(fleet.origin || env.FLEETWRIGHT_PUBLIC_ORIGIN || url.origin);
       // A HOST HEADER IS THE CLIENT'S TEXT. Without a configured public origin
       // this is whatever was sent, and it is about to be interpolated into a
       // shell script running as root. normaliseOrigin returns scheme://host:port
@@ -365,9 +500,10 @@ curl -fsSL '${target}' | sh
     //
     // Substituted rather than parsed and re-serialised: this is a 40 KB
     // document on a hot path, and the string it replaces is asserted to appear
-    // exactly once by test/openapi.test.js.
+    // exactly once by test/openapi.test.js. In tenant mode it names the
+    // fleet's own address, as /install does.
     if (url.pathname === '/openapi.json') {
-      return new Response(OPENAPI.replace(SPEC_ORIGIN, String(env.FLEETWRIGHT_PUBLIC_ORIGIN || url.origin)), {
+      return new Response(OPENAPI.replace(SPEC_ORIGIN, String(fleet.origin || env.FLEETWRIGHT_PUBLIC_ORIGIN || url.origin)), {
         headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' },
       });
     }
@@ -375,7 +511,7 @@ curl -fsSL '${target}' | sh
     // Apple's notifications carry no credential of ours and cannot — the
     // signature on the JWT is the authentication, checked in the object.
     if (url.pathname === '/apple/notifications' && request.method === 'POST') {
-      return callFleet(env, request);
+      return callFleet(env, request, fleet);
     }
 
     // THE PUSH RELAY'S PAGES, above the credential gate: this coordinator's public
@@ -386,16 +522,14 @@ curl -fsSL '${target}' | sh
     // nothing secret on either. GET only, refused here so a write never
     // reaches the object.
     //
-    // SINGLE MODE ONLY. This base has one fleet per deployment, so the page
-    // is this deployment's own. Tenant mode (Round B, B3) must answer a plain
-    // 404 with `cache-control: no-store` HERE, before tenant resolution, so a
-    // tenant on a shared host can never prove that host as its own: the
-    // branch, and its test, belong to whichever of P3 and B3 lands second.
+    // SINGLE MODE ONLY, and only single mode gets here: in tenant mode the
+    // front door has already answered these paths with a 404, before it asked
+    // which fleet an address is (relayPageInTenantMode).
     if (RELAY_PAGE_RE.test(url.pathname)) {
       if (request.method !== 'GET') {
         return json({ ok: false, error: { code: 'method_not_allowed' }, text: 'This page answers GET.' }, 405, { allow: 'GET' });
       }
-      return callFleet(env, request);
+      return callFleet(env, request, fleet);
     }
 
     // THE OAUTH CALLBACKS, above the credential gate on purpose: the provider
@@ -407,7 +541,7 @@ curl -fsSL '${target}' | sh
     // `/me`, and the flow is finished by POST /api/oauth/finish, below this
     // gate, for the person who started it.
     if (url.pathname === '/oauth/github/callback' || url.pathname === '/oauth/cloudflare/callback' || url.pathname === '/oauth/github/relayed') {
-      return callFleet(env, request);
+      return callFleet(env, request, fleet);
     }
 
     // THE REMOTE MCP ENDPOINT, above the credential gate and necessarily so.
@@ -428,9 +562,9 @@ curl -fsSL '${target}' | sh
       // limited per address before the object, in this fleet's buckets
       // (limit-key.js says which and why). The rest are cheap and carry no
       // secret.
-      const refused = await overLimit(request, env, fleet);
+      const refused = await overLimit(request, env, fleet.fleet);
       if (refused) return refused;
-      return callFleet(env, request);
+      return callFleet(env, request, fleet);
     }
 
     // Refusing to run open is not the same as being misconfigured. A
@@ -499,7 +633,7 @@ curl -fsSL '${target}' | sh
       // phone (CoordinatorCore#holderJoin).
       (request.method === 'POST' && url.pathname === '/api/holder/join')
     ) {
-      return callFleet(env, request);
+      return callFleet(env, request, fleet);
     }
 
     const presented = credentialFrom(request.headers.get('authorization'), url);
@@ -513,9 +647,9 @@ curl -fsSL '${target}' | sh
     // for an anonymous caller — a key-set fetch, a signature verification, and
     // on success a stored client record.
     if (url.pathname === '/api/session' && request.method === 'POST') {
-      const refused = await overLimit(request, env, fleet);
+      const refused = await overLimit(request, env, fleet.fleet);
       if (refused) return refused;
-      return callFleet(env, request);
+      return callFleet(env, request, fleet);
     }
 
     // A CREDENTIAL ISSUED TO SOMEBODY, or nothing. A device's credential and
@@ -531,9 +665,10 @@ curl -fsSL '${target}' | sh
       return json({ ok: false, error: { code: 'unauthorised' } }, 401);
     }
 
-    // One instance, one fleet. A fleet is tens of hosts; sharding would buy
-    // headroom nobody needs at the cost of a consistency problem.
-    return callFleet(env, request);
+    // One object, one fleet. A fleet is tens of hosts; sharding one would buy
+    // headroom nobody needs at the cost of a consistency problem. Several
+    // fleets are several objects, never one object sharded by fleet.
+    return callFleet(env, request, fleet);
   },
 };
 
@@ -590,11 +725,16 @@ const guarded = {
     // is exactly the class that must not be aliased. Hosts still read old
     // names (src/fleet/legacy-names.js); a Worker does not.
     try {
-      // ONE FLEET PER DEPLOYMENT TODAY, named here and nowhere below, so the
-      // routes cannot build a rate-limit key without one (limit-key.js). A
-      // deployment holding several decides which from the request, here,
-      // before anything else runs.
-      return await handler.fetch(request, env, SINGLE_FLEET);
+      // WHICH FLEET, decided here and nowhere below, before any route runs,
+      // so no route can answer for a fleet it was not asked about or build a
+      // rate-limit key without one (limit-key.js). One fleet in single mode;
+      // the directory's row for the Host in tenant mode, or the answer for an
+      // address that names none.
+      if (relayPageInTenantMode(request, env)) return NOT_A_RELAY_SENDER();
+      const fleet = await resolveTenant(request, env);
+      if (fleet instanceof Response) return fleet;
+      tagFleet(Sentry.setTag, fleet.slug);
+      return neverCached(new URL(request.url).pathname, await handler.fetch(request, env, fleet));
     } catch (e) {
       const message = String(/** @type {any} */ (e)?.message || e);
       console.error(`worker: unhandled on ${new URL(request.url).pathname}: ${message}`);

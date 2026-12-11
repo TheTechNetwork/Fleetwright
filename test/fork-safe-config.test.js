@@ -214,6 +214,26 @@ test('the structural half is identical in both, key by key', () => {
   }
 });
 
+test('every Durable Object class the Worker exports is made by a migration, in order, in both configs', () => {
+  // A class exported and bound with no migration that makes it is a deploy
+  // Cloudflare refuses; a migration reordered or renamed after it has been
+  // applied is one it refuses too, on every deployment that already ran it.
+  // So the history is pinned: v1 made the fleet, v2 the directory of fleets
+  // a coordinator holding several keeps (CONTRACT-T §3.2), and the next class
+  // is v3. The structural comparison above holds the two files equal; this
+  // holds what they say.
+  const worker = read('worker/src/worker.js');
+  const exported = [...worker.matchAll(/^export const (\w+) = Sentry\.instrumentDurableObjectWithSentry\(/gm)].map((m) => m[1]);
+  for (const [name, toml] of [['wrangler.toml', DEFAULT], ['wrangler.production.toml', PRODUCTION]]) {
+    const text = settings(toml);
+    const history = [...text.matchAll(/\[\[migrations\]\]\s*\ntag = "(v\d+)"\s*\nnew_sqlite_classes = \[([^\]]*)\]/g)].map((m) => `${m[1]}:${m[2]}`);
+    assert.deepEqual(history, ['v1:"Fleet"', 'v2:"Tenants"'], `${name} migrations`);
+    const bound = [...text.matchAll(/\[\[durable_objects\.bindings\]\]\s*\nname = "(\w+)"\s*\nclass_name = "(\w+)"/g)].map((m) => `${m[1]}=${m[2]}`);
+    assert.deepEqual(bound, ['FLEET=Fleet', 'TENANTS=Tenants'], `${name} bindings`);
+    assert.deepEqual(exported, ['Fleet', 'Tenants'], 'worker.js exports a Durable Object class no migration makes, or stopped exporting one that a migration made');
+  }
+});
+
 test('a fork cannot spend on the decision model: the default binds no AI and no decide rate limit', () => {
   // Both are needed before the coordinator will call the model at all
   // (fleet-do.js, `decide:`), and the switch is unset everywhere. The default
