@@ -36,7 +36,7 @@
  */
 
 import { sealTo } from './push-crypto.js';
-import { pushBody, pushRelayFromEnv } from './relay/client.js';
+import { PUSH_RELAY_V1_UNTIL, pushBody, pushRelayFromEnv } from './relay/client.js';
 
 /**
  * @typedef {object} Pusher
@@ -707,14 +707,17 @@ export function relayActivityItems(tokens, update, nowMs) {
 }
 
 /**
- * The push relay's door: its service binding, or its address and this
- * coordinator's sender id and secret. `legacy` is the old relay on our
+ * The push relay's door: its service binding; or its address and this
+ * coordinator's v2 signer, once it is registered (relay/registrar.js); or its
+ * address and a v1 sender's id and secret. `legacy` is the old relay on our
  * coordinator's address, which a fleet registered there reaches with only the
  * old names set (relay/client.js): it is spoken to as it always was, so it
  * delivers as before until it forwards to push-apn-relay, and translates
  * what it is sent once it does.
  *
- * @typedef {{ binding: { push: (body: unknown) => Promise<any> } } | { url: string, sender: string, secret: string, legacy?: boolean }} RelayDoor
+ * @typedef {{ binding: { push: (body: unknown) => Promise<any> } }
+ *   | { url: string, signer: import('./relay/registrar.js').RelaySigner }
+ *   | { url: string, sender: string, secret: string, legacy?: boolean }} RelayDoor
  */
 
 /**
@@ -782,8 +785,14 @@ function pages(entries, itemOf) {
 }
 
 /**
- * Through push-apn-relay (contract v1, push-relay/contract/v1.json):
- * ours by its service binding, everybody else's over HTTPS.
+ * Through push-apn-relay (push-relay/contract/v1.json and v2.json): ours by
+ * its service binding, everybody else's over HTTPS, signed (v2) or with a v1
+ * sender's secret until v1 closes.
+ *
+ * SIGNED, THE BODY IS SERIALISED ONCE. The signature covers the SHA-256 of
+ * the exact bytes the relay reads, so those bytes are made here, signed, and
+ * sent as they are. A 401 on a signed request is handed to the registrar,
+ * which decides whether the relay has forgotten this sender.
  *
  * THE ENVELOPES ARE MADE HERE, before anything leaves, and so is everything
  * the providers are told: a phone that registered a key gets its notification
@@ -816,7 +825,7 @@ function pages(entries, itemOf) {
 export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), fallback, scope = () => null } = {}) {
   const log = logger || { info() {}, warn() {} };
   const doFetch = fetchImpl || globalThis.fetch;
-  const legacy = 'url' in relay && relay.legacy === true;
+  const legacy = 'legacy' in relay && relay.legacy === true;
 
   /**
    * One request, and what it came to.
@@ -836,6 +845,17 @@ export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), 
         // props name the sender, and nobody but whoever can deploy this
         // Worker can set them.
         answer = await relay.binding.push(body);
+      } else if ('signer' in relay) {
+        const bytes = new TextEncoder().encode(JSON.stringify(body));
+        const authorization = await relay.signer.sign('POST', '/v2/push', bytes);
+        const res = await doFetch(`${relay.url}/v2/push`, {
+          method: 'POST',
+          headers: { authorization, 'content-type': 'application/json' },
+          body: bytes,
+        });
+        status = res.status;
+        answer = await res.json().catch(() => null);
+        if (status === 401) await relay.signer.refused(typeof answer?.error?.code === 'string' ? answer.error.code : 'unauthorised');
       } else {
         const res = await doFetch(`${relay.url}/v1${legacy ? path : '/push'}`, {
           method: 'POST',
@@ -941,9 +961,50 @@ export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), 
 }
 
 /**
+ * Through push-apn-relay over HTTPS, by whichever door is open at the moment
+ * a notification goes: signed once this coordinator is registered, its v1
+ * sender until v1Until, and the log otherwise. Asked again for every
+ * notification, because registration finishes while the object runs, and a
+ * notification is what starts it after a start: never waited for, so it
+ * costs that notification nothing.
+ *
+ * @param {() => Promise<RelayDoor|null>} doorOf
+ * @param {{ logger: { info: Function, warn: Function }, fetchImpl?: typeof fetch, now?: () => number, kick?: () => void, scope?: () => string|null }} opts
+ *   `scope`, the fleet sent for, named in every request whichever door is
+ *   open (relayPusher); signed with the rest of the body on v2
+ * @returns {Pusher}
+ */
+function relayDoorPusher(doorOf, { logger, fetchImpl, now, kick, scope }) {
+  let toldNone = false;
+  async function through() {
+    kick?.();
+    const door = await doorOf();
+    if (door) {
+      toldNone = false;
+      return relayPusher(door, { logger, fetchImpl, ...(now ? { now } : {}), ...(scope ? { scope } : {}) });
+    }
+    if (!toldNone) {
+      toldNone = true;
+      logger.warn("push: this coordinator is not registered with push-apn-relay, and has no v1 sender it may still send with, so notifications are logged, not sent. The line with its relay key says what to do (docs/push.md).");
+    }
+    return logPusher(logger);
+  }
+  return {
+    async send(devices, message) {
+      return (await through()).send(devices, message);
+    },
+    async activity(tokens, update) {
+      const p = await through();
+      return p.activity ? p.activity(tokens, update) : { sent: 0, dead: [] };
+    },
+  };
+}
+
+/**
  * Build whichever sender the environment is configured for, in this order:
  * push-apn-relay's binding, then credentials of this coordinator's own, then
- * push-apn-relay over HTTPS.
+ * push-apn-relay over HTTPS: signed (v2) once registered, a v1 sender's
+ * secret until v1Until, and the log.
  *
  * THE BINDING FIRST, and own credentials second rather than gone, for the
  * week CONTRACT-T §14.10 gives the move: our coordinator is deployed with
@@ -954,14 +1015,17 @@ export function relayPusher(relay, { logger, fetchImpl, now = () => Date.now(), 
  *
  * @param {Record<string, any>} env  the Worker's env, bindings and all, or process.env
  * @param {{ info: Function, warn: Function }} logger
- * @param {{ apnsDeliver?: Deliver, scope?: () => string|null }} [opts] the APNs
- *   transport, injected by the Node coordinator because push.js also runs in
- *   a Worker; and the fleet a coordinator that holds several sends for, which
- *   the relay is told (relayPusher)
+ * @param {{ apnsDeliver?: Deliver, scope?: () => string|null, relayRegistrar?: (relay: { url: string, invite: string|null, v1: import('./relay/client.js').V1Door|null }) => import('./relay/registrar.js').RelayRegistrar }} [opts]
+ *   `apnsDeliver`, the APNs transport, injected by the Node coordinator
+ *   because push.js also runs in a Worker; `scope`, the fleet a coordinator
+ *   that holds several sends for, which the relay is told (relayPusher);
+ *   `relayRegistrar`, given by the Worker's Durable Object, which has the
+ *   storage a v2 sender's key lives in, and called only when push-apn-relay
+ *   over HTTPS is the way this coordinator sends
  * @returns {Pusher}
  */
 export function pusherFromEnv(env, logger, opts = {}) {
-  const { apnsDeliver, scope } = opts;
+  const { apnsDeliver, scope, relayRegistrar } = opts;
 
   // OFF UNLESS ASKED FOR, and the credentials are not the switch.
   //
@@ -1012,10 +1076,19 @@ export function pusherFromEnv(env, logger, opts = {}) {
 
   // THROUGH THE RELAY, for a coordinator with no credentials of its own,
   // which is every one that is not ours (relay/client.js says what to set).
+  // With somewhere to keep a key, as a v2 sender, which it becomes by itself
+  // once its invite is set, sending on its v1 sender meanwhile if it has one.
   const relay = pushRelayFromEnv(env, logger);
-  if (relay) {
-    logger.info(`push: through the relay at ${relay.url}`);
-    return relayPusher(relay, { logger, ...(scope ? { scope } : {}) });
+  if (relay && relayRegistrar) {
+    const registrar = relayRegistrar(relay);
+    logger.info(`push: through the relay at ${relay.url}, signed once this coordinator is registered${relay.v1 ? ', and with its v1 sender until then' : ''}`);
+    return relayDoorPusher(() => registrar.door(), { logger, fetchImpl: registrar.fetchImpl, now: registrar.now, kick: () => void registrar.attempt('send'), ...(scope ? { scope } : {}) });
+  }
+  // Without one, the v1 sender alone, until v1 closes.
+  if (relay?.v1) {
+    const v1 = relay.v1;
+    logger.info(`push: through the relay at ${v1.url}`);
+    return relayDoorPusher(async () => (Date.now() < PUSH_RELAY_V1_UNTIL ? v1 : null), { logger, ...(scope ? { scope } : {}) });
   }
 
   // SWITCHED ON AND UNABLE TO SEND, which is the one combination that used to
@@ -1035,7 +1108,7 @@ export function pusherFromEnv(env, logger, opts = {}) {
   logger.warn(
     'push: FLEETWRIGHT_PUSH is set but no provider is configured — notifications are logged, not sent. ' +
       'APNs needs FLEETWRIGHT_APNS_KEY, _KEY_ID and _TEAM_ID; FCM needs FLEETWRIGHT_FCM_SERVICE_ACCOUNT; ' +
-      'push-apn-relay needs FLEETWRIGHT_PUSH_RELAY_URL, _SENDER and _SECRET (docs/push.md). ' +
+      'push-apn-relay needs FLEETWRIGHT_PUSH_RELAY_INVITE on a Worker coordinator, or a v1 sender\'s FLEETWRIGHT_PUSH_RELAY_SENDER and _SECRET until 2027-03-10 (docs/push.md). ' +
       'Unset FLEETWRIGHT_PUSH if that is deliberate.',
   );
   return logPusher(logger);
