@@ -35,6 +35,7 @@ import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader } from '../../src/fleet/
 import { overLimit, noFleet, mayLookUp, tooManyLookups, SINGLE_FLEET } from './limit-key.js';
 import { OPERATOR_HEADER } from '../../src/fleet/coordinator/operator.js';
 import { answerOps, isOpsHost } from './ops.js';
+import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
 // THE DURABLE OBJECT REPORTS TOO, and it is where the interesting failures
 // live: the socket handling, the intent routing, the storage. An unhandled
@@ -102,6 +103,29 @@ async function resolveTenant(request, env) {
   if (!row || row.status !== 'active') return noFleet(request, env);
   return { fleet: row.id, slug: row.slug, origin: row.canonicalOrigin, header: fleetHeader(row), object: () => objectOf(env, row) };
 }
+
+/**
+ * THE PUSH RELAY'S PAGES BELONG TO A ONE-FLEET DEPLOYMENT, AND IN TENANT MODE
+ * TO NOBODY.
+ *
+ * push-apn-relay proves a sender's host by reading
+ * `/.well-known/push-apn-relay/<challenge>` there (CONTRACT-T §16.5). On a
+ * deployment holding many fleets that page would be answered by whichever
+ * fleet's object the address picked, so a tenant could prove an address it
+ * shares with everybody, or the legacy one, as its own. So in tenant mode the
+ * path and anything under it is a plain 404, the same words as an address
+ * that names no fleet, answered here before the directory is asked or any
+ * object reached. Central sends through its service binding and needs no
+ * page (§16.10). Single mode, every fork, serves the page as before.
+ *
+ * @param {Request} request @param {any} env
+ */
+function relayPageInTenantMode(request, env) {
+  return tenantMode(env) !== null && /^\/\.well-known\/push-apn-relay(?:\/|$)/.test(new URL(request.url).pathname);
+}
+
+const NOT_A_RELAY_SENDER = () =>
+  new Response('Not found.\n', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
 
 /**
  * Never cached, whoever asks: Workers' cache key does not include the host,
@@ -515,6 +539,24 @@ curl -fsSL '${target}' | sh
       return callFleet(env, request, fleet);
     }
 
+    // THE PUSH RELAY'S PAGES, above the credential gate: this coordinator's public
+    // relay key, which its operator sends the relay's owner for an invite,
+    // and the answer to the relay's challenge while it registers, which the
+    // relay fetches with no credential of ours (src/fleet/relay/registrar.js,
+    // CONTRACT-T §16.5). The object answers both from one row and holds
+    // nothing secret on either. GET only, refused here so a write never
+    // reaches the object.
+    //
+    // SINGLE MODE ONLY, and only single mode gets here: in tenant mode the
+    // front door has already answered these paths with a 404, before it asked
+    // which fleet an address is (relayPageInTenantMode).
+    if (RELAY_PAGE_RE.test(url.pathname)) {
+      if (request.method !== 'GET') {
+        return json({ ok: false, error: { code: 'method_not_allowed' }, text: 'This page answers GET.' }, 405, { allow: 'GET' });
+      }
+      return callFleet(env, request, fleet);
+    }
+
     // THE OAUTH CALLBACKS, above the credential gate on purpose: the provider
     // redirects a BROWSER here, and a browser carries no fleet credential.
     // So they FINISH NOTHING. The `state` used to stand in for a credential,
@@ -717,6 +759,7 @@ const guarded = {
       // rate-limit key without one (limit-key.js). One fleet in single mode;
       // the directory's row for the Host in tenant mode, or the answer for an
       // address that names none.
+      if (relayPageInTenantMode(request, env)) return NOT_A_RELAY_SENDER();
       const fleet = await resolveTenant(request, env);
       if (fleet instanceof Response) return fleet;
       tagFleet(Sentry.setTag, fleet.slug);

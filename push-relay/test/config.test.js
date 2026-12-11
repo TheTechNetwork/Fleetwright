@@ -28,7 +28,9 @@ const workflow = /** @type {any} */ (load(read('../.github/workflows/worker.yml'
 /** Every step of a job, as written. @param {string} job @returns {any[]} */
 const steps = (job) => workflow.jobs[job].steps;
 /** The deploy job's step that deploys this relay. */
-const deployStep = steps('deploy').find((s) => s['working-directory'] === 'push-relay');
+const deployStep = steps('deploy').find((s) => s.name === 'Deploy push-apn-relay');
+/** And the one before it that derives the owner's public key, the only step the private one reaches. */
+const inviteStep = steps('deploy').find((s) => s.id === 'invite');
 
 test('observability is off, so no request URL or log line is kept by the platform', () => {
   assert.match(settings, /^\[observability\]\nenabled = false$/m);
@@ -63,6 +65,7 @@ test('it is deployed only from main, only once the owner turns it on, and instal
   assert.equal(workflow.jobs.deploy.if, "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'");
   assert.equal(workflow.jobs.deploy.environment, 'production');
   assert.ok(deployStep, 'no deploy step works in push-relay/');
+  assert.equal(deployStep['working-directory'], 'push-relay');
   assert.match(deployStep.if, /vars\.FLEETWRIGHT_PUSH_RELAY == '1'/, 'deployed without the owner turning it on');
   assert.match(deployStep.run, /npm ci --ignore-scripts/);
   // No other step of the workflow touches this Worker.
@@ -92,9 +95,14 @@ test('the deploy puts exactly the app\'s four secrets, each from stdin', () => {
   assert.deepEqual(names, ['FLEETWRIGHT_APNS_KEY', 'FLEETWRIGHT_APNS_KEY_ID', 'FLEETWRIGHT_APNS_TEAM_ID', 'FLEETWRIGHT_FCM_SERVICE_ACCOUNT']);
   assert.match(deployStep.run, /printf '%s' "\$\{!name\}" \| npx wrangler secret put "\$name"/);
   assert.doesNotMatch(deployStep.run, /set -x|echo "\$\{!name/);
-  // Each named secret reaches the step, and nothing else of the repository's does.
+  // Each named secret reaches the step, and nothing else of the repository's.
+  // Not the owner's invite key: a step before derives its public half, the
+  // only thing the Worker gets (--var RELAY_INVITE_KEY), so the private key
+  // never meets `npm ci`, wrangler or this loop.
   const handed = Object.entries(deployStep.env).filter(([, v]) => /secrets\./.test(String(v))).map(([k]) => k).sort();
   assert.deepEqual(handed, ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', ...names.filter((n) => n !== 'FLEETWRIGHT_APNS_TEAM_ID')].sort());
+  assert.equal(deployStep.env.RELAY_INVITE_KEY, '${{ steps.invite.outputs.pub }}');
+  assert.deepEqual(Object.entries(inviteStep.env).filter(([, v]) => /secrets\./.test(String(v))), [['PUSH_RELAY_INVITE_KEY', '${{ secrets.PUSH_RELAY_INVITE_KEY }}']]);
   // The team id is public: the variable the iOS build signs with.
   assert.equal(deployStep.env.FLEETWRIGHT_APNS_TEAM_ID, '${{ vars.APPLE_TEAM_ID }}');
   assert.doesNotMatch(deployStep.run, /RELAY_IMPORT_KEY/, 'the deploy puts the import key');
@@ -132,8 +140,36 @@ test('apps.json is a registry the relay can load, and refuses one it cannot', ()
   const app = { id: 'one', ios: { bundle: 'com.example.one', apnsEnvironment: 'production' }, senders: 'open' };
   assert.throws(() => loadApps({ apps: [app, app] }), /listed twice/);
   assert.throws(() => loadApps({ apps: [{ ...app, ios: { bundle: 'com.example.one', apnsEnvironment: 'staging' } }] }), /apnsEnvironment/);
-  assert.throws(() => loadApps({ apps: [{ ...app, senders: 'anybody' }] }), /open or invite/);
+  assert.throws(() => loadApps({ apps: [{ ...app, senders: 'anybody' }] }), /open, invite or invite\+domain/);
+  // A malformed v1Until or revoked key stops the Worker loading, rather than
+  // closing v1 on the wrong day or leaving a revoked sender able to send.
+  for (const v1Until of ['2027-3-10', '2027-02-30', '10 March 2027', 20270310]) {
+    assert.throws(() => loadApps({ apps: [{ ...app, v1Until }] }), /v1Until is a day/, String(v1Until));
+  }
+  assert.equal(loadApps({ apps: [{ ...app, v1Until: '2027-03-10' }] }).get('one')?.v1Until, '2027-03-10');
+  assert.throws(() => loadApps({ apps: [{ ...app, revokedKeys: ['not-a-key'] }] }), /revokedKeys/);
+  assert.equal(fleetwright?.senders, 'invite+domain', 'Fleetwright\'s senders prove a domain (CONTRACT.md, "Who may be a sender")');
   // A binding sender bound to two apps would be bound to neither.
   const bound = { 'central': { push: 1, activity: 1 } };
   assert.throws(() => loadApps({ apps: [{ ...app, bindingSenders: bound }, { ...app, id: 'two', bindingSenders: bound }] }), /already one's/);
+  // A binding sender's per-scope cap stops the Worker loading when it is not
+  // one: a misspelt or impossible one would otherwise hold every fleet behind
+  // the sender to LIMITS, or to a number its own cap reaches first.
+  const sender = (/** @type {any} */ caps) => loadApps({ apps: [{ ...app, bindingSenders: { central: caps } }] });
+  const totals = { push: 20000, activity: 40000 };
+  for (const [scope, why] of /** @type {Array<[any, RegExp]>} */ ([
+    [{ push: 20001, activity: 12000 }, /scope's push cap of 20001 is above the sender's own 20000/],
+    [{ push: 6000, activity: 40001 }, /scope's activity cap of 40001 is above the sender's own 40000/],
+    [{ push: 0, activity: 12000 }, /scope needs a push cap/],
+    [{ push: 6000.5, activity: 12000 }, /scope needs a push cap/],
+    [{ push: '6000', activity: 12000 }, /scope needs a push cap/],
+    [{ push: 6000 }, /scope needs a activity cap/],
+    [{ push: 6000, activity: 12000, register: 5 }, /scope\.register is not a cap/],
+    [[6000, 12000], /scope is \{ push, activity \}/],
+    [6000, /scope is \{ push, activity \}/],
+    [null, /scope is \{ push, activity \}/],
+  ])) assert.throws(() => sender({ ...totals, scope }), why, JSON.stringify(scope));
+  assert.throws(() => sender({ ...totals, scopes: { push: 6000, activity: 12000 } }), /binding sender central: scopes is not a cap/);
+  assert.deepEqual(sender({ ...totals, scope: { push: 6000, activity: 12000 } }).get('one')?.bindingSenders.central, { ...totals, scope: { push: 6000, activity: 12000 } });
+  assert.deepEqual(sender(totals).get('one')?.bindingSenders.central, totals, 'a sender with no scope caps was given some');
 });

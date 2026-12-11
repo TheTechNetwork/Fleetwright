@@ -4,11 +4,41 @@
   "setup": {
     "stateUnavailable": true
   },
+  "registry": {
+    "apps": [
+      {
+        "id": "fleetwright",
+        "ios": {
+          "bundle": "network.thetech.fleetwright",
+          "apnsEnvironment": "production"
+        },
+        "android": {
+          "package": "network.thetech.fleetwright"
+        },
+        "senders": "invite+domain",
+        "v1Until": "2027-03-10",
+        "bindingSenders": {
+          "fltwrt-central": {
+            "push": 20000,
+            "activity": 40000
+          }
+        }
+      },
+      {
+        "id": "open-example",
+        "ios": {
+          "bundle": "com.example.open",
+          "apnsEnvironment": "production"
+        },
+        "senders": "open"
+      }
+    ]
+  },
   "request": {
     "method": "POST",
     "path": "/v1/senders",
     "body": {
-      "app": "fleetwright"
+      "app": "open-example"
     }
   },
   "response": {
