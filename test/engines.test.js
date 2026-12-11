@@ -405,6 +405,12 @@ function manager(/** @type {import('node:test').TestContext} */ t, /** @type {an
   const registry = new Registry({ stateFile: cfg.stateFile, spoolFile: cfg.spoolFile });
   const sm = new SessionManager(cfg, registry, null);
   sm.reconcile = () => {};
+  // AN IDLE MACHINE, not the one running the tests. A resume asks for room
+  // before anything else (sessions.js, capacity), and that is this box's
+  // real load and memory: under the whole suite at once the load passed 1.5
+  // a core, and "Too busy for another session" answered before the engine
+  // check these tests are about was reached.
+  sm.machine = { freeMemBytes: () => 64 * 2 ** 30, load1: () => 0, cpus: () => 8 };
   registry.upsert('job', { status: 'running', cwd: '/w', engines: [{ engine: 'claude-code' }, { engine: 'codex' }], engineAt: 0, ...session });
   /** @type {any[]} */
   const handed = [];
