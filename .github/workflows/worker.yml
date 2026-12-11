@@ -266,7 +266,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm run bundle
@@ -357,8 +357,50 @@ jobs:
       # deploys without the binding when it is not, so going on is safe. The
       # cause is said as a warning and in the run's summary, because the usual
       # one (a token that cannot make the Custom Domain) is the owner's to fix.
-      - name: Deploy push-apn-relay
+      #
+      # INVITES: THE PUBLIC KEY IS DERIVED, NOT STORED, IN A STEP OF ITS OWN.
+      # The owner's private key is PUSH_RELAY_INVITE_KEY, a secret of this
+      # `production` environment and nowhere else, and this step is the only
+      # one it reaches: scripts/invite.mjs (node: built-ins only, so nothing
+      # is installed here) prints its public half and kid, and the public
+      # half, which is public, goes on to the deploy as this step's output.
+      # The deploy step below never holds the private key, so neither does
+      # `npm ci`, wrangler, or the loop that puts the app's secrets.
+      #
+      # `state` says what the deploy may do: `set` (invites on, with `pub`),
+      # `unset` (no secret: a notice, and the relay is deployed with invites
+      # off, every v2 registration answering invites_not_configured and every
+      # sender already registered working), or `bad` (set, but not a key the
+      # script can read: said, naming the secret, and the relay is NOT
+      # deployed, so it keeps the key it had rather than losing invites to a
+      # bad paste). Anything else, this step failing in some other way
+      # included, also deploys nothing. Never a failed job: the coordinator's
+      # deploy after it goes on either way. The script says why a key is bad
+      # without quoting what it was given.
+      - name: Derive push-apn-relay's invite key
+        id: invite
         if: steps.creds.outputs.have == 'true' && vars.FLEETWRIGHT_PUSH_RELAY == '1'
+        continue-on-error: true
+        env:
+          PUSH_RELAY_INVITE_KEY: ${{ secrets.PUSH_RELAY_INVITE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PUSH_RELAY_INVITE_KEY:-}" ]; then
+            echo "state=unset" >> "$GITHUB_OUTPUT"
+            echo "::notice::PUSH_RELAY_INVITE_KEY is not set, so push-apn-relay is deployed with invites off: every registration is refused with invites_not_configured."
+            exit 0
+          fi
+          if ! pub=$(node push-relay/scripts/invite.mjs public); then
+            echo "state=bad" >> "$GITHUB_OUTPUT"
+            echo "::warning::push-apn-relay was not deployed: PUSH_RELAY_INVITE_KEY is set but is not a P-256 private key in PKCS#8 PEM (-----BEGIN PRIVATE KEY-----). The relay keeps the invite key it had. Replace the secret in the production environment, and the next deploy takes it."
+            printf '### push-apn-relay was not deployed\n\n`PUSH_RELAY_INVITE_KEY` is set but is not a P-256 private key in PKCS#8 PEM, so the relay was left as it was, with the invite key it had. The coordinator was deployed after it all the same.\n' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "state=set" >> "$GITHUB_OUTPUT"
+          echo "pub=${pub% *}" >> "$GITHUB_OUTPUT"
+          echo "::notice::push-apn-relay takes invites signed by owner key ${pub#* }"
+      - name: Deploy push-apn-relay
+        if: steps.creds.outputs.have == 'true' && vars.FLEETWRIGHT_PUSH_RELAY == '1' && (steps.invite.outputs.state == 'set' || steps.invite.outputs.state == 'unset')
         continue-on-error: true
         working-directory: push-relay
         env:
@@ -369,6 +411,7 @@ jobs:
           FLEETWRIGHT_APNS_KEY_ID: ${{ secrets.FLEETWRIGHT_APNS_KEY_ID }}
           FLEETWRIGHT_APNS_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           FLEETWRIGHT_FCM_SERVICE_ACCOUNT: ${{ secrets.FLEETWRIGHT_FCM_SERVICE_ACCOUNT }}
+          RELAY_INVITE_KEY: ${{ steps.invite.outputs.pub }}
         run: |
           set -euo pipefail
           said() {
@@ -377,7 +420,14 @@ jobs:
           }
           trap 'said "$BASH_COMMAND"' ERR
           npm ci --ignore-scripts --no-audit --no-fund
-          npx wrangler deploy
+          # The public key the step above derived, or none: a deploy without
+          # --var removes the variable, which is how invites turn off.
+          if [ -n "${RELAY_INVITE_KEY:-}" ]; then
+            invite_vars=(--var "RELAY_INVITE_KEY:${RELAY_INVITE_KEY}")
+          else
+            invite_vars=()
+          fi
+          npx wrangler deploy ${invite_vars[@]+"${invite_vars[@]}"}
           for name in FLEETWRIGHT_APNS_KEY FLEETWRIGHT_APNS_KEY_ID FLEETWRIGHT_APNS_TEAM_ID FLEETWRIGHT_FCM_SERVICE_ACCOUNT; do
             if [ -n "${!name:-}" ]; then
               printf '%s' "${!name}" | npx wrangler secret put "$name" > /dev/null
@@ -970,7 +1020,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
-          node-version: '26.14.0'
+          node-version: '26.15.0'
       - name: Install the two Workers' toolchains, running no package's scripts
         run: |
           npm --prefix worker ci --ignore-scripts --no-audit --no-fund
