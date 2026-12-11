@@ -483,7 +483,11 @@ export async function main(argv, { out = process.stdout } = {}) {
     for (const [k, v] of Object.entries(facts)) writeFileSync(path.join(o.facts, `${k.replace(/[^A-Za-z0-9._-]+/g, '_')}.txt`), `${v}\n`);
     writeFileSync(path.join(o.facts, 'facts.json'), `${JSON.stringify(facts, null, 2)}\n`);
     if (qemu.exitCode === null) qemu.kill('SIGKILL');
-    logFile.end();
+    // Waited for, not just asked for: `end()` returns with writes still
+    // queued, and on the way out with an error the caller's `process.exit(1)`
+    // comes next and throws them away, which is the tail of the log a failed
+    // run is uploaded to be read for.
+    await new Promise((resolve) => logFile.end(resolve));
   }
   say(`done: OPNsense ${facts['opnsense-version']}, os-xen ${facts['os-xen']}, os-qemu-guest-agent ${facts['os-qemu-guest-agent']}, configuration inode ${facts['config-inode']} (${facts['config-length']} bytes, sha256 ${facts['config-sha256']})`);
 }
