@@ -102,6 +102,29 @@ async function resolveTenant(request, env) {
 }
 
 /**
+ * THE PUSH RELAY'S PAGES BELONG TO A ONE-FLEET DEPLOYMENT, AND IN TENANT MODE
+ * TO NOBODY.
+ *
+ * push-apn-relay proves a sender's host by reading
+ * `/.well-known/push-apn-relay/<challenge>` there (CONTRACT-T §16.5). On a
+ * deployment holding many fleets that page would be answered by whichever
+ * fleet's object the address picked, so a tenant could prove an address it
+ * shares with everybody, or the legacy one, as its own. So in tenant mode the
+ * path and anything under it is a plain 404, the same words as an address
+ * that names no fleet, answered here before the directory is asked or any
+ * object reached. Central sends through its service binding and needs no
+ * page (§16.10). Single mode, every fork, serves the page as before.
+ *
+ * @param {Request} request @param {any} env
+ */
+function relayPageInTenantMode(request, env) {
+  return tenantMode(env) !== null && /^\/\.well-known\/push-apn-relay(?:\/|$)/.test(new URL(request.url).pathname);
+}
+
+const NOT_A_RELAY_SENDER = () =>
+  new Response('Not found.\n', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
+
+/**
  * Never cached, whoever asks: Workers' cache key does not include the host,
  * so a cacheable answer from one fleet's address could be served at
  * another's (CONTRACT-T §2.1, isolation test 11). Most of these already said
@@ -499,11 +522,9 @@ curl -fsSL '${target}' | sh
     // nothing secret on either. GET only, refused here so a write never
     // reaches the object.
     //
-    // SINGLE MODE ONLY. This base has one fleet per deployment, so the page
-    // is this deployment's own. Tenant mode (Round B, B3) must answer a plain
-    // 404 with `cache-control: no-store` HERE, before tenant resolution, so a
-    // tenant on a shared host can never prove that host as its own: the
-    // branch, and its test, belong to whichever of P3 and B3 lands second.
+    // SINGLE MODE ONLY, and only single mode gets here: in tenant mode the
+    // front door has already answered these paths with a 404, before it asked
+    // which fleet an address is (relayPageInTenantMode).
     if (RELAY_PAGE_RE.test(url.pathname)) {
       if (request.method !== 'GET') {
         return json({ ok: false, error: { code: 'method_not_allowed' }, text: 'This page answers GET.' }, 405, { allow: 'GET' });
@@ -709,6 +730,7 @@ const guarded = {
       // rate-limit key without one (limit-key.js). One fleet in single mode;
       // the directory's row for the Host in tenant mode, or the answer for an
       // address that names none.
+      if (relayPageInTenantMode(request, env)) return NOT_A_RELAY_SENDER();
       const fleet = await resolveTenant(request, env);
       if (fleet instanceof Response) return fleet;
       tagFleet(Sentry.setTag, fleet.slug);

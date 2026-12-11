@@ -80,9 +80,9 @@ export const WITHHELD = {
   xosetups: 'the tokens build machines report with while they are being made',
   holderJoins: 'machines waiting for their owner to approve them, with the proofs they sent',
   devices: 'the addresses notifications are sent to; each phone gives its own again when it next opens',
-  // Added by the push relay's sender identity (its own pull request): the
-  // key this fleet signs to push-apn-relay with. Named here before it exists
-  // so the day it does, it is already left out.
+  // The push relay's sender identity (#2008, src/fleet/relay/registrar.js):
+  // the private key this fleet signs to push-apn-relay with, and where its
+  // registration stands. A copy holding it could push as this fleet.
   pushRelay: 'this fleet’s key with the push relay',
 };
 

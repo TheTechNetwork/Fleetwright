@@ -174,6 +174,36 @@ test('an address that names no fleet reaches no object, and is told the same 404
   assert.equal(asked.n, 2);
 });
 
+test('in tenant mode the push relay\'s pages are nobody\'s: a 404 before the directory or any object, and single mode still serves them', async () => {
+  // push-apn-relay proves a sender's address by reading this page there
+  // (CONTRACT-T §16.5). With many fleets behind one address, whichever fleet
+  // answered it would be proving an address that is not its own.
+  const { FLEET, reached } = fleets();
+  const { tenants, TENANTS, asked } = await directoryOf(TENANT_MODE);
+  await tenants.create('yumi', 'owner@example.com');
+  const env = { ...SIGNIN, ...TENANT_MODE, FLEET, TENANTS };
+  const nobody = await (await send('nobody.fltwrt.com', '/healthz', env, { 'cf-connecting-ip': '192.0.2.9' })).text();
+  asked.n = 0;
+  for (const host of [LEGACY, 'bbb.fltwrt.com', 'yumi.fltwrt.com']) {
+    for (const path of ['/.well-known/push-apn-relay', `/.well-known/push-apn-relay/${'A'.repeat(43)}`, '/.well-known/push-apn-relay/short']) {
+      for (const method of ['GET', 'POST']) {
+        const res = await worker.fetch(new Request(`https://${host}${path}`, { method }), env);
+        assert.equal(res.status, 404, `${method} ${host}${path}`);
+        assert.equal(res.headers.get('cache-control'), 'no-store', `${method} ${host}${path}`);
+        assert.equal(await res.text(), nobody, 'the 404 said more than an address that names no fleet');
+      }
+    }
+  }
+  assert.deepEqual(reached, [], 'a fleet\'s object answered the relay\'s page in tenant mode');
+  assert.equal(asked.n, 0, 'the directory was asked about an address for the relay\'s page');
+
+  // Single mode, every fork: the page is the deployment's one fleet's.
+  const single = fleets();
+  const res = await worker.fetch(new Request(`https://${LEGACY}/.well-known/push-apn-relay/${'A'.repeat(43)}`), { ...SIGNIN, FLEET: single.FLEET });
+  assert.equal(res.status, 200);
+  assert.deepEqual(single.reached.map((r) => r.object), ['fleet']);
+});
+
 test('half a legacy setting is refused out loud rather than answering the legacy fleet\'s people with a 404', async () => {
   const { FLEET, reached } = fleets();
   for (const missing of ['FLEETWRIGHT_LEGACY_TENANT', 'FLEETWRIGHT_LEGACY_OBJECT']) {

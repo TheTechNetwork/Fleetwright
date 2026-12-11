@@ -83,7 +83,7 @@ test('the copy holds people, machines and settings, and no credential, no hash o
   rows.set('spentTokens', [{ hash: 'f'.repeat(64), until: Date.now() + 60_000 }]);
   rows.set('enrollment', f.core.enrollment.serialise());
   rows.set('devices', [{ token: 'apns-device-token-0123456789', platform: 'ios' }]);
-  // The push relay's key, which a parallel change adds as this row.
+  // The push relay's key, in the row and shape registrar.js keeps it.
   rows.set('pushRelay', { sender: 'fleet-sender', privateJwk: { d: 'relay-private-key-material' } });
   // And a row of a kind nobody has classified yet.
   rows.set('somethingNew', { secret: 'unclassified-secret-value' });
