@@ -9,9 +9,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { REFUSED } from './support/cases.mjs';
-import { relay, withProviders } from './support/relay.mjs';
+import { relay, withProviders, V1_OPEN } from './support/relay.mjs';
 
-test('a push that breaks any rule is refused whole, before anything is counted or delivered', async () => {
+test('a push that breaks any rule is refused whole, before anything is counted or delivered', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const r = relay();
   const { bearer } = await r.register();
   const before = new Map(r.storage.rows);
@@ -26,14 +28,18 @@ test('a push that breaks any rule is refused whole, before anything is counted o
   assert.deepEqual(r.storage.rows, before, 'a refused call was counted');
 });
 
-test('a body that is not JSON is refused as that, and so is one over 64 KiB', async () => {
+test('a body that is not JSON is refused as that, and so is one over 64 KiB', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   const r = relay();
   const { bearer } = await r.register();
   assert.equal((await r.call('POST', '/v1/push', undefined, { bearer, raw: '{"app":' })).body.error.code, 'invalid_json');
   assert.equal((await r.call('POST', '/v1/push', undefined, { bearer, raw: JSON.stringify({ pad: '中'.repeat(30_000) }) })).status, 413);
 });
 
-test('the payload is never read: whatever is in it arrives at the provider as it was sent', async () => {
+test('the payload is never read: whatever is in it arrives at the provider as it was sent', async (t) => {
+  // v1 behaviour, at a moment v1 is open (support/relay.mjs, V1_OPEN).
+  t.mock.timers.enable({ apis: ['Date'], now: V1_OPEN });
   // Keys an object spread, a prototype walk or a "helpful" normaliser would
   // choke on or change. The relay measures the payload and forwards it.
   const odd = '{"__proto__":{"polluted":true},"constructor":"x","toJSON":"not a function","aps":{"alert":{"title":"\\u2028"},"content-available":1},"e":"sealed"}';
