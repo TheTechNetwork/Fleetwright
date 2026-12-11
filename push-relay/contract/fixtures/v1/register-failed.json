@@ -1,8 +1,29 @@
 {
   "name": "The relay's state is unavailable, and it says nothing was kept",
   "transport": "https",
+  "setup": {
+    "stateUnavailable": true
+  },
   "registry": {
     "apps": [
+      {
+        "id": "fleetwright",
+        "ios": {
+          "bundle": "network.thetech.fleetwright",
+          "apnsEnvironment": "production"
+        },
+        "android": {
+          "package": "network.thetech.fleetwright"
+        },
+        "senders": "invite+domain",
+        "v1Until": "2027-03-10",
+        "bindingSenders": {
+          "fltwrt-central": {
+            "push": 20000,
+            "activity": 40000
+          }
+        }
+      },
       {
         "id": "open-example",
         "ios": {
@@ -12,9 +33,6 @@
         "senders": "open"
       }
     ]
-  },
-  "setup": {
-    "stateUnavailable": true
   },
   "request": {
     "method": "POST",
