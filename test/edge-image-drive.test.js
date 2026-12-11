@@ -16,7 +16,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -97,7 +97,20 @@ test('the driver logs in, updates, reboots and logs in again, installs the agent
 
   /** @type {string[]} */
   const said = [];
-  await main(['--image', image, '--accel', 'tcg', '--log', log, '--facts', facts, '--qemu', guest], { out: { write: (s) => said.push(s) } });
+  // The log written as a busy machine writes it, every write landing 40ms
+  // late. When `main` settles the log is finished: CI uploads it next and
+  // this test reads it next, so the whole conversation has to be on disk by
+  // then and not still queued behind a slow write. A local gate on a loaded
+  // machine once read it here with the end of the conversation missing.
+  const { write, writev } = fs;
+  fs.write = (...a) => { setTimeout(() => write.apply(fs, a), 40); };
+  fs.writev = (...a) => { setTimeout(() => writev.apply(fs, a), 40); };
+  try {
+    await main(['--image', image, '--accel', 'tcg', '--log', log, '--facts', facts, '--qemu', guest], { out: { write: (s) => said.push(s) } });
+  } finally {
+    fs.write = write;
+    fs.writev = writev;
+  }
   assert.match(said.at(-1) ?? '', /^done: OPNsense 26\.7\.5, os-xen 1\.5_1, os-qemu-guest-agent 1\.3, configuration inode 6523 \(5234 bytes/);
 
   // Each line as typed, less the sentinel, so a command is matched whole:

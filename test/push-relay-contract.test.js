@@ -43,23 +43,37 @@
 // them are not what went on the wire, and both on purpose: a sealed envelope
 // is replaced by as many `A`s as it had characters, because the real one is
 // new random bytes every run, and the sender and secret are made up.
+//
+// CONTRACT v2's are in fixtures/push-apn-relay/v2/, beside signing.json: the
+// registration pair with the relay's answers, a signed notification and Live
+// Activity update, the v1 sender forgotten on the way, and a reset's signed
+// forget. Recorded the same way, from a fake relay that verifies every
+// signature against the key the coordinator registered, with the fixture's
+// test key, so the key in them is the same every run. What is random in a
+// run is swapped for its length in one letter: the challenge `C`, the proof
+// `P`, the sender id `D`, a request's nonce `N` and its signature `S`.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 
-import { relayPusher } from '../src/fleet/push.js';
+import { pusherFromEnv, relayPusher } from '../src/fleet/push.js';
+import { relayRegistrar } from '../src/fleet/relay/registrar.js';
+import { CONTRACT_V2, SIGNING, fakeRelay } from './helpers/fake-push-relay.js';
 import { PUSH_RELAY_ORIGIN } from '../src/fleet/relay/client.js';
 import { answerRelay } from '../src/fleet/relay/relay.js';
 import { toBase64Url } from '../src/fleet/push-crypto.js';
 import { violations } from './helpers/json-schema.js';
 
 const FIXTURES = new URL('./fixtures/push-apn-relay/v1/', import.meta.url);
+const FIXTURES_V2 = new URL('./fixtures/push-apn-relay/v2/', import.meta.url);
 const CONTRACT = JSON.parse(readFileSync(new URL('../push-relay/contract/v1.json', import.meta.url), 'utf8'));
 const schema = (/** @type {string} */ name) => ({ $ref: `#/components/schemas/${name}` });
 
 /** A fixed moment, so expirations and `sentAt` are the same every run. */
 const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
+/** The v2 recording's moment: a minute after the signing fixture's invite was issued. */
+const V2_NOW = 1796907660000;
 const SENDER = 'F'.repeat(22);
 const SECRET = 'S'.repeat(43);
 
@@ -170,30 +184,27 @@ async function everyRequest() {
   return out;
 }
 
-test('every request sent to push-apn-relay is one contract v1 accepts, and is the fixture the relay checks', async () => {
-  const requests = await everyRequest();
+/**
+ * The fixtures in `dir` are exactly `fixtures`, written when UPDATE_FIXTURES=1
+ * and compared otherwise.
+ *
+ * @param {URL} dir @param {Map<string, any>} fixtures @param {string[]} [others]  files there that are not request fixtures
+ */
+function matchCommitted(dir, fixtures, others = []) {
   const update = process.env.UPDATE_FIXTURES === '1';
-  if (update) mkdirSync(FIXTURES, { recursive: true });
+  if (update) mkdirSync(dir, { recursive: true });
   /** @type {Set<string>} */
   let committed;
   try {
-    committed = new Set(readdirSync(FIXTURES).filter((f) => f.endsWith('.json')));
+    committed = new Set(readdirSync(dir).filter((f) => f.endsWith('.json') && !others.includes(f)));
   } catch {
     committed = new Set();
   }
   /** @type {string[]} */
   const changed = [];
-  for (const [name, fixture] of requests) {
-    // THE CONTRACT FIRST: a request it refuses is a notification the relay
-    // would drop, whatever this repository's own tests think of it.
-    assert.deepEqual(violations(CONTRACT, schema('PushRequest'), fixture.request.body), [], `${name} is not a request contract v1 accepts`);
-    if (fixture.transport === 'https') {
-      assert.equal(fixture.url, `${PUSH_RELAY_ORIGIN}/v1/push`, name);
-      assert.equal(fixture.request.headers.authorization, `Bearer ${SENDER}.${SECRET}`, name);
-    }
-    const { url: _url, ...kept } = fixture;
-    const text = `${JSON.stringify(kept, null, 2)}\n`;
-    const file = new URL(`${name}.json`, FIXTURES);
+  for (const [name, fixture] of fixtures) {
+    const text = `${JSON.stringify(fixture, null, 2)}\n`;
+    const file = new URL(`${name}.json`, dir);
     let was = null;
     try {
       was = readFileSync(file, 'utf8');
@@ -208,6 +219,117 @@ test('every request sent to push-apn-relay is one contract v1 accepts, and is th
   }
   assert.deepEqual([...committed], [], 'fixtures for requests this repository no longer makes; delete them');
   if (!update) assert.deepEqual(changed, [], 'the requests this repository sends changed: run UPDATE_FIXTURES=1 node --test test/push-relay-contract.test.js, read the diff and commit it');
+}
+
+test('every request sent to push-apn-relay is one contract v1 accepts, and is the fixture the relay checks', async () => {
+  const requests = await everyRequest();
+  /** @type {Map<string, any>} */
+  const kept = new Map();
+  for (const [name, fixture] of requests) {
+    // THE CONTRACT FIRST: a request it refuses is a notification the relay
+    // would drop, whatever this repository's own tests think of it.
+    assert.deepEqual(violations(CONTRACT, schema('PushRequest'), fixture.request.body), [], `${name} is not a request contract v1 accepts`);
+    if (fixture.transport === 'https') {
+      assert.equal(fixture.url, `${PUSH_RELAY_ORIGIN}/v1/push`, name);
+      assert.equal(fixture.request.headers.authorization, `Bearer ${SENDER}.${SECRET}`, name);
+    }
+    const { url: _url, ...rest } = fixture;
+    kept.set(name, rest);
+  }
+  matchCommitted(FIXTURES, kept);
+});
+
+/**
+ * Every request a coordinator with no credentials of its own sends while it
+ * becomes a v2 sender and then sends: the registration pair, a notification
+ * and a Live Activity update, signed, the v1 sender it held forgotten, and
+ * its sender forgotten when a reset replaces its key. Recorded from a fake
+ * relay that answers only as the contracts allow, verifies every signature
+ * with the key the coordinator registered, and the digest of the bytes that
+ * arrived (helpers/fake-push-relay.js).
+ */
+async function everyV2Request() {
+  const invite = SIGNING.cases[0];
+  const sender = SIGNING.keys.sender;
+  const now = () => V2_NOW;
+  /** @type {any} */
+  let registrar;
+  const relay = fakeRelay({ now, coordinator: async (url) => new Response(await registrar.answerChallenge(url.split('/').at(-1)) ?? '{}') });
+  relay.v1.set(SENDER, SECRET);
+  // THE FIXTURE'S KEY, so the recorded requests name the same key every run;
+  // what the coordinator makes for itself is test/push-relay-register.test.js's.
+  let row = /** @type {any} */ ({ v: 1, privateJwk: sender.privateJwk, key: sender.public, kid: sender.kid, made: V2_NOW });
+  const store = { read: async () => structuredClone(row), write: async (/** @type {any} */ r) => void (row = structuredClone(r)) };
+  const env = { FLEETWRIGHT_PUSH: '1', FLEETWRIGHT_PUSH_RELAY_URL: PUSH_RELAY_ORIGIN, FLEETWRIGHT_PUSH_RELAY_SENDER: SENDER, FLEETWRIGHT_PUSH_RELAY_SECRET: SECRET, FLEETWRIGHT_PUSH_RELAY_INVITE: invite.wire };
+  const quietLog = { info() {}, warn() {} };
+  const pusher = pusherFromEnv(env, quietLog, {
+    relayRegistrar: (r) => (registrar = relayRegistrar({ ...r, host: () => invite.payload.domain, store, fetchImpl: relay.fetch, now, logger: quietLog })),
+  });
+  await registrar.attempt('test');
+  const key = await phoneKey();
+  const IOS = 'a1'.repeat(32);
+  const ANDROID = 'fcm-registration-token:APA91b-example';
+  assert.deepEqual(await pusher.send([{ token: IOS, platform: 'ios', pushKey: key }, { token: ANDROID, platform: 'android', pushKey: key }], { title: 'build-server', body: 'Allow it?', category: 'answer.yesno' }), { sent: 2, dead: [] });
+  assert.deepEqual(await /** @type {any} */ (pusher).activity([IOS], { event: 'update', state: { step: 2, of: 5, key: 'pull' }, priority: 5 }), { sent: 1, dead: [] });
+  await relayRegistrar({ url: PUSH_RELAY_ORIGIN, invite: null, reset: '1', store, fetchImpl: relay.fetch, now, logger: quietLog }).ensureKey();
+
+  const names = ['register-begin', 'register-verify', 'forget-v1-sender', 'push-signed', 'activity-signed', 'forget-signed'];
+  const about = [
+    'Registration begun: the owner\'s invite, the key it names and the host it names.',
+    'Registration finished: the challenge, the time, and the new key\'s proof over both.',
+    'A v1 sender the coordinator held, forgotten once its v2 registration completes.',
+    'A notification to both kinds of phone, signed over the digest of its exact bytes.',
+    'A Live Activity update, signed the same way.',
+    'The sender forgotten, signed with its key, before FLEETWRIGHT_PUSH_RELAY_RESET replaces the key.',
+  ];
+  assert.deepEqual(relay.requests.map((r) => `${r.method} ${r.path}`), ['POST /v2/senders', 'POST /v2/senders/verify', 'DELETE /v1/senders/self', 'POST /v2/push', 'POST /v2/push', 'DELETE /v2/senders/self']);
+  // WHAT IS RANDOM IN EACH RUN, swapped for placeholders of the same shape,
+  // as a sealed envelope is swapped for its length in `A`s.
+  /** @type {[string, string][]} */
+  const swaps = [];
+  const swap = (/** @type {string} */ value, /** @type {string} */ c) => void swaps.push([value, c.repeat(value.length)]);
+  swap(relay.requests[1].body.challenge, 'C');
+  swap(relay.requests[1].body.proof, 'P');
+  for (const r of relay.requests) {
+    const m = /^Signed ([^.]+)\.\d+\.([^.]+)\.(.+)$/.exec(r.headers.authorization ?? '');
+    if (m) { swap(m[1], 'D'); swap(m[2], 'N'); swap(m[3], 'S'); }
+  }
+  /** @type {Map<string, any>} */
+  const out = new Map();
+  relay.requests.forEach((r, i) => {
+    const fixture = {
+      name: about[i],
+      transport: 'https',
+      request: { method: r.method, path: r.path, headers: r.headers, ...(r.body === undefined ? {} : { body: r.path === '/v2/push' ? unsealed(r.body) : r.body }) },
+      ...(i < 2 ? { response: r.response } : {}),
+    };
+    let text = JSON.stringify(fixture);
+    for (const [from, to] of swaps) text = text.split(from).join(to);
+    out.set(names[i], { fixture: JSON.parse(text), raw: r });
+  });
+  return out;
+}
+
+test('every v2 request is one contract v2 accepts, signed and never with a secret, and is the fixture the relay checks', async () => {
+  const requests = await everyV2Request();
+  /** @type {Map<string, any>} */
+  const kept = new Map();
+  for (const [name, { fixture, raw }] of requests) {
+    assert.equal(raw.url, `${PUSH_RELAY_ORIGIN}${raw.path}`, name);
+    if (raw.path.startsWith('/v2/')) {
+      const op = CONTRACT_V2.paths[raw.path][raw.method.toLowerCase()];
+      const ref = op.requestBody?.content?.['application/json']?.schema;
+      if (ref) assert.deepEqual(violations(CONTRACT_V2, ref, raw.body), [], `${name} is not a request contract v2 accepts`);
+      // SIGNED WHERE THE CONTRACT SAYS SO, AND NEVER A BEARER: v2 has no secret.
+      assert.doesNotMatch(raw.headers.authorization ?? '', /^Bearer/i, name);
+      if (op.security?.length) assert.match(raw.headers.authorization, /^Signed /, name);
+      // The answers prove the fake relay verified each signature over the
+      // digest of the bytes it was sent.
+      assert.ok(raw.response.status < 300, `${name}: ${JSON.stringify(raw.response)}`);
+    }
+    kept.set(name, fixture);
+  }
+  matchCommitted(FIXTURES_V2, kept, ['signing.json']);
 });
 
 test('the client reads every answer the contract allows, through either door', async () => {

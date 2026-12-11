@@ -4,11 +4,11 @@
 //
 // A FIXTURE WITH ITS OWN `registry` is one the committed apps.json cannot
 // reach: a sender of another app naming this one, an app that takes no new
-// senders. apps.json is read once, when the Worker's modules load, so such a
-// fixture is replayed in a child process whose loader reads `registry` in
-// apps.json's place (cloudflare-workers-loader.mjs), and nothing in the
-// Worker can tell. Run that way, this file reads the fixture on stdin and
-// prints the answer.
+// senders, and, since Fleetwright's stopped taking them, an app that does.
+// apps.json is read once, when the Worker's modules load, so such a fixture
+// is replayed in a child process whose loader reads `registry` in apps.json's
+// place (cloudflare-workers-loader.mjs), and nothing in the Worker can tell.
+// Run that way, this file reads the fixture on stdin and prints the answer.
 
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
