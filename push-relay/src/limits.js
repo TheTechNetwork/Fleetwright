@@ -17,15 +17,29 @@ export const WINDOW = 3600_000;
 /**
  * The default caps, per window. A binding sender's own caps come from
  * apps.json (`bindingSenders`) and replace the per-sender ones; the per-scope
- * caps are these whoever the sender is.
+ * caps are these too, unless that binding sender's entry has a `scope` of
+ * its own. An HTTPS sender's scope is always held to these.
  */
 export const LIMITS = Object.freeze({
   /** Notifications per sender per hour. A busy fleet asks for a person a few dozen times a day; this is a loop, not a fleet. */
   push: Object.freeze({ max: 600, window: WINDOW }),
   /** Live Activity updates per sender per hour: a setup's steps, several a minute while one runs. Counted here and not under push. */
   activity: Object.freeze({ max: 1200, window: WINDOW }),
-  /** New senders per hour, across everybody: registering is open, so it is the one cap that is not per sender. */
+  /**
+   * Senders made per hour, across everybody: spent when a registration
+   * FINISHES, after its key's proof (and its domain) checked out, so only a
+   * holder of an invited key can spend it. Spent any earlier and one public
+   * invite, replayed, would close registering for everybody.
+   */
   register: Object.freeze({ max: 100, window: WINDOW }),
+  /**
+   * Registrations begun per invite per hour. Beginning needs only the
+   * invite, which is printed in a public Actions run, and the key, which is
+   * public, so this is what anybody holding both can spend: a few pending
+   * rows for that one invite, never the cap everybody shares. A coordinator
+   * needs one, and two or three when its domain was not answering yet.
+   */
+  registerInvite: Object.freeze({ max: 3, window: WINDOW }),
 });
 
 /** A request is a page of notifications, in bytes. Anything bigger is not one. */
@@ -76,3 +90,23 @@ export const SWEEP_EVERY = 3600_000;
  * and the text says it is the app's ceiling, not the sender's cap.
  */
 export const APP_CEILING = Object.freeze({ push: 12000, activity: 24000 });
+
+/**
+ * How far a signed request's `ts`, or a registration proof's, may be from the
+ * relay's clock: five minutes, Fleetwright's skew allowance for anything it
+ * signs (DELEGATION_SKEW_MS). Senders run on Workers or workerd, whose clocks
+ * are synchronised. It is also how long a request's nonce is remembered: one
+ * older than this is refused as stale before its nonce is looked at.
+ */
+export const SIGNED_SKEW = 5 * 60_000;
+
+/**
+ * Nonces remembered per sender. The caps allow a few hundred calls in five
+ * minutes; a sender that makes more signed calls than this in that time is
+ * told `429 limited` (cap `replay`), because a nonce the relay forgot would be
+ * a request somebody could send again.
+ */
+export const REPLAY_MAX = 1024;
+
+/** How long a registration waits for its proof (and its domain check) after its challenge is issued. */
+export const PENDING_FOR = 10 * 60_000;
