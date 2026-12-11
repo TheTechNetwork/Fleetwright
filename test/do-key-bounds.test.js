@@ -132,6 +132,9 @@ const BOUNDED = {
   // it numbers are one key each under `opaudit:`, MAX_OPAUDIT_ROWS of them,
   // none older than OPAUDIT_RETENTION_MS.
   opauditSeq: 'src/fleet/coordinator/operator.js',
+  // This coordinator as a push relay sender: one row of fixed fields, a key,
+  // an id and a challenge, and the last refusal's text cut to MAX_ERROR_TEXT.
+  pushRelay: 'src/fleet/relay/registrar.js',
 };
 
 /** Every `storage.put('name', …)` in the Durable Object. */

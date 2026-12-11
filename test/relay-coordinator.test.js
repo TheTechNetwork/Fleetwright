@@ -142,18 +142,18 @@ test('our coordinator sends through the relay’s binding, then its own credenti
 test('a fleet registered before Round A keeps notifying whether it changes only the address or nothing', () => {
   const old = { FLEETWRIGHT_RELAY_URL: 'https://fleet.thetech.network', FLEETWRIGHT_RELAY_FLEET: 'F'.repeat(22), FLEETWRIGHT_RELAY_SECRET: 'S'.repeat(43) };
   // NOTHING CHANGED: the old address, spoken to in its own words.
-  assert.deepEqual(pushRelayFromEnv(old), { url: 'https://fleet.thetech.network/relay', sender: 'F'.repeat(22), secret: 'S'.repeat(43), legacy: true });
+  assert.deepEqual(pushRelayFromEnv(old)?.v1, { url: 'https://fleet.thetech.network/relay', sender: 'F'.repeat(22), secret: 'S'.repeat(43), legacy: true });
   // THE ADDRESS CHANGED, the id and secret kept: they are copied to
   // push-apn-relay as a sender, and the sign-in relay keeps the old address.
-  assert.deepEqual(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_URL: 'https://push.consultinc.group' }),
+  assert.deepEqual(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_URL: 'https://push.consultinc.group' })?.v1,
     { url: 'https://push.consultinc.group', sender: 'F'.repeat(22), secret: 'S'.repeat(43), legacy: false });
   // Or the old name pointed straight at the new relay, which is meant as said.
-  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_RELAY_URL: 'https://push.consultinc.group' })?.legacy, false);
+  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_RELAY_URL: 'https://push.consultinc.group' })?.v1?.legacy, false);
   // A sender of its own wins over the old fleet's, as a pair.
-  assert.deepEqual(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_SENDER: 'new-sender', FLEETWRIGHT_PUSH_RELAY_SECRET: 'new-secret' }),
+  assert.deepEqual(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_SENDER: 'new-sender', FLEETWRIGHT_PUSH_RELAY_SECRET: 'new-secret' })?.v1,
     { url: 'https://fleet.thetech.network/relay', sender: 'new-sender', secret: 'new-secret', legacy: true });
   // A relay over plain HTTP is no relay: the secret would cross in the clear.
-  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_RELAY_URL: 'http://fleet.thetech.network' }), null);
+  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_RELAY_URL: 'http://fleet.thetech.network' })?.v1, null);
 });
 
 test('half a new sender, or a push relay address that is not one, is said and sends nowhere', () => {
@@ -164,7 +164,7 @@ test('half a new sender, or a push relay address that is not one, is said and se
   /** @type {string[]} */
   const warned = [];
   const logger = { warn: (/** @type {string} */ m) => void warned.push(m) };
-  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_SENDER: 'new-sender' }, logger), null);
+  assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_SENDER: 'new-sender' }, logger)?.v1, null);
   assert.match(warned[0], /FLEETWRIGHT_PUSH_RELAY_SENDER and FLEETWRIGHT_PUSH_RELAY_SECRET go together/);
   assert.equal(pushRelayFromEnv({ ...old, FLEETWRIGHT_PUSH_RELAY_URL: 'push.consultinc.group' }, logger), null);
   assert.match(warned[1], /FLEETWRIGHT_PUSH_RELAY_URL is not an https origin/);
@@ -192,7 +192,7 @@ test('a coordinator with only the old names notifies as before while the old rel
   };
   const { fleet, secret } = await (await answerRelay(new Request('https://fleet.example/relay/v1/fleets', { method: 'POST', body: '{}' }), relayDeps)).json();
   const coordinatorFetch = /** @type {any} */ (async (/** @type {string} */ url, /** @type {any} */ init) => answerRelay(new Request(String(url), init), relayDeps));
-  const pusher = relayPusher(/** @type {any} */ (pushRelayFromEnv({ ...env, FLEETWRIGHT_RELAY_FLEET: fleet, FLEETWRIGHT_RELAY_SECRET: secret })), { fetchImpl: coordinatorFetch });
+  const pusher = relayPusher(/** @type {any} */ (pushRelayFromEnv({ ...env, FLEETWRIGHT_RELAY_FLEET: fleet, FLEETWRIGHT_RELAY_SECRET: secret })?.v1), { fetchImpl: coordinatorFetch });
   const phone = [{ token: 'a1'.repeat(32), platform: 'ios' }];
   const message = { title: 'build-server', body: 'Allow it?', category: 'answer.yesno' };
 
