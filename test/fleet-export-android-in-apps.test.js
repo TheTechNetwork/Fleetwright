@@ -42,9 +42,26 @@ const KT = 'java/network/thetech/fleetwright';
 const EXPORT = bare(read(`${KT}/FleetExport.kt`));
 const FLEET = bare(read(`${KT}/Fleet.kt`));
 const YOU = bare(read(`${KT}/YouScreen.kt`));
-const MANIFEST = read('AndroidManifest.xml').replace(/<!--[\s\S]*?-->/g, '');
-const PATHS = read('res/xml/fleet_exports.xml').replace(/<!--[\s\S]*?-->/g, '');
+const MANIFEST = read('AndroidManifest.xml');
+const PATHS = read('res/xml/fleet_exports.xml');
 const APP = bare(androidSources());
+
+/**
+ * Every `<tag …>` in `xml`, as a map of its attributes.
+ *
+ * THE ELEMENTS, NOT THE FILE WITH ITS COMMENTS STRIPPED. Stripping with
+ * `.replace(/<!--[\s\S]*?-->/g, '')` is what CodeQL failed here as an
+ * incomplete multi-character sanitization (one pass over `<!--<!---->` leaves a
+ * `<!--`), and nothing here needs it: what is under test is a few attributes,
+ * and reading them is exact. The shape test/firebase-optional.test.js
+ * (keptResources) and test/sentry-scrub.test.js (androidMeta) already use.
+ *
+ * @param {string} xml @param {string} tag
+ */
+const elements = (xml, tag) =>
+  [...xml.matchAll(new RegExp(`<${tag}\\s([^>]*?)/?>`, 'g'))].map(
+    (m) => new Map([...m[1].matchAll(/([\w:.-]+)="([^"]*)"/g)].map((a) => [a[1], a[2]])),
+  );
 
 /** The block `if (<condition>) {` opens in `src`, to its closing brace at the same indentation. @param {string} src @param {string} opener */
 function block(src, opener) {
@@ -106,7 +123,17 @@ test('Android writes the copy only when the reply is one, unchanged, and hands i
   assert.match(EXPORT, /context\.startActivity\(Intent\.createChooser\(send, BUTTON\)\)/);
   // The provider that URI names, closed to everybody but a granted reader,
   // and reaching only the folder a copy is written in.
-  assert.match(MANIFEST, /<provider\s+android:name="androidx\.core\.content\.FileProvider"\s+android:authorities="\$\{applicationId\}\.exports"\s+android:exported="false"\s+android:grantUriPermissions="true">\s*<meta-data\s+android:name="android\.support\.FILE_PROVIDER_PATHS"\s+android:resource="@xml\/fleet_exports" \/>/);
-  assert.match(PATHS, /<paths>\s*<cache-path name="fleet-export" path="fleet-export\/" \/>\s*<\/paths>/);
+  const providers = elements(MANIFEST, 'provider').filter((p) => p.get('android:authorities') === '${applicationId}.exports');
+  assert.equal(providers.length, 1, 'one provider serves the copy');
+  assert.equal(providers[0].get('android:name'), 'androidx.core.content.FileProvider');
+  assert.equal(providers[0].get('android:exported'), 'false');
+  assert.equal(providers[0].get('android:grantUriPermissions'), 'true');
+  const paths = elements(MANIFEST, 'meta-data').filter((m) => m.get('android:name') === 'android.support.FILE_PROVIDER_PATHS');
+  assert.deepEqual(paths.map((m) => m.get('android:resource')), ['@xml/fleet_exports']);
+  // One folder and no other kind of path: not files, not external storage,
+  // not the root.
+  const reachable = elements(PATHS, '(?:root|files|cache|external|external-files|external-cache|external-media)-path');
+  assert.deepEqual(reachable.map((p) => Object.fromEntries(p)), [{ name: 'fleet-export', path: 'fleet-export/' }]);
+  assert.ok(PATHS.includes('<cache-path name="fleet-export" path="fleet-export/" />'), 'the folder is in the cache');
   assert.match(EXPORT, /private const val FOLDER = "fleet-export"/);
 });
