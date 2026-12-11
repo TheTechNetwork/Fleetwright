@@ -84,9 +84,17 @@ when that version is cut.
   your registration is carried over, and the old address keeps delivering
   until then; after it, add
   `FLEETWRIGHT_PUSH_RELAY_URL=https://push.consultinc.group` and keep the
-  rest. New: `node
-  scripts/relay-register.mjs` prints the three values to set. What the relay
-  keeps is unchanged and still written down in `docs/relay-terms.md`.
+  rest. **New, or moving off the old registration:** the relay takes a
+  coordinator only with an invite from its owner, for a key the coordinator
+  makes itself. Deploy with `FLEETWRIGHT_PUSH=1`, send your host and the key
+  shown at `https://<your host>/.well-known/push-apn-relay` to the relay's
+  owner, and set `FLEETWRIGHT_PUSH_RELAY_INVITE` to the line that comes
+  back; the coordinator registers by itself and signs every request after
+  that. The run that mints the invite is public and shows your host. A
+  coordinator registered the old way keeps sending until 10 March 2027 and
+  moves over by itself once its invite is set. What the relay keeps, and
+  what changed on 10 December 2026, is written down in
+  `docs/relay-terms.md`.
 
 - **A session's port opened from a phone no longer runs anything inside the
   session.** The machine reaches it from a container of its own, made from the

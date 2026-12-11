@@ -1,5 +1,9 @@
 #!/usr/bin/env node
-// Register a sender with the relay, once, and print what to set; or forget it.
+// v1's command: register a sender with the relay, once, and print what to
+// set; or forget it. Registration through v1 is only for an app whose
+// `senders` is `open`, which no app is any more: a sender now needs an
+// owner's invite and signs every request (README.md, "Onboarding a sender").
+// `forget` still removes an existing v1 sender until its app's v1Until.
 //
 //   push-apn-relay sender register --relay https://push.consultinc.group --app fleetwright
 //   PUSH_RELAY_SENDER=… PUSH_RELAY_SECRET=… push-apn-relay sender forget --relay https://push.consultinc.group
