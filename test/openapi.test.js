@@ -21,7 +21,10 @@ import { Fleet } from '../worker/src/fleet-do.js';
 import worker from '../worker/src/worker.js';
 
 const SPEC = JSON.parse(readFileSync(new URL('../openapi.json', import.meta.url), 'utf8'));
+/** The Node stand-in's admin token (test/helpers/node-coordinator.js). The Worker has none: its admin signs in. */
 const ADMIN = 'a-token-at-least-16ch';
+/** Sign-in configured, which is what lets any request past the Worker. */
+const SIGNIN = { FLEETWRIGHT_AUTH_ISSUERS: 'https://accounts.google.com', FLEETWRIGHT_AUTH_AUDIENCES: 'network.thetech.fleetwright' };
 
 /** Every path/method the document declares, with whether it needs a credential. */
 function declared() {
@@ -57,7 +60,7 @@ function bodyFor(path) {
 function concrete(path, ids = {}) {
   const id = path.startsWith('/api/runner-tokens') ? ids.runnerTokenId : path.startsWith('/api/enroll/') ? ids.pinId : path.startsWith('/api/members/') ? ids.memberId : path.startsWith('/api/tasks/') ? ids.taskId : path.startsWith('/api/approvals/') ? ids.approvalId : ids.clientId;
   return path
-    .replace('{hostId}', ids.hostId || 'some-host')
+    .replace('{hostId}', (path.startsWith('/api/holders/') ? ids.holderId : ids.hostId) || 'some-host')
     .replace('{id}', id || 'some-id')
     .replace('{email}', ids.email || 'nobody@example.com');
 }
@@ -84,11 +87,14 @@ async function seed(core) {
   core.setMember(null, 'seeded-member', { name: 'Seeded', kind: 'agent', role: 'tester' });
   // And a task, so the routes under its id are routed to one that exists
   // (docs/tasks.md). Made in the store: a task says who made it, and the
-  // break-glass token these probes carry names nobody.
+  // Node stand-in's admin token these probes carry names nobody.
   const made = core.tasks.create({ email: 'seed@example.com', admin: true, acts: [] }, { title: 'Seeded', brief: 'A task for the routes to find.' }, () => null);
   // An approval waiting, so the route that answers one finds it (docs/budgets.md).
   const asked = core.budgets.ask({ member: 'seeded-member', task: null, reasons: [{ kind: 'dangerous', text: 'Seeded.' }], by: 'seed@example.com' });
-  return { approvalId: asked.approval.id, taskId: made.ok ? made.task.id : 't1', memberId: 'seeded-member', hostId: 'seeded-host', clientId: client.id, email: 'invited@example.com', runnerTokenId: runner.id, pinId: pin.id };
+  // A pool's machine waiting on the Worker's signed-in admin, so the routes
+  // that answer one are routed to one that is theirs (holder-joins.js).
+  core.holderJoins.reserve({ hostId: 'holder-0a0b0c', owner: 'admin@example.com', address: '10.10.10.230' });
+  return { holderId: 'holder-0a0b0c', approvalId: asked.approval.id, taskId: made.ok ? made.task.id : 't1', memberId: 'seeded-member', hostId: 'seeded-host', clientId: client.id, email: 'invited@example.com', runnerTokenId: runner.id, pinId: pin.id };
 }
 
 /** The Worker, wired to a real Durable Object rather than a stub. */
@@ -103,13 +109,15 @@ function workerFleet() {
     getWebSockets: () => [],
     setAlarm: () => {},
   };
-  const fleet = new Fleet(/** @type {any} */ (state), { FLEETWRIGHT_API_TOKEN: ADMIN });
+  const fleet = new Fleet(/** @type {any} */ (state), SIGNIN);
   return {
     fleet,
+    /** An admin's phone, as signing in issues it. */
+    admin: async () => ({ authorization: `Bearer ${/** @type {any} */ (await fleet.core.clients.issue('admin phone (admin@example.com)', { admin: true, email: 'admin@example.com' })).token}` }),
     call: (/** @type {string} */ path, /** @type {string} */ method, /** @type {Record<string,string>} */ headers = {}) =>
       worker.fetch(
         new Request(`https://fleet.example${path}`, { method, headers: { 'content-type': 'application/json', ...headers }, body: method === 'GET' ? undefined : bodyFor(path) }),
-        /** @type {any} */ ({ FLEET: { idFromName: () => 'id', get: () => fleet }, FLEETWRIGHT_API_TOKEN: ADMIN }),
+        /** @type {any} */ ({ FLEET: { idFromName: () => 'id', get: () => fleet }, ...SIGNIN }),
       ),
   };
 }
@@ -156,11 +164,12 @@ test('every documented route exists on the Node coordinator', async (t) => {
 });
 
 test('every documented route exists on the Worker', async () => {
-  const { call, fleet } = workerFleet();
+  const { call, fleet, admin } = workerFleet();
   const ids = await seed(fleet.core);
+  const as = await admin();
   const missing = [];
   for (const { path, method } of declared()) {
-    const res = await call(concrete(path, ids), method, { authorization: `Bearer ${ADMIN}` });
+    const res = await call(concrete(path, ids), method, as);
     if (res.status === 404) missing.push(`${method} ${path}`);
   }
   assert.deepEqual(missing, [], 'documented but not implemented');
@@ -185,7 +194,13 @@ test('a route open in the document is open in both, and no others are', async (t
       // when a proof does not verify, which is exactly right and is not the
       // same thing. Asserting on the status alone would have called that a
       // guarded route and hidden the distinction the document is drawing.
-      const askedForCredential = res.status === 401 && /** @type {any} */ (body)?.error?.code === 'unauthorised';
+      //
+      // And the gate's refusal on the Worker says nothing else: it carries no
+      // `text`. /api/session refuses an ID token that does not verify with
+      // the same code and a reason, which every Worker under test now meets,
+      // because sign-in is the only way into one and is always configured.
+      const gate = /** @type {any} */ (body)?.error?.code === 'unauthorised' && (label === 'node' || /** @type {any} */ (body)?.text === undefined);
+      const askedForCredential = res.status === 401 && gate;
       if (open) {
         assert.equal(askedForCredential, false, `${label} ${method} ${path} is documented as open and asked for a credential`);
       } else {

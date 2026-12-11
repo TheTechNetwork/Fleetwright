@@ -126,11 +126,16 @@ test('the default config names nobody, and could be deployed by anybody', () => 
   // every fork.
   assert.equal(/^routes\s*=/m.test(bare), false, 'the default config claims a domain');
 
-  // `[vars]` exists and is EMPTY rather than absent, so the table header is
-  // there for somebody to add to and cannot silently move the entries below it
-  // out of scope — the exact trap the send_email binding comment describes.
+  // `[vars]` holds EXACTLY the two public sign-in identifiers, and they are
+  // production's own values. Signing in is the only way into a coordinator
+  // since the admin token went, so a fork deployed with neither answers 503
+  // to everything; anything else in [vars] is a setting a fork inherits.
   assert.match(DEFAULT, /^\[vars\]$/m);
-  assert.equal(parse(DEFAULT).filter((e) => e.table === 'vars').length, 0);
+  const vars = (/** @type {string} */ t) => Object.fromEntries(parse(t).filter((e) => e.table === 'vars').map((e) => [e.key, e.value]));
+  assert.deepEqual(Object.keys(vars(DEFAULT)).sort(), ['FLEETWRIGHT_AUTH_AUDIENCES', 'FLEETWRIGHT_AUTH_ISSUERS']);
+  for (const key of ['FLEETWRIGHT_AUTH_AUDIENCES', 'FLEETWRIGHT_AUTH_ISSUERS']) {
+    assert.equal(vars(DEFAULT)[key], vars(PRODUCTION)[key], `${key} in wrangler.toml is not production's`);
+  }
 });
 
 test('the production config is ours, says so, and is never the default', () => {
@@ -223,11 +228,11 @@ test('a fork cannot spend on the decision model: the default binds no AI and no 
   }
 });
 
-test('the deploy button asks for the two required secrets, and every copy agrees', () => {
-  // The Deploy to Cloudflare dialog prompts for the secrets declared in
+test('the deploy button asks who the first admin is and who may sign in, and every copy agrees', () => {
+  // The Deploy to Cloudflare dialog prompts for the values declared in
   // .dev.vars.example, with the descriptions from package.json's "cloudflare"
-  // field — that is what makes a button deploy come up holding its admin token
-  // instead of refusing every request. There are two copies of the dotenv file
+  // field — that is what makes a button deploy come up knowing whose fleet it
+  // is, now that no token can stand in for the first admin. There are two copies of the dotenv file
   // because two readers look in two places: wrangler's tooling beside the
   // config, the button's dialog at the root of the repository it was handed.
   // Two copies that must agree and are never compared is how one silently
@@ -237,8 +242,8 @@ test('the deploy button asks for the two required secrets, and every copy agrees
   assert.equal(root, worker, 'the two .dev.vars.example copies have drifted');
 
   const declared = [...root.matchAll(/^([A-Z0-9_]+)=/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(declared, ['FLEETWRIGHT_API_TOKEN', 'FLEETWRIGHT_AUTH_ALLOW'],
-    'the dialog would ask for a different set of secrets than the two every coordinator needs');
+  assert.deepEqual(declared, ['FLEETWRIGHT_AUTH_ALLOW', 'FLEETWRIGHT_FIRST_ADMIN'],
+    'the dialog would ask for a different set of values than the two every coordinator needs');
 
   // Every prompted secret carries a description, and no description names a
   // secret that is not prompted — a described-but-undeclared binding is a

@@ -146,7 +146,9 @@ test('a request span leaves with no query value, header, address or user agent',
   const { port } = /** @type {import('node:net').AddressInfo} */ (collector.address());
   const env = {
     FLEET: { idFromName: () => 'fleet', get: () => ({ fetch: async () => new Response('{}') }) },
-    FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch',
+    // Sign-in configured, so /host/connect gets past the Worker's 503.
+    FLEETWRIGHT_AUTH_ISSUERS: 'https://accounts.google.com',
+    FLEETWRIGHT_AUTH_AUDIENCES: 'network.thetech.fleetwright',
     SENTRY_DSN: `http://publickey@127.0.0.1:${port}/1`,
     SENTRY_TRACES_SAMPLE_RATE: '1',
   };

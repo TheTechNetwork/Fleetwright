@@ -58,7 +58,7 @@ test('the page is served to somebody holding nothing at all', () => {
   assert.match(page.body, /Nothing here starts, stops or reads a session/);
 });
 
-test('a page served before the token gate gives away nothing', () => {
+test('a page served before the credential gate gives away nothing', () => {
   // It is reachable by anybody, so what it contains is public. The client ids
   // are meant to be (they are in every phone's binary); a credential, a host
   // name or an internal address would not be.
@@ -183,7 +183,6 @@ test('both coordinators serve it, and serve the same bytes', async () => {
   const worker = (await import('../worker/src/worker.js')).default;
 
   const env = {
-    FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch',
     FLEETWRIGHT_NAME: 'the test fleet',
     FLEETWRIGHT_AUTH_AUDIENCES: '1234-abc.apps.googleusercontent.com',
     FLEETWRIGHT_AUTH_APPLE_SERVICE: 'network.thetech.fleetwright.signin',
@@ -199,7 +198,7 @@ test('both coordinators serve it, and serve the same bytes', async () => {
   process.env.FLEETWRIGHT_AUTH_AUDIENCES = env.FLEETWRIGHT_AUTH_AUDIENCES;
   process.env.FLEETWRIGHT_AUTH_APPLE_SERVICE = env.FLEETWRIGHT_AUTH_APPLE_SERVICE;
 
-  const node = new Coordinator({ apiToken: env.FLEETWRIGHT_API_TOKEN, logger: { info() {}, warn() {}, error() {}, debug() {} } });
+  const node = new Coordinator({ apiToken: 'a-token-at-least-16ch', logger: { info() {}, warn() {}, error() {}, debug() {} } });
   const port = await node.listen(0, '127.0.0.1');
   try {
     for (const path of [MEMBER_PATH, `${MEMBER_PATH}/manifest.webmanifest`, `${MEMBER_PATH}/icon.svg`, `${MEMBER_PATH}/sw.js`]) {

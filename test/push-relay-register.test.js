@@ -416,6 +416,16 @@ async function started(state, env) {
 
 const get = (/** @type {Fleet} */ f, /** @type {string} */ path, method = 'GET') => f.fetch(new Request(`https://${HOST}${path}`, { method }));
 
+/**
+ * The admin's phone, signed in: a request with no client is nobody's (B2),
+ * and registering a phone and its test notification are a signed-in
+ * person's. @param {Fleet} f
+ */
+async function phoneOf(f) {
+  const { token } = await f.core.clients.issue('admin phone (admin@example.test)', { admin: true, email: 'admin@example.test' });
+  return { authorization: `Bearer ${token}` };
+}
+
 test('the first start makes one key and says it, the next start reuses it, and the public page shows it and nothing private', async (t) => {
   /** @type {string[]} */
   const logged = [];
@@ -469,9 +479,10 @@ test('set the invite and deploy: the test notification registers it, the relayâ€
   t.mock.method(globalThis, 'fetch', relay.fetch);
   fleet = await started(state, { FLEETWRIGHT_PUBLIC_ORIGIN: `https://${HOST}`, FLEETWRIGHT_PUSH_RELAY_INVITE: invite });
 
-  const device = await fleet.fetch(new Request(`https://${HOST}/api/devices`, { method: 'POST', body: JSON.stringify({ platform: 'ios', token: PHONE[0].token }) }));
+  const phone = await phoneOf(fleet);
+  const device = await fleet.fetch(new Request(`https://${HOST}/api/devices`, { method: 'POST', headers: phone, body: JSON.stringify({ platform: 'ios', token: PHONE[0].token }) }));
   assert.equal(device.status, 200);
-  const res = await fleet.fetch(new Request(`https://${HOST}/api/devices/test`, { method: 'POST', body: '{}' }));
+  const res = await fleet.fetch(new Request(`https://${HOST}/api/devices/test`, { method: 'POST', headers: phone, body: '{}' }));
   const body = /** @type {any} */ (await res.json());
   assert.equal(res.status, 200, JSON.stringify(body));
   assert.equal(body.sent, 1);
@@ -495,7 +506,7 @@ test('the test notification carries the relayâ€™s refusal when it is not registe
   relay.invitesOff = true;
   t.mock.method(globalThis, 'fetch', relay.fetch);
   const fleet = await started(state, { FLEETWRIGHT_PUSH_RELAY_INVITE: invite });
-  const res = await fleet.fetch(new Request(`https://${HOST}/api/devices/test`, { method: 'POST', body: '{}' }));
+  const res = await fleet.fetch(new Request(`https://${HOST}/api/devices/test`, { method: 'POST', headers: await phoneOf(fleet), body: '{}' }));
   const body = /** @type {any} */ (await res.json());
   assert.equal(body.pushRelay.registered, false);
   assert.equal(body.pushRelay.lastError.code, 'invites_not_configured');

@@ -64,6 +64,16 @@ const call = (f, path, method = 'GET', body = null, headers = {}) =>
     }),
   );
 
+/**
+ * An admin's headers: a signed-in phone's credential, which is the only way
+ * an admin reaches these routes now that no client is nobody.
+ * @param {Fleet} f
+ */
+async function adminOf(f) {
+  const { token } = await f.core.clients.issue('admin phone (admin@example.test)', { admin: true, email: 'admin@example.test' });
+  return { authorization: `Bearer ${token}` };
+}
+
 function scratch() {
   return path.join(mkdtempSync(path.join(tmpdir(), 'do-key-')), 'host-key.json');
 }
@@ -131,7 +141,7 @@ test('a revoked host is told it was revoked, not that it is a stranger', async (
   const { code } = f.core.enrollment.mint({ purpose: 'host' });
   await call(f, '/api/enroll/host', 'POST', { code, hostId: 'condemned', publicJwk: key.publicJwk });
 
-  assert.equal((await call(f, '/api/hosts/condemned', 'DELETE')).status, 200);
+  assert.equal((await call(f, '/api/hosts/condemned', 'DELETE', null, await adminOf(f))).status, 200);
 
   const { nonce } = await (await call(f, '/api/host/challenge', 'POST', { hostId: 'condemned' })).json();
   const proof = await sign(key.privateJwk, signingInput('host-connect', { hostId: 'condemned', nonce }));
@@ -273,7 +283,7 @@ test('an admin viewing as a member is refused like one on the Worker too, and on
 });
 
 test('the Worker refuses to unregister somebody else’s phone, in the same words as the Node coordinator', async () => {
-  const { fleet: f } = fleet({ FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' });
+  const { fleet: f } = fleet();
   const alice = await f.core.clients.issue('alice phone');
   alice.client.email = 'alice@example.com';
   const bob = await f.core.clients.issue('bob phone');
@@ -293,7 +303,7 @@ test('the Worker refuses to unregister somebody else’s phone, in the same word
   assert.equal(missing.status, 404);
 });
 
-test('a member cannot claim a phone the admin token registered, any more than remove it', async () => {
+test('a member cannot claim a phone the retired admin token registered, any more than remove it', async () => {
   // A row with no credential is the operator's: the admin token made it. The
   // test notification and unregistering refused it to members, and
   // registering did not — its check asked only whether the row HAD a
@@ -304,8 +314,9 @@ test('a member cannot claim a phone the admin token registered, any more than re
   const member = await f.core.clients.issue('member phone', { email: 'm@example.com' });
   const admin = await f.core.clients.issue('admin phone', { admin: true, email: 'eli@thetech.network' });
   const token = '5f0c9e2ab4d3e1f7'.repeat(4);
-  // No credential at all is the admin token here; worker.js has already checked it.
-  assert.equal((await call(f, '/api/devices', 'POST', { platform: 'ios', token })).status, 200);
+  // A row with no credential, as the retired admin token registered it. The
+  // token is gone; rows it made are still in storage.
+  assert.equal((await f.core.registerDevice({ platform: 'ios', token })).ok, true);
 
   const removes = await call(f, '/api/devices', 'DELETE', { token }, { authorization: `Bearer ${member.token}` });
   assert.equal(removes.status, 403, 'removing it was already refused');
@@ -635,9 +646,9 @@ test('a forwarded GitHub or Cloudflare link connects nothing for the person who 
     assert.equal(r.status, 400);
     assert.equal(body.error?.code, 'not_yours', body.text);
   }
-  // Nor the admin token, which is what reaches the object with no client: it
-  // finishes only the flows it started itself.
-  assert.equal((await (await call(f, '/api/oauth/finish', 'POST', { provider: 'github', code: 'VICTIMCODE123', state: states.github })).json()).error?.code, 'not_yours');
+  // Nor a request with no client at all, which was the admin token's and is
+  // now nobody's: refused before anything is finished.
+  assert.equal((await call(f, '/api/oauth/finish', 'POST', { provider: 'github', code: 'VICTIMCODE123', state: states.github })).status, 401);
   assert.deepEqual(stored, [], 'a finish by somebody other than the starter stored a token');
 
   // The person who started it still can, with their own code, and only once.
@@ -801,7 +812,8 @@ test('a health frame heavier than any honest one is neither kept nor served agai
   f.core.hostConnected('mallory-box', () => {});
   const socket = /** @type {any} */ ({ deserializeAttachment: () => ({ hostId: 'mallory-box' }) });
   const health = (/** @type {any} */ extra) => ({ protocol: 7, labels: [], maxSessions: 4, running: 0, free: 4, sessions: [], loggedIn: true, claudeAccounts: 1, hub: { reachable: true }, ...extra });
-  const served = async () => JSON.stringify(await (await call(f, '/api/hosts')).json());
+  const admin = await adminOf(f);
+  const served = async () => JSON.stringify(await (await call(f, '/api/hosts', 'GET', null, admin)).json());
 
   await f.webSocketMessage(socket, JSON.stringify({ kind: 'health', health: health({ note: 'an honest frame' }) }));
   assert.match(await served(), /an honest frame/, 'an ordinary frame is not kept');

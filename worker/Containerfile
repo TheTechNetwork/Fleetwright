@@ -30,10 +30,10 @@
 #
 #   podman build -f worker/Containerfile -t fleetwright-coordinator .
 #   podman run -d --name coordinator -p 8787:8787 -v coordinator-state:/data \
-#     -e FLEETWRIGHT_API_TOKEN=$(openssl rand -hex 24) \
 #     -e FLEETWRIGHT_AUTH_ISSUERS=https://accounts.google.com,https://appleid.apple.com \
 #     -e FLEETWRIGHT_AUTH_AUDIENCES=network.thetech.fleetwright,<web client id> \
 #     -e FLEETWRIGHT_AUTH_ALLOW=you@example.com \
+#     -e FLEETWRIGHT_FIRST_ADMIN=you@example.com \
 #     -e FLEETWRIGHT_PUBLIC_ORIGIN=https://fleet.example.com \
 #     fleetwright-coordinator
 #
@@ -92,12 +92,12 @@ VOLUME /data
 EXPOSE 8787
 # Everything the Worker reads from `env` arrives as an environment variable;
 # workerd.capnp maps each one with `fromEnvironment`. Unset means unset, which
-# the code already handles: no admin token AND no sign-in pair is the 503 that
-# names both remedies, exactly as on Cloudflare.
+# the code already handles: no sign-in pair is the 503 that names it, exactly
+# as on Cloudflare. FLEETWRIGHT_FIRST_ADMIN names who becomes admin; restarting
+# with it set to an address that is not admin recovers one, once.
 ENV FLEETWRIGHT_ACTIONS_AUDIENCE="" \
     FLEETWRIGHT_ACTIONS_REPOS="" \
     FLEETWRIGHT_ACTIONS_WORKFLOW="" \
-    FLEETWRIGHT_API_TOKEN="" \
     FLEETWRIGHT_APNS_BUNDLE_ID="" \
     FLEETWRIGHT_APNS_SANDBOX="" \
     FLEETWRIGHT_APP_ANDROID="" \
@@ -111,6 +111,7 @@ ENV FLEETWRIGHT_ACTIONS_AUDIENCE="" \
     FLEETWRIGHT_CLOUDFLARE_SCOPES="" \
     FLEETWRIGHT_DOCS_URL="" \
     FLEETWRIGHT_FCM_SERVICE_ACCOUNT="" \
+    FLEETWRIGHT_FIRST_ADMIN="" \
     FLEETWRIGHT_GITHUB_CLIENT_ID="" \
     FLEETWRIGHT_GITHUB_CLIENT_SECRET="" \
     FLEETWRIGHT_INSTALL_URL="" \

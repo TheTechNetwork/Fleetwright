@@ -22,6 +22,11 @@ const config :Workerd.Config = (
     # Containerfile; the membership list, the device credentials and the event
     # ring are all in here, so this is the one path to back up.
     (name = "state", disk = (path = "/data", writable = true)),
+    # NO "internet" SERVICE, on purpose. Without one workerd lets the Worker
+    # reach public addresses only, which is all a coordinator calls (the
+    # issuers, GitHub, APNs, FCM) and keeps an issuer URL from reaching the
+    # box's own network. scripts/container-smoke.sh adds loopback for its stub
+    # issuer in a config of its own; it does not belong here.
   ],
   # Plain HTTP on 8787, on every interface of the container. TLS is the
   # proxy's job, and FLEETWRIGHT_PUBLIC_ORIGIN is what the proxy answers on.
@@ -45,7 +50,6 @@ const fleet :Workerd.Worker = (
     (name = "FLEETWRIGHT_ACTIONS_AUDIENCE", fromEnvironment = "FLEETWRIGHT_ACTIONS_AUDIENCE"),
     (name = "FLEETWRIGHT_ACTIONS_REPOS", fromEnvironment = "FLEETWRIGHT_ACTIONS_REPOS"),
     (name = "FLEETWRIGHT_ACTIONS_WORKFLOW", fromEnvironment = "FLEETWRIGHT_ACTIONS_WORKFLOW"),
-    (name = "FLEETWRIGHT_API_TOKEN", fromEnvironment = "FLEETWRIGHT_API_TOKEN"),
     (name = "FLEETWRIGHT_APNS_BUNDLE_ID", fromEnvironment = "FLEETWRIGHT_APNS_BUNDLE_ID"),
     (name = "FLEETWRIGHT_APNS_SANDBOX", fromEnvironment = "FLEETWRIGHT_APNS_SANDBOX"),
     (name = "FLEETWRIGHT_APP_ANDROID", fromEnvironment = "FLEETWRIGHT_APP_ANDROID"),
@@ -59,6 +63,7 @@ const fleet :Workerd.Worker = (
     (name = "FLEETWRIGHT_CLOUDFLARE_SCOPES", fromEnvironment = "FLEETWRIGHT_CLOUDFLARE_SCOPES"),
     (name = "FLEETWRIGHT_DOCS_URL", fromEnvironment = "FLEETWRIGHT_DOCS_URL"),
     (name = "FLEETWRIGHT_FCM_SERVICE_ACCOUNT", fromEnvironment = "FLEETWRIGHT_FCM_SERVICE_ACCOUNT"),
+    (name = "FLEETWRIGHT_FIRST_ADMIN", fromEnvironment = "FLEETWRIGHT_FIRST_ADMIN"),
     (name = "FLEETWRIGHT_GITHUB_CLIENT_ID", fromEnvironment = "FLEETWRIGHT_GITHUB_CLIENT_ID"),
     (name = "FLEETWRIGHT_GITHUB_CLIENT_SECRET", fromEnvironment = "FLEETWRIGHT_GITHUB_CLIENT_SECRET"),
     (name = "FLEETWRIGHT_INSTALL_URL", fromEnvironment = "FLEETWRIGHT_INSTALL_URL"),

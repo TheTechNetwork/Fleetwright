@@ -149,7 +149,7 @@ function isObjectReset(e) {
 const handler = {
   /**
    * @param {Request} request
-   * @param {{ FLEET: DurableObjectNamespace, FLEETWRIGHT_API_TOKEN?: string, FLEETWRIGHT_DOCS_URL?: string, FLEETWRIGHT_INSTALL_URL?: string, FLEETWRIGHT_PUBLIC_ORIGIN?: string, SIGNIN_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> } }} env
+   * @param {{ FLEET: DurableObjectNamespace, FLEETWRIGHT_DOCS_URL?: string, FLEETWRIGHT_INSTALL_URL?: string, FLEETWRIGHT_PUBLIC_ORIGIN?: string, SIGNIN_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> } }} env
    * @param {string} fleet which fleet the request is for: the first part of every rate-limit key (limit-key.js)
    */
   async fetch(request, env, fleet) {
@@ -238,7 +238,7 @@ const handler = {
     // source, so it cannot go stale here and cannot be edited here either. This
     // Worker answers with a Location and holds no shell script of its own.
     //
-    // Above the token gate on purpose. A box being installed has no credential
+    // Above the credential gate on purpose. A box being installed has no credential
     // — acquiring one is what the install is for.
     // THE PREREQUISITE STEP, WHICH IS A REDIRECT AND NOT A SHIM.
     //
@@ -378,7 +378,7 @@ curl -fsSL '${target}' | sh
       return callFleet(env, request);
     }
 
-    // THE PUSH RELAY'S PAGES, above the token gate: this coordinator's public
+    // THE PUSH RELAY'S PAGES, above the credential gate: this coordinator's public
     // relay key, which its operator sends the relay's owner for an invite,
     // and the answer to the relay's challenge while it registers, which the
     // relay fetches with no credential of ours (src/fleet/relay/registrar.js,
@@ -398,7 +398,7 @@ curl -fsSL '${target}' | sh
       return callFleet(env, request);
     }
 
-    // THE OAUTH CALLBACKS, above the token gate on purpose: the provider
+    // THE OAUTH CALLBACKS, above the credential gate on purpose: the provider
     // redirects a BROWSER here, and a browser carries no fleet credential.
     // So they FINISH NOTHING. The `state` used to stand in for a credential,
     // and it proves only who started a flow, not whose browser came back: a
@@ -410,7 +410,7 @@ curl -fsSL '${target}' | sh
       return callFleet(env, request);
     }
 
-    // THE REMOTE MCP ENDPOINT, above the token gate and necessarily so.
+    // THE REMOTE MCP ENDPOINT, above the credential gate and necessarily so.
     //
     // Discovery is what a client reads before it holds any credential, the
     // sign-in page is a browser with none, and `/mcp` itself must reach the
@@ -437,43 +437,35 @@ curl -fsSL '${target}' | sh
     // coordinator with no credentials is remote control of every box in the
     // fleet for anyone who finds the URL, and a Worker URL is not a secret.
     //
-    // Only the admin token is required now. Hosts carry their own keys, and
-    // people sign in — so the thing that must exist at boot is the credential
-    // that can mint the first enrolment code, and nothing else.
-    // THE QUESTION IS "IS THERE ANY WAY IN", NOT "IS THERE AN ADMIN TOKEN".
+    // SIGN-IN IS THE ONLY WAY IN, so it is the only thing that must exist at
+    // boot. Hosts carry their own keys and runners a token GitHub minted for
+    // one job; a person signs in and is issued a credential for one device.
     //
-    // This refused to run without FLEETWRIGHT_API_TOKEN, on the reasoning that
-    // a coordinator with no credentials is remote control of every box for
-    // whoever finds the URL. That was true when the admin token was the only
-    // credential. It stopped being true when sign-in shipped: phones hold
-    // per-device credentials from a verified identity, hosts authenticate by
-    // signature against a per-host keypair, and runners present a token GitHub
-    // minted for one job. The admin token is break-glass, and most fleets will
-    // never need one.
+    // There was a second way in: FLEETWRIGHT_API_TOKEN, a shared break-glass
+    // admin compared here, and with sign-in unconfigured it was the only one.
+    // It is gone (decided 2026-12-10). A string that could stop every session
+    // and revoke every host, held in a secret store and a shell history and
+    // named by nobody, was the one credential in this fleet that did not say
+    // whose it was. A deployment that still holds the secret is unaffected by
+    // it: nothing in this Worker reads it, so leaving it set changes nothing,
+    // and `wrangler secret delete` tidies it away.
     //
-    // So a coordinator with sign-in configured and no admin token is not open —
-    // it simply has no break-glass — and refusing to boot it was refusing a
-    // correct configuration.
-    //
-    // WHAT STILL FAILS CLOSED is a coordinator with NO authentication at all.
-    // That is the case the old guard was really about, and it is checked here
-    // instead: an admin token, or an issuer and an audience to verify a sign-in
-    // against. Neither means nobody can ever get in, which is worth saying at
-    // boot rather than discovering per request.
+    // WHAT FAILS CLOSED is a coordinator with no issuer or no audience to
+    // verify a sign-in against. Nobody can ever get in, which is worth saying
+    // at boot rather than discovering one 401 at a time. Half a configuration
+    // is none: an issuer with no audience verifies nothing.
     const hasSignIn = Boolean(String(env.FLEETWRIGHT_AUTH_ISSUERS || '').trim())
       && Boolean(String(env.FLEETWRIGHT_AUTH_AUDIENCES || '').trim());
-    if (!env.FLEETWRIGHT_API_TOKEN && !hasSignIn) {
+    if (!hasSignIn) {
       return json(
         {
           ok: false,
           error: { code: 'not_configured' },
           text:
-            'This coordinator has no way for anybody to authenticate.\n\n' +
-            'Either configure sign-in, which is what phones use:\n' +
-            '  FLEETWRIGHT_AUTH_ISSUERS, FLEETWRIGHT_AUTH_AUDIENCES and FLEETWRIGHT_AUTH_ALLOW\n\n' +
-            'or set a break-glass admin token:\n' +
-            '  wrangler secret put FLEETWRIGHT_API_TOKEN\n\n' +
-            'Both is usual. Hosts need neither — they enrol with a pin and authenticate by signature.',
+            'This coordinator has no way for anybody to sign in, and signing in is the only way in.\n\n' +
+            'Set FLEETWRIGHT_AUTH_ISSUERS and FLEETWRIGHT_AUTH_AUDIENCES, then name who may sign in with ' +
+            'FLEETWRIGHT_AUTH_ALLOW and who will be the first admin with FLEETWRIGHT_FIRST_ADMIN.\n\n' +
+            'Hosts need none of these. They enrol with a pin and authenticate by signature.',
         },
         503,
       );
@@ -526,42 +518,16 @@ curl -fsSL '${target}' | sh
       return callFleet(env, request);
     }
 
-    // The admin token, which is the only shared credential left. Non-empty by
-    // the time control gets here: the guard above answers 503 when it is unset,
-    // rather than comparing against '' and letting a blank Authorization
-    // header through.
+    // A CREDENTIAL ISSUED TO SOMEBODY, or nothing. A device's credential and
+    // an MCP client's are the same kind (fwk_), checked in the Durable Object,
+    // which is the only thing holding the client registry. Anything else in
+    // Authorization, the retired admin token's value included, is refused
+    // here, before the request reaches anything holding state.
     //
-    // This was `isHost ? env.FLEETWRIGHT_HOST_TOKEN : env.FLEETWRIGHT_API_TOKEN`
-    // and the declaration went out with the host token while the reference
-    // below stayed. Every authenticated request threw ReferenceError. Bundling
-    // does not catch that, and neither does anything else that never executes
-    // the file — which was everything, until test/worker-routes.test.js.
-    const expected = env.FLEETWRIGHT_API_TOKEN || '';
-
-    // NEITHER MAY BE EMPTY, and this is now load-bearing rather than belt.
-    //
-    // timingSafeEqual('', '') is TRUE — it compares two zero-length strings and
-    // finds no difference, which is correct for what it does and catastrophic
-    // here. While the guard above refused to boot without an admin token the
-    // pair could never both be empty; now that a coordinator may deliberately
-    // have no admin token, a request arriving with no Authorization header
-    // would have compared '' against '' and been admitted AS ADMIN.
-    //
-    // So the emptiness check is what keeps the token optional. It is written
-    // out here rather than folded into timingSafeEqual, because that function
-    // is a string comparison and this is a statement about credentials.
-    const isAdmin = Boolean(expected) && Boolean(presented) && timingSafeEqual(presented, expected);
-
-    if (!isAdmin) {
-      // Checked HERE, before the request reaches the Durable Object, so an
-      // unauthenticated peer never gets as far as something holding state.
-      // Not the shared token — but it may be a credential issued to a device.
-      // Checked in the Durable Object, which is the only thing holding the
-      // client registry; the shared token stays a fast path that never needs
-      // it.
-      if (isClientCredential(presented)) {
-        return callFleet(env, request);
-      }
+    // An empty or absent header is refused by the same test: there is no
+    // string left to compare one against, so the empty-against-empty
+    // comparison that once admitted a bare request as admin cannot be written.
+    if (!isClientCredential(presented)) {
       return json({ ok: false, error: { code: 'unauthorised' } }, 401);
     }
 
@@ -615,8 +581,8 @@ const guarded = {
     // for a deployment whose secrets had not been re-put. But Cloudflare never
     // deletes a secret on its own, so every coordinator that had been
     // migrated still held the old copies, and the old one answered whenever
-    // the new one was absent: deleting or blanking FLEETWRIGHT_API_TOKEN to
-    // retire break-glass brought back the token it had replaced, and
+    // the new one was absent: deleting or blanking the admin token, while
+    // there was one, brought back the token it had replaced, and
     // blanking FLEETWRIGHT_AUTH_ALLOW brought back the old allowlist. A
     // credential has to depend on one name, or removing it is not removing
     // it. The [vars] are rewritten from the committed config on every deploy,
@@ -656,19 +622,6 @@ const guarded = {
 
 export default Sentry.withSentry(sentryOptions, guarded);
 
-
-/**
- * Constant-time compare. Not because a token is guessable byte by byte over the
- * internet, but because getting into the habit of `===` on secrets is how the
- * one that matters gets compared that way too.
- * @param {string} a @param {string} b
- */
-function timingSafeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
 
 /** @param {unknown} body @param {number} [status] */
 function json(body, status = 200, extra = {}) {
@@ -736,7 +689,7 @@ const OPENAPI = JSON.stringify({
       "bearer": {
         "type": "http",
         "scheme": "bearer",
-        "description": "A per-device credential (`fwk_<id>_<secret>`) issued by POST /api/session, or the break-glass admin token. Phones use the former; the latter can stop every session in the fleet."
+        "description": "A per-device credential (`fwk_<id>_<secret>`), issued by POST /api/session to a person who signed in, or by the MCP sign-in to an MCP client. It is the only credential the coordinator accepts: there is no shared admin token, and anything else in Authorization is refused."
       },
       "queryToken": {
         "type": "apiKey",
@@ -3579,7 +3532,7 @@ const OPENAPI = JSON.stringify({
           "identity"
         ],
         "summary": "Finish a GitHub or Cloudflare sign-in, as the person who started it",
-        "description": "What the app, or the callback page on `/me`, sends with what the provider's redirect handed back. The state names a flow; the credential on this request must belong to the person who started it (the verified email must match, and a flow the admin token started finishes only with the admin token), so a forwarded authorize link ends with nothing stored. Single-use: a second finish is refused. The token is then exchanged here, or by the host that offered a PKCE challenge, and stored on the host the flow named, as before.",
+        "description": "What the app, or the callback page on `/me`, sends with what the provider's redirect handed back. The state names a flow; the credential on this request must belong to the person who started it (the verified email must match), so a forwarded authorize link ends with nothing stored. Single-use: a second finish is refused. The token is then exchanged here, or by the host that offered a PKCE challenge, and stored on the host the flow named, as before.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3648,7 +3601,7 @@ const OPENAPI = JSON.stringify({
           "identity"
         ],
         "summary": "Mint a runner token",
-        "description": "Belongs to the signed-in person, so runs it enrols are attributed to them. The admin token cannot mint one: a runner has to be somebody\u2019s.",
+        "description": "Belongs to the signed-in person, so runs it enrols are attributed to them: a runner has to be somebody\u2019s.",
         "requestBody": {
           "content": {
             "application/json": {

@@ -549,6 +549,7 @@ export class CoordinatorCore {
    *   signingOrigin?: string|null,
    *   decide?: { ask: (state: string) => Promise<any>, rateLimit: () => Promise<boolean>, budget?: unknown }|null,
    *   route?: { pick: (question: { state: string, questions: Record<string, any> }) => Promise<any> }|null,
+   *   firstAdmin?: string|null,
    * }} [opts]
    */
   constructor({
@@ -618,8 +619,25 @@ export class CoordinatorCore {
     // where `decide` is set too, because its rate limit and its day's budget
     // are the decision model's. Absent, a pick among several is a person's.
     route = null,
+    // WHO THIS FLEET'S FIRST ADMIN IS: FLEETWRIGHT_FIRST_ADMIN, an address.
+    // Absent, nobody is ever made admin by being first (issueClient).
+    firstAdmin = null,
   } = {}) {
     this.now = now;
+    /**
+     * The first admin's address, lower-cased, or null when none is named.
+     * Only this address's verified sign-in is made admin by being first
+     * (issueClient), and it is a name, never a credential: knowing it opens
+     * nothing.
+     */
+    this.firstAdmin = String(firstAdmin || '').toLowerCase().trim() || null;
+    /**
+     * The value of firstAdmin that has already made somebody admin, kept in
+     * storage beside the clients (`firstAdminUsed`). Its effect is spent once:
+     * leaving the setting in place afterwards does nothing more.
+     * @type {string|null}
+     */
+    this.firstAdminUsed = null;
     this.newId = newId;
     /** A pool's own machine asking to join, kept until its owner answers (holder-joins.js). */
     this.holderJoins = new HolderJoins({ now: () => this.now() });
@@ -3158,17 +3176,18 @@ export class CoordinatorCore {
    */
   async issueClient(who, deviceName) {
     const label = String(deviceName || '').trim() || who.name || who.email;
-    // THE FIRST PERSON INTO A FRESH FLEET IS ITS ADMIN.
+    // THE FIRST ADMIN OF A FRESH FLEET IS THE PERSON NAMED FOR IT, and only
+    // them (decided 2026-12-10). It was the first person to sign in, whoever
+    // that was, which on a fleet whose allowlist is a domain made the founding
+    // a race any colleague could win; and the admin token was the other way
+    // to be one. Both are gone: FLEETWRIGHT_FIRST_ADMIN names an address, and
+    // that address's verified sign-in is made admin. Anybody else who signs
+    // in first, allowlisted or not, is a member.
     //
-    // Not a role system — there are two levels and this is the top one. Until
-    // now every allowed address could do everything: revoke every machine,
-    // revoke every other person's phone, mint pins. On a fleet whose allowlist
-    // is a domain, that is every colleague.
-    //
-    // Written down where docs/identity.md can point at it: this is a guardrail
-    // against mistakes and against a colleague having a bad day. It is NOT a
-    // security control, because it is enforced inside the coordinator — the
-    // component docs/trust.md assumes compromised.
+    // Not a role system — there are two levels and this is the top one. It is
+    // a guardrail against mistakes and against a colleague having a bad day,
+    // NOT a security control, because it is enforced inside the coordinator —
+    // the component docs/trust.md assumes compromised.
     //
     // AND ADMIN FOLLOWS THE PERSON, NOT THE CREDENTIAL ROW. It was granted to
     // the first credential ever issued and then stuck to that row — so signing
@@ -3186,10 +3205,24 @@ export class CoordinatorCore {
     // they hold, which is the half this object sees. Until they sign in again
     // their machines are not the fleet's (#isOperator), and signing in puts
     // them back (#retier below).
+    //
     // everHadAdmin, not hasAdmin: the founding of a fleet happens once.
     // Checking live admins reopened it — revoke the owner's lost phone and the
-    // next person to sign in, whoever they were, inherited the fleet.
-    const admin = !this.clients.everHadAdmin() || this.clients.emailHasAdmin(who.email);
+    // next person to sign in inherited the fleet.
+    //
+    // RECOVERY is the same setting on a fleet that has had an admin: whoever
+    // can deploy names an address that is not an admin, and its next verified
+    // sign-in is made admin once, recorded as `admin.recovered`. It replaces
+    // the admin token for "nobody can administer this fleet any more", and it
+    // asks for what the token never did: a real sign-in by a named person.
+    // Spent when used, so a setting left in place does nothing further;
+    // naming a different address is a new act and is honoured once more.
+    const email = String(who.email || '').toLowerCase().trim();
+    const named = this.firstAdmin !== null && email === this.firstAdmin && this.firstAdminUsed !== this.firstAdmin;
+    const already = this.clients.emailHasAdmin(email);
+    const founding = named && !this.clients.everHadAdmin();
+    const recovering = named && !founding && !already;
+    const admin = already || founding || recovering;
     const issued = await this.clients.issue(`${label} (${who.email})`, { admin, email: who.email });
     // A FULL STORE REFUSES THE SIGN-IN RATHER THAN HALF-COMPLETING IT. The
     // caller already spent their ID token to get here, so this is the one
@@ -3210,8 +3243,12 @@ export class CoordinatorCore {
     // Recorded on the client so an intent can say who sent it without another
     // lookup, and so a revocation list reads as people rather than ids.
     client.email = who.email;
-    this.log.info(`coordinator: issued a credential to ${who.email} for ${label}${admin ? ' (admin — first in)' : ''}`);
-    if (admin) this.record({ event: 'client.admin', actor: who.email, text: `${who.email} is the first person in, and is this fleet's admin` });
+    // Spent only once the credential exists, so a refused sign-in leaves the
+    // named address its one go. Stored with the clients (worker/src/fleet-do.js).
+    if (founding || recovering) this.firstAdminUsed = this.firstAdmin;
+    this.log.info(`coordinator: issued a credential to ${who.email} for ${label}${founding ? ' (admin, named as first)' : recovering ? ' (admin, recovered)' : ''}`);
+    if (founding) this.record({ event: 'client.admin', actor: who.email, text: `${who.email} was named as this fleet's first admin, and is its admin` });
+    if (recovering) this.record({ event: 'admin.recovered', actor: who.email, text: `${who.email} was named by whoever deploys this fleet, and is now an admin` });
     if (admin) this.#retier();
     return { token, client: { id: client.id, name: client.name, createdAt: client.createdAt, admin: client.admin } };
   }

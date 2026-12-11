@@ -197,9 +197,10 @@ test('on the Worker, a machine asks without a credential, and the request outliv
     getWebSockets: () => [],
     setAlarm: () => {},
   };
-  const ADMIN = 'a-token-at-least-16ch';
-  const fleetDo = new Fleet(/** @type {any} */ (state), { FLEETWRIGHT_API_TOKEN: ADMIN });
-  const env = { FLEET: { idFromName: () => 'id', get: () => fleetDo }, FLEETWRIGHT_API_TOKEN: ADMIN };
+  // Sign-in configured, as any coordinator that answers at all has it.
+  const SIGNIN = { FLEETWRIGHT_AUTH_ISSUERS: 'https://accounts.google.com', FLEETWRIGHT_AUTH_AUDIENCES: 'network.thetech.fleetwright' };
+  const fleetDo = new Fleet(/** @type {any} */ (state), SIGNIN);
+  const env = { FLEET: { idFromName: () => 'id', get: () => fleetDo }, ...SIGNIN };
   await new Promise((r) => setTimeout(r, 10)); // its own restore, first
   const reserved = fleetDo.core.holderJoins.reserve({ hostId: 'holder-0a0b0c', owner: ELI, address: XO, job: JOB });
   assert.ok(reserved);
@@ -214,7 +215,7 @@ test('on the Worker, a machine asks without a credential, and the request outliv
   await new Promise((r) => setImmediate(r));
   // Constructed over the same storage, as the object after an eviction is;
   // it restores in its constructor.
-  const after = new Fleet(/** @type {any} */ (state), { FLEETWRIGHT_API_TOKEN: ADMIN });
+  const after = new Fleet(/** @type {any} */ (state), SIGNIN);
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(after.core.holdersFor({ email: ELI }).map((h) => h.requests.map((q) => q.key)), [[keyHash]]);
 

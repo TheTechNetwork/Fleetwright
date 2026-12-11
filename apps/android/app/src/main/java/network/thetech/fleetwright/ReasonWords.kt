@@ -95,6 +95,7 @@ object ReasonWords {
      */
     val ACTIVITY: Map<String, String> = mapOf(
         "intent" to "Asked for",
+        "admin.recovered" to "Admin recovered",
         "approval.answered" to "Approval answered",
         "approval.asked" to "Approval asked",
         "approval.used" to "Approval used",

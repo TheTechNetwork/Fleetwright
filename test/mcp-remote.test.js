@@ -1255,7 +1255,9 @@ test('the Worker forwards every MCP path to the object, with no credential', asy
       },
     }),
   };
-  const env = /** @type {any} */ ({ FLEET: fleet, FLEETWRIGHT_API_TOKEN: 'a-token-at-least-16ch' });
+  // No sign-in configured either: these are forwarded before the Worker
+  // checks it has a way in, because the object answers them itself.
+  const env = /** @type {any} */ ({ FLEET: fleet });
   for (const p of paths) await worker.fetch(new Request(`https://fleet.example${p}`), env);
   assert.deepEqual(reached, paths);
 });

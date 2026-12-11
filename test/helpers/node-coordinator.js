@@ -59,6 +59,15 @@ import { mcpRoutes, isMcpPath } from '../../src/mcp/routes.js';
 import { memberRoutes, isMemberPath, signInClients } from '../../src/fleet/coordinator/member-page.js';
 import { emailOf, installCommand, canInstall, runAsRefusal, PINS_FULL, RUN_AS_DEVICE, RUN_AS_NO_INSTALLER } from '../../src/fleet/coordinator/enrollment.js';
 
+/**
+ * Who may sign in: the allowlist, and the named first admin, who is allowed
+ * by being named. The same rule as the Worker's (fleet-do.js #allowed).
+ */
+function allowed() {
+  const first = String(process.env.FLEETWRIGHT_FIRST_ADMIN || '').toLowerCase().trim();
+  return [...splitList(process.env.FLEETWRIGHT_AUTH_ALLOW), ...(first ? [first] : [])];
+}
+
 /** How long to wait for a host's reply before giving up on it. */
 const DEFAULT_INTENT_TIMEOUT_MS = 320_000;
 
@@ -105,6 +114,8 @@ export class Coordinator {
     this.core = new CoordinatorCore({
       minter,
       logger: this.log,
+      // Who the first admin is, as the Worker reads it (fleet-do.js).
+      firstAdmin: process.env.FLEETWRIGHT_FIRST_ADMIN || null,
       intentTimeoutMs,
       // The HTTP/2 transport is handed in here rather than reached for in
       // push.js: that file also runs in a Worker, where node:http2 does not
@@ -603,7 +614,7 @@ export class Coordinator {
     return identify(idToken, {
       issuers: splitList(process.env.FLEETWRIGHT_AUTH_ISSUERS),
       audiences: splitList(process.env.FLEETWRIGHT_AUTH_AUDIENCES),
-      allow: splitList(process.env.FLEETWRIGHT_AUTH_ALLOW),
+      allow: allowed(),
       invites: this.core.invites,
       spent: this.core.spentTokens,
     });
@@ -626,7 +637,7 @@ export class Coordinator {
       verifyIdentity: (idToken) => this.#identify(idToken),
       issueCredential: (who, deviceName) => this.core.issueClient(who, deviceName),
       // The lists #identify reads, asked again when a code is spent — see the Worker's copy.
-      mayStillSignIn: (email) => isAllowed(email, splitList(process.env.FLEETWRIGHT_AUTH_ALLOW)) || this.core.invites.has(email),
+      mayStillSignIn: (email) => isAllowed(email, allowed()) || this.core.invites.has(email),
       save: () => this.saveState(),
       signIn: signInFromEnv(),
       selfOrigin: this.selfOrigin,
