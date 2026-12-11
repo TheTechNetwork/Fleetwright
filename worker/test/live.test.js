@@ -100,7 +100,10 @@ async function boot() {
     config: new URL('../wrangler.toml', import.meta.url).pathname,
     local: true,
     logLevel: 'error',
-    vars: { FLEETWRIGHT_API_TOKEN: ADMIN, FLEETWRIGHT_AUTH_ISSUERS: issuerUrl, FLEETWRIGHT_AUTH_AUDIENCES: AUDIENCE, FLEETWRIGHT_AUTH_ALLOW: '@example.test' },
+    // FLEETWRIGHT_PUSH with no credentials and no binding: a self-hosted
+    // coordinator's push, which sends through push-apn-relay over HTTPS once
+    // it is registered, and makes its relay key at its first start.
+    vars: { FLEETWRIGHT_API_TOKEN: ADMIN, FLEETWRIGHT_AUTH_ISSUERS: issuerUrl, FLEETWRIGHT_AUTH_AUDIENCES: AUDIENCE, FLEETWRIGHT_AUTH_ALLOW: '@example.test', FLEETWRIGHT_PUSH: '1' },
     experimental: { disableExperimentalWarning: true },
   });
   origin = `http://${worker.address}:${worker.port}`;
@@ -387,6 +390,28 @@ test('healthz reports the protocol version of the code that is running', async (
   const { PROTOCOL_VERSION } = await import('../../src/fleet/protocol/intents.js');
   const health = await fetch(`${origin}/healthz`).then((r) => r.json());
   assert.equal(health.protocol, PROTOCOL_VERSION);
+});
+
+test('the push relay’s pages reach the fleet object with no credential, GET only', async () => {
+  // In workerd because the key is made with the runtime's WebCrypto and kept
+  // in Durable Object storage, and the front door has to route an
+  // unauthenticated GET to the object rather than refuse it at the gate, in
+  // single mode, which is the only mode this base has (worker.js).
+  const page = await fetch(`${origin}/.well-known/push-apn-relay`);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get('cache-control'), 'no-store');
+  const doc = JSON.parse(await page.text());
+  assert.deepEqual(Object.keys(doc).sort(), ['app', 'key', 'kid', 'v']);
+  assert.match(doc.key, /^[A-Za-z0-9_-]{87}$/);
+  // A challenge the object is not answering is the object's 404, not the
+  // gate's 401: it got there.
+  const challenge = await fetch(`${origin}/.well-known/push-apn-relay/${'A'.repeat(43)}`);
+  assert.equal(challenge.status, 404);
+  assert.equal(((await challenge.json())).error.code, 'not_found');
+  assert.equal((await fetch(`${origin}/.well-known/push-apn-relay/${'A'.repeat(43)}`, { method: 'POST' })).status, 405);
+  assert.equal((await fetch(`${origin}/.well-known/push-apn-relay`, { method: 'POST' })).status, 405);
+  // The same key again: it is kept, not made per request.
+  assert.equal((await fetch(`${origin}/.well-known/push-apn-relay`).then((r) => r.json())).key, doc.key);
 });
 
 test('a person’s own engine sign-in on a box is shown to that person and to nobody else, the admin included', async () => {

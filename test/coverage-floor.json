@@ -113,6 +113,7 @@
   "src/fleet/protocol/intents.js": 99,
   "src/fleet/push-crypto.js": 100,
   "src/fleet/push.js": 94,
+  "src/fleet/relay/registrar.js": 100,
   "src/fleet/seal.js": 100,
   "src/log.js": 83,
   "src/mcp/authorize-page.js": 98,
