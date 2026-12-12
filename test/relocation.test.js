@@ -32,6 +32,8 @@ import { startStubHub } from './helpers/stub-hub.js';
 
 const FROM = 'https://fleet.thetech.network';
 const TO = 'https://bbb.fltwrt.com';
+/** A literal as a pattern that matches only itself. @param {string} s */
+const re = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const A = 'k3v9q2m7x4t8w1p6r5zc';
 const B = 'b7n2c9d4f1g6h3j8k5mq';
 const DAY = 24 * 60 * 60_000;
@@ -243,7 +245,7 @@ test('relocate says which address the box uses, and --back forgets the move', (t
 test('an upgrade folds a confirmed move into the env file and deletes it, and leaves one that is not', (t) => {
   const SH = readFileSync(new URL('../install/install.sh', import.meta.url), 'utf8');
   const fn = (/** @type {string} */ name) => {
-    const body = new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?\\n\\}`, 'm').exec(SH)?.[0];
+    const body = new RegExp(`^${re(name)}\\(\\) \\{[\\s\\S]*?\\n\\}`, 'm').exec(SH)?.[0];
     assert.ok(body, `${name} is gone from install.sh`);
     return body;
   };
@@ -268,15 +270,15 @@ test('an upgrade folds a confirmed move into the env file and deletes it, and le
     return { out, env: readFileSync(envFile, 'utf8'), kept: existsSync(path.join(dir, RELOCATION_FILE)) };
   };
   const folded = run(FROM, 2);
-  assert.match(folded.out, new RegExp(`uses ${TO}\\n`));
-  assert.match(folded.env, new RegExp(`^FLEETWRIGHT_COORDINATOR_URL=${TO}$`, 'm'));
+  assert.match(folded.out, new RegExp(`uses ${re(TO)}\\n`));
+  assert.match(folded.env, new RegExp(`^FLEETWRIGHT_COORDINATOR_URL=${re(TO)}$`, 'm'));
   assert.equal(folded.kept, false);
-  assert.match(folded.out, new RegExp(`after ${TO}\\n`));
+  assert.match(folded.out, new RegExp(`after ${re(TO)}\\n`));
 
   const moving = run(FROM, null);
-  assert.match(moving.env, new RegExp(`^FLEETWRIGHT_COORDINATOR_URL=${FROM}$`, 'm'), 'a move still on its ten minutes was folded');
+  assert.match(moving.env, new RegExp(`^FLEETWRIGHT_COORDINATOR_URL=${re(FROM)}$`, 'm'), 'a move still on its ten minutes was folded');
   assert.equal(moving.kept, true);
-  assert.match(moving.out, new RegExp(`uses ${TO}\\n`));
+  assert.match(moving.out, new RegExp(`uses ${re(TO)}\\n`));
 
   const edited = run('https://my-own.example', 2);
   assert.match(edited.env, /^FLEETWRIGHT_COORDINATOR_URL=https:\/\/my-own\.example$/m);
