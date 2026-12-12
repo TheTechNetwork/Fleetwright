@@ -95,6 +95,7 @@ test('enrolled, revoked, and never-enrolled are three different answers', async 
   const stranger = await checkEnrolled({ origin, hostId: 'nobody', privateJwk: key.privateJwk });
   assert.equal(stranger.ok, false);
   assert.match(stranger.reason, /not enrolled/);
+  assert.equal(stranger.refused, true, 'not enrolled is the coordinator refusing this key');
 
   c.core.hostIds.revoke('candid');
   const after = await checkEnrolled({ origin, hostId: 'candid', privateJwk: key.privateJwk });
@@ -102,6 +103,21 @@ test('enrolled, revoked, and never-enrolled are three different answers', async 
   // "revoked" and "never enrolled" send an operator to completely different
   // actions, and a single "unauthorised" sends them to guess.
   assert.match(after.reason, /revoked/);
+  assert.equal(after.refused, true);
+});
+
+// A BUSY COORDINATOR IS NOT A NO. A box following its fleet goes back at once
+// on a refusal (relocation.js), so a 503 or a 429 must not read as one.
+test('a coordinator that does not answer the question is not refusing this key', async () => {
+  const key = await generateKeyPair();
+  for (const status of [503, 429, 502]) {
+    /** @type {typeof fetch} */
+    const fetchImpl = async (url) => String(url).endsWith('/api/host/challenge')
+      ? new Response(JSON.stringify({ nonce: 'n'.repeat(32) }), { status: 200 })
+      : new Response(JSON.stringify({ ok: false, text: 'come back in a moment' }), { status });
+    const said = await checkEnrolled({ origin: 'https://bbb.fltwrt.com', hostId: 'box', privateJwk: key.privateJwk, fetchImpl });
+    assert.deepEqual([said.ok, /** @type {any} */ (said).refused], [false, false], `${status}`);
+  }
 });
 
 test("another box's key cannot answer this box's challenge", async (t) => {
