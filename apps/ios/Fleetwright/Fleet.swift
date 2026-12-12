@@ -2607,6 +2607,14 @@ struct Fleet {
         return (reply.email, admin)
     }
 
+    /// A COPY OF THIS WHOLE FLEET, for its admin (`GET /api/tenant/export`,
+    /// tenant-export.js). The status and the body as they came: the phone
+    /// keeps the body byte for byte, and a 403 is an answer about this
+    /// person, not a failure to reach anybody. FleetExport reads them.
+    func tenantExport() async throws -> (data: Data, status: Int) {
+        try await exchange("GET", "/api/tenant/export", body: nil)
+    }
+
     /// Whether this fleet can start a temporary machine, and where from.
     ///
     /// The `runners` field of /api/hosts: the repository holding the runner
@@ -4488,8 +4496,9 @@ struct Fleet {
         try await exchange(method, path, body: body, authenticated: authenticated).data
     }
 
-    /// `send`, with the status beside the body, for the one caller that has
-    /// to tell a route this coordinator does not have (404) from its answer.
+    /// `send`, with the status beside the body, for the callers that have to
+    /// tell a route this coordinator does not have (404), or a refusal, from
+    /// its answer.
     private func exchange(
         _ method: String,
         _ path: String,
