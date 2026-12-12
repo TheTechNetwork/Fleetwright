@@ -223,12 +223,18 @@ test('the operator section quotes what the fleet, the machines and the phones sa
 });
 
 test('the honest limit is said word for word where a tenant reads about the operator, and on the privacy page', () => {
-  const privacy = PRIVACY.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
-  for (const [where, text] of [['docs/tenancy.md, The operator', operatorSection().replace(/\*\*/g, '')], ['the privacy page', privacy]]) {
+  // THE PRIVACY PAGE'S ONE ITEM THAT SAYS IT, read as written: the bold
+  // first sentence, then the rest of that list item up to its end. Nothing
+  // is stripped from the page; the item holds no other markup.
+  const bold = `<strong>${HONEST_LIMIT.slice(0, HONEST_LIMIT.indexOf('.') + 1)}</strong>`;
+  const at = PRIVACY.indexOf(bold);
+  assert.ok(at >= 0, `the privacy page no longer says, in bold: ${bold}`);
+  const item = PRIVACY.slice(at, PRIVACY.indexOf('</li>', at)).replace(bold, HONEST_LIMIT.slice(0, HONEST_LIMIT.indexOf('.') + 1)).replace(/\s+/g, ' ');
+  for (const [where, text] of [['docs/tenancy.md, The operator', operatorSection().replace(/\*\*/g, '')], ['the privacy page', item]]) {
     assert.ok(text.includes(HONEST_LIMIT), `${where} no longer says the limit as CONTRACT-T §4.6 does`);
     assert.ok(text.includes(HONEST_GETS), `${where} no longer says what the tenant gets, and only that`);
   }
-  assert.doesNotMatch(privacy, /There is no Fleetwright service/, 'the privacy page still says there is no service, and there is one on fltwrt.com');
+  assert.ok(!PRIVACY.includes('There is no Fleetwright service'), 'the privacy page still says there is no service, and there is one on fltwrt.com');
 });
 
 test('no document still says the operator has no way to make a fleet or be let in', () => {
