@@ -66,7 +66,7 @@ import { credentialFrom } from '../../src/fleet/coordinator/credential.js';
 import { FLEET_HEADER, fleetHeader, slugRefusal, canonicalOf, tenantMode } from '../../src/fleet/coordinator/tenants.js';
 import { OPERATOR_HEADER, OPERATOR_COOKIE, OPERATOR_SESSION_MS, operatorsFrom } from '../../src/fleet/coordinator/operator.js';
 import { toB64Url } from '../../src/fleet/crypto.js';
-import { opsPage } from '../../src/fleet/coordinator/ops-page.js';
+import { opsPage, opsPolicy } from '../../src/fleet/coordinator/ops-page.js';
 import { signInClients } from '../../src/fleet/coordinator/member-page.js';
 import { NOT_FRAMED } from './pages.js';
 import { askDirectory, objectOf } from './tenants-do.js';
@@ -238,8 +238,10 @@ export async function answerOps(request, env) {
   // be borrowed for an action the operator did not mean.
   if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     const split = String(env.FLEETWRIGHT_AUTH_AUDIENCES ?? '').split(/[,\s]+/).filter(Boolean);
-    return new Response(request.method === 'HEAD' ? null : opsPage({ google: signInClients({ audiences: split }).google }), {
-      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...NOT_FRAMED },
+    const google = signInClients({ audiences: split }).google;
+    const nonce = toB64Url(crypto.getRandomValues(new Uint8Array(18)));
+    return new Response(request.method === 'HEAD' ? null : opsPage({ google, nonce }), {
+      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...NOT_FRAMED, 'content-security-policy': opsPolicy(nonce, Boolean(google)) },
     });
   }
   const mode = /** @type {NonNullable<ReturnType<typeof tenantMode>>} */ (tenantMode(env));
