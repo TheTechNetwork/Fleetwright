@@ -222,6 +222,9 @@ const STAND_IN = [
   fs.rmSync(NOTE, { force: true });
   out.login = (await ask('POST', '/api/runner-login', { email: OWNER, login: null, token: 'sk-ant-oat01-not-a-login-the-machine-smoke-made-this-up' })).body;
   out.started = (await ask('POST', '/api/command', { command: '/start smoke', actor: 'fleet:' + OWNER, task: 'Nothing is asked of anything: this is the machine smoke.' })).body;
+  // A REFUSED START HAS NO SESSION TO WAIT FOR, and the refusal is the answer:
+  // back at once, so a start refused for the load can be asked again soon.
+  if (!out.started || out.started.ok !== true) return out;
   for (let i = 0; i < 120; i += 1) {
     const session = ((await state()).sessions || []).find((s) => s && s.name === 'smoke');
     out.session = session ? { status: session.status, uuid: session.uuid || null, detail: session.detail || null } : null;
@@ -384,9 +387,27 @@ try {
   }
 
   step('3b. a session is started in the machine, and the hub hears the hook its settings name');
-  const began = await inside(container, 'start');
+  // ONCE THE BUILD'S LOAD HAS PASSED, for the reason step 3 waits, and here
+  // on every run: a run with no limits never waited above, and the load can
+  // climb back over the 3.0 a 2-core runner takes sessions under between
+  // there and here. A 2-core runner read exactly that, "load 3.0 on 2 cores",
+  // on a run whose same code had passed minutes before. The hub was right to
+  // refuse, and a busy runner says nothing about the hook, so a start refused
+  // while the hub says load is what bounds it (read just before the start; a
+  // start is refused on capacity and nothing else once free is 0) is asked
+  // again every 15 seconds for three minutes at most. Any other refusal fails
+  // at once, and so does a runner still that loaded: the last answer is printed.
+  let began = await inside(container, 'start');
+  const since = Date.now();
+  for (let tries = 1; !began.failed && began.started?.ok !== true && began.capacity?.bound === 'load' && Date.now() - since < 180_000; tries += 1) {
+    console.log(`  …    the hub inside would not start a session yet (${began.started?.text || began.capacity.why}); asking again in 15s (try ${tries + 1}, ${Math.round((Date.now() - since) / 1000)}s of 180s waited)`);
+    await new Promise((r2) => setTimeout(r2, 15_000));
+    began = await inside(container, 'start');
+  }
   if (began.failed) die('the session could not be asked for', JSON.stringify(began));
-  if (began.started?.ok !== true) die('the hub inside did not start a session', JSON.stringify(began));
+  if (began.started?.ok !== true) {
+    die(began.capacity?.bound === 'load' ? 'the hub inside would still not start a session after three minutes: this runner is too loaded to say anything about the hook' : 'the hub inside did not start a session', JSON.stringify(began));
+  }
   if (!began.hook?.command) die('the session’s settings name no SessionStart hook, or what stood where Claude Code would be never ran', JSON.stringify(began));
   // THE FAULT THE RELEASE LEG WAS ADDED FOR: a path one directory too high
   // names a file that is not there, and the hook fails before it says anything.
