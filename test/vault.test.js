@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { newDepositKey, newSealKey, seal, open, atRestAad, vaultAtRestAad, ENGINE_SIGNIN_AAD, VAULT_REQUEST_AAD, VAULT_REPLY_AAD, VAULT_BOX_AAD, GITHUB_REQUEST_AAD, GITHUB_REPLY_AAD, DEPOSIT_AAD } from '../src/fleet/seal.js';
 import { generateKeyPair, sign, signingInput, fingerprint, verify } from '../src/fleet/crypto.js';
 import minterWorker, { ClaudeLogins, KEY_PATH } from '../worker/src/minter.js';
-import { boxKeyHash } from '../src/fleet/minter/vault.js';
+import { boxKeyHash, CLAUDE_CHECKS_PER_WINDOW } from '../src/fleet/minter/vault.js';
 import { vaultBoxAnswerInput } from '../src/fleet/protocol/vault-answer.js';
 import { describeRenewals, renewalVerdict, freshClaude, claudeRenewals as renewalsKept, CLAUDE_USAGE_URL } from '../src/fleet/minter/claude-login.js';
 import { USAGE_URL } from '../src/core/usage.js';
@@ -4219,9 +4219,38 @@ test('each fleet is told of its own ended sign-ins, once, whichever fleet asks f
   // YUMI ASKS FIRST, and hears of its own agent and nobody of bbb's.
   assert.deepEqual(await check(YUMI, [DANA]), ['jason']);
   // BBB, asking next, is told of its own: yumi asking first used up nothing.
-  assert.deepEqual(await check(BBB, [ELI, DANA]), ['debbie', ELI]);
+  // EVERY PERSON'S, as it always was, its header or none: Eli holds no live
+  // sign-in on bbb's coordinator, and is told of all the same.
+  assert.deepEqual(await check(BBB, []), ['debbie', ELI]);
   // Once each: asked again after ten minutes, neither is told again.
   for (const k of [...m.rows.keys()].filter((k) => k.startsWith('claude-checked'))) m.rows.delete(k);
   assert.deepEqual(await check(YUMI, [DANA]), []);
-  assert.deepEqual(await check(BBB, [ELI, DANA]), []);
+  assert.deepEqual(await check(BBB, []), []);
+
+  // A FORGOTTEN FLEET'S CHECKS GO WITH IT.
+  assert.equal((await m.service.fetch('https://minter.internal/fleet/forget', { method: 'POST', headers: { [FLEET_HEADER]: JSON.stringify(YUMI) }, body: '{}' })).status, 200);
+  assert.deepEqual([...m.rows.keys()].filter((k) => k.includes(YUMI.id)), []);
+});
+
+test('a fleet the minter keeps nothing of is not asked after, and no number of fleets asks more than the cap in ten minutes', async (t) => {
+  const { m } = await twoFleets(t);
+  /** @param {number} i */
+  const fleetNo = (i) => ({ id: `f${String(i).padStart(19, '0')}`, slug: `made${i}`, origin: `https://made${i}.fltwrt.com` });
+  const before = m.rows.size;
+  // IDS NOBODY MADE: answered with nothing, and nothing written for them.
+  for (let i = 0; i < 5; i += 1) {
+    const r = await m.send('/claude/check', { members: [ELI] }, fleetNo(i));
+    assert.deepEqual([r.ok, r.ended, r.text], [true, [], 'This minter keeps nothing for this fleet yet.']);
+  }
+  assert.equal(m.rows.size, before);
+  // FLEETS IT KEEPS, each with its own list: CLAUDE_CHECKS_PER_WINDOW are
+  // asked after in ten minutes, and the next is turned away without a row
+  // of its own, to be asked after next time.
+  const known = Array.from({ length: CLAUDE_CHECKS_PER_WINDOW + 1 }, (_, i) => fleetNo(100 + i));
+  for (const f of known) assert.equal((await m.send('/owners/add', { org: 'acme' }, f)).ok, true);
+  for (const f of known.slice(0, -1)) assert.equal((await m.send('/claude/check', { members: [] }, f)).text, '');
+  const last = /** @type {{ id: string }} */ (known.at(-1));
+  const turned = await m.send('/claude/check', { members: [] }, last);
+  assert.match(turned.text, new RegExp(`for ${CLAUDE_CHECKS_PER_WINDOW} fleets in the last ten minutes`));
+  assert.equal(m.rows.has(`claude-checked:${last.id}`), false);
 });

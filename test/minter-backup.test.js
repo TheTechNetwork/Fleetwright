@@ -280,6 +280,7 @@ test('the check before a tenancy deploy opens the minter’s copy and says which
   ]);
   assert.match(said, new RegExp(`The legacy fleet is pinned: bbb is ${bbb}`));
   assert.match(said, /The legacy fleet's organization: 3 rows/);
+  assert.match(said, /Its org admins: eli@example\.com\.\n  Its members: eli \(person\)\./);
   assert.match(said, new RegExp(`owners:${bbb}: acme \\(the legacy fleet`));
   assert.match(said, new RegExp(`A fleet's own organization, ${yumi}: 2 rows\\.\\n`));
   assert.match(said, /Nothing here stands in the way of the deploy\./);

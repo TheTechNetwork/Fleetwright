@@ -8,9 +8,15 @@
 // it always had, and every other fleet's from rows under that fleet's id. It
 // tells which fleet is the legacy one by the id it pinned the first time the
 // coordinator named the legacy slug (`legacy:fleet`, src/fleet/minter/answer.js).
-// So before the deploy, two things are worth knowing: that the pin is there
-// and is the legacy fleet's id, and that no fleet's organization rows exist
-// yet that something other than the legacy fleet wrote.
+// So before the deploy, two things are worth knowing: whether the pin is
+// there, and which id it names; and whether any fleet already has
+// organization rows under an id of its own, and whether that id is the
+// pinned one, which would mean the legacy fleet was once read as another.
+//
+// WHAT IT CANNOT TELL is who wrote the unprefixed rows. They are the legacy
+// fleet's by definition, whoever filed them, so it prints their org admins
+// and member ids, and no address any member is filed at, for a person who
+// knows the fleet to look at.
 //
 // READ-ONLY, AND OFFLINE. Nothing here talks to the minter or writes
 // anywhere. The rows come from the copy the minter itself writes to R2 five
@@ -70,6 +76,10 @@ lines.push(pin?.id
   ? `The legacy fleet is pinned: ${pin.slug} is ${pin.id}, since ${new Date(Number(pin.at)).toISOString()}.`
   : 'No legacy fleet is pinned. The first request naming FLEETWRIGHT_LEGACY_TENANT pins it.');
 lines.push(`The legacy fleet's organization: ${legacyTree} rows (org:admins, orgm:, orgl:).`);
+const admins = Array.isArray(rows['org:admins']?.admins) ? rows['org:admins'].admins : [];
+lines.push(`  Its org admins: ${admins.length ? admins.join(', ') : 'nobody'}.`);
+const members = keys.filter((k) => /^orgm:[^:]+$/.test(k) && !rows[k]?.removed).map((k) => `${k.slice('orgm:'.length)} (${rows[k]?.kind === 'agent' ? 'agent' : 'person'})`);
+lines.push(`  Its members: ${members.length ? members.join(', ') : 'none'}.`);
 for (const k of owners) {
   const id = k.slice('owners:'.length);
   const list = Array.isArray(rows[k]?.owners) ? rows[k].owners.join(', ') : '(none)';

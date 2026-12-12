@@ -86,7 +86,7 @@
 // instead: a fleet that made one by hand keeps it.
 
 import { answerMintRequest, fleetOwners, fleetStanding, changeOwners, mismatchText, OWNERS_PREFIX, LEGACY_FLEET_ROW } from '../../src/fleet/minter/answer.js';
-import { ORG_ADMINS_ROW } from '../../src/fleet/minter/org.js';
+import { ORG_ADMINS_ROW, ORG_MEMBER_PREFIX, orgAdminsRow } from '../../src/fleet/minter/org.js';
 import { answerDeposit, answerLogin, depositKeyAnswer } from '../../src/fleet/minter/claude.js';
 import { answerGithubToken, SIGNIN_PREFIX } from '../../src/fleet/minter/github.js';
 import { answerVaultDevice, answerVaultBox, answerVaultKeys, answerClaudeFresh, answerClaudeCheck, forgetFleetTree } from '../../src/fleet/minter/vault.js';
@@ -500,6 +500,19 @@ export class ClaudeLogins {
     return { ok: true, fleet: named.id, sealFleet: named.id };
   }
 
+  /**
+   * Whether this minter keeps anything of a fleet of its own: a list of the
+   * organizations it mints into, or an organization of its own here. The
+   * legacy fleet is always kept; it is not asked here.
+   *
+   * @param {string} fleet
+   */
+  async keepsFleet(fleet) {
+    if ((await this.storage.get(OWNERS_PREFIX + fleet)) !== undefined) return true;
+    if ((await this.storage.get(orgAdminsRow(fleet))) !== undefined) return true;
+    return typeof this.storage.list === 'function' && (await this.storage.list({ prefix: `${ORG_MEMBER_PREFIX}${fleet}:`, limit: 1 })).size > 0;
+  }
+
   /** @param {Request} request */
   async answer(request) {
     const op = new URL(request.url).pathname.slice(1);
@@ -539,7 +552,13 @@ export class ClaudeLogins {
       if (!tree.ok) return refusal(tree.error.code, tree.text);
       const { fleet, sealFleet } = tree;
       const scope = { fleet, sealFleet, named: Boolean(named) };
-      if (op === 'claude/check') return json(200, await answerClaudeCheck(body, { ...vaultConfig(this.env, this.storage, () => this.depositSecret()), ...scope }));
+      if (op === 'claude/check') {
+        // A FLEET THIS MINTER KEEPS NOTHING OF is not asked after, and leaves
+        // no row: without that, a coordinator naming ids nobody made had a
+        // check made for each, and its rows kept, every ten minutes.
+        if (fleet && !(await this.keepsFleet(fleet))) return json(200, { ok: true, ended: [], refused: [], text: 'This minter keeps nothing for this fleet yet.' });
+        return json(200, await answerClaudeCheck(body, { ...vaultConfig(this.env, this.storage, () => this.depositSecret()), ...scope }));
+      }
       const config = { ...vaultConfig(this.env, this.storage, () => this.depositSecret(), () => this.signingKey()), ...scope };
       if (op === 'vault/keys') return json(200, await answerVaultKeys(body, config));
       return json(200, op === 'vault/device' ? await answerVaultDevice(body, config) : await answerVaultBox(body, config));

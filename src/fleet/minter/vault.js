@@ -97,7 +97,7 @@ import { githubUser } from '../../core/repo-tokens.js';
 import { refreshGithubToken, refreshCloudflareToken, exchangeCode } from '../../core/oauth-refresh.js';
 import { DEPOSIT_MAX_AGE_MS, checkBeforeKeeping } from './claude.js';
 import { probeClaude } from '../../core/claude-token-probe.js';
-import { claudeSignIn, claudeRenewals, describeRenewals, freshClaude, checkClaude } from './claude-login.js';
+import { claudeSignIn, claudeRenewals, describeRenewals, freshClaude, checkClaude, ENDED_PREFIX, REFUSED_PREFIX } from './claude-login.js';
 import { SIGNIN_PREFIX, deviceSignedIn } from './github.js';
 import { HYPERVISOR_PREFIX, HYPERVISOR_ADDRESS_RE, splitHypervisorItem } from '../protocol/hypervisor-name.js';
 import { MEMBER_PREFIX, memberOfPrincipal } from '../protocol/members.js';
@@ -258,6 +258,16 @@ const CHECKED_ROW = 'claude-checked';
  * holds if it asked every second, which a compromised one could.
  */
 export const CLAUDE_CHECK_MIN_MS = 10 * 60_000;
+
+/** When the last checks were made, any fleet's, for the cap on them all (answerClaudeCheck). */
+const CHECKS_ROW = 'claude-checks';
+
+/**
+ * How many fleets' sign-ins are asked after in ten minutes, all together. A
+ * coordinator asks for each fleet every fifteen (core.js), so this is the
+ * number of fleets one minter serves before any waits for the next window.
+ */
+export const CLAUDE_CHECKS_PER_WINDOW = 32;
 
 /**
  * @typedef {object} VaultConfig
@@ -493,6 +503,16 @@ export async function answerClaudeCheck(ask, config) {
   const gate = fleet ? `${CHECKED_ROW}:${fleet}` : CHECKED_ROW;
   const last = Number(await store.get(gate)) || 0;
   if (now() - last < CLAUDE_CHECK_MIN_MS) return { ok: true, ended: [], refused: [], text: 'The sign-ins were asked after less than ten minutes ago.' };
+  // AND AT MOST CLAUDE_CHECKS_PER_WINDOW CHECKS IN TEN MINUTES, all fleets
+  // together: each check asks Anthropic after every sign-in it covers, and a
+  // coordinator naming fleets one after another must not make this Worker
+  // ask after them all as often as it likes. A fleet turned away keeps no
+  // row, and is asked after when its coordinator asks next.
+  const recent = (/** @type {unknown[]} */ (await store.get(CHECKS_ROW)) ?? []).map(Number).filter((t) => now() - t < CLAUDE_CHECK_MIN_MS);
+  if (recent.length >= CLAUDE_CHECKS_PER_WINDOW) {
+    return { ok: true, ended: [], refused: [], text: `The sign-ins were asked after for ${recent.length} fleets in the last ten minutes, which is as many as this minter asks for. This fleet is asked after next time.` };
+  }
+  await store.put(CHECKS_ROW, [...recent, now()]);
   await store.put(gate, now());
   const loaded = await loadKey(config);
   if (!loaded.ok) return /** @type {any} */ (loaded).refusal;
@@ -533,9 +553,10 @@ export async function answerClaudeCheck(ask, config) {
  * WHOSE PERSONAL SIGN-INS A FLEET'S CHECK ASKS AFTER, by the fleet addresses
  * its coordinator lists as in it (`members`, as a box's vault request carries
  * them): or, from a coordinator that lists none, the people filed in its own
- * tree. Null is everybody's, which is the legacy fleet asked with no fleet
- * named, as it always was. A person's vault is theirs in every fleet, so each
- * fleet they are in is told, once each.
+ * tree. Null is everybody's, which is the legacy fleet's, named or not, as it
+ * always was: it is told of a person whose phones it no longer holds a live
+ * sign-in for, which a list of live sign-ins would leave out. A person's vault
+ * is theirs in every fleet, so each fleet they are in is told, once each.
  *
  * A person's vault is one of those addresses' when the address's signing keys
  * were filed by its account, or its Claude login was kept under the address.
@@ -549,8 +570,8 @@ async function peopleOf(store, ask, config, tree) {
   const given = Array.isArray(listed) && listed.length <= MAX_MEMBERS && listed.every((e) => typeof e === 'string' && e.length <= MEMBER_MAX_LENGTH)
     ? new Set(listed.map(normaliseEmail).filter(Boolean))
     : null;
-  const addresses = config.fleet ? given ?? new Set([...tree.values()].filter((n) => n.kind === 'person' && n.email).map((n) => String(n.email))) : config.named ? given : null;
-  if (!addresses) return null;
+  if (!config.fleet) return null;
+  const addresses = given ?? new Set([...tree.values()].filter((n) => n.kind === 'person' && n.email).map((n) => String(n.email)));
   /** @type {Set<string>} */
   const accounts = new Set();
   for (const address of addresses) {
@@ -663,6 +684,13 @@ export async function forgetFleetTree(fleet, config) {
     });
     return forgot;
   });
+  // AND WHAT ITS CHECKS WROTE: when it last asked, and what it was told
+  // (answerClaudeCheck; claude-login.js, toldRow).
+  const del = /** @type {(k: string) => Promise<unknown>} */ (store.delete);
+  await del.call(store, `${CHECKED_ROW}:${fleet}`);
+  for (const prefix of [ENDED_PREFIX, REFUSED_PREFIX]) {
+    for (const k of (await store.list({ prefix: `${prefix}${fleet}:` })).keys()) await del.call(store, k);
+  }
   return {
     ok: true,
     rows,
