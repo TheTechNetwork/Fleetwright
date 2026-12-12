@@ -40,6 +40,7 @@ const MOVING = bare(read('Fleetwright/Moving.swift'));
 const FLEET = bare(read('Fleetwright/Fleet.swift'));
 const YOU = bare(read('Fleetwright/YouView.swift'));
 const ROOT = bare(read('Fleetwright/FleetView.swift'));
+const SCENE = bare(read('Fleetwright/FleetwrightApp.swift'));
 const TESTS = read('FleetwrightTests/MoveVerifyTests.swift');
 const APP = bare(iosSources());
 
@@ -66,6 +67,8 @@ test('iOS rewrites the fleet address in one place, after every check held, and s
   assert.match(follow, /LocalNotice\.post\(title: noticeTitle, body: noticeBody\(host\), id: "fleet-moved-\\\(host\)"\)/);
   // Asked once a credential is there, from the app's root, never in the demo.
   assert.match(ROOT, /\.task\(id: settings\.credential\) \{ await Moving\.follow\(settings: settings\) \}/);
+  // And each time the app comes back to the front, as Android does on resume.
+  assert.match(SCENE, /\.onChange\(of: scenePhase\) \{ _, phase in\s*guard phase == \.active, settings\.configured else \{ return \}[\s\S]*?await Moving\.follow\(settings: settings\)/);
   assert.match(follow, /guard settings\.configured, !Demo\.isActive\(settings\.coordinatorURL\) else \{ return \}/);
 });
 
@@ -81,7 +84,7 @@ test('iOS checks the move the way a box does: one label under fltwrt.com, its ow
   // No key of its own pinned, so the key the old address serves must be the
   // one the new address serves, and the signature holds under that.
   assert.match(verified, /keyHere\.x == keyThere\.x, keyHere\.y == keyThere\.y/);
-  assert.match(verified, new RegExp(`XOSetupKey\\.holds\\(IntentSigning\\.signingInput\\("${MOVING_WIRE.context}", payload\\), sig: signature, hostKey: keyThere\\)`));
+  assert.match(verified, new RegExp(`XOSetupKey\\.holds\\(IntentSigning\\.signingInput\\("${esc(MOVING_WIRE.context)}", payload\\), sig: signature, hostKey: keyThere\\)`));
   assert.match(MOVING, new RegExp(`origin \\+ "${esc(MOVING_WIRE.minterKeyPath)}"`));
   // Run against the shared vectors.
   assert.ok(TESTS.includes(`forResource: "${MOVING_WIRE.fixture}"`), 'MoveVerifyTests reads the fixture');
@@ -90,9 +93,9 @@ test('iOS checks the move the way a box does: one label under fltwrt.com, its ow
 test('iOS asks /api/me, /api/moving and relocate with its own credentialed requests', () => {
   const offer = fn(FLEET, 'movedOffer');
   assert.match(offer, new RegExp(`try await get\\("${esc(MOVING_WIRE.me)}"\\)`));
-  assert.match(offer, new RegExp(`object\\["${MOVING_WIRE.movedField}"\\]`));
+  assert.match(offer, new RegExp(`object\\["${esc(MOVING_WIRE.movedField)}"\\]`));
   assert.match(FLEET, new RegExp(`func moving\\(\\) async throws -> \\(data: Data, status: Int\\) \\{\\s*try await exchange\\("GET", "${esc(MOVING_WIRE.route)}", body: nil\\)`));
-  assert.match(FLEET, new RegExp(`func relocate\\(host: String\\) async throws -> Reply \\{\\s*try await intent\\("${MOVING_WIRE.verb}", host: host\\)`));
+  assert.match(FLEET, new RegExp(`func relocate\\(host: String\\) async throws -> Reply \\{\\s*try await intent\\("${esc(MOVING_WIRE.verb)}", host: host\\)`));
   // The wire's name for a machine's protocol.
   assert.match(FLEET, /case protocolVersion = "protocol"/);
 });

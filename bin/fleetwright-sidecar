@@ -228,9 +228,10 @@ async function run() {
           // logs the sentence.
           diagnose: (origin) =>
             checkEnrolled({ origin, hostId, privateJwk: key.privateJwk })
-              .then((known) => (known.ok ? null : known.reason)),
+              .then((known) => (known.ok ? null : { reason: known.reason, refused: known.refused === true })),
           // A NEW ADDRESS THAT REFUSED THIS BOX sends it back at once,
-          // rather than after ten minutes of asking (relocation.js).
+          // rather than after ten minutes of asking (relocation.js). Only a
+          // refusal (`refused`, a 401): a busy coordinator waits the ten.
           onRefused: (reason) => sidecarRef.current?.relocationRefused(reason),
           logger: log,
           // Reaching the coordinator confirms an update on trial. A no-op when

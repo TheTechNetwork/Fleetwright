@@ -26,8 +26,10 @@ when that version is cut.
   Fleet address what still uses the old address, and moves each machine
   that is up to date with **Move**; an older one gets the line to paste on
   it. A machine goes back by itself if it cannot connect at the new address
-  within ten minutes, and `fleetwright-sidecar relocate --back` undoes a
-  move by hand. MCP clients are told to add the new address. What happens
+  within ten minutes, or at once if that address says it does not know it,
+  and `fleetwright-sidecar relocate --back` undoes a move by hand until an
+  upgrade writes it into the machine's settings. A machine behind a
+  firewall that lists the old address needs the new one allowed first. MCP clients are told to add the new address. What happens
   when is `docs/tenancy.md`, "Moving to fltwrt.com". **Running your own
   coordinator?** Nothing changes.
 - **The coordinator we run can hold more than one fleet, and yours is the

@@ -258,6 +258,20 @@ test('a move is signed only for the named fleet, only to its own address, and wi
   assert.equal((await m.ask('/relocate', ask, null)).error?.code, 'bad_fleet');
   assert.equal((await m.ask('/relocate', { ...ask, from: 'http://fleet.thetech.network' }, BBB)).error?.code, 'bad_from');
   assert.equal((await m.ask('/relocate', { ...ask, notAfter: ask.notAfter + 1 }, BBB)).error?.code, 'bad_window');
+
+  // THE ONE FLEET WHOSE ID AND SLUG THIS WORKER KEEPS, the legacy one: a
+  // coordinator naming its slug with another id, or its id with another
+  // slug, is not naming it, and nothing is signed.
+  m.rows.set('legacy:fleet', { id: BBB.id, slug: 'bbb', at: 0 });
+  const mismatch = { ok: false, error: { code: 'bad_fleet' }, text: "This fleet's id and address are not the same fleet's." };
+  assert.deepEqual(await m.ask('/relocate', ask, { ...BBB, id: YUMI.id }), mismatch);
+  assert.deepEqual(await m.ask('/relocate', { ...ask, to: 'https://yumi.fltwrt.com' }, { ...BBB, slug: 'yumi' }), mismatch);
+  assert.equal((await m.ask('/relocate', ask, BBB)).ok, true, 'the legacy fleet named as itself is still signed for');
+
+  // A move in no shape a box takes is refused before anything is signed.
+  const object = m.env.LOGINS.get();
+  const bad = await object.fetch('https://logins.internal/relocate', { method: 'POST', body: JSON.stringify({ move: { ...made.move, v: 2 }, slug: 'bbb' }) });
+  assert.deepEqual([bad.status, /** @type {any} */ (await bad.json()).error?.code], [400, 'bad_move']);
 });
 
 test('a minter told no tenant domain signs no move', async (t) => {

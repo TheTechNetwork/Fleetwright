@@ -65,6 +65,9 @@ struct FleetwrightApp: App {
                         await XOSetupHandoff.collectPending(fleet: Fleet(settings: settings))
                         await ProxmoxThroughHandoff.collectPending(fleet: Fleet(settings: settings))
                         await ProxmoxDirectHandoff.collectPending(settings: settings)
+                        // And whether the fleet moved while the app was away
+                        // (Moving.follow), as Android does on every resume.
+                        await Moving.follow(settings: settings)
                     }
                 }
                 // COMING BACK FROM A PROVIDER. The coordinator's OAuth callback

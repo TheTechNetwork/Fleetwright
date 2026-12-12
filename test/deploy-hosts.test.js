@@ -398,7 +398,7 @@ test('the routes check takes a list of inline tables and nothing else, and reads
 // come back through the auth host, so a config that sets one without the other
 // is refused before any Worker is deployed. And a date that is not one, which
 // the coordinator would read as no move at all while somebody believed it on.
-test('the deploy refuses FLEETWRIGHT_LEGACY_MOVED without FLEETWRIGHT_AUTH_HOST, or with a date that is not one, before deploying anything', () => {
+test('the deploy refuses FLEETWRIGHT_LEGACY_MOVED without FLEETWRIGHT_AUTH_HOST or an active tenant zone, or with a date that is not one, before deploying anything', () => {
   const withLines = (/** @type {string} */ lines) => ({ 'wrangler.production.toml': PRODUCTION.replace(/^FLEETWRIGHT_LEGACY_OBJECT = .*$/m, `$&\n${lines}`) });
   const moved = run('Deploy', { zones: BOTH_ZONES, write: withLines('FLEETWRIGHT_LEGACY_MOVED = "2027-01-04"') });
   assert.notEqual(moved.status, 0, moved.out);
@@ -408,6 +408,19 @@ test('the deploy refuses FLEETWRIGHT_LEGACY_MOVED without FLEETWRIGHT_AUTH_HOST,
   const typo = run('Deploy', { zones: BOTH_ZONES, write: withLines('FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"\nFLEETWRIGHT_LEGACY_MOVED = "next tuesday"') });
   assert.notEqual(typo.status, 0, typo.out);
   assert.match(typo.out, /::error::FLEETWRIGHT_LEGACY_MOVED is "next tuesday", which is not a date/);
+  // Nor a day the calendar does not have, which the coordinator would not read either.
+  for (const day of ['2027-02-30', '2027-13-45']) {
+    const impossible = run('Deploy', { zones: BOTH_ZONES, write: withLines(`FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"\nFLEETWRIGHT_LEGACY_MOVED = "${day}"`) });
+    assert.notEqual(impossible.status, 0, impossible.out);
+    assert.ok(impossible.out.includes(`::error::FLEETWRIGHT_LEGACY_MOVED is "${day}", which is not a date`), impossible.out);
+    assert.deepEqual(deployed(impossible.calls), {}, `a Worker was deployed moving on ${day}`);
+  }
+
+  // No active tenant zone: the minter would be told no domain and sign no move.
+  const noZone = run('Deploy', { zones: { 'thetech.network': 'active', 'fltwrt.com': 'pending' }, write: withLines('FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"\nFLEETWRIGHT_LEGACY_MOVED = "2027-01-04"') });
+  assert.notEqual(noZone.status, 0, noZone.out);
+  assert.match(noZone.out, /::error::FLEETWRIGHT_LEGACY_MOVED is set and fltwrt\.com is not an active zone/);
+  assert.deepEqual(deployed(noZone.calls), {}, 'a Worker was deployed moving to a zone that is not active');
 
   const ready = run('Deploy', { zones: BOTH_ZONES, write: withLines('FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"\nFLEETWRIGHT_LEGACY_MOVED = "2027-01-04"') });
   assert.equal(ready.status, 0, ready.out);
