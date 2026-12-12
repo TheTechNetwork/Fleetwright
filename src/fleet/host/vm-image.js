@@ -81,10 +81,10 @@ export const DEBIAN_IMAGE = Object.freeze({
   release: '13',
   // renovate: datasource=custom.debian-cloud depName=trixie
   build: '20261208-2686',
-  url: 'https://cloud.debian.org/images/cloud/trixie/20261130-2678/debian-13-genericcloud-amd64-20261130-2678.qcow2',
+  url: 'https://cloud.debian.org/images/cloud/trixie/20261208-2686/debian-13-genericcloud-amd64-20261208-2686.qcow2',
   /** As published in that build's SHA512SUMS, and as downloaded. */
-  sha512: 'f5bb8e84eb2b99de53f38b2cfaad68364bdcebace3007235c367678f03b628d18b09fc20ee214c25c85a6f3e6eb4cdb68fce9978337e8939ca1f35d76ecf8407',
-  compressedSize: 343998464,
+  sha512: '8414e44f0a07f15e304020fdeae453fd4bccd68c4956172c77692fc4fb6431245414283335fab49c2d8ab4fd1ccec62324910a0bb743496b7eb3d5277e35e8dd',
+  compressedSize: 342294528,
   /** The disk's size inside the qcow2, before it is grown. */
   rawSize: 3221225472,
 });
