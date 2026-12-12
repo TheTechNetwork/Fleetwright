@@ -23,8 +23,11 @@ import java.util.Base64
  * provider's own page in a Custom Tab, and waits for the coordinator's
  * callback to hand the code back at `fleetwright://<host>`. It checks the state
  * is the one it made, because a custom scheme is anybody's to send. The code
- * is no use without the verifier, which goes to the minter sealed and nowhere
- * else.
+ * is no use without the verifier, and both go to the minter sealed and nowhere
+ * else: a sign-in under [Seal.GITHUB_REQUEST_AAD], a vault's under
+ * [Seal.VAULT_REQUEST_AAD], and an admin adding a GitHub organization under
+ * [Seal.ORG_PROOF_AAD], which the coordinator relays and cannot open
+ * (OperatorAccess.kt, AddGitHubOrgPage).
  */
 internal object DeviceSignIn {
 
