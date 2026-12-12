@@ -120,13 +120,15 @@ export function backText(to) {
 }
 
 /**
- * What `--back` prints when the kept move was not the address in use (the env
- * file was edited since): it is forgotten, and nothing changes.
+ * What `--back` prints when the kept move was not the address the env file
+ * leads to (the file was edited since): it is forgotten. A sidecar already
+ * running keeps the address it started with, which may still be the move's,
+ * until it restarts, so this does not say the machine uses the file's now.
  *
  * @param {string} envUrl
  */
 export function backUnusedText(envUrl) {
-  return `This machine uses ${envUrl || 'no address'}, which its env file names. The move it kept was not in use, and is forgotten.`;
+  return `This machine's env file names ${envUrl || 'no address'}, which the sidecar uses from its next start; one running now keeps the address it started with until then. The move it kept was not in use, and is forgotten.`;
 }
 
 /** The reply a box gives a move it takes. @param {string} to */
