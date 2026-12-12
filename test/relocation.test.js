@@ -272,7 +272,7 @@ test('relocate says which address the box uses, and --back forgets the move', (t
   writeFileSync(path.join(dir, RELOCATION_FILE), `${JSON.stringify({ from: FROM, to: TO, at: 1, confirmedAt: 2 })}\n`);
   assert.deepEqual(relocateCommand(dir, 'https://my-own.example', ['--back']), {
     code: 0,
-    text: 'This machine uses https://my-own.example, which its env file names. The move it kept was not in use, and is forgotten.',
+    text: "This machine's env file names https://my-own.example, which the sidecar uses from its next start; one running now keeps the address it started with until then. The move it kept was not in use, and is forgotten.",
   });
   assert.equal(existsSync(path.join(dir, RELOCATION_FILE)), false);
 });

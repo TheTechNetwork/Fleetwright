@@ -88,10 +88,13 @@ deploy_tenant_zone() {
   if [ "$status" = active ]; then
     tenant_zone=$tenant_domain
   elif [ "${1:-}" != quiet ]; then
+    # SAID AS WHAT IS GOING TO HAPPEN, not as done: this runs before any
+    # Worker is deployed, and a check after it (deploy_moving_check) may
+    # still stop the deploy altogether.
     if [ -n "$status" ]; then
-      echo "::notice::$tenant_domain is in this Cloudflare account but $status, not active, so only ${fleet_host:-the committed} routes were deployed. Its routes are added by the first deploy after it is active (CONTRACT-T §9, step 9)."
+      echo "::notice::$tenant_domain is in this Cloudflare account but $status, not active, so this deploy adds only ${fleet_host:-the committed} routes. Its routes are added by the first deploy after it is active (CONTRACT-T §9, step 9)."
     else
-      echo "::notice::$tenant_domain is not a zone this token can see in this Cloudflare account, so only ${fleet_host:-the committed} routes were deployed. Its routes are added by the first deploy after the zone is there and CLOUDFLARE_API_TOKEN can read it (CONTRACT-T §9, steps 9 and 10)."
+      echo "::notice::$tenant_domain is not a zone this token can see in this Cloudflare account, so this deploy adds only ${fleet_host:-the committed} routes. Its routes are added by the first deploy after the zone is there and CLOUDFLARE_API_TOKEN can read it (CONTRACT-T §9, steps 9 and 10)."
     fi
   fi
   return 0
@@ -161,14 +164,17 @@ deploy_moving_check() {
     echo "::error::FLEETWRIGHT_LEGACY_MOVED is set and ${tenant_domain:-the tenant domain} is not an active zone this deploy can see, so the minter could sign no move to the fleet's new address. Put the zone on Cloudflare and let it go active first (docs/tenancy.md, \"Moving to fltwrt.com\")."
     return 1
   fi
+  # READ BY THE WORKER'S OWN READER (tenants.js readSettingDate), in node,
+  # so the deploy refuses exactly what the Worker would read as unset: a day
+  # the calendar does not have, a time that rolls into the next day, and
+  # anything that is not a date. Node, not `date -d`, which is GNU's alone.
+  local reader
+  reader="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/src/fleet/coordinator/tenants.js"
   for pair in "FLEETWRIGHT_LEGACY_MOVED:$moved" "FLEETWRIGHT_LEGACY_RETIRES:$retires"; do
-    local value=${pair#*:} day
+    local value=${pair#*:}
     [ -z "$value" ] && continue
-    # A DAY THE CALENDAR HAS, as the coordinator reads it (tenants.js
-    # settingDate): 2027-02-30 is not 2 March to anybody who wrote it.
-    day=${value%%t*}
-    if ! printf '%s' "$value" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}(t[0-9:.]+z)?$' \
-      || [ "$(date -u -d "$day" +%Y-%m-%d 2>/dev/null)" != "$day" ]; then
+    if ! node --input-type=module -e 'const { readSettingDate } = await import(process.argv[1]); process.exit(readSettingDate(process.argv[2]) === null ? 1 : 0);' \
+      "file://$reader" "$value" 2>/dev/null; then
       echo "::error::${pair%%:*} is \"$value\", which is not a date like 2027-01-04."
       return 1
     fi
