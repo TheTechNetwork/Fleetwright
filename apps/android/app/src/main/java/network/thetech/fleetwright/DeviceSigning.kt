@@ -276,6 +276,16 @@ object SigningFleet {
     /** Whether [coordinator] has said what its boxes speak in the last ten minutes. */
     fun knowsBoxes(coordinator: String): Boolean = speaking[coordinator]?.let { System.currentTimeMillis() - it.at < FRESH_FOR_MS } ?: false
 
+    /**
+     * What the old address said, carried to the new one, when this phone
+     * follows its fleet to an address of its own ([Moving.follow]): the same
+     * fleet and the same boxes answer there.
+     */
+    fun carry(old: String, new: String) {
+        fleets[old]?.let { fleets[new] = it }
+        speaking[old]?.let { speaking[new] = it }
+    }
+
     /** The fleet's id as [coordinator] last said it, or null. */
     fun fleet(coordinator: String): String? = fleets[coordinator]?.value
 

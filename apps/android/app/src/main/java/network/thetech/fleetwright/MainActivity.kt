@@ -783,6 +783,12 @@ fun FleetScreen(
         }
     }
 
+    // WHETHER THE FLEET MOVED TO AN ADDRESS OF ITS OWN, and following it when
+    // every check holds (Moving.follow), beside the loads below rather than
+    // before them. Nothing happens otherwise.
+    LaunchedEffect(signedIn) {
+        if (signedIn) Moving.follow(context, settings)
+    }
     // FLUSHED ON EVERY SIGN-IN AND LAUNCH, which is the moment we learn the
     // fleet answers. Not on a timer: a timer retries into an outage.
     LaunchedEffect(signedIn, viewAsMember) {

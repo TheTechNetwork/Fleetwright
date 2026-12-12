@@ -119,6 +119,14 @@ fun YouScreen(
     // Taking a copy of this fleet: under way, or how it ended. Null until the
     // button is pressed, and the line says what the copy is.
     var exportSaid by remember { mutableStateOf<FleetExport.Said?>(null) }
+    // WHAT STILL USES THE OLD ADDRESS, once the fleet moved (GET /api/moving):
+    // hidden while it has not, or before it was asked, which draws nothing.
+    var moving by remember { mutableStateOf<Moving.Loaded>(Moving.Loaded.Hidden) }
+    // Bumped by Try again, and after a machine was moved, which asks again.
+    var movingAsked by remember { mutableIntStateOf(0) }
+    // Read here so the address under This fleet is the one this phone
+    // followed to, the moment it follows (Moving.follow).
+    val followed = Moving.followed
     val inDemo = signedIn && Demo.isActive(settings.coordinatorUrl)
 
     LaunchedEffect(Unit) { pushDoubt = settings.pushKeyEvidence?.doubt }
@@ -168,6 +176,18 @@ fun YouScreen(
                 }
             }
             .onFailure { if (it !is java.util.concurrent.CancellationException) tasksFailed = it.message ?: "no answer" }
+    }
+    // Asked of an admin alone, and asked again when this phone follows the
+    // fleet to its new address. A request that failed is said as that, with a
+    // way to ask again, and never as nothing to show.
+    LaunchedEffect(signedIn, admin, viewAsMember, followed, movingAsked) {
+        if (!signedIn || admin != true || viewAsMember || inDemo) {
+            moving = Moving.Loaded.Hidden
+            return@LaunchedEffect
+        }
+        Fleet(settings).moving()
+            .onSuccess { (status, body) -> moving = Moving.loaded(status, body) }
+            .onFailure { if (it !is java.util.concurrent.CancellationException) moving = Moving.Loaded.Failed(it.message ?: "no answer") }
     }
     // A tapped notification about this person's vault lands on Credentials.
     LaunchedEffect(opening) {
@@ -240,7 +260,7 @@ fun YouScreen(
                 value = url,
                 onValueChange = { url = it },
                 label = { Text("Coordinator URL") },
-                placeholder = { Text("https://fleet.thetech.network") },
+                placeholder = { Text("https://yourname.fltwrt.com") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                 colors = fleetFieldColors(),
@@ -412,6 +432,10 @@ fun YouScreen(
             SelectionContainer {
                 Text(settings.coordinatorUrl, style = Design.Style.label, color = Design.Palette.ink.now)
             }
+            // THE FLEET SAID IT MOVED AND THIS PHONE COULD NOT CHECK IT, so it
+            // kept the address above (Moving.follow). Never a silent switch,
+            // and never a claim it cannot back.
+            if (Moving.doubt) Hint(Moving.CANNOT_TELL, color = Design.Palette.bad.now)
             // WHO ELSE IS ALLOWED IN, for the one person who can say. A member
             // was shown this and refused after the tap.
             if (admin == true && !viewAsMember && !inDemo) OpenRow("People") { open = "people" }
@@ -469,6 +493,22 @@ fun YouScreen(
                 }
             }
             Hint("Sign out to point this app at a different fleet.")
+        }
+        // THE FLEET'S NEW ADDRESS, for an admin, and only once the fleet moved
+        // (C-2): what still uses the old one, and moving it.
+        if (signedIn && admin == true && !viewAsMember && !inDemo) {
+            when (val got = moving) {
+                is Moving.Loaded.Moved -> FleetAddressSection(settings, got.reply) { movingAsked++ }
+                is Moving.Loaded.Failed -> {
+                    SectionHead(Moving.SECTION_TITLE)
+                    Hint(Moving.FAILED, color = Design.Palette.bad.now)
+                    SelectionContainer {
+                        Text(got.why, style = Design.Style.micro, color = Design.Palette.inkDim.now)
+                    }
+                    QuietButton(Moving.TRY_AGAIN, onClick = { movingAsked++ })
+                }
+                Moving.Loaded.Hidden -> {}
+            }
         }
         // WHICH BUILD THIS IS. versionName is the same across every build of a
         // release; versionCode is the number that differs.
