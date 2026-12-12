@@ -2932,7 +2932,11 @@ struct Fleet {
     func fleetIdOrWhy() async -> (id: String?, why: String?) {
         let here = settings.coordinatorURL
         if SigningFleet.knowsFleet(at: here), let id = SigningFleet.fleet(at: here) { return (id, nil) }
-        do { _ = try await me() } catch { return (nil, error.localizedDescription) }
+        // A reply that named the fleet and then failed a later check still
+        // named it: what was heard wins over the failure.
+        do { _ = try await me() } catch {
+            if !SigningFleet.knowsFleet(at: here) { return (nil, error.localizedDescription) }
+        }
         return (SigningFleet.fleet(at: here), nil)
     }
 
