@@ -4308,6 +4308,20 @@ class Fleet(
     }
 
     /**
+     * The fleet's id, or why it could not be read: the network's own words
+     * when /api/me did not come back, and null for both when it said no fleet.
+     */
+    suspend fun fleetIdOrWhy(): Pair<String?, String?> {
+        val here = settings.coordinatorUrl
+        SigningFleet.fleet(here)?.takeIf { SigningFleet.knowsFleet(here) }?.let { return it to null }
+        // A reply that named the fleet and then failed a later check still
+        // named it: what was heard wins over the failure.
+        val failed = me().exceptionOrNull()
+        if (SigningFleet.knowsFleet(here) || failed == null) return SigningFleet.fleet(here) to null
+        return null to (failed.message?.takeIf { it.isNotBlank() } ?: failed.javaClass.simpleName)
+    }
+
+    /**
      * Whether this coordinator said, in /api/me, that it names no fleet: a
      * coordinator that holds one fleet, or one from before fleets. A read that
      * failed is not that.
@@ -5416,7 +5430,9 @@ class Fleet(
      */
     suspend fun signingFleet(boxes: List<String>): String? {
         val here = settings.coordinatorUrl
-        if (!SigningFleet.knowsFleet(here) && me().isFailure && !SigningFleet.knowsFleet(here)) SigningFleet.heardFleet(here, null)
+        // A FAILED READ IS NOT "NO FLEET": nothing is recorded, nothing is
+        // signed for a fleet this once (C-5), and the next ask tries again.
+        if (!SigningFleet.knowsFleet(here)) me()
         val fleet = SigningFleet.fleet(here) ?: return null
         if (!SigningFleet.knowsBoxes(here)) fleetHosts()
         return SigningFleet.choose(fleet, SigningFleet.speaks(boxes, here))
@@ -5430,7 +5446,9 @@ class Fleet(
     suspend fun signingFleets(boxes: List<String>): List<String?> {
         if ("*" !in boxes) return listOf(signingFleet(boxes))
         val here = settings.coordinatorUrl
-        if (!SigningFleet.knowsFleet(here) && me().isFailure && !SigningFleet.knowsFleet(here)) SigningFleet.heardFleet(here, null)
+        // A FAILED READ IS NOT "NO FLEET": nothing is recorded, nothing is
+        // signed for a fleet this once (C-5), and the next ask tries again.
+        if (!SigningFleet.knowsFleet(here)) me()
         val fleet = SigningFleet.fleet(here) ?: return listOf(null)
         if (!SigningFleet.knowsBoxes(here)) fleetHosts()
         return SigningFleet.forms(fleet, SigningFleet.speaks(boxes, here))

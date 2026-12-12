@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.using
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -102,6 +103,7 @@ object OperatorAccess {
     const val AUDIT_REFUSED_OFF = "refused: operator access was off"
     const val AUDIT_REFUSED_LEVEL = "refused: that needs Look and fix"
     const val AUDIT_REFUSED_NEVER = "refused: operator access never reaches that"
+    const val AUDIT_NOT_INVITED = "done, no invitation sent"
 
     /** On, and who turned it on; with nobody to name, the sentence ends at the time. */
     fun on(level: String, until: String, by: String): String =
@@ -112,6 +114,8 @@ object OperatorAccess {
     fun auditRefusedGrant(who: String): String = "$who tried to turn operator access on, and the grant was refused."
     fun auditRevoked(who: String): String = "$who turned operator access off."
     fun auditRefused(code: String): String = "refused ($code)"
+    /** The same read or refusal again within a minute is one row, with how many and the last. */
+    fun auditRepeated(rest: String, count: Int, last: String): String = "$rest ×$count, last at $last"
     fun answered(status: Int): String = "The request came back with status $status."
 
     /** A level as a person reads it. */
@@ -157,6 +161,13 @@ object OperatorAccess {
     fun moment(ms: Long?): String =
         if (ms == null) "" else DateTimeFormatter.ofPattern("EEE d MMM HH:mm", Locale.ENGLISH).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
 
+    /**
+     * A moment with this phone's zone named beside it: the deletion, which the
+     * daily push names in UTC, so the two visibly say the same moment.
+     */
+    fun zoned(ms: Long): String =
+        DateTimeFormatter.ofPattern("EEE d MMM HH:mm z", Locale.ENGLISH).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
+
     /** A day, for when an organization was added. */
     fun day(ms: Long): String =
         DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
@@ -181,7 +192,7 @@ object OperatorAccess {
      */
     fun read(status: Int, body: String): State {
         val o = json(body)
-        if (status != 200 || o == null || o.opt("ok") != true) return State.Unknown(answered(status))
+        if (status != 200 || o == null || o.opt("ok") != true) return State.Unknown(refusal(status, body))
         return State.Known(
             Access(
                 applies = o.opt("applies") == true,
@@ -193,7 +204,11 @@ object OperatorAccess {
         )
     }
 
-    class AuditRow(val seq: Long, val at: Long, val by: String?, val level: String?, val route: String, val target: String?, val result: String)
+    /** One row; [count] and [lastAt] when the same read or refusal came again within a minute. */
+    data class AuditRow(
+        val seq: Long, val at: Long, val by: String?, val level: String?, val route: String, val target: String?, val result: String,
+        val count: Int? = null, val lastAt: Long? = null,
+    )
 
     sealed interface Audit {
         object Hidden : Audit
@@ -203,11 +218,14 @@ object OperatorAccess {
 
     fun readAudit(status: Int, body: String): Audit {
         val o = json(body)
-        if (status != 200 || o == null || o.opt("ok") != true) return Audit.Unknown(answered(status))
+        if (status != 200 || o == null || o.opt("ok") != true) return Audit.Unknown(refusal(status, body))
         return Audit.Rows(
             objects(o.optJSONArray("rows")).mapNotNull { r ->
                 val at = whole(r.opt("at")) ?: return@mapNotNull null
-                AuditRow(whole(r.opt("seq")) ?: 0L, at, r.opt("operator") as? String, r.opt("level") as? String, r.optString("route"), r.opt("target") as? String, r.optString("result"))
+                AuditRow(
+                    whole(r.opt("seq")) ?: 0L, at, r.opt("operator") as? String, r.opt("level") as? String, r.optString("route"), r.opt("target") as? String, r.optString("result"),
+                    whole(r.opt("count"))?.toInt(), whole(r.opt("lastAt")),
+                )
             },
             o.opt("more") == true,
         )
@@ -223,21 +241,31 @@ object OperatorAccess {
         val target = row.target ?: ""
         val by = row.by
         val rest = if (!by.isNullOrBlank()) {
-            listOf(by, listOf(row.route, target).filter { it.isNotEmpty() }.joinToString(" "), resultWords(row.result)).filter { it.isNotEmpty() }.joinToString(" · ")
+            listOf(by, listOf(row.route, targetWords(row)).filter { it.isNotEmpty() }.joinToString(" "), resultWords(row.result)).filter { it.isNotEmpty() }.joinToString(" · ")
         } else {
             when (row.route) {
                 "grant" -> if (row.result.startsWith("bad_grant")) auditRefusedGrant(target) else auditGranted(target, levelName(row.level))
                 "revoke" -> auditRevoked(target)
                 "expired" -> AUDIT_EXPIRED
-                else -> listOf(row.route, target, resultWords(row.result)).filter { it.isNotEmpty() }.joinToString(" · ")
+                else -> listOf(row.route, targetWords(row), resultWords(row.result)).filter { it.isNotEmpty() }.joinToString(" · ")
             }
         }
+        val count = row.count
+        if (count != null && count > 1) return auditLine(moment(row.at), auditRepeated(rest, count, moment(row.lastAt)))
         return auditLine(moment(row.at), rest)
+    }
+
+    /** What a row was about: a scheduled deletion's day in this phone's time, and anything else as written. */
+    fun targetWords(row: AuditRow): String {
+        val target = row.target ?: ""
+        if (row.route != "delete") return target
+        return runCatching { zoned(Instant.parse(target).toEpochMilli()) }.getOrDefault(target)
     }
 
     /** How a request ended, in words: done, nothing to change, or refused and why. */
     fun resultWords(result: String): String = when (result) {
         "ok", "done", "named", "invited", "scheduled", "cancelled" -> AUDIT_DONE
+        "not_invited" -> AUDIT_NOT_INVITED
         "already", "already_admin", "already_made", "none" -> AUDIT_ALREADY
         "operator_access_off" -> AUDIT_REFUSED_OFF
         "operator_access_level" -> AUDIT_REFUSED_LEVEL
@@ -246,9 +274,16 @@ object OperatorAccess {
         else -> auditRefused(result)
     }
 
-    /** The coordinator's own sentence for a refusal, or the status. */
+    /**
+     * Why a reply was not the answer: the coordinator's own sentence when it
+     * sent one ("This fleet is suspended.", "This fleet was deleted."), and
+     * its status otherwise.
+     */
     fun refusal(status: Int, body: String): String =
-        (json(body)?.opt("text") as? String)?.takeIf { it.isNotBlank() } ?: answered(status)
+        (json(body)?.opt("text") as? String)?.trim()?.takeIf { it.isNotBlank() } ?: answered(status)
+
+    /** A fleet that answers everything with one sentence, suspended (503) or deleted (410): said once. */
+    fun halted(status: Int, body: String): String? = if (status == 503 || status == 410) refusal(status, body) else null
 
     /** Why a request did not come back, in its own words: the network's, never a guess. */
     fun failure(e: Throwable): String = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
@@ -279,7 +314,10 @@ object FleetDeletion {
     const val CANCEL_TITLE = "Cancel this fleet's deletion?"
     const val CANCEL_BODY = "Every admin is told it was cancelled. To delete this fleet after all, the operator has to schedule it again, and it then takes another seven days."
     const val KEEP_SCHEDULED = "Keep it scheduled"
-    const val WHAT_GOES = "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and the machines connected then are told it is gone. It works as usual until then. To keep a copy, use Export a copy of this fleet under You."
+    const val WHAT_GOES = "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and machines that are connected then and up to date are told it is gone. It works as usual until then. To keep a copy, use Export a copy of this fleet under You."
+    /** The same for a member, who has no Export: they are told who has. */
+    const val WHAT_GOES_MEMBER = "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and machines that are connected then and up to date are told it is gone. It works as usual until then. To keep a copy, ask one of this fleet's admins for one."
+    const val UNDER_WAY = "This fleet is being deleted now."
     const val ASK = "Ask the operator to delete this fleet…"
     const val ASK_TITLE = "Ask the operator to delete this fleet?"
     const val ASK_BODY = "The operator can then delete it, seven days after they schedule it, and every admin is told each day until then. Take a copy first with Export a copy of this fleet."
@@ -290,9 +328,12 @@ object FleetDeletion {
     fun agreedBy(who: String): String = "Agreed to by $who."
     fun asked(by: String): String = "$by asked the operator to delete this fleet."
 
-    class Asked(val by: String?, val at: Long?)
-    class Deleting(val purgeAt: Long, val confirmedBy: List<String>)
-    class Deletion(val applies: Boolean, val requested: Asked?, val deleting: Deleting?)
+    // DATA CLASSES, so a reload with the same content is the same state and
+    // nothing crossfades for it.
+    data class Asked(val by: String?, val at: Long?)
+    /** [purging]: the purge has begun, and nothing can cancel it now. */
+    data class Deleting(val purgeAt: Long, val confirmedBy: List<String>, val purging: Boolean = false)
+    data class Deletion(val applies: Boolean, val requested: Asked?, val deleting: Deleting?)
 
     sealed interface State {
         /** Nothing to draw: not asked yet, or a coordinator from before the route. */
@@ -304,12 +345,12 @@ object FleetDeletion {
     fun read(status: Int, body: String): State {
         if (status == 404) return State.Hidden
         val o = OperatorAccess.json(body)
-        if (status != 200 || o == null || o.opt("ok") != true) return State.Unknown(OperatorAccess.answered(status))
+        if (status != 200 || o == null || o.opt("ok") != true) return State.Unknown(OperatorAccess.refusal(status, body))
         val asked = o.optJSONObject("requested")?.let { Asked(it.opt("by") as? String, OperatorAccess.whole(it.opt("at"))) }
         val deleting = o.optJSONObject("deleting")?.let { d ->
             OperatorAccess.whole(d.opt("purgeAt"))?.let { purgeAt ->
                 val who = d.optJSONArray("confirmedBy")
-                Deleting(purgeAt, if (who == null) emptyList() else (0 until who.length()).mapNotNull { who.opt(it) as? String })
+                Deleting(purgeAt, if (who == null) emptyList() else (0 until who.length()).mapNotNull { who.opt(it) as? String }, d.opt("purging") == true)
             }
         }
         return State.Known(Deletion(o.opt("applies") == true, asked, deleting))
@@ -340,7 +381,7 @@ object GitHubOrgs {
     fun addedBy(by: String, day: String): String = "Added by $by on $day"
     fun removeAsk(org: String): String = "Stop giving this fleet's runners tokens for $org?"
 
-    class Org(val org: String, val addedBy: String?, val addedAt: Long?)
+    data class Org(val org: String, val addedBy: String?, val addedAt: Long?)
 
     sealed interface State {
         /** Nothing to draw: not asked yet, a member, or a coordinator from before the route. */
@@ -352,7 +393,7 @@ object GitHubOrgs {
     fun read(status: Int, body: String): State {
         if (status == 404 || status == 403) return State.Hidden
         val o = OperatorAccess.json(body)
-        if (status != 200 || o == null || o.opt("ok") != true) return State.Unknown(OperatorAccess.answered(status))
+        if (status != 200 || o == null || o.opt("ok") != true) return State.Unknown(OperatorAccess.refusal(status, body))
         val orgs = OperatorAccess.objects(o.optJSONArray("orgs")).mapNotNull { r ->
             val name = r.opt("org") as? String ?: return@mapNotNull null
             Org(name, r.opt("addedBy") as? String, OperatorAccess.whole(r.opt("addedAt")))
@@ -377,6 +418,14 @@ class FleetOfItsOwn {
     var orgs by mutableStateOf<GitHubOrgs.State>(GitHubOrgs.State.Hidden)
     /** Bumped by Try again, after a grant, and when a grant shown as on ends: everything is asked again. */
     var asked by mutableIntStateOf(0)
+    /** The one sentence a suspended or deleted fleet answers everything with, said once. */
+    var halted by mutableStateOf<String?>(null)
+    /** An older page being asked for: one at a time, so two taps add it once. */
+    var loadingOlder by mutableStateOf(false)
+    /** Why the last older page did not come, said under the rows. */
+    var olderFailed by mutableStateOf<String?>(null)
+    /** The end it last asked again at; still reported after it, ask less often. */
+    var askedAtEnd: Long? = null
 
     /** Everything, for whoever is looking; what is an admin's, only for an admin. */
     suspend fun load(settings: Settings, admin: Boolean) {
@@ -391,6 +440,18 @@ class FleetOfItsOwn {
             // one, and draws nothing. Any other 404 is unknown.
             answer.first == 404 && fleet.saysNoFleet() -> OperatorAccess.State.Hidden
             else -> OperatorAccess.read(answer.first, answer.second)
+        }
+        // SUSPENDED OR DELETED: one sentence, the fleet's, and nothing else
+        // is asked of it as if it might answer.
+        val stopped = answer?.let { OperatorAccess.halted(it.first, it.second) }
+        halted = stopped
+        if (stopped != null) {
+            access = OperatorAccess.State.Hidden
+            audit = OperatorAccess.Audit.Hidden
+            orgs = GitHubOrgs.State.Hidden
+            val d = fleet.deletion().getOrNull()?.let { (status, body) -> FleetDeletion.read(status, body) }
+            deletion = if (d is FleetDeletion.State.Known) d else FleetDeletion.State.Hidden
+            return
         }
         access = now
         audit = if (admin && (now as? OperatorAccess.State.Known)?.access?.applies == true) {
@@ -409,14 +470,31 @@ class FleetOfItsOwn {
     /** The page of rows before the oldest shown, added under them. */
     suspend fun loadOlder(settings: Settings) {
         val shown = audit as? OperatorAccess.Audit.Rows ?: return
-        Fleet(settings).operatorAudit(shown.rows.lastOrNull()?.seq)
-            .onSuccess { (status, body) ->
-                val got = OperatorAccess.readAudit(status, body)
-                if (got is OperatorAccess.Audit.Rows) audit = OperatorAccess.Audit.Rows(shown.rows + got.rows, got.more)
-            }
+        if (loadingOlder) return
+        loadingOlder = true
+        try {
+            Fleet(settings).operatorAudit(shown.rows.lastOrNull()?.seq)
+                .onSuccess { (status, body) ->
+                    when (val got = OperatorAccess.readAudit(status, body)) {
+                        is OperatorAccess.Audit.Rows -> {
+                            // A ROW ONCE: a page that overlaps what is shown adds only the new rows.
+                            val seen = shown.rows.map { it.seq }.toSet()
+                            audit = OperatorAccess.Audit.Rows(shown.rows + got.rows.filter { it.seq !in seen }, got.more)
+                            olderFailed = null
+                        }
+                        is OperatorAccess.Audit.Unknown -> olderFailed = got.why
+                        OperatorAccess.Audit.Hidden -> {}
+                    }
+                }
+                .onFailure { if (it !is CancellationException) olderFailed = OperatorAccess.failure(it) }
+        } finally {
+            loadingOlder = false
+        }
     }
 
     fun clear() {
+        halted = null
+        olderFailed = null
         access = OperatorAccess.State.Asking
         audit = OperatorAccess.Audit.Hidden
         deletion = FleetDeletion.State.Hidden
@@ -437,9 +515,13 @@ fun rememberFleetOfItsOwn(settings: Settings, admin: Boolean, shown: Boolean): F
         if (shown) model.load(settings, admin) else model.clear()
     }
     val until = ((model.access as? OperatorAccess.State.Known)?.access)?.takeIf { it.on }?.until
-    LaunchedEffect(until) {
+    LaunchedEffect(until, model.asked) {
         if (until == null) return@LaunchedEffect
-        delay((until - System.currentTimeMillis() + 1_000L).coerceAtLeast(1_000L))
+        // ASKED AT THIS END ALREADY and still on: the coordinator's clock is
+        // behind this phone's. Ask again in a minute, not every second.
+        val again = model.askedAtEnd == until
+        delay(if (again) 60_000L else (until - System.currentTimeMillis() + 1_000L).coerceAtLeast(1_000L))
+        model.askedAtEnd = until
         model.asked++
     }
     return model
@@ -481,16 +563,21 @@ fun ScheduledDeletionSection(settings: Settings, admin: Boolean, model: FleetOfI
 
     AnimatedContent(
         targetState = known,
-        transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
+        transitionSpec = { (fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change())).using(null) },
         label = "scheduled deletion",
     ) { deleting ->
         if (deleting != null) {
             Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
                 SectionHead(FleetDeletion.SECTION_TITLE)
-                Text(FleetDeletion.scheduled(OperatorAccess.moment(deleting.purgeAt)), style = Design.Style.bodyStrong, color = Design.Palette.attention.now)
-                Hint(FleetDeletion.WHAT_GOES)
+                Text(FleetDeletion.scheduled(OperatorAccess.zoned(deleting.purgeAt)), style = Design.Style.bodyStrong, color = Design.Palette.attention.now)
+                if (deleting.purging) {
+                    // UNDER WAY: nothing left to cancel or agree to.
+                    Hint(FleetDeletion.UNDER_WAY, color = Design.Palette.bad.now)
+                } else {
+                    Hint(if (admin) FleetDeletion.WHAT_GOES else FleetDeletion.WHAT_GOES_MEMBER)
+                }
                 if (deleting.confirmedBy.isNotEmpty()) Hint(FleetDeletion.agreedBy(deleting.confirmedBy.joinToString(", ")))
-                if (admin) {
+                if (admin && !deleting.purging) {
                     QuietButton(FleetDeletion.CANCEL, onClick = { cancelling = true }, enabled = !busy)
                     if (me !in deleting.confirmedBy) {
                         QuietButton(FleetDeletion.AGREE, onClick = { act { it.confirmDeletion() } }, enabled = !busy)
@@ -584,6 +671,13 @@ fun FleetOfItsOwnSections(settings: Settings, admin: Boolean, model: FleetOfItsO
         }
     }
 
+    // A FLEET THAT ANSWERS EVERYTHING WITH ONE SENTENCE, suspended or deleted:
+    // that sentence once, in operator access's place.
+    model.halted?.let { stopped ->
+        SectionHead(OperatorAccess.SECTION_TITLE)
+        SelectionContainer { Hint(stopped, color = Design.Palette.bad.now) }
+    }
+
     // OPERATOR ACCESS.
     when (val a = model.access) {
         OperatorAccess.State.Asking, OperatorAccess.State.Hidden -> {}
@@ -596,7 +690,7 @@ fun FleetOfItsOwnSections(settings: Settings, admin: Boolean, model: FleetOfItsO
             SectionHead(OperatorAccess.SECTION_TITLE)
             AnimatedContent(
                 targetState = a.access,
-                transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
+                transitionSpec = { (fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change())).using(null) },
                 label = "operator access",
             ) { now ->
                 Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
@@ -642,8 +736,10 @@ fun FleetOfItsOwnSections(settings: Settings, admin: Boolean, model: FleetOfItsO
                     }
                 }
             }
-            // MORE THAN FITS ON ONE PAGE IS SAID, never cut off quietly.
-            if (got.more) QuietButton(OperatorAccess.AUDIT_MORE, onClick = { scope.launch { model.loadOlder(settings) } })
+            // MORE THAN FITS ON ONE PAGE IS SAID, never cut off quietly; one
+            // page at a time, and a page that did not come says why.
+            if (got.more) QuietButton(OperatorAccess.AUDIT_MORE, onClick = { scope.launch { model.loadOlder(settings) } }, enabled = !model.loadingOlder)
+            model.olderFailed?.let { UnknownLine(OperatorAccess.AUDIT_UNKNOWN, it) }
         }
     }
 
@@ -659,7 +755,7 @@ fun FleetOfItsOwnSections(settings: Settings, admin: Boolean, model: FleetOfItsO
             SectionHead(FleetDeletion.SECTION_TITLE)
             AnimatedContent(
                 targetState = d.deletion.requested,
-                transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
+                transitionSpec = { (fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change())).using(null) },
                 label = "deletion",
             ) { request ->
                 Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
@@ -675,20 +771,21 @@ fun FleetOfItsOwnSections(settings: Settings, admin: Boolean, model: FleetOfItsO
         }
     }
 
-    // THE GITHUB ORGANIZATIONS, for an admin.
+    // THE GITHUB ORGANIZATIONS, for an admin: the model asks only for an
+    // admin, and the view draws them only for one, so neither alone decides.
     when (val o = model.orgs) {
         GitHubOrgs.State.Hidden -> {}
-        is GitHubOrgs.State.Unknown -> {
+        is GitHubOrgs.State.Unknown -> if (admin) {
             SectionHead(GitHubOrgs.SECTION_TITLE)
             UnknownLine(GitHubOrgs.UNKNOWN, o.why)
             QuietButton(OperatorAccess.TRY_AGAIN, onClick = { model.asked++ })
         }
-        is GitHubOrgs.State.Known -> if (o.applies) {
+        is GitHubOrgs.State.Known -> if (admin && o.applies) {
             SectionHead(GitHubOrgs.SECTION_TITLE)
             Hint(GitHubOrgs.ABOUT)
             AnimatedContent(
                 targetState = o.orgs,
-                transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
+                transitionSpec = { (fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change())).using(null) },
                 label = "organizations",
             ) { list ->
                 Column {
@@ -715,7 +812,9 @@ fun FleetOfItsOwnSections(settings: Settings, admin: Boolean, model: FleetOfItsO
     }
 
     if (granting) {
-        OperatorGrantPage(settings, onDone = { granting = false; model.asked++ }, onDismiss = { granting = false })
+        // CLOSED MID-REQUEST, the grant may still land: access is asked again
+        // either way, so the section says what the coordinator now holds.
+        OperatorGrantPage(settings, onDone = { granting = false; model.asked++ }, onDismiss = { granting = false; model.asked++ })
     }
     if (addingOrg) {
         AddGitHubOrgPage(settings, onDone = { got -> addingOrg = false; model.orgs = got }, onDismiss = { addingOrg = false })
@@ -806,9 +905,11 @@ private fun OperatorGrantPage(settings: Settings, onDone: () -> Unit, onDismiss:
         scope.launch {
             busy = true
             val fleet = Fleet(settings)
-            val id = fleet.fleetId()
+            // THE REAL CAUSE when /api/me did not come back: the network's
+            // words, not "this fleet did not say".
+            val (id, why) = fleet.fleetIdOrWhy()
             if (id == null) {
-                failed = OperatorAccess.NO_FLEET_ID
+                failed = why ?: OperatorAccess.NO_FLEET_ID
                 busy = false
                 return@launch
             }
@@ -832,7 +933,7 @@ private fun OperatorGrantPage(settings: Settings, onDone: () -> Unit, onDismiss:
         }
     }
 
-    FullScreen(OperatorAccess.SHEET_TITLE, onDismiss) {
+    FullScreen(OperatorAccess.SHEET_TITLE, onDismiss, dismissLabel = OperatorAccess.CANCEL) {
         SectionHead(OperatorAccess.LEVEL_HEAD)
         GrantChoice(OperatorAccess.LOOK, OperatorAccess.LOOK_BODY, level == "look") { level = "look" }
         GrantChoice(OperatorAccess.FIX, OperatorAccess.FIX_BODY, level == "fix") { level = "fix" }
@@ -841,7 +942,7 @@ private fun OperatorGrantPage(settings: Settings, onDone: () -> Unit, onDismiss:
         // WHEN IT ENDS, before it is turned on, in this phone's time.
         AnimatedContent(
             targetState = ms,
-            transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
+            transitionSpec = { (fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change())).using(null) },
             label = "grant end",
         ) { length ->
             Hint(OperatorAccess.grantEnds(OperatorAccess.moment(System.currentTimeMillis() + length)))
@@ -880,7 +981,8 @@ private fun AddGitHubOrgPage(settings: Settings, onDone: (GitHubOrgs.State.Known
                 // that carries it cannot use the code, and the minter adds the
                 // organization to no other fleet (src/fleet/minter/org-proof.js).
                 val pin = PhoneGitHub(settings).minterKey(fleet)
-                val fleetId = fleet.fleetId() ?: error(GitHubOrgs.NO_FLEET_ID)
+                val (fleetId, why) = fleet.fleetIdOrWhy()
+                if (fleetId == null) error(why ?: GitHubOrgs.NO_FLEET_ID)
                 val start = fleet.githubDeviceStart()
                 if (start.optBoolean("ok") != true) error(start.optString("text").ifBlank { GitHubOrgs.NO_SIGN_IN })
                 val back = DeviceSignIn.run(
@@ -910,7 +1012,7 @@ private fun AddGitHubOrgPage(settings: Settings, onDone: (GitHubOrgs.State.Known
         }
     }
 
-    FullScreen(GitHubOrgs.SHEET_TITLE, onDismiss) {
+    FullScreen(GitHubOrgs.SHEET_TITLE, onDismiss, dismissLabel = OperatorAccess.CANCEL) {
         OutlinedTextField(
             value = org,
             onValueChange = { org = it },

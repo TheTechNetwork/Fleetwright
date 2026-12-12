@@ -76,6 +76,35 @@ function fn(src, name) {
   return src.slice(at, end < 0 ? undefined : end);
 }
 
+/** An `if` whose condition names `admin`, alone or as one of its conjuncts, never `!admin`. */
+const ADMIN_IF = /\bif\b[^{\n]*?(?<![!.\w])admin\b/;
+
+/**
+ * Whether the call `QuietButton(<control>` at its first place in `src` is
+ * drawn only for an admin: behind `if (admin)` on its own line, or inside a
+ * block whose `if` names `admin`, found by walking out through the braces
+ * that enclose it as far as the function it is in.
+ *
+ * @param {string} src @param {string} control
+ */
+function adminOnly(src, control) {
+  const at = src.indexOf(`QuietButton(${control}`);
+  assert.ok(at >= 0, `${control} is gone`);
+  if (ADMIN_IF.test(src.slice(src.lastIndexOf('\n', at) + 1, at))) return true;
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i -= 1) {
+    const c = src[i];
+    if (c === '}') depth += 1;
+    else if (c === '{') {
+      if (depth > 0) { depth -= 1; continue; }
+      const header = src.slice(src.lastIndexOf('\n', i) + 1, i);
+      if (/\bfun\b/.test(header)) return false;
+      if (ADMIN_IF.test(header)) return true;
+    }
+  }
+  return false;
+}
+
 const OPERATOR_OBJECT = () => between(OPS, 'object OperatorAccess {', 'object FleetDeletion {');
 const DELETION_OBJECT = () => between(OPS, 'object FleetDeletion {', 'object GitHubOrgs {');
 const ORG_OBJECT = () => between(OPS, 'object GitHubOrgs {', 'private class Said');
@@ -95,21 +124,26 @@ test('Android says operator access is unknown whenever it could not read it, and
   // fleet has no operator, and the section is not drawn (review item 3).
   assert.ok(MODEL().includes('saysNoFleet()'), 'a 404 is asked about before it is called unknown');
   // A grant that ends while the screen is open is asked about again.
-  assert.match(between(OPS, 'fun rememberFleetOfItsOwn(', 'fun ScheduledDeletionSection('), /delay\(/);
+  const watch = between(OPS, 'fun rememberFleetOfItsOwn(', 'fun ScheduledDeletionSection(');
+  assert.match(watch, /delay\(/);
+  // And when the coordinator's clock is behind and it is still on, a minute later, not every second.
+  assert.ok(watch.includes('model.askedAtEnd == until') && watch.includes('60_000L'), 'a skewed clock asks every second');
 });
 
 test('Android gives a member the state and nothing to press', () => {
-  const sections = between(OPS, 'fun FleetOfItsOwnSections(', 'private fun UnknownLine(');
-  for (const control of ['OperatorAccess.TURN_OFF', 'OperatorAccess.TURN_ON,', 'FleetDeletion.ASK,', 'FleetDeletion.WITHDRAW', 'GitHubOrgs.ADD,', 'GitHubOrgs.REMOVE,']) {
-    const at = sections.indexOf(`QuietButton(${control}`);
-    assert.ok(at >= 0, `${control} is gone`);
-    assert.ok(sections.lastIndexOf('admin', at) > sections.lastIndexOf('// ', at) || sections.slice(Math.max(0, at - 400), at).includes('admin'), `${control} is drawn for whoever looks`);
-  }
+  const sections = SECTIONS();
   const scheduled = SCHEDULED();
-  for (const control of ['FleetDeletion.CANCEL,', 'FleetDeletion.AGREE,']) {
-    const at = scheduled.indexOf(`QuietButton(${control}`);
-    assert.ok(at >= 0 && scheduled.lastIndexOf('if (admin)', at) >= 0, `${control} is an admin's`);
-  }
+  /** @type {Array<[string, () => string]>} */
+  const controls = [
+    ['OperatorAccess.TURN_OFF', () => sections], ['OperatorAccess.TURN_ON,', () => sections], ['FleetDeletion.ASK,', () => sections],
+    ['FleetDeletion.WITHDRAW', () => sections], ['GitHubOrgs.ADD,', () => sections], ['GitHubOrgs.REMOVE,', () => sections],
+    ['FleetDeletion.CANCEL,', () => scheduled], ['FleetDeletion.AGREE,', () => scheduled],
+  ];
+  for (const [control, src] of controls) assert.ok(adminOnly(src(), control), `${control} is drawn for whoever looks`);
+  // AND THE CHECK CAN FAIL: with every `if (admin` taken away, no control
+  // is found admin-only. A check that passed here would pass on anything.
+  const open = (/** @type {string} */ src) => src.replace(/(\bif\b[^{\n]*?)(?<![!.\w])admin\b/g, '$1true');
+  for (const [control, src] of controls) assert.ok(!adminOnly(open(src()), control), `${control} reads as an admin's with no if (admin) around it`);
   for (const control of ['OperatorAccess.TURN_OFF', 'OperatorAccess.TURN_ON,', 'FleetDeletion.AGREE', 'FleetDeletion.ASK,', 'FleetDeletion.WITHDRAW', 'GitHubOrgs.ADD,']) {
     assert.equal(APP.split(`QuietButton(${control}`).length - 1, 1, `${control} is one button`);
   }
@@ -124,8 +158,14 @@ test('Android puts a scheduled deletion first under You, says what goes, and ask
   assert.equal(APP.split('FleetOfItsOwnSections(settings,').length - 1, 1);
   assert.equal(APP.split('rememberFleetOfItsOwn(settings,').length - 1, 1, 'two models, which could disagree');
   const scheduled = SCHEDULED();
-  assert.ok(scheduled.includes('FleetDeletion.WHAT_GOES'), 'what goes is not said');
-  assert.ok(scheduled.includes('OperatorAccess.moment(deleting.purgeAt)'), 'the day is not in this phone\'s time');
+  // What goes, and for a member who has no Export, who to ask instead.
+  assert.ok(scheduled.includes('if (admin) FleetDeletion.WHAT_GOES else FleetDeletion.WHAT_GOES_MEMBER'), 'a member is sent to a button they do not have');
+  // The moment in this phone's zone, named, as the push names UTC.
+  assert.ok(scheduled.includes('OperatorAccess.zoned(deleting.purgeAt)'), 'the day is not in this phone\'s time with its zone');
+  // While the purge runs there is nothing to cancel: it says so, and offers nothing.
+  assert.ok(scheduled.includes('if (deleting.purging)') && scheduled.includes('FleetDeletion.UNDER_WAY'), 'a purge under way is offered a cancel');
+  assert.ok(scheduled.includes('if (admin && !deleting.purging)'), 'Cancel and Agree are drawn while the purge runs');
+  assert.match(OPS, /d\.opt\("purging"\) == true/);
   assert.match(scheduled, /title = \{ Text\(FleetDeletion\.CANCEL_TITLE\) \},\s*text = \{ Text\(FleetDeletion\.CANCEL_BODY\) \}/);
   assert.ok(scheduled.includes('FleetDeletion.KEEP_SCHEDULED'));
   assert.doesNotMatch(scheduled, /QuietButton\(FleetDeletion\.AGREE[^)]*destructive = true/);
@@ -134,7 +174,7 @@ test('Android puts a scheduled deletion first under You, says what goes, and ask
 test('Android signs the grant for its own fleet and admin, for a length the coordinator keeps, with this phone\'s key', () => {
   const page = between(OPS, 'private fun OperatorGrantPage(', 'private fun AddGitHubOrgPage(');
   const turnOn = fn(page, 'turnOn');
-  assert.ok(turnOn.includes('fleet.fleetId()') && turnOn.includes('OperatorAccess.NO_FLEET_ID'), 'a grant for no fleet is made');
+  assert.ok(turnOn.includes('fleet.fleetIdOrWhy()') && turnOn.includes('why ?: OperatorAccess.NO_FLEET_ID'), 'a grant for no fleet is made, or offline is called no fleet');
   assert.ok(turnOn.indexOf('OperatorAccess.signed(') >= 0 && turnOn.indexOf('OperatorAccess.signed(') < turnOn.indexOf('fleet.grantOperator('), 'signed before it is sent');
   assert.ok(turnOn.includes('OperatorAccess.NOT_SIGNED'));
   // A request that did not come back says why, not that it could not sign (review item 10).
@@ -145,10 +185,20 @@ test('Android signs the grant for its own fleet and admin, for a length the coor
   assert.deepEqual(lengths, GRANT_CHOICES.map(([key, ms]) => [name(String(key)), ms]));
   assert.deepEqual(lengths.map(([, ms]) => ms), [...GRANT_DURATIONS_MS]);
   // A page, as on iOS, that says when it would end, with Turn on as the one filled button.
-  assert.ok(page.includes('FullScreen(OperatorAccess.SHEET_TITLE'), 'the grant is a dialog');
+  assert.ok(page.includes('FullScreen(OperatorAccess.SHEET_TITLE, onDismiss, dismissLabel = OperatorAccess.CANCEL)'), 'the grant is a dialog, or leaving it says Done');
   assert.ok(page.includes('OperatorAccess.grantEnds('), 'the end is not previewed');
   assert.ok(page.includes('PrimaryButton(OperatorAccess.TURN_ON_BUTTON'));
   assert.ok(TESTS.includes(`"parity/${OPERATOR_WIRE.fixture}.json"`), 'OperatorGrantTest reads the fixture');
+});
+
+test('Android never takes a failed /api/me for "no fleet"', () => {
+  // A NETWORK FAILURE recorded as "known, no fleet" signed every intent v1
+  // and hid the operator section. The one place that says which fleet this
+  // is, is /api/me's answer itself.
+  assert.equal(FLEET.split('SigningFleet.heardFleet(').length - 1, 1, 'something other than an answer from /api/me records which fleet this is');
+  assert.ok(fn(FLEET, 'me').includes('SigningFleet.heardFleet('), 'the one record is not /api/me\'s answer');
+  // Closing the grant page mid-request asks again, so a grant that landed is shown.
+  assert.ok(SECTIONS().includes('onDismiss = { granting = false; model.asked++ }'), 'a grant that landed after the page closed reads as off');
 });
 
 test('Android names its fleet inside every vault request it seals, and seals an organization\'s proof to the minter', () => {
@@ -161,11 +211,11 @@ test('Android names its fleet inside every vault request it seals, and seals an 
   assert.ok(add.includes('DeviceSignIn.run('));
   assert.ok(add.includes('Seal.ORG_PROOF_AAD'), 'the proof is not sealed');
   assert.match(add, /\.put\("fleet", fleetId\)/);
-  assert.ok(add.indexOf('fleet.fleetId()') < add.indexOf('DeviceSignIn.run('), 'GitHub is asked before the fleet is known');
+  assert.ok(add.indexOf('fleet.fleetIdOrWhy()') >= 0 && add.indexOf('fleet.fleetIdOrWhy()') < add.indexOf('DeviceSignIn.run('), 'GitHub is asked before the fleet is known');
   assert.match(FLEET, /fun addGitHubOrg\(sealed: JSONObject\)/);
   assert.doesNotMatch(FLEET, /\.put\("verifier", verifier\)\.put\("redirectUri"/, 'a verifier goes to the coordinator in the clear');
   // A page, with a field, as on iOS.
-  assert.ok(page.includes('FullScreen(GitHubOrgs.SHEET_TITLE'), 'adding is a dialog');
+  assert.ok(page.includes('FullScreen(GitHubOrgs.SHEET_TITLE, onDismiss, dismissLabel = OperatorAccess.CANCEL)'), 'adding is a dialog, or leaving it says Done');
   assert.doesNotMatch(OPS, /AlertDialog\([\s\S]{0,200}OutlinedTextField/, 'a field in a dialog');
 });
 
@@ -186,6 +236,11 @@ test('Android asks the coordinator\'s routes for operator access, deletion and o
   route('DELETE', `${OPERATOR_WIRE.orgs}/`);
   assert.ok(FLEET.includes('&before='), 'older rows are never asked for');
   assert.ok(SECTIONS().includes('OperatorAccess.AUDIT_MORE'), 'more rows are cut off quietly');
+  // One older page at a time, and one that did not come says why.
+  assert.ok(SECTIONS().includes('enabled = !model.loadingOlder') && fn(MODEL(), 'loadOlder').includes('if (loadingOlder) return'), 'two taps add a page twice');
+  assert.ok(SECTIONS().includes('model.olderFailed?.let { UnknownLine(OperatorAccess.AUDIT_UNKNOWN, it) }'), 'an older page that failed is silent');
+  // A suspended or deleted fleet is one sentence, the coordinator's.
+  assert.ok(SECTIONS().includes('model.halted?.let') && MODEL().includes('OperatorAccess.halted('), 'a suspended fleet is three unknowns');
   assert.match(OPS, /r\.opt\("operator"\) as\? String/);
 });
 
@@ -217,7 +272,13 @@ test('Android says the same sentences as iOS', () => {
 test('Android moves each change of state, and its rows are a thumb\'s size', () => {
   const sections = SECTIONS();
   for (const label of ['operator access', 'deletion', 'organizations']) {
-    assert.match(sections, new RegExp(`transitionSpec = \\{ fadeIn\\(Design\\.Motion\\.change\\(\\)\\) togetherWith fadeOut\\(Design\\.Motion\\.change\\(\\)\\) \\},\\s*label = "${label}"`), label);
+    assert.match(sections, new RegExp(`transitionSpec = \\{ \\(fadeIn\\(Design\\.Motion\\.change\\(\\)\\) togetherWith fadeOut\\(Design\\.Motion\\.change\\(\\)\\)\\)\\.using\\(null\\) \\},\\s*label = "${label}"`), label);
+  }
+  // A crossfade, not a resize that slides: no transition keeps the default SizeTransform.
+  assert.equal(OPS.split('transitionSpec = {').length - 1, OPS.split('.using(null) },').length - 1, 'a transition keeps the default SizeTransform');
+  // What each one moves on compares by what it holds, so a reload that read the same does not move.
+  for (const shape of ['data class Deleting(', 'data class Asked(', 'data class Org(', 'data class AuditRow(']) {
+    assert.ok(OPS.includes(shape), `${shape.slice(11, -1)} compares by identity`);
   }
   assert.match(SCHEDULED(), /label = "scheduled deletion"/);
   assert.match(OPS, /AnimatedVisibility\(\s*visible = said != null && said\.section == section/);

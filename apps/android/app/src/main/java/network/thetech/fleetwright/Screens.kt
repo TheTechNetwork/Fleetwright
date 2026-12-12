@@ -50,6 +50,8 @@ import androidx.compose.ui.window.DialogProperties
 fun FullScreen(
     title: String,
     onDismiss: () -> Unit,
+    /** What the top bar's button says: "Done", or "Cancel" on a page nothing has been done on yet. */
+    dismissLabel: String = "Done",
     bottomBar: @Composable () -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -63,7 +65,7 @@ fun FullScreen(
             topBar = {
                 TopAppBar(
                     title = { Text(title) },
-                    actions = { TextButton(onClick = onDismiss) { Text("Done") } },
+                    actions = { TextButton(onClick = onDismiss) { Text(dismissLabel) } },
                 )
             },
             bottomBar = bottomBar,
