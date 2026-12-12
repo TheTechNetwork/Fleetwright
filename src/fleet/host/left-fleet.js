@@ -6,13 +6,16 @@
 // to every box still connected, naming the fleet's id, and then forgets
 // everything. A box takes it only for the fleet it pinned (fleet-pin.js): a
 // coordinator of one fleet cannot tell a box of another that its fleet is
-// gone. Then it writes down that its fleet was deleted, here, closes its
+// gone. A box that pins its admins or enforces signatures takes it only with
+// the minter's signed farewell (protocol/forget-fleet.js). Then it writes down that its fleet was deleted, here, closes its
 // socket, and dials the old address no more than once a day.
 //
 // WHAT IT DOES NOT DO. Its sessions, its files and every sign-in it keeps
 // stay exactly where they are: a deleted fleet is the coordinator's record of
 // people and machines going, not this machine's work. Its operator takes it
-// apart, or enrols it in another fleet, which deletes this file.
+// apart, or enrols it in another fleet, which deletes this file; and a
+// config frame from the fleet it pinned, which is a fleet that is not
+// deleted after all, deletes it too.
 //
 // KEPT IN THE SIDECAR'S STATE DIRECTORY, beside its key, as relocation.js
 // keeps a move and for its reason: /etc is read-only to the sidecar.
@@ -23,6 +26,8 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import path from 'node:path';
 
 import { FLEET_ID_RE } from '../protocol/intents.js';
+import { FLEET_FILE } from './fleet-pin.js';
+import { forgetRelocation } from './relocation.js';
 
 /** The state file, in the sidecar's own state directory. */
 export const LEFT_FILE = 'left.json';
@@ -67,13 +72,50 @@ export function forgetLeft(dir) {
 }
 
 /**
- * What health and `fleetwright-sidecar status` say of it.
+ * Is enrolling now joining another fleet? When this box's fleet was deleted,
+ * or when the address it enrols at is not the one it enrolled at last
+ * (identity.js recordAssignedName). Then the fleet it pinned, and any move,
+ * belong to the fleet it is leaving (forgetFleetPin).
+ *
+ * @param {{ dir: string|null|undefined, origin: string, assignedBy?: string|null }} o
+ */
+export function joiningAnother({ dir, origin, assignedBy = null }) {
+  if (readLeft(dir)) return true;
+  if (!assignedBy) return false;
+  try {
+    return new URL(assignedBy).origin !== new URL(origin).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The fleet this box pinned, the note that it was deleted, and any move,
+ * forgotten: it is enrolled in another, whose id it pins when that fleet
+ * names it. A pin set by hand (FLEETWRIGHT_FLEET_ID in the env file) is the
+ * operator's and is not touched; the caller says so.
+ *
+ * @param {string|null|undefined} dir
+ */
+export function forgetFleetPin(dir) {
+  if (!dir) return;
+  forgetLeft(dir);
+  rmSync(path.join(dir, FLEET_FILE), { force: true });
+  forgetRelocation(dir);
+}
+
+/**
+ * What health and `fleetwright-sidecar status` say of it: the day, and how to
+ * join another fleet, which is its address in the env file and a pin from it.
  *
  * @param {number} at
  */
 export function leftText(at) {
-  return `This machine's fleet was deleted on ${new Date(at).toISOString().slice(0, 10)}. To join another, enrol it there: fleetwright-sidecar enrol <pin>.`;
+  return `This machine's fleet was deleted on ${new Date(at).toISOString().slice(0, 10)}. To join another, set FLEETWRIGHT_COORDINATOR_URL in its env file to that fleet's address and run fleetwright-sidecar enrol with a pin from it.`;
 }
+
+/** What a box that takes nothing unsigned says to a `forgetfleet` the minter did not sign. */
+export const UNSIGNED_FAREWELL_TEXT = 'This machine takes its fleet being deleted only on the word of the minter it pinned, and this came without it, so it carries on.';
 
 /** What a box says when the fleet named is not the one it pinned. */
 export const WRONG_FLEET_TEXT = 'This machine is in another fleet than the one that was deleted, so it carries on.';

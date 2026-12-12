@@ -14,6 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 
 import worker from '../worker/src/worker.js';
+import minterWorker, { ClaudeLogins } from '../worker/src/minter.js';
 import { OPS_STYLE } from '../src/fleet/coordinator/ops-page.js';
 import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { grantInput } from '../src/fleet/protocol/operator-grant.js';
@@ -61,7 +62,18 @@ test('the page is the operator\'s host\'s alone, never framed and never kept', a
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('x-frame-options'), 'DENY');
   assert.equal(res.headers.get('cache-control'), 'no-store');
+  // NOTHING RUNS BUT ITS OWN: a script or style needs this response's nonce.
+  const policy = String(res.headers.get('content-security-policy'));
+  const nonce = /script-src 'nonce-([A-Za-z0-9_-]+)'/.exec(policy)?.[1];
+  assert.ok(nonce, policy);
+  for (const part of ["default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "connect-src 'self'"]) assert.ok(policy.includes(part), `${part} missing from ${policy}`);
+  assert.ok(!policy.includes('unsafe-inline') && !policy.includes('unsafe-eval'), policy);
   const html = await res.text();
+  const tags = [...html.matchAll(/<(script|style)\b[^>]*>/g)].map((m) => m[0]);
+  assert.ok(tags.length >= 2);
+  for (const tag of tags) assert.ok(tag.includes(`nonce="${nonce}"`), tag);
+  const second = await worker.fetch(new Request(`https://${OPS}/`), d.env);
+  assert.notEqual(/'nonce-([^']+)'/.exec(String(second.headers.get('content-security-policy')))?.[1], nonce, 'the same nonce twice');
   assert.match(html, /<title>Fleets on this coordinator<\/title>/);
   assert.ok(!html.includes('—'), 'an em dash on the page');
   // On a fleet's address, `/` is not this page.
@@ -95,11 +107,21 @@ test('at a phone\'s width the operator sees the fleets, makes one, suspends one,
   const b = await browser();
   if (!b) return t.skip('no browser to run the page in');
   t.after(() => b.close());
-  const d = await deployment(issuer);
+  // THE MINTER, keeping the key yumi listed from her phone, which is what a
+  // grant is checked against (vault.js answerKeyHeld).
+  /** @type {Map<string, any>} */
+  const rows = new Map();
+  const storage = { get: async (/** @type {string} */ k) => structuredClone(rows.get(k)), put: async (/** @type {string} */ k, /** @type {any} */ v) => void rows.set(k, structuredClone(v)) };
+  /** @type {Record<string, any>} */
+  const menv = {};
+  const logins = new ClaudeLogins(/** @type {any} */ ({ storage }), menv);
+  menv.LOGINS = { idFromName: () => 'logins', get: () => ({ fetch: (/** @type {string} */ u, /** @type {any} */ i) => logins.fetch(new Request(u, i)) }) };
+  const d = await deployment(issuer, { MINTER: { fetch: (/** @type {string} */ u, /** @type {any} */ i) => minterWorker.fetch(new Request(u, i), menv) } });
   // Yumi's admin, a phone key, and a session on a machine of hers.
   const yumi = await d.signIn(d.YUMI, 'yumi@b.test');
   const pair = await generateKeyPair();
   const key = { kty: 'EC', crv: 'P-256', x: pair.publicJwk.x, y: pair.publicJwk.y };
+  rows.set('dk:yumi@b.test', { keys: [{ kid: await keyId(key), key, label: 'a phone', at: Date.now() }] });
   /** @param {'look'|'fix'} level */
   const allow = async (level) => {
     const g = { v: 1, fleet: d.yumi.id, level, from: Date.now(), until: Date.now() + 3_600_000, by: 'yumi@b.test', nonce: crypto.randomUUID().replace(/-/g, '') };
@@ -154,9 +176,16 @@ test('at a phone\'s width the operator sees the fleets, makes one, suspends one,
   await page.click('[data-slug="koji"] button:text-is("Lift the suspension")');
   await page.waitForSelector('[data-slug="koji"]:not(.asking)');
 
-  // INSIDE YUMI: not offered while off.
+  // THE LEGACY FLEET IS OFFERED NO DELETION, which is refused for it; a
+  // fleet of its own is.
+  await page.click('[data-slug="bbb"] summary');
+  assert.equal(await page.$('[data-slug="bbb"] button:text-is("Schedule deletion")'), null);
+  assert.ok(await page.$('[data-slug="koji"] button:text-is("Schedule deletion")'));
+
+  // INSIDE YUMI: not offered while off, which it has said.
   await page.click('[data-slug="yumi"] summary');
   assert.equal(await page.$('[data-slug="yumi"] button:text-is("Show its machines and sessions")'), null);
+  assert.match(String(await page.textContent('[data-slug="yumi"] dl')), /Operator accessOff/);
   // At Look: shown, without what the session says, and no Stop (C-2).
   await allow('look');
   await page.reload();

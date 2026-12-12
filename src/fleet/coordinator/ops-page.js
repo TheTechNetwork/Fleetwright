@@ -235,8 +235,15 @@ const SCRIPT = String.raw`
     if (t.hosts === null || t.devices === null) return 'Not reported yet';
     return t.hosts + (t.hosts === 1 ? ' machine' : ' machines') + ' · ' + t.devices + (t.devices === 1 ? ' phone' : ' phones');
   }
+  // NULL IS NOT OFF: a fleet that has not said since this list was built is
+  // not known to be closed, and its row says so.
+  function lets(t) {
+    return Boolean(t.access && t.access.on && t.access.until > Date.now());
+  }
   function access(t) {
-    if (!t.access) return 'Off';
+    if (!t.access) return 'Not reported yet';
+    if (!t.access.on) return 'Off';
+    if (!(t.access.until > Date.now())) return 'Ended ' + time(t.access.until);
     return (t.access.level === 'fix' ? 'Look and fix' : 'Look') + ', until ' + time(t.access.until);
   }
   async function load() {
@@ -287,13 +294,16 @@ const SCRIPT = String.raw`
         t.status === 'suspended'
           ? el('button', { type: 'button', onclick: () => act(t, 'POST', 'unsuspend', null, say) }, 'Lift the suspension')
           : el('button', { type: 'button', class: 'danger', onclick: () => confirm('Suspend ' + t.slug + '? Everything it answers says it is suspended until you lift it. Nothing in it is deleted.') && act(t, 'POST', 'suspend', null, say) }, 'Suspend'),
+        // THE LEGACY FLEET IS NOT DELETED this way, so it is not offered.
         t.deleting
           ? el('button', { type: 'button', onclick: () => act(t, 'DELETE', 'delete', null, say) }, 'Cancel the deletion')
-          : el('button', { type: 'button', class: 'danger', onclick: () => confirm('Delete ' + t.slug + ' seven days from now? Every admin is told each day, and any of them can cancel.') && act(t, 'POST', 'delete', null, say) }, 'Schedule deletion')),
+          : t.legacy
+            ? null
+            : el('button', { type: 'button', class: 'danger', onclick: () => confirm('Delete ' + t.slug + ' seven days from now? Every admin is told each day, and any of them can cancel.') && act(t, 'POST', 'delete', null, say) }, 'Schedule deletion')),
       recovery(t, say),
       say);
     // ITS INSIDE, only where its admins have let the operator in.
-    if (t.access) box.append(inside(t));
+    if (lets(t)) box.append(inside(t));
     return details;
   }
   async function act(t, method, action, body, say) {
@@ -337,7 +347,7 @@ const SCRIPT = String.raw`
       return;
     }
     say.textContent = '';
-    const fix = t.access && t.access.level === 'fix';
+    const fix = lets(t) && t.access.level === 'fix';
     const machines = hosts.body.hosts || [];
     const sessions = machines.flatMap((h) => ((h.health && h.health.sessions) || []).map((s) => ({ ...s, hostId: h.hostId })));
     out.replaceChildren(
@@ -369,8 +379,10 @@ const SCRIPT = String.raw`
       el('h3', {}, 'Recent events'),
       events.ok && (events.body.events || []).length
         ? el('div', { class: 'table' }, el('table', {},
-          el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, 'When'), el('th', { scope: 'col' }, 'What happened'))),
-          el('tbody', {}, events.body.events.slice(-20).reverse().map((ev) => el('tr', {}, el('td', {}, ev.at ? time(ev.at) : ''), el('td', {}, ev.text || ev.event || ''))))))
+          el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, 'When'), el('th', { scope: 'col' }, 'What happened'), el('th', { scope: 'col' }, 'Where'))),
+          // WHAT HAPPENED AND WHERE, never what was said: an event's text
+          // quotes a session, and the fleet does not send it to the operator.
+          el('tbody', {}, events.body.events.slice(-20).reverse().map((ev) => el('tr', {}, el('td', {}, ev.at ? time(ev.at) : ''), el('td', {}, ev.event || ''), el('td', {}, [ev.hostId, ev.name].filter(Boolean).join(' · ')))))))
         : el('p', { class: 'meta' }, events.ok ? 'No events.' : 'The events did not load.'));
   }
 
@@ -413,18 +425,43 @@ const SCRIPT = String.raw`
 `;
 
 /**
+ * WHAT THE PAGE MAY RUN AND REACH, sent with it as its Content-Security-Policy:
+ * its own script and style by this response's nonce, Google's sign-in where
+ * one is configured, requests to this host, and nothing else. The page holds
+ * an operator's session and buttons that suspend and delete fleets, so a
+ * string that slipped into it unescaped must not be able to run.
+ *
+ * @param {string} nonce @param {boolean} google
+ */
+export function opsPolicy(nonce, google) {
+  const gsi = google ? ' https://accounts.google.com/gsi/' : '';
+  return [
+    "default-src 'none'",
+    `script-src 'nonce-${nonce}'${google ? ' https://accounts.google.com/gsi/client' : ''}`,
+    `style-src 'nonce-${nonce}'${google ? ' https://accounts.google.com/gsi/style' : ''}`,
+    `connect-src 'self'${gsi}`,
+    `frame-src${gsi || " 'none'"}`,
+    "img-src 'self' data:",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+/**
  * The page.
  *
- * @param {{ google: string|null }} o  the Google web client the sign-in uses,
- *   picked out of FLEETWRIGHT_AUTH_AUDIENCES (member-page.js signInClients)
+ * @param {{ google: string|null, nonce: string }} o  the Google web client the
+ *   sign-in uses, picked out of FLEETWRIGHT_AUTH_AUDIENCES (member-page.js
+ *   signInClients), and this response's nonce (opsPolicy)
  */
-export function opsPage({ google }) {
+export function opsPage({ google, nonce }) {
   return `<!doctype html><html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Fleets on this coordinator</title>
 <meta name="referrer" content="no-referrer">
-<style>${OPS_STYLE}</style>
-${google ? '<script src="https://accounts.google.com/gsi/client" async></script>' : ''}
+<style nonce="${nonce}">${OPS_STYLE}</style>
+${google ? `<script nonce="${nonce}" src="https://accounts.google.com/gsi/client" async></script>` : ''}
 </head><body>
 <header>
   <h1>Fleets on this coordinator</h1>
@@ -460,8 +497,8 @@ ${google ? '<script src="https://accounts.google.com/gsi/client" async></script>
     </form>
   </section>
 </main>
-<script type="application/json" id="cfg">${scriptJson({ google: google ?? null })}</script>
-<script>${SCRIPT}</script>
+<script nonce="${nonce}" type="application/json" id="cfg">${scriptJson({ google: google ?? null })}</script>
+<script nonce="${nonce}">${SCRIPT}</script>
 </body></html>`;
 }
 

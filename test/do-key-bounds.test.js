@@ -130,7 +130,8 @@ const BOUNDED = {
   recoveryAdmin: 'src/fleet/coordinator/operator.js',
   // The number the operator's last action was given. One integer; the rows
   // it numbers are one key each under `opaudit:`, MAX_OPAUDIT_ROWS of them,
-  // none older than OPAUDIT_RETENTION_MS.
+  // or under `opauditk:` for a grant, a revoke or a change, a minute's
+  // requests apiece at most, and none older than OPAUDIT_RETENTION_MS.
   opauditSeq: 'src/fleet/coordinator/operator.js',
   // This coordinator as a push relay sender: one row of fixed fields, a key,
   // an id and a challenge, and the last refusal's text cut to MAX_ERROR_TEXT.
@@ -148,6 +149,9 @@ const BOUNDED = {
   // Operator access while it is on: one grant of fixed fields, its
   // signature and a public key (operator.js, operator-grant.js).
   operatorGrant: 'src/fleet/coordinator/operator.js',
+  // The nonces of grants already used, each until its grant would have
+  // ended, MAX_GRANT_NONCES of them.
+  grantNonces: 'src/fleet/coordinator/operator.js',
 };
 
 /** Every `storage.put('name', …)` in the Durable Object. */
