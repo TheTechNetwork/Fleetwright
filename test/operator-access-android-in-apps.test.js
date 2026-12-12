@@ -276,6 +276,10 @@ test('Android moves each change of state, and its rows are a thumb\'s size', () 
   }
   // A crossfade, not a resize that slides: no transition keeps the default SizeTransform.
   assert.equal(OPS.split('transitionSpec = {').length - 1, OPS.split('.using(null) },').length - 1, 'a transition keeps the default SizeTransform');
+  // `using` is AnimatedContentTransitionScope's own, reached inside the
+  // transitionSpec lambda; there is no top-level one to import, and the
+  // import failed compileDebugKotlin with UNRESOLVED_IMPORT.
+  assert.doesNotMatch(read(`${KT}OperatorAccess.kt`), /^import androidx\.compose\.animation\.using$/m);
   // What each one moves on compares by what it holds, so a reload that read the same does not move.
   for (const shape of ['data class Deleting(', 'data class Asked(', 'data class Org(', 'data class AuditRow(']) {
     assert.ok(OPS.includes(shape), `${shape.slice(11, -1)} compares by identity`);
