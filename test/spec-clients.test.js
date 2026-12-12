@@ -95,12 +95,6 @@ const NOT_A_CLIENT_ROUTE = {
     'a MACHINE IMAGE\u2019S BUILD VM reports each step of its install here, from the script its cloud-init runs, with the token the box running the build gave it. The phone sees the step as that box\u2019s progress, never by calling this.',
   '/api/holder/join':
     'a POOL\u2019S OWN MACHINE asks to join here, from its sidecar on first start, with the key it made and the proof its cloud-init drive let it make. The phone reads the request from /api/holders and answers it there.',
-  // FOR THIS ROUND: what still uses the legacy fleet's old address (tenancy
-  // Round C). Both phones read it under You › Fleet address, in their own
-  // layers, two branches on one base; the docs layer, which sits on both,
-  // takes this entry out.
-  '/api/moving':
-    'what still uses a moved fleet\u2019s old address, for its admins. Both phones read it under You, in the layers stacked on this one, and the last of them takes this entry out.',
 };
 
 /**

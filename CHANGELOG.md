@@ -16,6 +16,20 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **Your fleet can move to an address of its own, and everything follows
+  it there.** Nothing happens until we set the day: then
+  `fleet.thetech.network` becomes another way into the same fleet at
+  `bbb.fltwrt.com`, and stops answering ninety days later. The phone
+  follows by itself the next time it opens, once it has checked the move
+  was signed by your fleet's minter, and tells you once; if it cannot check,
+  it stays where it is and says so under You. An admin sees under You ›
+  Fleet address what still uses the old address, and moves each machine
+  that is up to date with **Move**; an older one gets the line to paste on
+  it. A machine goes back by itself if it cannot connect at the new address
+  within ten minutes, and `fleetwright-sidecar relocate --back` undoes a
+  move by hand. MCP clients are told to add the new address. What happens
+  when is `docs/tenancy.md`, "Moving to fltwrt.com". **Running your own
+  coordinator?** Nothing changes.
 - **The coordinator we run can hold more than one fleet, and yours is the
   first.** Each fleet keeps its own machines, sessions, people and settings
   in a store of its own, picked by the address it is reached at, and no
