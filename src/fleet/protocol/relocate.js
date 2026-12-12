@@ -155,9 +155,17 @@ export async function checkMove({ move, signature, pinnedKey, fleetId, current, 
     return { ok: false, code: 'relocate_unsigned', text: "This move is not signed by the fleet's minter, so this machine stays where it is." };
   }
   const m = shaped.move;
-  // A box that knows no fleet cannot say a move is for its own, and C-5 is
-  // that it does not guess.
-  if (!fleetId || m.fleet !== fleetId) {
+  // A BOX THAT KNOWS NO FLEET cannot say a move is for its own, and C-5 is
+  // that it does not guess; nor does it say the move is for another fleet,
+  // which it does not know either. It says which of the two it is.
+  if (!fleetId) {
+    return {
+      ok: false,
+      code: 'relocate_fleet_unknown',
+      text: 'This machine has not been told which fleet it is in, so it takes no move for any fleet and stays where it is.',
+    };
+  }
+  if (m.fleet !== fleetId) {
     return { ok: false, code: 'relocate_fleet', text: 'This move is for another fleet than the one this machine is in.' };
   }
   if (now < m.notBefore || now > m.notAfter) {
