@@ -64,6 +64,7 @@
 // voice.
 
 import { BROWSER_CREDENTIAL_KEY } from './oauth.js';
+import { authHostScript } from './auth-host.js';
 
 /** @param {string} s */
 const esc = (s) =>
@@ -257,7 +258,9 @@ export function isMemberPath(path) {
  * being a hole: an anonymous caller gets a form and a stylesheet.
  *
  * @param {{ method: string, path: string }} req
- * @param {{ fleet: string, signIn: { google?: string|null, apple?: string|null }, signer?: string|null }} deps
+ * @param {{ fleet: string, signIn: { google?: string|null, apple?: string|null, auth?: string|null }, signer?: string|null }} deps
+ *   `signIn.auth`: the auth host this page signs in through, when its own
+ *   address is no provider's registered origin (auth-host.js, pageAuthHost)
  * @returns {{ status: number, body: string, contentType: string, headers?: Record<string, string> } | null}
  *   null when the path is not ours, so the caller falls through.
  */
@@ -362,10 +365,19 @@ const ICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role
 /**
  * The page.
  *
- * @param {{ fleet: string, signIn: { google?: string|null, apple?: string|null }, signer?: string|null }} deps
+ * THROUGH THE AUTH HOST, on a fleet's address under the tenant domain: no
+ * provider can list every fleet's address as an origin, so the providers'
+ * scripts are not loaded here at all. The one button opens the auth host's
+ * sign-in page, which runs them and hands the ID token back to this window
+ * alone, and `finish` below posts it to this fleet as it always did.
+ *
+ * @param {{ fleet: string, signIn: { google?: string|null, apple?: string|null, auth?: string|null }, signer?: string|null }} deps
  */
 function memberPage({ fleet, signIn, signer = null }) {
   const configured = Boolean(signIn.google || signIn.apple);
+  const auth = configured && signIn.auth ? signIn.auth : null;
+  /** @type {{ google?: string|null, apple?: string|null }} */
+  const here = auth ? {} : signIn;
   // Only an https origin is a signing page; anything else is no signing page.
   const signing = typeof signer === 'string' && /^https:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(signer) ? signer : null;
   return `<!doctype html><html lang="en"><head>
@@ -375,8 +387,8 @@ function memberPage({ fleet, signIn, signer = null }) {
 <link rel="icon" href="${MEMBER_PATH}/icon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0b0d10">
 <style>${STYLE}</style>
-${signIn.google ? '<script src="https://accounts.google.com/gsi/client" async></script>' : ''}
-${signIn.apple ? '<script src="https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js" async></script>' : ''}
+${here.google ? '<script src="https://accounts.google.com/gsi/client" async></script>' : ''}
+${here.apple ? '<script src="https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js" async></script>' : ''}
 </head><body>
 <main>
   <h1>Your credentials</h1>
@@ -391,8 +403,10 @@ ${signIn.apple ? '<script src="https://appleid.cdn-apple.com/appleauth/static/js
       of what it does. Nothing here starts, stops or reads a session.</p>
     <div class="card">
       <div class="step">
-        ${signIn.google ? '<div id="g"></div>' : ''}
-        ${signIn.apple ? '<div id="appleid-signin" data-color="black" data-border="true" data-type="sign in" style="height:44px"></div>' : ''}
+        ${here.google ? '<div id="g"></div>' : ''}
+        ${here.apple ? '<div id="appleid-signin" data-color="black" data-border="true" data-type="sign in" style="height:44px"></div>' : ''}
+        ${auth ? `<button class="primary" id="signin-auth" type="button">Sign in</button>
+        <p class="state">Apple or Google signs you in on a window from ${esc(new URL(auth).host)}, the address every fleet here signs in through.</p>` : ''}
         ${configured ? '' : '<p class="say bad">This fleet has no sign-in configured, so there is nothing here to sign in with. Whoever runs it sets FLEETWRIGHT_AUTH_ISSUERS and FLEETWRIGHT_AUTH_AUDIENCES.</p>'}
       </div>
       <p class="say" id="out-say" role="status"></p>
@@ -442,7 +456,7 @@ ${signIn.apple ? '<script src="https://appleid.cdn-apple.com/appleauth/static/js
   </section>
 </main>
 <script>
-${pageScript(signIn, signing)}
+${pageScript(here, signing, auth ? { auth, google: signIn.google, apple: signIn.apple } : null)}
 </script>
 </body></html>`;
 }
@@ -455,10 +469,11 @@ ${pageScript(signIn, signing)}
  * closes it. That is not hypothetical, it is how the same comment came to be
  * in authorize-page.js.
  *
- * @param {{ google?: string|null, apple?: string|null }} signIn
+ * @param {{ google?: string|null, apple?: string|null }} signIn  the providers this page runs itself
  * @param {string|null} signer  the signing page's origin, or null for none
+ * @param {{ auth: string, google?: string|null, apple?: string|null }|null} [viaAuth]  the auth host it signs in through instead
  */
-function pageScript(signIn, signer) {
+function pageScript(signIn, signer, viaAuth = null) {
   return `
 // WHERE THE CREDENTIAL LIVES, which docs/wanted.md correctly calls the harder
 // question on the web than it is on a phone. localStorage: it survives the tab
@@ -529,7 +544,11 @@ var signerReady = false;
 function openSigner() {
   if (signerWin && !signerWin.closed) { signerWin.focus(); return; }
   signerReady = false;
-  signerWin = window.open(SIGNER + '/', 'fleetwright-signer', 'popup,width=520,height=820');
+  // WITH THIS PAGE'S OWN ADDRESS, which the signing page answers only when
+  // the minter takes it as a fleet's (sign-page.js, FLEETWRIGHT_FLEET_ORIGIN):
+  // a coordinator holding several fleets has an address per fleet, and the
+  // signing page talks only to the window that opened it.
+  signerWin = window.open(SIGNER + '/?fleet=' + encodeURIComponent(location.origin), 'fleetwright-signer', 'popup,width=520,height=820');
   if (!signerWin) tell(say, 'The browser did not open the signing page. Allow pop-ups for this page and try again.', true);
   renderSigning();
 }
@@ -641,6 +660,8 @@ async function finish(idToken) {
   show();
 }
 
+${viaAuth ? `function failed(text) { tell(outSay, text, true); }
+${authHostScript(viaAuth)}` : ''}
 ${
   signIn.google
     ? `window.addEventListener('load', function () {

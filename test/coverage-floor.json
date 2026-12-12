@@ -66,6 +66,7 @@
   "src/core/vault-store.js": 99,
   "src/core/which.js": 96,
   "src/fleet/claude-deposit.js": 96,
+  "src/fleet/coordinator/auth-host.js": 100,
   "src/fleet/coordinator/clients.js": 100,
   "src/fleet/coordinator/core.js": 95,
   "src/fleet/coordinator/credential.js": 100,

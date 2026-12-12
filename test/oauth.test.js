@@ -40,7 +40,7 @@ test('a state is redeemable exactly once, and only by the person who started it'
   assert.equal(p.isPending('s1'), true);
   assert.deepEqual(
     { ...p.redeem('s1', a), at: undefined },
-    { hostId: 'box', email: 'a@b.com', pkce: false, relayed: false, at: undefined },
+    { hostId: 'box', email: 'a@b.com', pkce: false, relayed: false, via: null, at: undefined },
   );
   assert.equal(p.redeem('s1', a), null);
 

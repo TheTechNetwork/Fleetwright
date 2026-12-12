@@ -122,6 +122,14 @@ FLEETWRIGHT_LEGACY_HOST = "fleet.thetech.network"
 FLEETWRIGHT_LEGACY_TENANT = "bbb"
 FLEETWRIGHT_LEGACY_OBJECT = "fleet"
 
+# NOT SET HERE, AND THAT IS THE POINT: FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"
+# sends every fleet's GitHub, Cloudflare and browser sign-ins through the one
+# address the providers list (CONTRACT-T §3.6, src/fleet/coordinator/auth-host.js).
+# It is added here only after the owner has put fltwrt.com on Cloudflare and
+# added that address to the GitHub App, the Cloudflare OAuth client and the
+# Google web client (CONTRACT-T §9, steps 9, 13, 14 and 15), as a go-ahead of
+# its own. Unset, every fleet signs in at its own address, as today.
+
 # WHERE THE PRODUCT PAGE IS. /docs on the coordinator is a 302 to this and
 # nothing else — a coordinator holds the fleet and should not also be the
 # surface a stranger loads HTML from.

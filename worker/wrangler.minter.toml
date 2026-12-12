@@ -81,7 +81,18 @@ preview_urls = false
 #   FLEETWRIGHT_FLEET_ORIGIN          with it: the coordinator's origin, which
 #                                     is who may ask the page to sign and where
 #                                     its GitHub sign-in comes back. The deploy
-#                                     passes it with --var
+#                                     passes it with --var. On a coordinator
+#                                     that holds several fleets, also
+#                                     https://*.<domain>, comma-separated: every
+#                                     fleet's own address, one label that
+#                                     passes the fleet-name rules (the tenant
+#                                     suffix rule), added once that zone is
+#                                     active
+#   FLEETWRIGHT_AUTH_HOST             OPTIONAL, and unset until the owner's
+#                                     go-ahead (CONTRACT-T §3.6): where a fleet
+#                                     under the tenant domain signs in through.
+#                                     The deploy passes the coordinator
+#                                     config's value, and only with the zone
 #   FLEETWRIGHT_NAME                  the fleet's name, for the page's heading
 #   FLEETWRIGHT_MINTER_DEPOSIT_KEY    SECRET, OPTIONAL. The P-256 key people
 #                                     seal their logins and vaults to, as the

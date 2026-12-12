@@ -77,7 +77,8 @@ function bearer(header) {
  *   still on the allowlist or the invites, which /oauth/authorize asked and
  *   the code outlives — see /oauth/token
  * @property {() => void} save
- * @property {{ google?: string|null, apple?: string|null }} signIn  client ids for the page
+ * @property {{ google?: string|null, apple?: string|null, auth?: string|null }} signIn  client ids for the page, and
+ *   the auth host it signs in through when its own address is not a registered origin (auth-host.js)
  * @property {string} selfOrigin  where to send intents — see below
  * @property {typeof fetch} [localFetch]  how to reach the coordinator, when it
  *   is not over the network. The Worker supplies one; see below.

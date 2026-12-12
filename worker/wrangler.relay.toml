@@ -23,10 +23,17 @@
 # on the push paths are translated and handed on (relay.js, `proxyPush`), and
 # the push credentials here are read by nothing until the owner deletes them.
 
-# ITS ONE ROUTE is <the fleet's hostname>/relay/*, added by the deploy with
-# --route like the minter's, because the hostname is the coordinator config's
-# and not this file's. A route runs before the coordinator's Custom Domain on
-# the same hostname, so the coordinator never sees these requests.
+# ITS ROUTES are <the fleet's hostname>/relay/*, added by the deploy like the
+# minter's, because the hostname is the coordinator config's and not this
+# file's. A route runs before the coordinator's Custom Domain on the same
+# hostname, so the coordinator never sees these requests. And, once the
+# tenant domain's zone is active, auth.<domain>/* (CONTRACT-T §2.2, §3.6):
+# the AUTH HOST, the one address providers send a person back to for every
+# fleet on a coordinator that holds several. There it hands each provider's
+# code to the fleet named at the front of the state
+# (src/fleet/coordinator/auth-host.js) and serves the browser sign-in page
+# Google lists as the one JavaScript origin for all of them. It keeps
+# nothing, and forwards nobody outside the tenant domain.
 name = "fleetwright-relay"
 main = "src/relay.js"
 compatibility_date = "2026-01-15"
@@ -63,6 +70,16 @@ enabled = false
 #                                     has to be on the App's list of callback
 #                                     URLs. Unset → the OAuth relay says it is
 #                                     unavailable
+#   FLEETWRIGHT_TENANT_DOMAIN         the coordinator's tenant domain, passed
+#                                     with --var by the deploy only when it
+#                                     routes auth.<domain> here. Unset → the
+#                                     auth host's paths are not found. The
+#                                     providers' lists need the auth host's
+#                                     callbacks, the Google web client its
+#                                     origin, and an Apple Services ID used
+#                                     on the web the return URL
+#                                     https://auth.<domain>/signin
+#                                     (CONTRACT-T §9, steps 13 to 15)
 #   FLEETWRIGHT_RELAY_FORWARD_PUSH    `1` hands the push paths on to
 #                                     push-apn-relay. A var the deploy passes
 #                                     from the repository variable of that name
