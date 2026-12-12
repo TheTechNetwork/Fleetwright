@@ -3137,9 +3137,12 @@ class Fleet(
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("provider", provider).put("state", state)
             if (sealed != null) body.put("sealed", sealed) else if (code != null) body.put("code", code)
-            DeviceSigning(settings).delegation(
-                listOf("exchange", "link", "renew"), listOf(host?.takeIf { it.isNotBlank() } ?: "*"), mapOf("provider" to provider), 600_000L,
-            )?.let { body.put("delegation", it) }
+            val hosts = listOf(host?.takeIf { it.isNotBlank() } ?: "*")
+            val made = signingFleets(hosts).mapNotNull {
+                DeviceSigning(settings, it).delegation(listOf("exchange", "link", "renew"), hosts, mapOf("provider" to provider), 600_000L)
+            }
+            keepBeside(made.drop(1))
+            made.firstOrNull()?.let { body.put("delegation", it) }
             runCatching {
                 val json = post("/api/oauth/finish", body)
                 Reply(ok = json.optBoolean("ok", false), text = json.optString("text"), sessions = emptyList())
@@ -3983,8 +3986,8 @@ class Fleet(
      * What keeping machines ready needs this phone to have signed: ending
      * machines, always, and making them from [template] when there is one.
      */
-    fun keepReadyDelegations(template: String?): List<JSONObject> {
-        val signing = DeviceSigning(settings)
+    fun keepReadyDelegations(template: String?, fleet: String?): List<JSONObject> {
+        val signing = DeviceSigning(settings, fleet)
         val month = 30L * 24 * 3600 * 1000
         return listOfNotNull(
             signing.delegation(listOf("vmctl"), listOf("*"), mapOf("action" to "stop"), month),
@@ -3997,13 +4000,15 @@ class Fleet(
      * delegation runs never ends under somebody who still wants them. The
      * coordinator keeps the newest of two that cover the same thing.
      */
-    private fun renewKeepReady(standby: VmStandby?) {
+    private suspend fun renewKeepReady(standby: VmStandby?) {
         if (standby == null || standby.count <= 0 || standby.template.isBlank()) return
         val now = System.currentTimeMillis()
         if (now - settings.keepReadyRenewedAt < 24 * 3600 * 1000L) return
         var sent = false
-        for (d in keepReadyDelegations(standby.template)) {
-            if (runCatching { post("/api/delegations", JSONObject().put("delegation", d)) }.isSuccess) sent = true
+        for (signedFor in signingFleets(listOf("*"))) {
+            for (d in keepReadyDelegations(standby.template, signedFor)) {
+                if (runCatching { post("/api/delegations", JSONObject().put("delegation", d)) }.isSuccess) sent = true
+            }
         }
         if (sent) settings.keepReadyRenewedAt = now
     }
@@ -4039,7 +4044,13 @@ class Fleet(
             if (template != null) body.put("template", template)
             // The fleet makes and ends those machines with nobody holding the
             // phone, so this phone delegates that, for a month (keepReadyDelegations).
-            val delegations = keepReadyDelegations(if (count > 0) template else null)
+            val forms = signingFleets(listOf("*"))
+            val delegations = keepReadyDelegations(if (count > 0) template else null, forms.first())
+            // THE OTHER WAY, AFTER THE ONES ASKED FOR (keepAskedFirst), and both
+            // kept before the setting, which makes the first machine at once:
+            // the request below keeps the first ones again, which changes nothing.
+            val beside = forms.drop(1).flatMap { keepReadyDelegations(if (count > 0) template else null, it) }
+            if (beside.isNotEmpty()) keepAskedFirst(delegations, beside) { keepGrant(it) }
             if (delegations.isNotEmpty()) body.put("delegations", JSONArray(delegations))
             val json = send("PUT", "/api/vm-standby", body)
             Reply(ok = json.optBoolean("ok", false), text = json.optString("text", ""), sessions = emptyList())
@@ -4150,6 +4161,11 @@ class Fleet(
         // which is not an answer about this person.
         runCatching {
             val reply = get("/api/me")
+            // WHICH FLEET THIS IS (protocol 27), `fleet: { id, slug, origin }`,
+            // for what this phone signs (SigningFleet), before the admin
+            // answer is checked, and kept as none when absent: a coordinator
+            // with one fleet, or an older one.
+            SigningFleet.heardFleet(settings.coordinatorUrl, reply.optJSONObject("fleet")?.optString("id")?.takeIf { it.isNotBlank() && it != "null" })
             check(reply.has("admin")) { "This fleet does not say who is an admin." }
             reply.optBoolean("admin", false)
         }
@@ -4407,6 +4423,63 @@ class Fleet(
         }.getOrElse { Reply(false, it.message ?: "could not reach your fleet", emptyList()) }
     }
 
+    /**
+     * Who may sign in to this fleet and what it is called, and where both are
+     * kept (GET /api/settings, for its admins; PeopleSheet.kt).
+     *
+     * [from] is `fleet` for a fleet that keeps its own, which its admins
+     * change here, and `environment` for the deployment's settings, changed
+     * where it is deployed, where a change here is refused. Anything else is
+     * cannot tell.
+     */
+    data class FleetSettings(val allow: List<String>, val name: String?, val from: String?) {
+        /** Whether the fleet takes a change from here (C-2). */
+        val changeable: Boolean get() = from == "fleet"
+    }
+
+    /** What a change answers: the settings as they are now, and the fleet's sentence about it, or its refusal. */
+    data class FleetSettingsReply(val ok: Boolean, val text: String, val settings: FleetSettings?)
+
+    private fun parseFleetSettings(o: JSONObject): FleetSettings = FleetSettings(
+        allow = o.optJSONArray("allow")?.let { a -> (0 until a.length()).mapNotNull { i -> a.optString(i).takeIf { it.isNotBlank() } } } ?: emptyList(),
+        name = o.optString("name").takeIf { o.has("name") && !o.isNull("name") && it.isNotBlank() },
+        from = o.optString("from").takeIf { o.has("from") && !o.isNull("from") && it.isNotBlank() },
+    )
+
+    /**
+     * The fleet's settings, or null from a coordinator older than them, which
+     * has no such route (404) and so nothing to show or change. A refusal, or
+     * a reply without them, is thrown in the fleet's own words: could not load
+     * is never shown as an empty list (C-5).
+     */
+    suspend fun fleetSettings(): FleetSettings? = withContext(Dispatchers.IO) {
+        val (status, text) = exchange("GET", "/api/settings", null)
+        if (status == 404) return@withContext null
+        val json = runCatching { JSONObject(text) }.getOrNull()
+        val shown = json?.optJSONObject("settings") ?: throw java.io.IOException(
+            json?.optString("text")?.takeIf { it.isNotBlank() } ?: "No list of who may sign in came back (HTTP $status).",
+        )
+        parseFleetSettings(shown)
+    }
+
+    private fun settingsReply(json: JSONObject) = FleetSettingsReply(
+        ok = json.optBoolean("ok", false),
+        text = json.optString("text"),
+        settings = json.optJSONObject("settings")?.let { parseFleetSettings(it) },
+    )
+
+    /** Replace who may sign in with [allow], the whole list. */
+    suspend fun setSignInAllow(allow: List<String>): FleetSettingsReply = withContext(Dispatchers.IO) {
+        runCatching { settingsReply(send("PUT", "/api/settings/allow", JSONObject().put("allow", JSONArray(allow)))) }
+            .getOrElse { FleetSettingsReply(false, it.message ?: "could not reach your fleet", null) }
+    }
+
+    /** Give the fleet [name], the one an invitation calls it. */
+    suspend fun setFleetName(name: String): FleetSettingsReply = withContext(Dispatchers.IO) {
+        runCatching { settingsReply(send("PUT", "/api/settings/name", JSONObject().put("name", name))) }
+            .getOrElse { FleetSettingsReply(false, it.message ?: "could not reach your fleet", null) }
+    }
+
     /** What this person signed for the fleet to send in their name later (docs/signed-intents.md, "Delegations"). */
     data class Delegation(
         val id: String,
@@ -4427,30 +4500,33 @@ class Fleet(
          * made with, as the fleet recorded it, by name. Null when not known.
          */
         val sessionName: String? = null,
+        /**
+         * THE OTHER FORM OF A GRANT MADE BOTH WAYS (protocol 27), beside the
+         * row and not signed: this phone signs a grant for the fleet and
+         * without it while it cannot tell that every box speaks 27, and the
+         * fleet keeps the two as one delegation and lists the one made for
+         * the fleet. Null for a grant made one way, and from a fleet older
+         * than the field.
+         */
+        val twin: Form? = null,
     ) {
         data class Spawn(val depth: Int, val mode: String, val perDay: Int, val tree: String)
+
+        /** One signed form of a delegation: what the minter revokes it by, and until when. */
+        data class Form(val id: String, val expires: Long)
+
+        /**
+         * What revoking it asks the minter to list as revoked: this grant, and
+         * its other form when there is one. Either alone leaves a box taking
+         * the other. The same on iOS (Fleet.Delegation.forms).
+         */
+        val forms: List<Form> get() = listOf(Form(id, expires)) + listOfNotNull(twin)
     }
 
     suspend fun delegations(): Result<List<Delegation>> = withContext(Dispatchers.IO) {
         runCatching {
-            val arr = get("/api/delegations").optJSONArray("delegations") ?: return@runCatching emptyList<Delegation>()
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val strings = { key: String -> o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList() }
-                // `has` first: optInt would read a missing limit as 0.
-                val spawn = o.optJSONObject("spawn")?.let { sp ->
-                    if (sp.has("depth") && sp.has("perDay")) {
-                        Delegation.Spawn(sp.optInt("depth"), sp.optString("mode"), sp.optInt("perDay"), sp.optString("tree"))
-                    } else {
-                        null
-                    }
-                }
-                Delegation(
-                    o.optString("id"), strings("verbs"), strings("hosts"), o.optLong("issuedAt"), o.optLong("expires"), strings("members"),
-                    spawn = spawn,
-                    sessionName = o.optJSONObject("session")?.optString("name")?.takeIf { it.isNotBlank() && it != "null" },
-                )
-            }
+            val arr = get(delegationPath()).optJSONArray("delegations") ?: return@runCatching emptyList<Delegation>()
+            (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(::parseDelegation) }
         }
     }
 
@@ -4460,10 +4536,14 @@ class Fleet(
      * them, and then they are in what this phone signs.
      */
     suspend fun allowMcp(days: Int, members: List<String> = emptyList()): Reply = withContext(Dispatchers.IO) {
-        val d = DeviceSigning(settings).delegation(MCP_DELEGATED_VERBS, listOf("*"), emptyMap(), days * 24L * 3600 * 1000, members)
+        val made = signingFleets(listOf("*")).mapNotNull {
+            DeviceSigning(settings, it).delegation(MCP_DELEGATED_VERBS, listOf("*"), emptyMap(), days * 24L * 3600 * 1000, members)
+        }
+        val d = made.firstOrNull()
             ?: return@withContext Reply(false, "This phone signs once its key is listed, which happens after you sign in to GitHub under Runners.", emptyList())
         runCatching {
-            val json = post("/api/delegations", JSONObject().put("delegation", d))
+            // The one asked for first, and the other way beside it after.
+            val json = keepAskedFirst(listOf(d), made.drop(1)) { keepGrant(it) } ?: JSONObject()
             Reply(json.optBoolean("ok", false), json.optString("text"), emptyList())
         }.getOrElse { Reply(false, it.message ?: "could not reach your fleet", emptyList()) }
     }
@@ -4504,12 +4584,15 @@ class Fleet(
 
     /**
      * Take one back: at the minter first, which is what makes boxes refuse it,
-     * and then here, which stops the coordinator carrying it.
+     * every form of it ([Delegation.forms]), and then here, which stops the
+     * coordinator carrying it. The minter's answer to the first is what is
+     * said.
      */
     suspend fun revokeDelegation(d: Delegation): Reply = withContext(Dispatchers.IO) {
-        PhoneVault(settings).revokeDelegation(this@Fleet, d.id, d.expires).fold(
+        val vault = PhoneVault(settings)
+        runCatching { d.forms.map { vault.revokeDelegation(this@Fleet, it.id, it.expires).getOrThrow() }.first() }.fold(
             onSuccess = { said ->
-                runCatching { send("DELETE", "/api/delegations/" + d.id, null) }
+                runCatching { send("DELETE", delegationPath(d.id), null) }
                 Reply(true, said, emptyList())
             },
             onFailure = { Reply(false, it.message ?: "not revoked yet, so your machines still accept it", emptyList()) },
@@ -4647,7 +4730,7 @@ class Fleet(
             // sent: a start that names a tree without it is refused, so one
             // this phone cannot sign is not sent at all, and says why.
             val spawnGrant = spawn?.let { ask ->
-                val signing = DeviceSigning(settings)
+                val signing = DeviceSigning(settings, signingFleet(listOf("*")))
                 signing.delegation(ask) ?: run {
                     signing.listIfNeeded(this@Fleet)
                     signing.delegation(ask)
@@ -4681,7 +4764,13 @@ class Fleet(
                 // goes unsigned anyway (list, status) still only starts it, so
                 // the key is listed before the first tap that needs it. The
                 // same as iOS (Fleet.swift).
-                val signing = DeviceSigning(settings)
+                //
+                // FOR THE FLEET AS WELL, when this box can check that
+                // (protocol 27, SigningFleet), and then `fleet` goes beside
+                // `sig`: the coordinator compares the bytes it would rebuild,
+                // and only this says which ones were signed.
+                val signedFor = if (verb in IntentSigning.unsignedVerbs) null else signingFleet(listOf(host))
+                val signing = DeviceSigning(settings, signedFor)
                 val over = buildMap<String, Any> { putAll(params); putAll(numeric) }
                 var signed = signing.signature(verb, over, id, host)
                 if (signed == null) {
@@ -4694,6 +4783,7 @@ class Fleet(
                 }
                 if (signed != null) {
                     body.put("sig", signed.sig).put("kid", signed.kid).put("issuedAt", signed.issuedAt)
+                    if (signedFor != null) body.put("fleet", signedFor)
                 }
                 // The grant for the tree's sessions rides beside the signed start.
                 if (spawnGrant != null) body.put("delegation", JSONArray().put(spawnGrant))
@@ -4709,19 +4799,14 @@ class Fleet(
                 // the parameter it must match: a box takes a delegated start
                 // as a member only from a grant that names it. Any other
                 // request names none, and signs what it always did.
-                val signing = DeviceSigning(settings)
-                val delegations = JSONArray()
+                //
+                // EACH WAY THE FLEET NEEDS (signingFleets): the first carried,
+                // the other kept for this person ahead of it (keepBeside).
                 val startsAs = if (verb == "start") params["member"].orEmpty() else ""
-                signing.delegation(
-                    listOf(verb), listOf("*"), buildMap<String, Any> { putAll(params); putAll(numeric) }, 600_000L,
-                    if (startsAs.isEmpty()) emptyList() else listOf(startsAs),
-                )?.let { delegations.put(it) }
-                val start = extra["start"] as? JSONObject
-                if (verb == "provision" && start != null) {
-                    val kept = listOf("title", "brief", "mode", "task")
-                        .mapNotNull { k -> start.optString(k).takeIf { it.isNotEmpty() && start.has(k) }?.let { k to it } }.toMap()
-                    signing.delegation(listOf("start"), listOf("*"), kept, 3_600_000L)?.let { delegations.put(it) }
-                }
+                val match = buildMap<String, Any> { putAll(params); putAll(numeric) }
+                val forms = signingFleets(listOf("*"))
+                for (other in forms.drop(1)) keepBeside(placedGrants(other, verb, match, startsAs, extra))
+                val delegations = JSONArray(placedGrants(forms.first(), verb, match, startsAs, extra))
                 // AND THE GRANT FOR A TREE'S SESSIONS beside the placed one:
                 // the fleet keeps two a request carries, and these are the two.
                 if (spawnGrant != null) delegations.put(spawnGrant)
@@ -5177,8 +5262,79 @@ class Fleet(
                     // Code alone, a claim nobody made.
                     .let { parsed -> if (health != null && health.has("engines") && health.isNull("engines")) parsed.copy(engines = null) else parsed }
             }
-        }.getOrDefault(emptyList())
+        }
+            // What each box speaks, for whether this phone signs for the fleet
+            // (SigningFleet): null for one that has not said, which counts as
+            // older. Only from a list that was read: a failure is no answer.
+            .onSuccess { hosts -> SigningFleet.heardBoxes(settings.coordinatorUrl, hosts.associate { it.hostId to it.protocol }) }
+            .getOrDefault(emptyList())
     }
+
+    /**
+     * The fleet this phone signs for when what it signs can reach [boxes]
+     * (`["*"]` for wherever the fleet places it), or null to sign v1, as before
+     * protocol 27. [SigningFleet] has the rule; this asks the fleet for what it
+     * has not said in the last ten minutes. A read that fails is no answer,
+     * and then nothing is signed for a fleet (C-5).
+     */
+    suspend fun signingFleet(boxes: List<String>): String? {
+        val here = settings.coordinatorUrl
+        if (!SigningFleet.knowsFleet(here) && me().isFailure && !SigningFleet.knowsFleet(here)) SigningFleet.heardFleet(here, null)
+        val fleet = SigningFleet.fleet(here) ?: return null
+        if (!SigningFleet.knowsBoxes(here)) fleetHosts()
+        return SigningFleet.choose(fleet, SigningFleet.speaks(boxes, here))
+    }
+
+    /**
+     * The fleets a grant to [boxes] is made for, one grant each
+     * ([SigningFleet.forms]): for every box, both ways while any is older than
+     * 27; for boxes named, the one way [signingFleet] chooses for them.
+     */
+    suspend fun signingFleets(boxes: List<String>): List<String?> {
+        if ("*" !in boxes) return listOf(signingFleet(boxes))
+        val here = settings.coordinatorUrl
+        if (!SigningFleet.knowsFleet(here) && me().isFailure && !SigningFleet.knowsFleet(here)) SigningFleet.heardFleet(here, null)
+        val fleet = SigningFleet.fleet(here) ?: return listOf(null)
+        if (!SigningFleet.knowsBoxes(here)) fleetHosts()
+        return SigningFleet.forms(fleet, SigningFleet.speaks(boxes, here))
+    }
+
+    /**
+     * What a request the fleet places is delegated with, signed for [fleet]
+     * (null is v1): exactly this verb with exactly these parameters, to
+     * whichever box it lands on, for ten minutes; and a start held until the
+     * machine a provision makes has joined, for an hour, over the fields the
+     * coordinator keeps of it. A start as a member names that member.
+     */
+    private fun placedGrants(fleet: String?, verb: String, match: Map<String, Any>, startsAs: String, extra: Map<String, Any>): List<JSONObject> {
+        val signing = DeviceSigning(settings, fleet)
+        val made = mutableListOf<JSONObject>()
+        signing.delegation(
+            listOf(verb), listOf("*"), match, 600_000L,
+            if (startsAs.isEmpty()) emptyList() else listOf(startsAs),
+        )?.let { made.add(it) }
+        val start = extra["start"] as? JSONObject
+        if (verb == "provision" && start != null) {
+            val kept = listOf("title", "brief", "mode", "task")
+                .mapNotNull { k -> start.optString(k).takeIf { it.isNotEmpty() && start.has(k) }?.let { k to it } }.toMap()
+            signing.delegation(listOf("start"), listOf("*"), kept, 3_600_000L)?.let { made.add(it) }
+        }
+        return made
+    }
+
+    /**
+     * Grants made the other way beside the ones a request carries, kept for
+     * this person ahead of it (`POST /api/delegations`), so the request stays
+     * within the two grants the fleet keeps from one. A grant that is not
+     * kept, the fleet's allowance being full, leaves the boxes it was for to
+     * refuse what it would have carried, as before it was made.
+     */
+    private fun keepBeside(grants: List<JSONObject>) {
+        for (d in grants) runCatching { post("/api/delegations", JSONObject().put("delegation", d)) }
+    }
+
+    /** Keep one grant for this person (`POST /api/delegations`), with what the fleet said. */
+    private fun keepGrant(d: JSONObject): JSONObject = post("/api/delegations", JSONObject().put("delegation", d))
 
     /**
      * Never throws and never half-parses: a malformed row is dropped, because a
@@ -5965,6 +6121,54 @@ fun describeUntil(epochMs: Long, now: Long = System.currentTimeMillis()): String
 }
 
 /**
+ * Where this phone lists and withdraws delegations, `?pairs=1` on both: it
+ * revokes both forms of a grant made both ways at the minter
+ * ([Fleet.Delegation.forms]), so it asks the fleet for one row with `twin`
+ * and to withdraw both. Without it the fleet lists each form as a row and
+ * withdraws only the one named, for an app that revokes one id at a time.
+ * The same on iOS (Fleet.delegationPath).
+ */
+internal fun delegationPath(id: String? = null): String {
+    if (id == null) return "/api/delegations?pairs=1"
+    val encoded = id.toByteArray(Charsets.UTF_8).joinToString("") { b ->
+        val c = (b.toInt() and 0xff).toChar()
+        if (c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9') c.toString() else "%%%02X".format(b.toInt() and 0xff)
+    }
+    return "/api/delegations/$encoded?pairs=1"
+}
+
+/**
+ * One row of `GET /api/delegations`: the fields iOS decodes too
+ * (Fleet.Delegation).
+ */
+internal fun parseDelegation(o: JSONObject): Fleet.Delegation {
+    val strings = { key: String -> o.optJSONArray(key)?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList() }
+    // `has` first: optInt would read a missing limit as 0.
+    val spawn = o.optJSONObject("spawn")?.let { sp ->
+        if (sp.has("depth") && sp.has("perDay")) {
+            Fleet.Delegation.Spawn(sp.optInt("depth"), sp.optString("mode"), sp.optInt("perDay"), sp.optString("tree"))
+        } else {
+            null
+        }
+    }
+    // AN OBJECT WITH A STRING ID AND A NUMBER FOR ITS EXPIRY, or left out
+    // and the row kept, exactly as iOS decodes it (Fleet.Delegation). optLong
+    // would read a missing expiry as 0, which the minter would keep for no
+    // time at all, and optString would read an id of 7 as "7".
+    val twin = o.optJSONObject("twin")?.let { t ->
+        val twinId = t.opt("id") as? String
+        val until = t.opt("expires") as? Number
+        if (!twinId.isNullOrEmpty() && until != null) Fleet.Delegation.Form(twinId, until.toLong()) else null
+    }
+    return Fleet.Delegation(
+        o.optString("id"), strings("verbs"), strings("hosts"), o.optLong("issuedAt"), o.optLong("expires"), strings("members"),
+        spawn = spawn,
+        sessionName = o.optJSONObject("session")?.optString("name")?.takeIf { it.isNotBlank() && it != "null" },
+        twin = twin,
+    )
+}
+
+/**
  * The verbs an MCP client offers that a box would want signed: what
  * src/mcp/tools.js offers by default, less `exchange` (finishing a sign-in,
  * which an MCP client never does) and `update` (restarting a box somebody else
@@ -5974,3 +6178,33 @@ internal val MCP_DELEGATED_VERBS = listOf(
     "peek", "start", "channel", "sandbox", "secrets", "resume", "stop", "logs", "files", "readfile",
     "forget", "verify", "provision", "vmctl", "endrunner", "runnerrepo", "linkrepo", "xoprobe",
 )
+
+/**
+ * GRANTS THAT STAND ON THEIR OWN, NOT CARRIED WITH A REQUEST ([Fleet.allowMcp],
+ * [Fleet.setVmStandby]): the ones asked for kept first, and the other way
+ * beside them after, once those are kept. The other way round, an allowance
+ * with room for one more kept the grant made without the fleet and refused the
+ * one asked for (`too_many`), which left an MCP client with a grant only the
+ * boxes below 27 read. Now what was asked for stands whatever happens to the
+ * other, which is kept if there is room.
+ *
+ * A grant carried with a request (`keepBeside`) is the other way round on
+ * purpose: the other form has to be kept before the request it is for
+ * arrives, and both are short, which make room by giving way rather than
+ * being refused (delegations.js `put`).
+ *
+ * [keep] keeps one and returns what the fleet answered. The answer here is the
+ * first refusal of what was asked for, or what keeping the last of it said;
+ * nothing beside is kept after a refusal. The same on iOS
+ * (Fleet.keepAskedFirst).
+ */
+internal fun keepAskedFirst(asked: List<JSONObject>, beside: List<JSONObject>, keep: (JSONObject) -> JSONObject): JSONObject? {
+    var said: JSONObject? = null
+    for (d in asked) {
+        val answer = keep(d)
+        if (!answer.optBoolean("ok", false)) return answer
+        said = answer
+    }
+    for (d in beside) runCatching { keep(d) }
+    return said
+}
