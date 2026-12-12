@@ -131,6 +131,26 @@ Where the implementation chose specifics the design left open:
 - **The apps are unchanged.** They already read `protocol` from health and would
   gain nothing from `protocolMin`; the coordinator builds the envelope.
 
+## Bumps that change what a box checks a signature over
+
+Negotiation omits a parameter a host is too old for, but a signature cannot
+be re-made on the way: the bytes were signed on the person's device. So when a
+version adds a field to what a device signs, a host below it would rebuild the
+bytes without the field and call a genuine signature forged. For these the
+coordinator does not omit and send; it sends the request unsigned, or refuses
+it by name as a machine to update, before anything reaches the host.
+
+| Version | Added to the signed bytes | What a host below it is spared |
+|---|---|---|
+| 22 | `members` on a delegation | A grant that names members is never carried to it (`grantUnreadable`) |
+| 26 | `spawn` on a delegation | No tree is started on it and no child placed there (`spawnTooOld`) |
+| 27 | `fleet`, the fleet's id, in intents and delegations, when the device knows it (`fleet` on `GET /api/me`); the config frame gains `fleet` | A signature made for the fleet goes to it unsigned, a grant made for the fleet is not carried to it, and it is never told the id: the frame that carries it is sent only once a host's report says 27 or above |
+
+A signature made without the field is the same bytes it always was, so every
+device that has not updated keeps working against every host. The fixtures
+that pin those bytes are `test/fixtures/parity/intent-signing.json` and, for
+27, `test/fixtures/parity/intent-signing-fleet.json`.
+
 ## Migration
 
 The first deploy of range-aware code is the last exact-match transition, and it

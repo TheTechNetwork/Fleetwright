@@ -190,8 +190,9 @@ test('the config frame is still a fixed list', () => {
   // adding a key that seemed harmless in isolation. cloudflareClientSecret is
   // the third entry and the same object as the first: a client secret that
   // authorises nothing on its own, delivered to the process that spends it and
-  // kept off every disk.
-  assert.deepEqual(Object.keys(CONFIG_KEYS).sort(), ['cloudflareClientSecret', 'githubClientSecret', 'runnerRepo']);
+  // kept off every disk. `fleet` is the fourth (protocol 27): the id a box
+  // checks signatures with, which every device in the fleet reads anyway.
+  assert.deepEqual(Object.keys(CONFIG_KEYS).sort(), ['cloudflareClientSecret', 'fleet', 'githubClientSecret', 'runnerRepo']);
   assert.equal(buildConfigFrame({ runnerRepo: 'me/runners', sandboxImage: 'evil' })?.values.sandboxImage, undefined);
 });
 

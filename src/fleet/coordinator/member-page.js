@@ -532,10 +532,12 @@ var SIGNER = ${scriptJson(signer)};
 // approve one and to pick where a Claude sign-in is made; that sign-in's own
 // request, which it signs; and the list of members, which everybody in the
 // fleet reads, so it can show a name beside each member whose vault this
-// person manages. It reads that list and changes nothing on it. Not a general
+// person manages. It reads that list and changes nothing on it. And who this
+// browser is signed in as, in which fleet (GET /api/me), for the fleet's id
+// the signing page signs beside a machine's name (protocol 27). Not a general
 // relay: a signing page that could have this credential start or stop
 // anything would be a second door to the fleet that nobody reviewed as one.
-var RELAYS = { 'POST /api/github/device': true, 'POST /api/vault': true, 'GET /api/hosts/enrolled': true, 'POST /api/intent': true, 'GET /api/members': true };
+var RELAYS = { 'POST /api/github/device': true, 'POST /api/vault': true, 'GET /api/hosts/enrolled': true, 'POST /api/intent': true, 'GET /api/members': true, 'GET /api/me': true };
 var RELAYED_VERBS = ['setuptoken'];
 var signerWin = null;
 var signerReady = false;

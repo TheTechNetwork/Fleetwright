@@ -620,6 +620,11 @@ export class Fleet {
     // copy of what it had. Single mode with a stored identity (tenant mode
     // switched off again) reads the environment, as it did before.
     const mode = tenantMode(this.env);
+    // ITS ID, FOR SIGNATURES (protocol 27): what a device signs beside a
+    // box's name, and what a box at 27 is told it is in. In tenant mode only,
+    // as the push scope is (#scope): with tenant mode switched off again this
+    // is the deployment's one fleet, which signs as it did before 27.
+    this.core.fleetId = mode ? tenant.id : null;
     if (mode) this.core.settings.adopt({ slug: tenant.slug, legacy: mode.legacy?.slug === tenant.slug, now: Date.now() });
     // ITS SIGN-INS THROUGH THE AUTH HOST, when the deployment names one and
     // holds several fleets (CONTRACT-T §3.6): every provider's redirect is
@@ -1945,8 +1950,14 @@ export class Fleet {
     // out after the confirmation dialog. This is the same flag the guard above
     // reads, so the answer and the refusal cannot disagree; it grants nothing.
     // There is always a client here: the gate above refused a request without.
+    // WHO IS ASKING, AND IN WHICH FLEET. `fleet` is `{ id, slug, origin }`
+    // only where this fleet has an id, which is tenant mode (protocol 27): a
+    // device signs the id beside a box's name, so a signature for `pi` here
+    // does not hold at a `pi` in another fleet on this coordinator. Absent in
+    // single mode, never made up (C-5), and a device then signs as before.
     if (url.pathname === '/api/me' && request.method === 'GET') {
-      return json({ ok: true, email: client?.email ?? null, admin: isAdmin, viewing: client && !client.admin ? 'member' : 'admin' });
+      const fleet = this.core.fleetId && this.tenant ? { id: this.tenant.id, slug: this.tenant.slug, origin: this.tenant.origin } : null;
+      return json({ ok: true, email: client?.email ?? null, admin: isAdmin, viewing: client && !client.admin ? 'member' : 'admin', ...(fleet ? { fleet } : {}) });
     }
 
     if (url.pathname === '/api/clients' && request.method === 'GET') {
@@ -2038,8 +2049,13 @@ export class Fleet {
     // listed for their app, kept, and withdrawn. Withdrawing here stops this
     // coordinator carrying it; a box stops taking it when the minter lists it
     // as revoked, which the phone asks for itself.
+    //
+    // `?pairs=1` FROM A PHONE THAT REVOKES BOTH FORMS of a grant made both
+    // ways: listed as one row with `twin`, and withdrawn together. Without
+    // it, each form is its own row and is withdrawn by itself, which is all
+    // an app from before pairs can revoke at the minter.
     if (url.pathname === '/api/delegations' && request.method === 'GET') {
-      return json({ ok: true, delegations: this.core.delegationsFor(requesterFor(client)) });
+      return json({ ok: true, delegations: this.core.delegationsFor(requesterFor(client), { pairs: url.searchParams.get('pairs') === '1' }) });
     }
     if (url.pathname === '/api/delegations' && request.method === 'POST') {
       const email = requesterFor(client)?.email;
@@ -2049,7 +2065,7 @@ export class Fleet {
       return json(r, r.ok ? 200 : 400);
     }
     if (url.pathname.startsWith('/api/delegations/') && request.method === 'DELETE') {
-      const r = this.core.dropDelegation(requesterFor(client), decodeURIComponent(url.pathname.slice('/api/delegations/'.length)));
+      const r = this.core.dropDelegation(requesterFor(client), decodeURIComponent(url.pathname.slice('/api/delegations/'.length)), { pairs: url.searchParams.get('pairs') === '1' });
       return json(r, r.ok ? 200 : 404);
     }
 
@@ -2161,8 +2177,10 @@ export class Fleet {
           // A DEVICE'S SIGNATURE over this intent, and the time it signed, carried
           // to the box unchanged (docs/signed-intents.md). Nothing here checks it:
           // the box does, against keys this Worker never hands out.
+          // And the fleet it says it signed for (protocol 27), which `send`
+          // compares with this fleet's own before it carries the signature.
           ...(typeof body.sig === 'string' && typeof body.kid === 'string' && Number.isSafeInteger(body.issuedAt)
-            ? { sig: body.sig, kid: body.kid, issuedAt: body.issuedAt }
+            ? { sig: body.sig, kid: body.kid, issuedAt: body.issuedAt, ...(typeof body.fleet === 'string' ? { signedFleet: body.fleet } : {}) }
             : {}),
           // Which host, when the person picked one in the app. A placement
           // preference, never an intent parameter — see scheduler.js.

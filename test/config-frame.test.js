@@ -106,8 +106,56 @@ test('the coordinator can only build what the protocol names', () => {
 test('the list is short, and staying short is the point', () => {
   // "It should grow slowly and never become a map." A test rather than a
   // comment, because the way this stops being true is somebody adding a key
-  // that seemed harmless in isolation.
-  assert.ok(Object.keys(CONFIG_KEYS).length <= 3, 'the config channel is growing — is each key still necessary?');
+  // that seemed harmless in isolation. The fourth is the fleet's id
+  // (protocol 27, CONTRACT-T §15.10), which a box checks signatures with.
+  assert.ok(Object.keys(CONFIG_KEYS).length <= 4, 'the config channel is growing — is each key still necessary?');
+});
+
+test('the fleet’s id arrives only as one, and anything else under its name is dropped rather than pinned', () => {
+  // A box pins the first fleet it is told and checks every signature with it
+  // (protocol 27), so a value that is not a fleet's id must never be stored:
+  // pinned, it would make every signature made for the real fleet fail there.
+  const id = 'k3v9q2m7x4t8w1p6r5zc';
+  assert.deepEqual(readConfigFrame(frame({ fleet: id })).values, { fleet: id });
+  for (const bad of ['bbb', id.toUpperCase(), `${id}0`, id.slice(1), 'k3v9q2m7x4t8w1p6r5z-', 'k3v9q2m7x4t8w1p6r5z.', '', 42, null]) {
+    const r = readConfigFrame(frame({ fleet: bad, runnerRepo: 'fleet/runners' }));
+    assert.deepEqual(r.values, { runnerRepo: 'fleet/runners' }, JSON.stringify(bad));
+    assert.deepEqual(r.dropped, ['fleet'], JSON.stringify(bad));
+  }
+});
+
+test('a box is told its fleet once a connection, from its first report at 27 or above, and never when the fleet has no id', async () => {
+  // Not in the frame sent on connect: nothing has said yet what the box
+  // speaks, and one from before 27 would drop the key with a warning on every
+  // connect. Never invented: single mode has no id, and says nothing.
+  const { CoordinatorCore } = await import('../src/fleet/coordinator/core.js');
+  const { admit } = await import('./helpers/enrolled-hosts.js');
+  const { FLEET_PROTOCOL } = await import('../src/fleet/protocol/intents.js');
+  const FLEET = 'k3v9q2m7x4t8w1p6r5zc';
+  const report = (/** @type {number} */ protocol) => ({ hub: { reachable: true }, protocol, maxSessions: 5, running: 0, free: 5, labels: [], sessions: [] });
+  /** @param {string|null} fleetId */
+  const run = async (fleetId) => {
+    const core = new CoordinatorCore({ logger: { info() {}, warn() {}, error() {}, debug() {} }, runnerRepo: 'fleet/runners' });
+    core.fleetId = fleetId;
+    /** @type {Record<string, any[]>} */
+    const frames = { pi: [], 'pi-old': [] };
+    const told = (/** @type {string} */ id) => frames[id].filter((v) => 'fleet' in v).map((v) => v.fleet);
+    const recorder = (/** @type {string} */ id) => (/** @type {any} */ msg) => { if (msg?.kind === 'config') frames[id].push(msg.values); };
+    await admit(core, 'pi', { send: recorder('pi') });
+    await admit(core, 'pi-old', { send: recorder('pi-old') });
+    assert.deepEqual([told('pi'), told('pi-old')], [[], []], 'told before the box said what it speaks');
+    for (let i = 0; i < 3; i++) {
+      await core.onHostMessage('pi', { v: PROTOCOL_VERSION, kind: 'health', health: report(FLEET_PROTOCOL) });
+      await core.onHostMessage('pi-old', { v: PROTOCOL_VERSION, kind: 'health', health: report(FLEET_PROTOCOL - 1) });
+    }
+    const once = [told('pi'), told('pi-old')];
+    // A new connection is told again, from its first report.
+    core.hostConnected('pi', recorder('pi'));
+    await core.onHostMessage('pi', { v: PROTOCOL_VERSION, kind: 'health', health: report(FLEET_PROTOCOL) });
+    return { once, again: told('pi') };
+  };
+  assert.deepEqual(await run(FLEET), { once: [[FLEET], []], again: [FLEET, FLEET] });
+  assert.deepEqual(await run(null), { once: [[], []], again: [] });
 });
 
 test('the client secrets go to the fleet’s own boxes, never to a machine a member controls', async () => {
