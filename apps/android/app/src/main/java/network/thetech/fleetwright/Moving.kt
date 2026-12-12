@@ -189,11 +189,11 @@ object Moving {
             val b = async { signingKey(to) }
             a.await() to b.await()
         }
-        val moved = if (settings.coordinatorUrl == here) {
-            verified(offer.move, offer.signature, here, asked.fleetId, keyHere, keyThere, System.currentTimeMillis())
-        } else {
-            null
-        }
+        // THE ADDRESS CHANGED WHILE THIS ASKED: signed out, typed anew, or
+        // already moved. Nothing here is about the address in use now, so
+        // nothing is said about it either (C-5), as on iOS.
+        if (settings.coordinatorUrl != here) return
+        val moved = verified(offer.move, offer.signature, here, asked.fleetId, keyHere, keyThere, System.currentTimeMillis())
         if (moved == null) {
             doubt = true
             return

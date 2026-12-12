@@ -211,9 +211,8 @@ apps here register no Universal or App Links on it, and come back from a
 provider through `fleetwright://`. Two paths on the old hostname are other
 Workers' routes and keep answering: `/.well-known/fleetwright-minter`, the
 minter's key, until its route is removed with the hostname at step 10, and
-the relay's `/relay/*`. Nothing else changes. The relay's `/relay/*` paths on the old hostname are
-another Worker's route and are not part of this; their own retirement is in
-[`relay-terms.md`](./relay-terms.md).
+the relay's `/relay/*`, whose own retirement is in
+[`relay-terms.md`](./relay-terms.md). Nothing else changes.
 
 ### How each client follows
 
