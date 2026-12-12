@@ -67,7 +67,12 @@ test('each check after the signature refuses in its own words', async () => {
   assert.deepEqual(await checkMove({ ...forA, ...base, fleetId: 'b7n2c9d4f1g6h3j8k5mq' }), {
     ok: false, code: 'relocate_fleet', text: 'This move is for another fleet than the one this machine is in.',
   });
-  assert.equal(/** @type {any} */ (await checkMove({ ...forA, ...base, fleetId: null })).code, 'relocate_fleet');
+  // Not "another fleet": the box does not know its own (C-5).
+  assert.deepEqual(await checkMove({ ...forA, ...base, fleetId: null }), {
+    ok: false,
+    code: 'relocate_fleet_unknown',
+    text: 'This machine has not been told which fleet it is in, so it takes no move for any fleet and stays where it is.',
+  });
 
   // Before its window and after it.
   const early = await checkMove({ ...forA, ...base, now: VECTOR.move.notBefore - 1 });
