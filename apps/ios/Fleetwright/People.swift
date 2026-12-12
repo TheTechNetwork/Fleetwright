@@ -31,6 +31,11 @@ struct PeopleView: View {
     @State private var loaded = false
     /// The invitation whose page is open.
     @State private var opened: Fleet.Invite?
+    /// Who may sign in and the fleet's name (FleetSettings.swift): nil until
+    /// the fleet has said, and from a coordinator older than them.
+    @State private var fleetSettings: Fleet.FleetSettings?
+    /// Why they could not be loaded, when they could not.
+    @State private var fleetSettingsFailed: String?
 
     var body: some View {
         List {
@@ -61,7 +66,11 @@ struct PeopleView: View {
 
             Section {
                 if invites.isEmpty && loaded {
-                    Text("Nobody invited yet. The people in this deployment's own allow list are not shown here — "
+                    // The list the deployment set is shown below once the
+                    // fleet has said it; until then, and from a fleet older
+                    // than that, this says where it is.
+                    Text(fleetSettings != nil ? FleetSettingsWords.invitedNone
+                         : "Nobody invited yet. The people in this deployment's own allow list are not shown here — "
                          + "they were set when it was deployed.")
                         .fleetType(.label).foregroundStyle(Design.Palette.inkDim)
                 }
@@ -92,11 +101,16 @@ struct PeopleView: View {
             if !result.isBlank {
                 Section { Text(result).fleetType(.bodySmall) }
             }
+
+            // WHO MAY SIGN IN BESIDES THEM, and the fleet's name, under the
+            // people let in one by one (FleetSettings.swift).
+            FleetSettingsSections(settings: settings, shown: $fleetSettings, failed: fleetSettingsFailed)
         }
         // The design's page: its ground, and rows on it with a hairline between.
         .fleetPage()
         .navigationTitle("People")
         .task { await load() }
+        .task { await loadSettings() }
         .navigationDestination(item: $opened) { invite in
             InvitePage(invite: invite, busy: busy) { await withdraw(invite) }
         }
@@ -113,6 +127,16 @@ struct PeopleView: View {
             // member asking this gets "needs an admin credential", which is an
             // answer; an empty list is a lie.
             result = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadSettings() async {
+        do {
+            fleetSettings = try await Fleet(settings: settings).fleetSettings()
+            fleetSettingsFailed = nil
+        } catch {
+            fleetSettingsFailed = error.localizedDescription
         }
     }
 

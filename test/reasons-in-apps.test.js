@@ -182,19 +182,44 @@ test('every way a ready machine fails has a word', () => {
   assert.match(ANDROID('Fleet.kt'), /code = f\.optString\("code"\)\.takeIf/);
 });
 
+// KINDS BUILT FROM A TEMPLATE, by the values the template is filled with.
+// The grep below reads quoted kinds, and `settings.${what}` is no quoted
+// kind: it is `settings.allow` and `settings.name`, by the two settings
+// fleet-settings.js keeps, and it went unlabelled on both phones because the
+// grep could not see it. A template this table does not expand fails, so the
+// next one is listed here rather than missed.
+const TEMPLATE_KINDS = /** @type {Record<string, string[]>} */ ({
+  'settings.': ['allow', 'name'],
+});
+
 test('every event kind the coordinator records has a label, and an unknown one shows the kind', () => {
   const activity = swiftTable('activity');
   const kinds = new Set();
-  for (const f of readdirSync(new URL(`../${SRC}`, import.meta.url)).filter((f) => f.endsWith('.js'))) {
-    const src = read(`${SRC}${f}`);
+  // The coordinator's core, and the Worker's object, which records what
+  // happened to the fleet from outside it (`operator.recovery-admin`) and
+  // what only it sees (`enrol.minted`), both unlabelled until it was read.
+  const sources = [
+    ...readdirSync(new URL(`../${SRC}`, import.meta.url)).filter((f) => f.endsWith('.js')).map((f) => `${SRC}${f}`),
+    'worker/src/fleet-do.js',
+  ];
+  for (const file of sources) {
+    const src = read(file);
     // The event's expression alone: up to the next field on the same line,
     // so a `text:` beside it ("${owner}'s phone") is not read for kinds.
     for (const m of src.matchAll(/record\(\{[\s\S]{0,500}?\bevent:\s*([^\n]+)/g)) {
       const expression = m[1].split(/,\s*(?:actor|hostId|text|name|verb|url|fingerprint|kind):/)[0];
       for (const lit of expression.matchAll(/'([a-z][a-z.-]*)'/g)) kinds.add(lit[1]);
+      for (const t of expression.matchAll(/`([a-z][a-z.-]*)\$\{[^}]*\}`/g)) {
+        const filled = TEMPLATE_KINDS[t[1]];
+        assert.ok(filled, `${file} records a kind built as \`${t[1]}\${…}\`, which TEMPLATE_KINDS does not expand`);
+        for (const v of filled) kinds.add(`${t[1]}${v}`);
+      }
     }
   }
   assert.ok(kinds.size > 20, `found only ${kinds.size} event kinds in ${SRC}; the grep is broken`);
+  for (const kind of ['settings.allow', 'settings.name', 'operator.recovery-admin', 'enrol.minted']) {
+    assert.ok(kinds.has(kind), `the grep no longer finds '${kind}', which the coordinator records`);
+  }
   for (const kind of kinds) assert.ok(activity[kind], `the coordinator records event '${kind}' and neither phone has a label for it`);
   // A kind this build never met is shown as itself (C-5), not blank.
   assert.match(I_WORDS, /guard let label = activity\[event\] else \{ return event \}/);
