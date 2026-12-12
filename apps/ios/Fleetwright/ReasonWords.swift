@@ -127,6 +127,7 @@ enum ReasonWords {
         "member.removed": "Member removed",
         "member.saved": "Member saved",
         "operator.recovery-admin": "Recovery admin named",
+        "fleet.moving": "Still on the old address",
         "relay.opened": "Relay opened",
         "routing.changed": "Routing changed",
         "runner.claude": "Runner Claude login",

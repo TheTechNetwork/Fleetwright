@@ -135,6 +135,7 @@ object ReasonWords {
         "member.removed" to "Member removed",
         "member.saved" to "Member saved",
         "operator.recovery-admin" to "Recovery admin named",
+        "fleet.moving" to "Still on the old address",
         "relay.opened" to "Relay opened",
         "routing.changed" to "Routing changed",
         "runner.claude" to "Runner Claude login",

@@ -131,3 +131,36 @@ deploy_add_routes() {
     sed "/^main = /a routes = [ $3 ]" "$1" > "$2"
   fi
 }
+
+# THE LEGACY FLEET'S MOVE WAITS FOR ITS SIGN-INS. FLEETWRIGHT_LEGACY_MOVED
+# makes the legacy fleet hand out https://<slug>.<domain> (docs/tenancy.md,
+# "Moving to fltwrt.com"), and a fleet under the domain signs in through
+# FLEETWRIGHT_AUTH_HOST, the one address the providers list: moved without
+# it, every GitHub, Cloudflare and browser sign-in from the new address would
+# come back to an address no provider knows. So a config that sets the first
+# without the second is refused before anything is deployed, as is a date
+# that is not one, which the coordinator would read as no move at all.
+deploy_moving_check() {
+  local moved retires
+  moved=$(deploy_var "$1" FLEETWRIGHT_LEGACY_MOVED)
+  retires=$(deploy_var "$1" FLEETWRIGHT_LEGACY_RETIRES)
+  [ -z "$moved" ] && [ -z "$retires" ] && return 0
+  if [ -z "$moved" ]; then
+    echo "::error::FLEETWRIGHT_LEGACY_RETIRES is set and FLEETWRIGHT_LEGACY_MOVED is not, so there is no move for it to end. Set both, or neither."
+    return 1
+  fi
+  if [ -z "$(deploy_var "$1" FLEETWRIGHT_AUTH_HOST)" ]; then
+    echo "::error::FLEETWRIGHT_LEGACY_MOVED is set and FLEETWRIGHT_AUTH_HOST is not, so every sign-in from the fleet's new address would come back to an address no provider lists. Set FLEETWRIGHT_AUTH_HOST first (docs/tenancy.md, \"Moving to fltwrt.com\")."
+    return 1
+  fi
+  for pair in "FLEETWRIGHT_LEGACY_MOVED:$moved" "FLEETWRIGHT_LEGACY_RETIRES:$retires"; do
+    local value=${pair#*:}
+    [ -z "$value" ] && continue
+    if ! printf '%s' "$value" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}(t[0-9:.]+z)?$'; then
+      echo "::error::${pair%%:*} is \"$value\", which is not a date like 2027-01-04."
+      return 1
+    fi
+  done
+  echo "The legacy fleet moved on $moved: the legacy host is an alias for its own address."
+  return 0
+}

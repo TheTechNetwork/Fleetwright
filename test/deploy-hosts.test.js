@@ -392,3 +392,24 @@ test('the routes check takes a list of inline tables and nothing else, and reads
   assert.equal(inlineTables(long.slice(0, -1)), true);
   assert.ok(performance.now() - started < 2_000, 'a long list of routes took seconds to check');
 });
+
+// THE LEGACY FLEET'S MOVE WAITS FOR ITS SIGN-INS (docs/tenancy.md, "Moving to
+// fltwrt.com"): moved, the fleet hands out its own address, whose sign-ins
+// come back through the auth host, so a config that sets one without the other
+// is refused before any Worker is deployed. And a date that is not one, which
+// the coordinator would read as no move at all while somebody believed it on.
+test('the deploy refuses FLEETWRIGHT_LEGACY_MOVED without FLEETWRIGHT_AUTH_HOST, or with a date that is not one, before deploying anything', () => {
+  const withLines = (/** @type {string} */ lines) => ({ 'wrangler.production.toml': PRODUCTION.replace(/^FLEETWRIGHT_LEGACY_OBJECT = .*$/m, `$&\n${lines}`) });
+  const moved = run('Deploy', { zones: BOTH_ZONES, write: withLines('FLEETWRIGHT_LEGACY_MOVED = "2027-01-04"') });
+  assert.notEqual(moved.status, 0, moved.out);
+  assert.match(moved.out, /::error::FLEETWRIGHT_LEGACY_MOVED is set and FLEETWRIGHT_AUTH_HOST is not/);
+  assert.deepEqual(deployed(moved.calls), {}, 'a Worker was deployed with the move and no auth host');
+
+  const typo = run('Deploy', { zones: BOTH_ZONES, write: withLines('FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"\nFLEETWRIGHT_LEGACY_MOVED = "next tuesday"') });
+  assert.notEqual(typo.status, 0, typo.out);
+  assert.match(typo.out, /::error::FLEETWRIGHT_LEGACY_MOVED is "next tuesday", which is not a date/);
+
+  const ready = run('Deploy', { zones: BOTH_ZONES, write: withLines('FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"\nFLEETWRIGHT_LEGACY_MOVED = "2027-01-04"') });
+  assert.equal(ready.status, 0, ready.out);
+  assert.ok(deployed(ready.calls)['agent-fleet-coordinator'], 'the coordinator was not deployed');
+});

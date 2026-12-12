@@ -479,6 +479,9 @@ jobs:
           config="${WRANGLER_CONFIG:-wrangler.toml}"
           . "$GITHUB_WORKSPACE/worker/deploy-hosts.sh"
           deploy_hosts "$config"
+          # The legacy fleet's move, refused without its sign-in host or with
+          # a date that is not one, before anything is deployed.
+          deploy_moving_check "$config" || exit 1
           deploy_tenant_zone
 
           # THE MINTING WORKER FIRST, because the coordinator's config binds it

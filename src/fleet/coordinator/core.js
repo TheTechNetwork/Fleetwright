@@ -25,7 +25,8 @@ import { actorEmail, delegationShape, intentSigningInput, needsSignature, takenO
 import { Delegations } from './delegations.js';
 import { OrgSpawning } from './org-spawning.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, childEngines, spawnSettingFor } from '../protocol/spawn.js';
-import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, FLEET_PROTOCOL, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
+import { RELOCATE_WORDS } from './moving.js';
+import { VERBS, PROTOCOL_VERSION, PROTOCOL_MIN, SIG_RE, KID_RE, FLEET_PROTOCOL, RELOCATE_PROTOCOL, buildIntent, isMutating, checkParams, REPO_RE, JWT_RE, LINK_ROLES, XOSETUP_JOB_RE, IMAGE_REPORT_STEPS, IMAGE_REPORT_TOKEN_RE, IMAGE_REPORT_BYTES_MAX, XOSETUP_STEPS, XOPOLICY_STEPS, XODEPLOY_STEPS, XORECONNECT_STEPS, XOWATCHDOG_STEPS, PVESETUP_STEPS, XOBUILD_DOING, CERT_PIN_RE, SSH_HOST_KEY_RE, XO_UUID_RE, XO_ADDRESS_RE, xoActionArgs, runnerImageProblem, isLargerRunnerImage, PIN_SENTENCES } from '../protocol/intents.js';
 import { Relays, RELAY_MAX_BYTES } from './relays.js';
 import { Tunnels, TUNNEL_MAX_BYTES, TUNNEL_TTL_MS } from './tunnels.js';
 import { Browses, BROWSE_MAX_BYTES, BROWSE_MAX_STREAMS, BROWSE_TTL_MS } from './browse.js';
@@ -657,6 +658,15 @@ export class CoordinatorCore {
      * @type {string|null}
      */
     this.recoveryAdmin = null;
+    /**
+     * THE LEGACY FLEET'S MOVE, where this coordinator holds it (fleet-do.js
+     * sets it; CONTRACT-T §5): whether it has moved and where, which address
+     * a machine last came by since, and the move the minter signed. Null on
+     * every other fleet and on the Node coordinator, whose `relocate` is
+     * refused as a fleet that has not moved.
+     * @type {{ state: () => ({ from: string, to: string, since: number, retiresAt: number }|null), hostOn: (hostId: string) => ('legacy'|'canonical'|null), signed: () => Promise<{ move: any, signature: string }|null> }|null}
+     */
+    this.moving = null;
     this.newId = newId;
     /** A pool's own machine asking to join, kept until its owner answers (holder-joins.js). */
     this.holderJoins = new HolderJoins({ now: () => this.now() });
@@ -4665,6 +4675,45 @@ export class CoordinatorCore {
   }
 
   /**
+   * `relocate`, refused or with its move written in (CONTRACT-T §5.1).
+   *
+   * AN ADMIN'S, AND ONE MACHINE AT A TIME. A machine moved is every session
+   * on it moved, so it is the fleet's admins' act, as the list it is made
+   * from is theirs (GET /api/moving); a box that pins its admins also wants
+   * one of its own (pinned-admins.js). The machine is named, never placed.
+   *
+   * THE MOVE IS THE MINTER'S, asked through `moving.signed` (fleet-do.js),
+   * and replaces anything a caller sent: the box believes the minter's
+   * signature over where it goes, and nothing this file says.
+   *
+   * A MACHINE BELOW 28 cannot take it, so it is told by name what to change
+   * on the machine instead, which is the line GET /api/moving gives too.
+   *
+   * @param {Parameters<CoordinatorCore['dispatch']>[0]} spec
+   * @returns {Promise<{ ok: true, spec: typeof spec } | { ok: false, error: { code: string }, text: string }>}
+   */
+  async #relocating(spec) {
+    /** @param {string} code @param {string} text */
+    const refuse = (code, text) => ({ ok: /** @type {false} */ (false), error: { code }, text });
+    // NOT `!requester`, which elsewhere is the coordinator's own unfiltered
+    // view (requesterFor): nobody but a signed-in admin moves a machine.
+    if (spec.requester?.admin !== true) return refuse('not_admin', RELOCATE_WORDS.notAdmin);
+    const move = this.moving?.state() ?? null;
+    if (!move || !this.moving) return refuse('not_moved', RELOCATE_WORDS.notMoved);
+    const hostId = typeof spec.preferHost === 'string' ? spec.preferHost : '';
+    if (!hostId) return refuse('bad_params', 'Name the machine to move: machines move one at a time.');
+    if (this.moving.hostOn(hostId) === 'canonical') return refuse('already_moved', RELOCATE_WORDS.alreadyMoved(hostId, move.to));
+    const reported = this.registry.hosts.get(hostId)?.health?.protocol;
+    const speaks = Number.isInteger(reported) ? Number(reported) : null;
+    if (speaks === null || speaks < RELOCATE_PROTOCOL) {
+      return refuse('needs_protocol', RELOCATE_WORDS.needsProtocol(hostId, speaks, move.to));
+    }
+    const signed = await this.moving.signed();
+    if (!signed) return refuse('not_signed', RELOCATE_WORDS.notSigned);
+    return { ok: true, spec: { ...spec, params: { ...(spec.params || {}), move: JSON.stringify(signed) } } };
+  }
+
+  /**
    * Route one intent and return the reply.
    * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null, startAfter?: Record<string, any>|null, memberEngines?: Array<{ engine: string, model?: string }>|null, ownEngines?: Array<{ engine: string, model?: string }>, memberSays?: string, approvalId?: string, internal?: boolean, setupRouted?: boolean, device?: string|null,
    *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, signedFleet?: string, delegation?: unknown, fromApp?: boolean, spawnGrant?: string }} spec
@@ -4715,6 +4764,14 @@ export class CoordinatorCore {
         error: { code: 'not_signed_in' },
         text: 'Signing in an engine of your own needs a signed-in identity: it is kept for the person who signs it in. Name a member to sign one in for it.',
       };
+    }
+    // A MACHINE FOLLOWING THE FLEET TO ITS NEW ADDRESS (protocol 28): the
+    // move is written here, whatever a caller sent, before the parameters
+    // are checked, because it is the one the verb requires.
+    if (spec.verb === 'relocate') {
+      const moving = await this.#relocating(spec);
+      if (moving.ok === false) return moving;
+      spec = moving.spec;
     }
     const shaped = checkParams(spec.verb, spec.params || {});
     if (shaped.ok === false) {

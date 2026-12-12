@@ -82,6 +82,8 @@ function bearer(header) {
  * @property {string} selfOrigin  where to send intents — see below
  * @property {typeof fetch} [localFetch]  how to reach the coordinator, when it
  *   is not over the network. The Worker supplies one; see below.
+ * @property {string|null} [notice]  that the fleet has moved, for a client
+ *   still using its old address (src/fleet/coordinator/moving.js)
  */
 
 /**
@@ -296,6 +298,7 @@ export async function mcpRoutes(req, deps) {
       // subrequest, doubles the latency of every tool call, and is the reason
       // there was an SSRF surface to fix here at all.
       ...(deps.localFetch ? { fetch: deps.localFetch } : {}),
+      notice: deps.notice ?? null,
     });
     return { status, json: body };
   }

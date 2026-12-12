@@ -67,6 +67,9 @@ const EXPORTED = {
   // The address the operator named as a recovery admin: a name, never a
   // credential (operator.js).
   recoveryAdmin: true,
+  // Which machines and devices came by the old address and the new since the
+  // legacy fleet's move (moving.js): ids and times, nothing that signs in.
+  legacySeen: true,
   // How many things the operator has done to this fleet; each is a row of its
   // own under `opaudit:`, exported for the admins to keep (CONTRACT-T §4.4).
   opauditSeq: true,

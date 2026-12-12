@@ -135,6 +135,10 @@ const BOUNDED = {
   // This coordinator as a push relay sender: one row of fixed fields, a key,
   // an id and a challenge, and the last refusal's text cut to MAX_ERROR_TEXT.
   pushRelay: 'src/fleet/relay/registrar.js',
+  // Who came by the old address and the new since the legacy fleet's move:
+  // MAX_SEEN_HOSTS machines and MAX_SEEN_CLIENTS credentials, the least
+  // recently seen dropped first (test/moving.test.js measures it full).
+  legacySeen: 'src/fleet/coordinator/moving.js',
 };
 
 /** Every `storage.put('name', …)` in the Durable Object. */

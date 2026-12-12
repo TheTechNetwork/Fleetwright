@@ -653,6 +653,7 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
     verb === 'upgrade' ||
     verb === 'reboot' ||
     verb === 'pinadmin' ||
+    verb === 'relocate' ||
     verb === 'connect' ||
     verb === 'link' ||
     verb === 'unlink'
@@ -691,8 +692,10 @@ export function place(registry, intent, { maxPinAgeMs = 120_000, preferHost = ''
     // `pinadmin` as for a reboot, so a fleet admin it never pinned is let
     // through here and refused there.
     const journal = verb === 'logs' && Boolean(requester) && !requester?.admin;
+    // `relocate` (v28) moves the box and everybody's work on it, as an
+    // update does; core.js has already refused it to anybody but an admin.
     const administer =
-      (setting || verb === 'update' || verb === 'upgrade' || verb === 'reboot' || verb === 'pinadmin') &&
+      (setting || verb === 'update' || verb === 'upgrade' || verb === 'reboot' || verb === 'pinadmin' || verb === 'relocate') &&
       Boolean(requester) &&
       !requester?.admin;
     const ownOnly = journal || administer;
