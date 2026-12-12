@@ -40,6 +40,8 @@ const read = (/** @type {string} */ f) => {
 /** Code without its commentary, so a rule is never confused with a note about one. */
 const bare = (/** @type {string} */ s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '').replace(/^\s*\/\/\/[^\n]*$/gm, '');
 const esc = (/** @type {string} */ s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A string as Swift writes it between quotes: its backslashes, then its quotes, escaped. */
+const swiftLiteral = (/** @type {string} */ s) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
 const OPS = bare(read('Fleetwright/OperatorAccess.swift'));
 const FLEET = bare(read('Fleetwright/Fleet.swift'));
@@ -124,7 +126,7 @@ test('iOS signs the grant for its own fleet and admin, for a length the coordina
   assert.match(turnOn, /guard let key = try\? DeviceKey\.load\(\), let signed = try\? OperatorAccess\.signed\(grant, with: key\) else \{\s*failed = OperatorAccess\.notSigned/);
   assert.ok(turnOn.indexOf('OperatorAccess.signed(') < turnOn.indexOf('fleet.grantOperator(signed)'), 'signed before it is sent');
   // The bytes, and the fields, are operator-grant.js's.
-  assert.match(OPS, new RegExp(`IntentSigning\\.signingInput\\("${OPERATOR_WIRE.context}", grant\\)`));
+  assert.match(OPS, new RegExp(`IntentSigning\\.signingInput\\("${esc(OPERATOR_WIRE.context)}", grant\\)`));
   assert.match(OPS, /\["v": 1, "fleet": fleet, "level": level, "from": from, "until": from \+ ms,\s*"by": by\.trimmingCharacters\(in: \.whitespacesAndNewlines\)\.lowercased\(\), "nonce": nonce\]/);
   assert.match(OPS, /return \["grant": grant, "sig": sig, "kid": key\.kid, "key": key\.jwk\]/);
   // The three lengths, each with its word, and nothing else.
@@ -180,7 +182,7 @@ test('iOS says the same sentences as Android', () => {
   /** @param {string} src @param {Record<string, string>} words */
   const holds = (src, words) => {
     for (const [name, text] of Object.entries(words)) {
-      assert.ok(src.includes(`static let ${name} = "${text.replace(/"/g, '\\"')}"`), `${name} is "${text}"`);
+      assert.ok(src.includes(`static let ${name} = ${swiftLiteral(text)}`), `${name} is "${text}"`);
     }
   };
   holds(OPERATOR_ENUM(), OPERATOR_WORDS);
