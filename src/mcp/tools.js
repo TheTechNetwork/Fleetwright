@@ -43,6 +43,14 @@ import { VERBS } from '../fleet/protocol/intents.js';
  */
 export const COORDINATOR_ONLY = Object.freeze(['mint', 'forgetperson', 'vmlogin']);
 
+/**
+ * Verbs a person asks from the app and no tool offers. `relocate` moves a
+ * machine to its fleet's new address (protocol 28): its one parameter is
+ * written by the coordinator, so a tool would have nothing to ask for, and
+ * moving every machine is an admin's act under You, one machine at a time.
+ */
+export const APP_ONLY = Object.freeze(['relocate']);
+
 /** @type {string[]} */
 export const DEFAULT_DENY = ([
   // `reboot` ends every session on the box. `upgrade` is system packages and
@@ -630,7 +638,7 @@ export function toolsFor({ allow = null, deny = DEFAULT_DENY, budgetMinutes = 15
     // NOT A TOOL AT ALL, not merely withheld: `mint` is sent by the coordinator
     // for a runner and refused from any caller (core.js dispatch), so offering
     // it — even behind `allow` — would be a tool that can only fail.
-    .filter(([verb]) => !COORDINATOR_ONLY.includes(verb))
+    .filter(([verb]) => !COORDINATOR_ONLY.includes(verb) && !APP_ONLY.includes(verb))
     .filter(([verb]) => !deny.includes(verb) || extra.has(verb))
     .map(([verb, def]) => {
       /** @type {Record<string, any>} */

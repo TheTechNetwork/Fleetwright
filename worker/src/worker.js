@@ -3138,6 +3138,7 @@ const OPENAPI = JSON.stringify({
                       "purge",
                       "readfile",
                       "reboot",
+                      "relocate",
                       "renew",
                       "restore",
                       "resume",
