@@ -243,6 +243,20 @@ test('until fltwrt.com is an active zone in the account, every Worker keeps exac
   }
 });
 
+test('the bare fltwrt.com goes on the demo Worker only when the owner turns it on, because it takes the name over', () => {
+  // OFF: what a deploy has always done, and nothing is put on the bare name.
+  const off = run('Deploy', { zones: BOTH_ZONES, env: { SIGNING_HOST: 'sign.fltwrt.com' } });
+  assert.equal(off.status, 0, off.out);
+  assert.ok(!deployed(off.calls)['fleetwright-demo'].includes('fltwrt.com (custom domain)'), 'the bare name was taken over unasked');
+  // ON (FLEETWRIGHT_APEX_DEMO=1): the product page and /privacy answer there.
+  const on = run('Deploy', { zones: BOTH_ZONES, env: { SIGNING_HOST: 'sign.fltwrt.com', FLEETWRIGHT_APEX_DEMO: '1' } });
+  assert.equal(on.status, 0, on.out);
+  assert.deepEqual(deployed(on.calls)['fleetwright-demo'], ['demo.fltwrt.com/* [fltwrt.com]', 'fleetdemo.thetech.network (custom domain)', 'fltwrt.com (custom domain)']);
+  // And told it is there, so it answers its pages on it and nothing else.
+  assert.ok(varsOf(on.calls, 'fleetwright-demo').includes('FLEETWRIGHT_PAGES_HOST:fltwrt.com'));
+  assert.deepEqual(varsOf(off.calls, 'fleetwright-demo'), []);
+});
+
 test('with fltwrt.com active, the Workers get the routes CONTRACT-T §2.2 lists, beside the legacy ones', () => {
   const deploy = run('Deploy', { zones: BOTH_ZONES, env: { SIGNING_HOST: 'sign.fltwrt.com' } });
   assert.equal(deploy.status, 0, deploy.out);
@@ -263,10 +277,7 @@ test('with fltwrt.com active, the Workers get the routes CONTRACT-T §2.2 lists,
     ],
     'fleetwright-demo': [
       'demo.fltwrt.com/* [fltwrt.com]',
-      // The bare domain, for the product page and the privacy page the
-      // store listings name (docs/tenancy.md, the operator's steps).
       'fleetdemo.thetech.network (custom domain)',
-      'fltwrt.com (custom domain)',
     ],
     'fleetwright-relay': [
       'auth.fltwrt.com/* [fltwrt.com]',

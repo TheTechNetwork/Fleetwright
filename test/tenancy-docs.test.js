@@ -46,10 +46,10 @@ import { fileURLToPath } from 'node:url';
 
 import { handEdit, mcpNotice, movedAwayText, reminderText } from '../src/fleet/coordinator/moving.js';
 import { MOVING_WORDS } from './helpers/moving-words.js';
-import { DELETED_TEXT, SUSPENDED_TEXT, deletionNotice } from '../src/fleet/coordinator/lifecycle.js';
+import { DELETED_TEXT, PURGING_TEXT, SUSPENDED_TEXT, deletionNotice } from '../src/fleet/coordinator/lifecycle.js';
 import { OPERATOR_ROUTES, OPERATOR_TEXT, OPERATOR_VERBS } from '../src/fleet/coordinator/operator.js';
 import { ORG_TEXT } from '../src/fleet/coordinator/mint-owners.js';
-import { WRONG_FLEET_TEXT, leftText } from '../src/fleet/host/left-fleet.js';
+import { UNSIGNED_FAREWELL_TEXT, WRONG_FLEET_TEXT, leftText } from '../src/fleet/host/left-fleet.js';
 import { OPERATOR_WORDS } from './helpers/operator-access-words.js';
 import { PRIVACY } from '../worker/src/pages.js';
 
@@ -209,8 +209,12 @@ test('the operator section quotes what the fleet, the machines and the phones sa
     SUSPENDED_TEXT,
     DELETED_TEXT,
     deletionNotice(Date.UTC(2027, 0, 14)),
+    PURGING_TEXT,
     leftText(Date.UTC(2027, 0, 14)),
     WRONG_FLEET_TEXT,
+    UNSIGNED_FAREWELL_TEXT,
+    OPERATOR_TEXT.notListed,
+    ORG_TEXT.noMembersPermission('acme'),
     ORG_TEXT.notOwner('acme'),
     ORG_TEXT.appNotInstalled('acme'),
     ORG_TEXT.staleSignin,

@@ -19,13 +19,16 @@ when that version is cut.
 - **If your fleet is one we host, you decide whether we can look in.**
   Under You › Operator access an admin turns it on for an hour, a day or a
   week, to look or to look and fix, signed on your phone; it is off until
-  you do, it ends on time, and Turn off now ends it sooner. We never see
-  what a session says or holds, or anybody's sign-ins, at either level.
+  you do, it ends on time, and Turn off now ends it sooner. At either level
+  the coordinator does not show us what a session says or holds, or
+  anybody's sign-ins.
   What we did is listed under You › What the operator did. If we schedule
   your fleet for deletion, every admin is told each day for seven days and
-  any of you can cancel it from You; you can also ask us for one there.
-  Your admins add the GitHub organizations your runners work in, under You
-  › GitHub organizations, by signing in to GitHub as an owner of each. A
+  any of you can cancel it from You, where it is shown first; you can also
+  ask us for one there. Your admins add the GitHub organizations your
+  runners work in, under You › GitHub organizations, by signing in to
+  GitHub as an owner of each; that sign-in is sealed to the minter, which
+  checks it, and our coordinator only carries it. A
   machine whose fleet was deleted stops calling more than once a day and
   `fleetwright-sidecar status` says how to join another. What we can and
   cannot do, and why that is our code's promise and not cryptography's, is

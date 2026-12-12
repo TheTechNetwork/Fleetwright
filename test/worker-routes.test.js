@@ -77,6 +77,22 @@ test('no page either Worker hands a browser can be framed', async () => {
   }
 });
 
+test('on the bare tenant domain the demo Worker answers its pages and nothing else, and the demo fleet where it always did', async () => {
+  const { default: demo } = await import('../worker/src/demo-worker.js');
+  const env = /** @type {any} */ ({ FLEETWRIGHT_PAGES_HOST: 'fltwrt.com' });
+  for (const path of ['/', '/docs', '/privacy']) {
+    assert.equal((await demo.fetch(new Request(`https://fltwrt.com${path}`), env)).status, 200, path);
+  }
+  // The demo fleet's API is not answered there, where it would read as a real fleet's.
+  for (const path of ['/api/hosts', '/api/me', '/install']) {
+    const res = await demo.fetch(new Request(`https://fltwrt.com${path}`), env);
+    assert.equal(res.status, 404, path);
+    assert.ok(!(await res.text()).includes('demo'), path);
+  }
+  // At its own address it answers as before.
+  assert.equal((await demo.fetch(new Request('https://demo.fltwrt.com/api/hosts'), env)).status, 200);
+});
+
 test('the install one-liner carries this fleet\'s address into the installer', async () => {
   // A box being installed has no credential — acquiring one is what the install
   // is for — so this has to sit above the token gate.

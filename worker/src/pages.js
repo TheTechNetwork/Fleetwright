@@ -80,15 +80,20 @@ yours, and the app has no other destination.</p>
 run the coordinator on. We are its operator: we make your fleet, and we can
 suspend it or schedule it for deletion.</p>
 <ul>
-  <li><strong>We cannot see into it unless one of your fleet's admins lets us.</strong>
-      An admin turns operator access on from the app, to look or to look and
-      fix, for an hour, a day or a week. Even then we never see what a session
-      says or holds, anybody's sign-ins, or the secrets in a vault. Everything
-      we do under it is written to a record your admins read in the app.</li>
+  <li><strong>The coordinator lets us into your fleet only while one of its
+      admins allows it.</strong> An admin turns operator access on from the app,
+      to look or to look and fix, for an hour, a day or a week. Even then the
+      coordinator does not show us what a session says or holds, anybody's
+      sign-ins, or the secrets in a vault. Everything we do under it is written
+      to a record your admins read in the app.</li>
   <li><strong>Deleting your fleet</strong> is seven days' notice: every admin is
-      told each day and any of them can cancel. On the day, everything the
-      fleet stored is deleted. An admin can take a copy of the fleet first, from
-      the app.</li>
+      told each day and any of them can cancel. On the day, the fleet's
+      machines, people, settings, events, tasks and records are deleted. What
+      stays: one row in our list of fleets with its name, its first admin's
+      address and the last state it reported, so the name is never given to
+      another fleet; one row in the fleet's own store saying it was deleted;
+      and each person's own vault, which is theirs and not the fleet's. An
+      admin can take a copy of the fleet first, from the app.</li>
   <li><strong>This is enforced by the coordinator, not by cryptography.</strong>
       The operator deploys the coordinator and the minter and holds the
       Cloudflare account, so the operator can deploy code that ignores the
@@ -102,9 +107,19 @@ suspend it or schedule it for deletion.</p>
 <h2>Third parties</h2>
 <p>Apple or Google confirm who you are when you sign in, and Apple or Google
 deliver a push notification to your device. On fltwrt.com, Cloudflare runs the
-coordinator, as it does for anybody who deploys one there. No advertising, no
-tracking, no analytics, and no third-party SDKs beyond the sign-in components
-each platform provides.</p>
+coordinator, as it does for anybody who deploys one there.</p>
+<p><strong>Sentry, for crash diagnostics.</strong> If the app crashes or hangs,
+on iPhone or Android, a report goes to the developer's error tracker at
+Sentry: what failed and where in the app's code, the device model and system
+version, and a short recording of the screens before it with every word and
+image masked. No identifiers and no IP address. It is not linked to you, and
+it is used for nothing but fixing the app.</p>
+<p><strong>GitHub</strong>, when you sign in to GitHub in the app, or when a
+fleet's admin adds a GitHub organization. GitHub confirms who you are and, for
+an organization, whether you own it. That sign-in goes to the minting Worker
+sealed, the coordinator cannot read it, and nothing of it is kept after the
+check.</p>
+<p>No advertising, no tracking and no analytics.</p>
 
 <h2>Deleting your data</h2>
 <p>Deleting the app removes the credential, the coordinator address and the email

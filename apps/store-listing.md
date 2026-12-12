@@ -241,3 +241,11 @@ description says so, and the App Privacy answers have to agree with it:
 Diagnostics → Crash Data → **not** linked to the user, used for App
 Functionality. Checking the form against this is a step in App Store
 Connect, because nothing in this repository can write those answers.
+
+**And on Play, the same.** The Android app sends crashes to the same Sentry
+project, with no identifiers and a replay whose every word and image is
+masked (`AndroidManifest.xml`, `io.sentry.*`). Play's Data safety has to say
+so: App info and performance → Crash logs → *Collected*, not shared, **not**
+linked to the user, purpose *App functionality*. The privacy page at
+`https://fltwrt.com/privacy` names Sentry and GitHub, and both forms have to
+agree with it.

@@ -66,7 +66,7 @@ async function readJsonSafely(request) {
 export default {
   /**
    * @param {Request} request
-   * @param {{ DEMO_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> } }} env
+   * @param {{ DEMO_RATE_LIMIT?: { limit: (o: {key: string}) => Promise<{success: boolean}> }, FLEETWRIGHT_PAGES_HOST?: string }} env
    */
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -78,6 +78,16 @@ export default {
     // session names, no counts — there is nobody to ask and nothing to ask.
     if (url.pathname === '/' || url.pathname === '/docs') return page(DOCS);
     if (url.pathname === '/privacy') return page(PRIVACY);
+
+    // THE BARE TENANT DOMAIN IS THE PAGES AND NOTHING ELSE (FLEETWRIGHT_PAGES_HOST,
+    // set by the deploy only when the owner put the bare name on this Worker:
+    // worker/deploy-hosts.sh, FLEETWRIGHT_APEX_DEMO). The demo fleet answers
+    // at its own addresses; at https://fltwrt.com/api/… it would read as a
+    // real fleet's answer, with nothing on the page to say otherwise.
+    const pagesHost = String(env.FLEETWRIGHT_PAGES_HOST || '').trim().toLowerCase();
+    if (pagesHost && url.hostname.toLowerCase() === pagesHost) {
+      return new Response('Not found.', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', ...NOT_FRAMED } });
+    }
 
     // The budget is per client address rather than per credential: the demo is
     // open, and one abuser must not be able to lock out an App Store reviewer
