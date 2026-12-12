@@ -21,6 +21,9 @@ import { Lifecycle, DELETION_GRACE_MS, deletionNotice, dayOf } from '../src/flee
 import { startIssuer } from './helpers/stub-issuer.js';
 import { deployment as deploymentOf, state, settle, AUDIENCE, LEGACY, OPS, DOMAIN } from './helpers/tenant-deployment.js';
 
+/** A value as a regular expression matches it literally, every special character escaped. */
+const re = (/** @type {string} */ s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /** @type {Awaited<ReturnType<typeof startIssuer>>} */
 let issuer;
 before(async () => { issuer = await startIssuer(); });
@@ -79,7 +82,7 @@ test('the operator makes a fleet: its first admin is invited at its own address,
   // and its first admin, and no other fleet's.
   assert.equal(d.mail.length, 1);
   assert.equal(d.mail[0].to, 'koji@c.test');
-  assert.match(d.mail[0].text, new RegExp(`https://koji\\.${DOMAIN.replace('.', '\\.')}/me`));
+  assert.match(d.mail[0].text, new RegExp(`https://koji\\.${re(DOMAIN)}/me`));
   assert.match(d.mail[0].text, /Sign in with this address: koji@c\.test/);
   for (const other of [LEGACY, `yumi.${DOMAIN}`, `bbb.${DOMAIN}`]) assert.ok(!d.mail[0].text.includes(other), `the invitation names ${other}`);
 
