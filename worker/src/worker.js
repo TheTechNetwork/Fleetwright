@@ -35,6 +35,7 @@ import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader, canonicalOf, legacyMove
 import { MOVED_HEADER, movedAway, isLegacyPage } from '../../src/fleet/coordinator/moving.js';
 import { overLimit, noFleet, mayLookUp, tooManyLookups, SINGLE_FLEET } from './limit-key.js';
 import { OPERATOR_HEADER } from '../../src/fleet/coordinator/operator.js';
+import { DELETED_TEXT } from '../../src/fleet/coordinator/lifecycle.js';
 import { answerOps, isOpsHost } from './ops.js';
 import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
@@ -99,11 +100,15 @@ async function resolveTenant(request, env) {
   if (!at) return noFleet(request, env);
   const row = await rowFor(env, at.slug, Date.now(), () => mayLookUp(request, env));
   if (row === NOT_ASKED) return tooManyLookups();
-  // A DELETED fleet answers what a fleet that never existed does, from here:
-  // its name is never anybody's again. A SUSPENDED one is passed on, and its
+  // A SUSPENDED fleet is passed on, and its
   // object answers everything 503 with a sentence of its own, which tells its
   // people and its machines what happened rather than that it vanished
   // (fleet-do.js, lifecycle.js; CONTRACT-T §6).
+  // A DELETED one says so, for as long as the directory keeps its row, which
+  // is for good: 410 and the sentence its object said in its last minute,
+  // so a machine or a phone still pointed at it is told what happened rather
+  // than that nothing was ever there. Its name stays nobody else's.
+  if (row?.status === 'deleted') return json({ ok: false, error: { code: 'deleted' }, text: DELETED_TEXT }, 410);
   if (!row || (row.status !== 'active' && row.status !== 'suspended')) return noFleet(request, env);
   // THE LEGACY FLEET AFTER ITS MOVE (CONTRACT-T §5, docs/tenancy.md "Moving
   // to fltwrt.com"): its own address is the one it hands out from then, on

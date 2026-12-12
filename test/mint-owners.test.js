@@ -47,7 +47,10 @@ function github({ login = 'yumi-gh', roles = { acme: 'admin', globex: 'member' }
     if (init.headers?.authorization !== 'Bearer ghu_fresh' && !u.pathname.startsWith('/applications/')) return json(401, {});
     if (u.pathname === '/user') return json(200, { login });
     const member = /^\/user\/memberships\/orgs\/([^/]+)$/.exec(u.pathname);
-    if (member) return roles[member[1]] ? json(200, { role: roles[member[1]], state: 'active' }) : json(404, {});
+    if (member) {
+      if (roles[member[1]] === 'hidden') return json(403, { message: 'Resource not accessible by integration' });
+      return roles[member[1]] ? json(200, { role: roles[member[1]], state: 'active' }) : json(404, {});
+    }
     if (u.pathname === '/user/installations') return json(200, { installations: installed.map((o) => ({ account: { login: o, type: 'Organization' } })) });
     if (u.pathname.startsWith('/applications/')) return new Response(null, { status: 204 });
     return json(404, {});
@@ -135,6 +138,16 @@ test('the App not installed is said by name, and the legacy fleet’s list is th
   t.after(gh.restore);
   const r = await add();
   assert.deepEqual([r.status, r.body.error.code, r.body.text], [409, 'app_not_installed', "Fleetwright's GitHub App is not installed on acme."]);
+
+  // GITHUB NOT SAYING is not "not an owner": while the App has no Members
+  // permission on the organization, GitHub answers 403, and the owner is told
+  // what to accept rather than that they do not own it.
+  gh.restore();
+  const hidden = github({ roles: { acme: 'hidden' } });
+  t.after(hidden.restore);
+  const h = await add();
+  assert.deepEqual([h.status, h.body.error.code], [403, 'members_permission']);
+  assert.match(h.body.text, /may not have the Members permission there yet/);
 
   const eli = await d.signIn(LEGACY, 'eli@a.test');
   assert.deepEqual((await d.call(LEGACY, '/api/github/orgs', { token: eli.token })).body, { ok: true, applies: false });

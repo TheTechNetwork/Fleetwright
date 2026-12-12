@@ -156,15 +156,21 @@ test('tenant mode: a new fleet reaches its own object, never the legacy one, and
 test('an address that names no fleet reaches no object, and is told the same 404 whatever the reason', async () => {
   const { FLEET, reached } = fleets();
   const { tenants, TENANTS, asked } = await directoryOf(TENANT_MODE);
-  // Deleted: its name is nobody's again. A SUSPENDED fleet is not on this
-  // list: it reaches its object, which says so (test/lifecycle.test.js).
+  // A DELETED fleet is not on this list either: it is told so, 410, for good
+  // and not only in the minute its object still answers, and reaches no
+  // object. A SUSPENDED one reaches its object, which says so
+  // (test/lifecycle.test.js).
   await tenants.create('gone', 'owner@example.com');
   await tenants.setStatus('gone', 'deleted');
   const env = { ...SIGNIN, ...TENANT_MODE, FLEET, TENANTS };
+  const gone = await send('gone.fltwrt.com', '/api/hosts', env, { 'cf-connecting-ip': '192.0.2.200' });
+  assert.equal(gone.status, 410);
+  assert.deepEqual(await gone.json(), { ok: false, error: { code: 'deleted' }, text: 'This fleet was deleted.' });
+  assert.equal(gone.headers.get('cache-control'), 'no-store');
   let n = 0;
   /** @type {Set<string>} */
   const bodies = new Set();
-  for (const host of ['auth.fltwrt.com', 'nobody.fltwrt.com', 'gone.fltwrt.com', 'a.b.fltwrt.com', 'fltwrt.com', 'x.workers.dev', 'yumi.fltwrt.com:8443']) {
+  for (const host of ['auth.fltwrt.com', 'nobody.fltwrt.com', 'a.b.fltwrt.com', 'fltwrt.com', 'x.workers.dev', 'yumi.fltwrt.com:8443']) {
     const res = await send(host, '/healthz', env, { 'cf-connecting-ip': `192.0.2.${++n}` });
     assert.equal(res.status, 404, host);
     assert.equal(res.headers.get('cache-control'), 'no-store', host);
@@ -172,7 +178,7 @@ test('an address that names no fleet reaches no object, and is told the same 404
   }
   assert.equal(bodies.size, 1, 'a 404 said why');
   assert.deepEqual(reached, [], 'an address that names no fleet reached an object');
-  // Only the two names that could be a fleet were looked up.
+  // Only the names that could be a fleet were looked up: the deleted one, and nobody.
   assert.equal(asked.n, 2);
 });
 

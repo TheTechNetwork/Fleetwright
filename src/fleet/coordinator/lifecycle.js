@@ -58,12 +58,25 @@ export function dayOf(ms) {
 }
 
 /**
+ * The moment as a person reads it in a sentence, "Thu 14 Jan 2027 at 19:00
+ * UTC": a push is written once for admins in every time zone, so it names
+ * the zone it is in, and each phone shows the same moment in its own.
+ *
+ * @param {number} ms
+ */
+export function momentOf(ms) {
+  const d = new Date(ms);
+  const two = (/** @type {number} */ n) => String(n).padStart(2, '0');
+  return `${dayOf(ms)} at ${two(d.getUTCHours())}:${two(d.getUTCMinutes())} UTC`;
+}
+
+/**
  * What every admin is told, each day, while a deletion is scheduled.
  *
  * @param {number} purgeAt
  */
 export function deletionNotice(purgeAt) {
-  return `This fleet will be deleted on ${dayOf(purgeAt)}. Confirm or cancel under You.`;
+  return `This fleet will be deleted on ${momentOf(purgeAt)}. Cancel it, or agree to it, under You.`;
 }
 
 /**

@@ -66,6 +66,8 @@ export const ORG_TEXT = Object.freeze({
   notOwner: (org) => `Your GitHub account is not an owner of ${org}, so this fleet cannot mint for it.`,
   /** @param {string} org */
   appNotInstalled: (org) => `Fleetwright's GitHub App is not installed on ${org}.`,
+  /** @param {string} org */
+  noMembersPermission: (org) => `GitHub would not say whether you are an owner of ${org}. Fleetwright's GitHub App may not have the Members permission there yet: an owner of ${org} accepts it on GitHub, under the organization's installed apps.`,
   staleSignin: 'Sign in with GitHub again to add an organization.',
   unreachable: 'GitHub did not answer, so nothing was added. Try again.',
   legacy: 'This fleet’s organizations are FLEETWRIGHT_GITHUB_MINT_OWNERS, set where the coordinator is deployed, and a deploy is what changes them.',
@@ -121,6 +123,10 @@ export async function proveOrgOwner({ org, code, verifier, redirectUri, clientId
     const me = await ask('/user');
     if (me.status !== 200 || typeof me.body?.login !== 'string') return refuse('stale_signin', ORG_TEXT.staleSignin, 400);
     const membership = await ask(`/user/memberships/orgs/${encodeURIComponent(name)}`);
+    // A 403 IS GITHUB NOT SAYING, which is what it answers while the App has
+    // no Members permission on that organization; calling a real owner not
+    // an owner then would send them looking for the wrong fix.
+    if (membership.status === 403) return refuse('members_permission', ORG_TEXT.noMembersPermission(name), 403);
     if (membership.status !== 200 || membership.body?.role !== 'admin' || membership.body?.state !== 'active') {
       return refuse('not_owner', ORG_TEXT.notOwner(name), 403);
     }

@@ -17,7 +17,7 @@ import minterWorker, { ClaudeLogins } from '../worker/src/minter.js';
 import { Fleet } from '../worker/src/fleet-do.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
 import { OPERATOR_HEADER } from '../src/fleet/coordinator/operator.js';
-import { Lifecycle, DELETION_GRACE_MS, deletionNotice, dayOf } from '../src/fleet/coordinator/lifecycle.js';
+import { Lifecycle, DELETION_GRACE_MS, deletionNotice, momentOf } from '../src/fleet/coordinator/lifecycle.js';
 import { startIssuer } from './helpers/stub-issuer.js';
 import { deployment as deploymentOf, state, settle, AUDIENCE, LEGACY, OPS, DOMAIN } from './helpers/tenant-deployment.js';
 
@@ -190,7 +190,9 @@ test('the operator schedules a deletion unasked; every admin is told each day, a
   assert.equal(scheduled.status, 200, JSON.stringify(scheduled.body));
   const purgeAt = now + DELETION_GRACE_MS;
   assert.equal(scheduled.body.purgeAt, purgeAt);
-  const notice = `This fleet will be deleted on ${dayOf(purgeAt)}. Confirm or cancel under You.`;
+  const notice = `This fleet will be deleted on ${momentOf(purgeAt)}. Cancel it, or agree to it, under You.`;
+  // The zone named, because one push reaches admins in every zone.
+  assert.match(momentOf(Date.UTC(2027, 0, 14, 19, 5)), /^Thu 14 Jan 2027 at 19:05 UTC$/);
   assert.equal(deletionNotice(purgeAt), notice);
   assert.equal(bodies(d.pushed).filter((b) => b === notice).length, 1, 'the admins were not told when it was scheduled');
   // Scheduled again, the date does not move.
