@@ -74,6 +74,49 @@ function fn(src, name) {
   return src.slice(at, end < 0 ? undefined : end);
 }
 
+/** An `if` whose condition names `admin`, alone or as one of its conjuncts, never `!admin`. */
+const ADMIN_IF = /\bif\b[^{\n]*?(?<![!.\w])admin\b/;
+
+/**
+ * Whether the call `Button(<control>` at its first place in `src` is drawn
+ * only for an admin: inside a block whose `if` names `admin`, found by
+ * walking out through the braces that enclose it.
+ *
+ * @param {string} src @param {string} control
+ */
+function adminOnly(src, control) {
+  const at = src.indexOf(`Button(${control}`);
+  assert.ok(at >= 0, `${control} is gone`);
+  return guardedAt(src, at);
+}
+
+/**
+ * Whether the place `at` in `src` is inside an `if` that names `admin`. A
+ * section drawn by a `var <name>: some View` is guarded where it is used,
+ * so the walk goes on from there.
+ *
+ * @param {string} src @param {number} at @returns {boolean}
+ */
+function guardedAt(src, at) {
+  let depth = 0;
+  for (let i = at - 1; i >= 0; i -= 1) {
+    const c = src[i];
+    if (c === '}') depth += 1;
+    else if (c === '{') {
+      if (depth > 0) { depth -= 1; continue; }
+      const header = src.slice(src.lastIndexOf('\n', i) + 1, i);
+      if (ADMIN_IF.test(header)) return true;
+      const view = /\bvar (\w+): some View\b/.exec(header);
+      if (view && view[1] !== 'body') {
+        const used = [...src.matchAll(new RegExp(`\\b${view[1]}\\b(?!:)`, 'g'))].map((m) => m.index ?? -1);
+        return used.length > 0 && used.every((u) => guardedAt(src, u));
+      }
+      if (/\b(?:var body|struct|func)\b/.test(header)) return false;
+    }
+  }
+  return false;
+}
+
 const OPERATOR_ENUM = () => between(OPS, 'enum OperatorAccess {', 'enum FleetDeletion {');
 const DELETION_ENUM = () => between(OPS, 'enum FleetDeletion {', 'enum GitHubOrgs {');
 const ORG_ENUM = () => between(OPS, 'enum GitHubOrgs {', 'final class FleetOfItsOwn {');
@@ -100,17 +143,18 @@ test('iOS says operator access is unknown whenever it could not read it, and Off
 
 test('iOS gives a member the state and nothing to press', () => {
   const sections = between(OPS, 'struct FleetOfItsOwnSections', 'struct OperatorGrantSheet');
-  // Every control that changes something sits under `if admin`.
-  for (const control of ['OperatorAccess.turnOff', 'OperatorAccess.turnOn', 'FleetDeletion.ask', 'FleetDeletion.withdraw', 'GitHubOrgs.add', 'GitHubOrgs.remove']) {
-    const at = sections.indexOf(`Button(${control}`);
-    assert.ok(at >= 0, `${control} is gone`);
-    assert.ok(sections.lastIndexOf('admin', at) > sections.lastIndexOf('var body', at), `${control} is drawn for whoever looks`);
-  }
   const scheduled = SCHEDULED();
-  for (const control of ['FleetDeletion.cancel', 'FleetDeletion.agree']) {
-    const at = scheduled.indexOf(`Button(${control}`);
-    assert.ok(at >= 0 && scheduled.lastIndexOf('if admin', at) >= 0, `${control} is an admin's`);
-  }
+  /** @type {Array<[string, () => string]>} */
+  const controls = [
+    ['OperatorAccess.turnOff', () => sections], ['OperatorAccess.turnOn)', () => sections], ['FleetDeletion.ask,', () => sections],
+    ['FleetDeletion.withdraw', () => sections], ['GitHubOrgs.add', () => sections], ['GitHubOrgs.remove', () => sections],
+    ['FleetDeletion.cancel', () => scheduled], ['FleetDeletion.agree', () => scheduled],
+  ];
+  for (const [control, src] of controls) assert.ok(adminOnly(src(), control), `${control} is drawn for whoever looks`);
+  // AND THE CHECK CAN FAIL: with every `if admin` taken away, no control
+  // is found admin-only. A check that passed here would pass on anything.
+  const open = (/** @type {string} */ src) => src.replace(/(\bif\b[^{\n]*?)(?<![!.\w])admin\b/g, '$1true');
+  for (const [control, src] of controls) assert.ok(!adminOnly(open(src()), control), `${control} reads as an admin's with no if admin around it`);
   for (const control of ['OperatorAccess.turnOff', 'FleetDeletion.agree', 'FleetDeletion.withdraw', 'GitHubOrgs.add']) {
     assert.equal(APP.split(`Button(${control}`).length - 1, 1, `${control} is one button`);
   }
@@ -123,8 +167,13 @@ test('iOS puts a scheduled deletion first under You, says what goes, and asks be
   assert.equal(APP.split('ScheduledDeletionSection(settings:').length - 1, 1);
   assert.equal(APP.split('FleetOfItsOwnSections(settings:').length - 1, 1);
   const scheduled = SCHEDULED();
-  assert.ok(scheduled.includes('FleetDeletion.whatGoes'), 'what goes is not said');
-  assert.ok(scheduled.includes('OperatorAccess.moment(deleting.purgeAt)'), 'the day is not in this phone\'s time');
+  // What goes, and for a member who has no Export, who to ask instead.
+  assert.ok(scheduled.includes('admin ? FleetDeletion.whatGoes : FleetDeletion.whatGoesMember'), 'a member is sent to a button they do not have');
+  // The moment in this phone's zone, named, as the push names UTC.
+  assert.ok(scheduled.includes('OperatorAccess.zoned(deleting.purgeAt)'), 'the day is not in this phone\'s time with its zone');
+  // While the purge runs there is nothing to cancel: it says so, and offers nothing.
+  assert.ok(scheduled.includes('deleting.purging == true') && scheduled.includes('FleetDeletion.underWay'), 'a purge under way is offered a cancel');
+  assert.ok(scheduled.includes('if admin && deleting.purging != true'), 'Cancel and Agree are drawn while the purge runs');
   // Cancel asks first, naming what follows; Agree is not drawn as destructive.
   assert.match(scheduled, /confirmationDialog\(FleetDeletion\.cancelTitle[\s\S]*FleetDeletion\.keepScheduled[\s\S]*Text\(FleetDeletion\.cancelBody\)/);
   assert.doesNotMatch(scheduled, /Button\(FleetDeletion\.agree, role: \.destructive/);
@@ -135,7 +184,7 @@ test('iOS puts a scheduled deletion first under You, says what goes, and asks be
 test('iOS signs the grant for its own fleet and admin, for a length the coordinator keeps, with this phone\'s key', () => {
   const sheet = between(OPS, 'struct OperatorGrantSheet', 'struct AddGitHubOrgSheet');
   const turnOn = fn(sheet, 'turnOn');
-  assert.ok(turnOn.includes('fleet.fleetId()') && turnOn.includes('OperatorAccess.noFleetId'), 'a grant for no fleet is made');
+  assert.ok(turnOn.includes('fleet.fleetIdOrWhy()') && turnOn.includes('OperatorAccess.noFleetId'), 'a grant for no fleet is made');
   assert.ok(turnOn.indexOf('OperatorAccess.signed(') >= 0 && turnOn.indexOf('OperatorAccess.signed(') < turnOn.indexOf('fleet.grantOperator('), 'signed before it is sent');
   assert.ok(turnOn.includes('OperatorAccess.notSigned'));
   assert.match(OPS, new RegExp(`IntentSigning\\.signingInput\\("${esc(OPERATOR_WIRE.context)}", grant\\)`));
@@ -149,6 +198,17 @@ test('iOS signs the grant for its own fleet and admin, for a length the coordina
   assert.ok(TESTS.includes(`forResource: "${OPERATOR_WIRE.fixture}"`), 'OperatorGrantTests reads the fixture');
 });
 
+test('iOS never takes a failed /api/me for "no fleet"', () => {
+  // A NETWORK FAILURE recorded as "known, no fleet" signed every intent v1
+  // for ten minutes and hid the operator section. The one place that says
+  // which fleet this is, is /api/me's answer itself.
+  const heard = [...FLEET.matchAll(/SigningFleet\.heard\(fleet:/g)].length;
+  assert.equal(heard, 1, 'something other than an answer from /api/me records which fleet this is');
+  assert.ok(fn(FLEET, 'me').includes('SigningFleet.heard(fleet:'), 'the one record is not /api/me\'s answer');
+  // And Turn on, offline, says the network's words, not "this fleet did not say".
+  assert.ok(fn(between(OPS, 'struct OperatorGrantSheet', 'struct AddGitHubOrgSheet'), 'turnOn').includes('fleetIdOrWhy()'));
+});
+
 test('iOS names its fleet inside every vault request it seals, and seals an organization\'s proof to the minter', () => {
   const ask = between(VAULT, 'func ask(', '\n    }\n');
   assert.equal(APP.split('aad: Seal.vaultRequestAAD').length - 1, 1, 'one vault request builder');
@@ -160,7 +220,7 @@ test('iOS names its fleet inside every vault request it seals, and seals an orga
   assert.ok(add.includes('DeviceSignIn.run('));
   assert.ok(add.includes('aad: Seal.orgProofAAD'), 'the proof is not sealed');
   assert.match(add, /"fleet": fleetId/);
-  assert.ok(add.indexOf('fleet.fleetId()') < add.indexOf('DeviceSignIn.run('), 'GitHub is asked before the fleet is known');
+  assert.ok(add.indexOf('fleet.fleetIdOrWhy()') >= 0 && add.indexOf('fleet.fleetIdOrWhy()') < add.indexOf('DeviceSignIn.run('), 'GitHub is asked before the fleet is known');
   assert.match(FLEET, /func addGitHubOrg\(sealed: \[String: String\]\)/);
   assert.doesNotMatch(FLEET, /"verifier": verifier, "redirectUri"/, 'a verifier goes to the coordinator in the clear');
 });
@@ -183,6 +243,10 @@ test('iOS asks the coordinator\'s routes for operator access, deletion and organ
   // Older rows, page by page, after the oldest shown.
   assert.ok(FLEET.includes('&before='), 'older rows are never asked for');
   assert.ok(SECTIONS().includes('OperatorAccess.auditMore'), 'more rows are cut off quietly');
+  // One older page at a time: two taps add it once.
+  assert.ok(SECTIONS().includes('.disabled(model.loadingOlder)') && fn(OPS, 'loadAudit').includes('guard !loadingOlder'), 'two taps add a page twice');
+  // A suspended or deleted fleet is one sentence, the coordinator's.
+  assert.ok(SECTIONS().includes('if let halted = model.halted'), 'a suspended fleet is three unknowns');
   assert.match(FLEET, /case by = "operator"/);
 });
 

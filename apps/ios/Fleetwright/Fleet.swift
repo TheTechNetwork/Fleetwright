@@ -2485,11 +2485,9 @@ struct Fleet {
     /// answer, and then nothing is signed for a fleet (C-5).
     func signingFleet(for boxes: [String]) async -> String? {
         let here = settings.coordinatorURL
-        if !SigningFleet.knowsFleet(at: here) {
-            do { _ = try await me() } catch {
-                if !SigningFleet.knowsFleet(at: here) { SigningFleet.heard(fleet: nil, at: here) }
-            }
-        }
+        // A FAILED READ IS NOT "NO FLEET": nothing is recorded, nothing is
+        // signed for a fleet this once (C-5), and the next ask tries again.
+        if !SigningFleet.knowsFleet(at: here) { _ = try? await me() }
         guard let fleet = SigningFleet.fleet(at: here) else { return nil }
         if !SigningFleet.knowsBoxes(at: here) { _ = try? await fleetHosts() }
         return SigningFleet.choose(fleet: fleet, boxes: SigningFleet.speaks(boxes, at: here))
@@ -2501,11 +2499,9 @@ struct Fleet {
     func signingFleets(for boxes: [String]) async -> [String?] {
         guard boxes.contains("*") else { return [await signingFleet(for: boxes)] }
         let here = settings.coordinatorURL
-        if !SigningFleet.knowsFleet(at: here) {
-            do { _ = try await me() } catch {
-                if !SigningFleet.knowsFleet(at: here) { SigningFleet.heard(fleet: nil, at: here) }
-            }
-        }
+        // A FAILED READ IS NOT "NO FLEET": nothing is recorded, nothing is
+        // signed for a fleet this once (C-5), and the next ask tries again.
+        if !SigningFleet.knowsFleet(at: here) { _ = try? await me() }
         guard let fleet = SigningFleet.fleet(at: here) else { return [nil] }
         if !SigningFleet.knowsBoxes(at: here) { _ = try? await fleetHosts() }
         return SigningFleet.forms(fleet: fleet, boxes: SigningFleet.speaks(boxes, at: here))
@@ -2931,6 +2927,15 @@ struct Fleet {
         return SigningFleet.fleet(at: here)
     }
 
+    /// The fleet's id, or why it could not be read: the network's own words
+    /// when /api/me did not come back, and nil for both when it said no fleet.
+    func fleetIdOrWhy() async -> (id: String?, why: String?) {
+        let here = settings.coordinatorURL
+        if SigningFleet.knowsFleet(at: here), let id = SigningFleet.fleet(at: here) { return (id, nil) }
+        do { _ = try await me() } catch { return (nil, error.localizedDescription) }
+        return (SigningFleet.fleet(at: here), nil)
+    }
+
     /// Whether this coordinator said, in /api/me, that it names no fleet: a
     /// coordinator that holds one fleet, or one from before fleets. A read
     /// that failed is not that.
@@ -2972,10 +2977,14 @@ struct Fleet {
         let route: String
         let target: String?
         let result: String
+        /// The same read or refusal again within a minute is this one row:
+        /// how many times, and when the last was.
+        let count: Int?
+        let lastAt: Double?
         var id: Int { seq }
 
         enum CodingKeys: String, CodingKey {
-            case seq, at, level, route, target, result
+            case seq, at, level, route, target, result, count, lastAt
             case by = "operator"
         }
     }
@@ -3002,6 +3011,8 @@ struct Fleet {
         let purgeAt: Double
         let by: String?
         let confirmedBy: [String]?
+        /// True from the moment the purge has begun: it can no longer be cancelled.
+        let purging: Bool?
     }
 
     /// What the organization routes answer.
