@@ -15,117 +15,25 @@ import assert from 'node:assert/strict';
 
 import worker from '../worker/src/worker.js';
 import { Fleet } from '../worker/src/fleet-do.js';
-import { Tenants } from '../worker/src/tenants-do.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
 import { OPERATOR_HEADER } from '../src/fleet/coordinator/operator.js';
 import { maskPane } from '../src/core/mask-pane.js';
 import { estimateNeurons } from '../src/fleet/coordinator/decide.js';
 import { startIssuer } from './helpers/stub-issuer.js';
+import { deployment as deploymentOf, state, settle, AUDIENCE, LEGACY, DOMAIN } from './helpers/tenant-deployment.js';
 import { readFileSync } from 'node:fs';
-
-const AUDIENCE = 'tenant-settings-test';
-const LEGACY = 'fleet.legacy.test';
-const DOMAIN = 'fltwrt.test';
-const TENANT_MODE = {
-  FLEETWRIGHT_TENANT_DOMAIN: DOMAIN,
-  FLEETWRIGHT_LEGACY_HOST: LEGACY,
-  FLEETWRIGHT_LEGACY_TENANT: 'bbb',
-  FLEETWRIGHT_LEGACY_OBJECT: 'fleet',
-};
 
 /** @type {Awaited<ReturnType<typeof startIssuer>>} */
 let issuer;
 before(async () => { issuer = await startIssuer(); });
 after(() => issuer.close());
 
-/** The parts of DurableObjectState these objects use, over one map that lists in key order as a real one does. */
-function state() {
-  /** @type {Map<string, any>} */
-  const rows = new Map();
-  return {
-    rows,
-    storage: {
-      get: async (/** @type {string} */ k) => rows.get(k),
-      put: async (/** @type {string} */ k, /** @type {any} */ v) => void rows.set(k, structuredClone(v)),
-      delete: async (/** @type {string} */ k) => rows.delete(k),
-      list: async (/** @type {{ prefix?: string }} */ { prefix = '' } = {}) => new Map([...rows].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1))),
-    },
-    blockConcurrencyWhile: (/** @type {() => Promise<any>} */ fn) => fn(),
-    getWebSockets: () => [],
-    setAlarm: () => {},
-    waitUntil: () => {},
-  };
-}
-
-const settle = () => new Promise((r) => setImmediate(r));
-
 /**
- * One coordinator in tenant mode: the directory, an object per fleet made on
- * first use by its directory name, the email binding and the push relay's
- * binding keeping what they are handed.
+ * One coordinator in tenant mode (test/helpers/tenant-deployment.js).
  *
  * @param {Record<string, unknown>} [more]
  */
-async function deployment(more = {}) {
-  /** @type {any[]} */
-  const mail = [];
-  /** @type {any[]} */
-  const pushed = [];
-  /** @type {Map<string, { f: Fleet, s: ReturnType<typeof state> }>} */
-  const objects = new Map();
-  /** @type {any} */
-  const env = {
-    FLEETWRIGHT_AUTH_ISSUERS: issuer.url,
-    FLEETWRIGHT_AUTH_AUDIENCES: AUDIENCE,
-    FLEETWRIGHT_AUTH_ALLOW: '@env.test',
-    FLEETWRIGHT_FIRST_ADMIN: 'eli@a.test',
-    FLEETWRIGHT_NAME: 'the deployment’s fleet',
-    FLEETWRIGHT_OPERATORS: 'op@ops.test, @everyone.test',
-    FLEETWRIGHT_INVITE_FROM: 'invites@example.test',
-    FLEETWRIGHT_PUSH: '1',
-    EMAIL: { send: async (/** @type {any} */ m) => void mail.push(m) },
-    PUSH: { push: async (/** @type {any} */ body) => (pushed.push(body), { ok: true, sent: body.items.length, dead: [] }) },
-    ...TENANT_MODE,
-    ...more,
-  };
-  const directory = new Tenants(/** @type {any} */ (state()), env);
-  await settle();
-  env.TENANTS = {
-    idFromName: (/** @type {string} */ n) => n,
-    get: () => ({ fetch: (/** @type {string} */ url, /** @type {RequestInit} */ init) => directory.fetch(new Request(url, init)) }),
-  };
-  env.FLEET = {
-    idFromName: (/** @type {string} */ n) => n,
-    get: (/** @type {string} */ name) => ({
-      fetch: async (/** @type {Request} */ req) => {
-        if (!objects.has(name)) {
-          const s = state();
-          const f = new Fleet(/** @type {any} */ (s), env);
-          await settle();
-          objects.set(name, { f, s });
-        }
-        return /** @type {any} */ (objects.get(name)).f.fetch(req);
-      },
-    }),
-  };
-  const yumi = /** @type {any} */ (await directory.create('yumi', 'yumi@b.test')).row;
-
-  /** @param {string} host @param {string} path @param {{ method?: string, body?: unknown, token?: string, headers?: Record<string, string> }} [o] */
-  const call = async (host, path, { method = 'GET', body, token, headers = {} } = {}) => {
-    const res = await worker.fetch(new Request(`https://${host}${path}`, {
-      method,
-      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    }), env);
-    return { status: res.status, body: /** @type {any} */ (await res.json().catch(() => null)) };
-  };
-  /** Sign `email` in at `host` as a phone does, and the credential it gets. @param {string} host @param {string} email */
-  const signIn = async (host, email) => {
-    const r = await call(host, '/api/session', { method: 'POST', body: { idToken: await issuer.token(email, AUDIENCE) } });
-    return { ...r, token: r.body?.token ?? '' };
-  };
-  return { env, directory, objects, yumi, mail, pushed, call, signIn, YUMI: `yumi.${DOMAIN}` };
-}
+const deployment = (more = {}) => deploymentOf(issuer, more);
 
 test('each fleet has its own allowlist: the legacy one starts with the deployment\'s, and nobody else\'s admits anybody', async () => {
   const d = await deployment();
@@ -270,17 +178,49 @@ test('the push relay is told which fleet a notification is for, on a coordinator
   assert.equal('scope' in single[0], false);
 });
 
-test('the decision model: one fleet spending the deployment\'s ceiling leaves the next fleet refused for the ceiling, not its own budget', async () => {
+test('isolation 6: a relay that has refused one fleet\'s scope for the hour still delivers the next fleet\'s', async () => {
+  // A relay capping each scope as it caps a whole sender (CONTRACT-T §8.4):
+  // two notifications an hour a scope here. Without the scope, one fleet
+  // spending the hour would silence every fleet on the coordinator.
+  /** @type {Map<string, number>} */
+  const spent = new Map();
+  /** @type {Array<{ scope: string, ok: boolean }>} */
+  const seen = [];
+  const d = await deployment({
+    PUSH: {
+      push: async (/** @type {any} */ body) => {
+        const n = (spent.get(body.scope) ?? 0) + 1;
+        spent.set(body.scope, n);
+        const ok = n <= 2;
+        seen.push({ scope: body.scope, ok });
+        return ok ? { ok: true, sent: body.items.length, dead: [] } : { ok: false, error: { code: 'rate_limited' }, text: 'This scope has spent its hour.' };
+      },
+    },
+  });
+  await d.signIn(LEGACY, 'eli@a.test');
+  await d.signIn(d.YUMI, 'yumi@b.test');
+  const a = /** @type {any} */ (d.objects.get('fleet')).f;
+  const b = /** @type {any} */ (d.objects.get(d.yumi.doName)).f;
+  await a.core.registerDevice({ platform: 'ios', token: 'd4'.repeat(32) });
+  await b.core.registerDevice({ platform: 'ios', token: 'e5'.repeat(32) });
+  for (let i = 0; i < 3; i++) await a.core.testPush();
+  const delivered = await b.core.testPush();
+  assert.equal(delivered.ok, true, JSON.stringify(delivered));
+  assert.deepEqual(seen.map((x) => [x.scope === b.tenant.id ? 'b' : x.scope === a.tenant.id ? 'a' : '?', x.ok]), [['a', true], ['a', true], ['a', false], ['b', true]]);
+});
+
+test('the decision model decides for the legacy fleet alone, up to its day, and a fleet of its own is never asked', async () => {
   const state0 = maskPane(readFileSync(new URL('./fixtures/claude-2.1.234-trust.txt', import.meta.url), 'utf8'));
   const each = estimateNeurons(new TextEncoder().encode(state0).length);
   // Room for three decisions a day, across every fleet, and for each fleet.
   const ceiling = String(Math.floor(each * 3.5));
   // No usage in the answer, so every call stays charged at its estimate.
   const answer = { answers: { asked: { type: 'noul', noul: 0.94 }, kind: { type: 'choice', choice: 'trust', confidence: 0.81 } } };
+  let runs = 0;
   const d = await deployment({
     FLEETWRIGHT_DECIDE: '1',
     DECIDE_NEURONS_PER_DAY: ceiling,
-    AI: { run: async () => answer },
+    AI: { run: async () => (runs++, answer) },
     DECIDE_RATE_LIMIT: { limit: async () => ({ success: true }) },
   });
   await d.signIn(LEGACY, 'eli@a.test');
@@ -302,9 +242,14 @@ test('the decision model: one fleet spending the deployment\'s ceiling leaves th
   const b = asker(object(d.yumi.doName));
   for (let i = 1; i <= 3; i++) assert.equal((await a()).ok, true, `fleet bbb's decision ${i} was refused`);
   assert.equal((await a()).why, 'budget', 'fleet bbb was not stopped at its own day');
+  assert.equal(runs, 3);
+  // FLEETWRIGHT_DECIDE IS THE DEPLOYMENT'S, and in v1 only the legacy
+  // fleet's sessions are decided: a fleet of its own never had the model
+  // read its sessions, whatever the budget has left.
   const first = await b();
-  assert.equal(first.ok, false, 'fleet yumi spent past what the deployment pays for in a day');
-  assert.equal(first.why, 'ceiling');
+  assert.equal(first.ok, false);
+  assert.equal(first.why, 'off');
+  assert.equal(runs, 3, 'the model was asked about a session of a fleet of its own');
   assert.equal(object(d.yumi.doName).core.decideLimits.snapshot().calls, 0, 'yumi\'s own day was charged for a call it was refused');
 });
 
@@ -334,13 +279,18 @@ test('the operator: signed in on ops, sees fleets by counts and times only, and 
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
   assert.deepEqual(listed.body.tenants.map((/** @type {any} */ t) => t.slug), ['bbb', 'yumi']);
   for (const t of listed.body.tenants) {
-    assert.deepEqual(Object.keys(t).sort(), ['createdAt', 'devices', 'hosts', 'lastActivity', 'slug', 'status'], 'the list says more than §4.1 allows');
+    // §4.1's counts and times, and each fleet's standing (decisions 3 and
+    // 4): a deletion scheduled, a deletion asked for, its organizations.
+    assert.deepEqual(Object.keys(t).sort(), ['createdAt', 'deleting', 'deletionRequested', 'devices', 'hosts', 'lastActivity', 'owners', 'slug', 'status'], 'the list says more than §4.1 allows');
   }
   const bbb = listed.body.tenants.find((/** @type {any} */ t) => t.slug === 'bbb');
   assert.equal(bbb.hosts, 0);
   assert.equal(typeof bbb.lastActivity, 'number');
   // Not heard from: cannot tell, never none.
-  assert.equal(listed.body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi').hosts, null);
+  const yumiListed = listed.body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi');
+  assert.deepEqual([yumiListed.hosts, yumiListed.owners], [null, null]);
+  // The legacy fleet's organizations are the setting, and not its to say.
+  assert.deepEqual([bbb.deleting, bbb.deletionRequested, bbb.owners], [null, null, null]);
   const text = JSON.stringify(listed.body);
   for (const secret of ['eli@a.test', d.yumi.id, 'yumi@b.test', d.yumi.doName]) assert.ok(!text.includes(secret), `the list names ${secret}`);
 

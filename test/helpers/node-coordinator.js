@@ -1224,6 +1224,21 @@ export class Coordinator {
       return json(res, 200, { ok: true, moved: false });
     }
 
+    // A fleet's deletion and the GitHub organizations it mints into belong to
+    // a fleet of its own on a coordinator that holds several (fleet-do.js,
+    // lifecycle.js, mint-owners.js). One fleet here, which has no operator
+    // and whose list is the setting: the Worker's single-mode answers.
+    if (p === '/api/tenant/deletion' && req.method === 'GET') return json(res, 200, { ok: true, applies: false });
+    if ((p === '/api/tenant/deletion' || p === '/api/tenant/delete-request') && (req.method === 'POST' || req.method === 'DELETE')) {
+      if (!isAdmin) return json(res, 403, { ok: false, error: { code: 'not_admin' }, text: 'Deleting this fleet is for its admins to ask for, confirm or cancel.' });
+      return json(res, 409, { ok: false, error: { code: 'no_operator' }, text: 'This fleet runs on a coordinator of its own, so it has no operator.' });
+    }
+    if ((p === '/api/github/orgs' && (req.method === 'GET' || req.method === 'POST')) || (p.startsWith('/api/github/orgs/') && req.method === 'DELETE')) {
+      if (!isAdmin) return json(res, 403, { ok: false, error: { code: 'not_admin' }, text: 'The organizations this fleet mints into are for its admins to change.' });
+      if (req.method === 'GET') return json(res, 200, { ok: true, applies: false });
+      return json(res, 409, { ok: false, error: { code: 'legacy_fleet' }, text: 'This fleet’s organizations are FLEETWRIGHT_GITHUB_MINT_OWNERS, set where the coordinator is deployed, and a deploy is what changes them.' });
+    }
+
     // Finishing a provider sign-in, for the person who started it: the
     // Worker's route, from the same core method.
     if (p === '/api/oauth/finish' && req.method === 'POST') {

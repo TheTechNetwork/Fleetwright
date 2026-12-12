@@ -73,6 +73,12 @@ const EXPORTED = {
   // How many things the operator has done to this fleet; each is a row of its
   // own under `opaudit:`, exported for the admins to keep (CONTRACT-T §4.4).
   opauditSeq: true,
+  // Suspended or not, a deletion asked for or scheduled and who confirmed it,
+  // and when the operator made the fleet (lifecycle.js): times and addresses.
+  lifecycle: true,
+  // The GitHub organizations the fleet mints into, who added each and when
+  // (mint-owners.js): names, never the token that proved it, which is not kept.
+  mintOwners: true,
 };
 
 /** Row kinds kept one key each, under a prefix. */

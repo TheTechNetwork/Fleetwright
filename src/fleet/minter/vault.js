@@ -328,6 +328,30 @@ function fleetSealProblem(said, config) {
 }
 
 /**
+ * WHICH FLEET A BOX SAYS IT IS IN, inside what it signs (protocol 29,
+ * sidecar.js #askVault, intent-keys.js): the fleet it pinned. A box that
+ * names one is answered only where that fleet is the one this request was
+ * sent for, so a coordinator holding several fleets cannot send one fleet's
+ * box's request in another's name and read the other's tree for it. A box
+ * that names none is from before, or has no fleet pinned, and is answered as
+ * it always was.
+ *
+ * @param {unknown} said  `fleet` from the box's signed request
+ * @param {VaultConfig} config
+ * @returns {{ ok: true, fleet: string|null } | { ok: false, refusal: ReturnType<typeof refuse> }}
+ */
+function boxFleet(said, config) {
+  if (said === undefined) return { ok: true, fleet: null };
+  if (typeof said !== 'string' || !/^[a-z0-9]{20}$/.test(said)) {
+    return { ok: false, refusal: refuse('bad_params', 'That box names its fleet in a shape a fleet’s id does not take.') };
+  }
+  if (!config.sealFleet || said !== config.sealFleet) {
+    return { ok: false, refusal: refuse('wrong_fleet', 'This box is in another fleet than the one its request was sent for, so it is handed nothing.') };
+  }
+  return { ok: true, fleet: said };
+}
+
+/**
  * What a vault item is, from its name. Null for a name a vault does not keep.
  *
  * @param {string} name
@@ -1495,7 +1519,9 @@ export async function answerVaultBox(ask, config) {
   // them sends none and is never handed one, which it would file under no
   // name (docs/members.md).
   const accepts = Array.isArray(req.accepts) ? [...new Set(req.accepts.map(String))].filter((x) => /^[a-z]{1,24}$/.test(x)).sort().slice(0, 8) : null;
-  const payload = { v: 1, hostKey: jwk, at, reply: String(req.reply), ...(accepts ? { accepts } : {}) };
+  const inFleet = boxFleet(req.fleet, config);
+  if (inFleet.ok === false) return inFleet.refusal;
+  const payload = { v: 1, hostKey: jwk, at, reply: String(req.reply), ...(accepts ? { accepts } : {}), ...(inFleet.fleet ? { fleet: inFleet.fleet } : {}) };
   if (!(await verify(jwk, signature, signingInput('vault-box', payload)))) {
     return refuse('bad_signature', 'That request is not signed by the key it names.');
   }
@@ -1768,7 +1794,9 @@ export async function answerVaultKeys(ask, config) {
     return refuse('bad_params', 'The fleet’s list of who is in it is not in the shape one takes.');
   }
   if (Math.abs(now() - at) > DEPOSIT_MAX_AGE_MS) return refuse('stale', 'That request is more than ten minutes old. The box’s clock is wrong, or it is a replay.');
-  if (!(await verify(jwk, signature, signingInput('vault-keys', { v: 1, hostKey: jwk, at })))) {
+  const inFleet = boxFleet(req.fleet, config);
+  if (inFleet.ok === false) return inFleet.refusal;
+  if (!(await verify(jwk, signature, signingInput('vault-keys', { v: 1, hostKey: jwk, at, ...(inFleet.fleet ? { fleet: inFleet.fleet } : {}) })))) {
     return refuse('bad_signature', 'That request is not signed by the key it names.');
   }
   /** @type {{ privateJwk: any, publicJwk: any }} */

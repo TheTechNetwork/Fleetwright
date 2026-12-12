@@ -156,8 +156,10 @@ test('tenant mode: a new fleet reaches its own object, never the legacy one, and
 test('an address that names no fleet reaches no object, and is told the same 404 whatever the reason', async () => {
   const { FLEET, reached } = fleets();
   const { tenants, TENANTS, asked } = await directoryOf(TENANT_MODE);
+  // Deleted: its name is nobody's again. A SUSPENDED fleet is not on this
+  // list: it reaches its object, which says so (test/lifecycle.test.js).
   await tenants.create('gone', 'owner@example.com');
-  await tenants.setStatus('gone', 'suspended');
+  await tenants.setStatus('gone', 'deleted');
   const env = { ...SIGNIN, ...TENANT_MODE, FLEET, TENANTS };
   let n = 0;
   /** @type {Set<string>} */

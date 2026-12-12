@@ -18,8 +18,8 @@
 //
 // NO ROUTE REACHES THIS OBJECT. The Worker never forwards a request here; it
 // asks over the stub, on paths that exist only between the two. Making a fleet
-// is the operator's, from a control plane that is not built yet (Round D);
-// until then `create` is called by tests. The operator's list of fleets
+// is the operator's, from `ops.<domain>` (worker/src/ops.js, POST
+// /ops/tenants), which asks `create` here. The operator's list of fleets
 // (worker/src/ops.js) is read from here, and only from here: counts and
 // times each fleet's object reports, never anything from inside a fleet.
 // And the decision model's spend for every fleet together is summed here, so
@@ -64,6 +64,35 @@ const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 1
 
 /** A count a fleet reports, or null for anything that is not one. @param {unknown} n */
 const count = (n) => (Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0 ? /** @type {number} */ (n) : null);
+
+/** The most addresses, or organizations, one fleet's report is kept with. */
+const MAX_REPORTED = 64;
+
+/** Addresses a fleet reports, lower case, at most MAX_REPORTED. @param {unknown} list */
+const addresses = (list) => (Array.isArray(list) ? list : [])
+  .map((e) => String(e ?? '').trim().toLowerCase())
+  .filter((e) => /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(e))
+  .slice(0, MAX_REPORTED);
+
+/**
+ * What a fleet says of its standing, for the operator's list (CONTRACT-T
+ * §4.1, decisions 3 and 4): a deletion scheduled and the admins who confirmed
+ * it, an admin asking for one, and the GitHub organizations it mints into.
+ * Each checked as if a stranger wrote it; anything else is dropped.
+ *
+ * @param {any} seen
+ */
+function standing(seen) {
+  const purgeAt = count(seen?.deleting?.purgeAt);
+  const asked = count(seen?.deletionRequested?.at);
+  return {
+    deleting: purgeAt ? { purgeAt, confirmedBy: addresses(seen.deleting.confirmedBy) } : null,
+    deletionRequested: asked ? { at: asked } : null,
+    owners: Array.isArray(seen?.owners)
+      ? seen.owners.map(String).filter((/** @type {string} */ o) => /^[a-z0-9](?:-?[a-z0-9]){0,38}$/.test(o)).slice(0, MAX_REPORTED)
+      : null,
+  };
+}
 
 export class Tenants {
   /**
@@ -164,7 +193,13 @@ export class Tenants {
    * its first admin) and nothing from inside the fleet: what is not here is
    * what the operator may not know without the fleet's say.
    *
-   * @returns {Promise<Array<{ slug: string, status: string, createdAt: number, lastActivity: number|null, hosts: number|null, devices: number|null }>>}
+   * And what each fleet said of its standing (`standing`): a deletion
+   * scheduled and who confirmed it, an admin asking for one, and the GitHub
+   * organizations it mints into, which the operator may see and not set.
+   * Null for each until the fleet has said, which is unknown and never none.
+   *
+   * @returns {Promise<Array<{ slug: string, status: string, createdAt: number, lastActivity: number|null, hosts: number|null, devices: number|null,
+   *   deleting: { purgeAt: number, confirmedBy: string[] }|null, deletionRequested: { at: number }|null, owners: string[]|null }>>}
    */
   async list() {
     const rows = /** @type {Map<string, TenantRow>} */ (await this.state.storage.list({ prefix: ROW }));
@@ -182,20 +217,22 @@ export class Tenants {
         lastActivity: count(s?.at),
         hosts: count(s?.hosts),
         devices: count(s?.devices),
+        ...standing(s),
       });
     }
     return out.sort((a, b) => a.slug.localeCompare(b.slug));
   }
 
   /**
-   * A fleet's object saying how many machines and phones it has. Only counts
-   * are kept, whatever else arrives; a slug with no row is nobody's.
+   * A fleet's object saying how many machines and phones it has, and its
+   * standing (`standing`). Only those are kept, whatever else arrives; a slug
+   * with no row is nobody's.
    *
    * @param {string} slug @param {{ hosts?: unknown, devices?: unknown }} seen
    */
   async seen(slug, seen) {
     if (!(await this.get(slug))) return { ok: false, code: 'unknown', text: `There is no fleet "${slug}".` };
-    await this.state.storage.put(SEEN + slug, { at: Date.now(), hosts: count(seen?.hosts), devices: count(seen?.devices) });
+    await this.state.storage.put(SEEN + slug, { at: Date.now(), hosts: count(seen?.hosts), devices: count(seen?.devices), ...standing(seen) });
     return { ok: true };
   }
 

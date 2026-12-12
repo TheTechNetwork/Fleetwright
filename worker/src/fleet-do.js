@@ -48,6 +48,9 @@ import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
 import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_SWEEP, auditKey, auditSweep, readOperatorHeader } from '../../src/fleet/coordinator/operator.js';
 import { askDirectory } from './tenants-do.js';
 import { exportRows, TENANT_SELF } from '../../src/fleet/coordinator/tenant-export.js';
+import { Lifecycle, deletionNotice, SUSPENDED_TEXT, SUSPENDED_RETRY_AFTER_S, DELETED_TEXT } from '../../src/fleet/coordinator/lifecycle.js';
+import { proveOrgOwner, orgName, ORG_TEXT, MAX_MIRRORED_ORGS } from '../../src/fleet/coordinator/mint-owners.js';
+import { FORGET_FLEET_PROTOCOL } from '../../src/fleet/protocol/intents.js';
 import * as Sentry from '@sentry/cloudflare';
 import { tagFleet } from './sentry.js';
 
@@ -181,6 +184,16 @@ export class Fleet {
     this.signedMove = null;
     // Whether it has said which of two disagreeing allowlists it reads (#adopt).
     this.saidWhichSettings = false;
+    // THIS FLEET'S STANDING ON A COORDINATOR THAT HOLDS SEVERAL (lifecycle.js):
+    // suspended or not, a deletion an admin asked for, one the operator
+    // scheduled, and when the operator made it. One row, `lifecycle`.
+    this.lifecycle = new Lifecycle();
+    // THE GITHUB ORGANIZATIONS THIS FLEET MINTS INTO, as the minter last took
+    // them from its admins (mint-owners.js): `{ org: { by, at } }`, a copy kept
+    // for the admins' list and the operator's. The minter's list is the one
+    // that decides. One row, `mintOwners`.
+    /** @type {Record<string, { by: string, at: number }>} */
+    this.mintOwners = {};
     const logger = {
       info: (/** @type {any[]} */ ...a) => console.log(...a),
       warn: (/** @type {any[]} */ ...a) => console.warn(...a),
@@ -326,6 +339,11 @@ export class Fleet {
           ? { pick: (/** @type {{ state: string, questions: Record<string, any> }} */ q) => this.#askModel({ model: DECIDE_MODEL_FIELD, state: q.state, questions: q.questions }) }
           : null,
     });
+    // THE DECISION MODEL, as the deployment configured it, kept so #adopt can
+    // take it away from every fleet but the legacy one (CONTRACT-T §3.3):
+    // FLEETWRIGHT_DECIDE is the deployment's switch, and its day's budget is
+    // what Eli pays for, so in v1 only his fleet's sessions are decided.
+    this.decideConfigured = { decide: this.core.decide, router: this.core.router };
     // THE MOVE, for `relocate` (core.js #relocating): this object alone
     // knows which fleet it is, who came by which address, and how to ask the
     // minter.
@@ -470,6 +488,17 @@ export class Fleet {
     // messages, and every socket that is still open comes back with the host id
     // we attached to it.
     this.state.blockConcurrencyWhile(async () => {
+      // A DELETED FLEET'S OBJECT KEEPS ITS TOMBSTONE AND NOTHING ELSE
+      // (#purge): it is that, and reads nothing back, so nothing it would
+      // write on the way (its settings, its rows) comes back after
+      // storage.deleteAll().
+      const self = /** @type {any} */ (await this.state.storage.get(TENANT_SELF));
+      if (self?.status === 'deleted') {
+        this.tenant = self;
+        return;
+      }
+      this.lifecycle.restore(await this.state.storage.get('lifecycle'));
+      this.#restoreMintOwners(await this.state.storage.get('mintOwners'));
       this.core.hostIds.restore(/** @type {any[]} */ ((await this.state.storage.get('hostIds')) || []));
       this.core.clients.restore(/** @type {any[]} */ ((await this.state.storage.get('clients')) || []));
       // Which first-admin setting has already made somebody admin, so one left
@@ -654,6 +683,12 @@ export class Fleet {
     // as the push scope is (#scope): with tenant mode switched off again this
     // is the deployment's one fleet, which signs as it did before 27.
     this.core.fleetId = mode ? tenant.id : null;
+    // THE DECISION MODEL FOR THE LEGACY FLEET ALONE, in tenant mode (v1): the
+    // deployment's switch and budget are Eli's, and a fleet of its own did not
+    // ask for a model to read its sessions. Single mode keeps what it had.
+    const decides = !mode || mode.legacy?.slug === tenant.slug;
+    this.core.decide = decides ? this.decideConfigured.decide : null;
+    this.core.router = decides ? this.decideConfigured.router : null;
     if (mode) this.core.settings.adopt({ slug: tenant.slug, legacy: mode.legacy?.slug === tenant.slug, now: Date.now() });
     // ITS SIGN-INS THROUGH THE AUTH HOST, when the deployment names one and
     // holds several fleets (CONTRACT-T §3.6): every provider's redirect is
@@ -705,12 +740,22 @@ export class Fleet {
    * the directory and never from here. Counts and a time only. Not awaited:
    * a directory that cannot be told costs a stale count, never the request.
    */
-  #reportSeen() {
-    if (!this.tenant || !tenantMode(this.env) || !this.env.TENANTS) return;
+  #reportSeen(force = false) {
+    if (!this.tenant || this.tenant.status === 'deleted' || !tenantMode(this.env) || !this.env.TENANTS) return;
     const now = Date.now();
-    if (now - this.seenReportedAt < SEEN_EVERY_MS) return;
+    if (!force && now - this.seenReportedAt < SEEN_EVERY_MS) return;
     this.seenReportedAt = now;
-    const report = askDirectory(this.env, 'seen', { slug: this.tenant.slug, hosts: this.core.hostIds.list().length, devices: this.core.devices.size })
+    // AND WHAT THE OPERATOR'S LIST SHOWS OF ITS STANDING, said again the
+    // moment it changes (`force`): a deletion scheduled and who confirmed it,
+    // an admin asking for one, and the organizations it mints into, which the
+    // operator may see and not set (decision 4).
+    const report = askDirectory(this.env, 'seen', {
+      slug: this.tenant.slug,
+      hosts: this.core.hostIds.list().length,
+      devices: this.core.devices.size,
+      ...this.lifecycle.seen(),
+      owners: this.#legacy() ? null : Object.keys(this.mintOwners).sort(),
+    })
       .catch((/** @type {any} */ e) => console.warn(`fleet: could not tell the directory this fleet's counts: ${e?.message || e}`));
     this.state.waitUntil?.(report);
   }
@@ -838,6 +883,165 @@ export class Fleet {
     }
   }
 
+  /** Whether this is the legacy fleet, on a coordinator that holds several. */
+  #legacy() {
+    const mode = tenantMode(this.env);
+    return Boolean(mode?.legacy && this.tenant && this.tenant.slug === mode.legacy.slug);
+  }
+
+  /**
+   * Whether this fleet has an operator who may make, suspend and delete it,
+   * and a list of organizations of its own: a fleet of its own on a
+   * coordinator that holds several. Not single mode, which has no operator,
+   * and not the legacy fleet, whose list is the setting and which is not
+   * deleted from here.
+   */
+  #ownFleet() {
+    return Boolean(tenantMode(this.env) && this.tenant && !this.#legacy());
+  }
+
+  /** @param {unknown} kept */
+  #restoreMintOwners(kept) {
+    /** @type {Record<string, { by: string, at: number }>} */
+    const out = {};
+    const orgs = /** @type {any} */ (kept)?.orgs;
+    if (orgs && typeof orgs === 'object') {
+      for (const [org, v] of Object.entries(orgs).slice(0, MAX_MIRRORED_ORGS)) {
+        if (orgName(org) === org && typeof v?.by === 'string' && Number.isSafeInteger(v?.at)) out[org] = { by: v.by, at: v.at };
+      }
+    }
+    this.mintOwners = out;
+  }
+
+  /** Write this fleet's standing (lifecycle.js). */
+  async #saveLifecycle() {
+    await this.state.storage.put('lifecycle', this.lifecycle.serialise());
+  }
+
+  /**
+   * The answer a suspended fleet gives everything but its operator: one
+   * sentence, and when to ask again, so a machine backs off rather than
+   * reconnecting every few seconds.
+   */
+  #suspendedAnswer() {
+    return new Response(JSON.stringify({ ok: false, error: { code: 'suspended' }, text: SUSPENDED_TEXT }), {
+      status: 503,
+      headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'retry-after': String(SUSPENDED_RETRY_AFTER_S) },
+    });
+  }
+
+  /** And a deleted one's, from its tombstone. Never adopted again (#knowTenant). */
+  #deletedAnswer() {
+    return json({ ok: false, error: { code: 'deleted' }, text: DELETED_TEXT }, 410);
+  }
+
+  /** Every host's socket closed, with why. @param {number} code @param {string} why */
+  #closeAllHosts(code, why) {
+    for (const socket of this.state.getWebSockets()) {
+      try {
+        socket.close(code, why);
+      } catch {
+        // already gone
+      }
+    }
+  }
+
+  /**
+   * The alarm, armed within the slow pass's time if it is not already, so a
+   * deletion scheduled on a fleet with no machine connected is still told
+   * each day and still happens.
+   */
+  async #armSoon() {
+    if (typeof this.state.storage.getAlarm !== 'function') return;
+    const next = await this.state.storage.getAlarm();
+    const soon = Date.now() + CLAUDE_CHECK_MS;
+    if (next == null || next > soon) await this.state.storage.setAlarm(soon);
+  }
+
+  /**
+   * Tell every admin something about this fleet's standing, by push, and
+   * write it into the fleet's events, which is how the app shows it too.
+   *
+   * @param {string} event @param {string} title @param {string} body @param {string|null} [actor]
+   */
+  async #tellStanding(event, title, body, actor = null) {
+    this.core.record({ event, actor, text: body });
+    try {
+      return await this.core.tellAdmins({ title, body, event });
+    } catch (e) {
+      console.warn(`fleet: could not tell the admins (${event}): ${/** @type {any} */ (e)?.message || e}`);
+      return 0;
+    }
+  }
+
+  /**
+   * What the alarm owes a fleet whose deletion is scheduled: every admin told
+   * once a day, and, when the date comes with nobody having cancelled, the
+   * fleet deleted (#purge). Run after the next alarm is armed.
+   */
+  async #deletionDue() {
+    if (this.tenant?.status === 'deleted') return;
+    const now = Date.now();
+    const due = this.lifecycle.due(now);
+    if (due === 'purge') {
+      await this.#purge();
+      return;
+    }
+    if (due === 'tell') {
+      this.lifecycle.told(now);
+      await this.#saveLifecycle();
+      const purgeAt = /** @type {NonNullable<typeof this.lifecycle.row.deleting>} */ (this.lifecycle.row.deleting).purgeAt;
+      await this.#tellStanding('fleet.deleting', 'This fleet will be deleted', deletionNotice(purgeAt));
+    }
+  }
+
+  /**
+   * THE FLEET DELETED (CONTRACT-T §6, decision 3), seven days after the
+   * operator scheduled it with no admin having cancelled. In this order:
+   *
+   *   1. every machine still connected that speaks 29 is told `forgetfleet`,
+   *      naming this fleet, so it stops dialling an address that no longer
+   *      answers it; an older one finds that out by itself;
+   *   2. the minter forgets this fleet's organizations, its list and its
+   *      agents' vaults (worker/src/minter.js `/fleet/forget`);
+   *   3. every socket closes, every row goes (storage.deleteAll), and one
+   *      row is put back: the tombstone, `tenant:self` with status
+   *      `deleted`, so a request that still names this fleet is refused and
+   *      the object never becomes this fleet, or another, again;
+   *   4. the directory marks the row deleted, so the name is never given to
+   *      anybody else and the Worker stops routing here within a minute.
+   *
+   * A person's own vault is not this fleet's and is not touched.
+   */
+  async #purge() {
+    const tenant = this.tenant;
+    if (!tenant || tenant.status === 'deleted') return;
+    const told = [];
+    for (const host of this.core.registry.hosts.values()) {
+      const speaks = Number(/** @type {any} */ (host)?.health?.protocol);
+      if (!/** @type {any} */ (host)?.connected || !(speaks >= FORGET_FLEET_PROTOCOL)) continue;
+      told.push(this.core.send(host, { verb: 'forgetfleet', params: { fleet: tenant.id } }, 10_000).catch(() => null));
+    }
+    await Promise.allSettled(told);
+    if (this.env.MINTER) {
+      try {
+        await minterCall(/** @type {any} */ (this.env.MINTER), '/fleet/forget', {}, this.#minterFleet());
+      } catch (e) {
+        console.warn(`fleet: the minter did not forget this fleet: ${/** @type {any} */ (e)?.message || e}`);
+      }
+    }
+    this.#closeAllHosts(1000, 'this fleet was deleted');
+    const tomb = { id: tenant.id, slug: tenant.slug, origin: tenant.origin, since: tenant.since, status: 'deleted', deletedAt: Date.now() };
+    await this.state.storage.deleteAll?.();
+    await this.state.storage.put(TENANT_SELF, tomb);
+    this.tenant = /** @type {any} */ (tomb);
+    await this.state.storage.deleteAlarm?.();
+    if (this.env.TENANTS) {
+      await askDirectory(this.env, 'status', { slug: tenant.slug, status: 'deleted' })
+        .catch((/** @type {any} */ e) => console.warn(`fleet: could not tell the directory this fleet was deleted: ${e?.message || e}`));
+    }
+  }
+
   /**
    * WHO THE WORKER SAYS THIS IS, checked against who this object already is.
    *
@@ -859,6 +1063,10 @@ export class Fleet {
     if (raw === null) return null;
     const told = readFleetHeader(raw);
     if (this.tenant === undefined) this.#adopt((await this.state.storage.get(TENANT_SELF)) ?? null);
+    // A TOMBSTONE IS NEVER ADOPTED AGAIN, whatever the header says: the
+    // directory's row may still be in an isolate's minute-old copy, and a
+    // fresh object here would otherwise become this fleet with none of it.
+    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#deletedAnswer();
     if (!told || (this.tenant && this.tenant.id !== told.id)) {
       const why = !told ? 'a fleet header the Worker could not have written' : `a request for fleet ${told.slug} (${told.id}) reached the object of fleet ${this.tenant?.slug} (${this.tenant?.id})`;
       console.error(`fleet: refused ${why}`);
@@ -909,6 +1117,10 @@ export class Fleet {
     const operator = readOperatorHeader(request.headers.get(OPERATOR_HEADER));
     if (!operator || !this.tenant) return json({ ok: false, error: { code: 'not_found' } }, 404);
     const route = `${request.method} ${url.pathname}`;
+    if (route === 'POST /ops/init') return this.#opsInit(operator.email);
+    if (route === 'POST /ops/status') return this.#opsStatus(operator.email, await readJson(request));
+    if (route === 'POST /ops/delete') return this.#opsDelete(operator.email);
+    if (route === 'DELETE /ops/delete') return this.#opsCancel(operator.email);
     if (route !== 'POST /ops/recovery-admin') {
       await this.#audit({ operator: operator.email, route, target: null, result: 'not_found' });
       return json({ ok: false, error: { code: 'not_found' } }, 404);
@@ -948,6 +1160,238 @@ export class Fleet {
       console.warn(`fleet: could not tell the admins about a recovery admin: ${/** @type {any} */ (e)?.message || e}`);
     }
     return json({ ok: true, named: email, alreadyAdmin: already, adminsTold: told, text });
+  }
+
+  /**
+   * A FLEET JUST MADE BY THE OPERATOR (ops.js, POST /ops/tenants): the Worker's
+   * header has already made this object that fleet (#knowTenant), with the
+   * first admin it was made with. Once, and only once:
+   *
+   *   - the first admin is sent an invitation naming this fleet's own
+   *     address, which is where they sign in, and where only they are made
+   *     admin by being first (CONTRACT-T §6);
+   *   - the minter is told this fleet exists, as an empty list of
+   *     organizations, so its people are told when a Claude sign-in they keep
+   *     ends (D1: the minter checks only fleets it keeps something of).
+   *
+   * @param {string} operator
+   */
+  async #opsInit(operator) {
+    const tenant = /** @type {NonNullable<typeof this.tenant>} */ (this.tenant);
+    if (!tenant.firstAdmin || this.#legacy() || !tenantMode(this.env)) {
+      await this.#audit({ operator, route: 'init', target: null, result: 'not_made_here' });
+      return json({ ok: false, error: { code: 'not_made_here' }, text: 'This fleet was not made by the operator, so there is nobody to invite.' }, 409);
+    }
+    if (!this.lifecycle.found(operator, Date.now())) {
+      await this.#audit({ operator, route: 'init', target: tenant.firstAdmin, result: 'already_made' });
+      return json({ ok: true, invite: { sent: false, why: 'it was sent when the fleet was made' }, minter: null });
+    }
+    await this.#saveLifecycle();
+    const invite = await sendInvite(this.#mailer(), {
+      email: tenant.firstAdmin,
+      fleet: this.core.settings.name(),
+      invitedBy: operator,
+      note: 'You are this fleet’s first admin.',
+      apps: { ios: this.env.FLEETWRIGHT_APP_IOS || null, android: this.env.FLEETWRIGHT_APP_ANDROID || null },
+      // The directory's address for this fleet, never a request's Host.
+      origin: tenant.origin,
+    });
+    /** @type {boolean|null} */
+    let minter = null;
+    if (this.env.MINTER) {
+      try {
+        const r = /** @type {any} */ (await minterCall(/** @type {any} */ (this.env.MINTER), '/owners/set', { owners: [] }, this.#minterFleet()));
+        minter = r?.ok === true;
+        if (!minter) console.warn(`fleet: the minter did not take this fleet: ${r?.error?.code || 'no answer'}`);
+      } catch (e) {
+        minter = false;
+        console.warn(`fleet: could not tell the minter of this fleet: ${/** @type {any} */ (e)?.message || e}`);
+      }
+    }
+    await this.#audit({ operator, route: 'init', target: tenant.firstAdmin, result: invite.sent ? 'invited' : 'not_invited' });
+    this.core.record({ event: 'operator.created', actor: operator, text: `The operator (${operator}) made this fleet, with ${tenant.firstAdmin} as its first admin.` });
+    this.#reportSeen(true);
+    return json({ ok: true, invite: invite.sent ? { sent: true } : { sent: false, why: invite.why }, minter });
+  }
+
+  /**
+   * SUSPENDED, OR NOT, as the operator says (CONTRACT-T §6): from now every
+   * request but the operator's is answered 503, every machine's socket is
+   * closed and the next connect refused, and nothing kept here is touched.
+   * The admins' phones are told either way.
+   *
+   * @param {string} operator @param {any} body
+   */
+  async #opsStatus(operator, body) {
+    const status = body?.status;
+    if (status !== 'active' && status !== 'suspended') {
+      await this.#audit({ operator, route: 'status', target: null, result: 'bad_params' });
+      return json({ ok: false, error: { code: 'bad_params' }, text: 'A fleet is active or suspended.' }, 400);
+    }
+    const reason = typeof body?.reason === 'string' ? body.reason : null;
+    const changed = this.lifecycle.setStatus(status, reason, Date.now());
+    if (changed) await this.#saveLifecycle();
+    await this.#audit({ operator, route: status === 'suspended' ? 'suspend' : 'unsuspend', target: reason ? reason.slice(0, 200) : null, result: changed ? 'done' : 'already' });
+    if (changed && status === 'suspended') this.#closeAllHosts(1013, 'this fleet is suspended');
+    if (changed) {
+      await this.#tellStanding(
+        status === 'suspended' ? 'fleet.suspended' : 'fleet.unsuspended',
+        status === 'suspended' ? 'This fleet is suspended' : 'This fleet is no longer suspended',
+        status === 'suspended'
+          ? `The operator (${operator}) suspended this fleet${reason ? `: ${reason.slice(0, 200)}` : ''}. Nothing in it is deleted.`
+          : `The operator (${operator}) lifted this fleet's suspension.`,
+        operator,
+      );
+    }
+    return json({ ok: true, status: this.lifecycle.row.status, changed });
+  }
+
+  /**
+   * A DELETION SCHEDULED BY THE OPERATOR (decision 3), with or without an
+   * admin having asked: seven days from now, every admin told today and each
+   * day after, and any admin may cancel it until then. The fleet works as
+   * before meanwhile. Scheduled again, the date does not move.
+   *
+   * @param {string} operator
+   */
+  async #opsDelete(operator) {
+    if (!this.#ownFleet()) {
+      await this.#audit({ operator, route: 'delete', target: null, result: 'legacy_fleet' });
+      return json({ ok: false, error: { code: 'legacy_fleet' }, text: 'This is the fleet the coordinator was made for, and it is not deleted from here.' }, 409);
+    }
+    const already = this.lifecycle.row.deleting !== null;
+    const now = Date.now();
+    const deleting = this.lifecycle.schedule(operator, now);
+    if (!already) deleting.toldAt = now;
+    await this.#saveLifecycle();
+    await this.#audit({ operator, route: 'delete', target: new Date(deleting.purgeAt).toISOString(), result: already ? 'already' : 'scheduled' });
+    if (!already) await this.#tellStanding('fleet.deleting', 'This fleet will be deleted', deletionNotice(deleting.purgeAt), operator);
+    await this.#armSoon();
+    this.#reportSeen(true);
+    return json({ ok: true, purgeAt: deleting.purgeAt, text: deletionNotice(deleting.purgeAt) });
+  }
+
+  /** The operator cancelling a deletion it scheduled. @param {string} operator */
+  async #opsCancel(operator) {
+    const was = this.lifecycle.cancel();
+    if (was) await this.#saveLifecycle();
+    await this.#audit({ operator, route: 'cancel-delete', target: null, result: was ? 'cancelled' : 'none' });
+    if (was) await this.#tellStanding('fleet.deletion-cancelled', 'This fleet will not be deleted', `The operator (${operator}) cancelled this fleet's deletion.`, operator);
+    this.#reportSeen(true);
+    return json({ ok: true, cancelled: was });
+  }
+
+  /**
+   * THE ADMINS' SIDE OF A FLEET'S DELETION (decision 3). Any member reads
+   * whether one is asked for or scheduled; an admin asks for one, confirms
+   * one, which records consent and nothing else, or cancels one, at any
+   * time. In single mode, and for the legacy fleet, none of it applies.
+   *
+   * @param {Request} request @param {URL} url @param {{ email?: string|null, admin?: boolean }|null} client
+   * @returns {Promise<Response|null>}
+   */
+  async #deletionRoute(request, url, client) {
+    const asking = url.pathname === '/api/tenant/delete-request';
+    if (url.pathname !== '/api/tenant/deletion' && !asking) return null;
+    if (!asking && request.method === 'GET') {
+      if (!this.#ownFleet()) return json({ ok: true, applies: false });
+      return json({ ok: true, applies: true, ...this.lifecycle.view() });
+    }
+    if (!['POST', 'DELETE'].includes(request.method)) return null;
+    if (!client?.admin) return json({ ok: false, error: { code: 'not_admin' }, text: 'Deleting this fleet is for its admins to ask for, confirm or cancel.' }, 403);
+    if (!tenantMode(this.env)) return json({ ok: false, error: { code: 'no_operator' }, text: 'This fleet runs on a coordinator of its own, so it has no operator.' }, 409);
+    if (!this.#ownFleet()) return json({ ok: false, error: { code: 'legacy_fleet' }, text: 'This is the fleet the coordinator was made for, and it is not deleted from here.' }, 409);
+    const who = String(client.email || '').toLowerCase();
+    const now = Date.now();
+    if (asking) {
+      const ask = request.method === 'POST';
+      this.lifecycle.request(ask ? who : null, now);
+      await this.#saveLifecycle();
+      this.core.record({ event: ask ? 'fleet.deletion-requested' : 'fleet.deletion-request-withdrawn', actor: who, text: ask ? `${who} asked the operator to delete this fleet.` : `${who} withdrew the request to delete this fleet.` });
+      this.#reportSeen(true);
+      return json({ ok: true, applies: true, ...this.lifecycle.view() });
+    }
+    if (request.method === 'POST') {
+      if (!this.lifecycle.confirm(who, now)) return json({ ok: false, error: { code: 'not_scheduled' }, text: 'No deletion is scheduled for this fleet.' }, 409);
+      await this.#saveLifecycle();
+      this.core.record({ event: 'fleet.deletion-confirmed', actor: who, text: `${who} confirmed this fleet's deletion.` });
+      this.#reportSeen(true);
+      return json({ ok: true, applies: true, ...this.lifecycle.view() });
+    }
+    const was = this.lifecycle.cancel();
+    if (was) {
+      await this.#saveLifecycle();
+      await this.#tellStanding('fleet.deletion-cancelled', 'This fleet will not be deleted', `${who} cancelled this fleet's deletion.`, who);
+    }
+    this.#reportSeen(true);
+    return json({ ok: true, applies: true, cancelled: was, ...this.lifecycle.view() });
+  }
+
+  /**
+   * THE GITHUB ORGANIZATIONS THIS FLEET MINTS INTO (decision 4,
+   * mint-owners.js), for its admins: read, added after a fresh GitHub sign-in
+   * proves the admin owns it, removed by any admin. The legacy fleet's, and a
+   * fleet's in single mode, are the setting, and read as not applying.
+   *
+   * @param {Request} request @param {URL} url @param {{ email?: string|null, admin?: boolean }|null} client
+   * @returns {Promise<Response|null>}
+   */
+  async #orgsRoute(request, url, client) {
+    const one = url.pathname.startsWith('/api/github/orgs/');
+    if (url.pathname !== '/api/github/orgs' && !one) return null;
+    const method = request.method;
+    if (one ? method !== 'DELETE' : method !== 'GET' && method !== 'POST') return null;
+    if (!client?.admin) return json({ ok: false, error: { code: 'not_admin' }, text: ORG_TEXT.notAdmin }, 403);
+    const list = () => Object.entries(this.mintOwners).map(([org, v]) => ({ org, addedBy: v.by, addedAt: v.at })).sort((a, b) => a.org.localeCompare(b.org));
+    if (method === 'GET') return json(this.#ownFleet() ? { ok: true, applies: true, orgs: list() } : { ok: true, applies: false });
+    const who = String(client.email || '').toLowerCase();
+    /** @param {string} text */
+    const said = (text) => this.core.record({ event: 'github.orgs', actor: who, text });
+    if (!this.#ownFleet()) return json({ ok: false, error: { code: 'legacy_fleet' }, text: ORG_TEXT.legacy }, 409);
+    if (!this.env.MINTER) return json({ ok: false, error: { code: 'no_minter' }, text: 'This fleet has no minting Worker to keep its organizations.' }, 503);
+    if (method === 'POST') {
+      const body = await readJson(request);
+      const proof = await proveOrgOwner({
+        org: body?.org,
+        code: body?.code,
+        verifier: body?.verifier,
+        redirectUri: body?.redirectUri,
+        clientId: this.core.githubApp?.clientId,
+        clientSecret: this.core.githubApp?.clientSecret,
+      });
+      if (proof.ok === false) {
+        said(`${who} could not add ${orgName(body?.org) ?? 'an organization'}: ${proof.text}`);
+        return json({ ok: false, error: proof.error, text: proof.text }, proof.status);
+      }
+      /** @type {any} */
+      const r = await minterCall(/** @type {any} */ (this.env.MINTER), '/owners/add', { org: proof.org }, this.#minterFleet()).catch(() => null);
+      if (!r?.ok) {
+        said(`${who} could not add ${proof.org}: the minter said ${r?.error?.code || 'nothing'}.`);
+        return json({ ok: false, error: { code: String(r?.error?.code || 'minter_unreachable') }, text: String(r?.text || 'The minting Worker did not answer, so nothing was added.') }, 502);
+      }
+      if (!this.mintOwners[proof.org] && Object.keys(this.mintOwners).length < MAX_MIRRORED_ORGS) this.mintOwners[proof.org] = { by: who, at: Date.now() };
+      await this.state.storage.put('mintOwners', { orgs: this.mintOwners });
+      said(`${who} added ${proof.org}, as GitHub's ${proof.login}, an owner of it. This fleet's runners may be minted tokens there.`);
+      this.#reportSeen(true);
+      return json({ ok: true, applies: true, orgs: list(), text: `This fleet mints into ${proof.org} now.` });
+    }
+    let raw = '';
+    try {
+      raw = decodeURIComponent(url.pathname.slice('/api/github/orgs/'.length));
+    } catch {
+      raw = '';
+    }
+    const org = orgName(raw);
+    if (!org) return json({ ok: false, error: { code: 'bad_org' }, text: ORG_TEXT.badOrg }, 400);
+    /** @type {any} */
+    const r = await minterCall(/** @type {any} */ (this.env.MINTER), '/owners/remove', { org }, this.#minterFleet()).catch(() => null);
+    if (!r?.ok) return json({ ok: false, error: { code: String(r?.error?.code || 'minter_unreachable') }, text: String(r?.text || 'The minting Worker did not answer, so nothing was removed.') }, 502);
+    const had = Object.hasOwn(this.mintOwners, org);
+    delete this.mintOwners[org];
+    await this.state.storage.put('mintOwners', { orgs: this.mintOwners });
+    said(`${who} removed ${org}. This fleet's runners are minted no tokens there now.`);
+    this.#reportSeen(true);
+    return json({ ok: true, applies: true, orgs: list(), changed: had || r.changed === true, text: `This fleet no longer mints into ${org}.` });
   }
 
   /**
@@ -1079,6 +1523,7 @@ export class Fleet {
   /** @param {Request} request */
   async fetch(request) {
     const url = new URL(request.url);
+    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#deletedAnswer();
     const wrongFleet = await this.#knowTenant(request);
     if (wrongFleet) return wrongFleet;
     this.#reportSeen();
@@ -1089,6 +1534,11 @@ export class Fleet {
     // routes make (ops.js). Nothing else is answered for a request that
     // carries it.
     if (request.headers.has(OPERATOR_HEADER)) return this.#operator(request, url);
+
+    // SUSPENDED, by the operator: everything else answered 503 with the one
+    // sentence, a machine's connect included, and nothing kept here is
+    // touched (lifecycle.js). Lifted by the operator, from the line above.
+    if (this.lifecycle.suspended) return this.#suspendedAnswer();
 
     // THE PUSH RELAY'S TWO PAGES, public and first: the relay's owner reads
     // this coordinator's key from one, and the relay its challenge's answer
@@ -1522,6 +1972,14 @@ export class Fleet {
       const fleet = this.tenant ? { id: this.tenant.id, slug: this.tenant.slug, origin: this.tenant.origin } : null;
       return json({ ok: true, fleet, exportedAt: new Date().toISOString(), rows, withheld });
     }
+
+    // THIS FLEET'S DELETION, as its admins see and answer it (decision 3).
+    const deletion = await this.#deletionRoute(request, url, client);
+    if (deletion) return deletion;
+
+    // THE GITHUB ORGANIZATIONS IT MINTS INTO, set by its admins (decision 4).
+    const orgs = await this.#orgsRoute(request, url, client);
+    if (orgs) return orgs;
 
     // The destructive routes, checked BEFORE any of them run.
     //
@@ -2527,6 +2985,17 @@ export class Fleet {
     // the cost is four log lines a minute per fleet.
     console.log(`fleet: frame from ${hostId || 'UNTAGGED-SOCKET'}: ${String(message).slice(0, 80)}`);
     if (!hostId) return;
+    // A SOCKET THAT OUTLIVED A SUSPENSION OR A DELETION is closed when it
+    // next speaks: both closed every socket, and this is the one that was
+    // mid-close or came back from hibernation.
+    if (this.lifecycle.suspended || /** @type {any} */ (this.tenant)?.status === 'deleted') {
+      try {
+        socket.close(this.lifecycle.suspended ? 1013 : 1000, this.lifecycle.suspended ? 'this fleet is suspended' : 'this fleet was deleted');
+      } catch {
+        // already gone
+      }
+      return;
+    }
     // WEIGHED BEFORE IT IS PARSED (HOST_FRAME_MAX says why each number). A
     // string by its length, which for the ASCII JSON a sidecar writes is its
     // bytes and is never more than them. Dropped with a line, not closed: a
@@ -2641,6 +3110,9 @@ export class Fleet {
    * alarm is far too coarse to poll on.
    */
   async alarm() {
+    // A DELETED FLEET'S OBJECT HAS NOTHING LEFT TO DO, and its alarm was
+    // deleted with everything else (#purge); one already in flight ends here.
+    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return;
     // Temporary machines a deploy or an eviction dropped without a close
     // (core.js retireStranded): first, and on every pass. Its clock of when
     // each went missing lives in memory, so in a fleet with no socket left an
@@ -2660,6 +3132,7 @@ export class Fleet {
       await this.#checkClaude();
       await this.registrar?.attempt('alarm');
       await this.#remindMoving();
+      await this.#deletionDue();
       return;
     }
     for (const host of this.core.registry.schedulable()) {
@@ -2682,6 +3155,9 @@ export class Fleet {
     // two weeks before it retires (#remindMoving); after the next alarm is
     // armed, so it cannot hold up the health pings.
     await this.#remindMoving();
+    // A DELETION SCHEDULED: the admins told once a day, and the fleet
+    // deleted when its day comes (#deletionDue). Last, after everything else.
+    await this.#deletionDue();
   }
 
   /**

@@ -223,19 +223,19 @@ async function minter(extra = {}) {
     return r;
   };
 
-  /** A box asking, signed with its key, with who is in the fleet beside it when `members` is given. @param {{ publicJwk: any, privateJwk: any }} keys @param {{ at?: number, tamper?: boolean, members?: unknown, accepts?: string[], fleet?: object }} [o] */
+  /** A box asking, signed with its key, with who is in the fleet beside it when `members` is given, and naming the fleet it pinned when `inFleet` is. @param {{ publicJwk: any, privateJwk: any }} keys @param {{ at?: number, tamper?: boolean, members?: unknown, accepts?: string[], fleet?: object, inFleet?: string }} [o] */
   const box = async (keys, o = {}) => {
     const reply = await newSealKey();
-    const request = { v: 1, hostKey: { kty: 'EC', crv: 'P-256', x: keys.publicJwk.x, y: keys.publicJwk.y }, at: o.at ?? Date.now(), reply: reply.publicKey, ...(o.accepts ? { accepts: o.accepts } : {}) };
+    const request = { v: 1, hostKey: { kty: 'EC', crv: 'P-256', x: keys.publicJwk.x, y: keys.publicJwk.y }, at: o.at ?? Date.now(), reply: reply.publicKey, ...(o.accepts ? { accepts: o.accepts } : {}), ...(o.inFleet ? { fleet: o.inFleet } : {}) };
     const signature = await sign(keys.privateJwk, signingInput('vault-box', o.tamper ? { ...request, at: request.at + 1 } : request));
     const r = await call('/vault/box', { request, signature, ...('members' in o ? { members: o.members } : {}) }, o.fleet);
     if (r.ok) r.answer = await open({ privateKey: reply.privateKey, publicKey: reply.publicKey, aad: VAULT_BOX_AAD, sealed: r.sealed });
     return r;
   };
 
-  /** A box asking for the fleet's device keys, signed with its key, with who is in the fleet beside it. @param {{ publicJwk: any, privateJwk: any }} keys @param {{ members?: unknown, tamper?: boolean, fleet?: object }} [o] */
+  /** A box asking for the fleet's device keys, signed with its key, with who is in the fleet beside it, and naming its fleet when `inFleet` is. @param {{ publicJwk: any, privateJwk: any }} keys @param {{ members?: unknown, tamper?: boolean, fleet?: object, inFleet?: string }} [o] */
   const keysFor = async (keys, o = {}) => {
-    const request = { v: 1, hostKey: { kty: 'EC', crv: 'P-256', x: keys.publicJwk.x, y: keys.publicJwk.y }, at: Date.now() };
+    const request = { v: 1, hostKey: { kty: 'EC', crv: 'P-256', x: keys.publicJwk.x, y: keys.publicJwk.y }, at: Date.now(), ...(o.inFleet ? { fleet: o.inFleet } : {}) };
     const signature = await sign(keys.privateJwk, signingInput('vault-keys', o.tamper ? { ...request, at: request.at + 1 } : request));
     return call('/vault/keys', { request, signature, members: o.members ?? [ELI] }, o.fleet);
   };
@@ -4253,4 +4253,27 @@ test('a fleet the minter keeps nothing of is not asked after, and no number of f
   const turned = await m.send('/claude/check', { members: [] }, last);
   assert.match(turned.text, new RegExp(`for ${CLAUDE_CHECKS_PER_WINDOW} fleets in the last ten minutes`));
   assert.equal(m.rows.has(`claude-checked:${last.id}`), false);
+});
+
+test('a box that names its fleet is answered only for that fleet, and one that names none as before (protocol 29)', async (t) => {
+  const { m, as } = await twoFleets(t);
+  const office = await generateKeyPair();
+  assert.equal((await as(ELI, { op: 'put', name: 'secret:NPM_TOKEN', value: 'npm_abc' })).ok, true);
+  assert.equal((await as(ELI, { op: 'grant', hostKey: office.publicJwk, label: 'office-box' })).ok, true);
+  // In bbb, naming bbb: answered, with or without bbb's header, once the
+  // legacy fleet's id is known.
+  for (const named of [BBB, null]) {
+    const r = await m.box(office, { inFleet: BBB.id, members: [ELI], fleet: /** @type {any} */ (named) });
+    assert.equal(r.ok, true, `${named ? 'bbb' : 'no header'}: ${r.text}`);
+    assert.equal(r.answer.accounts[0]?.items[0]?.value, 'npm_abc');
+    assert.equal((await m.keys(office, { inFleet: BBB.id, fleet: /** @type {any} */ (named) })).ok, true);
+  }
+  // THE SAME BOX'S REQUEST, SENT IN YUMI'S NAME: refused, and it is handed nothing.
+  const elsewhere = await m.box(office, { inFleet: BBB.id, members: [ELI], fleet: YUMI });
+  assert.deepEqual([elsewhere.ok, elsewhere.error?.code], [false, 'wrong_fleet']);
+  assert.equal(elsewhere.sealed, undefined);
+  assert.equal((await m.keys(office, { inFleet: BBB.id, fleet: YUMI })).error?.code, 'wrong_fleet');
+  // A box naming no fleet is from before, and answered as it always was.
+  assert.equal((await m.box(office, { members: [ELI], fleet: BBB })).ok, true);
+  assert.equal((await m.box(office, { inFleet: 'not-a-fleet', members: [ELI] })).error?.code, 'bad_params');
 });

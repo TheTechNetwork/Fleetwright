@@ -320,3 +320,31 @@ test('every address a fleet hands out is its own, and a header from outside nami
   const spec = await (await call(B, '/openapi.json')).json();
   assert.equal(spec.servers[0].url, `https://${B}`);
 });
+
+test('a suspended fleet answers its API, a box\'s connect and MCP 503 with one sentence, while the other fleet answers as before', async () => {
+  // As the operator's route does it (ops.js): the object first, which is what
+  // enforces it, then the directory, which is what the list shows and what
+  // lets the Worker pass a suspended fleet on to its object at all.
+  const env = await server.getWorker().getEnv();
+  const stub = env.FLEET.get(env.FLEET.idFromName(fleet.bObject));
+  const header = { [HEADER]: JSON.stringify({ id: fleet.bId, slug: 'b-fleet', origin: `https://${B}` }), 'x-fleetwright-operator': JSON.stringify({ email: 'op@example.test' }) };
+  /** @param {'active'|'suspended'} status */
+  const setTo = async (status) => {
+    const r = await stub.fetch(`https://${B}/ops/status`, { method: 'POST', headers: { ...header, 'content-type': 'application/json' }, body: JSON.stringify({ status }) });
+    assert.equal(r.status, 200, await r.text());
+    await env.TENANTS.get(env.TENANTS.idFromName('directory')).fetch('https://directory.internal/status', { method: 'POST', body: JSON.stringify({ slug: 'b-fleet', status }) });
+  };
+  await setTo('suspended');
+  try {
+    for (const [path, method] of [['/api/me', 'GET'], ['/host/connect?hostId=nobody', 'GET'], ['/mcp', 'POST']]) {
+      const res = await call(B, path, { method, token: fleet.bToken, ...(method === 'POST' ? { body: {} } : {}) });
+      assert.equal(res.status, 503, `${path} answered ${res.status}`);
+      assert.deepEqual(await res.json(), { ok: false, error: { code: 'suspended' }, text: 'This fleet is suspended.' });
+      assert.equal(res.headers.get('retry-after'), '3600');
+    }
+    assert.equal((await call(A, '/api/me', { token: fleet.aToken })).status, 200, 'the legacy fleet stopped answering while b was suspended');
+  } finally {
+    await setTo('active');
+  }
+  assert.equal((await call(B, '/api/me', { token: fleet.bToken })).status, 200, 'b did not answer once its suspension was lifted');
+});
