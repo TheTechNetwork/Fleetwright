@@ -130,9 +130,11 @@ const BOUNDED = {
   recoveryAdmin: 'src/fleet/coordinator/operator.js',
   // The number the operator's last action was given. One integer; the rows
   // it numbers are one key each under `opaudit:`, MAX_OPAUDIT_ROWS of them,
-  // or under `opauditk:` for a grant, a revoke or a change, a minute's
-  // requests apiece at most, and none older than OPAUDIT_RETENTION_MS.
+  // or under `opauditk:` for a grant, a revoke or a change that took
+  // effect, MAX_OPAUDIT_KEPT of them, and none older than OPAUDIT_RETENTION_MS.
   opauditSeq: 'src/fleet/coordinator/operator.js',
+  // How many `opauditk:` rows there are: one integer, the count that caps them.
+  opauditKeptN: 'src/fleet/coordinator/operator.js',
   // This coordinator as a push relay sender: one row of fixed fields, a key,
   // an id and a challenge, and the last refusal's text cut to MAX_ERROR_TEXT.
   pushRelay: 'src/fleet/relay/registrar.js',
