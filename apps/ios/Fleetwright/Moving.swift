@@ -112,13 +112,20 @@ enum Moving {
         return (try? JSONDecoder().decode(Reply.self, from: data))?.signing
     }
 
+    /// A follow under way. Launch and coming back to the front can both ask
+    /// at once, and the second would find the address already moved by the
+    /// first; one at a time, and the second has nothing to do.
+    @MainActor private static var following = false
+
     /// Ask the fleet whether it moved, and follow it if it did and every
     /// check holds. Nothing changes when it has not moved; when it says it
     /// has and a check fails or cannot be made, the address stays and You
     /// says whether it moved is unknown.
     @MainActor
     static func follow(settings: Settings) async {
-        guard settings.configured, !Demo.isActive(settings.coordinatorURL) else { return }
+        guard !following, settings.configured, !Demo.isActive(settings.coordinatorURL) else { return }
+        following = true
+        defer { following = false }
         let here = settings.coordinatorURL
         guard let asked = try? await Fleet(settings: settings).movedOffer() else { return }
         let fleetId = asked.fleetId
@@ -130,8 +137,11 @@ enum Moving {
         async let keyHere = signingKey(at: here)
         async let keyThere = signingKey(at: to)
         let (h, t) = await (keyHere, keyThere)
-        guard settings.coordinatorURL == here,
-              let moved = verified(move: offer.move, signature: offer.signature, storedURL: here, fleetId: fleetId,
+        // THE ADDRESS CHANGED WHILE THIS ASKED: signed out, typed anew, or
+        // already moved. Nothing here is about the address in use now, so
+        // nothing is said about it either (C-5).
+        guard settings.coordinatorURL == here else { return }
+        guard let moved = verified(move: offer.move, signature: offer.signature, storedURL: here, fleetId: fleetId,
                                    keyHere: h, keyThere: t, now: Date())
         else {
             settings.moveDoubt = true
