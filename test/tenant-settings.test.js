@@ -327,19 +327,19 @@ test('a recovery admin named by the operator is recorded in the fleet and told t
   // Not an operator: refused, and nothing written into the fleet.
   const refused = await d.call(OPS, '/ops/tenants/yumi/recovery-admin', { method: 'POST', headers: await d.asOperator('yumi@b.test'), body: { email: 'rescue@b.test' } });
   assert.equal(refused.status, 401);
-  assert.equal([...yumi.s.rows.keys()].some((k) => k.startsWith('opaudit:')), false);
+  assert.equal([...yumi.s.rows.keys()].some((k) => /^opauditk?:/.test(k)), false);
 
   const op = await d.asOperator();
   const named = await d.call(OPS, '/ops/tenants/yumi/recovery-admin', { method: 'POST', headers: op, body: { email: 'Rescue@B.test' } });
   assert.equal(named.status, 200, JSON.stringify(named.body));
-  const rows = [...yumi.s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => v);
+  const rows = [...yumi.s.rows].filter(([k]) => /^opauditk?:/.test(k)).map(([, v]) => v);
   assert.equal(rows.length, 1);
   assert.deepEqual({ ...rows[0], at: 0 }, { seq: 1, at: 0, operator: 'op@ops.test', level: null, route: 'recovery-admin', target: 'rescue@b.test', result: 'named' });
   assert.equal(d.pushed.length, 1, 'the fleet\'s admins were not told');
   assert.match(d.pushed[0].items[0].apns.payload.aps.alert.body, /op@ops\.test.*rescue@b\.test/);
   // The legacy fleet heard nothing of it.
   const legacy = d.objects.get('fleet');
-  assert.ok(!legacy || ![...legacy.s.rows.keys()].some((k) => k.startsWith('opaudit:')));
+  assert.ok(!legacy || ![...legacy.s.rows.keys()].some((k) => /^opauditk?:/.test(k)));
 
   // THE FOUNDER STAYS. Naming a recovery admin used to put that address in
   // the founder's place, on the list of who may sign in as well as in the
@@ -386,7 +386,7 @@ test('the operator cannot name a recovery admin for a fleet still waiting for it
   assert.equal(r.body.error.code, 'never_had_admin');
   const yumi = /** @type {any} */ (d.objects.get(d.yumi.doName));
   assert.equal(yumi.s.rows.has('recoveryAdmin'), false);
-  const audit = [...yumi.s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => v.result);
+  const audit = [...yumi.s.rows].filter(([k]) => /^opauditk?:/.test(k)).map(([, v]) => v.result);
   assert.deepEqual(audit, ['never_had_admin'], 'the refusal was not recorded where the fleet\'s admins will read it');
   assert.equal((await d.signIn(d.YUMI, 'mallory@evil.test')).status, 403);
   const founder = await d.signIn(d.YUMI, 'yumi@b.test');
@@ -430,5 +430,5 @@ test('a request from outside cannot claim to be the operator', async () => {
   assert.deepEqual(carried.filter(Boolean), [], 'a request from outside reached the object still claiming to be the operator');
   const object = /** @type {any} */ (d.objects.get(d.yumi.doName));
   assert.equal(object.f.recoveryAdmin, null);
-  assert.equal([...object.s.rows.keys()].some((k) => k.startsWith('opaudit:')), false, 'the object took a forged header for the operator');
+  assert.equal([...object.s.rows.keys()].some((k) => /^opauditk?:/.test(k)), false, 'the object took a forged header for the operator');
 });

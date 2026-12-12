@@ -62,6 +62,11 @@ test('Android rewrites the fleet address in one place, after every check held, a
   assert.ok(checked >= 0 && checked < follow.indexOf('settings.coordinatorUrl = moved'), 'the address changes only after the checks');
   assert.match(follow, /if \(moved == null\) \{\s*doubt = true\s*return\s*\}/);
   assert.match(YOU, /if \(Moving\.doubt\) Hint\(Moving\.CANNOT_TELL, color = Design\.Palette\.bad\.now\)/);
+  // A run that finds the address changed under it says nothing about it, as
+  // on iOS; two runs never overlap, since a new LaunchedEffect key cancels
+  // the one under way.
+  const changed = follow.indexOf('if (settings.coordinatorUrl != here) return');
+  assert.ok(changed >= 0 && changed < checked, 'a run that finds the address changed sets no doubt');
   assert.match(follow, /SigningFleet\.carry\(here, moved\)/);
   assert.match(follow, /LocalNotice\.post\(context, NOTICE_TITLE, noticeBody\(host\(moved\)\)\)/);
   // Asked once signed in, and on every return to the front, from the app's

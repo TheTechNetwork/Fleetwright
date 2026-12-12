@@ -20,7 +20,7 @@ import { MEMBERS_PREFIX } from './org-members.js';
 import { TASKS_PREFIX } from './org-tasks.js';
 import { SPEND_PREFIX, APPROVALS_PREFIX } from './org-budgets.js';
 import { CUSTODY_PREFIX } from './org-custody.js';
-import { OPAUDIT_PREFIX } from './operator.js';
+import { OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX } from './operator.js';
 
 /** The row a fleet's object keeps about which fleet it is (worker/src/fleet-do.js). */
 export const TENANT_SELF = 'tenant:self';
@@ -71,7 +71,8 @@ const EXPORTED = {
   // legacy fleet's move (moving.js): ids and times, nothing that signs in.
   legacySeen: true,
   // How many things the operator has done to this fleet; each is a row of its
-  // own under `opaudit:`, exported for the admins to keep (CONTRACT-T §4.4).
+  // own under `opaudit:`, or `opauditk:` for one that is kept until it is old
+  // (operator.js auditKept), exported for the admins to keep (CONTRACT-T §4.4).
   opauditSeq: true,
   // Suspended or not, a deletion asked for or scheduled and who confirmed it,
   // and when the operator made the fleet (lifecycle.js): times and addresses.
@@ -86,7 +87,7 @@ const EXPORTED = {
 };
 
 /** Row kinds kept one key each, under a prefix. */
-const EXPORTED_PREFIXES = [MEMBERS_PREFIX, TASKS_PREFIX, SPEND_PREFIX, APPROVALS_PREFIX, CUSTODY_PREFIX, OPAUDIT_PREFIX];
+const EXPORTED_PREFIXES = [MEMBERS_PREFIX, TASKS_PREFIX, SPEND_PREFIX, APPROVALS_PREFIX, CUSTODY_PREFIX, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX];
 
 /**
  * Rows left out, and why: each is a credential, the hash of one, or a
@@ -107,6 +108,7 @@ export const WITHHELD = {
   // the private key this fleet signs to push-apn-relay with, and where its
   // registration stands. A copy holding it could push as this fleet.
   pushRelay: 'this fleet’s key with the push relay',
+  grantNonces: 'the nonces of operator grants already used, kept only so none is used twice',
 };
 
 /**

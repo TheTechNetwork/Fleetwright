@@ -33,6 +33,18 @@ export function startCommand(platform = process.platform) {
 }
 
 /**
+ * How to start the sidecar's service again, by hand: after joining another
+ * fleet, when the one running still holds the last one (enrolNextStep).
+ *
+ * @param {string} [platform]
+ */
+export function restartCommand(platform = process.platform) {
+  return platform === 'darwin'
+    ? 'sudo /bin/launchctl kickstart -k system/network.thetech.fleetwright-sidecar'
+    : 'sudo systemctl restart fleetwright-sidecar';
+}
+
+/**
  * @param {object} o
  * @param {boolean} o.unitInstalled  is there a unit file (or, on a Mac, a plist) for this on this box
  * @param {string}  o.state          `systemctl is-active` output, trimmed; on a Mac, `active` when launchd says running
@@ -40,9 +52,10 @@ export function startCommand(platform = process.platform) {
  * @param {boolean} o.quiet          caller does its own service management
  * @param {number}  o.maxBackoffMs   the transport's reconnect ceiling
  * @param {string}  [o.platform]     process.platform, for which command starts it
- * @returns {{ kind: 'connects-itself'|'no-service'|'offer-start'|'tell-start', text: string }}
+ * @param {boolean} [o.joined]       this enrolment joined another fleet (left-fleet.js joiningAnother)
+ * @returns {{ kind: 'connects-itself'|'no-service'|'offer-start'|'tell-start'|'tell-restart', text: string }}
  */
-export function enrolNextStep({ unitInstalled, state, tty, quiet, maxBackoffMs, platform = process.platform }) {
+export function enrolNextStep({ unitInstalled, state, tty, quiet, maxBackoffMs, platform = process.platform, joined = false }) {
   // Not an installed box at all — a checkout, a container, a Mac. `systemctl
   // is-active` answers "inactive" for a unit it has never heard of (exit 4), so
   // the state alone cannot tell these apart, and naming a unit that does not
@@ -51,6 +64,13 @@ export function enrolNextStep({ unitInstalled, state, tty, quiet, maxBackoffMs, 
     return { kind: 'no-service', text: 'The sidecar will connect the next time it dials the coordinator.' };
   }
 
+  // A SIDECAR RUNNING FOR THE FLEET THIS MACHINE LEFT holds that fleet's id
+  // and address in memory, and one whose fleet was deleted dials once a day:
+  // it does not connect by itself, and this is the one case where the verb
+  // is `restart`.
+  if (joined && (state === 'active' || state === 'activating' || state === 'reloading')) {
+    return { kind: 'tell-restart', text: `The sidecar is still running for the fleet this machine left. Start it again to join this one:  ${restartCommand(platform)}` };
+  }
   if (state === 'active' || state === 'activating' || state === 'reloading') {
     const secs = Math.round(maxBackoffMs / 1000);
     return {

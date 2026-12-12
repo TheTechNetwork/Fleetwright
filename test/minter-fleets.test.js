@@ -24,6 +24,7 @@ import { checkMove } from '../src/fleet/protocol/relocate.js';
 import { bindingFor, newSealKey } from '../src/fleet/seal.js';
 import { forgetJwks } from '../src/fleet/coordinator/oidc.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
+import { changeOwners } from '../src/fleet/minter/answer.js';
 import { actionsIssuer } from './helpers/actions-issuer.js';
 
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/mint-binding.json', import.meta.url), 'utf8'));
@@ -126,6 +127,7 @@ async function minter(env = {}) {
     mint,
     asked,
     rows,
+    storage,
     env: workerEnv,
     /** The object evicted and made again over the same rows, as a deploy does. */
     restart: () => { logins = objectFor(); },
@@ -289,8 +291,10 @@ test('a fleet of its own mints into the organizations its admins add, for its ow
   // The legacy fleet's list is globex here, so acme is only ever yumi's.
   const m = await minter({ FLEETWRIGHT_GITHUB_MINT_OWNERS: 'globex' });
   t.after(m.restore);
-  const added = await m.said('/owners/add', { org: 'acme' }, YUMI);
-  assert.deepEqual([added.status, added.ok, added.owners], [200, true, ['acme']], added.text);
+  // ADDED AS A PROOF ADDS IT (minter/org-proof.js, test/mint-owners.test.js),
+  // which is the one way a fleet of its own's list grows.
+  const added = await changeOwners(m.storage, YUMI, { op: 'add', ask: { org: 'acme' } }, { legacySlug: 'bbb' });
+  assert.deepEqual([added.ok, /** @type {any} */ (added).owners], [true, ['acme']], added.text);
   assert.deepEqual(m.rows.get(`owners:${YUMI.id}`)?.owners, ['acme']);
 
   /** @type {[string, string|null, object|null, string|null][]} */
@@ -330,22 +334,35 @@ test('the legacy fleetâ€™s list is the setting and takes no writes, and a fleetâ
   assert.equal(JSON.stringify(m.rows.get(`owners:${BBB.id}`)), bbbRow);
   assert.equal((await m.mint(BBB.id, BBB)).ok, true);
 
-  // ONCE EACH, whatever the case it is written in.
-  assert.equal((await m.said('/owners/add', { org: 'Acme' }, YUMI)).changed, true);
-  const again = await m.said('/owners/add', { org: 'acme' }, YUMI);
+  // ADDED ONLY WITH A PROOF: the coordinator's word that it checked, on
+  // the old route or as a list, is refused for a fleet of its own, and the
+  // one list a coordinator may set is an empty one, when the fleet is made.
+  for (const [path, body] of /** @type {Array<[string, any]>} */ ([['/owners/add', { org: 'acme' }], ['/owners/set', { owners: ['acme'] }], ['/owners/set', { owners: 'acme' }]])) {
+    const r = await m.said(path, body, YUMI);
+    assert.deepEqual([r.status, r.error?.code], [403, 'unproven'], `${path} ${JSON.stringify(body)}: ${r.text}`);
+  }
+  assert.equal(m.rows.has(`owners:${YUMI.id}`), false);
+  const made = await m.said('/owners/set', { owners: [] }, YUMI);
+  assert.deepEqual([made.status, made.owners], [200, []], made.text);
+
+  // ONCE EACH, whatever the case it is written in, as a proof adds them.
+  /** @param {'add'|'remove'|'set'} op @param {any} ask */
+  const change = async (op, ask) => /** @type {any} */ (await changeOwners(m.storage, YUMI, { op, ask }, { legacySlug: 'bbb' }));
+  assert.equal((await change('add', { org: 'Acme' })).changed, true);
+  const again = await change('add', { org: 'acme' });
   assert.deepEqual([again.ok, again.changed, again.owners], [true, false, ['acme']], again.text);
   assert.deepEqual([(await m.said('/owners/remove', { org: 'initech' }, YUMI)).changed, m.rows.get(`owners:${YUMI.id}`)?.owners], [false, ['acme']]);
-  const set = await m.said('/owners/set', { owners: ['Globex', 'acme', 'globex'] }, YUMI);
+  const set = await change('set', { owners: ['Globex', 'acme', 'globex'] });
   assert.deepEqual(set.owners, ['globex', 'acme'], set.text);
 
   // A NAME GITHUB WOULD NOT GIVE an organization is refused, and nothing changes.
   for (const org of ['-acme', 'acme-', 'ac--me', 'x'.repeat(40), '', 'acme/app', 42, undefined]) {
-    const r = await m.said('/owners/add', { org }, YUMI);
-    assert.deepEqual([r.status, r.error?.code], [400, 'bad_org'], `${JSON.stringify(org)}: ${r.text}`);
+    const r = await change('add', { org });
+    assert.equal(r.error?.code, 'bad_org', `${JSON.stringify(org)}: ${r.text}`);
   }
-  assert.equal((await m.said('/owners/set', { owners: 'acme' }, YUMI)).error?.code, 'bad_org');
-  const many = await m.said('/owners/set', { owners: Array.from({ length: 33 }, (_, i) => `org${i}`) }, YUMI);
-  assert.deepEqual([many.status, many.error?.code], [409, 'too_many']);
+  assert.equal((await change('set', { owners: 'acme' })).error?.code, 'bad_org');
+  const many = await change('set', { owners: Array.from({ length: 33 }, (_, i) => `org${i}`) });
+  assert.equal(many.error?.code, 'too_many');
   assert.deepEqual(m.rows.get(`owners:${YUMI.id}`)?.owners, ['globex', 'acme']);
 
   // FORGOTTEN WITH ITS FLEET, and the legacy fleet's list stays.

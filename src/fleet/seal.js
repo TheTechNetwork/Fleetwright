@@ -120,6 +120,13 @@ export const GITHUB_REQUEST_AAD = 'fleetwright-github-request/v1';
 /** The GitHub token the minter got for a device, sealed on its way back. */
 export const GITHUB_REPLY_AAD = 'fleetwright-github-reply/v1';
 
+/**
+ * An admin's proof that a GitHub organization is theirs to add to a fleet of
+ * its own (minter/org-proof.js), sealed so the coordinator that relays it
+ * cannot use the code inside.
+ */
+export const ORG_PROOF_AAD = 'fleetwright-org-proof/v1';
+
 /** The additional data a Claude login is sealed under on its way INTO the minter. */
 export const DEPOSIT_AAD = 'fleetwright-claude-deposit/v1';
 
