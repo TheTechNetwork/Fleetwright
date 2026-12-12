@@ -281,7 +281,7 @@ test('the operator: signed in on ops, sees fleets by counts and times only, and 
   for (const t of listed.body.tenants) {
     // §4.1's counts and times, and each fleet's standing (decisions 3 and
     // 4): a deletion scheduled, a deletion asked for, its organizations.
-    assert.deepEqual(Object.keys(t).sort(), ['access', 'createdAt', 'deleting', 'deletionRequested', 'devices', 'hosts', 'lastActivity', 'owners', 'slug', 'status'], 'the list says more than §4.1 allows');
+    assert.deepEqual(Object.keys(t).sort(), ['access', 'createdAt', 'deleting', 'deletionRequested', 'devices', 'hosts', 'lastActivity', 'legacy', 'owners', 'slug', 'status'], 'the list says more than §4.1 allows');
   }
   const bbb = listed.body.tenants.find((/** @type {any} */ t) => t.slug === 'bbb');
   assert.equal(bbb.hosts, 0);
@@ -289,8 +289,9 @@ test('the operator: signed in on ops, sees fleets by counts and times only, and 
   // Not heard from: cannot tell, never none.
   const yumiListed = listed.body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi');
   assert.deepEqual([yumiListed.hosts, yumiListed.owners], [null, null]);
-  // The legacy fleet's organizations are the setting, and not its to say.
-  assert.deepEqual([bbb.deleting, bbb.deletionRequested, bbb.owners], [null, null, null]);
+  // The legacy fleet's organizations are the setting, and not its to say;
+  // and it is said to be the legacy fleet, which is offered no deletion.
+  assert.deepEqual([bbb.deleting, bbb.deletionRequested, bbb.owners, bbb.legacy, yumiListed.legacy], [null, null, null, true, false]);
   const text = JSON.stringify(listed.body);
   for (const secret of ['eli@a.test', d.yumi.id, 'yumi@b.test', d.yumi.doName]) assert.ok(!text.includes(secret), `the list names ${secret}`);
 
