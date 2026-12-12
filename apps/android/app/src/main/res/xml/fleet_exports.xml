@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The one folder the share sheet may read from: where FleetExport.kt writes a
+  copy of this fleet, in the app's cache, and empties before each new copy.
+  Nothing else in the app's storage has a URI.
+-->
+<paths>
+  <cache-path name="fleet-export" path="fleet-export/" />
+</paths>

@@ -15,8 +15,8 @@ import UserNotifications
 /// editing it by accident is how every request starts going somewhere else.
 ///
 /// Each finished piece of setup is one row: Credentials, Temporary machines,
-/// Linked repositories, Organization, Tasks, Devices, Siri and Shortcuts. What only an admin can do (People) is drawn
-/// for an admin and nobody else.
+/// Linked repositories, Organization, Tasks, Devices, Siri and Shortcuts. What only an admin can do (People, and
+/// Export a copy of this fleet) is drawn for an admin and nobody else.
 struct YouView: View {
     let settings: Settings
     /// The page a notification asked to open, by name: "credentials", when a
@@ -55,6 +55,11 @@ struct YouView: View {
     @State private var tasksFailed: String?
     // Eggs.swift: taps on the build line. Not saved, so leaving You hides it again.
     @State private var buildTaps = 0
+    /// Taking a copy of this fleet: under way, or how it ended. Nil until
+    /// the button is pressed, and the line says what the copy is.
+    @State private var exportSaid: FleetExport.Said?
+    /// The copy, once written, for the share sheet.
+    @State private var exportFile: FleetExport.File?
 
     private var signedIn: Bool { !settings.credential.isEmpty }
     private var inDemo: Bool { Demo.isActive(settings.coordinatorURL) }
@@ -194,6 +199,12 @@ struct YouView: View {
         }
         .task(id: settings.credential) { await loadRunners() }
         .task { await readPushKeyDoubt() }
+        // THE COPY GOES WHERE THE PERSON KEEPS THINGS, through the system's
+        // own sheet, and leaves the phone once that sheet is done with it.
+        .sheet(item: $exportFile, onDismiss: { FleetExport.discard() }) { file in
+            ShareFile(url: file.url) { exportFile = nil }
+                .presentationDetents([.medium, .large])
+        }
     }
 
     /// What the extension did with the notifications still in Notification
@@ -339,6 +350,14 @@ struct YouView: View {
             // was shown this and refused after the tap.
             if settings.showsAdmin && !inDemo {
                 NavigationLink("People") { PeopleView(settings: settings) }
+                // A COPY OF THE WHOLE FLEET, for the one person who can take
+                // it: a member is refused it (GET /api/tenant/export), so a
+                // member is not shown it, and neither is the demo, which has
+                // no fleet to copy (C-2).
+                Button(FleetExport.button) { Task { await takeCopy() } }
+                    .buttonStyle(.fleetQuiet)
+                    .disabled(exportSaid == .working)
+                exportLine
             }
             // WHAT THE PEOPLE YOU INVITE SEE, for the one person who can ask.
             // The coordinator answers as it would a member, so this is their
@@ -373,6 +392,33 @@ struct YouView: View {
         }
     }
 
+    /// WHAT TAKING A COPY CAME TO, in words (C-5): what the copy is before
+    /// anything is pressed, then that it is being taken, how many rows it
+    /// holds, that only an admin may take one, or that it was not taken and
+    /// why, smaller under it.
+    @ViewBuilder private var exportLine: some View {
+        VStack(alignment: .leading, spacing: Design.Space.hair) {
+            switch exportSaid {
+            case nil:
+                Text(FleetExport.about).foregroundStyle(Design.Palette.inkDim)
+            case .working:
+                Text(FleetExport.working).foregroundStyle(Design.Palette.inkDim)
+            case let .taken(sentence):
+                Text(sentence).foregroundStyle(Design.Palette.ink)
+            case .refused:
+                Text(FleetExport.notAdmin).foregroundStyle(Design.Palette.bad)
+            case let .failed(why):
+                Text(FleetExport.notTaken).foregroundStyle(Design.Palette.bad)
+                Text(why)
+                    .fleetType(.micro)
+                    .foregroundStyle(Design.Palette.inkDim)
+                    .textSelection(.enabled)
+            }
+        }
+        .fleetType(.label)
+        .animation(Design.Motion.change, value: exportSaid)
+    }
+
     /// A ROW THAT COULD NOT BE LOADED, said as that: what failed, the reason
     /// smaller under it, there to be copied, and a way to ask again. Drawn
     /// in the row's place, so a request that failed is not mistaken for a
@@ -392,6 +438,29 @@ struct YouView: View {
     }
 
     // MARK: - actions
+
+    /// Ask for the copy, check it is one, write it unchanged, and offer it
+    /// to the share sheet. Nothing is written unless the reply is a copy, and
+    /// a write that fails leaves nothing (FleetExport.write).
+    @MainActor
+    private func takeCopy() async {
+        exportSaid = .working
+        do {
+            let got = try await Fleet(settings: settings).tenantExport()
+            switch FleetExport.outcome(status: got.status, body: got.data) {
+            case .notAdmin:
+                exportSaid = .refused
+            case let .failed(why):
+                exportSaid = .failed(why)
+            case let .taken(rows, withheld, slug):
+                let url = try FleetExport.write(got.data, named: FleetExport.fileName(slug: slug, at: Date()))
+                exportSaid = .taken(FleetExport.taken(rows: rows, withheld: withheld))
+                exportFile = FleetExport.File(url: url)
+            }
+        } catch {
+            exportSaid = .failed(error.localizedDescription)
+        }
+    }
 
     @MainActor
     private func loadRunners() async {

@@ -21,13 +21,17 @@ when that version is cut.
   coordinator's configuration. Nothing changes for a coordinator that holds
   one fleet, which is every self-hosted one: `FLEETWRIGHT_AUTH_ALLOW` and
   `FLEETWRIGHT_NAME` are read as before, and changed where they are set.
-- **An admin can take a copy of their whole fleet.** `GET /api/tenant/export`,
-  with an admin's credential, returns every row the coordinator keeps for the
-  fleet as JSON: people, machines, invitations and settings. It leaves out
-  every credential, the hashes they are checked against and any pin still
-  waiting to be typed, and lists each row it left out with the reason. Keep
-  it somewhere other than Cloudflare. Nothing else changes for a phone, a
-  machine or an MCP client.
+- **An admin can take a copy of their whole fleet, from either phone.** You
+  › This fleet › Export a copy of this fleet, there only for an admin, asks
+  for every row the coordinator keeps for the fleet as JSON: people,
+  machines, invitations and settings. It leaves out every credential, the
+  hashes they are checked against and any pin still waiting to be typed, and
+  lists each row it left out with the reason. The phone says how many rows
+  it copied, saves the reply unchanged as
+  `fleetwright-<your fleet>-<date>.json` and opens the share sheet, so you
+  can put it in Files or Drive. Take it before the release that moves your
+  fleet to tenant mode, and keep it somewhere other than Cloudflare. The
+  route is `GET /api/tenant/export`, with an admin's credential.
 - **Signing in is the only way into a fleet, and its first admin is the
   person named for it.** The admin token is gone, and the first person to
   sign in is no longer the admin unless they are the one named. Nothing

@@ -4155,6 +4155,16 @@ class Fleet(
         }
     }
 
+    /**
+     * A COPY OF THIS WHOLE FLEET, for its admin (`GET /api/tenant/export`,
+     * tenant-export.js). The status and the body as they came: the phone keeps
+     * the body unchanged, and a 403 is an answer about this person, not a
+     * failure to reach anybody. [FleetExport] reads them.
+     */
+    suspend fun tenantExport(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("GET", "/api/tenant/export", null) }
+    }
+
     /** The machines in this fleet, with their key fingerprints. */
     suspend fun enrolledHosts(): List<Host> = withContext(Dispatchers.IO) {
         runCatching {
@@ -5420,8 +5430,9 @@ class Fleet(
     }
 
     /**
-     * [send], with the status beside the body, for the one caller that has
-     * to tell a route this coordinator does not have (404) from its answer.
+     * [send], with the status beside the body, for the callers that have to
+     * tell a route this coordinator does not have (404), or a refusal, from
+     * its answer.
      */
     private fun exchange(
         method: String,
