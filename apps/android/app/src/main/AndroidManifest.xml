@@ -23,6 +23,7 @@
        things a backup would carry in the clear, and a fresh install asks for
        both in under a minute. -->
   <application
+      android:name=".FleetwrightApp"
       android:label="Fleetwright"
       android:icon="@mipmap/ic_launcher"
       android:allowBackup="false"
@@ -59,6 +60,12 @@
     <!-- Not 1.0. Tracing is off entirely: this app's spans would be its own
          requests to the coordinator, which is the one thing not to record. -->
     <meta-data android:name="io.sentry.traces.sample-rate" android:value="0.0" />
+    <!-- STARTED BY FleetwrightApp, not by the SDK's own provider, so that a
+         beforeSend runs on every event: the SDK fills user.id with a
+         per-install id whatever send-default-pii says, and only code can take
+         it back out (Reporting.kt). Every key above is still read: the init
+         call applies this manifest's meta-data before its own. -->
+    <meta-data android:name="io.sentry.auto-init" android:value="false" />
 
     <!-- SESSION REPLAY, WHICH IS A RECORDING OF THIS APP'S SCREENS AND IS THE
          ONE THING IN THIS BLOCK THAT IS NOT A REFUSAL.
