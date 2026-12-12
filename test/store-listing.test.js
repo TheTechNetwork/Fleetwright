@@ -127,7 +127,9 @@ test('the fields App Store Connect wanted typed come from the document too', () 
   assert.ok(l.keywords.length > 0 && l.keywords.length <= 100);
   assert.doesNotMatch(l.keywords, /, /, 'Apple counts the space after a comma');
   assert.match(l.supportUrl, /^https:\/\/\S+$/);
-  assert.match(l.privacyPolicyUrl, /^https:\/\/fleet\.thetech\.network\/privacy$/);
+  // The bare domain's, which the demo Worker answers (worker/deploy-hosts.sh),
+  // and not one fleet's address: a fleet can move or be deleted.
+  assert.match(l.privacyPolicyUrl, /^https:\/\/fltwrt\.com\/privacy$/);
   assert.match(l.copyright, /^© \d{4} /);
 
   const src = readFileSync(new URL('../tools/appstore-release.mjs', import.meta.url), 'utf8');

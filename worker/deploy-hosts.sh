@@ -108,7 +108,10 @@ deploy_tenant_zone() {
 #                more specific than the coordinator's wildcard, so it wins
 #   demo         demo.<domain>/*, a route and not a Custom Domain, because a
 #                route beats a Custom Domain on the same name and the
-#                wildcard would otherwise swallow it
+#                wildcard would otherwise swallow it; and the bare <domain>
+#                as a Custom Domain, which no wildcard covers, so the
+#                product page and its /privacy answer at https://<domain>,
+#                the address the store listings give for a hosted fleet
 #   auth         auth.<domain>/*, the sign-in relay's script (CONTRACT-T §3.6)
 deploy_tenant_routes() {
   [ -n "$tenant_zone" ] || return 0
@@ -116,7 +119,7 @@ deploy_tenant_routes() {
   case $1 in
     coordinator) printf '{ pattern = "*.%s/*", %s }, { pattern = "ops.%s/*", %s }' "$tenant_zone" "$z" "$tenant_zone" "$z" ;;
     minter) printf '{ pattern = "*.%s/.well-known/fleetwright-minter", %s }' "$tenant_zone" "$z" ;;
-    demo) printf '{ pattern = "demo.%s/*", %s }' "$tenant_zone" "$z" ;;
+    demo) printf '{ pattern = "demo.%s/*", %s }, { pattern = "%s", custom_domain = true }' "$tenant_zone" "$z" "$tenant_zone" ;;
     auth) printf '{ pattern = "auth.%s/*", %s }' "$tenant_zone" "$z" ;;
   esac
 }

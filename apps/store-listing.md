@@ -133,10 +133,11 @@ functionality is restricted*), otherwise expect a rejection for
 "app not functional":
 
 ```
-Fleetwright is a client for a self-hosted agent fleet coordinator. It has no
-built-in backend and no sign-up of its own: it signs you in with Google, and
-your coordinator decides which addresses it allows. A reviewer's address will
-not be on anybody's list, so use the demo fleet instead.
+Fleetwright is a client for an agent fleet coordinator: one its users run
+themselves, or a fleet we host for an invited team at an address on
+fltwrt.com. It has no sign-up of its own: it signs you in with Google, and
+the fleet decides which addresses it allows. A reviewer's address will not be
+on anybody's list, so use the demo fleet instead.
 
   1. Open the app.
   2. Tap "Look around the demo fleet" — one tap, nothing to type.
@@ -176,10 +177,14 @@ https://github.com/TheTechNetwork/Fleetwright/issues
 
 ## Privacy policy URL
 
-The same page both stores are given.
+The same page both stores are given. It covers a coordinator a person runs
+and the fleets we host, and it is the product page's at the bare domain, so it
+does not depend on any one fleet's address. It answers once the deploy gives
+the demo Worker `fltwrt.com` as a Custom Domain (`docs/tenancy.md`, the owner's
+steps).
 
 ```
-https://fleet.thetech.network/privacy
+https://fltwrt.com/privacy
 ```
 
 ## Copyright

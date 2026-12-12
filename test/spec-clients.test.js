@@ -95,22 +95,6 @@ const NOT_A_CLIENT_ROUTE = {
     'a MACHINE IMAGE\u2019S BUILD VM reports each step of its install here, from the script its cloud-init runs, with the token the box running the build gave it. The phone sees the step as that box\u2019s progress, never by calling this.',
   '/api/holder/join':
     'a POOL\u2019S OWN MACHINE asks to join here, from its sidecar on first start, with the key it made and the proof its cloud-init drive let it make. The phone reads the request from /api/holders and answers it there.',
-  // FOR THIS ROUND: a fleet's deletion and the GitHub organizations it mints
-  // into (tenancy Round D). Both phones call them under You, in their own
-  // layers, two branches on one base; the docs layer, which sits on both,
-  // takes these entries out.
-  '/api/tenant/deletion':
-    'whether this fleet is to be deleted, and an admin confirming or cancelling it. Both phones show it under You, in the layers stacked on this one, and the docs layer takes this entry out.',
-  '/api/tenant/delete-request':
-    'an admin asking the operator to delete the fleet. Both phones offer it under You, in the layers stacked on this one, and the docs layer takes this entry out.',
-  '/api/github/orgs':
-    'the GitHub organizations a fleet of its own mints into, for its admins. Both phones show and add them under You, in the layers stacked on this one, and the docs layer takes this entry out.',
-  '/api/github/orgs/{org}':
-    'an admin removing one of those organizations. Both phones offer it under You, in the layers stacked on this one, and the docs layer takes this entry out.',
-  '/api/operator':
-    'whether the operator may look at or fix this fleet, and its admins turning that on and off. Both phones show it under You, in the layers stacked on this one, and the docs layer takes this entry out.',
-  '/api/operator/audit':
-    'what the operator did to this fleet, for its admins. Both phones list it under You, in the layers stacked on this one, and the docs layer takes this entry out.',
 };
 
 /**

@@ -460,6 +460,40 @@ and also takes one bound to no fleet, which it cannot tell apart from a
 runner of the legacy fleet or one never told a fleet
 ([`tenancy.md`](./tenancy.md#where-it-stops) has the gap and what still holds).
 
+### When its fleet is deleted
+
+A fleet on a coordinator that holds several can be deleted, seven days after
+the operator schedules it ([`tenancy.md`](./tenancy.md#making-suspending-and-deleting-a-fleet)).
+On that day the coordinator sends `forgetfleet` (protocol 29) to every box
+still connected. A box takes it only for the fleet it pinned; one pinned to
+another fleet, or to none, refuses it with `wrong_fleet`, "This machine is in
+another fleet than the one that was deleted, so it carries on."
+
+Taken, the box writes `left.json` in its state directory, the fleet and the
+time, answers, and hangs up. From then it dials its coordinator no more than
+once a day, restarts included, because the address answers 410 and asking
+every few seconds would only fill both logs. **Its sessions and files are
+left alone**: a deleted fleet is no reason to touch a person's work on a box
+they own. Health gains `left: { fleet, at, text }`, the log says it once, and
+
+```
+fleetwright-sidecar status
+```
+
+says, with the date,
+
+```
+This machine's fleet was deleted on 2027-01-14. To join another, enrol it there: fleetwright-sidecar enrol <pin>.
+```
+
+and otherwise where the box is and whether it is moving. Enrolling into
+another fleet clears `left.json`; an enrolment that fails keeps it.
+
+A box at protocol 29 also names the fleet it pinned inside every vault request
+it signs (`vault-box`, `vault-keys`), so the minter answers it only for that
+fleet. A minter from before refuses that signature; the box keeps what it
+holds and asks again, which is why the Workers deploy before the boxes update.
+
 ## Which address it uses
 
 A box dials one address, its coordinator's: `FLEETWRIGHT_COORDINATOR_URL` in

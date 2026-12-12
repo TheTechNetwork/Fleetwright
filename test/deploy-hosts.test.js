@@ -262,7 +262,10 @@ test('with fltwrt.com active, the Workers get the routes CONTRACT-T §2.2 lists,
     ],
     'fleetwright-demo': [
       'demo.fltwrt.com/* [fltwrt.com]',
+      // The bare domain, for the product page and the privacy page the
+      // store listings name (docs/tenancy.md, the operator's steps).
       'fleetdemo.thetech.network (custom domain)',
+      'fltwrt.com (custom domain)',
     ],
     'fleetwright-relay': [
       'auth.fltwrt.com/* [fltwrt.com]',

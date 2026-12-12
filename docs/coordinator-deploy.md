@@ -615,8 +615,11 @@ reasoning, in full in [`tenancy.md`](./tenancy.md):
    listed key signed, and from protocol 27 the signature names the fleet too.
    Neither existed when the old sentence was written.
 3. **Each fleet is a Durable Object of its own**, not rows filtered by a key.
-4. **The operator has no route into a fleet's contents**: a list of fleets by
-   counts and times, and naming a recovery admin on a fleet's request.
+4. **The operator has no route into a fleet's contents unless the fleet lets
+   it in**: a list of fleets by counts and times, making, suspending and
+   scheduling the deletion of one, naming a recovery admin, and, only while a
+   fleet's admin has turned operator access on for a while, a fixed list of
+   reads and repairs that the fleet's own record shows its admins.
 5. **What does not change**: the operator deploys the code and runs the
    minter, so all of it is enforced by code the operator controls, not by
    cryptography the tenant holds. Self-hosting stays first-class for anybody
