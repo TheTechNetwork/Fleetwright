@@ -6,6 +6,7 @@ import java.security.spec.ECGenParameterSpec
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -118,5 +119,38 @@ class OperatorGrantTest {
     fun saysOnWithoutAnEmptyName() {
         assertEquals("On: Look, until Thu 14 Jan 18:00.", OperatorAccess.on("Look", "Thu 14 Jan 18:00", ""))
         assertEquals("On: Look, until Thu 14 Jan 18:00, turned on by eli@example.com.", OperatorAccess.on("Look", "Thu 14 Jan 18:00", "eli@example.com"))
+    }
+
+    /** A reply that is not the answer says the coordinator's own sentence; a stopped fleet is said once. */
+    @Test
+    fun saysTheCoordinatorsOwnSentence() {
+        val suspended = """{"ok":false,"error":{"code":"suspended"},"text":"This fleet is suspended."}"""
+        assertEquals(OperatorAccess.State.Unknown("This fleet is suspended."), OperatorAccess.read(503, suspended))
+        assertEquals("This fleet is suspended.", OperatorAccess.halted(503, suspended))
+        assertEquals("This fleet was deleted.", OperatorAccess.halted(410, """{"text":"This fleet was deleted."}"""))
+        assertNull(OperatorAccess.halted(500, suspended))
+        assertEquals(OperatorAccess.answered(502), OperatorAccess.refusal(502, "<html>"))
+        assertEquals(FleetDeletion.State.Unknown("This fleet is suspended."), FleetDeletion.read(503, suspended))
+    }
+
+    /** Collapsed rows say how many and the last; "not_invited" is words; a deletion row says its day. */
+    @Test
+    fun collapsedRowsAndTheirWords() {
+        val many = OperatorAccess.AuditRow(4, 0, "op@ops.test", "look", "GET /api/hosts", null, "ok", count = 30, lastAt = 60_000)
+        assertTrue(OperatorAccess.auditLine(many).endsWith("op@ops.test · GET /api/hosts · done ×30, last at ${OperatorAccess.moment(60_000)}"))
+        val made = OperatorAccess.AuditRow(5, 0, "op@ops.test", null, "init", "koji@c.test", "not_invited")
+        assertTrue(OperatorAccess.auditLine(made).endsWith("done, no invitation sent"))
+        val scheduled = OperatorAccess.AuditRow(6, 0, "op@ops.test", null, "delete", "2027-01-14T19:05:00.000Z", "scheduled")
+        assertTrue(OperatorAccess.auditLine(scheduled).contains(OperatorAccess.zoned(1_799_953_500_000L)))
+        assertFalse(OperatorAccess.auditLine(scheduled).contains("2027-01-14T"))
+    }
+
+    /** A purge under way is read, and the same content read twice is the same state. */
+    @Test
+    fun readsAPurgeUnderWayAndEqualContentIsEqual() {
+        val body = """{"ok":true,"applies":true,"requested":null,"deleting":{"purgeAt":1799953500000,"confirmedBy":["eli@example.com"],"purging":true}}"""
+        val read = FleetDeletion.read(200, body)
+        assertTrue(read is FleetDeletion.State.Known && read.deletion.deleting?.purging == true)
+        assertEquals(read, FleetDeletion.read(200, body))
     }
 }

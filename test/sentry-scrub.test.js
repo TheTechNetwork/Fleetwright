@@ -26,11 +26,12 @@ const CREDENTIAL = 'fwk_9f3a1c2b4d5e6f70_a1b2c3d4e5f60718';
 const iosApp = () =>
   readFileSync(new URL('../apps/ios/Fleetwright/FleetwrightApp.swift', import.meta.url), 'utf8');
 
-// And the Android reporter, which is configured entirely in manifest meta-data
-// — there is no Application class and no SentryAndroid.init call. That makes
-// the grep below matter MORE than the Swift one: a meta-data key the SDK does
-// not recognise is SILENTLY IGNORED. No build error, no runtime error, just a
-// replay that never records or a mask that was never asked for.
+// And the Android reporter, which is configured in manifest meta-data and
+// started by FleetwrightApp with one thing the manifest cannot say, a
+// beforeSend (Reporting.kt). That makes the grep below matter MORE than the
+// Swift one: a meta-data key the SDK does not recognise is SILENTLY IGNORED.
+// No build error, no runtime error, just a replay that never records or a
+// mask that was never asked for.
 const androidManifest = () =>
   readFileSync(new URL('../apps/android/app/src/main/AndroidManifest.xml', import.meta.url), 'utf8');
 
@@ -450,4 +451,17 @@ test('the hooks are wired, not merely defined', () => {
   }
   const crumb = opts.beforeBreadcrumb({ data: { url: `https://x.example/?token=${CREDENTIAL}` } });
   assert.equal(JSON.stringify(crumb).includes(CREDENTIAL), false);
+});
+
+test('Android sends no identifier: its own start, with a beforeSend, and the SDK\'s provider off', () => {
+  // THE SDK PUTS A PER-INSTALL ID in user.id whatever send-default-pii says,
+  // and only code takes it out. Started from the manifest alone there was no
+  // code; so the provider is off and the app starts it, with the scrub.
+  assert.equal(androidMeta('io.sentry.auto-init'), 'false');
+  assert.match(androidManifest(), /<application\s[^>]*android:name="\.FleetwrightApp"/);
+  const app = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/FleetwrightApp.kt', import.meta.url), 'utf8');
+  assert.match(app, /SentryAndroid\.init\(this\)[\s\S]*beforeSend = SentryOptions\.BeforeSendCallback \{ event, _ -> Reporting\.scrub\(event\) \}/);
+  // What the scrub does is run on a real event in ReportingTest.kt.
+  const test = readFileSync(new URL('../apps/android/app/src/test/java/network/thetech/fleetwright/ReportingTest.kt', import.meta.url), 'utf8');
+  assert.match(test, /assertNull\(sent\.user\)/);
 });
