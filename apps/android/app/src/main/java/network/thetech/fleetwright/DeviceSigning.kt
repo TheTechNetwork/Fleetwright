@@ -89,7 +89,7 @@ object IntentSigning {
      * signature (`UNSIGNED_VERBS` and `COORDINATOR_UNSIGNED_VERBS` in
      * intent-signature.js): nothing to sign or delegate for these.
      */
-    val unsignedVerbs = setOf("list", "status", "health", "updates", "profiles", "forgetperson", "vmlogin", "mint")
+    val unsignedVerbs = setOf("list", "status", "health", "updates", "profiles", "forgetperson", "vmlogin", "mint", "forgetfleet")
 
     /** `agent-fleet/v1/<context>\n<canonical JSON>`, as src/fleet/crypto.js `signingInput`. */
     fun signingInput(context: String, payload: Any?): String = "agent-fleet/v1/$context\n${canonical(payload)}"

@@ -1,0 +1,51 @@
+{
+  "why": "One operator grant as an admin’s phone signs it (src/fleet/protocol/operator-grant.js, protocol 29): Look, for an hour, in the fleet whose id is `fleet`, by eli@example.com, signed with the device key whose public half is `deviceKey` and whose id is `kid`. The coordinator keeps it as evidence (POST /api/operator). `otherKey` is another device’s, under which it must not verify. `now` is the moment it arrives. Every entry in `changed` is the grant with one field changed, and none of them verifies. test/operator-grant.test.js holds this file to the coordinator’s code; OperatorGrantTests.swift and OperatorGrantTest.kt hold the phones’ bytes to `signingInput`. An ECDSA signature is different each time it is made, so it cannot be made again here; test/helpers/make-operator-grant-vectors.mjs is how it was made.",
+  "context": "operator-grant",
+  "deviceKey": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "u7j_Pr7U_gmtV861mygIJS1tmqys3EmngjrpfpR-LSs",
+    "y": "Y09HIey9PN7WrJftWAwfoYYxME0g1rS7q3wvQMGRBmY"
+  },
+  "kid": "0ab98beedbcc056ac2780c0888407baba146c8a2065a8583db901a3f4979012b",
+  "otherKey": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "qltNxA1Q29DObCuDD-cIQbksmxvrY86wlL0wAsByhQQ",
+    "y": "-dV7hbij8nbvMu7W-r1Lt7FTqvTBMz1zo9c3a_EUp9c"
+  },
+  "grant": {
+    "v": 1,
+    "fleet": "k3v9q2m7x4t8w1p6r5zc",
+    "level": "look",
+    "from": 1799582400000,
+    "until": 1799586000000,
+    "by": "eli@example.com",
+    "nonce": "q7Zr2XbL9mN4pT6vW8yA1c"
+  },
+  "signingInput": "agent-fleet/v1/operator-grant\n{\"by\":\"eli@example.com\",\"fleet\":\"k3v9q2m7x4t8w1p6r5zc\",\"from\":1799582400000,\"level\":\"look\",\"nonce\":\"q7Zr2XbL9mN4pT6vW8yA1c\",\"until\":1799586000000,\"v\":1}",
+  "signature": "_D6MCGJ7g14IL38cVAapsV48tQYJgaX-BLU8EUvSvfwmqspo7k6ABG3gNLo74ZxOYQBK1LxDl5niAUbOceiqDA",
+  "now": 1799582430000,
+  "changed": [
+    {
+      "why": "Look and fix",
+      "field": "level",
+      "value": "fix"
+    },
+    {
+      "why": "another fleet",
+      "field": "fleet",
+      "value": "b7n2c9d4f1g6h3j8k5mq"
+    },
+    {
+      "why": "a week",
+      "field": "until",
+      "value": 1800187200000
+    },
+    {
+      "why": "somebody else",
+      "field": "by",
+      "value": "mallory@example.com"
+    }
+  ]
+}

@@ -57,11 +57,13 @@ export const UNSIGNED_VERBS = Object.freeze(['list', 'status', 'health', 'update
  * still says alone"). `forgetperson` can only take away, which a coordinator
  * that stopped relaying could do anyway; a box checks `vmlogin` against the
  * machines it made itself, and the minter checks GitHub's own job token behind
- * `mint`. Nothing else the coordinator says alone is on this list: each of
+ * `mint`. `forgetfleet` (protocol 29) removes nothing: a box writes down that
+ * its fleet was deleted and dials less, which a coordinator that stopped
+ * answering already causes. Nothing else the coordinator says alone is on this list: each of
  * those waits for the delegations and signed sign-ins phase 3 describes, and
  * an enforcing box refuses it until then.
  */
-export const COORDINATOR_UNSIGNED_VERBS = Object.freeze(['forgetperson', 'vmlogin', 'mint']);
+export const COORDINATOR_UNSIGNED_VERBS = Object.freeze(['forgetperson', 'vmlogin', 'mint', 'forgetfleet']);
 // NOT `relocate` (protocol 28), though the coordinator writes its one
 // parameter: the minter signs where a box moves to (relocate.js), and an
 // admin's phone signs that it asked, with `move` left out of the bytes as
