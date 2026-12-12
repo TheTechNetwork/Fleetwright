@@ -98,7 +98,7 @@ test('the operator makes a fleet: its first admin is invited at its own address,
   assert.equal(koji.body.client.admin, true);
   // The fleet's own record says the operator made it.
   const kojiObject = (await d.object(/** @type {string} */ (row?.doName))).s;
-  const audit = [...kojiObject.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => [v.operator, v.route, v.target, v.result]);
+  const audit = [...kojiObject.rows].filter(([k]) => /^opauditk?:/.test(k)).map(([, v]) => [v.operator, v.route, v.target, v.result]);
   assert.deepEqual(audit, [['op@ops.test', 'init', 'koji@c.test', 'invited']]);
   // Asked again (a retried request), nobody is invited twice and the list
   // the minter keeps is not set again.
@@ -124,7 +124,7 @@ test('the operator makes a fleet: its first admin is invited at its own address,
   // Nobody but an operator, and nowhere but `ops.`.
   const notOp = await d.call(OPS, '/ops/session', { method: 'POST', body: { idToken: await issuer.token('koji@c.test', AUDIENCE) } });
   assert.equal(notOp.status, 403);
-  assert.equal((await d.call(OPS, '/ops/tenants', { method: 'POST', body: { slug: 'nori', firstAdmin: 'n@c.test' } })).status, 401);
+  assert.equal((await d.call(OPS, '/ops/tenants', { method: 'POST', headers: { origin: `https://${OPS}` }, body: { slug: 'nori', firstAdmin: 'n@c.test' } })).status, 401);
   assert.equal((await d.call(`yumi.${DOMAIN}`, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'nori', firstAdmin: 'n@c.test' } })).status, 404);
   assert.equal(await d.directory.get('nori'), null);
 });
@@ -163,7 +163,7 @@ test('a suspended fleet answers everything 503 in one sentence and closes its ma
   assert.equal(lifted.body.status, 'active');
   assert.equal((await d.call(d.YUMI, '/api/hosts', { token: yumi.token })).status, 200);
   assert.match(bodies(d.pushed).join('\n'), /lifted this fleet's suspension/);
-  const audit = [...s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => [v.route, v.result]);
+  const audit = [...s.rows].filter(([k]) => /^opauditk?:/.test(k)).map(([, v]) => [v.route, v.result]);
   assert.deepEqual(audit, [['suspend', 'done'], ['unsuspend', 'done']]);
 });
 

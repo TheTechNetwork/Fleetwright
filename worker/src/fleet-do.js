@@ -45,7 +45,7 @@ import { MovingSeen, movingList, mcpNotice, reminderDue, reminderText, moveWindo
 import { moveShape } from '../../src/fleet/protocol/relocate.js';
 import { authRoute, pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
 import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
-import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_SWEEP, auditKey, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
+import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_SWEEP, OPAUDIT_COLLAPSE_MS, OPAUDIT_RETENTION_MS, OPERATOR_PER_MINUTE, MAX_GRANT_NONCES, auditKey, auditKept, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, operatorEvents, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
 import { checkGrant } from '../../src/fleet/protocol/operator-grant.js';
 import { askDirectory } from './tenants-do.js';
 import { exportRows, TENANT_SELF } from '../../src/fleet/coordinator/tenant-export.js';
@@ -206,6 +206,10 @@ export class Fleet {
     // `operatorGrant`.
     /** @type {{ grant: any, sig: string, kid: string, key: any, level: 'look'|'fix', from: number, until: number, grantedBy: string, usedAt: number|null }|null} */
     this.operatorGrant = null;
+    /** The last row each read or refusal wrote, to count the same one again in it (#audit). @type {Map<string, { key: string, at: number }>} */
+    this.auditLast = new Map();
+    /** Operator requests answered this minute (#operatorApi). */
+    this.operatorRate = { minute: 0, n: 0 };
     const logger = {
       info: (/** @type {any[]} */ ...a) => console.log(...a),
       warn: (/** @type {any[]} */ ...a) => console.warn(...a),
@@ -1123,10 +1127,16 @@ export class Fleet {
       : null;
   }
 
-  /** The grant, while it runs: compared with the clock every time, never cached. @param {number} now */
+  /**
+   * The grant, while it runs: from its `from` to its `until`, compared with
+   * the clock every time, never cached. A grant whose `from` is still ahead,
+   * which the skew a phone's clock is allowed can make, is not yet one.
+   *
+   * @param {number} now
+   */
   #liveGrant(now) {
     const g = this.operatorGrant;
-    return g && g.until > now ? g : null;
+    return g && g.from <= now && g.until > now ? g : null;
   }
 
   /** @param {number} ms */
@@ -1156,6 +1166,12 @@ export class Fleet {
       return json({ ok: false, error: { code }, text }, status);
     };
     if (!grant) return refuse(403, 'operator_access_off', OPERATOR_TEXT.off);
+    // AT MOST OPERATOR_PER_MINUTE A MINUTE, for this fleet: whatever the
+    // operator asks, the fleet's own people are answered first.
+    const minute = Math.floor(now / 60_000);
+    if (this.operatorRate.minute !== minute) this.operatorRate = { minute, n: 0 };
+    this.operatorRate.n += 1;
+    if (this.operatorRate.n > OPERATOR_PER_MINUTE) return refuse(429, 'too_many', OPERATOR_TEXT.tooMany);
     if (!routed) return refuse(403, 'not_for_operator', OPERATOR_TEXT.never);
     if (routed.level === 'fix' && grant.level !== 'fix') return refuse(403, 'operator_access_level', OPERATOR_TEXT.level);
     // THE FIRST REQUEST IN A GRANT is told to the admins, as the grant was.
@@ -1189,7 +1205,7 @@ export class Fleet {
       case 'GET /api/hosts/enrolled':
         return json({ ok: true, hosts: this.core.enrolledHostsFor(as) });
       case 'GET /api/events':
-        return json({ ok: true, events: this.core.recentEvents(as) });
+        return json({ ok: true, events: operatorEvents(this.core.recentEvents(as)) });
       case 'GET /api/members':
         return from(await membersRoute(this.core, 'GET', url.pathname, as, async () => null));
       case 'GET /api/budgets':
@@ -1263,15 +1279,19 @@ export class Fleet {
   async #auditRows(url) {
     const limit = Math.min(Math.max(Number.parseInt(url.searchParams.get('limit') ?? '50', 10) || 50, 1), 100);
     const before = Number.parseInt(url.searchParams.get('before') ?? '', 10);
-    const all = this.state.storage.list ? [...(await this.state.storage.list({ prefix: OPAUDIT_PREFIX }))] : [];
+    /** @param {string} prefix */
+    const under = async (prefix) => (this.state.storage.list ? [...(await this.state.storage.list({ prefix }))].filter(([k]) => k.startsWith(prefix)) : []);
+    const all = [...(await under(OPAUDIT_PREFIX)), ...(await under(OPAUDIT_KEPT_PREFIX))];
     const rows = all
-      .filter(([k]) => k.startsWith(OPAUDIT_PREFIX))
       .map(([, v]) => /** @type {any} */ (v))
       .filter((v) => v && Number.isSafeInteger(v.seq) && (!Number.isSafeInteger(before) || v.seq < before))
       .sort((a, b) => b.seq - a.seq);
     return {
       ok: true,
-      rows: rows.slice(0, limit).map((r) => ({ seq: r.seq, at: r.at, operator: r.operator ?? null, level: r.level ?? null, route: r.route, target: r.target ?? null, result: r.result })),
+      rows: rows.slice(0, limit).map((r) => ({
+        seq: r.seq, at: r.at, operator: r.operator ?? null, level: r.level ?? null, route: r.route, target: r.target ?? null, result: r.result,
+        ...(Number(r.count) > 1 ? { count: Number(r.count), lastAt: r.lastAt ?? null } : {}),
+      })),
       more: rows.length > limit,
     };
   }
@@ -1332,6 +1352,28 @@ export class Fleet {
         return json({ ok: false, error: { code: checked.code }, text: checked.text }, 400);
       }
       const g = checked.grant;
+      /** @param {number} status @param {string} code @param {string} why @param {string} text */
+      const no = async (status, code, why, text) => {
+        await this.#audit({ operator: null, route: 'grant', target: who, result: `bad_grant:${why}` });
+        return json({ ok: false, error: { code }, text }, status);
+      };
+      // SIGNED WITH A KEY THIS ADMIN LISTED, as the minter keeps them (vault.js
+      // answerKeyHeld). A grant carries its key, and a key made on the spot
+      // signs as well as any: without this, anybody holding an admin's
+      // session, and no phone of theirs, could let the operator in.
+      if (!this.env.MINTER) return no(503, 'no_minter', 'no_minter', OPERATOR_TEXT.noMinter);
+      /** @type {any} */
+      const held = await minterCall(/** @type {any} */ (this.env.MINTER), '/vault/key-held', { email: who, kid: String(body.kid) }, this.#minterFleet()).catch(() => null);
+      if (!held?.ok) return no(502, 'minter_unreachable', 'minter', OPERATOR_TEXT.minterUnreachable);
+      if (held.held !== true) return no(400, 'bad_grant', 'not_listed', OPERATOR_TEXT.notListed);
+      // ONCE: a grant's nonce is remembered until the grant would have ended,
+      // so one revoked is not turned on again by sending it a second time.
+      const used = /** @type {Record<string, number>} */ ((await this.state.storage.get('grantNonces')) ?? {});
+      for (const [n, until] of Object.entries(used)) if (!(until > now)) delete used[n];
+      if (Object.hasOwn(used, g.nonce)) return no(400, 'bad_grant', 'replayed', OPERATOR_TEXT.replayed);
+      used[g.nonce] = g.until;
+      const kept = Object.entries(used).sort(([, a], [, b]) => b - a).slice(0, MAX_GRANT_NONCES);
+      await this.state.storage.put('grantNonces', Object.fromEntries(kept));
       // A NEW GRANT REPLACES THE OLD ONE, and says so: extending is a new
       // grant, never a quiet one (§4.3).
       this.operatorGrant = { grant: g, sig: String(body.sig), kid: String(body.kid), key: { kty: 'EC', crv: 'P-256', x: body.key.x, y: body.key.y }, level: g.level, from: g.from, until: g.until, grantedBy: who, usedAt: null };
@@ -1762,16 +1804,41 @@ export class Fleet {
    * @param {{ operator: string|null, route: string, target: string|null, result: string, level?: 'look'|'fix'|null }} row
    */
   async #audit({ operator, route, target, result, level = null }) {
-    const seq = (Number(await this.state.storage.get('opauditSeq')) || 0) + 1;
     const now = Date.now();
-    await this.state.storage.put(auditKey(seq), { seq, at: now, operator, level, route, target, result });
+    const kept = auditKept({ route });
+    // THE SAME READ OR REFUSAL AGAIN within a minute is the row already
+    // written, counted: an operator reading as fast as the fleet answers
+    // writes a row a minute per route, not one per request.
+    const same = `${operator}\n${route}\n${target}\n${result}\n${level}`;
+    const last = this.auditLast.get(same);
+    if (!kept && last && now - last.at < OPAUDIT_COLLAPSE_MS) {
+      /** @type {any} */
+      const row = await this.state.storage.get(last.key);
+      if (row) {
+        await this.state.storage.put(last.key, { ...row, count: (Number(row.count) || 1) + 1, lastAt: now });
+        return;
+      }
+    }
+    const seq = (Number(await this.state.storage.get('opauditSeq')) || 0) + 1;
+    const key = auditKey(seq, kept);
+    await this.state.storage.put(key, { seq, at: now, operator, level, route, target, result });
     await this.state.storage.put('opauditSeq', seq);
+    if (!kept) {
+      this.auditLast.set(same, { key, at: now });
+      if (this.auditLast.size > 64) this.auditLast.delete(/** @type {string} */ (this.auditLast.keys().next().value));
+    }
     if (!this.state.storage.list || !this.state.storage.delete) return;
-    const oldest = [...(await this.state.storage.list({ prefix: OPAUDIT_PREFIX, limit: OPAUDIT_SWEEP }))]
-      .filter(([key]) => key.startsWith(OPAUDIT_PREFIX))
+    // THE OLDEST GO, reads and refusals by count or age, and the kept rows
+    // (auditKept) by age alone.
+    const prefix = kept ? OPAUDIT_KEPT_PREFIX : OPAUDIT_PREFIX;
+    const oldest = [...(await this.state.storage.list({ prefix, limit: OPAUDIT_SWEEP }))]
+      .filter(([k]) => k.startsWith(prefix))
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .slice(0, OPAUDIT_SWEEP);
-    for (const key of auditSweep(oldest, seq, now)) await this.state.storage.delete(key);
+    const gone = kept
+      ? oldest.filter(([, row]) => !(Number(/** @type {any} */ (row)?.at) > now - OPAUDIT_RETENTION_MS)).map(([k]) => k)
+      : auditSweep(oldest, seq, now);
+    for (const k of gone) await this.state.storage.delete(k);
   }
 
   /**

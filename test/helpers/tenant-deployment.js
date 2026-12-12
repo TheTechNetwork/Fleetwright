@@ -136,8 +136,10 @@ export async function deployment(issuer, more = {}) {
   const asOperator = async (email = 'op@ops.test') => {
     const r = await call(OPS, '/ops/session', { method: 'POST', body: { idToken: await issuer.token(email, AUDIENCE) } });
     const set = String(r.headers.get('set-cookie') ?? '');
-    if (r.status !== 200 || !set) return { cookie: '' };
-    return { cookie: set.split(';')[0] };
+    // AND THE PAGE IT CAME FROM, as a browser names it on anything but a GET
+    // (ops.js, fromElsewhere).
+    if (r.status !== 200 || !set) return { cookie: '', origin: `https://${OPS}` };
+    return { cookie: set.split(';')[0], origin: `https://${OPS}` };
   };
   return { env, directory, objects, object, yumi, mail, pushed, call, signIn, asOperator, YUMI: `yumi.${DOMAIN}` };
 }
