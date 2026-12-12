@@ -389,7 +389,7 @@ test('a purge cut short finishes from its tombstone: the rows beside it emptied,
   let now = real();
   Date.now = () => now;
   t.after(() => { Date.now = real; });
-  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
   now = scheduled.body.purgeAt;
   // THE MINTER AWAY, and the object dying in the middle of the emptying:
   // the first page's delete throws, as an eviction would cut it.
@@ -442,8 +442,8 @@ test('making a fleet that left a step undone is finished by asking again, and no
   const other = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'koji', firstAdmin: 'mo@c.test' } });
   assert.deepEqual([other.status, other.body.error.code], [409, 'taken']);
   // SUSPENDED, the same fleet asked for again is said to be that, not taken.
-  assert.equal((await d.call(OPS, '/ops/tenants/koji/suspend', { method: 'POST', token: await op(), body: { reason: 'unpaid' } })).status, 200);
-  const paused = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
+  assert.equal((await d.call(OPS, '/ops/tenants/koji/suspend', { method: 'POST', headers: await d.asOperator(), body: { reason: 'unpaid' } })).status, 200);
+  const paused = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
   assert.deepEqual([paused.status, paused.body.error.code, paused.body.text], [409, 'suspended', '"koji" is this fleet, and it is suspended. Lift the suspension first, then make it again to finish it.']);
 });
 
