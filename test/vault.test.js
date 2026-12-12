@@ -45,6 +45,7 @@ import { standInClaude, revokeClaude, forbidClaude, claudeRenewals, claudeSignIn
 import { answerVaultBox } from '../src/fleet/minter/vault.js';
 import { sealedDigest } from '../src/fleet/protocol/vault-answer.js';
 import { importDepositKey } from '../src/fleet/seal.js';
+import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
 
 const json = (/** @type {number} */ status, /** @type {any} */ body) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -79,6 +80,7 @@ async function minter(extra = {}) {
     put: async (/** @type {string} */ k, /** @type {any} */ v) => { rows.set(k, structuredClone(v)); },
     // As a Durable Object's storage lists, in key order.
     list: async (/** @type {{ prefix: string }} */ o) => new Map([...rows.entries()].filter(([k]) => k.startsWith(o.prefix)).sort(([a], [b]) => (a < b ? -1 : 1))),
+    delete: async (/** @type {string} */ k) => rows.delete(k),
   };
   let instance = new ClaudeLogins({ storage }, env);
   env.LOGINS = { idFromName: () => 'logins', get: () => ({ fetch: (/** @type {string} */ u, /** @type {any} */ i) => instance.fetch(new Request(u, i)) }) };
@@ -146,9 +148,10 @@ async function minter(extra = {}) {
     await minterWorker.fetch(new Request(`https://fleet.test${KEY_PATH}`), env);
     return rows.get('signing:key');
   };
-  /** @param {string} path @param {any} body */
-  const call = async (path, body) => {
-    const r = /** @type {any} */ (await (await minterWorker.fetch(new Request(`https://minter.internal${path}`, { method: 'POST', body: JSON.stringify(body) }), env)).json());
+  /** @param {string} path @param {any} body @param {object|null} [fleet]  the fleet the coordinator names, or none */
+  const call = async (path, body, fleet = null) => {
+    const headers = fleet ? { [FLEET_HEADER]: JSON.stringify(fleet) } : {};
+    const r = /** @type {any} */ (await (await minterWorker.fetch(new Request(`https://minter.internal${path}`, { method: 'POST', headers, body: JSON.stringify(body) }), env)).json());
     if (path === '/vault/box' && r?.ok === true && r.sealed) {
       const { epk, iv, ct } = r.sealed;
       if (older.minter) r.sealed = { epk, iv, ct };
@@ -198,33 +201,33 @@ async function minter(extra = {}) {
     return String((await open({ privateKey: reply.privateKey, publicKey: reply.publicKey, aad: GITHUB_REPLY_AAD, sealed: r.sealed })).accessToken);
   };
 
-  /** A phone's request, sealed as the phone seals it: Eli's, or `person`'s. @param {Record<string, unknown>} body @param {{ email?: string, as?: string, at?: number, to?: string, github?: string, person?: string, admin?: boolean }} [o] */
+  /** A phone's request, sealed as the phone seals it: Eli's, or `person`'s, through the fleet `fleet` names. @param {Record<string, unknown>} body @param {{ email?: string, as?: string, at?: number, to?: string, github?: string, person?: string, admin?: boolean, fleet?: object }} [o] */
   const phone = async (body, o = {}) => {
     const reply = await newSealKey();
     const person = o.person ?? ELI;
     const github = o.github ?? (await signIn(o.to ?? deposit.publicKey, person));
     const sealed = await seal({ to: o.to ?? deposit.publicKey, aad: VAULT_REQUEST_AAD, payload: { v: 1, github, email: person, at: o.at ?? Date.now(), reply: reply.publicKey, ...body } });
     // `admin` is the coordinator's word for who administers the fleet, beside the seal.
-    const r = await call('/vault/device', { sealed, email: o.as ?? o.email ?? person, ...(o.admin === undefined ? {} : { admin: o.admin }) });
+    const r = await call('/vault/device', { sealed, email: o.as ?? o.email ?? person, ...(o.admin === undefined ? {} : { admin: o.admin }) }, o.fleet);
     if (r.ok) r.answer = await open({ privateKey: reply.privateKey, publicKey: reply.publicKey, aad: VAULT_REPLY_AAD, sealed: r.sealed });
     return r;
   };
 
-  /** A box asking, signed with its key, with who is in the fleet beside it when `members` is given. @param {{ publicJwk: any, privateJwk: any }} keys @param {{ at?: number, tamper?: boolean, members?: unknown, accepts?: string[] }} [o] */
+  /** A box asking, signed with its key, with who is in the fleet beside it when `members` is given. @param {{ publicJwk: any, privateJwk: any }} keys @param {{ at?: number, tamper?: boolean, members?: unknown, accepts?: string[], fleet?: object }} [o] */
   const box = async (keys, o = {}) => {
     const reply = await newSealKey();
     const request = { v: 1, hostKey: { kty: 'EC', crv: 'P-256', x: keys.publicJwk.x, y: keys.publicJwk.y }, at: o.at ?? Date.now(), reply: reply.publicKey, ...(o.accepts ? { accepts: o.accepts } : {}) };
     const signature = await sign(keys.privateJwk, signingInput('vault-box', o.tamper ? { ...request, at: request.at + 1 } : request));
-    const r = await call('/vault/box', { request, signature, ...('members' in o ? { members: o.members } : {}) });
+    const r = await call('/vault/box', { request, signature, ...('members' in o ? { members: o.members } : {}) }, o.fleet);
     if (r.ok) r.answer = await open({ privateKey: reply.privateKey, publicKey: reply.publicKey, aad: VAULT_BOX_AAD, sealed: r.sealed });
     return r;
   };
 
-  /** A box asking for the fleet's device keys, signed with its key, with who is in the fleet beside it. @param {{ publicJwk: any, privateJwk: any }} keys @param {{ members?: unknown, tamper?: boolean }} [o] */
+  /** A box asking for the fleet's device keys, signed with its key, with who is in the fleet beside it. @param {{ publicJwk: any, privateJwk: any }} keys @param {{ members?: unknown, tamper?: boolean, fleet?: object }} [o] */
   const keysFor = async (keys, o = {}) => {
     const request = { v: 1, hostKey: { kty: 'EC', crv: 'P-256', x: keys.publicJwk.x, y: keys.publicJwk.y }, at: Date.now() };
     const signature = await sign(keys.privateJwk, signingInput('vault-keys', o.tamper ? { ...request, at: request.at + 1 } : request));
-    return call('/vault/keys', { request, signature, members: o.members ?? [ELI] });
+    return call('/vault/keys', { request, signature, members: o.members ?? [ELI] }, o.fleet);
   };
 
   /** A Claude login deposited as fleetwright-claude-login and the phones seal one, and the coordinator relays it. @param {string} github @param {string|null} claude @param {Record<string, unknown>} [extra] */
@@ -3994,4 +3997,142 @@ test('a Claude login kept before any key is a vault the person already had, and 
   // So when Pat signs in and keeps something, it is Pat's alone.
   assert.equal((await as(PAT, { op: 'devicekey', key: (await generateKeyPair()).publicJwk, label: 'p' })).ok, true);
   assert.equal((await as(DANA, { op: 'list', for: 'pat3' })).error?.code, 'custody_not_allowed');
+});
+
+// ── One organization a fleet (tenancy D1, CONTRACT-T §3.5) ──────────────────
+
+/** The legacy fleet, `bbb`, and a fleet of its own, `yumi`, as the coordinator names them. */
+const BBB = { id: 'k3v9q0x2m8a1z7c4n6p5', slug: 'bbb', origin: 'https://fleet.thetech.network' };
+const YUMI = { id: 'r8t2w4y6u1i3o5e7d9f0', slug: 'yumi', origin: 'https://yumi.fltwrt.com' };
+
+/**
+ * A minter that knows `bbb` is the legacy fleet, Eli and Dana each with a
+ * signing key filed, and bbb's organization as Eli files it through bbb's
+ * header: Eli, Dana under him, and the agent Debbie under Dana, holding a
+ * secret. `legacyRows` is every row of bbb's tree, in order, as text.
+ */
+async function twoFleets(/** @type {import('node:test').TestContext} */ t) {
+  const m = await minter({ FLEETWRIGHT_LEGACY_TENANT: 'bbb' });
+  t.after(m.restore);
+  let clock = Date.now() - 60_000;
+  /** @param {string} person @param {Record<string, unknown>} body @param {Record<string, unknown>} [o] */
+  const as = (person, body, o = {}) => m.phone(body, { person, at: (clock += 10), ...o });
+  for (const person of [ELI, DANA]) {
+    assert.equal((await as(person, { op: 'devicekey', key: (await generateKeyPair()).publicJwk, label: 'a phone' })).ok, true);
+  }
+  assert.equal((await as(ELI, { op: 'orgadmin', address: ELI }, { admin: true, fleet: BBB })).ok, true);
+  for (const body of [
+    { op: 'orgmember', id: 'eli', kind: 'person', address: ELI },
+    { op: 'orgmember', id: 'dana', kind: 'person', address: DANA, reportsTo: 'eli' },
+    { op: 'orgmember', id: 'debbie', kind: 'agent', reportsTo: 'dana' },
+    { op: 'put', name: 'secret:DEPLOY_KEY', value: 'debbie-deploy', for: 'debbie' },
+  ]) {
+    const r = await as(ELI, body, { fleet: BBB });
+    assert.equal(r.ok, true, r.text);
+  }
+  const legacyRows = () => JSON.stringify([...m.rows].filter(([k]) => /^(org:admins|org[ml]:[^:]+|v:member:debbie|dk:.*)$/.test(k)).sort(([a], [b]) => (a < b ? -1 : 1)));
+  return { m, as, legacyRows };
+}
+
+test('a fleet of its own files its own organization, and the legacy fleet’s rows are the ones it always had, byte for byte', async (t) => {
+  const { m, as, legacyRows } = await twoFleets(t);
+  const yumiRows = () => [...m.rows.keys()].filter((k) => k.includes(YUMI.id)).sort();
+  // THE LEGACY FLEET, NAMED, IS THE TREE THAT WAS HERE: unprefixed, and the
+  // same tree a coordinator naming no fleet reads.
+  assert.deepEqual([...m.rows.keys()].filter((k) => /^org[ml]?:/.test(k)).sort(), ['org:admins', 'orgm:dana', 'orgm:debbie', 'orgm:eli']);
+  const unnamed = (await as(ELI, { op: 'org' })).answer;
+  assert.deepEqual(unnamed, (await as(ELI, { op: 'org' }, { fleet: BBB })).answer);
+  assert.deepEqual(unnamed.admins, [ELI]);
+  const before = legacyRows();
+
+  // YUMI'S FIRST ORG ADMIN files into yumi's tree, on yumi's coordinator's
+  // word, as bbb's first did: bbb already having one is nothing to yumi.
+  assert.equal((await as(ELI, { op: 'orgadmin', address: ELI }, { fleet: YUMI })).error?.code, 'not_admin');
+  const first = await as(DANA, { op: 'orgadmin', address: DANA }, { admin: true, fleet: YUMI });
+  assert.equal(first.ok, true, first.text);
+  assert.deepEqual(m.rows.get(`org:${YUMI.id}:admins`)?.admins, [DANA]);
+  assert.deepEqual(m.rows.get('org:admins')?.admins, [ELI]);
+  // Eli, bbb's org admin, is nobody in yumi's tree.
+  assert.equal((await as(ELI, { op: 'orgmember', id: 'solo', kind: 'agent' }, { fleet: YUMI })).error?.code, 'not_manager');
+
+  for (const body of [
+    { op: 'orgmember', id: 'dana', kind: 'person', address: DANA },
+    { op: 'orgmember', id: 'jason', kind: 'agent', reportsTo: 'dana' },
+  ]) {
+    const r = await as(DANA, body, { fleet: YUMI });
+    assert.equal(r.ok, true, r.text);
+  }
+  // A PERSON IS THEIRS ALONE IN A FLEET OF ITS OWN: filing Eli, who has kept
+  // nothing yet, makes Dana nobody to his vault, and his switch, turned on
+  // for bbb's managers, lets nobody in from yumi.
+  const eli = await as(DANA, { op: 'orgmember', id: 'eli', kind: 'person', address: ELI, reportsTo: 'dana' }, { fleet: YUMI });
+  assert.equal(eli.ok, true, eli.text);
+  assert.deepEqual(eli.answer.may, [ELI]);
+  assert.match(eli.text, /nobody manages another person’s credentials/);
+  assert.equal((await as(ELI, { op: 'custody', allow: true })).ok, true);
+  const refused = await as(DANA, { op: 'list', for: 'eli' }, { fleet: YUMI });
+  assert.equal(refused.error?.code, 'custody_not_here', refused.text);
+  assert.equal((await as(DANA, { op: 'custodian', member: 'eli', address: DANA, remove: true }, { fleet: YUMI })).error?.code, 'custody_not_here');
+  assert.deepEqual((await as(ELI, { op: 'list' }, { fleet: YUMI })).answer.custody, { allow: true, member: 'eli', custodians: [], managers: [], log: [] });
+  // AND NO ADDRESS IS RELEASED FROM YUMI: it is its person's in bbb too.
+  const dk = JSON.stringify(m.rows.get(`dk:${ELI}`));
+  assert.equal((await as(DANA, { op: 'releaseaddress', address: ELI }, { fleet: YUMI })).error?.code, 'not_here');
+  assert.equal(JSON.stringify(m.rows.get(`dk:${ELI}`)), dk);
+  // AN AGENT'S NAME IS ONE TREE'S, since its vault is kept under it: yumi
+  // filing a Debbie would have emptied bbb's and handed it to Dana.
+  const taken = await as(DANA, { op: 'orgmember', id: 'debbie', kind: 'agent', reportsTo: 'dana' }, { fleet: YUMI });
+  assert.equal(taken.error?.code, 'taken', taken.text);
+  // A record taken off yumi's tree is remembered in yumi's tree.
+  assert.equal((await as(DANA, { op: 'orgmember', id: 'eli', kind: 'person', remove: true }, { fleet: YUMI })).ok, true);
+  assert.deepEqual(yumiRows(), [`org:${YUMI.id}:admins`, `orgl:${YUMI.id}:${ELI}`, `orgm:${YUMI.id}:dana`, `orgm:${YUMI.id}:eli`, `orgm:${YUMI.id}:jason`]);
+
+  // EACH FLEET SEES ITS OWN, a box included.
+  assert.deepEqual((await as(DANA, { op: 'org' }, { fleet: YUMI })).answer.members.map((/** @type {any} */ x) => x.id), ['dana', 'jason']);
+  assert.deepEqual((await as(ELI, { op: 'org' })).answer.members.map((/** @type {any} */ x) => x.id), ['dana', 'debbie', 'eli']);
+  const boxKeys = await generateKeyPair();
+  assert.equal((await as(DANA, { op: 'put', name: 'secret:JASON', value: 'jason-own', for: 'jason' }, { fleet: YUMI })).ok, true);
+  assert.equal((await as(DANA, { op: 'grant', hostKey: boxKeys.publicJwk, label: 'yumi-box', for: 'jason' }, { fleet: YUMI })).ok, true);
+  const inYumi = await m.box(boxKeys, { members: [DANA], accepts: ['members'], fleet: YUMI });
+  assert.deepEqual(inYumi.answer.accounts.map((/** @type {any} */ a) => a.principal), ['member:jason']);
+  assert.deepEqual((await m.box(boxKeys, { members: [DANA], accepts: ['members'] })).answer.accounts, [], 'bbb’s tree holds no jason');
+  const listed = await m.keys(boxKeys, { members: [DANA], fleet: YUMI });
+  assert.deepEqual(listed.payload.members.map((/** @type {any} */ x) => x.id), ['dana', 'jason']);
+
+  // AND NONE OF IT TOUCHED BBB'S TREE.
+  assert.equal(legacyRows(), before);
+});
+
+test('a deleted fleet is forgotten: its tree and its agents’ vaults, and nothing of the legacy fleet’s or of any person’s', async (t) => {
+  const { m, as, legacyRows } = await twoFleets(t);
+  assert.equal((await as(DANA, { op: 'orgadmin', address: DANA }, { admin: true, fleet: YUMI })).ok, true);
+  for (const body of [
+    { op: 'orgmember', id: 'dana', kind: 'person', address: DANA },
+    { op: 'orgmember', id: 'jason', kind: 'agent', reportsTo: 'dana' },
+    { op: 'put', name: 'secret:JASON', value: 'jason-own', for: 'jason' },
+    { op: 'put', name: 'secret:DANAS', value: 'danas-own' },
+  ]) {
+    const r = await as(DANA, body, { fleet: YUMI });
+    assert.equal(r.ok, true, r.text);
+  }
+  const before = legacyRows();
+  const danas = JSON.stringify(m.rows.get('v:43'));
+  /** @param {object|null} fleet */
+  const forget = async (fleet) => {
+    const res = await m.service.fetch('https://minter.internal/fleet/forget', { method: 'POST', headers: fleet ? { [FLEET_HEADER]: JSON.stringify(fleet) } : {}, body: '{}' });
+    return { status: res.status, ...(/** @type {any} */ (await res.json())) };
+  };
+  // NAMED, AND NEVER THE LEGACY FLEET.
+  assert.equal((await forget(null)).status, 400);
+  const legacy = await forget(BBB);
+  assert.deepEqual([legacy.status, legacy.error?.code], [409, 'legacy_fleet']);
+  assert.equal(legacyRows(), before);
+
+  const gone = await forget(YUMI);
+  assert.equal(gone.ok, true, gone.text);
+  assert.deepEqual([gone.rows, gone.agents], [3, 1]);
+  assert.deepEqual([...m.rows.keys()].filter((k) => k.includes(YUMI.id)), []);
+  assert.deepEqual(m.rows.get('v:member:jason')?.items, {}, 'jason’s vault was yumi’s, and went with it');
+  assert.equal(JSON.stringify(m.rows.get('v:43')), danas, 'what Dana keeps is hers in every fleet');
+  assert.equal(legacyRows(), before);
+  assert.deepEqual((await as(DANA, { op: 'org' }, { fleet: YUMI })).answer.admins, []);
 });

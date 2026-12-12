@@ -199,10 +199,10 @@ export const LEGACY_FLEET_ROW = 'legacy:fleet';
  * afterwards is naming some other fleet, which reads its own row.
  *
  * ANY OTHER FLEET reads `owners:<its id>`, and with no row it has nobody
- * (C-5: not "the legacy list"). Nothing in Round B writes one: making a fleet
- * is the operator's control plane's (CONTRACT-T §6), and until it says whose
- * repositories a new fleet's runners may reach, this Worker mints into none
- * for it and the coordinator asks one of that fleet's own boxes instead.
+ * (C-5: not "the legacy list"). That row is written by its own admins
+ * (changeOwners, below), never by the operator, and until they name an
+ * organization this Worker mints into none for it and the coordinator asks
+ * one of that fleet's own boxes instead.
  *
  * @param {{ get: (k: string) => Promise<any>, put: (k: string, v: any) => Promise<void> }} store
  * @param {{ id: string, slug: string }} fleet  as the coordinator named it, checked for shape
@@ -211,14 +211,10 @@ export const LEGACY_FLEET_ROW = 'legacy:fleet';
  * @returns {Promise<{ owners: string[], legacy: boolean }>}
  */
 export async function fleetOwners(store, fleet, { seed, legacySlug, now = () => Date.now() }) {
-  let pinned = (await store.get(LEGACY_FLEET_ROW))?.id ?? null;
-  if (!pinned && legacySlug && fleet.slug === legacySlug) {
-    pinned = fleet.id;
-    await store.put(LEGACY_FLEET_ROW, { id: fleet.id, slug: fleet.slug, at: now() });
-  }
+  const legacy = await isLegacyFleet(store, fleet, { legacySlug, now });
   const key = OWNERS_PREFIX + fleet.id;
   const row = await store.get(key);
-  if (pinned === fleet.id) {
+  if (legacy) {
     /** @type {string[]|null} */
     const kept = Array.isArray(row?.owners) ? row.owners : null;
     if (!kept || kept.length !== seed.length || kept.some((o, i) => o !== seed[i])) {
@@ -228,4 +224,89 @@ export async function fleetOwners(store, fleet, { seed, legacySlug, now = () => 
   }
   const owners = Array.isArray(row?.owners) ? row.owners.filter((/** @type {unknown} */ o) => typeof o === 'string' && o) : [];
   return { owners, legacy: false };
+}
+
+/**
+ * Whether the fleet the coordinator named is the legacy one: the id kept the
+ * first time a fleet was named under the legacy slug, and kept from then on
+ * (LEGACY_FLEET_ROW). Asked by whatever needs to know first, a mint or a
+ * vault request, so whichever comes first pins it, and pins the same id.
+ *
+ * @param {{ get: (k: string) => Promise<any>, put: (k: string, v: any) => Promise<void> }} store
+ * @param {{ id: string, slug: string }} fleet
+ * @param {{ legacySlug: string|null, now?: () => number }} legacy
+ */
+export async function isLegacyFleet(store, fleet, { legacySlug, now = () => Date.now() }) {
+  let pinned = (await store.get(LEGACY_FLEET_ROW))?.id ?? null;
+  if (!pinned && legacySlug && fleet.slug === legacySlug) {
+    pinned = fleet.id;
+    await store.put(LEGACY_FLEET_ROW, { id: fleet.id, slug: fleet.slug, at: now() });
+  }
+  return pinned === fleet.id;
+}
+
+/**
+ * A GitHub organization's or account's name, as GitHub allows one: letters,
+ * digits and single hyphens, not at either end, at most 39.
+ */
+export const OWNER_RE = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$/;
+
+/** How many organizations one fleet's runners may be minted into. */
+export const MAX_FLEET_OWNERS = 32;
+
+/**
+ * WHOSE REPOSITORIES A FLEET OF ITS OWN MINTS INTO, changed: one organization
+ * added (`add`) or taken off (`remove`), each idempotent, or the whole list
+ * (`set`). Its own admins decide it (tenancy decision 4), and the coordinator
+ * is what checks, before it asks here, that the admin asking is an owner of
+ * the organization on GitHub, signed in just now, and that the App is
+ * installed on it. This Worker keeps the answer, checks the names for shape,
+ * and refuses the legacy fleet, whose list is FLEETWRIGHT_GITHUB_MINT_OWNERS
+ * and is changed by a deploy (fleetOwners).
+ *
+ * TAKEN AT THE COORDINATOR'S WORD, as the fleet named on every call is: a
+ * coordinator that lies can name any organization here. What it then gets is
+ * what a mint was always bounded by beside this list: a runner's job token
+ * GitHub signed, started by an account GitHub says can read the repository
+ * (answerMintRequest, checks 2 and 4).
+ *
+ * @param {{ get: (k: string) => Promise<any>, put: (k: string, v: any) => Promise<void> }} store
+ * @param {{ id: string, slug: string }} fleet
+ * @param {{ op: 'add'|'remove'|'set', ask: unknown }} change  `ask` is `{ org }`, or `{ owners: [...] }` for `set`
+ * @param {{ legacySlug: string|null, now?: () => number }} legacy
+ * @returns {Promise<{ ok: true, owners: string[], changed: boolean, text: string } | { ok: false, error: { code: string }, text: string }>}
+ */
+export async function changeOwners(store, fleet, { op, ask }, { legacySlug, now = () => Date.now() }) {
+  /** @param {string} code @param {string} text */
+  const refuse = (code, text) => /** @type {const} */ ({ ok: false, error: { code }, text });
+  if (await isLegacyFleet(store, fleet, { legacySlug, now })) {
+    return refuse('legacy_fleet', 'This fleet’s organizations are FLEETWRIGHT_GITHUB_MINT_OWNERS, set where the coordinator is deployed, and a deploy is what changes them.');
+  }
+  const a = /** @type {any} */ (ask) ?? {};
+  const named = op === 'set' ? (Array.isArray(a.owners) ? a.owners : null) : [a.org];
+  if (!named || named.some((/** @type {unknown} */ o) => typeof o !== 'string' || !OWNER_RE.test(o))) {
+    return refuse('bad_org', op === 'set'
+      ? 'The list is GitHub organizations’ names: letters, digits and single hyphens, at most 39 each.'
+      : `${typeof a.org === 'string' && a.org ? `“${a.org.slice(0, 40)}”` : 'That'} is not a GitHub organization’s name: letters, digits and single hyphens, at most 39.`);
+  }
+  const key = OWNERS_PREFIX + fleet.id;
+  const kept = await store.get(key);
+  /** @type {string[]} */
+  const before = Array.isArray(kept?.owners) ? kept.owners.filter((/** @type {unknown} */ o) => typeof o === 'string' && o) : [];
+  const org = op === 'set' ? '' : String(named[0]).toLowerCase();
+  /** @type {string[]} */
+  const after = op === 'set'
+    ? [...new Set(named.map((/** @type {string} */ o) => o.toLowerCase()))]
+    : op === 'add'
+      ? (before.includes(org) ? before : [...before, org])
+      : before.filter((o) => o !== org);
+  if (after.length > MAX_FLEET_OWNERS) return refuse('too_many', `A fleet mints into at most ${MAX_FLEET_OWNERS} organizations. Remove one first.`);
+  const changed = after.length !== before.length || after.some((o, i) => o !== before[i]);
+  if (changed) await store.put(key, { owners: after, at: now() });
+  const text = op === 'set'
+    ? (after.length ? `This fleet mints into ${after.join(', ')}.` : 'This fleet mints into no organization now.')
+    : op === 'add'
+      ? (changed ? `This fleet mints into ${org} now.` : `This fleet already mints into ${org}.`)
+      : (changed ? `This fleet no longer mints into ${org}.` : `This fleet did not mint into ${org}.`);
+  return { ok: true, owners: after, changed, text };
 }
