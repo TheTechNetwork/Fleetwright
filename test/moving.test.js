@@ -21,7 +21,7 @@ import worker from '../worker/src/worker.js';
 import { Fleet } from '../worker/src/fleet-do.js';
 import { Tenants } from '../worker/src/tenants-do.js';
 import { tenantMode, FLEET_HEADER, LEGACY_WINDOW_MS, LEGACY_WINDOW_MAX_MS } from '../src/fleet/coordinator/tenants.js';
-import { MovingSeen, MAX_SEEN_HOSTS, MAX_SEEN_CLIENTS, MOVED_HEADER, handEdit } from '../src/fleet/coordinator/moving.js';
+import { MovingSeen, MAX_SEEN_HOSTS, MAX_SEEN_CLIENTS, MOVED_HEADER, RELOCATE_WORDS, handEdit } from '../src/fleet/coordinator/moving.js';
 import { CoordinatorCore } from '../src/fleet/coordinator/core.js';
 import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { checkMove, moveInput } from '../src/fleet/protocol/relocate.js';
@@ -104,6 +104,9 @@ test('the moving dates: ninety days unless set, never more than 180, and a date 
   assert.equal(legacy({ FLEETWRIGHT_LEGACY_MOVED: '2027-01-04', FLEETWRIGHT_LEGACY_RETIRES: '2027-05-01' })?.retiresAt, Date.parse('2027-05-01'));
   assert.equal(legacy({ FLEETWRIGHT_LEGACY_MOVED: '2027-01-04', FLEETWRIGHT_LEGACY_RETIRES: '2028-01-01' })?.retiresAt, t0 + LEGACY_WINDOW_MAX_MS);
   assert.equal(legacy({ FLEETWRIGHT_LEGACY_MOVED: 'next tuesday' })?.movedAt, null);
+  // A day no calendar has is not rolled into the next month.
+  assert.equal(legacy({ FLEETWRIGHT_LEGACY_MOVED: '2027-02-30' })?.movedAt, null);
+  assert.equal(legacy({ FLEETWRIGHT_LEGACY_MOVED: '2027-13-45' })?.movedAt, null);
   assert.equal(legacy({})?.movedAt, null);
 });
 
@@ -184,12 +187,16 @@ test('after R the old address answers 410 to everything with where the fleet wen
  * test's own the way the minting Worker does (worker/src/minter.js `/relocate`).
  *
  * @param {Record<string, string>} more
+ * @param {{ refuse?: boolean }} [o]  a minter that refuses every move
  */
-async function legacyObject(more = MOVED) {
+async function legacyObject(more = MOVED, { refuse = false } = {}) {
   const s = state();
   const minter = await generateKeyPair();
+  const asked = { minter: 0 };
   const MINTER = {
     fetch: async (/** @type {string} */ url, /** @type {RequestInit} */ init) => {
+      asked.minter += 1;
+      if (refuse) return new Response(JSON.stringify({ ok: false, error: { code: 'not_signed' } }), { status: 503 });
       const ask = JSON.parse(String(init.body));
       const named = JSON.parse(String(/** @type {any} */ (init.headers)[FLEET_HEADER]));
       assert.equal(new URL(url).pathname, '/relocate');
@@ -211,7 +218,7 @@ async function legacyObject(more = MOVED) {
     const res = await f.fetch(new Request(`https://${via ? LEGACY : 'bbb.fltwrt.com'}${path}`, { headers: { authorization: `Bearer ${token}`, [FLEET_HEADER]: header } }));
     return /** @type {any} */ (await res.json());
   };
-  return { f, s, ask, tokens: { admin, ipad, member }, minterKey: minter.publicJwk, ID };
+  return { f, s, ask, asked, tokens: { admin, ipad, member }, minterKey: minter.publicJwk, ID };
 }
 
 test('M5: what still uses the old address is everything not seen at the new one since the move, the never-seen included', async () => {
@@ -258,6 +265,12 @@ test('GET /api/me on the old address carries the move the minter signed, and on 
   assert.equal(typeof there.moved.retiresAt, 'number');
   assert.equal((await ask('/api/me')).moved, undefined);
   assert.equal((await (await legacyObject(NOT_YET)).ask('/api/me', { via: 'legacy' })).moved, undefined);
+});
+
+test('a minter that will not sign a move is asked once a minute, not on every /api/me', async () => {
+  const { ask, asked } = await legacyObject(MOVED, { refuse: true });
+  for (let i = 0; i < 3; i += 1) assert.equal((await ask('/api/me', { via: 'legacy' })).moved, undefined);
+  assert.equal(asked.minter, 1);
 });
 
 test('an MCP client on the old address is pointed at it to sign in, and told where to add the fleet again', async () => {
@@ -324,6 +337,8 @@ test('M6: relocate moves one machine at 28 with the minter\'s move, and is refus
   const old = await ask('box-27');
   assert.equal(old.error?.code, 'needs_protocol');
   assert.equal(old.text, `box-27 speaks protocol 27; moving it by itself needs 28. Change its address on the machine: ${handEdit(NEW)}`);
+  // One that has not said is not called older (C-5).
+  assert.equal(RELOCATE_WORDS.needsProtocol('box-quiet', null, NEW), `box-quiet has not said which protocol it speaks, and moving it by itself needs 28. Change its address on the machine: ${handEdit(NEW)}`);
   assert.equal(sent.length, 0, 'a refused relocate reached a box');
 
   // A caller's own move is replaced by the minter's.
@@ -358,7 +373,7 @@ test('two weeks before the old address retires, the admins are told what still u
   await f.alarm();
   const told = f.core.events.filter((/** @type {any} */ e) => e.event === 'fleet.moving');
   assert.equal(told.length, 1);
-  assert.match(told[0].text, /^fleet\.thetech\.network stops answering on \d{1,2} [A-Z][a-z]+ \d{4}\. 1 machine and 3 phones still use it\.$/);
+  assert.match(told[0].text, /^fleet\.thetech\.network stops answering on \d{1,2} [A-Z][a-z]+ \d{4}\. 1 machine and 3 sign-ins still use it\.$/);
   await f.alarm();
   assert.equal(f.core.events.filter((/** @type {any} */ e) => e.event === 'fleet.moving').length, 1, 'told twice in one week');
   // Not before the two weeks.
