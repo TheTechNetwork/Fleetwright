@@ -510,6 +510,10 @@ fun YouScreen(
                 Moving.Loaded.Hidden -> {}
             }
         }
+        // A FLEET OF ITS OWN (protocol 29): operator access, its deletion and
+        // its GitHub organizations, each drawn only once the fleet says it
+        // applies (OperatorAccess.kt).
+        if (signedIn && !inDemo) FleetOfItsOwnSections(settings, admin = admin == true && !viewAsMember)
         // WHICH BUILD THIS IS. versionName is the same across every build of a
         // release; versionCode is the number that differs.
         // Eggs.kt. A tap detector rather than clickable, so TalkBack does not
