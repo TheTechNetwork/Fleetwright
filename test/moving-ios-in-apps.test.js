@@ -62,6 +62,14 @@ test('iOS rewrites the fleet address in one place, after every check held, and s
   // A failed check keeps the address and is said, never silent.
   assert.match(follow, /else \{\s*settings\.moveDoubt = true\s*return\s*\}/);
   assert.match(YOU, /if settings\.moveDoubt \{\s*Text\(Moving\.cannotTell\)/);
+  // ONE AT A TIME, and a run that finds the address changed under it (the
+  // other run already moved it, or a sign-out) says nothing about it: a
+  // doubt right after a move that worked would be a claim it cannot back.
+  assert.match(MOVING, /@MainActor private static var following = false/);
+  assert.match(follow, /guard !following, settings\.configured/);
+  assert.match(follow, /following = true\s*defer \{ following = false \}/);
+  const changed = follow.indexOf('guard settings.coordinatorURL == here else { return }');
+  assert.ok(changed >= 0 && changed < checked, 'a run that finds the address changed sets no doubt');
   // And the fleet the phone signs for goes with it, with one notice.
   assert.match(follow, /SigningFleet\.carry\(from: here, to: moved\)/);
   assert.match(follow, /LocalNotice\.post\(title: noticeTitle, body: noticeBody\(host\), id: "fleet-moved-\\\(host\)"\)/);
@@ -69,7 +77,7 @@ test('iOS rewrites the fleet address in one place, after every check held, and s
   assert.match(ROOT, /\.task\(id: settings\.credential\) \{ await Moving\.follow\(settings: settings\) \}/);
   // And each time the app comes back to the front, as Android does on resume.
   assert.match(SCENE, /\.onChange\(of: scenePhase\) \{ _, phase in\s*guard phase == \.active, settings\.configured else \{ return \}[\s\S]*?await Moving\.follow\(settings: settings\)/);
-  assert.match(follow, /guard settings\.configured, !Demo\.isActive\(settings\.coordinatorURL\) else \{ return \}/);
+  assert.match(follow, /guard !following, settings\.configured, !Demo\.isActive\(settings\.coordinatorURL\) else \{ return \}/);
 });
 
 test('iOS checks the move the way a box does: one label under fltwrt.com, its own fleet and address, the window, one minter key, and the signature', () => {

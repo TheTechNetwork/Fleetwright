@@ -823,12 +823,13 @@ export class Fleet {
     if (!move || !this.env.MINTER || !this.tenant) return null;
     const now = Date.now();
     const kept = this.signedMove;
-    if (kept && kept.move.from === move.from && kept.move.to === move.to && kept.move.notBefore >= move.since
-      && now >= kept.move.notBefore && now < kept.move.notAfter
-      && (kept.move.notAfter - now > MOVE_REFRESH_MS || kept.move.notAfter >= move.retiresAt)) {
-      return kept;
-    }
-    if (now - this.signedMoveFailedAt < MOVE_RETRY_MS) return null;
+    // STILL GOOD is not the same as not due: a move inside its last week is
+    // asked for again, and while that fails the one kept still holds until
+    // its own notAfter. Null only when there is nothing valid to give.
+    const valid = kept && kept.move.from === move.from && kept.move.to === move.to && kept.move.notBefore >= move.since
+      && now >= kept.move.notBefore && now < kept.move.notAfter ? kept : null;
+    if (valid && (valid.move.notAfter - now > MOVE_REFRESH_MS || valid.move.notAfter >= move.retiresAt)) return valid;
+    if (now - this.signedMoveFailedAt < MOVE_RETRY_MS) return valid;
     try {
       /** @type {any} */
       const r = await minterCall(/** @type {any} */ (this.env.MINTER), '/relocate', { from: move.from, to: move.to, ...moveWindow(move, now) }, this.#minterFleet());
@@ -836,7 +837,7 @@ export class Fleet {
       if (!shaped || shaped.move.fleet !== this.tenant.id || shaped.move.to !== move.to || shaped.move.from !== move.from) {
         this.signedMoveFailedAt = now;
         console.warn(`fleet: the minter did not sign a move for this fleet: ${r?.error?.code || 'not in the shape a move takes'}; asked again in a minute`);
-        return null;
+        return valid;
       }
       this.signedMove = shaped;
       this.signedMoveFailedAt = 0;
@@ -844,7 +845,7 @@ export class Fleet {
     } catch (e) {
       this.signedMoveFailedAt = now;
       console.warn(`fleet: could not ask the minter for a move: ${/** @type {any} */ (e)?.message || e}; asked again in a minute`);
-      return null;
+      return valid;
     }
   }
 
