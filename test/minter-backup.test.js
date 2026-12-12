@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, rmSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -246,4 +246,45 @@ test('a copy is asked for after a write, and a read asks for none', async (t) =>
   await m.op('signing-key');
   await m.op('deposit-key');
   assert.equal(store.alarmAt(), null, 'reads after the copy ask for nothing');
+});
+
+test('the check before a tenancy deploy opens the minter’s copy and says which fleet is pinned and whose organizations it holds', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'minter-tenancy-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = promisify(execFile);
+  const { secret, publicKey } = await newDepositKey();
+  writeFileSync(join(dir, 'deposit-key.json'), `${secret}\n`);
+  const bbb = 'k3v9q0x2m8a1z7c4n6p5';
+  const yumi = 'r8t2w4y6u1i3o5e7d9f0';
+  const now = Date.UTC(2026, 11, 12);
+  /** @param {Array<[string, any]>} rows */
+  const copyOf = async (rows) => {
+    const r2 = bucket();
+    await snapshot(/** @type {any} */ (r2), new Map(rows), [], { publicKey }, now);
+    writeFileSync(join(dir, 'latest.json'), r2.objects.get(`${await backupPrefix(publicKey)}latest.json`));
+    return (await run(process.execPath, ['scripts/minter-tenancy-check.mjs', join(dir, 'deposit-key.json'), join(dir, 'latest.json')])).stdout;
+  };
+  // ASKED WITH THE KEY ALONE, it says which object to fetch, and how.
+  const where = (await run(process.execPath, ['scripts/minter-tenancy-check.mjs', join(dir, 'deposit-key.json')])).stdout;
+  assert.ok(where.includes(`fleetwright-minter-backup/${await backupPrefix(publicKey)}latest.json --remote`), where);
+
+  const said = await copyOf([
+    ['legacy:fleet', { id: bbb, slug: 'bbb', at: now }],
+    ['org:admins', { admins: ['eli@example.com'] }],
+    ['orgm:eli', { id: 'eli', kind: 'person', email: 'eli@example.com' }],
+    ['orgl:sam@example.com', { at: now }],
+    [`owners:${bbb}`, { owners: ['acme'] }],
+    [`org:${yumi}:admins`, { admins: ['dana@example.com'] }],
+    [`orgm:${yumi}:jason`, { id: 'jason', kind: 'agent' }],
+    [`owners:${yumi}`, { owners: ['globex'] }],
+  ]);
+  assert.match(said, new RegExp(`The legacy fleet is pinned: bbb is ${bbb}`));
+  assert.match(said, /The legacy fleet's organization: 3 rows/);
+  assert.match(said, new RegExp(`owners:${bbb}: acme \\(the legacy fleet`));
+  assert.match(said, new RegExp(`A fleet's own organization, ${yumi}: 2 rows\\.\\n`));
+  assert.match(said, /Nothing here stands in the way of the deploy\./);
+
+  // NO PIN, or the legacy fleet's id under a prefix, is said to be looked at.
+  assert.match(await copyOf([['org:admins', { admins: ['eli@example.com'] }]]), /No legacy fleet is pinned[\s\S]*Look at the lines above before the deploy\./);
+  assert.match(await copyOf([['legacy:fleet', { id: bbb, slug: 'bbb', at: now }], [`orgm:${bbb}:eli`, { id: 'eli' }]]), /THIS IS THE PINNED LEGACY ID[\s\S]*Look at the lines above/);
 });

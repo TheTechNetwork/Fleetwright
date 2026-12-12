@@ -66,9 +66,12 @@
 // several fleets shares this Worker, and each fleet's admins file their own
 // organization: `org:<fleet>:admins`, `orgm:<fleet>:<id>`, `orgl:<fleet>:<address>`.
 // The legacy fleet keeps the rows it had, unprefixed, so nothing moved when
-// the others came (orgStore). Which fleet is the coordinator's word, in the
-// header its Worker hands the fleet's object: the same trust its word on who
-// administers the fleet already has here, and no more.
+// the others came (orgStore). Which tree a request reads is the header its
+// Worker hands the fleet's object, which is the coordinator's to write. So a
+// change is also bound, inside the seal, to the fleet the device made it for
+// (vault.js, fleetSealProblem): without that, a request sealed for one fleet
+// was taken again under another's name. A device from before that names no
+// fleet, and is taken for the legacy fleet alone.
 //
 // WHAT STAYS ONE PERSON'S IN EVERY FLEET: the binding of an address to a
 // GitHub account (`dk:`), their vault, and what custodians did to it
@@ -184,19 +187,40 @@ async function agentElsewhere(store, id) {
 }
 
 /**
+ * Every agent's name another fleet's tree holds, for the legacy fleet to
+ * leave out what is not its own (vault.js, answerClaudeCheck). Read from the
+ * unscoped store: the rows under `orgm:` with a fleet in them.
+ *
+ * @param {Store} store
+ * @returns {Promise<Set<string>>}
+ */
+export async function otherFleetsAgents(store) {
+  /** @type {Set<string>} */
+  const out = new Set();
+  if (!store.list) return out;
+  for (const [k, row] of await store.list({ prefix: ORG_MEMBER_PREFIX })) {
+    if (k.slice(ORG_MEMBER_PREFIX.length).includes(':') && row && !row.removed && row.kind === 'agent' && typeof row.id === 'string') out.add(row.id);
+  }
+  return out;
+}
+
+/**
  * A fleet's tree, forgotten: its admins, its members and the addresses that
- * left it, and nothing of any other fleet's or of any person's. The agents it
- * held are named, so the caller empties their vaults (vault.js), which are
- * that fleet's and nobody else's (agentElsewhere). Never the legacy fleet's,
- * whose rows are the minter's from before there were fleets.
+ * left it, and nothing of any other fleet's or of any person's. Each agent it
+ * held is handed to `emptyAgent` first, for the caller to empty its vault
+ * (vault.js), which was that fleet's and nobody else's (agentElsewhere).
+ * Called under the tree's lock. Never the legacy fleet's, whose rows are the
+ * minter's from before there were fleets.
  *
  * @param {Store & { delete: (k: string) => Promise<unknown> }} store  the unscoped store
  * @param {string} fleet
+ * @param {(id: string) => Promise<void>} emptyAgent
  * @returns {Promise<{ rows: number, agents: string[] }>}
  */
-export async function forgetTree(store, fleet) {
+export async function forgetTree(store, fleet, emptyAgent) {
   const tree = await loadTree(orgStore(store, fleet));
   const agents = [...tree.values()].filter((n) => n.kind === 'agent').map((n) => n.id).sort();
+  for (const id of agents) await emptyAgent(id);
   /** @type {string[]} */
   const keys = (await store.get(orgAdminsRow(fleet))) === undefined ? [] : [orgAdminsRow(fleet)];
   if (store.list) for (const p of TREE_PREFIXES) keys.push(...(await store.list({ prefix: `${p}${fleet}:` })).keys());

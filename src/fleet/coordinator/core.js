@@ -6031,7 +6031,9 @@ export class CoordinatorCore {
     if (!this.minter?.claude || now - this.#claudeCheckedAt < CLAUDE_CHECK_MS) return 0;
     this.#claudeCheckedAt = now;
     /** @type {any} */
-    const r = await this.minter.claude('check', {}).catch((/** @type {any} */ e) => {
+    // WHO IS IN THIS FLEET, as a box's vault request lists them: the minter
+    // asks after this fleet's people's sign-ins and nobody else's.
+    const r = await this.minter.claude('check', { members: this.#members() }).catch((/** @type {any} */ e) => {
       this.log.warn(`coordinator: could not ask the minter after the Claude sign-ins: ${e?.message || e}`);
       return null;
     });

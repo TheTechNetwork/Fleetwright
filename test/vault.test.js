@@ -201,15 +201,25 @@ async function minter(extra = {}) {
     return String((await open({ privateKey: reply.privateKey, publicKey: reply.publicKey, aad: GITHUB_REPLY_AAD, sealed: r.sealed })).accessToken);
   };
 
-  /** A phone's request, sealed as the phone seals it: Eli's, or `person`'s, through the fleet `fleet` names. @param {Record<string, unknown>} body @param {{ email?: string, as?: string, at?: number, to?: string, github?: string, person?: string, admin?: boolean, fleet?: object }} [o] */
+  /**
+   * A phone's request, sealed as the phone seals it: Eli's, or `person`'s,
+   * through the fleet `fleet` names, and made for that fleet inside the seal
+   * unless `sealFleet` says otherwise (null: a phone from before it named one).
+   * What was sent comes back as `sent`, to be sent again.
+   * @param {Record<string, unknown>} body
+   * @param {{ email?: string, as?: string, at?: number, to?: string, github?: string, person?: string, admin?: boolean, fleet?: { id: string }, sealFleet?: string|null }} [o]
+   */
   const phone = async (body, o = {}) => {
     const reply = await newSealKey();
     const person = o.person ?? ELI;
     const github = o.github ?? (await signIn(o.to ?? deposit.publicKey, person));
-    const sealed = await seal({ to: o.to ?? deposit.publicKey, aad: VAULT_REQUEST_AAD, payload: { v: 1, github, email: person, at: o.at ?? Date.now(), reply: reply.publicKey, ...body } });
+    const made = 'sealFleet' in o ? o.sealFleet : o.fleet?.id;
+    const sealed = await seal({ to: o.to ?? deposit.publicKey, aad: VAULT_REQUEST_AAD, payload: { v: 1, github, email: person, at: o.at ?? Date.now(), reply: reply.publicKey, ...(made ? { fleet: made } : {}), ...body } });
     // `admin` is the coordinator's word for who administers the fleet, beside the seal.
-    const r = await call('/vault/device', { sealed, email: o.as ?? o.email ?? person, ...(o.admin === undefined ? {} : { admin: o.admin }) }, o.fleet);
+    const sent = { sealed, email: o.as ?? o.email ?? person, ...(o.admin === undefined ? {} : { admin: o.admin }) };
+    const r = await call('/vault/device', sent, o.fleet);
     if (r.ok) r.answer = await open({ privateKey: reply.privateKey, publicKey: reply.publicKey, aad: VAULT_REPLY_AAD, sealed: r.sealed });
+    r.sent = sent;
     return r;
   };
 
@@ -244,7 +254,7 @@ async function minter(extra = {}) {
   const service = { fetch: (/** @type {string} */ u, /** @type {any} */ i) => minterWorker.fetch(new Request(u, i), env) };
   /** The vault's object renewing a sign-in for a runner's hand-out, as claude.js asks it to. @param {string} id */
   const fresh = (id) => instance.fetch(new Request('https://logins.internal/claude/fresh', { method: 'POST', body: JSON.stringify({ id }) })).then((r) => r.json());
-  return { phone, box, older, keys: keysFor, deposit: deposit_, depositKey: deposit, fresh, signIn: () => signIn(deposit.publicKey), signInAs: (/** @type {string} */ email) => signIn(deposit.publicKey, email), renew, rows, calls, binding, service, lookup, restart, restore: () => { globalThis.fetch = real; } };
+  return { phone, send: call, box, older, keys: keysFor, deposit: deposit_, depositKey: deposit, fresh, signIn: () => signIn(deposit.publicKey), signInAs: (/** @type {string} */ email) => signIn(deposit.publicKey, email), renew, rows, calls, binding, service, lookup, restart, restore: () => { globalThis.fetch = real; } };
 }
 
 test('a person keeps their credentials once, and only a box they approved by its key is given them', async (t) => {
@@ -4135,4 +4145,83 @@ test('a deleted fleet is forgotten: its tree and its agents’ vaults, and nothi
   assert.equal(JSON.stringify(m.rows.get('v:43')), danas, 'what Dana keeps is hers in every fleet');
   assert.equal(legacyRows(), before);
   assert.deepEqual((await as(DANA, { op: 'org' }, { fleet: YUMI })).answer.admins, []);
+});
+
+test('a sealed change to one fleet’s organization is taken for that fleet alone, and never again under another’s name', async (t) => {
+  const { m, as } = await twoFleets(t);
+  // ELI ADMINISTERS BOTH: bbb's, and yumi's as its first.
+  assert.equal((await as(ELI, { op: 'orgadmin', address: ELI }, { admin: true, fleet: YUMI })).ok, true);
+  const added = await as(ELI, { op: 'orgadmin', address: DANA }, { fleet: YUMI });
+  assert.equal(added.ok, true, added.text);
+  // THE SAME SEALED REQUEST, SENT AGAIN under bbb's name or none, would have
+  // made Dana an admin of bbb as well. It names yumi inside the seal.
+  for (const named of [BBB, null]) {
+    const again = await m.send('/vault/device', added.sent, named);
+    assert.equal(again.error?.code, 'wrong_fleet', `${named ? 'bbb' : 'no fleet'}: ${again.text}`);
+  }
+  assert.deepEqual(m.rows.get('org:admins')?.admins, [ELI]);
+  // A REQUEST NAMING NO FLEET is a phone from before it named one, and is
+  // the legacy fleet's alone: a fleet of its own refuses it, for its tree
+  // and for a member's vault both.
+  assert.equal((await as(ELI, { op: 'orgmember', id: 'jason', kind: 'agent' }, { fleet: YUMI, sealFleet: null })).error?.code, 'fleet_unsealed');
+  assert.equal((await as(ELI, { op: 'list', for: 'debbie' }, { fleet: YUMI, sealFleet: null })).error?.code, 'fleet_unsealed');
+  assert.equal((await as(ELI, { op: 'list', for: 'debbie' }, { fleet: BBB, sealFleet: null })).ok, true);
+  assert.equal((await as(ELI, { op: 'org' })).ok, true);
+  // Naming the legacy fleet with no fleet named outside is the legacy fleet,
+  // once its id is known; naming yumi there is not.
+  assert.equal((await as(ELI, { op: 'org' }, { sealFleet: BBB.id })).ok, true);
+  assert.equal((await as(ELI, { op: 'org' }, { sealFleet: YUMI.id })).error?.code, 'wrong_fleet');
+  // What is a person's own is the same in every fleet, and is not asked.
+  assert.equal((await as(ELI, { op: 'list' }, { fleet: YUMI, sealFleet: null })).ok, true);
+});
+
+test('a fleet named under the legacy fleet’s name with another id is answered from no organization, nor is any fleet while the legacy one cannot be told', async (t) => {
+  const { m, as } = await twoFleets(t);
+  const posing = { ...YUMI, slug: 'bbb' };
+  const r = await as(ELI, { op: 'org' }, { fleet: posing });
+  assert.equal(r.error?.code, 'fleet_mismatch', r.text);
+  const owners = await (await m.service.fetch('https://minter.internal/owners/add', { method: 'POST', headers: { [FLEET_HEADER]: JSON.stringify(posing) }, body: JSON.stringify({ org: 'acme' }) })).json();
+  assert.equal(/** @type {any} */ (owners).error?.code, 'fleet_mismatch');
+  assert.deepEqual([...m.rows.keys()].filter((k) => k.includes(YUMI.id)), []);
+
+  // A MINTER NOT TOLD WHICH FLEET IS THE LEGACY ONE, holding the organization
+  // from before there were fleets, answers no fleet's organization.
+  const lone = await minter();
+  t.after(lone.restore);
+  assert.equal((await lone.phone({ op: 'devicekey', key: (await generateKeyPair()).publicJwk, label: 'a phone' })).ok, true);
+  assert.equal((await lone.phone({ op: 'orgadmin', address: ELI }, { admin: true })).ok, true);
+  const res = await lone.service.fetch('https://minter.internal/vault/device', { method: 'POST', headers: { [FLEET_HEADER]: JSON.stringify(YUMI) }, body: JSON.stringify((await lone.phone({ op: 'org' })).sent) });
+  assert.deepEqual([res.status, /** @type {any} */ (await res.json()).error?.code], [503, 'no_legacy']);
+  // With nothing from before, a fleet of its own is answered as one.
+  const fresh = await minter();
+  t.after(fresh.restore);
+  assert.equal((await fresh.phone({ op: 'org' }, { fleet: YUMI })).ok, true);
+});
+
+test('each fleet is told of its own ended sign-ins, once, whichever fleet asks first', async (t) => {
+  const { m, as } = await twoFleets(t);
+  assert.equal((await as(DANA, { op: 'orgadmin', address: DANA }, { admin: true, fleet: YUMI })).ok, true);
+  assert.equal((await as(DANA, { op: 'orgmember', id: 'jason', kind: 'agent' }, { fleet: YUMI })).ok, true);
+  const debbie = claudeSignInFor('two-fleets-debbie');
+  const jason = claudeSignInFor('two-fleets-jason');
+  const elis = claudeSignInFor('two-fleets-eli');
+  assert.equal((await as(ELI, { op: 'put', name: 'claude', signIn: debbie, for: 'debbie' }, { fleet: BBB })).ok, true);
+  assert.equal((await as(DANA, { op: 'put', name: 'claude', signIn: jason, for: 'jason' }, { fleet: YUMI })).ok, true);
+  assert.equal((await as(ELI, { op: 'put', name: 'claude', signIn: elis })).ok, true);
+  for (const made of [debbie, jason, elis]) revokeClaude(made.oauth.accessToken);
+  cancelClaudeSignIns();
+  /** @param {object} fleet @param {string[]} members */
+  const check = async (fleet, members) => {
+    const r = await m.send('/claude/check', { members }, fleet);
+    assert.equal(r.ok, true, r.text);
+    return r.ended.map((/** @type {any} */ e) => e.member ?? e.email).sort();
+  };
+  // YUMI ASKS FIRST, and hears of its own agent and nobody of bbb's.
+  assert.deepEqual(await check(YUMI, [DANA]), ['jason']);
+  // BBB, asking next, is told of its own: yumi asking first used up nothing.
+  assert.deepEqual(await check(BBB, [ELI, DANA]), ['debbie', ELI]);
+  // Once each: asked again after ten minutes, neither is told again.
+  for (const k of [...m.rows.keys()].filter((k) => k.startsWith('claude-checked'))) m.rows.delete(k);
+  assert.deepEqual(await check(YUMI, [DANA]), []);
+  assert.deepEqual(await check(BBB, [ELI, DANA]), []);
 });

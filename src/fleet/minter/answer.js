@@ -7,8 +7,8 @@
 // never holds the key — it hands this Worker a request and relays what comes
 // back, which is sealed to a key only the asking runner has.
 //
-// So this file must not trust the coordinator for anything that decides a
-// mint, and it does not. Everything below is checked against GitHub:
+// So this file trusts the coordinator for as little that decides a mint as it
+// can. Everything below but one is checked against GitHub:
 //
 //  1. the runner's job token, verified against GitHub's own keys, with an
 //     audience that binds exactly this repository to exactly this sealing key
@@ -17,7 +17,12 @@
 //     the starter's own repository or one owned by an account in (3) — the
 //     job's code receives the token, and it chose the repository and the key;
 //  3. the repository's account is one this Worker may mint into FOR THE
-//     RUNNER'S FLEET — its own rows, never a list the coordinator sends;
+//     RUNNER'S FLEET, from its own rows. The legacy fleet's is the setting,
+//     written by a deploy. Any other fleet's is written by the coordinator
+//     (changeOwners), which first checks with GitHub, on a sign-in the admin
+//     made just then, that the admin owns the organization: that list is the
+//     coordinator's word, and (1), (2) and (4) are what bound a mint
+//     whatever it says;
 //  4. GitHub says the account that started the job can read the repository,
 //     and write if it can push (mintForActor in src/core/repo-tokens.js).
 //
@@ -237,12 +242,34 @@ export async function fleetOwners(store, fleet, { seed, legacySlug, now = () => 
  * @param {{ legacySlug: string|null, now?: () => number }} legacy
  */
 export async function isLegacyFleet(store, fleet, { legacySlug, now = () => Date.now() }) {
-  let pinned = (await store.get(LEGACY_FLEET_ROW))?.id ?? null;
+  return (await fleetStanding(store, fleet, { legacySlug, now })).legacy;
+}
+
+/**
+ * Whether the fleet the coordinator named is the legacy one, and whether it
+ * cannot be told.
+ *
+ * `mismatch`: named under the legacy fleet's slug, with another id than the
+ * one kept for it. A mint reads that id's own row and finds nobody, which is
+ * safe. A vault request or a change to a list must be refused instead: served
+ * as a fleet of its own, the legacy fleet's people would find an empty
+ * organization and file a new one beside the one they had. The slug is the
+ * setting's, or the one kept with the pin when the setting is gone.
+ *
+ * @param {{ get: (k: string) => Promise<any>, put: (k: string, v: any) => Promise<void> }} store
+ * @param {{ id: string, slug: string }} fleet
+ * @param {{ legacySlug: string|null, now?: () => number }} legacy
+ * @returns {Promise<{ legacy: boolean, mismatch: boolean, pinned: string|null }>}
+ */
+export async function fleetStanding(store, fleet, { legacySlug, now = () => Date.now() }) {
+  const row = await store.get(LEGACY_FLEET_ROW);
+  let pinned = typeof row?.id === 'string' ? row.id : null;
   if (!pinned && legacySlug && fleet.slug === legacySlug) {
     pinned = fleet.id;
     await store.put(LEGACY_FLEET_ROW, { id: fleet.id, slug: fleet.slug, at: now() });
   }
-  return pinned === fleet.id;
+  const slug = legacySlug ?? (typeof row?.slug === 'string' ? row.slug : null);
+  return { legacy: pinned === fleet.id, mismatch: Boolean(pinned && pinned !== fleet.id && slug && fleet.slug === slug), pinned };
 }
 
 /**
@@ -279,7 +306,9 @@ export const MAX_FLEET_OWNERS = 32;
 export async function changeOwners(store, fleet, { op, ask }, { legacySlug, now = () => Date.now() }) {
   /** @param {string} code @param {string} text */
   const refuse = (code, text) => /** @type {const} */ ({ ok: false, error: { code }, text });
-  if (await isLegacyFleet(store, fleet, { legacySlug, now })) {
+  const standing = await fleetStanding(store, fleet, { legacySlug, now });
+  if (standing.mismatch) return refuse('fleet_mismatch', mismatchText(fleet.slug));
+  if (standing.legacy) {
     return refuse('legacy_fleet', 'This fleet’s organizations are FLEETWRIGHT_GITHUB_MINT_OWNERS, set where the coordinator is deployed, and a deploy is what changes them.');
   }
   const a = /** @type {any} */ (ask) ?? {};
@@ -309,4 +338,14 @@ export async function changeOwners(store, fleet, { op, ask }, { legacySlug, now 
       ? (changed ? `This fleet mints into ${org} now.` : `This fleet already mints into ${org}.`)
       : (changed ? `This fleet no longer mints into ${org}.` : `This fleet did not mint into ${org}.`);
   return { ok: true, owners: after, changed, text };
+}
+
+/**
+ * Said when a fleet is named under the legacy fleet's slug with another id
+ * (fleetStanding, `mismatch`).
+ *
+ * @param {string} slug
+ */
+export function mismatchText(slug) {
+  return `The coordinator named ${slug} with another id than the one this minter keeps for that fleet, so neither is answered. Check FLEETWRIGHT_LEGACY_TENANT and the minter’s legacy:fleet row (scripts/minter-tenancy-check.mjs).`;
 }

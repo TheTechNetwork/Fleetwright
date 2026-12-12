@@ -85,7 +85,8 @@
 // (`depositSecret` below). FLEETWRIGHT_MINTER_DEPOSIT_KEY, when set, is used
 // instead: a fleet that made one by hand keeps it.
 
-import { answerMintRequest, fleetOwners, isLegacyFleet, changeOwners, OWNERS_PREFIX } from '../../src/fleet/minter/answer.js';
+import { answerMintRequest, fleetOwners, fleetStanding, changeOwners, mismatchText, OWNERS_PREFIX, LEGACY_FLEET_ROW } from '../../src/fleet/minter/answer.js';
+import { ORG_ADMINS_ROW } from '../../src/fleet/minter/org.js';
 import { answerDeposit, answerLogin, depositKeyAnswer } from '../../src/fleet/minter/claude.js';
 import { answerGithubToken, SIGNIN_PREFIX } from '../../src/fleet/minter/github.js';
 import { answerVaultDevice, answerVaultBox, answerVaultKeys, answerClaudeFresh, answerClaudeCheck, forgetFleetTree } from '../../src/fleet/minter/vault.js';
@@ -107,7 +108,7 @@ const ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/github/token', '/clau
 const OWNER_WRITES = ['/owners/add', '/owners/remove', '/owners/set'];
 
 /** The status a refusal of a fleet's list or tree goes back with; anything else is 200. */
-const REFUSAL_STATUS = /** @type {Record<string, number>} */ ({ bad_fleet: 400, bad_org: 400, legacy_fleet: 409, too_many: 409, no_store: 503 });
+const REFUSAL_STATUS = /** @type {Record<string, number>} */ ({ bad_fleet: 400, bad_org: 400, legacy_fleet: 409, too_many: 409, fleet_mismatch: 409, no_legacy: 503, no_store: 503 });
 
 /** The calls that decide by whose repositories a fleet mints into. */
 const OWNED_ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/claude/login'];
@@ -466,6 +467,39 @@ export class ClaudeLogins {
     return answer;
   }
 
+  /**
+   * WHICH FLEET'S ORGANIZATION a vault request reads, from the header the
+   * Worker passed on: the legacy fleet's rows for none, or for the legacy
+   * fleet named; a fleet of its own's rows for any other. And the one fleet
+   * id a sealed request may name for it (vault.js, fleetSealProblem): the
+   * named fleet's, or with no header the legacy fleet's, once it is known.
+   *
+   * REFUSED, rather than answered from an empty tree, where the legacy fleet
+   * cannot be told: named under its slug with another id (fleetStanding,
+   * `mismatch`), or named at all while this minter holds an organization from
+   * before there were fleets and knows neither the legacy fleet's slug nor its
+   * id. Either way its people would have found nobody where their
+   * organization was, and filed a second one.
+   *
+   * @param {{ id: string, slug: string }|null} named
+   * @returns {Promise<{ ok: true, fleet: string|null, sealFleet: string|null } | { ok: false, error: { code: string }, text: string }>}
+   */
+  async treeOf(named) {
+    const slug = legacySlug(this.env);
+    if (!named) return { ok: true, fleet: null, sealFleet: (await this.storage.get(LEGACY_FLEET_ROW))?.id ?? null };
+    const standing = await fleetStanding(this.storage, named, { legacySlug: slug });
+    if (standing.mismatch) return { ok: false, error: { code: 'fleet_mismatch' }, text: mismatchText(named.slug) };
+    if (standing.legacy) return { ok: true, fleet: null, sealFleet: named.id };
+    if (!standing.pinned && !slug && (await this.storage.get(ORG_ADMINS_ROW)) !== undefined) {
+      return {
+        ok: false,
+        error: { code: 'no_legacy' },
+        text: 'This minter holds an organization from before there were fleets and has not been told which fleet it is (FLEETWRIGHT_LEGACY_TENANT), so it answers no fleet’s organization until it is.',
+      };
+    }
+    return { ok: true, fleet: named.id, sealFleet: named.id };
+  }
+
   /** @param {Request} request */
   async answer(request) {
     const op = new URL(request.url).pathname.slice(1);
@@ -498,17 +532,15 @@ export class ClaudeLogins {
     if (op === 'claude/fresh') {
       return json(200, await answerClaudeFresh(body, vaultConfig(this.env, this.storage, () => this.depositSecret())));
     }
-    // WHICH FLEET'S ORGANIZATION, from the header the Worker passed on: the
-    // legacy fleet's rows for none, or for the legacy fleet named.
     const named = request.headers.has(FLEET_HEADER) ? readFleetHeader(request.headers.get(FLEET_HEADER)) : null;
     if (request.headers.has(FLEET_HEADER) && !named) return refusal('bad_fleet', 'The coordinator named its fleet in a shape it does not write, so nothing was asked.');
-    const legacy = named ? await isLegacyFleet(this.storage, named, { legacySlug: legacySlug(this.env) }) : true;
-    const fleet = legacy ? null : /** @type {{ id: string }} */ (named).id;
-    if (op === 'claude/check') {
-      return json(200, await answerClaudeCheck(body, { ...vaultConfig(this.env, this.storage, () => this.depositSecret()), fleet }));
-    }
-    if (op === 'vault/device' || op === 'vault/box' || op === 'vault/keys') {
-      const config = { ...vaultConfig(this.env, this.storage, () => this.depositSecret(), () => this.signingKey()), fleet };
+    if (op === 'claude/check' || op === 'vault/device' || op === 'vault/box' || op === 'vault/keys') {
+      const tree = await this.treeOf(named);
+      if (!tree.ok) return refusal(tree.error.code, tree.text);
+      const { fleet, sealFleet } = tree;
+      const scope = { fleet, sealFleet, named: Boolean(named) };
+      if (op === 'claude/check') return json(200, await answerClaudeCheck(body, { ...vaultConfig(this.env, this.storage, () => this.depositSecret()), ...scope }));
+      const config = { ...vaultConfig(this.env, this.storage, () => this.depositSecret(), () => this.signingKey()), ...scope };
       if (op === 'vault/keys') return json(200, await answerVaultKeys(body, config));
       return json(200, op === 'vault/device' ? await answerVaultDevice(body, config) : await answerVaultBox(body, config));
     }
@@ -537,7 +569,9 @@ export class ClaudeLogins {
     // legacy fleet's, whose tree is every row from before there were fleets.
     if (op === 'fleet/forget') {
       if (!named) return refusal('bad_fleet', 'Forgetting a fleet names it, and this request named none.');
-      if (legacy) return refusal('legacy_fleet', 'The legacy fleet is not forgotten this way: its organization is the minter’s rows from before there were fleets.');
+      const standing = await fleetStanding(this.storage, named, { legacySlug: legacySlug(this.env) });
+      if (standing.mismatch) return refusal('fleet_mismatch', mismatchText(named.slug));
+      if (standing.legacy) return refusal('legacy_fleet', 'The legacy fleet is not forgotten this way: its organization is the minter’s rows from before there were fleets.');
       const done = await forgetFleetTree(named.id, vaultConfig(this.env, this.storage, () => this.depositSecret()));
       if (!done.ok) return refusal(done.error.code, done.text);
       const owners = (await this.storage.get(OWNERS_PREFIX + named.id)) !== undefined;
@@ -842,7 +876,8 @@ export default {
       const stub = env.LOGINS.get(env.LOGINS.idFromName('logins'));
       // THE FLEET, PASSED ON, so the object reads that fleet's organization.
       const res = await stub.fetch(`https://logins.internal${url.pathname}`, { method: 'POST', headers: named ? { [FLEET_HEADER]: /** @type {string} */ (header) } : {}, body: JSON.stringify(ask) });
-      return json(200, await res.json());
+      // ITS STATUS TOO: a refusal of the fleet named (treeOf) is not a 200.
+      return json(res.status, await res.json());
     }
     /** @type {import('../../src/fleet/minter/claude.js').ClaudeConfig} */
     const claude = { depositKey: depositKeyFrom(env), logins: loginsFrom(env.LOGINS), owners, signIns: signInsFrom(env.LOGINS) };
