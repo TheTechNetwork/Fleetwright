@@ -380,6 +380,48 @@ test('a deleted fleet tells the directory until the directory takes it', async (
   assert.deepEqual([...s.rows.keys()], ['tenant:self']);
 });
 
+test('a purge cut short finishes from its tombstone: the rows beside it emptied, and the minter asked until it confirms', async (t) => {
+  const m = minter();
+  const d = await deployment({ MINTER: m.binding });
+  await d.signIn(d.YUMI, 'yumi@b.test');
+  const { f, s } = await d.object(d.yumi.doName);
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  t.after(() => { Date.now = real; });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  now = scheduled.body.purgeAt;
+  // THE MINTER AWAY, and the object dying in the middle of the emptying:
+  // the first page's delete throws, as an eviction would cut it.
+  const binding = d.env.MINTER;
+  d.env.MINTER = { fetch: async () => { throw new Error('minter away'); } };
+  const del = s.storage.delete;
+  let cut = true;
+  s.storage.delete = async (/** @type {any} */ k) => { if (cut) { cut = false; throw new Error('evicted'); } return del(k); };
+  await assert.rejects(f.alarm(), /evicted/);
+  const tomb = s.rows.get('tenant:self');
+  assert.deepEqual([tomb.status, tomb.emptied, tomb.minterTold], ['deleted', false, false]);
+  assert.ok([...s.rows.keys()].length > 1, 'nothing was left to finish');
+  assert.ok(s.alarm.at !== null, 'nothing will finish it');
+  // WOKEN AGAIN, rebuilt over its storage as after an eviction: it empties,
+  // still cannot reach the minter, and keeps the alarm for it.
+  const woken = new Fleet(/** @type {any} */ (s), d.env);
+  await settle();
+  now += 60_000;
+  await woken.alarm();
+  assert.deepEqual([...s.rows.keys()], ['tenant:self']);
+  assert.deepEqual([s.rows.get('tenant:self').emptied, s.rows.get('tenant:self').minterTold], [true, false]);
+  assert.ok(s.alarm.at !== null, 'the minter will never be asked again');
+  // The minter back: asked, confirms, and nothing is left for the alarm.
+  d.env.MINTER = binding;
+  now += 60_000;
+  await woken.alarm();
+  assert.equal(s.rows.get('tenant:self').minterTold, true);
+  assert.deepEqual(m.asked.filter((a) => a.path === '/fleet/forget').map((a) => a.fleet?.id), [d.yumi.id]);
+  assert.equal(s.alarm.at, null);
+  assert.equal((await d.directory.get('yumi'))?.status, 'deleted');
+});
+
 test('making a fleet that left a step undone is finished by asking again, and nothing done is done twice', async () => {
   const m = minter();
   const d = await deployment({ MINTER: m.binding });
@@ -399,6 +441,10 @@ test('making a fleet that left a step undone is finished by asking again, and no
   assert.deepEqual([third.status, third.body.finished, d.mail.length], [200, true, 1]);
   const other = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'koji', firstAdmin: 'mo@c.test' } });
   assert.deepEqual([other.status, other.body.error.code], [409, 'taken']);
+  // SUSPENDED, the same fleet asked for again is said to be that, not taken.
+  assert.equal((await d.call(OPS, '/ops/tenants/koji/suspend', { method: 'POST', token: await op(), body: { reason: 'unpaid' } })).status, 200);
+  const paused = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
+  assert.deepEqual([paused.status, paused.body.error.code, paused.body.text], [409, 'suspended', '"koji" is this fleet, and it is suspended. Lift the suspension first, then make it again to finish it.']);
 });
 
 test('the deletion rules: told once a day, cancelled by anybody who may, and a date that never moves later', () => {

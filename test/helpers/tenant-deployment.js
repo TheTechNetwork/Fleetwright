@@ -48,7 +48,13 @@ export function state() {
       // One key, or a list of them, as Durable Object storage takes both.
       delete: async (/** @type {string|string[]} */ k) => (Array.isArray(k) ? k.filter((one) => rows.delete(one)).length : rows.delete(k)),
       deleteAll: async () => rows.clear(),
-      list: async (/** @type {{ prefix?: string }} */ { prefix = '' } = {}) => new Map([...rows].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1))),
+      // As Durable Object storage lists: by key, `start` inclusive and `end`
+      // exclusive, newest first with `reverse`, at most `limit`.
+      list: async (/** @type {{ prefix?: string, start?: string, end?: string, reverse?: boolean, limit?: number }} */ { prefix = '', start, end, reverse = false, limit } = {}) => {
+        const keys = [...rows].filter(([k]) => k.startsWith(prefix) && (start === undefined || k >= start) && (end === undefined || k < end)).sort(([a], [b]) => (a < b ? -1 : 1));
+        if (reverse) keys.reverse();
+        return new Map(limit === undefined ? keys : keys.slice(0, limit));
+      },
       getAlarm: async () => alarm.at,
       setAlarm: async (/** @type {number} */ at) => void (alarm.at = at),
       deleteAlarm: async () => void (alarm.at = null),
