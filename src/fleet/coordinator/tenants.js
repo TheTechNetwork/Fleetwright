@@ -104,6 +104,24 @@ function sayOnce(line) {
 }
 
 /**
+ * The moment a moving date names, or null when it names none. THE ONE
+ * READER, which worker/deploy-hosts.sh runs as well before a deploy, so the
+ * deploy refuses exactly what the Worker would read as unset.
+ *
+ * A DAY THE CALENDAR HAS: Date.parse takes 2027-02-30 as 2 March and
+ * 2027-01-04T24:00Z as the 5th, which nobody meant, so the day it lands on
+ * must be the day written.
+ *
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+export function readSettingDate(value) {
+  const text = String(value ?? '').trim();
+  const at = /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z)?$/i.test(text) ? Date.parse(text.toUpperCase()) : NaN;
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === text.slice(0, 10) ? at : null;
+}
+
+/**
  * A date from a setting: `2027-01-04`, or an ISO time. Null for unset, and
  * for anything else, said once: a moving date that cannot be read moves
  * nothing, which is the state before it was set.
@@ -113,11 +131,8 @@ function sayOnce(line) {
 function settingDate(value, name) {
   const text = String(value ?? '').trim();
   if (!text) return null;
-  const at = /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z)?$/i.test(text) ? Date.parse(text.toUpperCase()) : NaN;
-  // A DAY THE CALENDAR HAS: Date.parse takes 2027-02-30 as 2 March, which is
-  // a date nobody meant, so the day it lands on must be the day written.
-  // worker/deploy-hosts.sh refuses the same ones before a deploy.
-  if (Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === text.slice(0, 10)) return at;
+  const at = readSettingDate(text);
+  if (at !== null) return at;
   sayOnce(`${name} is ${JSON.stringify(text.slice(0, 40))}, which is not a date like 2027-01-04, so it is read as unset.`);
   return null;
 }
