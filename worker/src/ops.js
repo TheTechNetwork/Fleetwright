@@ -26,6 +26,10 @@
 //        phones it has, and its standing: a deletion scheduled and who
 //        confirmed it, an admin asking for one, the GitHub organizations it
 //        mints into. From the directory and only from the directory
+//   GET  /                                     the operator's page
+//        (src/fleet/coordinator/ops-page.js): a form and a script, never
+//        framed, the same for whoever asks; everything it shows comes from
+//        the routes below, which ask for the session
 //   POST /ops/session                          { idToken }: sign in, and the
 //        cookie; GET says who is signed in; POST /ops/logout ends it
 //   GET|POST|DELETE /ops/tenants/<slug>/api/…  the fleet itself, while its
@@ -62,6 +66,9 @@ import { credentialFrom } from '../../src/fleet/coordinator/credential.js';
 import { FLEET_HEADER, fleetHeader, slugRefusal, canonicalOf, tenantMode } from '../../src/fleet/coordinator/tenants.js';
 import { OPERATOR_HEADER, OPERATOR_COOKIE, OPERATOR_SESSION_MS, operatorsFrom } from '../../src/fleet/coordinator/operator.js';
 import { toB64Url } from '../../src/fleet/crypto.js';
+import { opsPage } from '../../src/fleet/coordinator/ops-page.js';
+import { signInClients } from '../../src/fleet/coordinator/member-page.js';
+import { NOT_FRAMED } from './pages.js';
 import { askDirectory, objectOf } from './tenants-do.js';
 import { tokenDigest } from '../../src/fleet/coordinator/spent-tokens.js';
 import { limitKey, noFleet } from './limit-key.js';
@@ -221,6 +228,15 @@ async function operator(request, env, given = null) {
 export async function answerOps(request, env) {
   const url = new URL(request.url);
   const { pathname } = url;
+  // THE PAGE, for anybody: it holds nothing, and asks the routes below for
+  // everything it shows. Never in somebody else's frame, where a click could
+  // be borrowed for an action the operator did not mean.
+  if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+    const split = String(env.FLEETWRIGHT_AUTH_AUDIENCES ?? '').split(/[,\s]+/).filter(Boolean);
+    return new Response(request.method === 'HEAD' ? null : opsPage({ google: signInClients({ audiences: split }).google }), {
+      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...NOT_FRAMED },
+    });
+  }
   const mode = /** @type {NonNullable<ReturnType<typeof tenantMode>>} */ (tenantMode(env));
   const one = ONE_FLEET.exec(pathname);
   const into = INTO_FLEET.exec(pathname);
