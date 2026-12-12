@@ -116,6 +116,31 @@ true — a named host that is degraded rather than offline, or a name this
 fleet does not know — because a title that said "offline" of a machine that
 is reporting would be a claim without an answer behind it.
 
+### A copy of the fleet
+
+`GET /api/tenant/export` answers an admin's device credential with every row
+the coordinator keeps for the fleet, as one JSON document:
+`{ ok, fleet, exportedAt, rows, withheld }`. `rows` holds the people (without
+the hash each credential is checked against), the machines and their public
+keys, the invitations, the members, tasks, budgets and settings. `withheld`
+names every row left out and why: a credential or the hash of one, a pin
+or code still good, the addresses notifications go to, or a kind of row the
+export does not know yet
+(`src/fleet/coordinator/tenant-export.js`, held to that by
+`test/tenant-export.test.js`). A member is refused with 403 `not_admin`, and
+no credential at all is 401. `fleet` is the fleet's id, short name and
+address where the coordinator knows them, and `null` where it does not.
+
+Take this copy before the release that moves your fleet to being one tenant
+of several, and keep it somewhere other than Cloudflare. The admin token is
+gone, so the way to it is a phone an admin is signed in on: You › This fleet
+› *Export a copy of this fleet*, which is there only for an admin. The phone
+says how many rows it copied and how many it left out, writes the reply
+unchanged to `fleetwright-<the fleet's short name, or fleet>-<UTC date>.json`,
+and opens the share sheet, so it can go to Files, Drive or anywhere else. A
+reply that is not a copy is said as that and nothing is written
+(`docs/app-parity.md`, "a copy of this fleet").
+
 ## What it cannot do
 
 It sends intents, never commands, and it cannot express a shell string even to

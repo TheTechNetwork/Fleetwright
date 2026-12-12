@@ -209,5 +209,21 @@
         <action android:name="com.google.firebase.MESSAGING_EVENT" />
       </intent-filter>
     </service>
+
+    <!--
+      A COPY OF THIS FLEET, handed to whatever the person chooses in the share
+      sheet (FleetExport.kt). Not exported: the one URI it serves is granted
+      for reading to the app that was chosen, for that one share, and only
+      the folder in res/xml/fleet_exports.xml is reachable through it.
+    -->
+    <provider
+        android:name="androidx.core.content.FileProvider"
+        android:authorities="${applicationId}.exports"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/fleet_exports" />
+    </provider>
   </application>
 </manifest>
