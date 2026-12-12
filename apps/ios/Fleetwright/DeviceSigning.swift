@@ -244,6 +244,16 @@ enum SigningFleet {
         lock.withLock { speaking[coordinator].map { Date().timeIntervalSince($0.at) < freshFor } ?? false }
     }
 
+    /// What the old address said, carried to the new one, when this phone
+    /// follows its fleet to an address of its own (Moving.follow): the same
+    /// fleet and the same boxes answer there.
+    static func carry(from old: String, to new: String) {
+        lock.withLock {
+            if let kept = fleets[old] { fleets[new] = kept }
+            if let kept = speaking[old] { speaking[new] = kept }
+        }
+    }
+
     /// The fleet's id as `coordinator` last said it, or nil.
     static func fleet(at coordinator: String) -> String? {
         lock.withLock { fleets[coordinator]?.id }
