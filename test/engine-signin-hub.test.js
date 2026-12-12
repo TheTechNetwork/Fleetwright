@@ -169,7 +169,14 @@ test('a person’s engine home is named by a hash of their address, an agent’s
 
 test('an attempt nobody approves expires on this box’s own clock, one the engine refuses says so in its words, and neither replaces a sign-in that was there', async (t) => {
   const said = logged(t);
-  const b = box(t, {}, { capMs: 500, graceMs: 200 });
+  // THIS BOX'S CLOCK, moved by the test and not waited out. A code that
+  // lasted 500 ms on the wall clock, from before Podman had started anything,
+  // ran out on a loaded machine before the first sign-in was approved or the
+  // second attempt was asked about, and failed this test with nothing wrong.
+  // The code lasts a minute here, and runs out when the clock is moved past it
+  // (#overdue), as it does for any ask that comes after its time.
+  let clock = Date.now();
+  const b = box(t, {}, { now: () => clock, capMs: 60_000, graceMs: 200 });
   // Signed in first, so there is something a later attempt must not replace.
   await b.ask('start');
   b.provider('approved');
@@ -188,8 +195,10 @@ test('an attempt nobody approves expires on this box’s own clock, one the engi
   assert.deepEqual([quiet.state, quiet.url, quiet.code, quiet.signedIn], ['waiting', again.url, again.code, first]);
   assert.equal(quiet.text, 'A code is out to sign Codex in for debbie on ops-box, and lasts about 1 more minute. It and its page are sealed to whoever asked. Until it is approved, Codex stays signed in there.');
   assert.equal(quiet.quietText, undefined);
-  await until(async () => (await b.ask('status')).state === 'expired', 'the code running out');
+  // Past the code's life and the little more the runner is given, nobody having approved it.
+  clock += 60_000 + 200 + 1;
   const expired = await b.ask('status');
+  assert.equal(expired.state, 'expired', expired.text);
   assert.deepEqual(expired.signedIn, first);
   assert.match(expired.text, /^The code ran out before anybody approved it, so Codex was not signed in for debbie on ops-box\. Start again for a new code\. Codex is still signed in as debbie@example\.com there, since /);
   assert.equal(expired.quietText, undefined);
