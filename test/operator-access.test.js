@@ -14,10 +14,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import { Fleet } from '../worker/src/fleet-do.js';
+import minterWorker, { ClaudeLogins } from '../worker/src/minter.js';
 import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { grantInput } from '../src/fleet/protocol/operator-grant.js';
 import { keyId } from '../src/fleet/protocol/intent-signature.js';
-import { OPERATOR_ROUTES, OPERATOR_VERBS, OPERATOR_SESSION_MS, operatorRoute, operatorView } from '../src/fleet/coordinator/operator.js';
+import { OPERATOR_ROUTES, OPERATOR_VERBS, OPERATOR_SESSION_MS, OPERATOR_PER_MINUTE, operatorRoute, operatorView } from '../src/fleet/coordinator/operator.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
 import { startIssuer } from './helpers/stub-issuer.js';
 import { deployment as deploymentOf, state, settle, AUDIENCE, LEGACY, OPS, DOMAIN } from './helpers/tenant-deployment.js';
@@ -40,22 +41,47 @@ async function device() {
     const g = { v: 1, fleet, level, from, until: from + length, by, nonce: crypto.randomUUID().replace(/-/g, '') };
     return { grant: g, sig: await sign(pair.privateJwk, grantInput(/** @type {any} */ (g))), kid, key };
   };
-  return { grant };
+  return { grant, kid, key };
+}
+
+/**
+ * The minting Worker, over a map, as the fleets' MINTER binding reaches it:
+ * it keeps the signing keys people listed, and says whether a grant's key is
+ * one of them (vault.js answerKeyHeld).
+ */
+function minter() {
+  /** @type {Map<string, any>} */
+  const rows = new Map();
+  const storage = {
+    get: async (/** @type {string} */ k) => structuredClone(rows.get(k)),
+    put: async (/** @type {string} */ k, /** @type {any} */ v) => void rows.set(k, structuredClone(v)),
+    list: async (/** @type {{ prefix: string }} */ o) => new Map([...rows.entries()].filter(([k]) => k.startsWith(o.prefix))),
+    delete: async (/** @type {string} */ k) => rows.delete(k),
+  };
+  /** @type {Record<string, any>} */
+  const env = { FLEETWRIGHT_LEGACY_TENANT: 'bbb' };
+  const logins = new ClaudeLogins(/** @type {any} */ ({ storage }), env);
+  env.LOGINS = { idFromName: () => 'logins', get: () => ({ fetch: (/** @type {string} */ u, /** @type {any} */ i) => logins.fetch(new Request(u, i)) }) };
+  /** A key `email` listed from a phone, as the vault keeps it. @param {string} email @param {{ kid: string, key: any }} phone */
+  const list = (email, phone) => rows.set(`dk:${email}`, { keys: [{ kid: phone.kid, key: phone.key, label: 'a phone', at: Date.now() }] });
+  return { rows, list, binding: { fetch: (/** @type {string} */ u, /** @type {any} */ i) => minterWorker.fetch(new Request(u, i), env) } };
 }
 
 async function setUp() {
-  const d = await deploymentOf(issuer);
+  const m = minter();
+  const d = await deploymentOf(issuer, { MINTER: m.binding });
   const yumi = await d.signIn(d.YUMI, 'yumi@b.test');
   await d.call(d.YUMI, '/api/settings/allow', { method: 'PUT', token: yumi.token, body: { allow: ['@b.test'] } });
   const mo = await d.signIn(d.YUMI, 'mo@b.test');
   await d.call(d.YUMI, '/api/devices', { method: 'POST', token: yumi.token, body: { platform: 'ios', token: 'f6'.repeat(32) } });
   const phone = await device();
+  m.list('yumi@b.test', phone);
   const op = await d.asOperator();
   /** The fleet through the operator's host. @param {string} path @param {{ method?: string, body?: unknown }} [o] */
   const asOp = (path, o = {}) => d.call(OPS, `/ops/tenants/yumi${path}`, { ...o, headers: op });
   /** @param {'look'|'fix'} level @param {Record<string, any>} [over] */
   const turnOn = async (level, over = {}) => d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await phone.grant({ fleet: d.yumi.id, by: 'yumi@b.test', level, ...over }) });
-  return { d, yumi, mo, phone, op, asOp, turnOn };
+  return { d, m, yumi, mo, phone, op, asOp, turnOn };
 }
 
 /** The pushes the admins' phones were sent. @param {any[]} pushed */
@@ -67,7 +93,7 @@ test('off by default: every member sees that, and the operator reaches nothing, 
   const r = await asOp('/api/hosts');
   assert.deepEqual([r.status, r.body.error.code, r.body.text], [403, 'operator_access_off', 'This fleet has not turned operator access on.']);
   const { s } = await d.object(d.yumi.doName);
-  const rows = [...s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => [v.operator, v.level, v.route, v.result]);
+  const rows = [...s.rows].filter(([k]) => /^opauditk?:/.test(k)).map(([, v]) => [v.operator, v.level, v.route, v.result]);
   assert.deepEqual(rows, [['op@ops.test', null, 'GET /api/hosts', 'operator_access_off']]);
 });
 
@@ -76,7 +102,13 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
   const { f } = await d.object(d.yumi.doName);
   // A member's session on a box, with what it says.
   f.core.registry.connect('pi', () => {});
-  f.core.registry.recordHealth('pi', { protocol: 29, sessions: [{ name: 'mo-job', status: 'running', createdBy: 'fleet:mo@b.test', title: 'Fix the payroll bug', prompt: 'Paste the secret key here', rcUrl: 'https://claude.ai/code/session_x' }] });
+  f.core.registry.recordHealth('pi', {
+    protocol: 29,
+    sessions: [{ name: 'mo-job', status: 'running', createdBy: 'fleet:mo@b.test', title: 'Fix the payroll bug', prompt: 'Paste the secret key here', rcUrl: 'https://claude.ai/code/session_x' }],
+    bin: [{ name: 'old-job', title: 'Rotate the prod DB password', createdBy: 'fleet:mo@b.test', deletedAt: 1, expiresAt: 2 }],
+  });
+  // AND WHAT IT ASKED, as the box reports it into the fleet's events.
+  await f.core.onHostMessage('pi', { kind: 'event', event: 'session.awaiting-input', name: 'mo-job', text: 'Shall I commit the AWS key AKIAEXAMPLE to main?' });
   /** @type {any[]} */
   const sent = [];
   f.core.send = async (/** @type {any} */ host, /** @type {any} */ spec) => (sent.push({ host: host.hostId, ...spec }), { ok: true, text: 'stopped' });
@@ -85,6 +117,13 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
   assert.deepEqual([(await d.call(d.YUMI, '/api/operator', { method: 'POST', token: mo.token, body: {} })).body.error.code], ['not_admin']);
   const wrong = await turnOn('look', { fleet: 'b7n2c9d4f1g6h3j8k5mq' });
   assert.deepEqual([wrong.status, wrong.body.error.code, wrong.body.text], [400, 'bad_grant', 'That grant is not one this fleet can keep.']);
+  // NOR ONE SIGNED WITH A KEY MADE ON THE SPOT, which signs as well as any,
+  // but is no device's yumi listed: an admin's session alone lets nobody in.
+  const stranger = await device();
+  const spot = await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await stranger.grant({ fleet: d.yumi.id, by: 'yumi@b.test' }) });
+  assert.deepEqual([spot.status, spot.body.error.code], [400, 'bad_grant'], JSON.stringify(spot.body));
+  assert.match(spot.body.text, /not one of your devices’ signing keys/);
+  assert.equal((await asOp('/api/hosts')).body.error?.code, 'operator_access_off');
 
   const on = await turnOn('look');
   assert.equal(on.status, 200, JSON.stringify(on.body));
@@ -98,10 +137,19 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
   assert.equal(hosts.status, 200, JSON.stringify(hosts.body));
   const text = JSON.stringify(hosts.body);
   assert.ok(text.includes('mo-job'));
-  for (const said of ['Fix the payroll bug', 'Paste the secret key', 'claude.ai/code']) assert.ok(!text.includes(said), `Look showed ${said}`);
+  assert.ok(text.includes('old-job'), 'the recycle bin went missing, not just its titles');
+  const SAID = ['Fix the payroll bug', 'Paste the secret key', 'claude.ai/code', 'Rotate the prod DB', 'AKIAEXAMPLE'];
+  for (const said of SAID) assert.ok(!text.includes(said), `Look showed ${said}`);
   for (const path of ['/api/events', '/api/members', '/api/budgets', '/api/approvals', '/api/tasks', '/api/hosts/enrolled', '/api/operator/audit']) {
-    assert.equal((await asOp(path)).status, 200, path);
+    const r = await asOp(path);
+    assert.equal(r.status, 200, path);
+    for (const said of SAID) assert.ok(!JSON.stringify(r.body).includes(said), `${path} showed ${said}`);
   }
+  // THE EVENT IS THERE, that the session asked something, and not what.
+  const events = (await asOp('/api/events')).body.events;
+  assert.ok(events.some((/** @type {any} */ e) => e.event === 'session.awaiting-input' && e.name === 'mo-job'));
+  // An admin still reads what it asked.
+  assert.match(JSON.stringify((await d.call(d.YUMI, '/api/events', { token: yumi.token })).body), /AKIAEXAMPLE/);
   assert.match(told(d.pushed).join('\n'), /The operator \(op@ops\.test\) used operator access for the first time/);
   // …and nothing that changes anything, nor anything a session holds.
   const stop = await asOp('/api/intent', { method: 'POST', body: { verb: 'stop', params: { name: 'mo-job' } } });
@@ -153,6 +201,42 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
   assert.equal((await d.call(d.YUMI, '/api/operator/audit', { token: mo.token })).status, 403);
 });
 
+test('a grant is used once, is nothing before its `from`, and the record keeps grants and changes however much the operator reads', async (t) => {
+  const { d, yumi, phone, asOp } = await setUp();
+  const { s } = await d.object(d.yumi.doName);
+  // ONCE: revoked, the same grant sent again turns nothing on.
+  const signed = await phone.grant({ fleet: d.yumi.id, by: 'yumi@b.test' });
+  assert.equal((await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: signed })).status, 200);
+  await d.call(d.YUMI, '/api/operator', { method: 'DELETE', token: yumi.token });
+  const again = await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: signed });
+  assert.deepEqual([again.status, again.body.error.code], [400, 'bad_grant']);
+  assert.match(again.body.text, /already used/);
+  assert.equal((await asOp('/api/hosts')).body.error?.code, 'operator_access_off');
+
+  // NOT BEFORE ITS `from`: a phone's clock a few minutes ahead makes a grant
+  // that is kept, and is not yet one.
+  const ahead = await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await phone.grant({ fleet: d.yumi.id, by: 'yumi@b.test', from: Date.now() + 4 * 60_000 }) });
+  assert.equal(ahead.status, 200, JSON.stringify(ahead.body));
+  assert.equal((await asOp('/api/hosts')).body.error?.code, 'operator_access_off');
+
+  // READS, AS FAST AS THE FLEET ANSWERS: one row a minute per route, counted,
+  // the operator held to OPERATOR_PER_MINUTE, and the grant still in the record.
+  assert.equal((await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await phone.grant({ fleet: d.yumi.id, by: 'yumi@b.test' }) })).status, 200);
+  const statuses = [];
+  for (let i = 0; i < OPERATOR_PER_MINUTE + 5; i += 1) statuses.push((await asOp('/api/hosts')).status);
+  assert.equal(statuses.filter((x) => x === 200).length, OPERATOR_PER_MINUTE);
+  assert.equal(statuses.at(-1), 429);
+  const reads = [...s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => v);
+  assert.ok(reads.length <= 3, `${reads.length} rows for one minute's reads`);
+  assert.equal(reads.find((/** @type {any} */ r) => r.route === 'GET /api/hosts' && r.result === 'ok')?.count, OPERATOR_PER_MINUTE);
+  const kept = [...s.rows].filter(([k]) => k.startsWith('opauditk:')).map(([, v]) => /** @type {any} */ (v).route);
+  assert.deepEqual(kept.filter((r) => r === 'grant').length >= 3, true, kept.join(', '));
+  assert.ok(kept.includes('revoke'));
+  const listed = await d.call(d.YUMI, '/api/operator/audit?limit=100', { token: yumi.token });
+  assert.ok(listed.body.rows.some((/** @type {any} */ r) => r.route === 'grant'));
+  assert.ok(listed.body.rows.some((/** @type {any} */ r) => r.count === OPERATOR_PER_MINUTE));
+});
+
 test('an admin turns it off early and it is off on the next request; the legacy fleet and single mode say what applies', async () => {
   const { d, yumi, asOp, turnOn } = await setUp();
   await turnOn('look');
@@ -182,13 +266,17 @@ test('the operator’s session: thirty minutes, a cookie only `ops.` reads, refu
   const signed = await d.call(OPS, '/ops/session', { method: 'POST', body: { idToken: await issuer.token('op@ops.test', AUDIENCE) } });
   assert.equal(signed.status, 200);
   const set = String(signed.headers.get('set-cookie'));
-  assert.match(set, /^fw_ops=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=1800$/);
+  assert.match(set, /^__Host-fw_ops=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=1800$/);
   assert.equal(OPERATOR_SESSION_MS, 30 * 60_000);
-  const op = { cookie: set.split(';')[0] };
+  const op = { cookie: set.split(';')[0], origin: `https://${OPS}` };
   assert.equal((await d.call(OPS, '/ops/session', { headers: op })).body.email, 'op@ops.test');
   assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 200);
   // A page elsewhere cannot use it, whatever the browser sends.
   const elsewhere = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: { ...op, origin: 'https://evil.example' }, body: { slug: 'evil', firstAdmin: 'e@evil.example' } });
+  // AND FROM NOWHERE: the cookie on a POST that names no page is not the
+  // operator's page either (a browser names it on everything but a GET).
+  const nowhere = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: { cookie: op.cookie }, body: { slug: 'evil', firstAdmin: 'e@evil.example' } });
+  assert.deepEqual([nowhere.status, nowhere.body.error?.code], [403, 'not_here']);
   assert.deepEqual([elsewhere.status, elsewhere.body.error.code], [403, 'not_here']);
 
   // Taken off the list mid-session: refused at the next request.
@@ -205,7 +293,7 @@ test('the operator’s session: thirty minutes, a cookie only `ops.` reads, refu
   // Logged out, over.
   assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 200);
   const out = await d.call(OPS, '/ops/logout', { method: 'POST', headers: op });
-  assert.match(String(out.headers.get('set-cookie')), /^fw_ops=; .*Max-Age=0$/);
+  assert.match(String(out.headers.get('set-cookie')), /^__Host-fw_ops=; .*Max-Age=0$/);
   assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 401);
   // ISOLATION 9: the old admin token's value, still set, opens nothing on
   // `ops.` or on any fleet's address.

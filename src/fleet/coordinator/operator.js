@@ -25,6 +25,44 @@ export const OPERATOR_HEADER = 'x-fleetwright-operator';
 /** One row per thing the operator did to this fleet, numbered, under this prefix. */
 export const OPAUDIT_PREFIX = 'opaudit:';
 
+/**
+ * THE ROWS THAT ARE KEPT, under a prefix of their own: a grant, a revoke, an
+ * expiry, and anything the operator changed or asked to change. These leave
+ * only by age; the count that flushes the oldest rows counts reads and
+ * refusals alone, so an operator reading a fleet as fast as it answers
+ * pushes out nothing an admin would look for.
+ */
+export const OPAUDIT_KEPT_PREFIX = 'opauditk:';
+
+/** The rows that go under OPAUDIT_KEPT_PREFIX: what was granted, ended, or changed. */
+const KEPT_ROUTES = new Set(['grant', 'revoke', 'expired', 'init', 'suspend', 'unsuspend', 'delete', 'cancel-delete', 'recovery-admin']);
+
+/**
+ * Is this row one that stays until it is old? Every route an admin's grant
+ * or the operator's action wrote, and every Look-and-fix route, which is a
+ * change whether or not it was answered.
+ *
+ * @param {{ route: string }} row
+ */
+export function auditKept(row) {
+  if (KEPT_ROUTES.has(row.route)) return true;
+  const routed = /** @type {string} */ (row.route).split(' ');
+  return routed.length === 2 && OPERATOR_ROUTES.fix.includes(row.route) && routed[0] !== 'GET';
+}
+
+/** Rows for the same read or refusal within this long are one row, with a count. */
+export const OPAUDIT_COLLAPSE_MS = 60_000;
+
+/**
+ * The most used grant nonces a fleet remembers, each only until its grant
+ * would have ended. Grants are an admin's, made by hand, so this is weeks of
+ * them; past it the ones ending soonest go first.
+ */
+export const MAX_GRANT_NONCES = 256;
+
+/** The most operator requests one fleet answers in a minute; beyond it, 429. */
+export const OPERATOR_PER_MINUTE = 120;
+
 /** The most rows a fleet keeps, oldest out first (CONTRACT-T §4.4). */
 export const MAX_OPAUDIT_ROWS = 5_000;
 
@@ -49,12 +87,13 @@ export function operatorsFrom(raw) {
 }
 
 /**
- * The row key for the `seq`th thing, zero-padded so the rows list oldest first.
+ * The row key for the `seq`th thing, zero-padded so the rows list oldest first,
+ * under the kept prefix when it is one that stays (auditKept).
  *
- * @param {number} seq
+ * @param {number} seq @param {boolean} [kept]
  */
-export function auditKey(seq) {
-  return `${OPAUDIT_PREFIX}${String(seq).padStart(10, '0')}`;
+export function auditKey(seq, kept = false) {
+  return `${kept ? OPAUDIT_KEPT_PREFIX : OPAUDIT_PREFIX}${String(seq).padStart(10, '0')}`;
 }
 
 /**
@@ -202,22 +241,55 @@ export function operatorActor(email) {
 /** What of a session the operator is shown: its name and state, never what it says or where it is. */
 const SESSION_FIELDS = ['name', 'status', 'hostId', 'startedAt', 'awaitingSince', 'createdBy', 'engine', 'tree', 'treeDepth', 'treeParent', 'spent'];
 
+/** What of a session in a machine's recycle bin: that it is there and when it goes, never its title. */
+const BIN_FIELDS = ['name', 'deletedAt', 'expiresAt'];
+
+/**
+ * What of an event: what happened, where, to which session, by whom and
+ * when. Never its text, which quotes what a session asked or was asked, nor
+ * its link, which is a session's Remote Control.
+ */
+const EVENT_FIELDS = ['hostId', 'event', 'name', 'actor', 'verb', 'at'];
+
+/** @param {readonly string[]} fields @param {any} x */
+const only = (fields, x) => Object.fromEntries(fields.filter((k) => x && typeof x === 'object' && k in x).map((k) => [k, x[k]]));
+
+/**
+ * The fleet's events as Look shows them: EVENT_FIELDS of each, and nothing a
+ * later version adds until somebody decides it belongs here.
+ *
+ * @param {unknown} events
+ */
+export function operatorEvents(events) {
+  return (Array.isArray(events) ? events : []).map((e) => only(EVENT_FIELDS, e));
+}
+
 /**
  * The machines as Look shows them: everything an admin sees of each, except
  * what a session says or holds. Each session keeps only SESSION_FIELDS: its
  * title, prompt and Remote Control link stay behind, as does anything a
  * later version adds to a session until somebody decides it belongs here.
+ * The recycle bin keeps BIN_FIELDS, and the snapshot's own events go through
+ * operatorEvents. Of the snapshot itself, only the machines, the number of
+ * devices and the events: what the rest says is the requester's own, and
+ * the operator has none.
  *
- * @param {{ hosts?: any[] }} snapshot
+ * @param {{ protocol?: number, hosts?: any[], devices?: number, events?: any[] }} snapshot
  */
 export function operatorView(snapshot) {
   const hosts = (Array.isArray(snapshot?.hosts) ? snapshot.hosts : []).map((h) => {
-    if (!h?.health || !Array.isArray(h.health.sessions)) return h;
-    const sessions = h.health.sessions.map((/** @type {any} */ s) => Object.fromEntries(SESSION_FIELDS.filter((k) => s && k in s).map((k) => [k, s[k]])));
-    const { browse: _browse, ...health } = h.health;
-    return { ...h, health: { ...health, sessions } };
+    if (!h?.health || typeof h.health !== 'object') return h;
+    const { browse: _browse, sessions, bin, ...health } = h.health;
+    return {
+      ...h,
+      health: {
+        ...health,
+        ...(Array.isArray(sessions) ? { sessions: sessions.map((/** @type {any} */ s) => only(SESSION_FIELDS, s)) } : {}),
+        ...(Array.isArray(bin) ? { bin: bin.map((/** @type {any} */ b) => only(BIN_FIELDS, b)) } : {}),
+      },
+    };
   });
-  return { ...snapshot, hosts };
+  return { protocol: snapshot?.protocol, hosts, devices: snapshot?.devices, events: operatorEvents(snapshot?.events) };
 }
 
 /** The sentences an operator request is refused with. */
@@ -228,13 +300,22 @@ export const OPERATOR_TEXT = Object.freeze({
   notAdmin: 'Turning operator access on or off is for this fleet’s admins.',
   noOperator: 'This fleet runs on a coordinator of its own, so it has no operator.',
   verb: 'At Look and fix the operator may stop a session, or check, update, upgrade or reboot a machine, and nothing else.',
+  tooMany: 'The operator has asked this fleet more than it answers in a minute. Wait a minute.',
+  notListed: 'That grant is signed with a key that is not one of your devices’ signing keys, so operator access stays off.',
+  replayed: 'That grant was already used. Turn operator access on again to make a new one.',
+  noMinter: 'This fleet has nowhere to check your devices’ signing keys, so operator access stays off.',
+  minterUnreachable: 'Your devices’ signing keys could not be checked just now, so operator access stays off. Try again.',
 });
 
 /** How long an operator's session on `ops.<domain>` lasts (Eli's decision 1). */
 export const OPERATOR_SESSION_MS = 30 * 60_000;
 
-/** The cookie it is kept in. */
-export const OPERATOR_COOKIE = 'fw_ops';
+/**
+ * The cookie it is kept in. `__Host-`, so a browser takes it only Secure,
+ * for Path=/ and with no Domain: no other host under the domain, a fleet's
+ * own included, can set one the operator's host would then read.
+ */
+export const OPERATOR_COOKIE = '__Host-fw_ops';
 
 /** The most operator sessions the directory keeps at once; the oldest goes first. */
 export const MAX_OPERATOR_SESSIONS = 64;

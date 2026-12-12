@@ -45,18 +45,20 @@ import { MovingSeen, movingList, mcpNotice, reminderDue, reminderText, moveWindo
 import { moveShape } from '../../src/fleet/protocol/relocate.js';
 import { authRoute, pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
 import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
-import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_SWEEP, auditKey, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
+import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_SWEEP, OPAUDIT_COLLAPSE_MS, OPAUDIT_RETENTION_MS, OPERATOR_PER_MINUTE, MAX_GRANT_NONCES, auditKey, auditKept, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, operatorEvents, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
 import { checkGrant } from '../../src/fleet/protocol/operator-grant.js';
 import { askDirectory } from './tenants-do.js';
 import { exportRows, TENANT_SELF } from '../../src/fleet/coordinator/tenant-export.js';
-import { Lifecycle, deletionNotice, SUSPENDED_TEXT, SUSPENDED_RETRY_AFTER_S, DELETED_TEXT } from '../../src/fleet/coordinator/lifecycle.js';
-import { proveOrgOwner, orgName, ORG_TEXT, MAX_MIRRORED_ORGS } from '../../src/fleet/coordinator/mint-owners.js';
+import { Lifecycle, deletionNotice, SUSPENDED_TEXT, SUSPENDED_RETRY_AFTER_S, DELETED_TEXT, PURGING_TEXT } from '../../src/fleet/coordinator/lifecycle.js';
+import { orgName, ORG_TEXT, MAX_MIRRORED_ORGS } from '../../src/fleet/coordinator/mint-owners.js';
 import { FORGET_FLEET_PROTOCOL } from '../../src/fleet/protocol/intents.js';
 import * as Sentry from '@sentry/cloudflare';
 import { tagFleet } from './sentry.js';
 
 /** How often to ask hosts for health if they have gone quiet. */
 const ALARM_MS = 30_000;
+/** How soon a deleted fleet asks the directory again to mark it deleted. */
+const DIRECTORY_RETRY_MS = 60_000;
 
 /** How often a fleet in tenant mode tells the directory its counts for the operator's list (#reportSeen). */
 const SEEN_EVERY_MS = 10 * 60_000;
@@ -204,6 +206,10 @@ export class Fleet {
     // `operatorGrant`.
     /** @type {{ grant: any, sig: string, kid: string, key: any, level: 'look'|'fix', from: number, until: number, grantedBy: string, usedAt: number|null }|null} */
     this.operatorGrant = null;
+    /** The last row each read or refusal wrote, to count the same one again in it (#audit). @type {Map<string, { key: string, at: number }>} */
+    this.auditLast = new Map();
+    /** Operator requests answered this minute (#operatorApi). */
+    this.operatorRate = { minute: 0, n: 0 };
     const logger = {
       info: (/** @type {any[]} */ ...a) => console.log(...a),
       warn: (/** @type {any[]} */ ...a) => console.warn(...a),
@@ -1015,46 +1021,101 @@ export class Fleet {
    * THE FLEET DELETED (CONTRACT-T §6, decision 3), seven days after the
    * operator scheduled it with no admin having cancelled. In this order:
    *
-   *   1. every machine still connected that speaks 29 is told `forgetfleet`,
-   *      naming this fleet, so it stops dialling an address that no longer
+   *   0. the purge is written down as begun, so a cancel from here on is
+   *      refused in words (lifecycle.js PURGING_TEXT) rather than answered
+   *      "will not be deleted" over a fleet that is then deleted anyway;
+   *   1. the minter forgets this fleet's organizations, its list and its
+   *      agents' vaults, and signs its word that the fleet was deleted
+   *      (worker/src/minter.js `/fleet/forget`, forget-fleet.js);
+   *   2. every machine still connected that speaks 29 is told `forgetfleet`
+   *      with that word, so it stops dialling an address that no longer
    *      answers it; an older one finds that out by itself;
-   *   2. the minter forgets this fleet's organizations, its list and its
-   *      agents' vaults (worker/src/minter.js `/fleet/forget`);
-   *   3. every socket closes, every row goes (storage.deleteAll), and one
-   *      row is put back: the tombstone, `tenant:self` with status
-   *      `deleted`, so a request that still names this fleet is refused and
-   *      the object never becomes this fleet, or another, again;
-   *   4. the directory marks the row deleted, so the name is never given to
-   *      anybody else and the Worker stops routing here within a minute.
+   *   3. the tombstone is written FIRST, `tenant:self` with status
+   *      `deleted`, then every other row goes, so no moment leaves an empty
+   *      object a request could make this fleet again; every socket closes,
+   *      and nothing that happens to this object after writes again;
+   *   4. the directory marks the row deleted, and the tombstone says whether
+   *      it has, so the alarm asks it again until it does.
    *
    * A person's own vault is not this fleet's and is not touched.
    */
   async #purge() {
     const tenant = this.tenant;
-    if (!tenant || tenant.status === 'deleted') return;
-    const told = [];
-    for (const host of this.core.registry.hosts.values()) {
-      const speaks = Number(/** @type {any} */ (host)?.health?.protocol);
-      if (!/** @type {any} */ (host)?.connected || !(speaks >= FORGET_FLEET_PROTOCOL)) continue;
-      told.push(this.core.send(host, { verb: 'forgetfleet', params: { fleet: tenant.id } }, 10_000).catch(() => null));
-    }
-    await Promise.allSettled(told);
+    if (!tenant || tenant.status === 'deleted' || !this.lifecycle.row.deleting) return;
+    this.lifecycle.beginPurge(Date.now());
+    await this.#saveLifecycle();
+    /** @type {any} */
+    let farewell = null;
     if (this.env.MINTER) {
       try {
-        await minterCall(/** @type {any} */ (this.env.MINTER), '/fleet/forget', {}, this.#minterFleet());
+        const r = /** @type {any} */ (await minterCall(/** @type {any} */ (this.env.MINTER), '/fleet/forget', {}, this.#minterFleet()));
+        if (r?.farewell) farewell = JSON.stringify(r.farewell);
       } catch (e) {
         console.warn(`fleet: the minter did not forget this fleet: ${/** @type {any} */ (e)?.message || e}`);
       }
     }
-    this.#closeAllHosts(1000, 'this fleet was deleted');
-    const tomb = { id: tenant.id, slug: tenant.slug, origin: tenant.origin, since: tenant.since, status: 'deleted', deletedAt: Date.now() };
-    await this.state.storage.deleteAll?.();
+    const told = [];
+    for (const host of this.core.registry.hosts.values()) {
+      const speaks = Number(/** @type {any} */ (host)?.health?.protocol);
+      if (!/** @type {any} */ (host)?.connected || !(speaks >= FORGET_FLEET_PROTOCOL)) continue;
+      const params = { fleet: tenant.id, ...(farewell ? { farewell } : {}) };
+      told.push(this.core.send(host, { verb: 'forgetfleet', params }, 10_000).catch(() => null));
+    }
+    await Promise.allSettled(told);
+    // NOTHING WRITES AGAIN: a socket closed below is reported closed after
+    // this returns, and its event or state change must not put a row back.
+    this.core.onStateChanged = () => {};
+    this.core.onEvents = () => {};
+    const tomb = { id: tenant.id, slug: tenant.slug, origin: tenant.origin, since: tenant.since, status: 'deleted', deletedAt: Date.now(), directoryTold: false };
     await this.state.storage.put(TENANT_SELF, tomb);
     this.tenant = /** @type {any} */ (tomb);
-    await this.state.storage.deleteAlarm?.();
-    if (this.env.TENANTS) {
-      await askDirectory(this.env, 'status', { slug: tenant.slug, status: 'deleted' })
-        .catch((/** @type {any} */ e) => console.warn(`fleet: could not tell the directory this fleet was deleted: ${e?.message || e}`));
+    this.#closeAllHosts(1000, 'this fleet was deleted');
+    await this.#emptyBesideTomb();
+    await this.#tellDirectoryDeleted();
+  }
+
+  /** Every row but the tombstone, in pages, so the tombstone is never gone. */
+  async #emptyBesideTomb() {
+    const storage = /** @type {any} */ (this.state.storage);
+    if (!storage.list || !storage.delete) {
+      await storage.deleteAll?.();
+      await storage.put(TENANT_SELF, this.tenant);
+      return;
+    }
+    /** @type {string|null} */
+    let last = null;
+    for (;;) {
+      const keys = [...(await storage.list({ limit: 512 })).keys()].filter((k) => k !== TENANT_SELF);
+      // A page that did not go is not asked for again for ever.
+      if (!keys.length || keys[0] === last) break;
+      last = keys[0];
+      for (let i = 0; i < keys.length; i += 128) await storage.delete(keys.slice(i, i + 128));
+    }
+  }
+
+  /**
+   * The directory told this fleet is deleted, until it says so: the Worker
+   * routes by the directory's row, and a row still active routes a request
+   * here. Asked again by the alarm, from the tombstone, until it takes.
+   */
+  async #tellDirectoryDeleted() {
+    const tomb = /** @type {any} */ (this.tenant);
+    if (!tomb || tomb.status !== 'deleted' || tomb.directoryTold) return;
+    let told = !this.env.TENANTS;
+    if (!told) {
+      try {
+        const r = /** @type {any} */ (await askDirectory(this.env, 'status', { slug: tomb.slug, status: 'deleted' }));
+        told = r?.ok === true || r?.code === 'deleted';
+      } catch (e) {
+        console.warn(`fleet: could not tell the directory this fleet was deleted: ${/** @type {any} */ (e)?.message || e}`);
+      }
+    }
+    if (told) {
+      tomb.directoryTold = true;
+      await this.state.storage.put(TENANT_SELF, tomb);
+      await this.state.storage.deleteAlarm?.();
+    } else {
+      await this.state.storage.setAlarm(Date.now() + DIRECTORY_RETRY_MS);
     }
   }
 
@@ -1066,10 +1127,16 @@ export class Fleet {
       : null;
   }
 
-  /** The grant, while it runs: compared with the clock every time, never cached. @param {number} now */
+  /**
+   * The grant, while it runs: from its `from` to its `until`, compared with
+   * the clock every time, never cached. A grant whose `from` is still ahead,
+   * which the skew a phone's clock is allowed can make, is not yet one.
+   *
+   * @param {number} now
+   */
   #liveGrant(now) {
     const g = this.operatorGrant;
-    return g && g.until > now ? g : null;
+    return g && g.from <= now && g.until > now ? g : null;
   }
 
   /** @param {number} ms */
@@ -1099,6 +1166,12 @@ export class Fleet {
       return json({ ok: false, error: { code }, text }, status);
     };
     if (!grant) return refuse(403, 'operator_access_off', OPERATOR_TEXT.off);
+    // AT MOST OPERATOR_PER_MINUTE A MINUTE, for this fleet: whatever the
+    // operator asks, the fleet's own people are answered first.
+    const minute = Math.floor(now / 60_000);
+    if (this.operatorRate.minute !== minute) this.operatorRate = { minute, n: 0 };
+    this.operatorRate.n += 1;
+    if (this.operatorRate.n > OPERATOR_PER_MINUTE) return refuse(429, 'too_many', OPERATOR_TEXT.tooMany);
     if (!routed) return refuse(403, 'not_for_operator', OPERATOR_TEXT.never);
     if (routed.level === 'fix' && grant.level !== 'fix') return refuse(403, 'operator_access_level', OPERATOR_TEXT.level);
     // THE FIRST REQUEST IN A GRANT is told to the admins, as the grant was.
@@ -1132,7 +1205,7 @@ export class Fleet {
       case 'GET /api/hosts/enrolled':
         return json({ ok: true, hosts: this.core.enrolledHostsFor(as) });
       case 'GET /api/events':
-        return json({ ok: true, events: this.core.recentEvents(as) });
+        return json({ ok: true, events: operatorEvents(this.core.recentEvents(as)) });
       case 'GET /api/members':
         return from(await membersRoute(this.core, 'GET', url.pathname, as, async () => null));
       case 'GET /api/budgets':
@@ -1206,15 +1279,19 @@ export class Fleet {
   async #auditRows(url) {
     const limit = Math.min(Math.max(Number.parseInt(url.searchParams.get('limit') ?? '50', 10) || 50, 1), 100);
     const before = Number.parseInt(url.searchParams.get('before') ?? '', 10);
-    const all = this.state.storage.list ? [...(await this.state.storage.list({ prefix: OPAUDIT_PREFIX }))] : [];
+    /** @param {string} prefix */
+    const under = async (prefix) => (this.state.storage.list ? [...(await this.state.storage.list({ prefix }))].filter(([k]) => k.startsWith(prefix)) : []);
+    const all = [...(await under(OPAUDIT_PREFIX)), ...(await under(OPAUDIT_KEPT_PREFIX))];
     const rows = all
-      .filter(([k]) => k.startsWith(OPAUDIT_PREFIX))
       .map(([, v]) => /** @type {any} */ (v))
       .filter((v) => v && Number.isSafeInteger(v.seq) && (!Number.isSafeInteger(before) || v.seq < before))
       .sort((a, b) => b.seq - a.seq);
     return {
       ok: true,
-      rows: rows.slice(0, limit).map((r) => ({ seq: r.seq, at: r.at, operator: r.operator ?? null, level: r.level ?? null, route: r.route, target: r.target ?? null, result: r.result })),
+      rows: rows.slice(0, limit).map((r) => ({
+        seq: r.seq, at: r.at, operator: r.operator ?? null, level: r.level ?? null, route: r.route, target: r.target ?? null, result: r.result,
+        ...(Number(r.count) > 1 ? { count: Number(r.count), lastAt: r.lastAt ?? null } : {}),
+      })),
       more: rows.length > limit,
     };
   }
@@ -1275,6 +1352,28 @@ export class Fleet {
         return json({ ok: false, error: { code: checked.code }, text: checked.text }, 400);
       }
       const g = checked.grant;
+      /** @param {number} status @param {string} code @param {string} why @param {string} text */
+      const no = async (status, code, why, text) => {
+        await this.#audit({ operator: null, route: 'grant', target: who, result: `bad_grant:${why}` });
+        return json({ ok: false, error: { code }, text }, status);
+      };
+      // SIGNED WITH A KEY THIS ADMIN LISTED, as the minter keeps them (vault.js
+      // answerKeyHeld). A grant carries its key, and a key made on the spot
+      // signs as well as any: without this, anybody holding an admin's
+      // session, and no phone of theirs, could let the operator in.
+      if (!this.env.MINTER) return no(503, 'no_minter', 'no_minter', OPERATOR_TEXT.noMinter);
+      /** @type {any} */
+      const held = await minterCall(/** @type {any} */ (this.env.MINTER), '/vault/key-held', { email: who, kid: String(body.kid) }, this.#minterFleet()).catch(() => null);
+      if (!held?.ok) return no(502, 'minter_unreachable', 'minter', OPERATOR_TEXT.minterUnreachable);
+      if (held.held !== true) return no(400, 'bad_grant', 'not_listed', OPERATOR_TEXT.notListed);
+      // ONCE: a grant's nonce is remembered until the grant would have ended,
+      // so one revoked is not turned on again by sending it a second time.
+      const used = /** @type {Record<string, number>} */ ((await this.state.storage.get('grantNonces')) ?? {});
+      for (const [n, until] of Object.entries(used)) if (!(until > now)) delete used[n];
+      if (Object.hasOwn(used, g.nonce)) return no(400, 'bad_grant', 'replayed', OPERATOR_TEXT.replayed);
+      used[g.nonce] = g.until;
+      const kept = Object.entries(used).sort(([, a], [, b]) => b - a).slice(0, MAX_GRANT_NONCES);
+      await this.state.storage.put('grantNonces', Object.fromEntries(kept));
       // A NEW GRANT REPLACES THE OLD ONE, and says so: extending is a new
       // grant, never a quiet one (§4.3).
       this.operatorGrant = { grant: g, sig: String(body.sig), kid: String(body.kid), key: { kty: 'EC', crv: 'P-256', x: body.key.x, y: body.key.y }, level: g.level, from: g.from, until: g.until, grantedBy: who, usedAt: null };
@@ -1453,23 +1552,32 @@ export class Fleet {
       await this.#audit({ operator, route: 'init', target: null, result: 'not_made_here' });
       return json({ ok: false, error: { code: 'not_made_here' }, text: 'This fleet was not made by the operator, so there is nobody to invite.' }, 409);
     }
-    if (!this.lifecycle.found(operator, Date.now())) {
+    // MADE ONCE, FINISHED AS OFTEN AS IT TAKES: a second init for a fleet
+    // whose invitation did not go, or whose minter did not answer, does the
+    // step that was left, and nothing that was done is done twice.
+    const first = this.lifecycle.found(operator, Date.now());
+    const made = /** @type {NonNullable<typeof this.lifecycle.row.made>} */ (this.lifecycle.row.made);
+    if (!first && !this.lifecycle.unfinished) {
       await this.#audit({ operator, route: 'init', target: tenant.firstAdmin, result: 'already_made' });
-      return json({ ok: true, invite: { sent: false, why: 'it was sent when the fleet was made' }, minter: null });
+      return json({ ok: true, invite: { sent: false, why: 'it was sent when the fleet was made' }, minter: null, finished: true });
     }
-    await this.#saveLifecycle();
-    const invite = await sendInvite(this.#mailer(), {
-      email: tenant.firstAdmin,
-      fleet: this.core.settings.name(),
-      invitedBy: operator,
-      note: 'You are this fleet’s first admin.',
-      apps: { ios: this.env.FLEETWRIGHT_APP_IOS || null, android: this.env.FLEETWRIGHT_APP_ANDROID || null },
-      // The directory's address for this fleet, never a request's Host.
-      origin: tenant.origin,
-    });
+    /** @type {{ sent: boolean, why?: string }} */
+    let invite = { sent: false, why: 'it was sent when the fleet was made' };
+    if (!made.invited) {
+      invite = await sendInvite(this.#mailer(), {
+        email: tenant.firstAdmin,
+        fleet: this.core.settings.name(),
+        invitedBy: operator,
+        note: 'You are this fleet’s first admin.',
+        apps: { ios: this.env.FLEETWRIGHT_APP_IOS || null, android: this.env.FLEETWRIGHT_APP_ANDROID || null },
+        // The directory's address for this fleet, never a request's Host.
+        origin: tenant.origin,
+      });
+      made.invited = invite.sent === true;
+    }
     /** @type {boolean|null} */
     let minter = null;
-    if (this.env.MINTER) {
+    if (this.env.MINTER && !made.minterKept) {
       try {
         const r = /** @type {any} */ (await minterCall(/** @type {any} */ (this.env.MINTER), '/owners/set', { owners: [] }, this.#minterFleet()));
         minter = r?.ok === true;
@@ -1478,11 +1586,19 @@ export class Fleet {
         minter = false;
         console.warn(`fleet: could not tell the minter of this fleet: ${/** @type {any} */ (e)?.message || e}`);
       }
+      made.minterKept = minter === true;
+    } else if (!this.env.MINTER) {
+      made.minterKept = true;
     }
+    await this.#saveLifecycle();
     await this.#audit({ operator, route: 'init', target: tenant.firstAdmin, result: invite.sent ? 'invited' : 'not_invited' });
+    if (!first) {
+      this.#reportSeen(true);
+      return json({ ok: true, invite: invite.sent ? { sent: true } : { sent: false, why: invite.why }, minter, finished: !this.lifecycle.unfinished });
+    }
     this.core.record({ event: 'operator.created', actor: operator, text: `The operator (${operator}) made this fleet, with ${tenant.firstAdmin} as its first admin.` });
     this.#reportSeen(true);
-    return json({ ok: true, invite: invite.sent ? { sent: true } : { sent: false, why: invite.why }, minter });
+    return json({ ok: true, invite: invite.sent ? { sent: true } : { sent: false, why: invite.why }, minter, finished: !this.lifecycle.unfinished });
   }
 
   /**
@@ -1544,6 +1660,10 @@ export class Fleet {
 
   /** The operator cancelling a deletion it scheduled. @param {string} operator */
   async #opsCancel(operator) {
+    if (this.lifecycle.purging) {
+      await this.#audit({ operator, route: 'cancel-delete', target: null, result: 'purging' });
+      return json({ ok: false, error: { code: 'purging' }, text: PURGING_TEXT }, 409);
+    }
     const was = this.lifecycle.cancel();
     if (was) await this.#saveLifecycle();
     await this.#audit({ operator, route: 'cancel-delete', target: null, result: was ? 'cancelled' : 'none' });
@@ -1589,6 +1709,7 @@ export class Fleet {
       this.#reportSeen(true);
       return json({ ok: true, applies: true, ...this.lifecycle.view() });
     }
+    if (this.lifecycle.purging) return json({ ok: false, error: { code: 'purging' }, text: PURGING_TEXT }, 409);
     const was = this.lifecycle.cancel();
     if (was) {
       await this.#saveLifecycle();
@@ -1601,7 +1722,7 @@ export class Fleet {
   /**
    * THE GITHUB ORGANIZATIONS THIS FLEET MINTS INTO (decision 4,
    * mint-owners.js), for its admins: read, added after a fresh GitHub sign-in
-   * proves the admin owns it, removed by any admin. The legacy fleet's, and a
+   * proves to the minter that the admin owns it, removed by any admin. The legacy fleet's, and a
    * fleet's in single mode, are the setting, and read as not applying.
    *
    * @param {Request} request @param {URL} url @param {{ email?: string|null, admin?: boolean }|null} client
@@ -1621,30 +1742,35 @@ export class Fleet {
     if (!this.#ownFleet()) return json({ ok: false, error: { code: 'legacy_fleet' }, text: ORG_TEXT.legacy }, 409);
     if (!this.env.MINTER) return json({ ok: false, error: { code: 'no_minter' }, text: 'This fleet has no minting Worker to keep its organizations.' }, 503);
     if (method === 'POST') {
+      // THE PROOF IS THE MINTER'S (minter/org-proof.js): the admin's phone
+      // sealed its GitHub sign-in to the minter's key, naming this fleet
+      // inside, and this object relays the blob it cannot open. It hears
+      // back only whether the organization was added and as whose GitHub
+      // account, never the code or a token.
       const body = await readJson(request);
-      const proof = await proveOrgOwner({
-        org: body?.org,
-        code: body?.code,
-        verifier: body?.verifier,
-        redirectUri: body?.redirectUri,
-        clientId: this.core.githubApp?.clientId,
-        clientSecret: this.core.githubApp?.clientSecret,
-      });
-      if (proof.ok === false) {
-        said(`${who} could not add ${orgName(body?.org) ?? 'an organization'}: ${proof.text}`);
-        return json({ ok: false, error: proof.error, text: proof.text }, proof.status);
+      const sealed = body?.sealed;
+      if (!sealed || typeof sealed !== 'object' || Array.isArray(sealed)) {
+        return json({ ok: false, error: { code: 'stale_signin' }, text: ORG_TEXT.staleSignin }, 400);
       }
-      /** @type {any} */
-      const r = await minterCall(/** @type {any} */ (this.env.MINTER), '/owners/add', { org: proof.org }, this.#minterFleet()).catch(() => null);
-      if (!r?.ok) {
-        said(`${who} could not add ${proof.org}: the minter said ${r?.error?.code || 'nothing'}.`);
-        return json({ ok: false, error: { code: String(r?.error?.code || 'minter_unreachable') }, text: String(r?.text || 'The minting Worker did not answer, so nothing was added.') }, 502);
+      /** @type {{ status: number, body: any }|null} */
+      const r = await /** @type {any} */ (this.env.MINTER).fetch('https://minter.internal/owners/prove', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [FLEET_HEADER]: /** @type {string} */ (this.#minterFleet()) },
+        body: JSON.stringify({ sealed }),
+      }).then(async (/** @type {Response} */ res) => ({ status: res.status, body: await res.json().catch(() => null) })).catch(() => null);
+      const org = orgName(r?.body?.org);
+      if (!r?.body?.ok || !org) {
+        const code = String(r?.body?.error?.code || 'minter_unreachable');
+        const text = String(r?.body?.text || 'The minting Worker did not answer, so nothing was added.');
+        said(`${who} could not add an organization: ${text}`);
+        return json({ ok: false, error: { code }, text }, r && r.status >= 400 && r.status < 600 ? r.status : 502);
       }
-      if (!this.mintOwners[proof.org] && Object.keys(this.mintOwners).length < MAX_MIRRORED_ORGS) this.mintOwners[proof.org] = { by: who, at: Date.now() };
+      const login = String(r.body.login || '').slice(0, 39);
+      if (!this.mintOwners[org] && Object.keys(this.mintOwners).length < MAX_MIRRORED_ORGS) this.mintOwners[org] = { by: who, at: Date.now() };
       await this.state.storage.put('mintOwners', { orgs: this.mintOwners });
-      said(`${who} added ${proof.org}, as GitHub's ${proof.login}, an owner of it. This fleet's runners may be minted tokens there.`);
+      said(`${who} added ${org}, as GitHub's ${login}, an owner of it. This fleet's runners may be minted tokens there.`);
       this.#reportSeen(true);
-      return json({ ok: true, applies: true, orgs: list(), text: `This fleet mints into ${proof.org} now.` });
+      return json({ ok: true, applies: true, orgs: list(), text: `This fleet mints into ${org} now.` });
     }
     let raw = '';
     try {
@@ -1678,16 +1804,41 @@ export class Fleet {
    * @param {{ operator: string|null, route: string, target: string|null, result: string, level?: 'look'|'fix'|null }} row
    */
   async #audit({ operator, route, target, result, level = null }) {
-    const seq = (Number(await this.state.storage.get('opauditSeq')) || 0) + 1;
     const now = Date.now();
-    await this.state.storage.put(auditKey(seq), { seq, at: now, operator, level, route, target, result });
+    const kept = auditKept({ route });
+    // THE SAME READ OR REFUSAL AGAIN within a minute is the row already
+    // written, counted: an operator reading as fast as the fleet answers
+    // writes a row a minute per route, not one per request.
+    const same = `${operator}\n${route}\n${target}\n${result}\n${level}`;
+    const last = this.auditLast.get(same);
+    if (!kept && last && now - last.at < OPAUDIT_COLLAPSE_MS) {
+      /** @type {any} */
+      const row = await this.state.storage.get(last.key);
+      if (row) {
+        await this.state.storage.put(last.key, { ...row, count: (Number(row.count) || 1) + 1, lastAt: now });
+        return;
+      }
+    }
+    const seq = (Number(await this.state.storage.get('opauditSeq')) || 0) + 1;
+    const key = auditKey(seq, kept);
+    await this.state.storage.put(key, { seq, at: now, operator, level, route, target, result });
     await this.state.storage.put('opauditSeq', seq);
+    if (!kept) {
+      this.auditLast.set(same, { key, at: now });
+      if (this.auditLast.size > 64) this.auditLast.delete(/** @type {string} */ (this.auditLast.keys().next().value));
+    }
     if (!this.state.storage.list || !this.state.storage.delete) return;
-    const oldest = [...(await this.state.storage.list({ prefix: OPAUDIT_PREFIX, limit: OPAUDIT_SWEEP }))]
-      .filter(([key]) => key.startsWith(OPAUDIT_PREFIX))
+    // THE OLDEST GO, reads and refusals by count or age, and the kept rows
+    // (auditKept) by age alone.
+    const prefix = kept ? OPAUDIT_KEPT_PREFIX : OPAUDIT_PREFIX;
+    const oldest = [...(await this.state.storage.list({ prefix, limit: OPAUDIT_SWEEP }))]
+      .filter(([k]) => k.startsWith(prefix))
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .slice(0, OPAUDIT_SWEEP);
-    for (const key of auditSweep(oldest, seq, now)) await this.state.storage.delete(key);
+    const gone = kept
+      ? oldest.filter(([, row]) => !(Number(/** @type {any} */ (row)?.at) > now - OPAUDIT_RETENTION_MS)).map(([k]) => k)
+      : auditSweep(oldest, seq, now);
+    for (const k of gone) await this.state.storage.delete(k);
   }
 
   /**
@@ -1813,7 +1964,12 @@ export class Fleet {
     // SUSPENDED, by the operator: everything else answered 503 with the one
     // sentence, a machine's connect included, and nothing kept here is
     // touched (lifecycle.js). Lifted by the operator, from the line above.
-    if (this.lifecycle.suspended) return this.#suspendedAnswer();
+    // EXCEPT ITS DELETION, which an admin may read and cancel while it is
+    // suspended too: the daily push says to cancel under You, and decision
+    // 3 is that any admin can, any time. Nothing else gets through.
+    if (this.lifecycle.suspended && !(url.pathname === '/api/tenant/deletion' && (request.method === 'GET' || request.method === 'DELETE'))) {
+      return this.#suspendedAnswer();
+    }
 
     // THE PUSH RELAY'S TWO PAGES, public and first: the relay's owner reads
     // this coordinator's key from one, and the relay its challenge's answer
@@ -3379,9 +3535,11 @@ export class Fleet {
    * alarm is far too coarse to poll on.
    */
   async alarm() {
-    // A DELETED FLEET'S OBJECT HAS NOTHING LEFT TO DO, and its alarm was
-    // deleted with everything else (#purge); one already in flight ends here.
-    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return;
+    // A DELETED FLEET'S OBJECT HAS ONE THING LEFT TO DO: tell the directory,
+    // if it has not taken it yet (#tellDirectoryDeleted). Its tombstone is
+    // read first, since the alarm may wake an object nothing asked yet.
+    if (this.tenant === undefined) this.#adopt((await this.state.storage.get(TENANT_SELF)) ?? null);
+    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#tellDirectoryDeleted();
     // Temporary machines a deploy or an eviction dropped without a close
     // (core.js retireStranded): first, and on every pass. Its clock of when
     // each went missing lives in memory, so in a fleet with no socket left an
