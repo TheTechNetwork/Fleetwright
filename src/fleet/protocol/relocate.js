@@ -84,6 +84,18 @@ export function moveShape(raw) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const { move, signature } = /** @type {Record<string, any>} */ (value);
   if (typeof signature !== 'string' || !SIG_RE.test(signature)) return null;
+  const m = moveFields(move);
+  return m ? { move: m, signature } : null;
+}
+
+/**
+ * A move in the one shape a box takes, signature aside, else null: what the
+ * minter checks before it signs anything. Only the six keys are kept.
+ *
+ * @param {unknown} move
+ * @returns {Move|null}
+ */
+export function moveFields(move) {
   if (!move || typeof move !== 'object' || Array.isArray(move)) return null;
   const m = /** @type {Record<string, unknown>} */ (move);
   if (m.v !== 1) return null;
@@ -94,7 +106,7 @@ export function moveShape(raw) {
   const notBefore = /** @type {number} */ (m.notBefore);
   const notAfter = /** @type {number} */ (m.notAfter);
   if (notAfter <= notBefore || notAfter - notBefore > MOVE_WINDOW_MAX_MS) return null;
-  return { move: { v: 1, fleet: m.fleet, from: m.from, to: m.to, notBefore, notAfter }, signature };
+  return { v: 1, fleet: m.fleet, from: m.from, to: m.to, notBefore, notAfter };
 }
 
 /**
@@ -143,9 +155,17 @@ export async function checkMove({ move, signature, pinnedKey, fleetId, current, 
     return { ok: false, code: 'relocate_unsigned', text: "This move is not signed by the fleet's minter, so this machine stays where it is." };
   }
   const m = shaped.move;
-  // A box that knows no fleet cannot say a move is for its own, and C-5 is
-  // that it does not guess.
-  if (!fleetId || m.fleet !== fleetId) {
+  // A BOX THAT KNOWS NO FLEET cannot say a move is for its own, and C-5 is
+  // that it does not guess; nor does it say the move is for another fleet,
+  // which it does not know either. It says which of the two it is.
+  if (!fleetId) {
+    return {
+      ok: false,
+      code: 'relocate_fleet_unknown',
+      text: 'This machine has not been told which fleet it is in, so it takes no move for any fleet and stays where it is.',
+    };
+  }
+  if (m.fleet !== fleetId) {
     return { ok: false, code: 'relocate_fleet', text: 'This move is for another fleet than the one this machine is in.' };
   }
   if (now < m.notBefore || now > m.notAfter) {

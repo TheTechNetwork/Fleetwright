@@ -64,8 +64,10 @@ test('Android rewrites the fleet address in one place, after every check held, a
   assert.match(YOU, /if \(Moving\.doubt\) Hint\(Moving\.CANNOT_TELL, color = Design\.Palette\.bad\.now\)/);
   assert.match(follow, /SigningFleet\.carry\(here, moved\)/);
   assert.match(follow, /LocalNotice\.post\(context, NOTICE_TITLE, noticeBody\(host\(moved\)\)\)/);
-  // Asked once signed in, from the app's root, never in the demo.
-  assert.match(ROOT, /LaunchedEffect\(signedIn\) \{\s*if \(signedIn\) Moving\.follow\(context, settings\)\s*\}/);
+  // Asked once signed in, and on every return to the front, from the app's
+  // root, never in the demo.
+  assert.match(ROOT, /LaunchedEffect\(signedIn, resumes\) \{\s*if \(signedIn\) Moving\.follow\(context, settings\)\s*\}/);
+  assert.match(ROOT, /Lifecycle\.Event\.ON_RESUME\) resumes\+\+/);
   assert.match(follow, /if \(here\.isBlank\(\) \|\| settings\.credential\.isBlank\(\) \|\| Demo\.isActive\(here\)\) return/);
   // You reads the address again the moment the phone follows.
   assert.match(YOU, /val followed = Moving\.followed/);
@@ -79,7 +81,7 @@ test('Android checks the move the way a box does: one label under fltwrt.com, it
   assert.match(verified, /fleet != fleetId/);
   assert.match(verified, /nowMs < notBefore \|\| nowMs > notAfter/);
   assert.match(verified, /keyHere\.optString\("x"\) != keyThere\.optString\("x"\) \|\| keyHere\.optString\("y"\) != keyThere\.optString\("y"\)/);
-  assert.match(verified, new RegExp(`IntentSigning\\.signingInput\\("${MOVING_WIRE.context}", payload\\)`));
+  assert.match(verified, new RegExp(`IntentSigning\\.signingInput\\("${esc(MOVING_WIRE.context)}", payload\\)`));
   assert.match(verified, /XoSetup\.verifyKeySig\(keyThere, signature, input\)/);
   assert.match(MOVING, new RegExp(`const val MINTER_KEY_PATH = "${esc(MOVING_WIRE.minterKeyPath)}"`));
   assert.ok(TESTS.includes(`"parity/${MOVING_WIRE.fixture}.json"`), 'MoveVerifyTest reads the fixture');
@@ -88,9 +90,9 @@ test('Android checks the move the way a box does: one label under fltwrt.com, it
 test('Android asks /api/me, /api/moving and relocate with its own credentialed requests', () => {
   const offer = fn(FLEET, 'movedOffer');
   assert.match(offer, new RegExp(`get\\("${esc(MOVING_WIRE.me)}"\\)`));
-  assert.match(offer, new RegExp(`reply\\.optJSONObject\\("${MOVING_WIRE.movedField}"\\)`));
+  assert.match(offer, new RegExp(`reply\\.optJSONObject\\("${esc(MOVING_WIRE.movedField)}"\\)`));
   assert.match(FLEET, new RegExp(`fun moving\\(\\): Result<Pair<Int, String>> = withContext\\(Dispatchers\\.IO\\) \\{\\s*runCatching \\{ exchange\\("GET", "${esc(MOVING_WIRE.route)}", null\\) \\}`));
-  assert.match(FLEET, new RegExp(`fun relocate\\(host: String\\): Reply = intent\\("${MOVING_WIRE.verb}", host = host\\)`));
+  assert.match(FLEET, new RegExp(`fun relocate\\(host: String\\): Reply = intent\\("${esc(MOVING_WIRE.verb)}", host = host\\)`));
   // The wire's name for a machine's protocol.
   assert.match(MOVING, /o\.opt\("protocol"\) as\? Int/);
 });

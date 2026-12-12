@@ -41,7 +41,7 @@ import { mcpRoutes, isMcpPath } from '../../src/mcp/routes.js';
 import { HEARTBEAT_PING, HEARTBEAT_PONG } from '../../src/fleet/protocol/heartbeat.js';
 import { decideRequest, DECIDE_MODEL, DECIDE_MODEL_FIELD } from '../../src/core/decide-questions.js';
 import { FLEET_HEADER, readFleetHeader, tenantMode, legacyMove } from '../../src/fleet/coordinator/tenants.js';
-import { MovingSeen, movingList, mcpNotice, reminderDue, reminderText, moveWindow, MOVE_REFRESH_MS } from '../../src/fleet/coordinator/moving.js';
+import { MovingSeen, movingList, mcpNotice, reminderDue, reminderText, moveWindow, MOVE_REFRESH_MS, MOVE_RETRY_MS } from '../../src/fleet/coordinator/moving.js';
 import { moveShape } from '../../src/fleet/protocol/relocate.js';
 import { authRoute, pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
 import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
@@ -182,6 +182,9 @@ export class Fleet {
     this.legacySeen = new MovingSeen();
     /** @type {{ move: any, signature: string }|null} */
     this.signedMove = null;
+    // When the minter last refused or could not be asked, so a fleet whose
+    // minter is down is not asking it again, and logging, on every /api/me.
+    this.signedMoveFailedAt = 0;
     // Whether it has said which of two disagreeing allowlists it reads (#adopt).
     this.saidWhichSettings = false;
     // THIS FLEET'S STANDING ON A COORDINATOR THAT HOLDS SEVERAL (lifecycle.js):
@@ -823,18 +826,22 @@ export class Fleet {
       && (kept.move.notAfter - now > MOVE_REFRESH_MS || kept.move.notAfter >= move.retiresAt)) {
       return kept;
     }
+    if (now - this.signedMoveFailedAt < MOVE_RETRY_MS) return null;
     try {
       /** @type {any} */
       const r = await minterCall(/** @type {any} */ (this.env.MINTER), '/relocate', { from: move.from, to: move.to, ...moveWindow(move, now) }, this.#minterFleet());
       const shaped = r?.ok ? moveShape({ move: r.move, signature: r.signature }) : null;
       if (!shaped || shaped.move.fleet !== this.tenant.id || shaped.move.to !== move.to || shaped.move.from !== move.from) {
-        console.warn(`fleet: the minter did not sign a move for this fleet: ${r?.error?.code || 'not in the shape a move takes'}`);
+        this.signedMoveFailedAt = now;
+        console.warn(`fleet: the minter did not sign a move for this fleet: ${r?.error?.code || 'not in the shape a move takes'}; asked again in a minute`);
         return null;
       }
       this.signedMove = shaped;
+      this.signedMoveFailedAt = 0;
       return shaped;
     } catch (e) {
-      console.warn(`fleet: could not ask the minter for a move: ${/** @type {any} */ (e)?.message || e}`);
+      this.signedMoveFailedAt = now;
+      console.warn(`fleet: could not ask the minter for a move: ${/** @type {any} */ (e)?.message || e}; asked again in a minute`);
       return null;
     }
   }

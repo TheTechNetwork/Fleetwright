@@ -785,8 +785,9 @@ fun FleetScreen(
 
     // WHETHER THE FLEET MOVED TO AN ADDRESS OF ITS OWN, and following it when
     // every check holds (Moving.follow), beside the loads below rather than
-    // before them. Nothing happens otherwise.
-    LaunchedEffect(signedIn) {
+    // before them: on sign-in and launch, and each time the app comes back to
+    // the front, as iOS does. Nothing happens otherwise.
+    LaunchedEffect(signedIn, resumes) {
         if (signedIn) Moving.follow(context, settings)
     }
     // FLUSHED ON EVERY SIGN-IN AND LAUNCH, which is the moment we learn the
