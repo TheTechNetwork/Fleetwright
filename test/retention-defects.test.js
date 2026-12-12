@@ -300,7 +300,7 @@ test('a plain `enrol <pin>` records the name beside the key, like the Actions pa
   assert.match(body, /recordAssignedName\(cfg\.hostKeyFile, \{ hostId: cfg\.hostId, origin: cfg\.coordinatorUrl \}\)/);
   // After the enrol succeeded and before afterEnrol, so a refused pin records nothing.
   assert.ok(body.indexOf('await enrol(') < body.indexOf('recordAssignedName('), 'recorded before the coordinator answered');
-  assert.ok(body.indexOf('recordAssignedName(') < body.indexOf('await afterEnrol()'), 'recorded after the sidecar was already told to start');
+  assert.ok(body.indexOf('recordAssignedName(') < body.indexOf('await afterEnrol('), 'recorded after the sidecar was already told to start');
 });
 
 test('6. a temporary machine missing ten minutes is retired, counted from when it went missing, not from when it connected', async () => {
