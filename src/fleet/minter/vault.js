@@ -45,6 +45,16 @@
 // somebody removed gives what every request was given before the list, and
 // leaving a member off denies, which dropping the request already could.
 //
+// ONE VAULT A PERSON, HOWEVER MANY FLEETS THEY ARE IN (CONTRACT-T §3.5). A
+// coordinator holding several fleets names its own on every call to this
+// Worker (worker/src/minter.js), and nothing here reads it, on purpose: a
+// vault follows its person, and a box is given items only after that person
+// approved that box's own key, so a person in two fleets gives neither
+// fleet's boxes anything of the other's. The members list beside a box's
+// request is the list of the fleet that box is in, because that fleet's
+// coordinator is the one relaying it. What the named fleet does decide is
+// whose repositories that fleet's runners may be minted into (answer.js).
+//
 // So a compromised coordinator can drop and delay, and can offer a phone a key
 // of its own to approve, which is why the phone shows a fingerprint and the
 // docs say to compare it. What it cannot do is approve a key, read a vault, or

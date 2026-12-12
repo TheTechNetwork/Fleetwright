@@ -55,13 +55,25 @@
 // address alone, with nobody pasting a pin. Every other path is still only
 // what the coordinator's service binding sends, and still POST.
 //
+// WHICH FLEET IS ASKING, where a coordinator holds several (CONTRACT-T §3.5):
+// the coordinator names its own on every call, in the `x-fleetwright-fleet`
+// header its Worker hands a fleet's object, and this Worker reads whose
+// repositories that fleet's runners may be minted into from rows of its own
+// (src/fleet/minter/answer.js, fleetOwners). For a mint that name is checked
+// against the fleet the runner's job token binds; for the rest, a runner's
+// Claude login included, whose binding names no fleet, it is the
+// coordinator's word, as its list of who is in the fleet is: one that names
+// another fleet is answered by that fleet's list, which a mint, bound to its
+// own fleet, never is. No header is a coordinator holding one fleet, and
+// everything is as it was.
+//
 // The logins are kept in a Durable Object of this Worker's own, `LOGINS`,
 // which no other script is bound to, and kept sealed to the deposit key, which
 // the same object makes the first time it is asked and keeps beside them
 // (`depositSecret` below). FLEETWRIGHT_MINTER_DEPOSIT_KEY, when set, is used
 // instead: a fleet that made one by hand keeps it.
 
-import { answerMintRequest } from '../../src/fleet/minter/answer.js';
+import { answerMintRequest, fleetOwners } from '../../src/fleet/minter/answer.js';
 import { answerDeposit, answerLogin, depositKeyAnswer } from '../../src/fleet/minter/claude.js';
 import { answerGithubToken, SIGNIN_PREFIX } from '../../src/fleet/minter/github.js';
 import { answerVaultDevice, answerVaultBox, answerVaultKeys, answerClaudeFresh, answerClaudeCheck } from '../../src/fleet/minter/vault.js';
@@ -71,12 +83,16 @@ import { importDepositKey, newDepositKey } from '../../src/fleet/seal.js';
 import { storedSecret, snapshot, latestCopy, exportKeys, BACKUP_AFTER_MS, BACKUP_WARN_BYTES } from '../../src/fleet/minter/backup.js';
 import { signerRoutes, SIGNER_VERBS } from '../../src/fleet/minter/sign-page.js';
 import { VERBS } from '../../src/fleet/protocol/intents.js';
+import { FLEET_HEADER, readFleetHeader } from '../../src/fleet/coordinator/tenants.js';
 
 /** A request is a repository or a login, a job token and a public key. Anything bigger is not one. */
 const MAX_BODY = 16 * 1024;
 
 /** Everything this Worker answers. */
 const ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/github/token', '/claude/key', '/claude/deposit', '/claude/login', '/claude/check', '/vault/device', '/vault/box', '/vault/keys'];
+
+/** The calls that decide by whose repositories a fleet mints into. */
+const OWNED_ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/claude/login'];
 
 /** The one public path: the deposit key's public half, and nothing else. */
 export const KEY_PATH = '/.well-known/fleetwright-minter';
@@ -106,6 +122,20 @@ export const EXPORT_HEADER = 'x-fleetwright-export';
  * @type {{ pem: string, key: Promise<CryptoKey> }|null}
  */
 let imported = null;
+
+/**
+ * The setting's list of accounts: every one, for a coordinator holding one
+ * fleet, and the legacy fleet's for one holding several (fleetOwners).
+ * @param {Record<string, any>} env
+ */
+function settingOwners(env) {
+  return String(env.FLEETWRIGHT_GITHUB_MINT_OWNERS || '').split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/** @param {Record<string, any>} env */
+function legacySlug(env) {
+  return String(env.FLEETWRIGHT_LEGACY_TENANT || '').trim().toLowerCase() || null;
+}
 
 /** @param {string} pem */
 function keyFor(pem) {
@@ -465,6 +495,13 @@ export class ClaudeLogins {
       const client = /** @type {{ clientId: string, secret: string }} */ (config.clients?.github);
       return json(200, await answerGithubToken(body, { depositKey: config.depositKey, clientId: client.clientId, clientSecret: client.secret, store: this.storage }));
     }
+    // WHOSE REPOSITORIES A FLEET MINTS INTO, here because the rows are, and
+    // so is the one writer that pins the legacy fleet once.
+    if (op === 'owners') {
+      const fleet = readFleetHeader(JSON.stringify(body?.fleet ?? null));
+      if (!fleet) return json(400, { ok: false });
+      return json(200, { ok: true, ...(await fleetOwners(this.storage, fleet, { seed: settingOwners(this.env), legacySlug: legacySlug(this.env) })) });
+    }
     const id = String(body?.id || '');
     if (!/^[0-9]{1,20}$/.test(id)) return json(400, { ok: false });
     if (op === 'get') return json(200, { ok: true, row: (await this.storage.get(`gh:${id}`)) ?? null });
@@ -475,6 +512,31 @@ export class ClaudeLogins {
     }
     return json(404, { ok: false });
   }
+}
+
+/**
+ * Whose repositories the fleet the coordinator named mints into, from this
+ * Worker's own rows (fleetOwners). With no object bound there are no rows,
+ * so the legacy fleet is known by its slug alone and every other has nobody.
+ *
+ * @param {Record<string, any>} env
+ * @param {{ id: string, slug: string, origin: string }} named
+ * @returns {Promise<{ owners: string[], legacy: boolean }>}
+ */
+async function namedOwners(env, named) {
+  if (!env.LOGINS) {
+    const legacy = named.slug === legacySlug(env);
+    return { owners: legacy ? settingOwners(env) : [], legacy };
+  }
+  const stub = env.LOGINS.get(env.LOGINS.idFromName('logins'));
+  const res = await stub.fetch('https://logins.internal/owners', { method: 'POST', body: JSON.stringify({ fleet: named }) });
+  /** @type {any} */
+  const r = await res.json().catch(() => null);
+  // NOBODY, when the rows cannot be read: a minter that cannot say whose
+  // repositories a fleet mints into mints into none, and says so as one
+  // with no list does.
+  if (!res.ok || !r?.ok || !Array.isArray(r.owners)) return { owners: [], legacy: false };
+  return { owners: r.owners.map(String), legacy: r.legacy === true };
 }
 
 /**
@@ -637,13 +699,24 @@ export default {
     } catch {
       return json(400, { ok: false, error: { code: 'bad_request' }, text: 'The request was not JSON.' });
     }
-    const owners = String(env.FLEETWRIGHT_GITHUB_MINT_OWNERS || '').split(',').map((s) => s.trim()).filter(Boolean);
+    // WHICH FLEET, AND WHOSE REPOSITORIES IT MINTS INTO: asked of the rows
+    // only by a call that mints or says what may be minted, and once.
+    const header = request.headers.get(FLEET_HEADER);
+    const named = readFleetHeader(header);
+    // A NAME IT COULD NOT HAVE WRITTEN is refused, not read as none: none is
+    // the legacy fleet, and a fault upstream must not become its list.
+    if (header !== null && !named) {
+      return json(400, { ok: false, error: { code: 'bad_fleet' }, text: 'The coordinator named its fleet in a shape it does not write, so nothing was asked.' });
+    }
+    const ofFleet = named && OWNED_ROUTES.includes(url.pathname) ? await namedOwners(env, named) : { owners: settingOwners(env), legacy: true };
+    const owners = ofFleet.owners;
     if (url.pathname === '/mint') {
       const pem = String(env.FLEETWRIGHT_GITHUB_APP_KEY || '');
       return json(200, await answerMintRequest(ask, {
         appKey: pem ? () => keyFor(pem) : null,
         clientId: String(env.FLEETWRIGHT_GITHUB_CLIENT_ID || ''),
         owners,
+        fleet: named ? { id: named.id, legacy: ofFleet.legacy } : null,
       }));
     }
     if (url.pathname === '/linked-repo') {

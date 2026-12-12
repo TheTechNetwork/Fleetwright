@@ -24,9 +24,17 @@ import { Fleet } from '../worker/src/fleet-do.js';
 import { actionsIssuer } from './helpers/actions-issuer.js';
 import { loadMinter } from '../src/fleet/host/minter-config.js';
 import { serveRunnerBroker } from '../src/fleet/host/runner-broker.js';
-import minterWorker from '../worker/src/minter.js';
+import minterWorker, { ClaudeLogins } from '../worker/src/minter.js';
+import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
 
 const OWNER = 'eli@example.com';
+/** A coordinator holding several fleets, its legacy one `bbb`, as production is configured. */
+const TENANT_MODE = {
+  FLEETWRIGHT_TENANT_DOMAIN: 'fltwrt.com',
+  FLEETWRIGHT_LEGACY_HOST: 'fleet.thetech.network',
+  FLEETWRIGHT_LEGACY_TENANT: 'bbb',
+  FLEETWRIGHT_LEGACY_OBJECT: 'fleet',
+};
 const CLIENT_ID = 'Iv23liTEST';
 const json = (/** @type {number} */ status, /** @type {any} */ body) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -70,12 +78,16 @@ const FLEET_JOB = {
  * (worker/src/minter.js) to the coordinator, with these env values over the
  * defaults; `box: false` connects no permanent box at all, which is the case
  * the Worker exists for. `people` is who GitHub says may do what on acme/app,
- * by login, when that is more than eli.
+ * by login, when that is more than eli. `tenant` makes the coordinator one
+ * holding several fleets, with `bbb` the legacy one, and this the fleet it is
+ * told it holds, as its Worker tells it; the minting Worker then keeps its
+ * rows in an object of its own.
  *
  * @param {{ job?: Record<string, unknown>, enrolAs?: Record<string, unknown>, claim?: 'ticket'|'runner-token',
  *   access?: any, owners?: string[], minter?: boolean,
  *   worker?: Record<string, string>, box?: boolean, role?: string, permissionUserId?: number,
  *   people?: Record<string, { role: string, id: number }>,
+ *   tenant?: { id: string, slug: string, origin: string },
  *   tamper?: { up?: (frame: any) => any, down?: (frame: any) => any } }} [opts]
  */
 async function fleet(opts = {}) {
@@ -129,12 +141,20 @@ async function fleet(opts = {}) {
     try { host = new URL(String(url)).hostname; } catch { /* not a URL */ }
     return host === 'api.github.com' ? githubApp(url, init) : beneath(url, init);
   });
+  /** @type {Record<string, any>} */
   const workerEnv = {
     FLEETWRIGHT_GITHUB_APP_KEY: app.privateKey.export({ type: 'pkcs1', format: 'pem' }).toString(),
     FLEETWRIGHT_GITHUB_CLIENT_ID: CLIENT_ID,
     FLEETWRIGHT_GITHUB_MINT_OWNERS: 'acme',
+    ...(opts.tenant ? { FLEETWRIGHT_LEGACY_TENANT: 'bbb' } : {}),
     ...(opts.worker || {}),
   };
+  if (opts.tenant) {
+    /** @type {Map<string, any>} */
+    const kept = new Map();
+    const logins = new ClaudeLogins({ storage: { get: async (/** @type {string} */ k) => kept.get(k), put: async (/** @type {string} */ k, /** @type {any} */ v) => void kept.set(k, v) } }, workerEnv);
+    workerEnv.LOGINS = { idFromName: () => 'logins', get: () => ({ fetch: (/** @type {string} */ u, /** @type {any} */ i) => logins.fetch(new Request(u, i)) }) };
+  }
   /** @type {Map<string, any>} */
   const storage = new Map();
   /** @type {Promise<unknown>} */
@@ -151,6 +171,7 @@ async function fleet(opts = {}) {
   const enrolAs = { ...RUNNER_JOB, ...(opts.enrolAs || opts.job || {}) };
   const fleetDo = new Fleet(state, {
     FLEETWRIGHT_ACTIONS_REPOS: String(enrolAs.repository),
+    ...(opts.tenant ? TENANT_MODE : {}),
     ...(opts.worker
       ? { MINTER: { fetch: async (/** @type {string} */ url, /** @type {RequestInit} */ init) => minterWorker.fetch(new Request(url, init), workerEnv) } }
       : {}),
@@ -180,7 +201,7 @@ async function fleet(opts = {}) {
       await fleetDo.fetch(
         new Request('https://fleet.test/api/enroll/actions', {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...(opts.tenant ? { [FLEET_HEADER]: JSON.stringify(opts.tenant) } : {}) },
           body: JSON.stringify({ token: await issuer.sign({ ...enrolAs, aud: 'fleetwright' }), claim, publicJwk: (await generateKeyPair()).publicJwk }),
         }),
       )
@@ -432,6 +453,26 @@ test('a runner is minted its owner’s reach and never that of whoever started i
     assert.match(got.ok ? '' : got.message, expected, name);
     assert.equal(f.appCalls.filter((c) => c.path.endsWith('/access_tokens')).length, 0, `${name}: nothing was minted`);
   }
+});
+
+test('a coordinator holding several fleets names its own to the minting Worker, and a runner older than 27 is minted for in the legacy fleet alone', async (t) => {
+  // TODAY'S RUNNERS bind no fleet (protocol 26), and every one of them is in
+  // the legacy fleet, which keeps being minted for by the list it had.
+  const bbb = await fleet({ worker: {}, box: false, tenant: { id: 'k3v9q0x2m8a1z7c4n6p5', slug: 'bbb', origin: 'https://fleet.thetech.network' } });
+  t.after(bbb.restore);
+  const minted = await bbb.runner.repoCredential({ provider: 'github', repo: 'acme/app' });
+  assert.equal(minted.ok, true, minted.ok ? '' : minted.message);
+  assert.equal(minted.ok && minted.env.GH_TOKEN, 'ghs_minted_secret');
+
+  // THE SAME RUNNER IN ANOTHER FLEET is refused by the minter, for nothing
+  // in its token says which fleet it is, and the legacy fleet's list is not
+  // read for it.
+  const yumi = await fleet({ worker: {}, box: false, tenant: { id: 'r8t2w4y6u1i3o5e7d9f0', slug: 'yumi', origin: 'https://yumi.fltwrt.com' } });
+  t.after(yumi.restore);
+  const refused = await yumi.runner.repoCredential({ provider: 'github', repo: 'acme/app' });
+  assert.equal(refused.ok, false);
+  assert.match(String(!refused.ok && refused.message), /bound to no fleet/);
+  assert.ok(!yumi.appCalls.some((c) => c.path.endsWith('/access_tokens')), 'GitHub was asked for a token for yumi\'s runner');
 });
 
 test('a minting Worker with no key hands the ask to a box that has one', async (t) => {
