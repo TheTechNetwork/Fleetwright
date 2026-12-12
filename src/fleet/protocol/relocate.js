@@ -42,7 +42,7 @@ export const MOVE_WINDOW_MAX_MS = 30 * 24 * 60 * 60_000;
 export const MOVE_TO_RE = /^https:\/\/[a-z][a-z0-9-]*[a-z0-9]\.fltwrt\.com$/;
 
 /** An address: https, a host and nothing after it. What `from` and `to` are. */
-const ORIGIN_RE = /^https:\/\/[a-z0-9.-]{1,253}(?::\d{1,5})?$/;
+export const MOVE_ORIGIN_RE = /^https:\/\/[a-z0-9.-]{1,253}(?::\d{1,5})?$/;
 
 /**
  * @typedef {{ v: 1, fleet: string, from: string, to: string, notBefore: number, notAfter: number }} Move
@@ -88,8 +88,8 @@ export function moveShape(raw) {
   const m = /** @type {Record<string, unknown>} */ (move);
   if (m.v !== 1) return null;
   if (typeof m.fleet !== 'string' || !FLEET_ID_RE.test(m.fleet)) return null;
-  if (typeof m.from !== 'string' || !ORIGIN_RE.test(m.from)) return null;
-  if (typeof m.to !== 'string' || !ORIGIN_RE.test(m.to)) return null;
+  if (typeof m.from !== 'string' || !MOVE_ORIGIN_RE.test(m.from)) return null;
+  if (typeof m.to !== 'string' || !MOVE_ORIGIN_RE.test(m.to)) return null;
   if (!Number.isSafeInteger(m.notBefore) || !Number.isSafeInteger(m.notAfter)) return null;
   const notBefore = /** @type {number} */ (m.notBefore);
   const notAfter = /** @type {number} */ (m.notAfter);
@@ -108,7 +108,7 @@ export function moveShape(raw) {
 export function relocateTargets(setting) {
   const words = String(setting ?? '').split(',').map((s) => s.trim().replace(/\/+$/, '').toLowerCase()).filter(Boolean);
   if (words.includes('none')) return { none: true, listed: [] };
-  return { none: false, listed: words.filter((w) => ORIGIN_RE.test(w)) };
+  return { none: false, listed: words.filter((w) => MOVE_ORIGIN_RE.test(w)) };
 }
 
 /** @param {number} ms */

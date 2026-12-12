@@ -108,6 +108,13 @@ preview_urls = false
 #                                     under the tenant domain signs in through.
 #                                     The deploy passes the coordinator
 #                                     config's value, and only with the zone
+#   FLEETWRIGHT_TENANT_DOMAIN         OPTIONAL. The tenant domain, fltwrt.com,
+#                                     which the deploy passes with --var once
+#                                     Cloudflare holds the zone. A fleet's move
+#                                     is signed only to its own address under
+#                                     it, https://<slug>.<domain> (POST
+#                                     /relocate, src/fleet/protocol/relocate.js).
+#                                     Unset → it signs no move
 #   FLEETWRIGHT_NAME                  the fleet's name, for the page's heading
 #   FLEETWRIGHT_MINTER_DEPOSIT_KEY    SECRET, OPTIONAL. The P-256 key people
 #                                     seal their logins and vaults to, as the

@@ -230,6 +230,8 @@ test('until fltwrt.com is an active zone in the account, every Worker keeps exac
     // all, key path included. So it waits, and says so.
     assert.match(deploy.out, /::notice::FLEETWRIGHT_SIGNING_HOST is sign\.fltwrt\.com/);
     assert.ok(!varsOf(deploy.calls, 'fleetwright-minter').some((v) => v.startsWith('FLEETWRIGHT_SIGNING_HOST:')));
+    // Nor a domain a fleet may move to, so the minter signs no move.
+    assert.ok(!varsOf(deploy.calls, 'fleetwright-minter').some((v) => v.startsWith('FLEETWRIGHT_TENANT_DOMAIN:')));
     assert.deepEqual(deploy.leftover, [], 'the copies of the configs are left behind');
 
     const relays = run('Deploy the relays', { zones });
@@ -276,6 +278,8 @@ test('with fltwrt.com active, the Workers get the routes CONTRACT-T §2.2 lists,
   assert.ok(!minterVars.some((v) => v.startsWith('FLEETWRIGHT_AUTH_HOST:')), 'the minter was told an auth host production does not set');
   // The auth host's half forwards into the domain it is routed under.
   assert.ok(varsOf(relays.calls, 'fleetwright-relay').includes('FLEETWRIGHT_TENANT_DOMAIN:fltwrt.com'));
+  // And the minter signs a fleet's move only to its own address under it.
+  assert.ok(minterVars.includes('FLEETWRIGHT_TENANT_DOMAIN:fltwrt.com'), minterVars.join(' '));
   assert.deepEqual(deploy.leftover, [], 'the copies of the configs are left behind');
 
   // The go-ahead is one line in the coordinator's config, and the minter's

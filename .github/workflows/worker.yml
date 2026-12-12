@@ -584,6 +584,11 @@ jobs:
               auth_host=$(deploy_var "$config" FLEETWRIGHT_AUTH_HOST)
               [ -n "$tenant_zone" ] && [ -n "$auth_host" ] && minter_vars+=(--var "FLEETWRIGHT_AUTH_HOST:$auth_host")
             fi
+            # THE ONE ADDRESS A FLEET MAY MOVE TO: its own, one label under
+            # the tenant domain. The minter signs a move only there
+            # (worker/src/minter.js `/relocate`), and only once Cloudflare
+            # holds the zone; without it, it signs none.
+            [ -n "$tenant_zone" ] && minter_vars+=(--var "FLEETWRIGHT_TENANT_DOMAIN:$tenant_zone")
             # ITS SECOND COPY (src/fleet/minter/backup.js), added to a copy of
             # its config that both deploys below use, so the committed file
             # stays one a fork deploys as it is.
