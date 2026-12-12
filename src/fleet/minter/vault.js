@@ -336,6 +336,13 @@ function fleetSealProblem(said, config) {
  * that names none is from before, or has no fleet pinned, and is answered as
  * it always was.
  *
+ * A BOX ON A COORDINATOR THAT HOLDS ONE FLEET names the id that coordinator
+ * gave it (FLEETWRIGHT_FLEET_ID), and the coordinator names none to this
+ * minter. While no fleet was ever named here as the legacy one, there is no
+ * other fleet whose tree it could be asking for, so it is answered from the
+ * one tree there is, as before it named anything. Once the legacy fleet is
+ * known, its id is the one a box asking with no name may give.
+ *
  * @param {unknown} said  `fleet` from the box's signed request
  * @param {VaultConfig} config
  * @returns {{ ok: true, fleet: string|null } | { ok: false, refusal: ReturnType<typeof refuse> }}
@@ -345,6 +352,7 @@ function boxFleet(said, config) {
   if (typeof said !== 'string' || !/^[a-z0-9]{20}$/.test(said)) {
     return { ok: false, refusal: refuse('bad_params', 'That box names its fleet in a shape a fleet’s id does not take.') };
   }
+  if (!config.named && !config.sealFleet) return { ok: true, fleet: said };
   if (!config.sealFleet || said !== config.sealFleet) {
     return { ok: false, refusal: refuse('wrong_fleet', 'This box is in another fleet than the one its request was sent for, so it is handed nothing.') };
   }
@@ -532,11 +540,18 @@ export async function answerClaudeCheck(ask, config) {
   // coordinator naming fleets one after another must not make this Worker
   // ask after them all as often as it likes. A fleet turned away keeps no
   // row, and is asked after when its coordinator asks next.
-  const recent = (/** @type {unknown[]} */ (await store.get(CHECKS_ROW)) ?? []).map(Number).filter((t) => now() - t < CLAUDE_CHECK_MIN_MS);
-  if (recent.length >= CLAUDE_CHECKS_PER_WINDOW) {
-    return { ok: true, ended: [], refused: [], text: `The sign-ins were asked after for ${recent.length} fleets in the last ten minutes, which is as many as this minter asks for. This fleet is asked after next time.` };
+  //
+  // ONE OF THEM IS THE LEGACY FLEET'S, always: fleets of their own share the
+  // rest, so however many a coordinator names, the fleet every sign-in from
+  // before there were fleets belongs to is never the one waiting. Its own
+  // gate above already holds it to one check in ten minutes.
+  if (fleet) {
+    const recent = (/** @type {unknown[]} */ (await store.get(CHECKS_ROW)) ?? []).map(Number).filter((t) => now() - t < CLAUDE_CHECK_MIN_MS);
+    if (recent.length >= CLAUDE_CHECKS_PER_WINDOW - 1) {
+      return { ok: true, ended: [], refused: [], text: `The sign-ins were asked after for ${recent.length} fleets in the last ten minutes, which is as many as this minter asks for. This fleet is asked after next time.` };
+    }
+    await store.put(CHECKS_ROW, [...recent, now()]);
   }
-  await store.put(CHECKS_ROW, [...recent, now()]);
   await store.put(gate, now());
   const loaded = await loadKey(config);
   if (!loaded.ok) return /** @type {any} */ (loaded).refusal;
