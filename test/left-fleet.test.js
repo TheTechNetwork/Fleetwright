@@ -242,6 +242,36 @@ test('a box that pins its admins, or keeps its minter\'s key, takes its fleet be
   }
 });
 
+test('a box that guards nothing does not check a farewell, and one that guards itself with no minter key says that is why', async (t) => {
+  const minter = await generateKeyPair();
+  const f = { v: /** @type {1} */ (1), fleet: A, at: Date.now() };
+  const genuine = JSON.stringify({ forget: f, signature: await sign(minter.privateJwk, forgetInput(f)) });
+  // GUARDING NOTHING, holding no key of the minter's: the genuine farewell
+  // is taken as the bare verb is, not refused for a key it never held.
+  const open = await box(t);
+  const r = await open.forget(A, genuine);
+  assert.equal(r.ok, true, r.text);
+  assert.equal(readLeft(open.dir)?.fleet, A);
+  // PINNING ITS ADMINS, with no key kept and none to be had: refused, and
+  // the sentence says it holds no key, not that the word was unsigned.
+  const dir = tempDir(t);
+  writeFileSync(path.join(dir, PIN_FILE), `${JSON.stringify({ admins: ['eli@a.test'] })}\n`);
+  const guarded = await box(t, { dir });
+  const no = await guarded.forget(A, genuine);
+  assert.deepEqual([no.ok, no.error?.code, no.text], [false, 'farewell_no_key', 'This machine takes its fleet being deleted only on the word of its minter, and it holds no key of the minter’s to check that word with, so it carries on.']);
+  assert.equal(readLeft(dir), null);
+});
+
+test('a config frame from its fleet in the half second before the hang-up keeps it: no day-long wait after it', async (t) => {
+  const { sidecar, told, dir, forget } = await box(t);
+  assert.equal((await forget(A)).ok, true);
+  await sidecar.handle({ v: PROTOCOL_VERSION, kind: 'config', values: { fleet: A } });
+  await settle();
+  assert.equal(readLeft(dir), null);
+  assert.equal((await sidecar.health()).left, null);
+  assert.deepEqual(told, [['slow', 0]], 'it hung up for a day after its fleet answered');
+});
+
 test('its fleet answering again by name undoes it: the note goes and the box dials as usual; another fleet naming itself does not', async (t) => {
   const dir = tempDir(t);
   writeFileSync(path.join(dir, LEFT_FILE), `${JSON.stringify({ fleet: A, at: Date.now() })}\n`);
@@ -272,6 +302,15 @@ test('enrolling in another fleet forgets the last one\'s pin and any move, and s
   assert.equal(joiningAnother({ dir: pinned(), origin: 'https://koji.fltwrt.com', assignedBy: 'https://yumi.fltwrt.com' }), true);
   assert.equal(joiningAnother({ dir: pinned(), origin: 'https://yumi.fltwrt.com/', assignedBy: 'https://yumi.fltwrt.com' }), false);
   assert.equal(joiningAnother({ dir: pinned(), origin: 'https://yumi.fltwrt.com', assignedBy: null }), false);
+  // A BOX ROUND C MOVED, enrolled again at its own fleet's new address: it
+  // enrolled at the old one, which a move never rewrites, and it uses the
+  // new one. The same fleet, so its move and its pin stay, and it does not
+  // go back to the old address (second server review, B2).
+  const moved = pinned();
+  assert.equal(joiningAnother({ dir: moved, origin: 'https://yumi.fltwrt.com', assignedBy: 'https://fleet.thetech.network' }), false);
+  // From anywhere else it is another fleet, moved or not.
+  assert.equal(joiningAnother({ dir: moved, origin: 'https://koji.fltwrt.com', assignedBy: 'https://fleet.thetech.network' }), true);
+  assert.equal(joiningAnother({ dir: moved, origin: 'https://fleet.thetech.network', assignedBy: 'https://koji.fltwrt.com' }), true);
 
   const dir = pinned(true);
   await enrol({ origin: 'https://koji.fltwrt.com', code: '123456', hostId: 'pi', publicJwk: keys.publicJwk, fetchImpl: ok, stateDir: dir, joining: true });

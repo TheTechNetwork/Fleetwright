@@ -34,18 +34,35 @@ export const OPAUDIT_PREFIX = 'opaudit:';
  */
 export const OPAUDIT_KEPT_PREFIX = 'opauditk:';
 
-/** The rows that go under OPAUDIT_KEPT_PREFIX: what was granted, ended, or changed. */
-const KEPT_ROUTES = new Set(['grant', 'revoke', 'expired', 'init', 'suspend', 'unsuspend', 'delete', 'cancel-delete', 'recovery-admin']);
+/** What an admin or the clock did: kept whatever it said, since no operator can make one. */
+const ADMIN_ROUTES = new Set(['grant', 'revoke', 'expired']);
+
+/** The operator's own actions on a fleet, kept when they took effect. */
+const OPS_ROUTES = new Set(['init', 'suspend', 'unsuspend', 'delete', 'cancel-delete', 'recovery-admin']);
 
 /**
- * Is this row one that stays until it is old? Every route an admin's grant
- * or the operator's action wrote, and every Look-and-fix route, which is a
- * change whether or not it was answered.
+ * The results that mean something changed. A refusal, "already", "none" or
+ * a bad request changed nothing, and is a row like a read: collapsed, and
+ * flushed by count, so an operator cannot fill the kept rows by asking for
+ * what they may not do (second server review, item 7).
+ */
+const EFFECTS = new Set(['ok', 'named', 'invited', 'not_invited', 'done', 'scheduled', 'cancelled']);
+
+/** The name every request that matches no route is written under, so a flood of made-up paths is one row. */
+export const UNROUTED = 'unknown';
+
+/**
+ * Is this row one that stays until it is old, or until MAX_OPAUDIT_KEPT
+ * newer ones push it out? What an admin's grant or the clock wrote, and
+ * whatever the operator did that took effect: a Look-and-fix route answered
+ * ok, or one of the operator's own actions on the fleet that changed it.
  *
- * @param {{ route: string }} row
+ * @param {{ route: string, result?: string }} row
  */
 export function auditKept(row) {
-  if (KEPT_ROUTES.has(row.route)) return true;
+  if (ADMIN_ROUTES.has(row.route)) return true;
+  if (!EFFECTS.has(String(row.result))) return false;
+  if (OPS_ROUTES.has(row.route)) return true;
   const routed = /** @type {string} */ (row.route).split(' ');
   return routed.length === 2 && OPERATOR_ROUTES.fix.includes(row.route) && routed[0] !== 'GET';
 }
@@ -65,6 +82,12 @@ export const OPERATOR_PER_MINUTE = 120;
 
 /** The most rows a fleet keeps, oldest out first (CONTRACT-T §4.4). */
 export const MAX_OPAUDIT_ROWS = 5_000;
+
+/**
+ * THE MOST KEPT ROWS, oldest out first: a backstop under the 400 days, so no
+ * run of grants or changes, however long, grows a fleet's storage without end.
+ */
+export const MAX_OPAUDIT_KEPT = 2_000;
 
 /** How long a row is kept: 400 days (CONTRACT-T §4.4). */
 export const OPAUDIT_RETENTION_MS = 400 * 24 * 3600_000;
@@ -292,6 +315,68 @@ export function operatorView(snapshot) {
   return { protocol: snapshot?.protocol, hosts, devices: snapshot?.devices, events: operatorEvents(snapshot?.events) };
 }
 
+/**
+ * What of a task: whose it is, where it stands and where it ran. Never its
+ * title or branch (which is made from the title), its brief, its note, the
+ * last routing decision's reasons, nor what a session reported back: those
+ * are what was asked of a session and what it said.
+ */
+const TASK_FIELDS = ['id', 'state', 'assignee', 'parent', 'workType', 'repo', 'routing', 'createdBy', 'createdAt', 'updatedAt'];
+/** Of a task's lock: which session on which machine, for whom, since when. Not why its engine stopped. */
+const LOCK_FIELDS = ['session', 'hostId', 'member', 'by', 'at', 'readyAt', 'unheardSince', 'connected'];
+/** Of a task's result: how it ended and where, never its summary. */
+const RESULT_FIELDS = ['outcome', 'truncated', 'session', 'hostId', 'member', 'at'];
+/** Of a handoff: who passed it to whom and when, never its note. */
+const HANDOFF_FIELDS = ['at', 'by', 'kind', 'to', 'from', 'task', 'session', 'hostId'];
+
+/**
+ * The fleet's tasks as Look shows them: TASK_FIELDS of each, its lock,
+ * result and handoffs by their own lists, and nothing a later version adds.
+ *
+ * @param {unknown} tasks
+ */
+export function operatorTasks(tasks) {
+  return (Array.isArray(tasks) ? tasks : []).map((t) => ({
+    ...only(TASK_FIELDS, t),
+    lock: t?.lock && typeof t.lock === 'object' ? only(LOCK_FIELDS, t.lock) : null,
+    result: t?.result && typeof t.result === 'object' ? only(RESULT_FIELDS, t.result) : null,
+    handoffs: (Array.isArray(t?.handoffs) ? t.handoffs : []).map((/** @type {any} */ h) => only(HANDOFF_FIELDS, h)),
+  }));
+}
+
+/** Of an approval: who asked, for whom, why it waits and how it ended. Never what the session was to be told, nor the answer's note. */
+const APPROVAL_FIELDS = ['id', 'member', 'task', 'askedBy', 'askedAt', 'state', 'decidedBy', 'decidedAt'];
+
+/**
+ * The approvals as Look shows them, from the stored records rather than a
+ * screen's (whose last reason carries the start of what the session was to
+ * be told): each reason's kind and the coordinator's own sentence for it.
+ *
+ * @param {unknown} approvals
+ */
+export function operatorApprovals(approvals) {
+  return (Array.isArray(approvals) ? approvals : []).map((a) => ({
+    ...only(APPROVAL_FIELDS, a),
+    reasons: (Array.isArray(a?.reasons) ? a.reasons : []).map((/** @type {any} */ r) => only(['kind', 'text'], r)),
+  }));
+}
+
+/** Of a member: who it is and where it sits. Never an agent's instructions or description, which are its prompt. */
+const MEMBER_FIELDS = ['id', 'name', 'kind', 'email', 'role', 'title', 'reportsTo', 'managers', 'workTypes', 'engines', 'hosts', 'budgetUsdMonth', 'createdBy', 'createdAt', 'updatedAt'];
+
+/** @param {unknown} members */
+export function operatorMembers(members) {
+  return (Array.isArray(members) ? members : []).map((m) => only(MEMBER_FIELDS, m));
+}
+
+/** Of an invitation: to whom, by whom, when. Never the note an admin wrote to the person. */
+const INVITE_FIELDS = ['email', 'invitedBy', 'at'];
+
+/** @param {unknown} invites */
+export function operatorInvites(invites) {
+  return (Array.isArray(invites) ? invites : []).map((i) => only(INVITE_FIELDS, i));
+}
+
 /** The sentences an operator request is refused with. */
 export const OPERATOR_TEXT = Object.freeze({
   off: 'This fleet has not turned operator access on.',
@@ -301,7 +386,11 @@ export const OPERATOR_TEXT = Object.freeze({
   noOperator: 'This fleet runs on a coordinator of its own, so it has no operator.',
   verb: 'At Look and fix the operator may stop a session, or check, update, upgrade or reboot a machine, and nothing else.',
   tooMany: 'The operator has asked this fleet more than it answers in a minute. Wait a minute.',
-  notListed: 'That grant is signed with a key that is not one of your devices’ signing keys, so operator access stays off.',
+  // NOT LISTED YET, which is what it nearly always is: a phone's key is
+  // listed when that phone signs in to GitHub under Runners, and the app's
+  // own sentence for that is the one said here (second server review, item 8).
+  notListed: 'This phone’s key is not listed yet, so operator access stays off. Sign in to GitHub under Runners on this phone, then turn it on again.',
+  minterOld: 'This fleet’s minter is too old to check a phone’s key, so operator access stays off until the minter is updated.',
   replayed: 'That grant was already used. Turn operator access on again to make a new one.',
   noMinter: 'This fleet has nowhere to check your devices’ signing keys, so operator access stays off.',
   minterUnreachable: 'Your devices’ signing keys could not be checked just now, so operator access stays off. Try again.',

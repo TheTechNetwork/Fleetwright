@@ -117,4 +117,29 @@ final class OperatorGrantTests: XCTestCase {
         XCTAssertTrue(OperatorAccess.auditLine(refused).hasSuffix("eli@example.com tried to turn operator access on, and the grant was refused."))
         for row in [read, granted, refused] { XCTAssertFalse(OperatorAccess.auditLine(row).contains("·  ·")) }
     }
+
+    /// A reply that is not the answer says the coordinator's own sentence when
+    /// it sent one, and a suspended or deleted fleet is said once.
+    func testSaysTheCoordinatorsOwnSentence() {
+        let suspended = Data(#"{"ok":false,"error":{"code":"suspended"},"text":"This fleet is suspended."}"#.utf8)
+        XCTAssertEqual(OperatorAccess.read(status: 503, data: suspended), .unknown("This fleet is suspended."))
+        XCTAssertEqual(OperatorAccess.halted(status: 503, data: suspended), "This fleet is suspended.")
+        XCTAssertEqual(OperatorAccess.halted(status: 410, data: Data(#"{"text":"This fleet was deleted."}"#.utf8)), "This fleet was deleted.")
+        XCTAssertNil(OperatorAccess.halted(status: 500, data: suspended))
+        XCTAssertEqual(OperatorAccess.said(status: 502, data: Data("<html>".utf8)), OperatorAccess.answered(502))
+    }
+
+    /// The same read within a minute is one row with how many and the last;
+    /// an invitation that was not sent is said so; a scheduled deletion's day
+    /// is in this phone's time, not the ISO string the record keeps.
+    func testCollapsedRowsAndTheirWords() throws {
+        let decode = { (json: String) in try JSONDecoder().decode(Fleet.OperatorAuditRow.self, from: Data(json.utf8)) }
+        let many = try decode(#"{"seq":4,"at":0,"operator":"op@ops.test","level":"look","route":"GET /api/hosts","target":null,"result":"ok","count":30,"lastAt":60000}"#)
+        XCTAssertTrue(OperatorAccess.auditLine(many).hasSuffix("op@ops.test · GET /api/hosts · done ×30, last at \(OperatorAccess.moment(60000))"), OperatorAccess.auditLine(many))
+        let made = try decode(#"{"seq":5,"at":0,"operator":"op@ops.test","level":null,"route":"init","target":"koji@c.test","result":"not_invited"}"#)
+        XCTAssertTrue(OperatorAccess.auditLine(made).hasSuffix("done, no invitation sent"), OperatorAccess.auditLine(made))
+        let scheduled = try decode(#"{"seq":6,"at":0,"operator":"op@ops.test","level":null,"route":"delete","target":"2027-01-14T19:05:00.000Z","result":"scheduled"}"#)
+        XCTAssertTrue(OperatorAccess.auditLine(scheduled).contains(OperatorAccess.zoned(1_799_953_500_000)), OperatorAccess.auditLine(scheduled))
+        XCTAssertFalse(OperatorAccess.auditLine(scheduled).contains("2027-01-14T"))
+    }
 }

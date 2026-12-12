@@ -57,6 +57,7 @@ enum OperatorAccess {
     static let auditRefusedOff = "refused: operator access was off"
     static let auditRefusedLevel = "refused: that needs Look and fix"
     static let auditRefusedNever = "refused: operator access never reaches that"
+    static let auditNotInvited = "done, no invitation sent"
     /// On, and who turned it on; with nobody to name, the sentence ends at the time.
     static func on(level: String, until: String, by: String) -> String {
         by.isEmpty ? "On: \(level), until \(until)." : "On: \(level), until \(until), turned on by \(by)."
@@ -67,6 +68,8 @@ enum OperatorAccess {
     static func auditRefusedGrant(_ who: String) -> String { "\(who) tried to turn operator access on, and the grant was refused." }
     static func auditRevoked(_ who: String) -> String { "\(who) turned operator access off." }
     static func auditRefused(_ code: String) -> String { "refused (\(code))" }
+    /// The same read or refusal again within a minute is one row, with how many and the last.
+    static func auditRepeated(_ rest: String, _ count: Int, _ last: String) -> String { "\(rest) ×\(count), last at \(last)" }
     static func answered(_ status: Int) -> String { "The request came back with status \(status)." }
 
     /// A level as a person reads it.
@@ -125,9 +128,25 @@ enum OperatorAccess {
 
     static func read(status: Int, data: Data) -> Read {
         guard status == 200, let reply = try? JSONDecoder().decode(Fleet.OperatorAccessReply.self, from: data), reply.ok == true else {
-            return .unknown(answered(status))
+            return .unknown(said(status: status, data: data))
         }
         return .known(reply)
+    }
+
+    /// Why a reply was not the answer: the coordinator's own sentence when it
+    /// sent one ("This fleet is suspended.", "This fleet was deleted."), and
+    /// its status otherwise.
+    static func said(status: Int, data: Data) -> String {
+        struct Said: Decodable { let text: String? }
+        let text = (try? JSONDecoder().decode(Said.self, from: data))?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return text.isEmpty ? answered(status) : text
+    }
+
+    /// A fleet that answers everything with one sentence, suspended (503) or
+    /// deleted (410): said once, in place of every section's own unknown.
+    static func halted(status: Int, data: Data) -> String? {
+        guard status == 503 || status == 410 else { return nil }
+        return said(status: status, data: data)
     }
 
     /// One row of what the operator did, as a sentence. The operator's own
@@ -139,23 +158,38 @@ enum OperatorAccess {
         let target = row.target ?? ""
         let rest: String
         if let by = row.by, !by.isEmpty {
-            let what = [row.route, target].filter { !$0.isEmpty }.joined(separator: " ")
+            let what = [row.route, targetWords(row)].filter { !$0.isEmpty }.joined(separator: " ")
             rest = [by, what, resultWords(row.result)].filter { !$0.isEmpty }.joined(separator: " · ")
         } else {
             switch row.route {
             case "grant": rest = row.result.hasPrefix("bad_grant") ? auditRefusedGrant(target) : auditGranted(target, levelName(row.level))
             case "revoke": rest = auditRevoked(target)
             case "expired": rest = auditExpired
-            default: rest = [row.route, target, resultWords(row.result)].filter { !$0.isEmpty }.joined(separator: " · ")
+            default: rest = [row.route, targetWords(row), resultWords(row.result)].filter { !$0.isEmpty }.joined(separator: " · ")
             }
         }
+        if let count = row.count, count > 1 {
+            return auditLine(time, auditRepeated(rest, count, moment(row.lastAt)))
+        }
         return auditLine(time, rest)
+    }
+
+    /// What a row was about: a scheduled deletion's day in this phone's
+    /// time, and anything else as the coordinator wrote it.
+    static func targetWords(_ row: Fleet.OperatorAuditRow) -> String {
+        let target = row.target ?? ""
+        guard row.route == "delete" else { return target }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = f.date(from: target) else { return target }
+        return zoned(date.timeIntervalSince1970 * 1000)
     }
 
     /// How a request ended, in words: done, nothing to change, or refused and why.
     static func resultWords(_ result: String) -> String {
         switch result {
         case "ok", "done", "named", "invited", "scheduled", "cancelled": return auditDone
+        case "not_invited": return auditNotInvited
         case "already", "already_admin", "already_made", "none": return auditAlready
         case "operator_access_off": return auditRefusedOff
         case "operator_access_level": return auditRefusedLevel
@@ -174,6 +208,15 @@ enum OperatorAccess {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "EEE d MMM HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: ms / 1000))
+    }
+
+    /// A moment with this phone's zone named beside it: the deletion, which
+    /// the daily push names in UTC, so the two visibly say the same moment.
+    static func zoned(_ ms: Double) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "EEE d MMM HH:mm z"
         return f.string(from: Date(timeIntervalSince1970: ms / 1000))
     }
 
@@ -198,7 +241,10 @@ enum FleetDeletion {
     static let cancelTitle = "Cancel this fleet's deletion?"
     static let cancelBody = "Every admin is told it was cancelled. To delete this fleet after all, the operator has to schedule it again, and it then takes another seven days."
     static let keepScheduled = "Keep it scheduled"
-    static let whatGoes = "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and the machines connected then are told it is gone. It works as usual until then. To keep a copy, use Export a copy of this fleet under You."
+    static let whatGoes = "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and machines that are connected then and up to date are told it is gone. It works as usual until then. To keep a copy, use Export a copy of this fleet under You."
+    /// The same for a member, who has no Export: they are told who has.
+    static let whatGoesMember = "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and machines that are connected then and up to date are told it is gone. It works as usual until then. To keep a copy, ask one of this fleet's admins for one."
+    static let underWay = "This fleet is being deleted now."
     static let ask = "Ask the operator to delete this fleet…"
     static let askTitle = "Ask the operator to delete this fleet?"
     static let askBody = "The operator can then delete it, seven days after they schedule it, and every admin is told each day until then. Take a copy first with Export a copy of this fleet."
@@ -250,20 +296,28 @@ final class FleetOfItsOwn {
     var deletionFailed: String?
     var orgs: Fleet.GitHubOrgsReply?
     var orgsFailed: String?
+    /// The one sentence a suspended or deleted fleet answers everything
+    /// with, said once in place of each section's unknown.
+    var halted: String?
     /// Asks again when a grant shown as on reaches its end, so the screen
     /// does not go on saying on after the coordinator stopped honouring it.
     private var expiry: Task<Void, Never>?
+    /// The end it last asked again at. Still reported after that, the
+    /// phone's clock is ahead of the coordinator's, and it asks less often.
+    private var askedAtEnd: Double?
+    /// An older page being asked for: one at a time, so two taps add it once.
+    private(set) var loadingOlder = false
 
     func load(_ settings: Settings) async {
         guard settings.configured, !Demo.isActive(settings.coordinatorURL) else {
             access = nil; accessFailed = nil; audit = nil; auditFailed = nil; auditMore = false
-            deletion = nil; deletionFailed = nil; orgs = nil; orgsFailed = nil
+            deletion = nil; deletionFailed = nil; orgs = nil; orgsFailed = nil; halted = nil
             expiry?.cancel()
             return
         }
         await loadAccess(settings)
         await loadDeletion(settings)
-        if settings.showsAdmin {
+        if settings.showsAdmin && halted == nil {
             await loadOrgs(settings)
         } else {
             orgs = nil
@@ -281,6 +335,16 @@ final class FleetOfItsOwn {
             let got = try await fleet.operatorAccess()
             if got.status == 404, await fleet.saysNoFleet() {
                 show(nil, failed: nil)
+                return
+            }
+            // SUSPENDED OR DELETED: one sentence, the fleet's, and nothing
+            // else is asked of it as if it might answer.
+            let stopped = OperatorAccess.halted(status: got.status, data: got.data)
+            withAnimation(Design.Motion.change) { halted = stopped }
+            if stopped != nil {
+                show(nil, failed: nil)
+                audit = nil
+                auditFailed = nil
                 return
             }
             switch OperatorAccess.read(status: got.status, data: got.data) {
@@ -311,25 +375,36 @@ final class FleetOfItsOwn {
     private func watchExpiry(_ reply: Fleet.OperatorAccessReply, _ settings: Settings) {
         expiry?.cancel()
         guard reply.on == true, let until = reply.until else { return }
-        let wait = until / 1000 - Date().timeIntervalSince1970 + 1
+        // ASKED AT THIS END ALREADY and still on: the coordinator's clock is
+        // behind this phone's. Ask again in a minute, not every second.
+        let again = askedAtEnd == until
+        let wait = again ? 60 : max(1, until / 1000 - Date().timeIntervalSince1970 + 1)
         expiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(max(1, wait)))
+            try? await Task.sleep(for: .seconds(wait))
             guard !Task.isCancelled else { return }
+            self?.askedAtEnd = until
             await self?.loadAccess(settings)
         }
     }
 
     /// The newest rows; `older` adds the page before the oldest shown.
     func loadAudit(_ settings: Settings, older: Bool = false) async {
+        if older {
+            guard !loadingOlder else { return }
+            loadingOlder = true
+        }
+        defer { if older { loadingOlder = false } }
         let before = older ? audit?.last?.seq : nil
         do {
             let got = try await Fleet(settings: settings).operatorAudit(before: before)
             guard got.status == 200, let reply = try? JSONDecoder().decode(Fleet.OperatorAuditReply.self, from: got.data), reply.ok == true else {
                 if !older { audit = nil }
-                auditFailed = OperatorAccess.answered(got.status)
+                auditFailed = OperatorAccess.said(status: got.status, data: got.data)
                 return
             }
-            audit = (older ? (audit ?? []) : []) + (reply.rows ?? [])
+            // A ROW ONCE: a page that overlaps what is shown adds only the new rows.
+            let shown = Set((older ? (audit ?? []) : []).map(\.seq))
+            audit = (older ? (audit ?? []) : []) + (reply.rows ?? []).filter { !shown.contains($0.seq) }
             auditMore = reply.more == true
             auditFailed = nil
         } catch {
@@ -350,7 +425,8 @@ final class FleetOfItsOwn {
             }
             guard got.status == 200, let reply = try? JSONDecoder().decode(Fleet.DeletionReply.self, from: got.data), reply.ok == true else {
                 deletion = nil
-                deletionFailed = OperatorAccess.answered(got.status)
+                // Said once already, when the fleet is suspended or deleted.
+                deletionFailed = halted == nil ? OperatorAccess.said(status: got.status, data: got.data) : nil
                 return
             }
             withAnimation(Design.Motion.change) {
@@ -375,7 +451,7 @@ final class FleetOfItsOwn {
             }
             guard got.status == 200, let reply = try? JSONDecoder().decode(Fleet.GitHubOrgsReply.self, from: got.data), reply.ok == true else {
                 orgs = nil
-                orgsFailed = OperatorAccess.answered(got.status)
+                orgsFailed = OperatorAccess.said(status: got.status, data: got.data)
                 return
             }
             withAnimation(Design.Motion.change) {
@@ -425,19 +501,26 @@ struct ScheduledDeletionSection: View {
         if let d = model.deletion, d.applies == true, let deleting = d.deleting {
             let agreed = deleting.confirmedBy ?? []
             Section {
-                Text(FleetDeletion.scheduled(OperatorAccess.moment(deleting.purgeAt)))
+                Text(FleetDeletion.scheduled(OperatorAccess.zoned(deleting.purgeAt)))
                     .fleetType(.bodyStrong)
                     .foregroundStyle(Design.Palette.attention)
-                Text(FleetDeletion.whatGoes)
-                    .fleetType(.label)
-                    .foregroundStyle(Design.Palette.inkDim)
-                    .fixedSize(horizontal: false, vertical: true)
+                if deleting.purging == true {
+                    // UNDER WAY: nothing left to cancel or agree to.
+                    Text(FleetDeletion.underWay)
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.bad)
+                } else {
+                    Text(admin ? FleetDeletion.whatGoes : FleetDeletion.whatGoesMember)
+                        .fleetType(.label)
+                        .foregroundStyle(Design.Palette.inkDim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !agreed.isEmpty {
                     Text(FleetDeletion.agreedBy(agreed.joined(separator: ", ")))
                         .fleetType(.label)
                         .foregroundStyle(Design.Palette.inkDim)
                 }
-                if admin {
+                if admin && deleting.purging != true {
                     Button(FleetDeletion.cancel) { cancelling = true }
                         .buttonStyle(.fleetQuiet)
                         .disabled(busy)
@@ -499,10 +582,24 @@ struct FleetOfItsOwnSections: View {
     private var admin: Bool { settings.showsAdmin }
 
     var body: some View {
-        operatorSection
-        if admin && model.access?.applies == true { auditSection }
+        // A FLEET THAT ANSWERS EVERYTHING WITH ONE SENTENCE, suspended or
+        // deleted: that sentence once, in operator access's place, and not an
+        // unknown under every heading.
+        if let halted = model.halted {
+            Section {
+                Text(halted)
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.bad)
+                    .textSelection(.enabled)
+            } header: {
+                SectionHead(OperatorAccess.sectionTitle)
+            }
+        } else {
+            operatorSection
+            if admin && model.access?.applies == true { auditSection }
+        }
         deletionSection
-        if admin { orgsSection }
+        if admin && model.halted == nil { orgsSection }
     }
 
     // MARK: - operator access
@@ -571,6 +668,7 @@ struct FleetOfItsOwnSections: View {
                 if model.auditMore {
                     Button(OperatorAccess.auditMore) { Task { await model.loadAudit(settings, older: true) } }
                         .buttonStyle(.fleetQuiet)
+                        .disabled(model.loadingOlder)
                 }
                 if let auditFailed = model.auditFailed {
                     unknownLine(OperatorAccess.auditUnknown, why: auditFailed)
@@ -854,8 +952,11 @@ struct OperatorGrantSheet: View {
         busy = true
         defer { busy = false }
         let fleet = Fleet(settings: settings)
-        guard let id = await fleet.fleetId() else {
-            failed = OperatorAccess.noFleetId
+        // THE REAL CAUSE when /api/me did not come back: the network's words,
+        // not "this fleet did not say".
+        let named = await fleet.fleetIdOrWhy()
+        guard let id = named.id else {
+            failed = named.why ?? OperatorAccess.noFleetId
             return
         }
         let grant = OperatorAccess.grant(fleet: id, level: level, ms: ms, by: settings.signedInAs, now: Date(), nonce: OperatorAccess.nonce())
@@ -943,8 +1044,9 @@ struct AddGitHubOrgSheet: View {
             // carries it cannot use the code, and the minter adds the
             // organization to no other fleet (src/fleet/minter/org-proof.js).
             let pin = try await PhoneGitHub(settings: settings).minterKey(fleet)
-            guard let fleetId = await fleet.fleetId() else {
-                failed = GitHubOrgs.noFleetId
+            let named = await fleet.fleetIdOrWhy()
+            guard let fleetId = named.id else {
+                failed = named.why ?? GitHubOrgs.noFleetId
                 return
             }
             let start = try await fleet.githubDeviceStart()

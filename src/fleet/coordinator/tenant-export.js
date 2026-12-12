@@ -74,6 +74,8 @@ const EXPORTED = {
   // own under `opaudit:`, or `opauditk:` for one that is kept until it is old
   // (operator.js auditKept), exported for the admins to keep (CONTRACT-T §4.4).
   opauditSeq: true,
+  // And how many of them are kept rows, the count that caps them (MAX_OPAUDIT_KEPT).
+  opauditKeptN: true,
   // Suspended or not, a deletion asked for or scheduled and who confirmed it,
   // and when the operator made the fleet (lifecycle.js): times and addresses.
   lifecycle: true,

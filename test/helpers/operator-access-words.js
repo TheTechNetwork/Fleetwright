@@ -48,6 +48,7 @@ export const OPERATOR_WORDS = Object.freeze({
   auditRefusedOff: 'refused: operator access was off',
   auditRefusedLevel: 'refused: that needs Look and fix',
   auditRefusedNever: 'refused: operator access never reaches that',
+  auditNotInvited: 'done, no invitation sent',
 });
 
 export const DELETION_WORDS = Object.freeze({
@@ -57,7 +58,9 @@ export const DELETION_WORDS = Object.freeze({
   cancelTitle: "Cancel this fleet's deletion?",
   cancelBody: 'Every admin is told it was cancelled. To delete this fleet after all, the operator has to schedule it again, and it then takes another seven days.',
   keepScheduled: 'Keep it scheduled',
-  whatGoes: "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and the machines connected then are told it is gone. It works as usual until then. To keep a copy, use Export a copy of this fleet under You.",
+  whatGoes: "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and machines that are connected then and up to date are told it is gone. It works as usual until then. To keep a copy, use Export a copy of this fleet under You.",
+  whatGoesMember: "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and machines that are connected then and up to date are told it is gone. It works as usual until then. To keep a copy, ask one of this fleet's admins for one.",
+  underWay: 'This fleet is being deleted now.',
   ask: 'Ask the operator to delete this fleet…',
   askTitle: 'Ask the operator to delete this fleet?',
   askBody: 'The operator can then delete it, seven days after they schedule it, and every admin is told each day until then. Take a copy first with Export a copy of this fleet.',
@@ -102,6 +105,7 @@ export const OPERATOR_TEMPLATES = Object.freeze({
   asked: ['', ' asked the operator to delete this fleet.'],
   addedBy: ['Added by ', ' on ', ''],
   removeAsk: ["Stop giving this fleet's runners tokens for ", '?'],
+  auditRepeated: ['', ' ×', ', last at ', ''],
 });
 
 /**
@@ -113,6 +117,9 @@ export const OPERATOR_TEMPLATES = Object.freeze({
 export const OPERATOR_DATES = Object.freeze({
   moment: 'EEE d MMM HH:mm',
   day: 'EEE d MMM yyyy',
+  // The deletion, with the phone's zone named beside it, as the push names
+  // UTC: the two visibly say the same moment.
+  zoned: 'EEE d MMM HH:mm z',
 });
 
 /** The grant's durations, as the phones offer them (operator-grant.js GRANT_DURATIONS_MS). */

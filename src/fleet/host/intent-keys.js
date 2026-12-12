@@ -136,6 +136,9 @@ export async function keyListFrom({ payload, signature, pinned, host, now }) {
   return { ok: true, directory, at: payload.at, revoked, cleared, members };
 }
 
+/** How long a minter's address that did not answer is left before it is asked again for what it takes. */
+export const MINTER_ASK_AGAIN_MS = 5 * 60_000;
+
 /**
  * What a box keeps and reports about signed intents.
  */
@@ -157,6 +160,8 @@ export class IntentKeys {
      * it does not put back. @type {boolean|null}
      */
     this.fleets = null;
+    /** When the minter's address was last asked and gave no answer to read `fleets` from: asked again only MINTER_ASK_AGAIN_MS later. @type {number|null} */
+    this.unansweredAt = null;
     /** Told each time a list is taken, after it is in place: whoever holds this may act on who it names now (sidecar.js, #tellHubWhoIsListed). @type {(() => void)|null} */
     this.onList = onList;
     this.file = dir ? path.join(dir, MINTER_KEY_FILE) : null;
@@ -321,11 +326,16 @@ export class IntentKeys {
    */
   async minterKey() {
     if (this.pinned && this.fleets !== null) return this.pinned;
+    // A KEY KEPT AND AN ADDRESS THAT DID NOT ANSWER a moment ago: the kept
+    // key, without asking again on every vault answer and every intent
+    // until it does (second server review, item 12).
+    if (this.pinned && this.unansweredAt !== null && this.now() - this.unansweredAt < MINTER_ASK_AGAIN_MS) return this.pinned;
     try {
       await this.#pin();
     } catch (e) {
       this.problem = `the minter’s signing key could not be kept: ${/** @type {Error} */ (e).message}`;
     }
+    this.unansweredAt = this.fleets === null ? this.now() : null;
     return this.pinned;
   }
 

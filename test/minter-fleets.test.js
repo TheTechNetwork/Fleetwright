@@ -354,6 +354,10 @@ test('the legacy fleetâ€™s list is the setting and takes no writes, and a fleetâ
   assert.deepEqual([(await m.said('/owners/remove', { org: 'initech' }, YUMI)).changed, m.rows.get(`owners:${YUMI.id}`)?.owners], [false, ['acme']]);
   const set = await change('set', { owners: ['Globex', 'acme', 'globex'] });
   assert.deepEqual(set.owners, ['globex', 'acme'], set.text);
+  // MAKING THE FLEET ASKED AGAIN, as a retried init does, once it has a
+  // list: kept as it is, never emptied over organizations already proven.
+  const retried = await m.said('/owners/set', { owners: [] }, YUMI);
+  assert.deepEqual([retried.status, retried.changed, m.rows.get(`owners:${YUMI.id}`)?.owners], [200, false, ['globex', 'acme']], retried.text);
 
   // A NAME GITHUB WOULD NOT GIVE an organization is refused, and nothing changes.
   for (const org of ['-acme', 'acme-', 'ac--me', 'x'.repeat(40), '', 'acme/app', 42, undefined]) {
