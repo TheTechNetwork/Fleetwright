@@ -69,12 +69,25 @@ test('the page is the operator\'s host\'s alone, never framed and never kept', a
   for (const part of ["default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "connect-src 'self'"]) assert.ok(policy.includes(part), `${part} missing from ${policy}`);
   assert.ok(!policy.includes('unsafe-inline') && !policy.includes('unsafe-eval'), policy);
   const html = await res.text();
-  const tags = [...html.matchAll(/<(script|style)\b[^>]*>/g)].map((m) => m[0]);
-  assert.ok(tags.length >= 2);
-  for (const tag of tags) assert.ok(tag.includes(`nonce="${nonce}"`), tag);
+  // EVERY SCRIPT AND STYLE ELEMENT, found as a browser would, whatever case
+  // its tag is written in: each opening tag, to its closing angle bracket,
+  // carries this response's nonce. No pattern over the markup, which is
+  // what lets an upper-case <SCRIPT> through.
+  const lower = html.toLowerCase();
+  /** @type {string[]} */
+  const opened = [];
+  for (const name of ['<script', '<style']) {
+    for (let at = lower.indexOf(name); at >= 0; at = lower.indexOf(name, at + name.length)) {
+      const after = lower.charAt(at + name.length);
+      if (after !== '>' && after !== '/' && after.trim() !== '') continue; // <scripts is another element
+      opened.push(html.slice(at, html.indexOf('>', at) + 1));
+    }
+  }
+  assert.ok(opened.length >= 2, 'the page has no script or style to hold');
+  for (const tag of opened) assert.ok(tag.includes(` nonce="${nonce}"`), tag);
   const second = await worker.fetch(new Request(`https://${OPS}/`), d.env);
   assert.notEqual(/'nonce-([^']+)'/.exec(String(second.headers.get('content-security-policy')))?.[1], nonce, 'the same nonce twice');
-  assert.match(html, /<title>Fleets on this coordinator<\/title>/);
+  assert.ok(html.includes('<title>Fleets on this coordinator</title>'), 'the page is not titled');
   assert.ok(!html.includes('—'), 'an em dash on the page');
   // On a fleet's address, `/` is not this page.
   for (const host of [LEGACY, d.YUMI]) {
