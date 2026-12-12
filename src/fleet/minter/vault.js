@@ -97,11 +97,11 @@ import { githubUser } from '../../core/repo-tokens.js';
 import { refreshGithubToken, refreshCloudflareToken, exchangeCode } from '../../core/oauth-refresh.js';
 import { DEPOSIT_MAX_AGE_MS, checkBeforeKeeping } from './claude.js';
 import { probeClaude } from '../../core/claude-token-probe.js';
-import { claudeSignIn, claudeRenewals, describeRenewals, freshClaude, checkClaude } from './claude-login.js';
+import { claudeSignIn, claudeRenewals, describeRenewals, freshClaude, checkClaude, ENDED_PREFIX, REFUSED_PREFIX } from './claude-login.js';
 import { SIGNIN_PREFIX, deviceSignedIn } from './github.js';
 import { HYPERVISOR_PREFIX, HYPERVISOR_ADDRESS_RE, splitHypervisorItem } from '../protocol/hypervisor-name.js';
 import { MEMBER_PREFIX, memberOfPrincipal } from '../protocol/members.js';
-import { ORG_OPS, runOrgOp, resolveFor, logCustody, ownCustody, membersForBoxes, loadTree, mayActFor, dropAddedBy } from './org.js';
+import { ORG_OPS, runOrgOp, resolveFor, logCustody, ownCustody, membersForBoxes, loadTree, mayActFor, dropAddedBy, orgStore, forgetTree, otherFleetsAgents } from './org.js';
 
 /** The OAuth providers a vault keeps, and how each is renewed. One entry is the whole of adding one. */
 export const OAUTH_PROVIDERS = Object.freeze({
@@ -246,6 +246,7 @@ const SIGNATURE_RE = /^[A-Za-z0-9_-]{40,200}$/;
  * @property {(key: string) => Promise<any>} get
  * @property {(key: string, value: any) => Promise<void>} put
  * @property {(o: { prefix: string }) => Promise<Map<string, any>>} [list]  every row under a prefix, for the check of each sign-in
+ * @property {(key: string) => Promise<unknown>} [delete]  a row gone, for a fleet forgotten (forgetFleetTree)
  */
 
 /** When every kept sign-in was last asked after, so asking again sooner is answered with nothing. */
@@ -257,6 +258,16 @@ const CHECKED_ROW = 'claude-checked';
  * holds if it asked every second, which a compromised one could.
  */
 export const CLAUDE_CHECK_MIN_MS = 10 * 60_000;
+
+/** When the last checks were made, any fleet's, for the cap on them all (answerClaudeCheck). */
+const CHECKS_ROW = 'claude-checks';
+
+/**
+ * How many fleets' sign-ins are asked after in ten minutes, all together. A
+ * coordinator asks for each fleet every fifteen (core.js), so this is the
+ * number of fleets one minter serves before any waits for the next window.
+ */
+export const CLAUDE_CHECKS_PER_WINDOW = 32;
 
 /**
  * @typedef {object} VaultConfig
@@ -270,10 +281,51 @@ export const CLAUDE_CHECK_MIN_MS = 10 * 60_000;
  * @property {string[]|null} [boxEngines]  set per box request: the engines that box said it runs, or null from a box that says only that it takes engines
  * @property {boolean} [takesApiKeys]  set per box request: whether that box said it takes metered API keys (docs/api-engines.md)
  * @property {() => number} [now]
+ * @property {string|null} [fleet]  whose organization's tree this request reads: a fleet of its own's id, or
+ *   null for the legacy fleet's, which is also a coordinator that names no fleet (org.js, orgStore)
+ * @property {string|null} [sealFleet]  the one fleet id a sealed request may name for this request: the fleet
+ *   the coordinator named, or with no name the legacy fleet's once it is known (fleetSealProblem)
+ * @property {boolean} [named]  whether the coordinator named a fleet at all, which a coordinator holding one does not
  */
 
 /** @param {string} code @param {string} text */
 const refuse = (code, text) => ({ ok: false, error: { code }, text });
+
+/**
+ * The store as the tree of the fleet this request is for reads it (org.js,
+ * orgStore). Everything a person keeps reads the same through it.
+ *
+ * @param {VaultConfig} config
+ */
+const treeStore = (config) => orgStore(/** @type {VaultStore} */ (config.store), config.fleet ?? null);
+
+/**
+ * WHICH FLEET A SEALED REQUEST WAS MADE FOR, checked against the one it was
+ * sent to, for every request the organization's tree decides: a change to
+ * the tree, and a request for a member's vault. Which tree is the header's,
+ * which is the coordinator's to write, so without this one sealed request
+ * made for one fleet's tree was taken by another's: an admin added in yumi,
+ * sent again with bbb's name or none, was an admin in bbb too.
+ *
+ * The device says inside the seal (`fleet`, its fleet's id from /api/me).
+ * A request naming a fleet is taken only where that fleet is named. One
+ * naming none is a device from before this, and is taken for the legacy
+ * fleet alone, whose tree such requests always were. A person's own vault is
+ * the same vault in every fleet, so a request for it is not asked.
+ *
+ * @param {unknown} said  `fleet` from inside the seal
+ * @param {VaultConfig} config
+ */
+function fleetSealProblem(said, config) {
+  if (said === undefined || said === null) {
+    return config.fleet
+      ? refuse('fleet_unsealed', 'This request does not say which fleet it was made for, and a fleet with an address of its own takes changes to its organization only from requests that do. Update the app, or use the signing page.')
+      : null;
+  }
+  return typeof said === 'string' && config.sealFleet && said === config.sealFleet
+    ? null
+    : refuse('wrong_fleet', 'This request was made for another fleet than the one it was sent to, so nothing was changed.');
+}
 
 /**
  * What a vault item is, from its name. Null for a name a vault does not keep.
@@ -430,21 +482,38 @@ export async function answerClaudeFresh(ask, config) {
  * ten minutes: the asking is done here, against Anthropic, so it cannot make
  * a sign-in look ended, and the answer is a fleet account, a GitHub login and
  * a time, which it already knows, and what Anthropic said, which holds no
- * token. Each ended sign-in is in one answer only, and so is each one whose
- * access token is refused even after renewing (`refused`).
+ * token. Each ended sign-in is in one answer to each fleet only, and so is
+ * each one whose access token is refused even after renewing (`refused`).
  *
- * @param {unknown} _ask  nothing is read from it
+ * @param {unknown} ask  `{ members }`: the fleet addresses the coordinator lists as in this fleet (peopleOf)
  * @param {VaultConfig} config
  */
-export async function answerClaudeCheck(_ask, config) {
+export async function answerClaudeCheck(ask, config) {
   const missing = notConfigured(config);
   if (missing) return missing;
   const store = /** @type {VaultStore} */ (config.store);
   if (!store.list) return refuse('no_store', 'This storage cannot list the sign-ins it keeps.');
   const { fetchImpl = (...a) => fetch(...a), now = () => Date.now() } = config;
-  const last = Number(await store.get(CHECKED_ROW)) || 0;
+  // ONE FLEET AT A TIME, each with its own ten minutes and its own record of
+  // what it was told (claude-login.js, toldRow). They were the minter's, so
+  // whichever fleet asked first was told, and used up, every sign-in ended
+  // anywhere, and another fleet's coordinator never heard of its own. The
+  // legacy fleet's are the rows there always were.
+  const fleet = config.fleet ?? null;
+  const gate = fleet ? `${CHECKED_ROW}:${fleet}` : CHECKED_ROW;
+  const last = Number(await store.get(gate)) || 0;
   if (now() - last < CLAUDE_CHECK_MIN_MS) return { ok: true, ended: [], refused: [], text: 'The sign-ins were asked after less than ten minutes ago.' };
-  await store.put(CHECKED_ROW, now());
+  // AND AT MOST CLAUDE_CHECKS_PER_WINDOW CHECKS IN TEN MINUTES, all fleets
+  // together: each check asks Anthropic after every sign-in it covers, and a
+  // coordinator naming fleets one after another must not make this Worker
+  // ask after them all as often as it likes. A fleet turned away keeps no
+  // row, and is asked after when its coordinator asks next.
+  const recent = (/** @type {unknown[]} */ (await store.get(CHECKS_ROW)) ?? []).map(Number).filter((t) => now() - t < CLAUDE_CHECK_MIN_MS);
+  if (recent.length >= CLAUDE_CHECKS_PER_WINDOW) {
+    return { ok: true, ended: [], refused: [], text: `The sign-ins were asked after for ${recent.length} fleets in the last ten minutes, which is as many as this minter asks for. This fleet is asked after next time.` };
+  }
+  await store.put(CHECKS_ROW, [...recent, now()]);
+  await store.put(gate, now());
   const loaded = await loadKey(config);
   if (!loaded.ok) return /** @type {any} */ (loaded).refusal;
   const key = /** @type {any} */ (loaded).key;
@@ -452,26 +521,70 @@ export async function answerClaudeCheck(_ask, config) {
   const ended = [];
   /** @type {import('./claude-login.js').ClaudeRefused[]} */
   const refused = [];
-  const tree = await loadTree(store);
+  const org = treeStore(config);
+  const tree = await loadTree(org);
+  const people = await peopleOf(store, ask, config, tree);
+  // AND ONLY ITS OWN SIGN-INS: its agents', and its people's. The legacy
+  // fleet's agents are every agent no other fleet's tree holds, as they were.
+  const elsewhere = fleet ? null : await otherFleetsAgents(store);
   for (const k of (await store.list({ prefix: 'gh:' })).keys()) {
     const userId = k.slice(3);
     if (!isVaultId(userId)) continue;
+    const member = memberOfPrincipal(userId);
+    if (member ? (fleet ? !tree.has(member) : elsewhere?.has(member)) : people && !(await people.has(userId))) continue;
     // ONE AT A TIME, each under its person's lock: a check renewing alongside
     // a box renewing the same sign-in would rotate one refresh token twice.
-    const one = await withLock(`row:${userId}`, () => checkClaude(store, key, userId, { fetchImpl, now })).catch((/** @type {any} */ e) => {
+    const one = await withLock(`row:${userId}`, () => checkClaude(store, key, userId, { fetchImpl, now, fleet })).catch((/** @type {any} */ e) => {
       console.warn(`minter: could not ask after ${userId}'s Claude sign-in: ${e?.message || e}`);
       return null;
     });
     // A MEMBER'S SIGN-IN IS TOLD TO EVERY CUSTODIAN: it has no address of its
     // own, so `tell` is who to tell, as this Worker holds them now.
-    const member = memberOfPrincipal(userId);
-    const said = one && member ? { ...one, member, tell: await mayActFor(store, tree, member) } : one;
+    const said = one && member ? { ...one, member, tell: await mayActFor(org, tree, member) } : one;
     if (said && 'refusedAccess' in said) refused.push(said);
     else if (said) ended.push(said);
   }
   // `refused` beside `ended`, not in it: a coordinator from before it would
   // tell those people their sign-in was ended, and it was not.
   return { ok: true, ended, refused, text: '' };
+}
+
+/**
+ * WHOSE PERSONAL SIGN-INS A FLEET'S CHECK ASKS AFTER, by the fleet addresses
+ * its coordinator lists as in it (`members`, as a box's vault request carries
+ * them): or, from a coordinator that lists none, the people filed in its own
+ * tree. Null is everybody's, which is the legacy fleet's, named or not, as it
+ * always was: it is told of a person whose phones it no longer holds a live
+ * sign-in for, which a list of live sign-ins would leave out. A person's vault
+ * is theirs in every fleet, so each fleet they are in is told, once each.
+ *
+ * A person's vault is one of those addresses' when the address's signing keys
+ * were filed by its account, or its Claude login was kept under the address.
+ *
+ * @param {VaultStore} store @param {unknown} ask @param {VaultConfig} config
+ * @param {Map<string, { kind: string, email?: string }>} tree
+ * @returns {Promise<{ has: (userId: string) => Promise<boolean> }|null>}
+ */
+async function peopleOf(store, ask, config, tree) {
+  const listed = /** @type {any} */ (ask)?.members;
+  const given = Array.isArray(listed) && listed.length <= MAX_MEMBERS && listed.every((e) => typeof e === 'string' && e.length <= MEMBER_MAX_LENGTH)
+    ? new Set(listed.map(normaliseEmail).filter(Boolean))
+    : null;
+  if (!config.fleet) return null;
+  const addresses = given ?? new Set([...tree.values()].filter((n) => n.kind === 'person' && n.email).map((n) => String(n.email)));
+  /** @type {Set<string>} */
+  const accounts = new Set();
+  for (const address of addresses) {
+    const github = (await store.get(`${DEVICE_KEYS_PREFIX}${address}`))?.github;
+    if (typeof github === 'string') accounts.add(github);
+  }
+  return {
+    has: async (userId) => {
+      if (accounts.has(userId)) return true;
+      const row = await store.get(`gh:${userId}`);
+      return typeof row?.email === 'string' && addresses.has(normaliseEmail(row.email));
+    },
+  };
 }
 
 /** @param {VaultConfig} config */
@@ -540,6 +653,50 @@ async function emptyMemberVault(store, vaultId, at, now, { always = false } = {}
   if (kept || always) await store.put(`v:${vaultId}`, { login: vaultId, items: {}, grants: {}, emptied });
   if (claude) await store.put(`gh:${vaultId}`, { at: emptied, login: vaultId, forgotten: true });
   return { items, grants };
+}
+
+/**
+ * A fleet of its own, forgotten here: its organization's tree, and the vaults
+ * of the agents in it, which were that fleet's alone (org.js, agentElsewhere)
+ * and would otherwise be kept, sealed and renewed, for a fleet that is gone.
+ * Each is emptied as a removal empties one, so an approval sent again for it
+ * finds a vault emptied after it was made. Nothing a person keeps is touched:
+ * their vault is theirs in every fleet they are in. Whose repositories the
+ * fleet minted into is the caller's to forget (worker/src/minter.js).
+ *
+ * @param {string} fleet  its id, never the legacy fleet's, which the caller refuses
+ * @param {VaultConfig} config
+ * @returns {Promise<{ ok: true, rows: number, agents: number, text: string } | { ok: false, error: { code: string }, text: string }>}
+ */
+export async function forgetFleetTree(fleet, config) {
+  const store = config.store;
+  if (!store?.list || !store.delete) return { ok: false, error: { code: 'no_store' }, text: 'This storage cannot list or delete rows, so no fleet is forgotten in it.' };
+  const now = config.now ?? (() => Date.now());
+  // ALL UNDER THE TREE'S LOCK, the vaults emptied before the rows go, so no
+  // change to the tree lands between: one filing an agent of the same name
+  // in another fleet once this one's row was gone would have had its vault
+  // emptied after it was filed. Each vault under its own lock inside the
+  // tree's, which nothing takes the other way round for a member's vault.
+  const { rows, agents } = await withLock('org', async () => {
+    const forgot = await forgetTree(/** @type {any} */ (store), fleet, async (/** @type {string} */ id) => {
+      const vaultId = `${MEMBER_PREFIX}${id}`;
+      await withLock(`row:${vaultId}`, () => emptyMemberVault(store, vaultId, now(), now()));
+    });
+    return forgot;
+  });
+  // AND WHAT ITS CHECKS WROTE: when it last asked, and what it was told
+  // (answerClaudeCheck; claude-login.js, toldRow).
+  const del = /** @type {(k: string) => Promise<unknown>} */ (store.delete);
+  await del.call(store, `${CHECKED_ROW}:${fleet}`);
+  for (const prefix of [ENDED_PREFIX, REFUSED_PREFIX]) {
+    for (const k of (await store.list({ prefix: `${prefix}${fleet}:` })).keys()) await del.call(store, k);
+  }
+  return {
+    ok: true,
+    rows,
+    agents: agents.length,
+    text: `Forgot this fleet’s organization: ${rows} ${rows === 1 ? 'row' : 'rows'}${agents.length ? `, and the vaults of its ${agents.length === 1 ? 'agent' : `${agents.length} agents`}` : ''}.`,
+  };
 }
 
 /**
@@ -637,12 +794,17 @@ export async function answerVaultDevice(ask, config) {
   if (!(await deviceSignedIn(await config.store?.get(`${SIGNIN_PREFIX}${who.userId}`), github, now()))) return notADevice;
 
   const store = /** @type {VaultStore} */ (config.store);
+  const askedFor = inside.for !== undefined && inside.for !== null && inside.for !== '';
+  if (ORG_OPS.includes(inside.op) || askedFor) {
+    const wrong = fleetSealProblem(inside.fleet, config);
+    if (wrong) return wrong;
+  }
   // THE ORGANIZATION'S TREE AND ITS CUSTODIANS (org.js), one change at a
   // time. `admin` is the coordinator's word for who administers the fleet,
   // read at one moment only: when nobody administers the organization here
   // yet and the first admin files themselves.
   if (ORG_OPS.includes(inside.op)) {
-    const done = await withLock('org', () => runOrgOp(inside, { store, email, who, at, fleetAdmin: a.admin === true }));
+    const done = await withLock('org', () => runOrgOp(inside, { store: treeStore(config), email, who, at, fleetAdmin: a.admin === true }));
     if (!done.ok) return done;
     // AN AGENT MEMBER'S VAULT, EMPTIED: when it is removed, and before a new
     // one is filed under an id something was left under (org.js says which).
@@ -692,8 +854,8 @@ export async function answerVaultDevice(ask, config) {
   let vault = who;
   /** @type {Acting|null} */
   let acting = null;
-  if (inside.for !== undefined && inside.for !== null && inside.for !== '') {
-    const whose = await resolveFor(store, inside.for, email, who);
+  if (askedFor) {
+    const whose = await resolveFor(treeStore(config), inside.for, email, who);
     if (!whose.ok) return whose;
     if (!whose.own) ({ vault, acting } = whose);
   }
@@ -783,7 +945,7 @@ async function runDeviceOp(inside, config, key, who, email, at, acting = null) {
         ...(await describe(row, store, who.userId)),
         devices: liveKeys(devices).map((k) => ({ ...k, yours: devices?.github === who.userId })),
         // WHO ELSE MAY MANAGE THIS VAULT, and what they did (org.js).
-        custody: await ownCustody(store, email, who.userId, row),
+        custody: await ownCustody(treeStore(config), email, who.userId, row),
       },
       text: `${who.login}’s vault.`,
     };
@@ -866,7 +1028,10 @@ async function runDeviceOp(inside, config, key, who, email, at, acting = null) {
       // GitHub account alone (`gh:`), with no key and no `v:` row, so asking
       // after `v:` only handed it to whoever filed its owner's address.
       if (!remove && kept?.github !== who.userId && ((await store.get(`v:${who.userId}`)) || (await store.get(`gh:${who.userId}`))?.sealed)) {
-        await withLock('org', () => dropAddedBy(store, email));
+        // IN THE LEGACY FLEET'S TREE, whichever fleet the key was filed
+        // through: no other tree makes anybody a person's custodian
+        // (org.js, the header), and this vault is the person's in all of them.
+        await withLock('org', () => dropAddedBy(orgStore(store, null), email));
       }
       return {
         ok: true,
@@ -1348,7 +1513,8 @@ export async function answerVaultBox(ask, config) {
   // names says `engines` alone, and is handed every engine's item as it
   // always was.
   const runs = (accepts ?? []).filter((x) => x !== DEFAULT_ENGINE && ENGINE_IDS.includes(x));
-  const tree = accepts?.includes('members') ? await loadTree(store) : null;
+  const org = treeStore(config);
+  const tree = accepts?.includes('members') ? await loadTree(org) : null;
   for (const userId of Object.keys(index.accounts || {})) {
     if (!isVaultId(userId)) continue;
     const member = memberOfPrincipal(userId);
@@ -1358,7 +1524,7 @@ export async function answerVaultBox(ask, config) {
       // A MEMBER'S VAULT, for a box that takes one, while the member is still
       // in the tree held here.
       if (!tree?.has(member)) continue;
-      custodians = await mayActFor(store, tree, member);
+      custodians = await mayActFor(org, tree, member);
     }
     const one = await withLock(`row:${userId}`, () => itemsFor(userId, hash, jwk, store, key, { ...config, fetchImpl, now, takesEngines: accepts?.includes('engines') === true, boxEngines: runs.length ? runs : null, takesApiKeys: accepts?.includes('apikeys') === true }, members, custodians));
     if (one) accounts.push(one);
@@ -1632,7 +1798,7 @@ export async function answerVaultKeys(ask, config) {
   // member start against, in the same signed answer and for the same reason,
   // so a coordinator cannot name a custodian. Every member, with nobody
   // listed for one whose custodians have all left the fleet.
-  const orgMembers = await membersForBoxes(store, new Set(listed.map(normaliseEmail).filter(Boolean)));
+  const orgMembers = await membersForBoxes(treeStore(config), new Set(listed.map(normaliseEmail).filter(Boolean)));
   const payload = { v: 1, at: now(), host: await boxKeyHash(jwk), people, members: orgMembers };
   return {
     ok: true,

@@ -62,6 +62,27 @@
 // ONE ROW A MEMBER (`orgm:<id>`), for the reason the coordinator has: a row
 // is 128 KiB, and 200 members with their managers and custodians are more.
 //
+// ONE TREE A FLEET (CONTRACT-T §3.5, tenancy D1). A coordinator holding
+// several fleets shares this Worker, and each fleet's admins file their own
+// organization: `org:<fleet>:admins`, `orgm:<fleet>:<id>`, `orgl:<fleet>:<address>`.
+// The legacy fleet keeps the rows it had, unprefixed, so nothing moved when
+// the others came (orgStore). Which tree a request reads is the header its
+// Worker hands the fleet's object, which is the coordinator's to write. So a
+// change is also bound, inside the seal, to the fleet the device made it for
+// (vault.js, fleetSealProblem): without that, a request sealed for one fleet
+// was taken again under another's name. A device from before that names no
+// fleet, and is taken for the legacy fleet alone.
+//
+// WHAT STAYS ONE PERSON'S IN EVERY FLEET: the binding of an address to a
+// GitHub account (`dk:`), their vault, and what custodians did to it
+// (`clog:`). A person is the same person in two fleets. So in a tree of a
+// fleet of its own, nothing reaches a person's vault but the person: nobody
+// becomes a custodian by adding them, their switch lets in no manager there,
+// and no address is released (releaseaddress), since each of those would be
+// one fleet's admins reaching what that person keeps for every other fleet.
+// An agent's vault is the tree's, and kept under its name (`member:<id>`), so
+// a name is one tree's at a time (agentElsewhere).
+//
 // NEVER THROWS. Every refusal is a code and a sentence.
 
 import { MEMBER_ID_RE, MEMBER_KINDS, MEMBER_PREFIX, MEMBER_ACCOUNT_DOMAIN, MAX_MEMBERS, MAX_MANAGERS, checkTree, manages, chainAbove } from '../protocol/members.js';
@@ -79,6 +100,134 @@ export const CUSTODY_LOG_PREFIX = 'clog:';
  * under whatever id it is filed.
  */
 export const ORG_LEFT_PREFIX = 'orgl:';
+/** The tree's row families, which a fleet of its own keeps under its id (orgStore). */
+const TREE_PREFIXES = Object.freeze([ORG_MEMBER_PREFIX, ORG_LEFT_PREFIX]);
+
+/**
+ * Where a fleet's org admins are kept: the legacy fleet's at `org:admins`, as
+ * they always were, and any other's at `org:<fleet id>:admins`.
+ *
+ * @param {string|null} fleet  a fleet of its own's id, or null for the legacy fleet
+ */
+export function orgAdminsRow(fleet) {
+  return fleet ? `org:${fleet}:admins` : ORG_ADMINS_ROW;
+}
+
+/**
+ * The store as one fleet's tree reads it: the same rows for everything a
+ * person keeps (`dk:`, `v:`, `clog:`), and the tree's own rows that fleet's.
+ *
+ * THE LEGACY FLEET'S IS THE STORE AS IT WAS, with one difference: listing
+ * `orgm:` or `orgl:` leaves out the rows under them that are another fleet's
+ * (`orgm:<fleet>:<id>`), which no member id and no address can be, since
+ * neither holds a colon. Without that, a tombstone in another fleet's tree
+ * would read here as an address that had left this one (addressLeft).
+ *
+ * Everything in this file reads the tree through what it is handed, so a
+ * caller choosing the fleet is the whole of choosing the tree.
+ *
+ * @param {Store} store
+ * @param {string|null} fleet  a fleet of its own's id, or null for the legacy fleet
+ * @returns {Store & { fleet: string|null, unscoped: Store }}
+ */
+export function orgStore(store, fleet) {
+  const at = fleet ? `${fleet}:` : '';
+  /** @param {string} k */
+  const own = (k) => {
+    if (!fleet) return k;
+    if (k === ORG_ADMINS_ROW) return orgAdminsRow(fleet);
+    const p = TREE_PREFIXES.find((t) => k.startsWith(t));
+    return p ? `${p}${at}${k.slice(p.length)}` : k;
+  };
+  /** @type {Store & { fleet: string|null, unscoped: Store }} */
+  const scoped = {
+    fleet: fleet || null,
+    unscoped: store,
+    get: (k) => store.get(own(k)),
+    put: (k, v) => store.put(own(k), v),
+  };
+  const list = store.list?.bind(store);
+  if (list) {
+    scoped.list = async ({ prefix }) => {
+      const p = TREE_PREFIXES.find((t) => prefix.startsWith(t));
+      if (!p) return list({ prefix });
+      /** @type {Map<string, any>} */
+      const out = new Map();
+      for (const [k, v] of await list({ prefix: own(prefix) })) {
+        const rest = k.slice(p.length + at.length);
+        if (!rest.includes(':')) out.set(`${p}${rest}`, v);
+      }
+      return out;
+    };
+  }
+  return scoped;
+}
+
+/**
+ * Whether an agent by this name is in another fleet's tree. An agent's vault
+ * is kept under its name alone (`member:<id>`, protocol/members.js), which a
+ * box files it under too, so two trees holding one name would be two fleets
+ * holding one vault: a new one filed in the second would empty the first's,
+ * and its custodians would approve their own machines for it. A name taken
+ * elsewhere is refused rather than shared. Removed ones do not count: their
+ * vault was emptied with them.
+ *
+ * @param {Store} store  the tree's (orgStore)
+ * @param {string} id
+ */
+async function agentElsewhere(store, id) {
+  const raw = /** @type {any} */ (store).unscoped ?? store;
+  if (!raw.list) return false;
+  const fleet = /** @type {any} */ (store).fleet ?? null;
+  const mine = fleet ? `${ORG_MEMBER_PREFIX}${fleet}:${id}` : `${ORG_MEMBER_PREFIX}${id}`;
+  for (const [k, row] of await raw.list({ prefix: ORG_MEMBER_PREFIX })) {
+    if (k !== mine && row && !row.removed && row.kind === 'agent' && row.id === id) return true;
+  }
+  return false;
+}
+
+/**
+ * Every agent's name another fleet's tree holds, for the legacy fleet to
+ * leave out what is not its own (vault.js, answerClaudeCheck). Read from the
+ * unscoped store: the rows under `orgm:` with a fleet in them.
+ *
+ * @param {Store} store
+ * @returns {Promise<Set<string>>}
+ */
+export async function otherFleetsAgents(store) {
+  /** @type {Set<string>} */
+  const out = new Set();
+  if (!store.list) return out;
+  for (const [k, row] of await store.list({ prefix: ORG_MEMBER_PREFIX })) {
+    if (k.slice(ORG_MEMBER_PREFIX.length).includes(':') && row && !row.removed && row.kind === 'agent' && typeof row.id === 'string') out.add(row.id);
+  }
+  return out;
+}
+
+/**
+ * A fleet's tree, forgotten: its admins, its members and the addresses that
+ * left it, and nothing of any other fleet's or of any person's. Each agent it
+ * held is handed to `emptyAgent` first, for the caller to empty its vault
+ * (vault.js), which was that fleet's and nobody else's (agentElsewhere).
+ * Called under the tree's lock. Never the legacy fleet's, whose rows are the
+ * minter's from before there were fleets.
+ *
+ * @param {Store & { delete: (k: string) => Promise<unknown> }} store  the unscoped store
+ * @param {string} fleet
+ * @param {(id: string) => Promise<void>} emptyAgent
+ * @returns {Promise<{ rows: number, agents: string[] }>}
+ */
+export async function forgetTree(store, fleet, emptyAgent) {
+  const tree = await loadTree(orgStore(store, fleet));
+  const agents = [...tree.values()].filter((n) => n.kind === 'agent').map((n) => n.id).sort();
+  for (const id of agents) await emptyAgent(id);
+  /** @type {string[]} */
+  const keys = (await store.get(orgAdminsRow(fleet))) === undefined ? [] : [orgAdminsRow(fleet)];
+  if (store.list) for (const p of TREE_PREFIXES) keys.push(...(await store.list({ prefix: `${p}${fleet}:` })).keys());
+  for (const k of keys) await store.delete(k);
+  return { rows: keys.length, agents };
+}
+
 /** Org admins a fleet keeps, and explicit custodians one agent member keeps. */
 export const MAX_ORG_ADMINS = 8;
 export const MAX_CUSTODIANS = 8;
@@ -119,7 +268,10 @@ export const ORG_OPS = Object.freeze(['org', 'orgadmin', 'orgmember', 'custodian
  * @property {boolean} [removed]     a tombstone, so a replayed older change cannot bring it back
  */
 
-/** @typedef {{ get: (k: string) => Promise<any>, put: (k: string, v: any) => Promise<void>, list?: (o: { prefix: string }) => Promise<Map<string, any>> }} Store */
+/** @typedef {{ get: (k: string) => Promise<any>, put: (k: string, v: any) => Promise<void>, list?: (o: { prefix: string }) => Promise<Map<string, any>>, fleet?: string|null, unscoped?: any }} Store */
+
+/** @param {Store} store @returns {string|null} the fleet of its own whose tree this is, or null for the legacy fleet's */
+const ownFleet = (store) => store.fleet ?? null;
 
 /** @param {string} code @param {string} text */
 const refuse = (code, text) => /** @type {const} */ ({ ok: false, error: { code }, text });
@@ -277,6 +429,8 @@ export async function mayActFor(store, tree, id) {
   const managers = managersOf(tree, id);
   if (node.kind === 'agent') return [...new Set([...(node.custodians ?? []), ...managers])];
   const address = lower(node.email);
+  // A PERSON, IN A FLEET OF ITS OWN, is theirs alone (the header).
+  if (ownFleet(store)) return [address];
   const account = await accountOf(store, address);
   return [...new Set([address, ...(node.custodians ?? []), ...(account && (await allowsCustody(store, account)) ? managers : [])])];
 }
@@ -302,6 +456,9 @@ export async function resolveFor(store, forId, email, who) {
     return refuse('no_member', `Custody of ${id} has not been filed with the vault yet. Whoever manages it files it from the Org screen, on a phone or the signing page.`);
   }
   if (node.kind === 'person' && lower(node.email) === email) return { ok: true, own: true };
+  if (node.kind === 'person' && ownFleet(store)) {
+    return refuse('custody_not_here', `In this fleet nobody manages another person’s credentials: what ${lower(node.email)} keeps is theirs, in every fleet they are in.`);
+  }
   if (!(await isBound(store, email, who.userId))) {
     return refuse('not_bound', `No signing key for ${email} is filed by ${who.login}, so the vault cannot tell you are who manages ${id}. Sign in to GitHub under Runners from this phone, or list this browser, and ask again.`);
   }
@@ -355,6 +512,9 @@ export async function custodyLog(store, vaultId) {
 export async function ownCustody(store, email, account, row) {
   const tree = await loadTree(store);
   const mine = [...tree.values()].find((n) => n.kind === 'person' && lower(n.email) === email);
+  // NOBODY, IN A FLEET OF ITS OWN: nobody there holds or waits for this
+  // vault, whatever the switch says (the header).
+  if (ownFleet(store)) return { allow: row?.custody?.allow === true, member: mine?.id ?? null, custodians: [], managers: [], log: await custodyLog(store, account) };
   return {
     allow: row?.custody?.allow === true,
     member: mine?.id ?? null,
@@ -527,7 +687,9 @@ export async function runOrgOp(inside, ctx) {
     // another. Without this, custody an org admin took away came back by
     // removing the record and filing it again.
     const again = kind === 'person' && !samePerson && !met ? await addressLeft(store, address) : false;
-    const added = kind === 'person' && !samePerson && !met && !again && address !== email ? [email] : [];
+    // NOBODY ADDS A PERSON INTO THEIR CARE IN A FLEET OF ITS OWN (the
+    // header): what they keep is theirs in every fleet they are in.
+    const added = kind === 'person' && !ownFleet(store) && !samePerson && !met && !again && address !== email ? [email] : [];
     const personCustodians = kind === 'person' ? (samePerson ? prior?.custodians ?? [] : added) : [];
     /** @type {OrgNode} */
     const next = {
@@ -539,6 +701,9 @@ export async function runOrgOp(inside, ctx) {
     };
     const live = new Map(tree);
     if (!prior && live.size >= MAX_MEMBERS) return refuse('too_many', `The organization holds ${MAX_MEMBERS} members already.`);
+    if (kind === 'agent' && !prior && (await agentElsewhere(store, id))) {
+      return refuse('taken', `Another fleet has an agent called ${id}, and an agent’s vault is kept under its name. Choose another name.`);
+    }
     const fits = checkTree(live, next);
     if (!fits.ok) return refuse('bad_params', fits.text);
     // A RECORD POINTED AT ANOTHER ADDRESS has left the one it had, as a
@@ -562,7 +727,9 @@ export async function runOrgOp(inside, ctx) {
           ? `Filed ${id}. You are its first custodian.`
           : added.length
             ? `Filed ${id}. You added ${address}, so you manage their credentials from their first sign-in, and they are shown that before they keep anything. Their other managers wait until ${address} allows it.`
-            : met
+            : ownFleet(store)
+              ? `Filed ${id}. What ${address} keeps stays theirs: in this fleet nobody manages another person’s credentials.`
+              : met
               ? `Filed ${id}. ${address} already keeps their own sign-ins here, so managing them is theirs to allow, under You › Credentials.`
               : `Filed ${id}. Their managers hold their credentials only once ${address} allows it.`,
     };
@@ -572,6 +739,9 @@ export async function runOrgOp(inside, ctx) {
     const id = String(inside.member ?? '');
     const node = tree.get(id);
     if (!node) return refuse('no_member', `${MEMBER_ID_RE.test(id) ? id : 'That'} is not in the organization the vault holds.`);
+    if (node.kind !== 'agent' && ownFleet(store)) {
+      return refuse('custody_not_here', `In this fleet nobody manages another person’s credentials, so ${lower(node.email)} has no custodians here.`);
+    }
     if (node.kind !== 'agent') {
       // A PERSON'S CUSTODIAN CAN ONLY BE TAKEN AWAY, and only by an org admin
       // or by the custodian. Nobody is added to a person this way after the
@@ -632,6 +802,10 @@ export async function runOrgOp(inside, ctx) {
   if (inside.op === 'releaseaddress') {
     const address = lower(inside.address);
     if (!isAddress(address)) return refuse('bad_params', 'An address to release is a fleet address.');
+    // NOT ONE FLEET'S TO DO, in a fleet of its own: the address is its
+    // person's in every fleet they are in, and releasing it would take their
+    // signing keys from all of them (the header).
+    if (ownFleet(store)) return refuse('not_here', `${address} is its person’s in every fleet they are in, so releasing it is not this fleet’s to do.`);
     if (!isOrgAdmin) return refuse('not_admin', `Releasing an address is an org admin’s to do. ${admins.length ? `They are ${admins.join(', ')}.` : 'Nobody administers the organization in the vault yet.'}`);
     if (admins.includes(address)) {
       return refuse('is_admin', `${address} administers the organization, and whoever signed in under it next would too. Another org admin removes it as an admin first, then releases it.`);

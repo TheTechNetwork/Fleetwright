@@ -1076,14 +1076,15 @@ test('in a browser: a custodian opens a member’s vault from My team and keeps 
     await says(eli.signer, 'Release an address', /No GitHub account holds nobody@example\.com, so there is nothing to release\./);
 
     // WHAT /me CARRIED, which is all a coordinator saw: no secret, no token,
-    // and not whose vault any request was for. Five things, one of them the
-    // list of members it already serves everybody.
+    // and not whose vault any request was for. Six things, one of them the
+    // list of members it already serves everybody, and one /api/me, asked
+    // for the fleet a vault request is made for (vault.js, fleetSealProblem).
     for (const who of [eli, dana]) {
       const wire = JSON.stringify(who.carried);
       for (const plain of [...Object.values(SECRETS), 'ghu_browser', 'ghu_dana', 'ghu_sam', 'sk-ant-oat01']) assert.equal(wire.includes(plain), false, `${plain} crossed /me in the clear`);
       assert.equal(JSON.stringify(who.carried.filter((c) => c.path === 'POST /api/vault')).includes('debbie'), false, 'whose vault a request is for is inside the seal');
     }
-    assert.deepEqual([...new Set(eli.carried.map((c) => c.path))].sort(), ['GET /api/hosts/enrolled', 'GET /api/members', 'POST /api/github/device', 'POST /api/intent', 'POST /api/vault']);
+    assert.deepEqual([...new Set(eli.carried.map((c) => c.path))].sort(), ['GET /api/hosts/enrolled', 'GET /api/me', 'GET /api/members', 'POST /api/github/device', 'POST /api/intent', 'POST /api/vault']);
     await eli.context.close();
     await dana.context.close();
     if (failed) throw failed;

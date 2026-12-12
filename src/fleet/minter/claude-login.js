@@ -69,6 +69,17 @@ export const ENDED_PREFIX = 'claude-ended:';
 export const REFUSED_PREFIX = 'claude-refused:';
 
 /**
+ * Where one fleet notes what it was told, under either prefix: the legacy
+ * fleet's as it always was, and a fleet of its own's under its id, so a fleet
+ * asking first does not use up what another is told (vault.js,
+ * answerClaudeCheck). The renewal itself, and whether it was refused, stay
+ * the sign-in's own.
+ *
+ * @param {string} prefix @param {string} userId @param {string|null|undefined} fleet
+ */
+const toldRow = (prefix, userId, fleet) => `${prefix}${fleet ? `${fleet}:` : ''}${userId}`;
+
+/**
  * What a sign-in's access token is asked with to see whether it still works:
  * the address `/usage` reads (src/core/usage.js, USAGE_URL, which a test holds
  * this equal to). It costs nothing, unlike a message, and answers 401 to a
@@ -483,13 +494,13 @@ export function describeRenewals(list, keptAt, now) {
  * @param {{ get: (k: string) => Promise<any>, put: (k: string, v: any) => Promise<void> }} store
  * @param {{ privateKey: CryptoKey, publicKey: string }} key
  * @param {string} userId
- * @param {{ fetchImpl: typeof fetch, now: () => number }} io
+ * @param {{ fetchImpl: typeof fetch, now: () => number, fleet?: string|null }} io  `fleet`: whose telling this is (toldRow)
  * @returns {Promise<ClaudeEnded|ClaudeRefused|null>}  null when it works, cannot tell, or was told already
  */
 export async function checkClaude(store, key, userId, io) {
   const row = await store.get(`gh:${userId}`);
   if (!row?.sealed || row.forgotten || row.kind !== 'login') return null;
-  const told = await store.get(`${ENDED_PREFIX}${userId}`).catch(() => null);
+  const told = await store.get(toldRow(ENDED_PREFIX, userId, io.fleet)).catch(() => null);
   if (told && Number(told.keptAt) === Number(row.at)) return null;
   const refusedLast = async () => (await claudeRenewals(store, userId, row.at)).at(-1)?.refused === true;
   if (!(await refusedLast())) {
@@ -516,7 +527,7 @@ export async function checkClaude(store, key, userId, io) {
   }
   const list = await claudeRenewals(store, userId, row.at);
   const last = /** @type {ClaudeRenewal} */ (list.at(-1));
-  await store.put(`${ENDED_PREFIX}${userId}`, { keptAt: Number(row.at), at: io.now() });
+  await store.put(toldRow(ENDED_PREFIX, userId, io.fleet), { keptAt: Number(row.at), at: io.now() });
   return {
     userId,
     email: typeof row.email === 'string' && row.email ? row.email : null,
@@ -553,14 +564,14 @@ async function accessStatus(token, fetchImpl) {
  * 403, once per renewal for a 401 whose renewed token was refused too.
  *
  * @param {{ get: (k: string) => Promise<any>, put: (k: string, v: any) => Promise<void> }} store
- * @param {any} row @param {string} userId @param {{ now: () => number }} io
+ * @param {any} row @param {string} userId @param {{ now: () => number, fleet?: string|null }} io
  * @param {{ status: number, renewedAt: number, renewed: boolean }} what
  * @returns {Promise<ClaudeRefused|null>}
  */
 async function refusedOnce(store, row, userId, io, { status, renewedAt, renewed }) {
-  const told = await store.get(`${REFUSED_PREFIX}${userId}`).catch(() => null);
+  const told = await store.get(toldRow(REFUSED_PREFIX, userId, io.fleet)).catch(() => null);
   if (told && Number(told.keptAt) === Number(row.at) && Number(told.renewedAt) === renewedAt && Number(told.status) === status) return null;
-  await store.put(`${REFUSED_PREFIX}${userId}`, { keptAt: Number(row.at), renewedAt, status, at: io.now() });
+  await store.put(toldRow(REFUSED_PREFIX, userId, io.fleet), { keptAt: Number(row.at), renewedAt, status, at: io.now() });
   return {
     refusedAccess: true,
     userId,
