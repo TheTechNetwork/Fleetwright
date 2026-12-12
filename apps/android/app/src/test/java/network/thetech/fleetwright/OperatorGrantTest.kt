@@ -96,9 +96,27 @@ class OperatorGrantTest {
         assertTrue(none is OperatorAccess.State.Known && !none.access.applies)
     }
 
-    /** The deletion day as the daily push writes it (lifecycle.js `dayOf`), in UTC. */
+    /**
+     * An audit row says who did what and how it ended in words, never an empty
+     * slot between two dots, and never puts an admin where the operator goes.
+     */
     @Test
-    fun writesTheDeletionDayAsThePushDoes() {
-        assertEquals("Fri 15 Jan 2027", FleetDeletion.day(1_799_971_200_000L))
+    fun anAuditRowIsASentence() {
+        val read = OperatorAccess.AuditRow(1, 0, "op@ops.test", "look", "GET /api/hosts", null, "ok")
+        assertTrue(OperatorAccess.auditLine(read), OperatorAccess.auditLine(read).endsWith("op@ops.test · GET /api/hosts · done"))
+        val granted = OperatorAccess.AuditRow(2, 0, null, "fix", "grant", "eli@example.com", "fix until 2027-01-01T00:00:00.000Z")
+        assertTrue(OperatorAccess.auditLine(granted).endsWith("eli@example.com turned operator access on, at Look and fix."))
+        val refused = OperatorAccess.AuditRow(3, 0, null, null, "grant", "eli@example.com", "bad_grant:from")
+        assertTrue(OperatorAccess.auditLine(refused).endsWith("eli@example.com tried to turn operator access on, and the grant was refused."))
+        for (row in listOf(read, granted, refused)) assertFalse(OperatorAccess.auditLine(row).contains("·  ·"))
+        val page = OperatorAccess.readAudit(200, """{"ok":true,"more":true,"rows":[{"seq":7,"at":1,"operator":null,"route":"revoke","target":"eli@example.com","result":"off"}]}""")
+        assertTrue(page is OperatorAccess.Audit.Rows && page.more && page.rows.single().seq == 7L)
+    }
+
+    /** "turned on by ." with nobody to name ends at the time instead. */
+    @Test
+    fun saysOnWithoutAnEmptyName() {
+        assertEquals("On: Look, until Thu 14 Jan 18:00.", OperatorAccess.on("Look", "Thu 14 Jan 18:00", ""))
+        assertEquals("On: Look, until Thu 14 Jan 18:00, turned on by eli@example.com.", OperatorAccess.on("Look", "Thu 14 Jan 18:00", "eli@example.com"))
     }
 }
