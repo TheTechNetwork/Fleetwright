@@ -32,6 +32,8 @@ import { startStubHub } from './helpers/stub-hub.js';
 
 const FROM = 'https://fleet.thetech.network';
 const TO = 'https://bbb.fltwrt.com';
+/** A literal as a pattern that matches only itself. @param {string} s */
+const re = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const A = 'k3v9q2m7x4t8w1p6r5zc';
 const B = 'b7n2c9d4f1g6h3j8k5mq';
 const DAY = 24 * 60 * 60_000;
@@ -48,9 +50,10 @@ function tempDir(t) {
  * pinned, at FROM. `served` is the signing key each address answers with.
  *
  * @param {import('node:test').TestContext} t
- * @param {{ fleet?: string, dir?: string, served?: Record<string, any>, relocateTo?: any, at?: string }} [o]
+ * @param {{ fleet?: string, dir?: string, served?: Record<string, any>, relocateTo?: any, at?: string, fetchImpl?: any }} [o]
+ *   `fetchImpl` in place of the one that serves `served`
  */
-async function box(t, { fleet = A, dir = tempDir(t), served, relocateTo, at = FROM } = {}) {
+async function box(t, { fleet = A, dir = tempDir(t), served, relocateTo, at = FROM, fetchImpl } = {}) {
   const minter = await generateKeyPair();
   const pub = { kty: 'EC', crv: 'P-256', x: String(minter.publicJwk.x), y: String(minter.publicJwk.y) };
   writeFileSync(path.join(dir, MINTER_KEY_FILE), `${JSON.stringify(pub)}\n`);
@@ -76,7 +79,7 @@ async function box(t, { fleet = A, dir = tempDir(t), served, relocateTo, at = FR
     xoStateDir: dir,
     fleet,
     ...(relocateTo ? { relocateTo } : {}),
-    fetchImpl: /** @type {any} */ (async (/** @type {string} */ url) => {
+    fetchImpl: fetchImpl ?? /** @type {any} */ (async (/** @type {string} */ url) => {
       const origin = new URL(url).origin;
       if (!url.endsWith('/.well-known/fleetwright-minter') || !keys[origin]) return new Response('not here', { status: 404 });
       return new Response(JSON.stringify({ ok: true, v: 1, key: {}, signing: keys[origin] }), { headers: { 'content-type': 'application/json' } });
@@ -170,6 +173,36 @@ test('a new address answering with another minter key than the kept one is refus
   assert.equal(existsSync(path.join(dir, RELOCATION_FILE)), false);
 });
 
+// The key at the new address is asked of that address and nowhere it
+// redirects, and only for as long as the coordinator waits for the reply: a
+// key that comes late, or never, writes nothing.
+test('the new address is asked for its key without redirects and for a bounded time, and no answer writes nothing', async (t) => {
+  /** @type {any[]} */
+  const asked = [];
+  const { relocate, move, dialled, dir } = await box(t, {
+    fetchImpl: async (/** @type {string} */ url, /** @type {any} */ init) => {
+      asked.push({ url, redirect: init?.redirect, signal: init?.signal });
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    },
+  });
+  const r = await relocate(await move());
+  assert.equal(r.error?.code, 'relocate_minter');
+  assert.deepEqual(asked.map((a) => [a.url, a.redirect, a.signal instanceof AbortSignal]), [[`${TO}/.well-known/fleetwright-minter`, 'error', true]]);
+  await settle();
+  assert.deepEqual(dialled, []);
+  assert.equal(existsSync(path.join(dir, RELOCATION_FILE)), false);
+});
+
+test('a move forgotten with --back while the box dials is not written back when the new address answers', async (t) => {
+  const { sidecar, dir, move, relocate, frame } = await box(t);
+  assert.equal((await relocate(await move())).ok, true);
+  await settle();
+  relocateCommand(dir, FROM, ['--back']);
+  await frame(A);
+  assert.equal(existsSync(path.join(dir, RELOCATION_FILE)), false, 'the confirmation wrote back a move a person forgot');
+  assert.notEqual((await sidecar.health()).relocation?.state, 'moved');
+});
+
 test('a box that pins its admins takes a move from them alone', async (t) => {
   const dir = tempDir(t);
   seedPins(dir, ['eli@example.com']);
@@ -234,6 +267,14 @@ test('relocate says which address the box uses, and --back forgets the move', (t
   assert.deepEqual(relocateCommand(dir, FROM, []), { code: 0, text: `This machine uses ${TO}, moved from ${FROM} on 2027-01-05.` });
   assert.deepEqual(relocateCommand(dir, FROM, ['--back']), { code: 0, text: `Back to ${FROM}. Restart the sidecar to reconnect: sudo systemctl restart fleetwright-sidecar` });
   assert.equal(existsSync(path.join(dir, RELOCATION_FILE)), false);
+  // An env file edited since: the move was not in use, and it says where the
+  // box is rather than "back".
+  writeFileSync(path.join(dir, RELOCATION_FILE), `${JSON.stringify({ from: FROM, to: TO, at: 1, confirmedAt: 2 })}\n`);
+  assert.deepEqual(relocateCommand(dir, 'https://my-own.example', ['--back']), {
+    code: 0,
+    text: 'This machine uses https://my-own.example, which its env file names. The move it kept was not in use, and is forgotten.',
+  });
+  assert.equal(existsSync(path.join(dir, RELOCATION_FILE)), false);
 });
 
 // THE INSTALLER'S HALF, run as the installer runs it: the functions out of
@@ -243,7 +284,7 @@ test('relocate says which address the box uses, and --back forgets the move', (t
 test('an upgrade folds a confirmed move into the env file and deletes it, and leaves one that is not', (t) => {
   const SH = readFileSync(new URL('../install/install.sh', import.meta.url), 'utf8');
   const fn = (/** @type {string} */ name) => {
-    const body = new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?\\n\\}`, 'm').exec(SH)?.[0];
+    const body = new RegExp(`^${re(name)}\\(\\) \\{[\\s\\S]*?\\n\\}`, 'm').exec(SH)?.[0];
     assert.ok(body, `${name} is gone from install.sh`);
     return body;
   };
@@ -255,11 +296,11 @@ test('an upgrade folds a confirmed move into the env file and deletes it, and le
     'fold_relocation',
     'printf "after %s\\n" "$(effective_url)"',
   ].join('\n');
-  /** @param {string} envUrl @param {number|null} confirmedAt */
-  const run = (envUrl, confirmedAt) => {
+  /** @param {string} envUrl @param {number|null} confirmedAt @param {string} [before]  lines ahead of it */
+  const run = (envUrl, confirmedAt, before = '') => {
     const dir = tempDir(t);
     const envFile = path.join(dir, 'sidecar.env');
-    writeFileSync(envFile, `FLEETWRIGHT_COORDINATOR_URL=${envUrl}\nFLEETWRIGHT_HOST_KEY=${path.join(dir, 'host-key.json')}\n`);
+    writeFileSync(envFile, `${before}FLEETWRIGHT_COORDINATOR_URL=${envUrl}\nFLEETWRIGHT_HOST_KEY=${path.join(dir, 'host-key.json')}\n`);
     writeFileSync(path.join(dir, RELOCATION_FILE), `${JSON.stringify({ from: FROM, to: TO, at: 1, confirmedAt })}\n`);
     const out = execFileSync('bash', ['-euo', 'pipefail', '-c', script], {
       encoding: 'utf8',
@@ -268,15 +309,22 @@ test('an upgrade folds a confirmed move into the env file and deletes it, and le
     return { out, env: readFileSync(envFile, 'utf8'), kept: existsSync(path.join(dir, RELOCATION_FILE)) };
   };
   const folded = run(FROM, 2);
-  assert.match(folded.out, new RegExp(`uses ${TO}\\n`));
-  assert.match(folded.env, new RegExp(`^FLEETWRIGHT_COORDINATOR_URL=${TO}$`, 'm'));
+  assert.match(folded.out, new RegExp(`uses ${re(TO)}\\n`));
+  assert.match(folded.env, new RegExp(`^FLEETWRIGHT_COORDINATOR_URL=${re(TO)}$`, 'm'));
   assert.equal(folded.kept, false);
-  assert.match(folded.out, new RegExp(`after ${TO}\\n`));
+  assert.match(folded.out, new RegExp(`after ${re(TO)}\\n`));
 
   const moving = run(FROM, null);
-  assert.match(moving.env, new RegExp(`^FLEETWRIGHT_COORDINATOR_URL=${FROM}$`, 'm'), 'a move still on its ten minutes was folded');
+  assert.match(moving.env, new RegExp(`^FLEETWRIGHT_COORDINATOR_URL=${re(FROM)}$`, 'm'), 'a move still on its ten minutes was folded');
   assert.equal(moving.kept, true);
-  assert.match(moving.out, new RegExp(`uses ${TO}\\n`));
+  assert.match(moving.out, new RegExp(`uses ${re(TO)}\\n`));
+
+  // TWO LINES FOR THE ADDRESS: the last is the one in force, the fold reads
+  // it, and the write leaves one line, so a stale first line cannot be the
+  // one rewritten while the last goes on naming the old address.
+  const twice = run(FROM, 2, 'FLEETWRIGHT_COORDINATOR_URL=https://stale.example\n');
+  assert.deepEqual(twice.env.split('\n').filter((l) => l.startsWith('FLEETWRIGHT_COORDINATOR_URL=')), [`FLEETWRIGHT_COORDINATOR_URL=${TO}`]);
+  assert.match(twice.out, new RegExp(`after ${re(TO)}\n`));
 
   const edited = run('https://my-own.example', 2);
   assert.match(edited.env, /^FLEETWRIGHT_COORDINATOR_URL=https:\/\/my-own\.example$/m);
