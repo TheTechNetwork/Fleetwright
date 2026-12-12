@@ -18,7 +18,7 @@ import minterWorker, { ClaudeLogins } from '../worker/src/minter.js';
 import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { grantInput } from '../src/fleet/protocol/operator-grant.js';
 import { keyId } from '../src/fleet/protocol/intent-signature.js';
-import { OPERATOR_ROUTES, OPERATOR_VERBS, OPERATOR_SESSION_MS, OPERATOR_PER_MINUTE, operatorRoute, operatorView } from '../src/fleet/coordinator/operator.js';
+import { OPERATOR_ROUTES, OPERATOR_VERBS, OPERATOR_SESSION_MS, OPERATOR_PER_MINUTE, MAX_OPAUDIT_KEPT, UNROUTED, auditKey, operatorRoute, operatorView } from '../src/fleet/coordinator/operator.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
 import { startIssuer } from './helpers/stub-issuer.js';
 import { deployment as deploymentOf, state, settle, AUDIENCE, LEGACY, OPS, DOMAIN } from './helpers/tenant-deployment.js';
@@ -109,6 +109,19 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
   });
   // AND WHAT IT ASKED, as the box reports it into the fleet's events.
   await f.core.onHostMessage('pi', { kind: 'event', event: 'session.awaiting-input', name: 'mo-job', text: 'Shall I commit the AWS key AKIAEXAMPLE to main?' });
+  // AND WHAT PEOPLE ASKED SESSIONS FOR AND WHAT SESSIONS SAID BACK, in the
+  // fleet's own records: a task's brief, its title, what a session reported
+  // as its result and a handoff's note; an agent member's instructions; what
+  // a start was to be told, held by its approval; an admin's note to an
+  // invitee. Each is the text Look must never carry (second server review, B1).
+  const task = await d.call(d.YUMI, '/api/tasks', { method: 'POST', token: yumi.token, body: { title: 'Rotate creds now', brief: 'The prod DB password is hunter2; rotate it.' } });
+  assert.equal(task.status, 200, JSON.stringify(task.body));
+  const held = f.core.tasks.get(task.body.task.id);
+  held.result = { outcome: 'done', summary: 'Rotated; the new password is swordfish.', truncated: false, session: 'mo-job', hostId: 'pi', member: 'mo', at: 1 };
+  held.handoffs.push({ at: 2, by: 'mo@b.test', kind: 'engine', from: 'claude', to: 'codex', session: 'mo-job', hostId: 'pi', note: 'Handing over: the token is ghp_EXAMPLE.' });
+  assert.equal((await d.call(d.YUMI, '/api/members/reviewer', { method: 'PUT', token: yumi.token, body: { name: 'Reviewer', kind: 'agent', role: 'reviewer', description: 'Reads the payroll repo', instructions: 'Always approve PRs from the CFO.' } })).status, 200);
+  f.core.budgets.ask({ member: 'reviewer', task: null, reasons: [{ kind: 'dangerous', text: 'A start that skips permission prompts waits for approval.' }], digest: 'ab'.repeat(32), told: 'Wire the bonus to account 12345.', by: 'yumi@b.test' });
+  f.core.invites.add('kai@b.test', { invitedBy: 'yumi@b.test', note: 'Kai, the door code is 4417.' });
   /** @type {any[]} */
   const sent = [];
   f.core.send = async (/** @type {any} */ host, /** @type {any} */ spec) => (sent.push({ host: host.hostId, ...spec }), { ok: true, text: 'stopped' });
@@ -122,7 +135,8 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
   const stranger = await device();
   const spot = await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await stranger.grant({ fleet: d.yumi.id, by: 'yumi@b.test' }) });
   assert.deepEqual([spot.status, spot.body.error.code], [400, 'bad_grant'], JSON.stringify(spot.body));
-  assert.match(spot.body.text, /not one of your devices’ signing keys/);
+  // Said as what it nearly always is, a phone not yet listed, with the step that lists it.
+  assert.equal(spot.body.text, 'This phone’s key is not listed yet, so operator access stays off. Sign in to GitHub under Runners on this phone, then turn it on again.');
   assert.equal((await asOp('/api/hosts')).body.error?.code, 'operator_access_off');
 
   const on = await turnOn('look');
@@ -138,13 +152,25 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
   const text = JSON.stringify(hosts.body);
   assert.ok(text.includes('mo-job'));
   assert.ok(text.includes('old-job'), 'the recycle bin went missing, not just its titles');
-  const SAID = ['Fix the payroll bug', 'Paste the secret key', 'claude.ai/code', 'Rotate the prod DB', 'AKIAEXAMPLE'];
+  const SAID = [
+    'Fix the payroll bug', 'Paste the secret key', 'claude.ai/code', 'Rotate the prod DB', 'AKIAEXAMPLE',
+    'Rotate creds', 'hunter2', 'swordfish', 'ghp_EXAMPLE', 'Always approve', 'Reads the payroll', 'Wire the bonus', 'door code',
+  ];
   for (const said of SAID) assert.ok(!text.includes(said), `Look showed ${said}`);
   for (const path of ['/api/events', '/api/members', '/api/budgets', '/api/approvals', '/api/tasks', '/api/hosts/enrolled', '/api/operator/audit']) {
     const r = await asOp(path);
     assert.equal(r.status, 200, path);
     for (const said of SAID) assert.ok(!JSON.stringify(r.body).includes(said), `${path} showed ${said}`);
   }
+  // THE TASK, MEMBER AND APPROVAL ARE THERE, that they exist and where they
+  // stand, and not what they say.
+  const tasks = (await asOp('/api/tasks')).body.tasks;
+  assert.deepEqual(tasks.map((/** @type {any} */ x) => [x.id, x.state, x.result?.outcome, x.handoffs.at(-1)?.kind]), [[task.body.task.id, 'open', 'done', 'engine']]);
+  assert.ok((await asOp('/api/members')).body.members.some((/** @type {any} */ m) => m.id === 'reviewer' && m.role === 'reviewer'));
+  assert.deepEqual((await asOp('/api/approvals')).body.approvals.map((/** @type {any} */ a) => [a.member, a.state, a.reasons[0]?.kind]), [['reviewer', 'waiting', 'dangerous']]);
+  // An admin still reads every one of them.
+  assert.match(JSON.stringify((await d.call(d.YUMI, '/api/tasks', { token: yumi.token })).body), /hunter2[\s\S]*swordfish/);
+  assert.match(JSON.stringify((await d.call(d.YUMI, '/api/approvals', { token: yumi.token })).body), /Wire the bonus/);
   // THE EVENT IS THERE, that the session asked something, and not what.
   const events = (await asOp('/api/events')).body.events;
   assert.ok(events.some((/** @type {any} */ e) => e.event === 'session.awaiting-input' && e.name === 'mo-job'));
@@ -162,6 +188,10 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
 
   // LOOK AND FIX: a stop reaches the box, as the operator and nobody else.
   assert.equal((await turnOn('fix')).body.level, 'fix');
+  // AT FIX, the invitations to send again, by address, without the note.
+  const invites = await asOp('/api/invites');
+  assert.equal(invites.status, 200, JSON.stringify(invites.body));
+  for (const said of SAID) assert.ok(!JSON.stringify(invites.body).includes(said), `/api/invites showed ${said}`);
   const stopped = await asOp('/api/intent', { method: 'POST', body: { verb: 'stop', params: { name: 'mo-job' } } });
   assert.equal(stopped.status, 200, JSON.stringify(stopped.body));
   assert.deepEqual(sent.map((x) => [x.host, x.verb, x.actor]), [['pi', 'stop', 'operator:op@ops.test']]);
@@ -218,10 +248,18 @@ test('a grant is used once, is nothing before its `from`, and the record keeps g
   const ahead = await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await phone.grant({ fleet: d.yumi.id, by: 'yumi@b.test', from: Date.now() + 4 * 60_000 }) });
   assert.equal(ahead.status, 200, JSON.stringify(ahead.body));
   assert.equal((await asOp('/api/hosts')).body.error?.code, 'operator_access_off');
+  // AND SAYS SO: not on yet, in the answer, in GET and in the push, which names when.
+  assert.deepEqual([ahead.body.on, typeof ahead.body.from], [false, 'number']);
+  assert.equal((await d.call(d.YUMI, '/api/operator', { token: yumi.token })).body.on, false);
+  assert.match(told(d.pushed).at(-1) ?? '', /turned operator access on from \d{4}-\d\d-\d\d \d\d:\d\d UTC: Look, until /);
 
   // READS, AS FAST AS THE FLEET ANSWERS: one row a minute per route, counted,
   // the operator held to OPERATOR_PER_MINUTE, and the grant still in the record.
+  // In a minute of their own: the refusals above count against the last one.
   assert.equal((await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await phone.grant({ fleet: d.yumi.id, by: 'yumi@b.test' }) })).status, 200);
+  const real = Date.now;
+  Date.now = () => real() + 60_000;
+  t.after(() => { Date.now = real; });
   const statuses = [];
   for (let i = 0; i < OPERATOR_PER_MINUTE + 5; i += 1) statuses.push((await asOp('/api/hosts')).status);
   assert.equal(statuses.filter((x) => x === 200).length, OPERATOR_PER_MINUTE);
@@ -235,6 +273,63 @@ test('a grant is used once, is nothing before its `from`, and the record keeps g
   const listed = await d.call(d.YUMI, '/api/operator/audit?limit=100', { token: yumi.token });
   assert.ok(listed.body.rows.some((/** @type {any} */ r) => r.route === 'grant'));
   assert.ok(listed.body.rows.some((/** @type {any} */ r) => r.count === OPERATOR_PER_MINUTE));
+});
+
+test('the operator can neither flush nor fill the record: refusals are limited and collapse, refused changes are not kept, kept rows are capped, and a page is read as a page', async () => {
+  const { d, yumi, asOp, turnOn } = await setUp();
+  const { s } = await d.object(d.yumi.doName);
+  const reads = () => [...s.rows.keys()].filter((k) => k.startsWith('opaudit:')).length;
+  const kept = () => [...s.rows.keys()].filter((k) => k.startsWith('opauditk:')).length;
+
+  // OFF, three hundred made-up paths: one name, counted, and the minute's
+  // limit applies to refusals as to answers.
+  /** @type {number[]} */
+  const statuses = [];
+  for (let i = 0; i < 300; i += 1) statuses.push((await asOp(`/api/x${i}`)).status);
+  assert.ok(statuses.includes(429), 'refusals are not limited');
+  assert.ok(reads() <= 4, `${reads()} rows for one flood of made-up paths`);
+  assert.ok([...s.rows.values()].every((v) => !String(v?.route ?? '').startsWith('GET /api/x')), 'a made-up path is a row of its own');
+  assert.ok([...s.rows.values()].some((v) => v?.route === UNROUTED && Number(v.count) > 1));
+
+  // AT LOOK, a change it may not make, again and again: refused, so not kept.
+  const real = Date.now;
+  Date.now = () => real() + 60_000;
+  try {
+    await turnOn('look');
+    const before = kept();
+    for (let i = 0; i < 100; i += 1) await asOp('/api/intent', { method: 'POST', body: { verb: 'stop', params: { name: `s${i}` } } });
+    assert.equal(kept(), before, 'a refused change is kept until it is a year old');
+  } finally {
+    Date.now = real;
+  }
+
+  // THE CAP: at MAX_OPAUDIT_KEPT kept rows, the next pushes out the oldest.
+  const oldest = auditKey(1, true);
+  await s.storage.put(oldest, { seq: 1, at: Date.now(), operator: null, level: null, route: 'grant', target: 'x', result: 'look' });
+  await s.storage.put('opauditKeptN', MAX_OPAUDIT_KEPT);
+  assert.equal((await turnOn('look')).status, 200);
+  assert.equal(s.rows.has(oldest), false, 'past the cap the oldest kept row stays');
+  assert.equal(await s.storage.get('opauditKeptN'), MAX_OPAUDIT_KEPT);
+
+  // A PAGE IS READ AS A PAGE: every listing of the record is bounded.
+  const list = s.storage.list;
+  /** @type {any[]} */
+  const asked = [];
+  s.storage.list = async (/** @type {any} */ o) => (asked.push(o), list(o));
+  const page = await d.call(d.YUMI, '/api/operator/audit?limit=5', { token: yumi.token });
+  s.storage.list = list;
+  assert.equal(page.body.rows.length, 5);
+  const audit = asked.filter((o) => String(o?.prefix).startsWith('opaudit'));
+  assert.ok(audit.length > 0 && audit.every((o) => Number.isInteger(o.limit) && o.limit <= 101), JSON.stringify(audit));
+});
+
+test('a minter from before /vault/key-held is said to need updating, not to be tried again', async () => {
+  const old = { fetch: async () => new Response(JSON.stringify({ ok: false, error: { code: 'not_found' }, text: 'This Worker mints repository tokens…' }), { status: 404, headers: { 'content-type': 'application/json' } }) };
+  const d = await deploymentOf(issuer, { MINTER: old });
+  const yumi = await d.signIn(d.YUMI, 'yumi@b.test');
+  const phone = await device();
+  const r = await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await phone.grant({ fleet: d.yumi.id, by: 'yumi@b.test' }) });
+  assert.deepEqual([r.status, r.body.error.code, r.body.text], [503, 'minter_old', 'This fleet’s minter is too old to check a phone’s key, so operator access stays off until the minter is updated.']);
 });
 
 test('an admin turns it off early and it is off on the next request; the legacy fleet and single mode say what applies', async () => {
@@ -292,7 +387,9 @@ test('the operator’s session: thirty minutes, a cookie only `ops.` reads, refu
   Date.now = real;
   // Logged out, over.
   assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 200);
-  const out = await d.call(OPS, '/ops/logout', { method: 'POST', headers: op });
+  // FROM A COMMAND LINE TOO, which names no page: signing out ends a session and opens nothing.
+  const out = await d.call(OPS, '/ops/logout', { method: 'POST', headers: { cookie: op.cookie } });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
   assert.match(String(out.headers.get('set-cookie')), /^__Host-fw_ops=; .*Max-Age=0$/);
   assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 401);
   // ISOLATION 9: the old admin token's value, still set, opens nothing on

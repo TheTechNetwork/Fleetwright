@@ -143,8 +143,9 @@ async function session(request, env) {
  * second lock on the same door, and it is shut on a request that says
  * nothing about where it came from too: a browser names the page on every
  * request that is not a GET, so one with no Origin is not the operator's
- * page. Signing in is the exception, which carries its ID token in the body
- * and no cookie, and is what a command line does.
+ * page. Signing in and signing out are the exceptions: signing in carries
+ * its ID token in the body and no cookie, signing out only ends a session,
+ * and both are what a command line does, which names no page.
  *
  * @param {Request} request @param {{ domain: string }} mode @param {boolean} signingIn
  */
@@ -237,7 +238,7 @@ export async function answerOps(request, env) {
       : into ? ['GET', 'POST', 'DELETE'].includes(request.method)
         : Boolean(one && METHODS[one[2]].includes(request.method)));
   if (!routed) return noFleet(request, env);
-  if (fromElsewhere(request, mode, signing && request.method === 'POST')) return json({ ok: false, error: { code: 'not_here' }, text: 'Operator actions are taken from the operator’s own page.' }, 403);
+  if (fromElsewhere(request, mode, (signing && request.method === 'POST') || leaving)) return json({ ok: false, error: { code: 'not_here' }, text: 'Operator actions are taken from the operator’s own page.' }, 403);
 
   // SIGNING IN: one ID token for a half-hour session on this host.
   if (signing && request.method === 'POST') {

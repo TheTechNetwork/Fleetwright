@@ -20,7 +20,7 @@ import { generateKeyPair } from '../src/fleet/crypto.js';
 const MAY_CONTAIN = [
   'tenant:self', 'hostIds', 'clients', 'firstAdminUsed', 'runnerRepos', 'linkedRepos', 'runnerStarts', 'routing',
   'spawning', 'budgetSettings', 'approvalSeq', 'taskSeq', 'custodyAt', 'vmStandby', 'pushLimits', 'xoWatchdogs',
-  'removals', 'delegations', 'decide', 'invites', 'mcpClients', 'events', 'settings', 'recoveryAdmin', 'opauditSeq',
+  'removals', 'delegations', 'decide', 'invites', 'mcpClients', 'events', 'settings', 'recoveryAdmin', 'opauditSeq', 'opauditKeptN',
   'lifecycle', 'mintOwners', 'operatorGrant',
 ];
 /** And the prefixes of the kinds kept one row a key: members, tasks, spend, approvals, custodians, what the operator did. */
