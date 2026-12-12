@@ -3284,6 +3284,12 @@ unset GRANT GRANT_FILE GRANT_KEY GRANT_RULE GRANT_ENV GRANT_ROOT
 # token MUST agree between the two and hand-copying a secret between files is
 # exactly the step people get wrong.
 say "Configuring the fleet sidecar"
+# AN EXISTING FILE IS KEPT AS IT IS, and that includes a FLEETWRIGHT_FLEET_ID
+# an operator set in it by hand, which pins this box to a fleet and wins over
+# the `fleet-id` the sidecar keeps in its state directory
+# (src/fleet/host/fleet-pin.js). Dropped on an upgrade, the box would go back
+# to whatever fleet it was first told. The reconcile below touches the hub's
+# two derived values and nothing else.
 if [ -f "$SIDECAR_ENV" ]; then
   ok "$SIDECAR_ENV already exists — left untouched"
 else

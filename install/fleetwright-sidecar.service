@@ -84,6 +84,12 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=full
+# ALL OF /etc STAYS READ-ONLY TO IT, its own env file included. That file holds
+# FLEETWRIGHT_REQUIRE_SIGNED and FLEETWRIGHT_ADMINS, which exist so that
+# nothing reaching the sidecar can choose them, so the sidecar never writes
+# it. The fleet a coordinator first says this box is in is pinned in
+# StateDirectory= instead, as `fleet-id` beside the key
+# (src/fleet/host/fleet-pin.js).
 ProtectHome=yes
 ProtectProc=invisible
 ProtectClock=yes

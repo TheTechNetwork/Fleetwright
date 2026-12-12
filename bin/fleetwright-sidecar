@@ -287,6 +287,12 @@ const sidecar = new Sidecar({
     maxSkewMs: cfg.maxSkewMs,
     // FLEETWRIGHT_REQUIRE_SIGNED, from this box's own env file only.
     requireSigned: cfg.requireSigned,
+    // WHICH FLEET THIS BOX IS IN, when its operator set it in that file by
+    // hand; otherwise the one it pinned in its state directory (fleet-pin.js).
+    fleet: cfg.fleetId || null,
+    // And whether it still takes what was signed without the fleet
+    // (FLEETWRIGHT_FLEET_SIGNATURES), from that file only.
+    fleetSignatures: cfg.fleetSignatures,
     promptText: cfg.promptText,
     decide: cfg.decide,
     idleRestartMs: cfg.idleRestartMs,

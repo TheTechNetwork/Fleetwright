@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { jwtVerify } from 'jose';
+import { decodeJwt, jwtVerify } from 'jose';
 
 import { Sidecar } from '../src/fleet/host/sidecar.js';
 import { forgetJwks } from '../src/fleet/coordinator/oidc.js';
@@ -26,6 +26,8 @@ import { loadMinter } from '../src/fleet/host/minter-config.js';
 import { serveRunnerBroker } from '../src/fleet/host/runner-broker.js';
 import minterWorker, { ClaudeLogins } from '../worker/src/minter.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
+import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
+import { bindingFor } from '../src/fleet/seal.js';
 
 const OWNER = 'eli@example.com';
 /** A coordinator holding several fleets, its legacy one `bbb`, as production is configured. */
@@ -227,7 +229,7 @@ async function fleet(opts = {}) {
     down.push(f);
     void runner.handle(f);
   });
-  return { core, runner, appCalls, hubAsks, down, publicKey: createPublicKey(app.privateKey), restore: issuer.restore };
+  return { core, runner, box, appCalls, hubAsks, down, publicKey: createPublicKey(app.privateKey), restore: issuer.restore };
 }
 
 test('a runner gets a token for the one repository it asked for, and the coordinator carries only ciphertext', async (t) => {
@@ -473,6 +475,36 @@ test('a coordinator holding several fleets names its own to the minting Worker, 
   assert.equal(refused.ok, false);
   assert.match(String(!refused.ok && refused.message), /bound to no fleet/);
   assert.ok(!yumi.appCalls.some((c) => c.path.endsWith('/access_tokens')), 'GitHub was asked for a token for yumi\'s runner');
+});
+
+test('a runner at 27 is told its fleet by a coordinator holding several, binds it, and a minting box of another fleet will not mint for it', async (t) => {
+  // A COORDINATOR THAT NAMES ANOTHER FLEET to a runner cannot have it read
+  // that fleet's list: the runner binds the fleet it was told first, and a
+  // minting box checks the job against the fleet it is pinned to.
+  const tenant = { id: 'k3v9q0x2m8a1z7c4n6p5', slug: 'bbb', origin: 'https://fleet.thetech.network' };
+  /** The audience each mint's job token was made for. @type {unknown[]} */
+  const asked = [];
+  const tamper = { up: (/** @type {any} */ frame) => { if (frame.kind === 'mint') asked.push({ aud: decodeJwt(frame.job).aud, key: frame.key }); return frame; } };
+  /** @param {string} pinned  the fleet the minting box is in */
+  const tokenFor = async (pinned) => {
+    const f = await fleet({ tenant, tamper });
+    t.after(f.restore);
+    // The box's first report says it speaks 27, and the coordinator tells it its fleet (core.js, #tellFleet).
+    await f.core.onHostMessage(f.runner.hostId, { v: PROTOCOL_VERSION, kind: 'health', hostId: f.runner.hostId, health: await f.runner.health() });
+    assert.equal((await f.runner.health()).fleet?.id, tenant.id, 'the runner did not keep the fleet it was told');
+    await f.box.handle({ v: PROTOCOL_VERSION, kind: 'config', values: { fleet: pinned } });
+    return { f, got: await f.runner.repoCredential({ provider: 'github', repo: 'acme/app' }) };
+  };
+
+  const same = await tokenFor(tenant.id);
+  assert.equal(same.got.ok, true, same.got.ok ? '' : same.got.message);
+  const [mint] = /** @type {any[]} */ (asked);
+  assert.equal(mint.aud, await bindingFor({ fleet: tenant.id, repo: 'acme/app', key: mint.key }), 'the runner did not bind its fleet');
+
+  const other = await tokenFor('r8t2w4y6u1i3o5e7d9f0');
+  assert.equal(other.got.ok, false);
+  assert.match(String(!other.got.ok && other.got.message), /job token did not verify/);
+  assert.ok(!other.f.appCalls.some((c) => c.path.endsWith('/access_tokens')), 'GitHub was asked for a token across fleets');
 });
 
 test('a minting Worker with no key hands the ask to a box that has one', async (t) => {
