@@ -58,7 +58,7 @@ export class WebSocketTransport {
    *   origin: string,
    *   hostId: string,
    *   proof?: ((origin: string) => Promise<{ nonce: string, proof: string }>)|null,
-   *   diagnose?: ((origin: string) => Promise<string|null>)|null,
+   *   diagnose?: ((origin: string) => Promise<string|{ reason: string, refused: boolean }|null>)|null,
    *   logger?: typeof import('../../../log.js').log,
    *   maxBackoffMs?: number,
    *   pingIntervalMs?: number,
@@ -69,7 +69,8 @@ export class WebSocketTransport {
    *   `proof` and `diagnose` are handed the origin they are for, which
    *   changes when the box follows its fleet to a new address (retarget);
    *   `onRefused` is told when a coordinator answered and refused this box,
-   *   as against one that could not be reached
+   *   as against one that could not be reached or was only busy: only when
+   *   `diagnose` answers `{ refused: true }`, never for a bare sentence
    */
   constructor({
     origin,
@@ -115,11 +116,24 @@ export class WebSocketTransport {
     this.connectedOnce = false;
     /** Pongs received, over the life of the transport. Read by tests and the container smoke. */
     this.heartbeats = 0;
+    /**
+     * WHICH ADDRESS'S DIALS STILL COUNT. Bumped by retarget(): a dial begun
+     * before it, to the old address, may still finish, and if it were taken
+     * the box would be connected to the coordinator it just left while the
+     * relocation read that as the new one answering. So a dial that finishes
+     * under an older generation is closed and forgotten.
+     */
+    this.generation = 0;
   }
 
   /** The ws:// URL derived from the pinned origin. */
   get url() {
-    const u = new URL(this.origin);
+    return this.urlFor(this.origin);
+  }
+
+  /** The ws:// URL for `origin`. @param {string} origin */
+  urlFor(origin) {
+    const u = new URL(origin);
     u.protocol = u.protocol === 'https:' ? 'wss:' : u.protocol === 'http:' ? 'ws:' : u.protocol;
     u.pathname = '/host/connect';
     u.search = `?hostId=${encodeURIComponent(this.hostId)}`;
@@ -152,6 +166,8 @@ export class WebSocketTransport {
 
   async #dial() {
     if (this.stopped) return;
+    const generation = this.generation;
+    const origin = this.origin;
     try {
       // Prove first, then upgrade. The proof is a signature over a nonce the
       // coordinator issued seconds ago, so a captured connection contains
@@ -163,15 +179,21 @@ export class WebSocketTransport {
         // Two headers, not one string to be split: the nonce says which
         // challenge this answers, and the coordinator holds no record of having
         // issued it — the nonce authenticates itself.
-        const { nonce, proof } = await this.proof(this.origin);
+        const { nonce, proof } = await this.proof(origin);
         headers['x-fleet-nonce'] = nonce;
         headers['x-fleet-proof'] = proof;
       }
-      const ws = await this.#open(headers);
+      if (generation !== this.generation) return; // retargeted while proving; that dial is under way
+      const ws = await this.#open(headers, origin, generation);
+      if (generation !== this.generation || this.stopped) {
+        // AN OLD ADDRESS ANSWERED LATE. Not this transport's socket any more.
+        try { ws.close(1000, 'moved on'); } catch { /* already closing */ }
+        return;
+      }
       this.ws = ws;
       this.backoff = INITIAL_BACKOFF_MS;
       this.connectedOnce = true;
-      this.log.info(`fleet: connected to ${this.origin} as ${this.hostId}`);
+      this.log.info(`fleet: connected to ${origin} as ${this.hostId}`);
       // Reaching the coordinator is the proof a fresh update works. Guarded so a
       // throwing callback cannot take the transport down — a confirm that fails
       // is a trial that runs its full window, not a dead connection.
@@ -180,7 +202,8 @@ export class WebSocketTransport {
       }
       this.#startHeartbeat(ws);
     } catch (e) {
-      this.log.warn(`fleet: could not reach ${this.origin}: ${/** @type {Error} */ (e).message}`);
+      if (generation !== this.generation) return; // a dial to an address this box has left
+      this.log.warn(`fleet: could not reach ${origin}: ${/** @type {Error} */ (e).message}`);
       this.#scheduleRetry();
     }
   }
@@ -191,14 +214,16 @@ export class WebSocketTransport {
    * had.
    *
    * @param {Record<string, string>} headers
+   * @param {string} origin  the address this dial is for
+   * @param {number} generation  this.generation when the dial began
    * @returns {Promise<WebSocket>}
    */
-  #open(headers) {
+  #open(headers, origin, generation) {
     return new Promise((resolve, reject) => {
       // `headers` is Node's extension to the WebSocket constructor, and the one
       // thing this transport relies on beyond the standard: the proof rides in
       // the upgrade request, where the coordinator reads it before it accepts.
-      const ws = new WebSocket(this.url, /** @type {any} */ ({ headers }));
+      const ws = new WebSocket(this.urlFor(origin), /** @type {any} */ ({ headers }));
       // Nothing here sends bytes, but a peer might; read them as a buffer
       // rather than a Blob so the check below is one typeof.
       ws.binaryType = 'arraybuffer';
@@ -224,7 +249,7 @@ export class WebSocketTransport {
           // status and body the coordinator sent are not surfaced. Ask again
           // over HTTP for the sentence, so the journal says "revoked" rather
           // than "network error".
-          void this.#explainRefusal().then((why) => reject(new Error(why)));
+          void this.#explainRefusal(origin, generation).then((why) => reject(new Error(why)));
           return;
         }
         if (this.ws !== ws) return; // we already moved on from this socket
@@ -237,13 +262,23 @@ export class WebSocketTransport {
     });
   }
 
-  /** @returns {Promise<string>} */
-  async #explainRefusal() {
+  /**
+   * @param {string} origin  the address that refused
+   * @param {number} generation  the dial's, so a refusal from an address
+   *   this box has since left is not reported as the current one's
+   * @returns {Promise<string>}
+   */
+  async #explainRefusal(origin, generation) {
     if (!this.diagnose) return 'the coordinator did not accept the connection';
     try {
-      const reason = await this.diagnose(this.origin);
-      if (reason && this.onRefused) {
-        try { this.onRefused(reason); } catch (e) { this.log.warn(`fleet: onRefused hook threw: ${/** @type {Error} */ (e).message}`); }
+      const said = await this.diagnose(origin);
+      const reason = typeof said === 'string' ? said : (said?.reason ?? null);
+      // A REAL REFUSAL ONLY: the coordinator answered that it does not know
+      // this box, or that it was revoked. A 503, a 429, or a deploy's "come
+      // back in a moment" is a coordinator that is busy, and a box that is
+      // moving waits for its ten minutes rather than going back on one.
+      if (typeof said === 'object' && said?.refused && generation === this.generation && this.onRefused) {
+        try { this.onRefused(said.reason); } catch (e) { this.log.warn(`fleet: onRefused hook threw: ${/** @type {Error} */ (e).message}`); }
       }
       return reason ? `the coordinator refused this host: ${reason}` : 'the coordinator did not accept the connection';
     } catch (e) {
@@ -382,6 +417,7 @@ export class WebSocketTransport {
    */
   retarget(origin) {
     this.origin = origin;
+    this.generation += 1;
     this.backoff = INITIAL_BACKOFF_MS;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     this.retryTimer = null;

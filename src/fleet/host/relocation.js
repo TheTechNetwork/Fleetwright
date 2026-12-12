@@ -37,6 +37,12 @@ export const RELOCATION_FILE = 'coordinator.json';
 export const RELOCATE_CONFIRM_MS = 10 * 60_000;
 /** How long after its reply a box that took a move dials the new address. */
 export const RELOCATE_DIAL_AFTER_MS = 500;
+/**
+ * How long a box waits for the new address's minter key before refusing the
+ * move: well inside the time the coordinator waits for the reply, so a key
+ * that comes late never writes a move after the asker gave up.
+ */
+export const RELOCATE_KEY_WAIT_MS = 10_000;
 
 /** @typedef {{ from: string, to: string, at: number, confirmedAt: number|null }} Relocation */
 
@@ -108,9 +114,19 @@ export function relocationStatus(envUrl, state) {
   return `This machine uses ${used || 'no address'}. It has not been moved.`;
 }
 
-/** What `fleetwright-sidecar relocate --back` prints. @param {string} from */
-export function backText(from) {
-  return `Back to ${from}. Restart the sidecar to reconnect: sudo systemctl restart fleetwright-sidecar`;
+/** What `fleetwright-sidecar relocate --back` prints. @param {string} to  where the box now goes */
+export function backText(to) {
+  return `Back to ${to || 'no address'}. Restart the sidecar to reconnect: sudo systemctl restart fleetwright-sidecar`;
+}
+
+/**
+ * What `--back` prints when the kept move was not the address in use (the env
+ * file was edited since): it is forgotten, and nothing changes.
+ *
+ * @param {string} envUrl
+ */
+export function backUnusedText(envUrl) {
+  return `This machine uses ${envUrl || 'no address'}, which its env file names. The move it kept was not in use, and is forgotten.`;
 }
 
 /** The reply a box gives a move it takes. @param {string} to */
@@ -129,8 +145,12 @@ export function relocateCommand(dir, envUrl, args) {
   const state = readRelocation(dir);
   if (args[0] === '--back') {
     if (!state) return { code: 0, text: relocationStatus(envUrl, null) };
+    // WHERE IT ENDS UP, which is the env file's address once the move is
+    // forgotten: the move's `from` while the env file still names it, and
+    // otherwise whatever a person wrote there since.
+    const inUse = effectiveCoordinatorUrl(envUrl, state) === state.to;
     forgetRelocation(dir);
-    return { code: 0, text: backText(state.from) };
+    return { code: 0, text: inUse ? backText(envUrl) : backUnusedText(envUrl) };
   }
   if (args.length) return { code: 2, text: 'usage: fleetwright-sidecar relocate [--back]' };
   return { code: 0, text: relocationStatus(envUrl, state) };
