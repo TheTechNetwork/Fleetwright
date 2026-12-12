@@ -119,8 +119,12 @@ export const RELOCATE_WORDS = Object.freeze({
   /** @param {string} host @param {string} to */
   alreadyMoved: (host, to) => `${host} already uses ${to}.`,
   /** @param {string} host @param {number|null} speaks @param {string} to */
+  // A MACHINE THAT HAS NOT SAID which protocol it speaks is not called
+  // older (C-5), as the apps do not call it so either.
   needsProtocol: (host, speaks, to) =>
-    `${host} speaks ${Number.isInteger(speaks) ? `protocol ${speaks}` : 'an older protocol'}; moving it by itself needs ${RELOCATE_PROTOCOL}. Change its address on the machine: ${handEdit(to)}`,
+    Number.isInteger(speaks)
+      ? `${host} speaks protocol ${speaks}; moving it by itself needs ${RELOCATE_PROTOCOL}. Change its address on the machine: ${handEdit(to)}`
+      : `${host} has not said which protocol it speaks, and moving it by itself needs ${RELOCATE_PROTOCOL}. Change its address on the machine: ${handEdit(to)}`,
   notSigned: 'The minter did not sign a move for this fleet, so no machine was asked to move.',
 });
 
@@ -128,11 +132,15 @@ export const RELOCATE_WORDS = Object.freeze({
  * What the admins are told each week from two weeks before the old address
  * retires, while anything still uses it.
  *
- * @param {{ from: string, retiresAt: number }} move @param {number} machines @param {number} phones
+ * SIGN-INS, NOT PHONES: what the fleet counts is credentials, one per device
+ * that signed in, and a browser or a command line signs in as well as a
+ * phone. It says what it knows.
+ *
+ * @param {{ from: string, retiresAt: number }} move @param {number} machines @param {number} signIns
  */
-export function reminderText(move, machines, phones) {
+export function reminderText(move, machines, signIns) {
   const n = (/** @type {number} */ k, /** @type {string} */ one) => `${k} ${one}${k === 1 ? '' : 's'}`;
-  return `${new URL(move.from).host} stops answering on ${dayWords(move.retiresAt)}. ${n(machines, 'machine')} and ${n(phones, 'phone')} still use it.`;
+  return `${new URL(move.from).host} stops answering on ${dayWords(move.retiresAt)}. ${n(machines, 'machine')} and ${n(signIns, 'sign-in')} still use it.`;
 }
 
 /**
@@ -309,3 +317,11 @@ export function moveWindow(move, now) {
 
 /** A move signed with less than this left is asked for again. */
 export const MOVE_REFRESH_MS = 7 * DAY_MS;
+
+/**
+ * How long a minter that refused a move, or could not be asked, is left alone
+ * before the fleet asks again: every /api/me on the old address wants the
+ * move, and a minter that is down would otherwise be asked, and the failure
+ * logged, on each.
+ */
+export const MOVE_RETRY_MS = 60_000;
