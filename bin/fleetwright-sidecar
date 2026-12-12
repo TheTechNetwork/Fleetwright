@@ -9,6 +9,8 @@
 //                                  (pin-admin, unpin-admin, reset-admins change it)
 //   fleetwright-sidecar relocate   which address this box uses, and whether its
 //                                  fleet moved it there (--back undoes a move)
+//   fleetwright-sidecar status     which address this box uses, and whether its
+//                                  fleet was deleted
 //
 // Config comes from the environment — see src/fleet/host/config.js. This process
 // does not touch the session manager's state directly: it is an HTTP client of it.
@@ -36,7 +38,8 @@ import { sign } from '../src/fleet/crypto.js';
 import { actionsJobToken, serveRunnerBroker } from '../src/fleet/host/runner-broker.js';
 import { enrolVmOnce, vmLogin, forgetJoin, waitToBeLetIn } from '../src/fleet/host/vm-join.js';
 import { adminCommand, seedPins } from '../src/fleet/host/pinned-admins.js';
-import { relocateCommand } from '../src/fleet/host/relocation.js';
+import { relocateCommand, readRelocation, relocationStatus } from '../src/fleet/host/relocation.js';
+import { readLeft, forgetLeft, leftText } from '../src/fleet/host/left-fleet.js';
 
 // Before loadSidecarConfig, so the CLI sees exactly what the service sees.
 // systemd supplies this file with EnvironmentFile=; a shell does not, which is
@@ -60,6 +63,7 @@ else if (sub === 'enrol-actions' || sub === 'enroll-actions') await doEnrolActio
 else if (sub === 'identity') await identity();
 else if (['admins', 'pin-admin', 'unpin-admin', 'reset-admins'].includes(sub)) await admins(sub, process.argv.slice(3));
 else if (sub === 'relocate') relocate(process.argv.slice(3));
+else if (sub === 'status') status();
 else if (sub === 'help' || sub === '--help' || sub === '-h') usage();
 else await run();
 
@@ -90,6 +94,8 @@ function usage() {
   fleetwright-sidecar relocate --back
                                  forget a move and use the env file's address again,
                                  after a restart. As that account too
+  fleetwright-sidecar status     which address this box uses, and whether its fleet
+                                 was deleted (docs/sidecar.md, "When its fleet is deleted")
 
 Environment:
   FLEETWRIGHT_COORDINATOR_URL    required — the origin this sidecar pins
@@ -600,6 +606,7 @@ async function doEnrolActions(claim) {
     console.log(`enrolled ${body.hostId} at ${cfg.coordinatorUrl}`);
     console.log(`  fingerprint ${fp}`);
     console.log('  ephemeral: retired and its key revoked when this job ends');
+    forgetLeft(path.dirname(cfg.hostKeyFile));
     // THE HOST ID CAME FROM THE COORDINATOR, derived from the run. The sidecar
     // must run under that name or it will connect as somebody else — or as
     // nobody. And the sidecar is ANOTHER PROCESS: the workflow starts it on
@@ -633,6 +640,8 @@ async function doEnrol(pin) {
       code: pin,
       hostId: cfg.hostId,
       publicJwk: key.publicJwk,
+      // Enrolled again: a note that its last fleet was deleted goes (left-fleet.js).
+      stateDir: path.dirname(cfg.hostKeyFile),
     });
     console.log(`enrolled ${cfg.hostId} at ${cfg.coordinatorUrl}`);
     console.log(`  fingerprint ${fp}`);
@@ -774,6 +783,15 @@ function relocate(args) {
     console.error(`relocate: ${/** @type {Error} */ (e).message}`);
     process.exitCode = 1;
   }
+}
+
+// WHERE THIS BOX STANDS: the address it uses, and, when its fleet was
+// deleted, that and what to do (left-fleet.js). Read-only.
+function status() {
+  const dir = path.dirname(cfg.hostKeyFile);
+  console.log(relocationStatus(cfg.coordinatorEnvUrl, readRelocation(dir)));
+  const left = readLeft(dir);
+  if (left) console.log(leftText(left.at));
 }
 
 async function doctor() {
