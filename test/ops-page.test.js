@@ -21,6 +21,9 @@ import { keyId } from '../src/fleet/protocol/intent-signature.js';
 import { startIssuer } from './helpers/stub-issuer.js';
 import { deployment, OPS, DOMAIN, LEGACY } from './helpers/tenant-deployment.js';
 
+/** A value as a regular expression matches it literally, every special character escaped. */
+const re = (/** @type {string} */ s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /** @type {Awaited<ReturnType<typeof startIssuer>>} */
 let issuer;
 before(async () => { issuer = await startIssuer(); });
@@ -141,7 +144,7 @@ test('at a phone\'s width the operator sees the fleets, makes one, suspends one,
   await page.fill('#make-admin', 'koji@c.test');
   await page.click('#make-go');
   await page.waitForSelector('[data-slug="koji"]');
-  assert.match(String(await page.textContent('#make-say')), new RegExp(`koji is at https://koji\\.${DOMAIN.replace('.', '\\.')}\\. Its first admin has been sent an invitation\\.`));
+  assert.match(String(await page.textContent('#make-say')), new RegExp(`koji is at https://koji\\.${re(DOMAIN)}\\. Its first admin has been sent an invitation\\.`));
 
   // SUSPENDING ONE, which then asks for a look, and lifting it.
   await page.click('[data-slug="koji"] summary');
