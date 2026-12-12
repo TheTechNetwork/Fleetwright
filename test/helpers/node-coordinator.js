@@ -52,6 +52,7 @@ import { tasksRoute } from '../../src/fleet/coordinator/org-tasks.js';
 import { routingRoute } from '../../src/fleet/coordinator/org-routing.js';
 import { spawningRoute } from '../../src/fleet/coordinator/org-spawning.js';
 import { budgetsRoute } from '../../src/fleet/coordinator/org-budgets.js';
+import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
 import { callbackPage } from '../../src/fleet/coordinator/oauth.js';
 import { resource } from '../../src/core/resources.js';
 import { identify } from '../../src/fleet/coordinator/identity.js';
@@ -116,6 +117,9 @@ export class Coordinator {
       logger: this.log,
       // Who the first admin is, as the Worker reads it (fleet-do.js).
       firstAdmin: process.env.FLEETWRIGHT_FIRST_ADMIN || null,
+      // One fleet, so the deployment's allowlist and name, as the Worker
+      // reads them in single mode (fleet-settings.js).
+      settings: { allow: splitList(process.env.FLEETWRIGHT_AUTH_ALLOW), name: process.env.FLEETWRIGHT_NAME || null },
       intentTimeoutMs,
       // The HTTP/2 transport is handed in here rather than reached for in
       // push.js: that file also runs in a Worker, where node:http2 does not
@@ -1330,6 +1334,13 @@ export class Coordinator {
     // What members have spent and the approvals a start waits on — see the Worker's copy.
     if (p === '/api/budgets' || p.startsWith('/api/budgets/') || p === '/api/approvals' || p.startsWith('/api/approvals/')) {
       const answer = await budgetsRoute(this.core, req.method ?? 'GET', p, requesterFor(client), () => readJson(req));
+      if (answer) return json(res, answer.status, answer.body);
+    }
+
+    // Who may sign in and the fleet's name — see the Worker's copy. One
+    // fleet here, so both are read from the environment and not changed.
+    if (p === '/api/settings' || p.startsWith('/api/settings/')) {
+      const answer = await settingsRoute(this.core, req.method ?? 'GET', p, requesterFor(client), () => readJson(req));
       if (answer) return json(res, answer.status, answer.body);
     }
 

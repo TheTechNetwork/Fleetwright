@@ -1,0 +1,41 @@
+{
+  "name": "A coordinator holding several fleets, over HTTPS: the request names the fleet it is for.",
+  "transport": "https",
+  "request": {
+    "method": "POST",
+    "path": "/v1/push",
+    "headers": {
+      "authorization": "Bearer FFFFFFFFFFFFFFFFFFFFFF.SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
+      "content-type": "application/json"
+    },
+    "body": {
+      "app": "fleetwright",
+      "scope": "f1eet0id0of0twenty0x",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "apns": {
+            "headers": {
+              "apns-push-type": "alert",
+              "apns-priority": "10",
+              "apns-expiration": "1796907600",
+              "apns-collapse-id": "build-server"
+            },
+            "payload": {
+              "aps": {
+                "alert": {
+                  "title": "build-server",
+                  "body": "Finished."
+                },
+                "sound": "default"
+              },
+              "name": "build-server",
+              "sentAt": "1796904000000"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

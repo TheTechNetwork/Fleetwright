@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { verifyIdToken, isAllowed, isPrivateRelay, forgetJwks } from '../src/fleet/coordinator/oidc.js';
+import { verifyIdToken, isAllowed, isPrivateRelay, forgetJwks, CLOCK_TOLERANCE_S, SPENT_TOKEN_MEMORY_MS } from '../src/fleet/coordinator/oidc.js';
 
 const ISSUER = 'https://accounts.example.com';
 const AUDIENCE = 'fleetwright-app';
@@ -132,6 +132,37 @@ test('an expired token is refused, and the skew is small', async (t) => {
   await assert.rejects(
     () => verifyIdToken(token, { issuers: [ISSUER], audiences: [AUDIENCE] }),
     /expired/,
+  );
+});
+
+test('a token that would still verify after a used one is forgotten is refused, and one that expires inside that is taken', async (t) => {
+  // The spent-token table remembers a used token until it stops verifying
+  // or for a day, whichever is first. A token from an operator's issuer good
+  // for thirty hours was taken, forgotten at twenty-four, and could buy a
+  // second credential in the six after.
+  forgetJwks();
+  const { sign, restore } = await issuer();
+  t.after(restore);
+  const opts = { issuers: [ISSUER], audiences: [AUDIENCE] };
+  const long = await sign({ ...base, exp: Math.floor(Date.now() / 1000) + 30 * 3600 });
+  await assert.rejects(() => verifyIdToken(long, opts), /^Error: the token is good for more than a day, .*https:\/\/accounts\.example\.com has to issue those$/);
+  // Inside the window by a minute, for the time this test takes.
+  const inside = Math.floor((Date.now() + SPENT_TOKEN_MEMORY_MS) / 1000) - CLOCK_TOLERANCE_S - 60;
+  assert.equal((await verifyIdToken(await sign({ ...base, exp: inside }), opts)).expiresAt, inside * 1000);
+});
+
+test('a token with no expiry is refused, as one with no expiry and not as another application’s', async (t) => {
+  // jose checks `exp` only when there is one, and the lifetime check above
+  // compared a missing one as false: the token was taken, never expired, and
+  // could buy a second credential once the spent-token table let it go.
+  forgetJwks();
+  const { sign, restore } = await issuer();
+  t.after(restore);
+  const { exp, ...forever } = base;
+  assert.ok(exp, 'the base token lost the expiry this takes away');
+  await assert.rejects(
+    async () => verifyIdToken(await sign(forever), { issuers: [ISSUER], audiences: [AUDIENCE] }),
+    /^Error: the token says nothing about when it expires, so it would never stop working\. A token is taken only with an expiry, and its issuer has to set one$/,
   );
 });
 

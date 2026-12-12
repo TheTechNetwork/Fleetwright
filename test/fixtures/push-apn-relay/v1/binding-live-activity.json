@@ -1,0 +1,37 @@
+{
+  "name": "A Live Activity update through the binding, for one of the central coordinator's fleets.",
+  "transport": "binding",
+  "props": {
+    "sender": "fltwrt-central"
+  },
+  "request": {
+    "body": {
+      "app": "fleetwright",
+      "scope": "f1eet0id0of0twenty0x",
+      "items": [
+        {
+          "platform": "ios",
+          "token": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "apns": {
+            "headers": {
+              "apns-push-type": "liveactivity",
+              "apns-priority": "5",
+              "apns-expiration": "1796907600"
+            },
+            "payload": {
+              "aps": {
+                "timestamp": 1796904000,
+                "event": "update",
+                "content-state": {
+                  "step": 2,
+                  "of": 5,
+                  "key": "pull"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

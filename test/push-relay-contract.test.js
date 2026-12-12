@@ -76,6 +76,8 @@ const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
 const V2_NOW = 1796907660000;
 const SENDER = 'F'.repeat(22);
 const SECRET = 'S'.repeat(43);
+/** A fleet's id, as a coordinator that holds several names the fleet it sends for (CONTRACT-T §8.4). */
+const FLEET = 'f1eet0id0of0twenty0x';
 
 async function phoneKey() {
   const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
@@ -124,11 +126,12 @@ async function everyRequest() {
    * @param {string} name @param {string} about
    * @param {(p: import('../src/fleet/push.js').Pusher) => Promise<unknown>} act
    * @param {'https'|'binding'} [via]
+   * @param {string|null} [scope] the fleet sent for, on a coordinator that holds several
    */
-  const record = async (name, about, act, via = 'https') => {
+  const record = async (name, about, act, via = 'https', scope = null) => {
     const { requests, fetchImpl, binding } = capture();
     const door = via === 'binding' ? { binding } : { url: PUSH_RELAY_ORIGIN, sender: SENDER, secret: SECRET };
-    await act(relayPusher(door, { fetchImpl, now: () => NOW }));
+    await act(relayPusher(door, { fetchImpl, now: () => NOW, scope: () => scope }));
     assert.equal(requests.length, 1, `${name} made ${requests.length} requests`);
     const [r] = requests;
     out.set(name, r.transport === 'https'
@@ -154,8 +157,12 @@ async function everyRequest() {
     (p) => p.send([android(ANDROID)], { title: 'Setting up pve-2', body: 'Step 2 of 5', data: { name: 'pve-2' }, drawnByApp: true }));
   await record('mixed', 'Both kinds of phone in one request.',
     (p) => p.send([ios(IOS, true), android(ANDROID, true)], { ...asked, category: 'answer.yesno' }));
-  await record('binding-mixed', 'The same, through the Sender entrypoint of the central coordinator\'s binding.',
-    (p) => p.send([ios(IOS, true), android(ANDROID, true)], { ...asked, category: 'answer.yesno' }), 'binding');
+  await record('binding-mixed', 'The same, through the Sender entrypoint of the central coordinator\'s binding, for one of its fleets.',
+    (p) => p.send([ios(IOS, true), android(ANDROID, true)], { ...asked, category: 'answer.yesno' }), 'binding', FLEET);
+  await record('binding-live-activity', 'A Live Activity update through the binding, for one of the central coordinator\'s fleets.',
+    (p) => /** @type {any} */ (p).activity([IOS], { event: 'update', state: { step: 2, of: 5, key: 'pull' }, priority: 5 }), 'binding', FLEET);
+  await record('scoped-https', 'A coordinator holding several fleets, over HTTPS: the request names the fleet it is for.',
+    (p) => p.send([ios(IOS)], { title: 'build-server', body: 'Finished.', data: { name: 'build-server' } }), 'https', FLEET);
 
   // THE OLD ADDRESS, HANDED ON: what a coordinator from before Round A posts
   // to /relay/v1/push and /activity, as the old relay forwards it once its
@@ -242,8 +249,9 @@ test('every request sent to push-apn-relay is one contract v1 accepts, and is th
 /**
  * Every request a coordinator with no credentials of its own sends while it
  * becomes a v2 sender and then sends: the registration pair, a notification
- * and a Live Activity update, signed, the v1 sender it held forgotten, and
- * its sender forgotten when a reset replaces its key. Recorded from a fake
+ * and a Live Activity update, signed, a notification for one fleet of
+ * several, whose scope the signature covers, the v1 sender it held
+ * forgotten, and its sender forgotten when a reset replaces its key. Recorded from a fake
  * relay that answers only as the contracts allow, verifies every signature
  * with the key the coordinator registered, and the digest of the bytes that
  * arrived (helpers/fake-push-relay.js).
@@ -271,18 +279,24 @@ async function everyV2Request() {
   const ANDROID = 'fcm-registration-token:APA91b-example';
   assert.deepEqual(await pusher.send([{ token: IOS, platform: 'ios', pushKey: key }, { token: ANDROID, platform: 'android', pushKey: key }], { title: 'build-server', body: 'Allow it?', category: 'answer.yesno' }), { sent: 2, dead: [] });
   assert.deepEqual(await /** @type {any} */ (pusher).activity([IOS], { event: 'update', state: { step: 2, of: 5, key: 'pull' }, priority: 5 }), { sent: 1, dead: [] });
+  // A COORDINATOR THAT HOLDS SEVERAL FLEETS names the one it sends for, in
+  // the body, so the signature over the body's digest covers it (CONTRACT-T
+  // §16.7): the same registered sender, through the same door.
+  const scoped = pusherFromEnv(env, quietLog, { scope: () => FLEET, relayRegistrar: () => registrar });
+  assert.deepEqual(await scoped.send([{ token: IOS, platform: 'ios', pushKey: key }], { title: 'build-server', body: 'Finished.' }), { sent: 1, dead: [] });
   await relayRegistrar({ url: PUSH_RELAY_ORIGIN, invite: null, reset: '1', store, fetchImpl: relay.fetch, now, logger: quietLog }).ensureKey();
 
-  const names = ['register-begin', 'register-verify', 'forget-v1-sender', 'push-signed', 'activity-signed', 'forget-signed'];
+  const names = ['register-begin', 'register-verify', 'forget-v1-sender', 'push-signed', 'activity-signed', 'push-signed-scoped', 'forget-signed'];
   const about = [
     'Registration begun: the owner\'s invite, the key it names and the host it names.',
     'Registration finished: the challenge, the time, and the new key\'s proof over both.',
     'A v1 sender the coordinator held, forgotten once its v2 registration completes.',
     'A notification to both kinds of phone, signed over the digest of its exact bytes.',
     'A Live Activity update, signed the same way.',
+    'A notification for one fleet of a coordinator that holds several: the scope is in the body, so the signature covers it.',
     'The sender forgotten, signed with its key, before FLEETWRIGHT_PUSH_RELAY_RESET replaces the key.',
   ];
-  assert.deepEqual(relay.requests.map((r) => `${r.method} ${r.path}`), ['POST /v2/senders', 'POST /v2/senders/verify', 'DELETE /v1/senders/self', 'POST /v2/push', 'POST /v2/push', 'DELETE /v2/senders/self']);
+  assert.deepEqual(relay.requests.map((r) => `${r.method} ${r.path}`), ['POST /v2/senders', 'POST /v2/senders/verify', 'DELETE /v1/senders/self', 'POST /v2/push', 'POST /v2/push', 'POST /v2/push', 'DELETE /v2/senders/self']);
   // WHAT IS RANDOM IN EACH RUN, swapped for placeholders of the same shape,
   // as a sealed envelope is swapped for its length in `A`s.
   /** @type {[string, string][]} */

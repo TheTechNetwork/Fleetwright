@@ -3753,6 +3753,121 @@
         }
       }
     },
+    "/api/settings": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Who may sign in to the fleet, and what it is called",
+        "description": "A fleet admin only: the allowlist is a list of colleagues, like the invitations. `from` says where both are read from: `environment` on a coordinator with one fleet, where they are `FLEETWRIGHT_AUTH_ALLOW` and `FLEETWRIGHT_NAME` and are changed by whoever deploys it; `fleet` on a coordinator that holds several, where each fleet keeps its own and its admins change them here. The legacy fleet copied the environment's once, the first time it was one of several.",
+        "responses": {
+          "200": {
+            "description": "`{ settings: { allow: [\"@example.com\", \"someone@elsewhere.example\"], name, from: \"environment\" | \"fleet\" } }`"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          }
+        }
+      }
+    },
+    "/api/settings/allow": {
+      "put": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Set who may sign in to the fleet",
+        "description": "A fleet admin only, on a fleet that keeps its own (`from: fleet`). The whole list, replacing the one there: whole addresses, or `@domain` for everybody at one. The people invited, and the first or recovery admin named, may sign in whatever it says. Recorded in the fleet's activity.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "allow"
+                ],
+                "properties": {
+                  "allow": {
+                    "type": "array",
+                    "maxItems": 200,
+                    "items": {
+                      "type": "string",
+                      "maxLength": 254
+                    },
+                    "description": "Whole addresses, or `@domain`."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "the settings, as they are now"
+          },
+          "400": {
+            "description": "an entry that is neither a whole address nor `@domain`, or more than 200"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "this fleet reads `FLEETWRIGHT_AUTH_ALLOW`, which is changed where it is set"
+          }
+        }
+      }
+    },
+    "/api/settings/name": {
+      "put": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Name the fleet",
+        "description": "A fleet admin only, on a fleet that keeps its own (`from: fleet`). The name an invitation gives the fleet. Recorded in the fleet's activity.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60,
+                    "description": "Spaces and line breaks in it are one space each."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "the settings, as they are now"
+          },
+          "400": {
+            "description": "empty, or longer than 60 characters"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "this fleet reads `FLEETWRIGHT_NAME`, which is changed where it is set"
+          }
+        }
+      }
+    },
     "/api/routing": {
       "get": {
         "tags": [

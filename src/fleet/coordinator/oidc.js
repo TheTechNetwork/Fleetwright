@@ -64,6 +64,38 @@ export const DEFAULT_ACTIONS_AUDIENCE = 'fleetwright';
  */
 export const DEFAULT_ACTIONS_AUDIENCES = Object.freeze([DEFAULT_ACTIONS_AUDIENCE, 'agent-fleet']);
 
+/**
+ * How far past `exp` (and before `nbf`) a token is still taken, in seconds,
+ * for a clock on either side that is a little out. One number for every
+ * verification here, and the one spent-tokens.js keeps a spent token for
+ * beyond its `exp`: a table that forgot a token at `exp` while this still
+ * took it would let it be spent once more in that minute.
+ */
+export const CLOCK_TOLERANCE_S = 60;
+
+/**
+ * The longest a used ID token is remembered, in ms (spent-tokens.js), and so
+ * how far off a token's `exp` may be when it is taken for sign-in: that, less
+ * the minute past `exp` it still verifies. The table keeps a hash until the
+ * token stops verifying or for this long, whichever comes first, so a token
+ * that would still verify after this long could be spent again once the
+ * table had let it go. Its issuers are the operator's to set
+ * (FLEETWRIGHT_AUTH_ISSUERS), and nothing else bounds how long one of them
+ * makes a token live.
+ */
+export const SPENT_TOKEN_MEMORY_MS = 24 * 3_600_000;
+
+/**
+ * What every token verified here must carry, past what its options already
+ * ask for (the issuer, the audience). jose checks `exp` only when a token
+ * has one, and a token without one never expires: it would verify for as
+ * long as its issuer's key does, and once a used one had been forgotten
+ * (spent-tokens.js), it could be spent again. In verifyIdToken it also
+ * passed the lifetime check below, because a missing `exp` compares false
+ * with everything.
+ */
+const REQUIRED_CLAIMS = Object.freeze(['exp']);
+
 /** @type {Map<string, any>} */
 const jwks = new Map();
 /** Where each discovered issuer keeps its keys, once asked. @type {Map<string, Promise<string>>} */
@@ -174,7 +206,8 @@ export async function verifyActionsToken(token, { audiences, repositories, workf
       issuer: ACTIONS_ISSUER,
       audience: audiences,
       algorithms: ['RS256', 'ES256'],
-      clockTolerance: 60,
+      clockTolerance: CLOCK_TOLERANCE_S,
+      requiredClaims: [...REQUIRED_CLAIMS],
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));
@@ -252,7 +285,8 @@ export async function verifyRunnerJob(token, { audience }) {
       issuer: ACTIONS_ISSUER,
       audience,
       algorithms: ['RS256', 'ES256'],
-      clockTolerance: 60,
+      clockTolerance: CLOCK_TOLERANCE_S,
+      requiredClaims: [...REQUIRED_CLAIMS],
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));
@@ -308,10 +342,17 @@ export async function verifyIdToken(token, { issuers, audiences }) {
       // Named explicitly. Left open, `alg` is chosen by the token, which is
       // how algorithm confusion works.
       algorithms: ['RS256', 'ES256'],
-      clockTolerance: 60,
+      clockTolerance: CLOCK_TOLERANCE_S,
+      requiredClaims: [...REQUIRED_CLAIMS],
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));
+  }
+  // NO LONGER THAN A USED ONE IS REMEMBERED (SPENT_TOKEN_MEMORY_MS). Taken,
+  // a token good for thirty hours was forgotten by the spent-token table
+  // after twenty-four and bought a second credential in the six after.
+  if (Number(payload.exp) * 1000 + CLOCK_TOLERANCE_S * 1000 > Date.now() + SPENT_TOKEN_MEMORY_MS) {
+    throw new Error(`the token is good for more than a day, and this coordinator remembers a used one for a day at most, so it could be used twice. Sign-in takes only tokens that expire within a day, and ${issuer} has to issue those`);
   }
 
   const email = String(payload.email || '').toLowerCase();
@@ -328,8 +369,8 @@ export async function verifyIdToken(token, { issuers, audiences }) {
     name: payload.name ? String(payload.name) : null,
     issuer,
     // WHEN THE TOKEN ITSELF DIES, so the spent-token table knows how long a
-    // hash is worth keeping. jose has already required `exp` to be present
-    // and in the future; this is the same number, in milliseconds.
+    // hash is worth keeping. jose has required `exp` (REQUIRED_CLAIMS) and
+    // checked it is in the future; this is the same number, in milliseconds.
     expiresAt: Number(payload.exp) * 1000,
   };
 }
@@ -338,13 +379,18 @@ export async function verifyIdToken(token, { issuers, audiences }) {
  * jose's error codes, as something an operator can act on. Its own messages are
  * accurate and terse; these say what to do next.
  *
- * @param {{ code?: string, message?: string }} e
+ * @param {{ code?: string, message?: string, claim?: string, reason?: string }} e
  */
 function reasonFor(e) {
   switch (e.code) {
     case 'ERR_JWT_EXPIRED':
       return 'the token has expired — sign in again';
     case 'ERR_JWT_CLAIM_VALIDATION_FAILED':
+      // A MISSING EXPIRY IS NOT ANOTHER APPLICATION'S TOKEN, and saying so
+      // would send an operator to check an audience that is right.
+      if (e.claim === 'exp' && e.reason === 'missing') {
+        return 'the token says nothing about when it expires, so it would never stop working. A token is taken only with an expiry, and its issuer has to set one';
+      }
       return `this token was issued for a different application (${e.message})`;
     case 'ERR_JWS_SIGNATURE_VERIFICATION_FAILED':
       return 'the signature does not verify';
@@ -441,7 +487,8 @@ export async function verifyAppleNotification(token, { audiences }) {
       issuer,
       audience: audiences,
       algorithms: ['RS256', 'ES256'],
-      clockTolerance: 60,
+      clockTolerance: CLOCK_TOLERANCE_S,
+      requiredClaims: [...REQUIRED_CLAIMS],
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));

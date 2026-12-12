@@ -1,5 +1,5 @@
 {
-  "name": "The same, through the Sender entrypoint of the central coordinator's binding.",
+  "name": "The same, through the Sender entrypoint of the central coordinator's binding, for one of its fleets.",
   "transport": "binding",
   "props": {
     "sender": "fltwrt-central"
@@ -7,6 +7,7 @@
   "request": {
     "body": {
       "app": "fleetwright",
+      "scope": "f1eet0id0of0twenty0x",
       "items": [
         {
           "platform": "ios",

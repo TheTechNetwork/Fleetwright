@@ -13,6 +13,12 @@
 // token's hash is kept until the token itself would have expired, and a second
 // presentation is refused by name.
 //
+// "WOULD HAVE EXPIRED" IS WHEN VERIFICATION STOPS TAKING IT, which is a
+// minute after its `exp`: oidc.js allows that much for a clock that is out
+// (CLOCK_TOLERANCE_S). Kept only until `exp`, a spent token was forgotten
+// while it still verified, and could be presented once more in that minute
+// and buy a second credential, or a second operator request.
+//
 // WHAT THIS IS NOT. It is not the OIDC nonce, which binds a token to the
 // sign-in attempt that asked for it and would refuse a captured token even on
 // its FIRST presentation here. That needs both apps and the sign-in page to
@@ -24,6 +30,8 @@
 // THE HASH, NOT THE TOKEN. A token in the state file is a token in a backup,
 // and the point of this store is that a token seen once is worthless — which
 // is only true if seeing the store is not seeing the token.
+
+import { CLOCK_TOLERANCE_S, SPENT_TOKEN_MEMORY_MS } from './oidc.js';
 
 /**
  * Nothing in this table is worth more than a few kilobytes: sign-in is rate
@@ -38,8 +46,16 @@ const MAX_SPENT = 5000;
  * A ceiling on how long an entry is kept, in case a provider ever issues a
  * token with a distant `exp`: the table must not be made to remember one for
  * a year on the token's say-so.
+ *
+ * AND NOTHING THAT VERIFIES FOR LONGER IS TAKEN. Capped alone, a token
+ * whose `exp` was thirty hours away was forgotten after twenty-four and
+ * could be spent again in the six after, so oidc.js refuses at sign-in any
+ * token that would outlive this, from the same constant.
  */
-const MAX_TTL_MS = 24 * 3_600_000;
+const MAX_TTL_MS = SPENT_TOKEN_MEMORY_MS;
+
+/** How long past its `exp` a token still verifies (oidc.js), in ms. */
+const TOLERANCE_MS = CLOCK_TOLERANCE_S * 1000;
 
 export class SpentTokens {
   /** @param {{ now?: () => number }} [opts] */
@@ -58,18 +74,32 @@ export class SpentTokens {
    * @returns {Promise<boolean>}
    */
   async spend(token, expiresAt) {
+    return this.spendDigest(await tokenDigest(token), expiresAt);
+  }
+
+  /**
+   * The same, for a token already hashed with tokenDigest: synchronous, so a
+   * Durable Object can read the table, spend and write it back with nothing
+   * between to let a second request with the same token in (worker/src/
+   * tenants-do.js, the operator's tokens).
+   *
+   * @param {string} hash  tokenDigest(token)
+   * @param {number} expiresAt
+   * @returns {boolean}
+   */
+  spendDigest(hash, expiresAt) {
     this.#sweep();
-    const hash = await digest(String(token || ''));
     if (this.spent.has(hash)) return false;
     while (this.spent.size >= MAX_SPENT) {
       const oldest = this.spent.keys().next().value;
       if (oldest === undefined) break;
       this.spent.delete(oldest);
     }
-    const until = Math.min(Number(expiresAt) || this.now(), this.now() + MAX_TTL_MS);
-    // An already-expired token would not have verified, so `until` in the
-    // past means a caller passed nothing; keep it for the maximum window rather
-    // than for no time at all.
+    // Until it stops verifying: its `exp` and the tolerance oidc.js allows.
+    const until = Math.min((Number(expiresAt) || 0) + TOLERANCE_MS, this.now() + MAX_TTL_MS);
+    // A token that far past its `exp` would not have verified, so `until` in
+    // the past means a caller passed nothing; keep it for the maximum window
+    // rather than for no time at all.
     this.spent.set(hash, until > this.now() ? until : this.now() + MAX_TTL_MS);
     return true;
   }
@@ -98,8 +128,12 @@ export class SpentTokens {
   }
 }
 
-/** @param {string} s */
-async function digest(s) {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)));
+/**
+ * What the table keeps for a token: its SHA-256, in hex.
+ *
+ * @param {unknown} token
+ */
+export async function tokenDigest(token) {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(token || ''))));
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }

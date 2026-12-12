@@ -122,6 +122,16 @@ const BOUNDED = {
   // rows it stands for are one key each under `custody:`, MAX_CUSTODY_MEMBERS
   // of them, each MAX_CUSTODIANS addresses of a bounded length.
   custodyAt: 'src/fleet/coordinator/org-custody.js',
+  // Who may sign in and the fleet's name, where it keeps its own: at most
+  // MAX_ALLOW_ENTRIES entries of MAX_ALLOW_ENTRY characters and a name of
+  // MAX_FLEET_NAME, about 51 KB at the widest.
+  settings: 'src/fleet/coordinator/fleet-settings.js',
+  // One address, or nothing: a recovery admin the operator named.
+  recoveryAdmin: 'src/fleet/coordinator/operator.js',
+  // The number the operator's last action was given. One integer; the rows
+  // it numbers are one key each under `opaudit:`, MAX_OPAUDIT_ROWS of them,
+  // none older than OPAUDIT_RETENTION_MS.
+  opauditSeq: 'src/fleet/coordinator/operator.js',
   // This coordinator as a push relay sender: one row of fixed fields, a key,
   // an id and a challenge, and the last refusal's text cut to MAX_ERROR_TEXT.
   pushRelay: 'src/fleet/relay/registrar.js',
