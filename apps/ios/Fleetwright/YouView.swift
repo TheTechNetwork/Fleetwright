@@ -65,6 +65,10 @@ struct YouView: View {
     @State private var movingReply: Fleet.MovingReply?
     /// Why asking failed, said in the section's place with a way to ask again.
     @State private var movingFailed: String?
+    /// OPERATOR ACCESS, DELETION AND ORGANIZATIONS, as the coordinator said
+    /// them (OperatorAccess.swift). Asked here, because the sections draw
+    /// nothing until something applies and so cannot ask for themselves.
+    @State private var fleetOfItsOwn = FleetOfItsOwn()
 
     private var signedIn: Bool { !settings.credential.isEmpty }
     private var inDemo: Bool { Demo.isActive(settings.coordinatorURL) }
@@ -204,6 +208,12 @@ struct YouView: View {
                     }
                 }
             }
+            // A FLEET OF ITS OWN (protocol 29): operator access, its deletion
+            // and its GitHub organizations, each drawn only once the fleet
+            // says it applies (OperatorAccess.swift).
+            if signedIn && !inDemo {
+                FleetOfItsOwnSections(settings: settings, model: fleetOfItsOwn)
+            }
         }
         .fleetPage()
         .navigationTitle("You")
@@ -225,6 +235,7 @@ struct YouView: View {
         }
         .task(id: settings.credential) { await loadRunners() }
         .task(id: "\(settings.credential)|\(settings.coordinatorURL)|\(settings.showsAdmin)") { await loadMoving() }
+        .task(id: "\(settings.credential)|\(settings.coordinatorURL)|\(settings.showsAdmin)") { await fleetOfItsOwn.load(settings) }
         .task { await readPushKeyDoubt() }
         // THE COPY GOES WHERE THE PERSON KEEPS THINGS, through the system's
         // own sheet, and leaves the phone once that sheet is done with it.

@@ -206,6 +206,13 @@ struct PhoneVault {
         payload["op"] = op
         payload["at"] = Int(Date().timeIntervalSince1970 * 1000)
         payload["reply"] = reply.publicKey
+        // WHICH FLEET IT WAS MADE FOR, inside the seal, so the vault takes a
+        // change to the organization only from the fleet it was made in
+        // (src/fleet/minter/vault.js, fleetSealProblem). None where /api/me
+        // names none: a fleet that is the only one, which takes requests
+        // that name none. The same on Android and on the signing page.
+        payload.removeValue(forKey: "fleet")
+        if let id = await fleet.fleetId() { payload["fleet"] = id }
         let r = try await fleet.vault(sealed: try Seal.seal(to: pin, aad: Seal.vaultRequestAAD, payload: payload))
         guard r["ok"] as? Bool == true, let box = r["sealed"] as? [String: Any] else {
             throw Refused(code: (r["error"] as? [String: Any])?["code"] as? String,
