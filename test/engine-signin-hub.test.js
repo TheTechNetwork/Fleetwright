@@ -478,7 +478,11 @@ test('the hub itself answers on that route for whoever holds its token, tells a 
   assert.equal(sessions.engineSignins, adapter.engineSignins);
 
   // AND IT IS THE STORE A REMOVAL REACHES, on the two routes the sidecar has for one.
-  // A person removed from the fleet (forget-person.js):
+  // A person removed from the fleet (forget-person.js), with a code out that
+  // nobody approves. The stand-in's approval is one for the whole box, and
+  // left on from Debbie's it signed Eli in as soon as his code was out: on a
+  // loaded machine before he was forgotten, and nothing was waiting to stop.
+  b.set('provider-approved', false);
   const eli = { ...ELI, engine: 'codex', action: 'start' };
   assert.equal((await hub.engineSignin(eli)).state, 'waiting');
   const forgot = await hub.forgetPerson('eli@example.com');
