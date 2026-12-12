@@ -30,6 +30,8 @@ import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
 const DAY = 24 * 60 * 60_000;
 const LEGACY = 'fleet.thetech.network';
 const NEW = 'https://bbb.fltwrt.com';
+/** A literal as a pattern that matches only itself. @param {string} s */
+const re = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const TENANT_MODE = {
   FLEETWRIGHT_TENANT_DOMAIN: 'fltwrt.com',
   FLEETWRIGHT_LEGACY_HOST: LEGACY,
@@ -273,7 +275,7 @@ test('an MCP client on the old address is pointed at it to sign in, and told whe
   };
   assert.equal((await mcp('legacy', '/.well-known/oauth-protected-resource')).resource, `https://${LEGACY}/mcp`);
   assert.equal((await mcp(null, '/.well-known/oauth-protected-resource')).resource, `${NEW}/mcp`);
-  const line = new RegExp(`This fleet has moved to ${NEW.replace(/\./g, '\\.')}\\. Remove this MCP server and add ${NEW.replace(/\./g, '\\.')}/mcp; https://fleet\\.thetech\\.network stops answering on \\d{1,2} [A-Z][a-z]+ \\d{4}\\.`);
+  const line = new RegExp(`This fleet has moved to ${re(NEW)}\\. Remove this MCP server and add ${re(`${NEW}/mcp`)}; ${re(`https://${LEGACY}`)} stops answering on \\d{1,2} [A-Z][a-z]+ \\d{4}\\.`);
   const init = await mcp('legacy', '/mcp', { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} });
   assert.match(init.result.instructions, line);
   const call = await mcp('legacy', '/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'fleet_status', arguments: {} } });
