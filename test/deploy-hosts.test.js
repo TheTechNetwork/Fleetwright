@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
+import { readSettingDate } from '../src/fleet/coordinator/tenants.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const WORKFLOW = /** @type {any} */ (load(readFileSync(path.join(ROOT, '.github/workflows/worker.yml'), 'utf8')));
@@ -409,7 +410,9 @@ test('the deploy refuses FLEETWRIGHT_LEGACY_MOVED without FLEETWRIGHT_AUTH_HOST 
   assert.notEqual(typo.status, 0, typo.out);
   assert.match(typo.out, /::error::FLEETWRIGHT_LEGACY_MOVED is "next tuesday", which is not a date/);
   // Nor a day the calendar does not have, which the coordinator would not read either.
-  for (const day of ['2027-02-30', '2027-13-45']) {
+  // Each read as unset by the Worker's own reader, which the deploy runs.
+  for (const day of ['2027-02-30', '2027-13-45', '2027-01-04t24:00z']) {
+    assert.equal(readSettingDate(day), null, `${day} is read as a date by the Worker`);
     const impossible = run('Deploy', { zones: BOTH_ZONES, write: withLines(`FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"\nFLEETWRIGHT_LEGACY_MOVED = "${day}"`) });
     assert.notEqual(impossible.status, 0, impossible.out);
     assert.ok(impossible.out.includes(`::error::FLEETWRIGHT_LEGACY_MOVED is "${day}", which is not a date`), impossible.out);

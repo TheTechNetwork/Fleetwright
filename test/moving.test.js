@@ -192,11 +192,12 @@ test('after R the old address answers 410 to everything with where the fleet wen
 async function legacyObject(more = MOVED, { refuse = false } = {}) {
   const s = state();
   const minter = await generateKeyPair();
-  const asked = { minter: 0 };
+  /** `refuse` set later makes the minter refuse from then on. */
+  const asked = { minter: 0, refuse: false };
   const MINTER = {
     fetch: async (/** @type {string} */ url, /** @type {RequestInit} */ init) => {
       asked.minter += 1;
-      if (refuse) return new Response(JSON.stringify({ ok: false, error: { code: 'not_signed' } }), { status: 503 });
+      if (refuse || asked.refuse) return new Response(JSON.stringify({ ok: false, error: { code: 'not_signed' } }), { status: 503 });
       const ask = JSON.parse(String(init.body));
       const named = JSON.parse(String(/** @type {any} */ (init.headers)[FLEET_HEADER]));
       assert.equal(new URL(url).pathname, '/relocate');
@@ -265,6 +266,23 @@ test('GET /api/me on the old address carries the move the minter signed, and on 
   assert.equal(typeof there.moved.retiresAt, 'number');
   assert.equal((await ask('/api/me')).moved, undefined);
   assert.equal((await (await legacyObject(NOT_YET)).ask('/api/me', { via: 'legacy' })).moved, undefined);
+});
+
+test('a move in its last week is asked for again, and while the minter refuses the one kept is given until it ends', async (t) => {
+  const { ask, asked } = await legacyObject();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const first = (await ask('/api/me', { via: 'legacy' })).moved;
+  assert.ok(first, 'the old address did not say the fleet moved');
+  assert.equal(asked.minter, 1);
+  // Six days before it ends: due again, and the minter now refuses.
+  asked.refuse = true;
+  t.mock.timers.setTime(first.move.notAfter - 6 * DAY);
+  const late = (await ask('/api/me', { via: 'legacy' })).moved;
+  assert.equal(asked.minter, 2, 'a move in its last week was not asked for again');
+  assert.deepEqual([late?.move, late?.signature], [first.move, first.signature], 'a refused refresh dropped a move that still holds');
+  // Past its end it is not given at all: a phone would refuse it anyway.
+  t.mock.timers.setTime(first.move.notAfter + 2 * 60_000);
+  assert.equal((await ask('/api/me', { via: 'legacy' })).moved, undefined);
 });
 
 test('a minter that will not sign a move is asked once a minute, not on every /api/me', async () => {
