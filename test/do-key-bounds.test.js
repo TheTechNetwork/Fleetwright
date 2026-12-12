@@ -145,6 +145,9 @@ const BOUNDED = {
   // The organizations a fleet mints into: at most MAX_MIRRORED_ORGS names,
   // as the minter keeps at most that many (mint-owners.js).
   mintOwners: 'src/fleet/coordinator/mint-owners.js',
+  // Operator access while it is on: one grant of fixed fields, its
+  // signature and a public key (operator.js, operator-grant.js).
+  operatorGrant: 'src/fleet/coordinator/operator.js',
 };
 
 /** Every `storage.put('name', …)` in the Durable Object. */

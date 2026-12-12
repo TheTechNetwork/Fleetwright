@@ -2,13 +2,21 @@
 //
 // WHO. Whoever runs a coordinator that holds several fleets, signed in as an
 // address on FLEETWRIGHT_OPERATORS (a secret, whole addresses only). Sign-in
-// is the only way in: the ID token from Apple or Google is presented on each
-// request, verified against the deployment's issuers and audiences exactly
-// as a fleet's sign-in is (identity.js), and nothing is issued for it. There
-// is no operator token, for the reason there is no admin token (§3.9): a
-// credential that names nobody is the one that cannot be revoked from one
-// person. Each ID token is good for one request and is spent by it, so every
-// request needs a fresh sign-in (tenants-do.js, spendOperatorToken).
+// is the only way in: the ID token from Apple or Google, verified against the
+// deployment's issuers and audiences exactly as a fleet's sign-in is
+// (identity.js), and spent by that one sign-in (tenants-do.js,
+// spendOperatorToken). There is no operator token, for the reason there is no
+// admin token (§3.9): a credential that names nobody is the one that cannot
+// be revoked from one person.
+//
+// ONE SIGN-IN, THIRTY MINUTES (Eli's decision 1). `POST /ops/session` takes
+// the ID token and gives a session cookie for this host alone: HttpOnly,
+// Secure, SameSite=Strict, thirty minutes, kept in the directory by its hash.
+// Every other route takes the cookie, and asks FLEETWRIGHT_OPERATORS again on
+// every request, so an operator taken off the list is refused at their next
+// click, not at the end of the half hour. `POST /ops/logout` ends it. A
+// request that changes something and says it came from another page
+// (`origin`) is refused, beside what SameSite already refuses.
 //
 // WHAT. A fleet's life, and nothing that opens one (CONTRACT-T §4.1, §6;
 // Eli's decision 3):
@@ -18,6 +26,11 @@
 //        phones it has, and its standing: a deletion scheduled and who
 //        confirmed it, an admin asking for one, the GitHub organizations it
 //        mints into. From the directory and only from the directory
+//   POST /ops/session                          { idToken }: sign in, and the
+//        cookie; GET says who is signed in; POST /ops/logout ends it
+//   GET|POST|DELETE /ops/tenants/<slug>/api/…  the fleet itself, while its
+//        admins have turned operator access on, at the level they chose
+//        (fleet-do.js #operatorApi, operator.js OPERATOR_ROUTES)
 //   POST /ops/tenants                          { slug, firstAdmin }: make a
 //        fleet. Its object sends the first admin an invitation naming the
 //        fleet's own address, and tells the minter it exists (fleet-do.js
@@ -47,13 +60,17 @@
 import { identify } from '../../src/fleet/coordinator/identity.js';
 import { credentialFrom } from '../../src/fleet/coordinator/credential.js';
 import { FLEET_HEADER, fleetHeader, slugRefusal, canonicalOf, tenantMode } from '../../src/fleet/coordinator/tenants.js';
-import { OPERATOR_HEADER, operatorsFrom } from '../../src/fleet/coordinator/operator.js';
+import { OPERATOR_HEADER, OPERATOR_COOKIE, OPERATOR_SESSION_MS, operatorsFrom } from '../../src/fleet/coordinator/operator.js';
+import { toB64Url } from '../../src/fleet/crypto.js';
 import { askDirectory, objectOf } from './tenants-do.js';
 import { tokenDigest } from '../../src/fleet/coordinator/spent-tokens.js';
 import { limitKey, noFleet } from './limit-key.js';
 
 /** The bucket the operator's sign-ins spend: not a fleet, and never a real fleet id, which is twenty characters. */
 export const OPS_FLEET = 'ops';
+
+/** The fleet itself, through the operator's own host, while its admins allow it. */
+const INTO_FLEET = /^\/ops\/tenants\/([^/]+)(\/api\/.+)$/;
 
 /** A fleet's routes: its name, and what is asked of it. */
 const ONE_FLEET = /^\/ops\/tenants\/([^/]+)\/(recovery-admin|suspend|unsuspend|delete)$/;
@@ -69,12 +86,68 @@ const METHODS = /** @type {Record<string, string[]>} */ ({
 /** The status each of the directory's refusals to make a fleet goes back with. */
 const CREATE_STATUS = /** @type {Record<string, number>} */ ({ bad_slug: 400, bad_admin: 400, taken: 409, not_tenant_mode: 503 });
 
-/** @param {unknown} body @param {number} [status] */
-function json(body, status = 200) {
+/** @param {unknown} body @param {number} [status] @param {Record<string, string>} [extra] */
+function json(body, status = 200, extra = {}) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra },
   });
+}
+
+/**
+ * The cookie an operator's session is kept in: this host alone, never a
+ * script's, never sent from another site's page.
+ *
+ * @param {string} value @param {number} maxAgeS
+ */
+function cookie(value, maxAgeS) {
+  return `${OPERATOR_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAgeS}`;
+}
+
+/** The session id the request's cookie carries, or null. @param {Request} request */
+function sessionId(request) {
+  for (const part of String(request.headers.get('cookie') ?? '').split(';')) {
+    const [name, ...rest] = part.trim().split('=');
+    if (name === OPERATOR_COOKIE) {
+      const value = rest.join('=');
+      return /^[A-Za-z0-9_-]{43}$/.test(value) ? value : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Who is asking, by their session: a live one, for an address that is still
+ * on FLEETWRIGHT_OPERATORS now.
+ *
+ * @param {Request} request @param {any} env
+ * @returns {Promise<{ ok: true, email: string, expiresAt: number } | { ok: false, response: Response }>}
+ */
+async function session(request, env) {
+  const id = sessionId(request);
+  /** @type {any} */
+  const read = id ? await askDirectory(env, 'opsession', { op: 'read', hash: await tokenDigest(id) }) : null;
+  const s = read?.session;
+  if (!s) return { ok: false, response: json({ ok: false, error: { code: 'unauthorised' }, text: 'Sign in as an operator.' }, 401) };
+  // ASKED AGAIN EVERY TIME: an address taken off the list is no operator
+  // from that moment, whatever its session says.
+  if (!operatorsFrom(env.FLEETWRIGHT_OPERATORS).includes(s.email)) {
+    return { ok: false, response: json({ ok: false, error: { code: 'not_operator' }, text: 'That address is not an operator of this coordinator.' }, 403) };
+  }
+  return { ok: true, email: s.email, expiresAt: s.expiresAt };
+}
+
+/**
+ * A request that changes something from a page that is not the operator's
+ * own: refused. SameSite=Strict keeps the cookie off it already; this is the
+ * second lock on the same door.
+ *
+ * @param {Request} request @param {{ domain: string }} mode
+ */
+function fromElsewhere(request, mode) {
+  if (request.method === 'GET' || request.method === 'HEAD') return false;
+  const origin = request.headers.get('origin');
+  return origin !== null && origin !== `https://ops.${mode.domain}`;
 }
 
 /**
@@ -91,11 +164,11 @@ export function isOpsHost(request, mode) {
 /**
  * Who is asking, if it is an operator.
  *
- * @param {Request} request @param {any} env
+ * @param {Request} request @param {any} env @param {string|null} [given] the ID token, from the body
  * @returns {Promise<{ ok: true, email: string } | { ok: false, response: Response }>}
  */
-async function operator(request, env) {
-  const idToken = credentialFrom(request.headers.get('authorization'), null);
+async function operator(request, env, given = null) {
+  const idToken = given || credentialFrom(request.headers.get('authorization'), null);
   if (!idToken) return { ok: false, response: json({ ok: false, error: { code: 'unauthorised' }, text: 'Sign in as an operator.' }, 401) };
   // Ten a minute from one address, like a fleet's sign-in: each one is a
   // key-set fetch and a signature verification for whoever asks.
@@ -146,14 +219,56 @@ async function operator(request, env) {
  * @returns {Promise<Response>}
  */
 export async function answerOps(request, env) {
-  const { pathname } = new URL(request.url);
+  const url = new URL(request.url);
+  const { pathname } = url;
+  const mode = /** @type {NonNullable<ReturnType<typeof tenantMode>>} */ (tenantMode(env));
   const one = ONE_FLEET.exec(pathname);
+  const into = INTO_FLEET.exec(pathname);
   const listing = pathname === '/ops/tenants';
-  const routed = listing ? ['GET', 'POST'].includes(request.method) : Boolean(one && METHODS[one[2]].includes(request.method));
+  const signing = pathname === '/ops/session' && ['GET', 'POST'].includes(request.method);
+  const leaving = pathname === '/ops/logout' && request.method === 'POST';
+  const routed = signing || leaving
+    || (listing ? ['GET', 'POST'].includes(request.method)
+      : into ? ['GET', 'POST', 'DELETE'].includes(request.method)
+        : Boolean(one && METHODS[one[2]].includes(request.method)));
   if (!routed) return noFleet(request, env);
+  if (fromElsewhere(request, mode)) return json({ ok: false, error: { code: 'not_here' }, text: 'Operator actions are taken from the operator’s own page.' }, 403);
 
-  const who = await operator(request, env);
+  // SIGNING IN: one ID token for a half-hour session on this host.
+  if (signing && request.method === 'POST') {
+    /** @type {any} */
+    const asked = await request.json().catch(() => ({}));
+    const who = await operator(request, env, typeof asked?.idToken === 'string' ? asked.idToken : null);
+    if (who.ok === false) return who.response;
+    const id = toB64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const expiresAt = Date.now() + OPERATOR_SESSION_MS;
+    await askDirectory(env, 'opsession', { op: 'make', hash: await tokenDigest(id), email: who.email, expiresAt });
+    return json({ ok: true, email: who.email, expiresAt }, 200, { 'set-cookie': cookie(id, OPERATOR_SESSION_MS / 1000) });
+  }
+  if (leaving) {
+    const id = sessionId(request);
+    if (id) await askDirectory(env, 'opsession', { op: 'end', hash: await tokenDigest(id) });
+    return json({ ok: true }, 200, { 'set-cookie': cookie('', 0) });
+  }
+
+  const who = await session(request, env);
   if (who.ok === false) return who.response;
+  if (signing) return json({ ok: true, email: who.email, expiresAt: who.expiresAt });
+
+  if (into) {
+    let slug;
+    try {
+      slug = decodeURIComponent(into[1]);
+    } catch {
+      return json({ ok: false, error: { code: 'unknown' }, text: 'That is not the name of a fleet.' }, 404);
+    }
+    const row = slugRefusal(slug) ? null : (await askDirectory(env, 'get', { slug }))?.row;
+    if (!row || row.status === 'deleted') return json({ ok: false, error: { code: 'unknown' }, text: `There is no fleet "${slug}".` }, 404);
+    // THE FLEET'S OWN OBJECT DECIDES, on its stored grant, every time
+    // (fleet-do.js #operatorApi): nothing here is cached about whether
+    // operator access is on.
+    return toFleet(env, row, request.method, `${into[2]}${url.search}`, who.email, request.method === 'GET' ? null : await request.text());
+  }
 
   if (listing && request.method === 'GET') {
     const { tenants } = await askDirectory(env, 'list', {});

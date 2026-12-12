@@ -3348,6 +3348,88 @@ const OPENAPI = JSON.stringify({
         }
       }
     },
+    "/api/operator": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Whether the operator may look at, or fix, this fleet now",
+        "description": "Any member. On a coordinator that holds several fleets: `{ ok, applies: true, on: false }`, or `{ ok, applies: true, on: true, level, from, until, grantedBy }` while an admin's grant runs (`level` is `look` or `fix`). On a coordinator with one fleet there is no operator: `{ ok, applies: false }`. A phone that cannot reach this, or gets an error, says it cannot tell and never \"off\" (docs/tenancy.md, \"Operator access\"). `admin` says whether the caller may turn it on or off.",
+        "responses": {
+          "200": {
+            "description": "the state"
+          },
+          "401": {
+            "description": "no credential"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Turn operator access on, with a grant the admin's phone signed",
+        "description": "A fleet admin, `{ grant, sig, kid, key }`: `grant` is `{ v: 1, fleet, level, from, until, by, nonce }`, signed under `agent-fleet/v1/operator-grant` with the phone's device signing key (`key`, a public P-256 JWK, whose id is `kid`). `fleet` is this fleet's id, `by` the admin, `from` within five minutes of now, and `until - from` one hour, one day or one week. The grant and its signature are kept as evidence; what lets the operator in is `until`, compared on every operator request. A new grant replaces the old one. 400 `bad_grant` (\"That grant is not one this fleet can keep.\"), 403 `not_admin`, 409 `no_operator` on a coordinator with one fleet.",
+        "responses": {
+          "200": {
+            "description": "the state, on"
+          },
+          "400": {
+            "description": "not a grant this fleet can keep"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "no operator"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Turn operator access off now",
+        "description": "Any fleet admin, at any time; it is off on the operator's next request. The admins are told.",
+        "responses": {
+          "200": {
+            "description": "the state, off"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "no operator"
+          }
+        }
+      }
+    },
+    "/api/operator/audit": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "What the operator did to this fleet",
+        "description": "A fleet admin, or the operator while access is on at Look or above. Newest first: `?before=<seq>&limit=<1-100>`. Each row is `{ seq, at, operator, level, route, target, result }`: every operator request, allowed or refused, with the level of the grant it was made under, and the grants, revokes and expiries (`operator` null). Kept 400 days, or the last 5,000 rows.",
+        "responses": {
+          "200": {
+            "description": "`{ ok, rows, more }`"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          }
+        }
+      }
+    },
     "/api/clients": {
       "get": {
         "tags": [

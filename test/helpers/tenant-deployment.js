@@ -126,5 +126,17 @@ export async function deployment(issuer, more = {}) {
     const r = await call(host, '/api/session', { method: 'POST', body: { idToken: await issuer.token(email, AUDIENCE) } });
     return { ...r, token: r.body?.token ?? '' };
   };
-  return { env, directory, objects, object, yumi, mail, pushed, call, signIn, YUMI: `yumi.${DOMAIN}` };
+  /**
+   * An operator signed in on `ops.`, as the operator's page signs in: one ID
+   * token for a session cookie (ops.js). The headers that carry it.
+   *
+   * @param {string} [email]
+   */
+  const asOperator = async (email = 'op@ops.test') => {
+    const r = await call(OPS, '/ops/session', { method: 'POST', body: { idToken: await issuer.token(email, AUDIENCE) } });
+    const set = String(r.headers.get('set-cookie') ?? '');
+    if (r.status !== 200 || !set) return { cookie: '' };
+    return { cookie: set.split(';')[0] };
+  };
+  return { env, directory, objects, object, yumi, mail, pushed, call, signIn, asOperator, YUMI: `yumi.${DOMAIN}` };
 }

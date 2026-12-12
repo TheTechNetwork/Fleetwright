@@ -1,0 +1,240 @@
+// Operator access: off by default, turned on by a fleet's admin for an hour,
+// a day or a week at Look or Look and fix, and checked inside the fleet's
+// object on every operator request (CONTRACT-T §4; protocol 29; Eli's
+// decision 1 for the operator's session).
+//
+// Through the Worker's front door (test/helpers/tenant-deployment.js): the
+// operator signs in on `ops.` for a session cookie, and reaches a fleet only
+// through `ops.<domain>/ops/tenants/<slug>/api/…`. The admin's grant is
+// signed with a device key made here, over the bytes the phones sign
+// (src/fleet/protocol/operator-grant.js).
+
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+import { Fleet } from '../worker/src/fleet-do.js';
+import { generateKeyPair, sign } from '../src/fleet/crypto.js';
+import { grantInput } from '../src/fleet/protocol/operator-grant.js';
+import { keyId } from '../src/fleet/protocol/intent-signature.js';
+import { OPERATOR_ROUTES, OPERATOR_VERBS, OPERATOR_SESSION_MS, operatorRoute, operatorView } from '../src/fleet/coordinator/operator.js';
+import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
+import { startIssuer } from './helpers/stub-issuer.js';
+import { deployment as deploymentOf, state, settle, AUDIENCE, LEGACY, OPS, DOMAIN } from './helpers/tenant-deployment.js';
+
+/** @type {Awaited<ReturnType<typeof startIssuer>>} */
+let issuer;
+before(async () => { issuer = await startIssuer(); });
+after(() => issuer.close());
+
+const SPEC = JSON.parse(readFileSync(new URL('../openapi.json', import.meta.url), 'utf8'));
+const HOUR = 3_600_000;
+
+/** A device key, and a grant it signs for `fleet` by `by`, as a phone makes one. */
+async function device() {
+  const pair = await generateKeyPair();
+  const key = { kty: 'EC', crv: 'P-256', x: pair.publicJwk.x, y: pair.publicJwk.y };
+  const kid = await keyId(key);
+  /** @param {{ fleet: string, by: string, level?: 'look'|'fix', from?: number, length?: number }} o */
+  const grant = async ({ fleet, by, level = 'look', from = Date.now(), length = HOUR }) => {
+    const g = { v: 1, fleet, level, from, until: from + length, by, nonce: crypto.randomUUID().replace(/-/g, '') };
+    return { grant: g, sig: await sign(pair.privateJwk, grantInput(/** @type {any} */ (g))), kid, key };
+  };
+  return { grant };
+}
+
+async function setUp() {
+  const d = await deploymentOf(issuer);
+  const yumi = await d.signIn(d.YUMI, 'yumi@b.test');
+  await d.call(d.YUMI, '/api/settings/allow', { method: 'PUT', token: yumi.token, body: { allow: ['@b.test'] } });
+  const mo = await d.signIn(d.YUMI, 'mo@b.test');
+  await d.call(d.YUMI, '/api/devices', { method: 'POST', token: yumi.token, body: { platform: 'ios', token: 'f6'.repeat(32) } });
+  const phone = await device();
+  const op = await d.asOperator();
+  /** The fleet through the operator's host. @param {string} path @param {{ method?: string, body?: unknown }} [o] */
+  const asOp = (path, o = {}) => d.call(OPS, `/ops/tenants/yumi${path}`, { ...o, headers: op });
+  /** @param {'look'|'fix'} level @param {Record<string, any>} [over] */
+  const turnOn = async (level, over = {}) => d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await phone.grant({ fleet: d.yumi.id, by: 'yumi@b.test', level, ...over }) });
+  return { d, yumi, mo, phone, op, asOp, turnOn };
+}
+
+/** The pushes the admins' phones were sent. @param {any[]} pushed */
+const told = (pushed) => pushed.flatMap((p) => p.items.map((/** @type {any} */ i) => i.apns?.payload?.aps?.alert?.body ?? ''));
+
+test('off by default: every member sees that, and the operator reaches nothing, each try written down', async () => {
+  const { d, mo, asOp } = await setUp();
+  assert.deepEqual((await d.call(d.YUMI, '/api/operator', { token: mo.token })).body, { ok: true, applies: true, on: false, admin: false });
+  const r = await asOp('/api/hosts');
+  assert.deepEqual([r.status, r.body.error.code, r.body.text], [403, 'operator_access_off', 'This fleet has not turned operator access on.']);
+  const { s } = await d.object(d.yumi.doName);
+  const rows = [...s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => [v.operator, v.level, v.route, v.result]);
+  assert.deepEqual(rows, [['op@ops.test', null, 'GET /api/hosts', 'operator_access_off']]);
+});
+
+test('isolation 9: at Look the operator reads and changes nothing; at Look and fix stops a session; and after `until` nothing at all', async (t) => {
+  const { d, yumi, mo, asOp, turnOn } = await setUp();
+  const { f } = await d.object(d.yumi.doName);
+  // A member's session on a box, with what it says.
+  f.core.registry.connect('pi', () => {});
+  f.core.registry.recordHealth('pi', { protocol: 29, sessions: [{ name: 'mo-job', status: 'running', createdBy: 'fleet:mo@b.test', title: 'Fix the payroll bug', prompt: 'Paste the secret key here', rcUrl: 'https://claude.ai/code/session_x' }] });
+  /** @type {any[]} */
+  const sent = [];
+  f.core.send = async (/** @type {any} */ host, /** @type {any} */ spec) => (sent.push({ host: host.hostId, ...spec }), { ok: true, text: 'stopped' });
+
+  // A member cannot turn it on; a grant for another fleet or not signed is no grant.
+  assert.deepEqual([(await d.call(d.YUMI, '/api/operator', { method: 'POST', token: mo.token, body: {} })).body.error.code], ['not_admin']);
+  const wrong = await turnOn('look', { fleet: 'b7n2c9d4f1g6h3j8k5mq' });
+  assert.deepEqual([wrong.status, wrong.body.error.code, wrong.body.text], [400, 'bad_grant', 'That grant is not one this fleet can keep.']);
+
+  const on = await turnOn('look');
+  assert.equal(on.status, 200, JSON.stringify(on.body));
+  assert.deepEqual([on.body.on, on.body.level, on.body.grantedBy], [true, 'look', 'yumi@b.test']);
+  assert.match(told(d.pushed).join('\n'), /yumi@b\.test turned operator access on: Look, until /);
+  const seen = await d.call(d.YUMI, '/api/operator', { token: mo.token });
+  assert.deepEqual([seen.body.on, seen.body.level, seen.body.admin], [true, 'look', false]);
+
+  // LOOK: the machines and the session list, without what a session says.
+  const hosts = await asOp('/api/hosts');
+  assert.equal(hosts.status, 200, JSON.stringify(hosts.body));
+  const text = JSON.stringify(hosts.body);
+  assert.ok(text.includes('mo-job'));
+  for (const said of ['Fix the payroll bug', 'Paste the secret key', 'claude.ai/code']) assert.ok(!text.includes(said), `Look showed ${said}`);
+  for (const path of ['/api/events', '/api/members', '/api/budgets', '/api/approvals', '/api/tasks', '/api/hosts/enrolled', '/api/operator/audit']) {
+    assert.equal((await asOp(path)).status, 200, path);
+  }
+  assert.match(told(d.pushed).join('\n'), /The operator \(op@ops\.test\) used operator access for the first time/);
+  // …and nothing that changes anything, nor anything a session holds.
+  const stop = await asOp('/api/intent', { method: 'POST', body: { verb: 'stop', params: { name: 'mo-job' } } });
+  assert.deepEqual([stop.status, stop.body.error.code, stop.body.text], [403, 'operator_access_level', 'That needs Look and fix, and this fleet allowed Look.']);
+  for (const [path, method] of [['/api/tenant/export', 'GET'], ['/api/settings', 'GET'], ['/api/clients', 'GET'], ['/api/operator', 'DELETE'], ['/api/members/import', 'POST'], ['/api/vault', 'POST'], ['/api/members/x', 'DELETE']]) {
+    const r = await asOp(path, { method, ...(method === 'GET' ? {} : { body: {} }) });
+    assert.deepEqual([r.status, r.body.error.code], [403, 'not_for_operator'], `${method} ${path}`);
+  }
+  assert.deepEqual(sent, []);
+
+  // LOOK AND FIX: a stop reaches the box, as the operator and nobody else.
+  assert.equal((await turnOn('fix')).body.level, 'fix');
+  const stopped = await asOp('/api/intent', { method: 'POST', body: { verb: 'stop', params: { name: 'mo-job' } } });
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.body));
+  assert.deepEqual(sent.map((x) => [x.host, x.verb, x.actor]), [['pi', 'stop', 'operator:op@ops.test']]);
+  // Never start, read, or anything that moves a credential.
+  for (const verb of ['start', 'peek', 'logs', 'readfile', 'link', 'secrets']) {
+    const r = await asOp('/api/intent', { method: 'POST', body: { verb, params: { name: 'mo-job' } } });
+    assert.deepEqual([r.status, r.body.error.code], [403, 'not_for_operator'], verb);
+  }
+  assert.equal(sent.length, 1);
+
+  // AFTER `until`, nothing, with no alarm needed.
+  const real = Date.now;
+  Date.now = () => real() + 2 * HOUR;
+  t.after(() => { Date.now = real; });
+  const late = await f.fetch(new Request(`https://yumi.${DOMAIN}/api/hosts`, {
+    headers: { [FLEET_HEADER]: JSON.stringify({ id: d.yumi.id, slug: 'yumi', origin: `https://yumi.${DOMAIN}`, firstAdmin: 'yumi@b.test' }), 'x-fleetwright-operator': JSON.stringify({ email: 'op@ops.test' }) },
+  }));
+  assert.equal(late.status, 403);
+  assert.equal((/** @type {any} */ (await late.json())).error.code, 'operator_access_off');
+  // The alarm writes down that it ran out, and tells the admins.
+  await f.alarm();
+  assert.match(told(d.pushed).join('\n'), /Operator access ended: the Look and fix access yumi@b\.test turned on ran out\./);
+  Date.now = real;
+
+  // EVERY REQUEST IS A ROW, with its level, readable by the admins and by
+  // nobody else in the fleet.
+  const audit = await d.call(d.YUMI, '/api/operator/audit?limit=100', { token: yumi.token });
+  assert.equal(audit.status, 200);
+  const rows = audit.body.rows;
+  assert.ok(rows.length >= 15, String(rows.length));
+  assert.deepEqual(rows.map((/** @type {any} */ r) => r.seq), [...rows.map((/** @type {any} */ r) => r.seq)].sort((a, b) => b - a), 'not newest first');
+  assert.ok(rows.some((/** @type {any} */ r) => r.route === 'GET /api/hosts' && r.level === 'look' && r.result === 'ok'));
+  assert.ok(rows.some((/** @type {any} */ r) => r.route === 'POST /api/intent' && r.level === 'fix' && r.result === 'ok'));
+  assert.ok(rows.some((/** @type {any} */ r) => r.route === 'expired' && r.operator === null));
+  const page = await d.call(d.YUMI, `/api/operator/audit?limit=2&before=${rows[0].seq}`, { token: yumi.token });
+  assert.deepEqual([page.body.rows.length, page.body.more, page.body.rows[0].seq], [2, true, rows[1].seq]);
+  assert.equal((await d.call(d.YUMI, '/api/operator/audit', { token: mo.token })).status, 403);
+});
+
+test('an admin turns it off early and it is off on the next request; the legacy fleet and single mode say what applies', async () => {
+  const { d, yumi, asOp, turnOn } = await setUp();
+  await turnOn('look');
+  assert.equal((await asOp('/api/hosts')).status, 200);
+  const off = await d.call(d.YUMI, '/api/operator', { method: 'DELETE', token: yumi.token });
+  assert.deepEqual([off.body.on], [false]);
+  assert.equal((await asOp('/api/hosts')).body.error.code, 'operator_access_off');
+  assert.match(told(d.pushed).join('\n'), /yumi@b\.test turned operator access off\./);
+  // The operator's list shows a fleet's access while it is on, and nothing of whose.
+  await turnOn('fix');
+  const listed = (await d.call(OPS, '/ops/tenants', { headers: await d.asOperator() })).body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi');
+  assert.deepEqual([listed.access.level, typeof listed.access.until], ['fix', 'number']);
+
+  // Single mode: no operator, and it says so rather than "off".
+  const s = state();
+  const f = new Fleet(/** @type {any} */ (s), /** @type {any} */ ({ FLEETWRIGHT_FIRST_ADMIN: 'solo@example.com' }));
+  await settle();
+  const admin = /** @type {any} */ (await f.core.issueClient({ email: 'solo@example.com', name: 'Solo' }, 'phone')).token;
+  const ask = async (/** @type {string} */ method) => /** @type {any} */ (await (await f.fetch(new Request('https://fleet.example/api/operator', { method, headers: { authorization: `Bearer ${admin}`, 'content-type': 'application/json' }, body: method === 'GET' ? undefined : '{}' }))).json());
+  assert.deepEqual(await ask('GET'), { ok: true, applies: false });
+  assert.deepEqual([(await ask('POST')).error.code, (await ask('POST')).text], ['no_operator', 'This fleet runs on a coordinator of its own, so it has no operator.']);
+  assert.equal(s.rows.has('operatorGrant'), false);
+});
+
+test('the operator’s session: thirty minutes, a cookie only `ops.` reads, refused once the address leaves the list, and ended by logging out', async (t) => {
+  const d = await deploymentOf(issuer);
+  const signed = await d.call(OPS, '/ops/session', { method: 'POST', body: { idToken: await issuer.token('op@ops.test', AUDIENCE) } });
+  assert.equal(signed.status, 200);
+  const set = String(signed.headers.get('set-cookie'));
+  assert.match(set, /^fw_ops=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=1800$/);
+  assert.equal(OPERATOR_SESSION_MS, 30 * 60_000);
+  const op = { cookie: set.split(';')[0] };
+  assert.equal((await d.call(OPS, '/ops/session', { headers: op })).body.email, 'op@ops.test');
+  assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 200);
+  // A page elsewhere cannot use it, whatever the browser sends.
+  const elsewhere = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: { ...op, origin: 'https://evil.example' }, body: { slug: 'evil', firstAdmin: 'e@evil.example' } });
+  assert.deepEqual([elsewhere.status, elsewhere.body.error.code], [403, 'not_here']);
+
+  // Taken off the list mid-session: refused at the next request.
+  d.env.FLEETWRIGHT_OPERATORS = 'other@ops.test';
+  assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 403);
+  d.env.FLEETWRIGHT_OPERATORS = 'op@ops.test';
+  assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 200);
+  // Thirty minutes on, over.
+  const real = Date.now;
+  Date.now = () => real() + OPERATOR_SESSION_MS + 1;
+  t.after(() => { Date.now = real; });
+  assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 401);
+  Date.now = real;
+  // Logged out, over.
+  assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 200);
+  const out = await d.call(OPS, '/ops/logout', { method: 'POST', headers: op });
+  assert.match(String(out.headers.get('set-cookie')), /^fw_ops=; .*Max-Age=0$/);
+  assert.equal((await d.call(OPS, '/ops/tenants', { headers: op })).status, 401);
+  // ISOLATION 9: the old admin token's value, still set, opens nothing on
+  // `ops.` or on any fleet's address.
+  d.env.FLEETWRIGHT_API_TOKEN = 'the-old-shared-admin-token';
+  for (const host of [OPS, LEGACY, d.YUMI]) {
+    for (const path of ['/ops/tenants', '/api/hosts', '/ops/tenants/yumi/api/hosts']) {
+      const r = await d.call(host, path, { token: 'the-old-shared-admin-token' });
+      assert.ok([401, 404].includes(r.status), `${host}${path} answered ${r.status}`);
+    }
+  }
+});
+
+test('the table: every route the operator reaches is a real one, and none of what a session holds, a credential, the fleet\'s settings or operator access itself is among them', () => {
+  /** @type {Set<string>} */
+  const documented = new Set();
+  for (const [path, item] of Object.entries(SPEC.paths)) for (const method of Object.keys(/** @type {any} */ (item))) documented.add(`${method.toUpperCase()} ${path}`);
+  const every = [...OPERATOR_ROUTES.look, ...OPERATOR_ROUTES.fix];
+  assert.deepEqual(every.filter((r) => !documented.has(r)), [], 'an operator route is not in openapi.json');
+  const never = /\/(logs|peek|files|readfile|browse|vault|secrets|export|settings|clients|delegations|runner-tokens|claude-login|github|linked-repos|xoconsole|tenant)\b/;
+  assert.deepEqual(every.filter((r) => never.test(r)), [], 'an operator route reaches what it never may');
+  assert.deepEqual(every.filter((r) => /\/api\/operator/.test(r) && !r.startsWith('GET ')), [], 'the operator can change operator access');
+  assert.deepEqual(every.filter((r) => /\/api\/members/.test(r) && !r.startsWith('GET ')), [], 'the operator can change a member');
+  // The verbs carried at Look and fix: stopping and maintenance, nothing that starts, reads or moves a credential.
+  assert.deepEqual([...OPERATOR_VERBS].sort(), ['reboot', 'stop', 'update', 'updates', 'upgrade']);
+  // A path is matched whole, by its own segments.
+  assert.deepEqual(operatorRoute('DELETE', '/api/hosts/pi')?.params, { hostId: 'pi' });
+  assert.equal(operatorRoute('DELETE', '/api/hosts/pi/extra'), null);
+  assert.equal(operatorRoute('GET', '/api/hostsx'), null);
+  // A session keeps only its name and state.
+  const view = operatorView({ hosts: [{ hostId: 'pi', health: { browse: { web: true }, sessions: [{ name: 'a', status: 'running', title: 't', prompt: 'p', rcUrl: 'u', somethingNew: 1 }] } }] });
+  assert.deepEqual(view.hosts[0].health, { sessions: [{ name: 'a', status: 'running' }] });
+});

@@ -272,16 +272,16 @@ test('the operator: signed in on ops, sees fleets by counts and times only, and 
   const OPS = `ops.${DOMAIN}`;
   const eli = await d.signIn(LEGACY, 'eli@a.test');
   await d.call(LEGACY, '/api/hosts', { token: eli.token });
-  // A fresh sign-in for each request: one is good for one (ops.js).
-  const op = () => issuer.token('op@ops.test', AUDIENCE);
+  // One sign-in, for a half-hour session on `ops.` (ops.js, decision 1).
+  const op = await d.asOperator();
 
-  const listed = await d.call(OPS, '/ops/tenants', { token: await op() });
+  const listed = await d.call(OPS, '/ops/tenants', { headers: op });
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
   assert.deepEqual(listed.body.tenants.map((/** @type {any} */ t) => t.slug), ['bbb', 'yumi']);
   for (const t of listed.body.tenants) {
     // §4.1's counts and times, and each fleet's standing (decisions 3 and
     // 4): a deletion scheduled, a deletion asked for, its organizations.
-    assert.deepEqual(Object.keys(t).sort(), ['createdAt', 'deleting', 'deletionRequested', 'devices', 'hosts', 'lastActivity', 'owners', 'slug', 'status'], 'the list says more than §4.1 allows');
+    assert.deepEqual(Object.keys(t).sort(), ['access', 'createdAt', 'deleting', 'deletionRequested', 'devices', 'hosts', 'lastActivity', 'owners', 'slug', 'status'], 'the list says more than §4.1 allows');
   }
   const bbb = listed.body.tenants.find((/** @type {any} */ t) => t.slug === 'bbb');
   assert.equal(bbb.hosts, 0);
@@ -295,21 +295,25 @@ test('the operator: signed in on ops, sees fleets by counts and times only, and 
   for (const secret of ['eli@a.test', d.yumi.id, 'yumi@b.test', d.yumi.doName]) assert.ok(!text.includes(secret), `the list names ${secret}`);
 
   // Nobody else is an operator: not a fleet's admin, not an address under a
-  // domain written on the list, and not somebody with no sign-in.
+  // domain written on the list, and not somebody with no sign-in. An ID token
+  // on the request is no session either.
   for (const who of ['eli@a.test', 'someone@everyone.test']) {
-    const r = await d.call(OPS, '/ops/tenants', { token: await issuer.token(who, AUDIENCE) });
+    const r = await d.call(OPS, '/ops/session', { method: 'POST', body: { idToken: await issuer.token(who, AUDIENCE) } });
     assert.equal(r.status, 403, who);
     assert.equal(r.body.error.code, 'not_operator');
+    assert.equal(r.headers.get('set-cookie'), null, `${who} was given a session`);
   }
   assert.equal((await d.call(OPS, '/ops/tenants')).status, 401);
+  assert.equal((await d.call(OPS, '/ops/tenants', { token: await issuer.token('op@ops.test', AUDIENCE) })).status, 401);
   assert.equal((await d.call(OPS, '/api/hosts', { token: eli.token })).status, 404, 'the operator\'s host answered a fleet\'s route');
 
   // On a fleet's address the operator's paths are not found, whoever asks,
   // and the operator's sign-in opens nothing of the fleet's.
   for (const host of [LEGACY, d.YUMI, `bbb.${DOMAIN}`]) {
-    assert.equal((await d.call(host, '/ops/tenants', { token: await op() })).status, 404, host);
-    assert.equal((await d.call(host, '/ops/tenants/yumi/recovery-admin', { method: 'POST', token: await op(), body: { email: 'x@b.test' } })).status, 404, host);
-    assert.equal((await d.call(host, '/api/hosts', { token: await op() })).status, 401, host);
+    assert.equal((await d.call(host, '/ops/tenants', { headers: op })).status, 404, host);
+    assert.equal((await d.call(host, '/ops/tenants/yumi/recovery-admin', { method: 'POST', headers: op, body: { email: 'x@b.test' } })).status, 404, host);
+    assert.equal((await d.call(host, '/api/hosts', { headers: op })).status, 401, host);
+    assert.equal((await d.call(host, '/ops/session', { headers: op })).status, 404, host);
   }
 });
 
@@ -321,12 +325,12 @@ test('a recovery admin named by the operator is recorded in the fleet and told t
   await yumi.f.core.registerDevice({ platform: 'ios', token: 'c3'.repeat(32) });
 
   // Not an operator: refused, and nothing written into the fleet.
-  const refused = await d.call(OPS, '/ops/tenants/yumi/recovery-admin', { method: 'POST', token: await issuer.token('yumi@b.test', AUDIENCE), body: { email: 'rescue@b.test' } });
-  assert.equal(refused.status, 403);
+  const refused = await d.call(OPS, '/ops/tenants/yumi/recovery-admin', { method: 'POST', headers: await d.asOperator('yumi@b.test'), body: { email: 'rescue@b.test' } });
+  assert.equal(refused.status, 401);
   assert.equal([...yumi.s.rows.keys()].some((k) => k.startsWith('opaudit:')), false);
 
-  const op = await issuer.token('op@ops.test', AUDIENCE);
-  const named = await d.call(OPS, '/ops/tenants/yumi/recovery-admin', { method: 'POST', token: op, body: { email: 'Rescue@B.test' } });
+  const op = await d.asOperator();
+  const named = await d.call(OPS, '/ops/tenants/yumi/recovery-admin', { method: 'POST', headers: op, body: { email: 'Rescue@B.test' } });
   assert.equal(named.status, 200, JSON.stringify(named.body));
   const rows = [...yumi.s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => v);
   assert.equal(rows.length, 1);
@@ -366,10 +370,10 @@ test('a recovery admin named by the operator is recorded in the fleet and told t
   assert.equal((await d.signIn(d.YUMI, 'rescue@b.test')).status, 403, 'a used recovery admin can still sign in after the admins took them off the list');
 
   // A fleet that does not exist is not found.
-  assert.equal((await d.call(OPS, '/ops/tenants/nobody/recovery-admin', { method: 'POST', token: await issuer.token('op@ops.test', AUDIENCE), body: { email: 'x@b.test' } })).status, 404);
+  assert.equal((await d.call(OPS, '/ops/tenants/nobody/recovery-admin', { method: 'POST', headers: op, body: { email: 'x@b.test' } })).status, 404);
   // Nor is a name that is not one, a malformed escape included, which used
   // to throw and answer 500.
-  assert.equal((await d.call(OPS, '/ops/tenants/%E0%A4%A/recovery-admin', { method: 'POST', token: await issuer.token('op@ops.test', AUDIENCE), body: { email: 'x@b.test' } })).status, 404);
+  assert.equal((await d.call(OPS, '/ops/tenants/%E0%A4%A/recovery-admin', { method: 'POST', headers: op, body: { email: 'x@b.test' } })).status, 404);
 });
 
 test('the operator cannot name a recovery admin for a fleet still waiting for its founder', async () => {
@@ -377,7 +381,7 @@ test('the operator cannot name a recovery admin for a fleet still waiting for it
   // one would have made whoever the operator named its founding admin, with
   // nobody to tell, before the person it was made for had signed in.
   const d = await deployment();
-  const r = await d.call(`ops.${DOMAIN}`, '/ops/tenants/yumi/recovery-admin', { method: 'POST', token: await issuer.token('op@ops.test', AUDIENCE), body: { email: 'mallory@evil.test' } });
+  const r = await d.call(`ops.${DOMAIN}`, '/ops/tenants/yumi/recovery-admin', { method: 'POST', headers: await d.asOperator(), body: { email: 'mallory@evil.test' } });
   assert.equal(r.status, 409, JSON.stringify(r.body));
   assert.equal(r.body.error.code, 'never_had_admin');
   const yumi = /** @type {any} */ (d.objects.get(d.yumi.doName));
@@ -389,19 +393,18 @@ test('the operator cannot name a recovery admin for a fleet still waiting for it
   assert.equal(founder.body.client.admin, true);
 });
 
-test('an operator\'s sign-in is good for one request: the same ID token presented again is refused', async () => {
+test('an operator\'s ID token buys one session: the same token presented again is refused', async () => {
   const d = await deployment();
   await d.signIn(d.YUMI, 'yumi@b.test');
   const OPS = `ops.${DOMAIN}`;
   const op = await issuer.token('op@ops.test', AUDIENCE);
-  assert.equal((await d.call(OPS, '/ops/tenants', { token: op })).status, 200);
-  const again = await d.call(OPS, '/ops/tenants/yumi/recovery-admin', { method: 'POST', token: op, body: { email: 'mallory@evil.test' } });
+  assert.equal((await d.call(OPS, '/ops/session', { method: 'POST', body: { idToken: op } })).status, 200);
+  const again = await d.call(OPS, '/ops/session', { method: 'POST', body: { idToken: op } });
   assert.equal(again.status, 401, JSON.stringify(again.body));
   assert.equal(again.body.error.code, 'token_reused');
-  const yumi = /** @type {any} */ (d.objects.get(d.yumi.doName));
-  assert.equal(yumi.f.recoveryAdmin, null, 'a replayed operator token named a recovery admin');
+  assert.equal(again.headers.get('set-cookie'), null);
   // A new sign-in works.
-  assert.equal((await d.call(OPS, '/ops/tenants', { token: await issuer.token('op@ops.test', AUDIENCE) })).status, 200);
+  assert.equal((await d.call(OPS, '/ops/session', { method: 'POST', body: { idToken: await issuer.token('op@ops.test', AUDIENCE) } })).status, 200);
 });
 
 test('a request from outside cannot claim to be the operator', async () => {

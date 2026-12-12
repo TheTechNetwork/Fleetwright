@@ -79,6 +79,10 @@ const EXPORTED = {
   // The GitHub organizations the fleet mints into, who added each and when
   // (mint-owners.js): names, never the token that proved it, which is not kept.
   mintOwners: true,
+  // Operator access while it is on (operator.js): the grant an admin's phone
+  // signed, its signature and the phone's public key, kept as evidence. No
+  // secret: a signature proves who allowed it, and opens nothing.
+  operatorGrant: true,
 };
 
 /** Row kinds kept one key each, under a prefix. */
