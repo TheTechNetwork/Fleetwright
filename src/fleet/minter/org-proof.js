@@ -68,6 +68,9 @@ export const ORG_TEXT = Object.freeze({
   badOrg: 'That is not a GitHub organization’s name: letters, digits and single hyphens, at most 39.',
 });
 
+/** The most pages of a person's App installations read, a hundred each, before an organization is said not to have the App. */
+export const INSTALLATION_PAGES = 10;
+
 /**
  * Prove that the admin who just signed in to GitHub owns `org`, and that the
  * App is installed there.
@@ -115,18 +118,29 @@ export async function proveOrgOwner({ org, code, verifier, redirectUri, clientId
   try {
     const me = await ask('/user');
     if (me.status !== 200 || typeof me.body?.login !== 'string') return refuse('stale_signin', ORG_TEXT.staleSignin, 400);
+    // THE APP FIRST: on an organization without it, GitHub answers the
+    // membership question 403, which would be said as a missing Members
+    // permission and send the owner to the wrong fix (second server review,
+    // item 5). Every page of the installations this person can see, a
+    // hundred at a time, up to INSTALLATION_PAGES of them.
+    let there = false;
+    for (let page = 1; page <= INSTALLATION_PAGES && !there; page += 1) {
+      const installs = await ask(`/user/installations?per_page=100&page=${page}`);
+      if (installs.status !== 200) break;
+      const list = Array.isArray(installs.body?.installations) ? installs.body.installations : [];
+      there = list.some((/** @type {any} */ i) => String(i?.account?.login ?? '').toLowerCase() === name);
+      if (list.length < 100) break;
+    }
+    if (!there) return refuse('app_not_installed', ORG_TEXT.appNotInstalled(name), 409);
     const membership = await ask(`/user/memberships/orgs/${encodeURIComponent(name)}`);
-    // A 403 IS GITHUB NOT SAYING, which is what it answers while the App has
-    // no Members permission on that organization; calling a real owner not
-    // an owner then would send them looking for the wrong fix.
+    // A 403 HERE, WITH THE APP INSTALLED, IS GITHUB NOT SAYING, which is what
+    // it answers while the App has no Members permission on that
+    // organization; calling a real owner not an owner then would send them
+    // looking for the wrong fix.
     if (membership.status === 403) return refuse('members_permission', ORG_TEXT.noMembersPermission(name), 403);
     if (membership.status !== 200 || membership.body?.role !== 'admin' || membership.body?.state !== 'active') {
       return refuse('not_owner', ORG_TEXT.notOwner(name), 403);
     }
-    const installs = await ask('/user/installations?per_page=100');
-    const list = Array.isArray(installs.body?.installations) ? installs.body.installations : [];
-    const there = list.some((/** @type {any} */ i) => String(i?.account?.login ?? '').toLowerCase() === name);
-    if (installs.status !== 200 || !there) return refuse('app_not_installed', ORG_TEXT.appNotInstalled(name), 409);
     return { ok: true, org: name, login: me.body.login };
   } catch {
     return refuse('github_unreachable', ORG_TEXT.unreachable, 502);

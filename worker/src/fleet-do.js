@@ -1026,8 +1026,8 @@ export class Fleet {
    *      refused in words (lifecycle.js PURGING_TEXT) rather than answered
    *      "will not be deleted" over a fleet that is then deleted anyway;
    *   1. the minter forgets this fleet's organizations, its list and its
-   *      agents' vaults, and signs its word that the fleet was deleted
-   *      (worker/src/minter.js `/fleet/forget`, forget-fleet.js);
+   *      agents' vaults, and signs its word that it was asked to forget the
+   *      fleet (worker/src/minter.js `/fleet/forget`, forget-fleet.js);
    *   2. every machine still connected that speaks 29 is told `forgetfleet`
    *      with that word, so it stops dialling an address that no longer
    *      answers it; an older one finds that out by itself;
@@ -1035,8 +1035,9 @@ export class Fleet {
    *      `deleted`, then every other row goes, so no moment leaves an empty
    *      object a request could make this fleet again; every socket closes,
    *      and nothing that happens to this object after writes again;
-   *   4. the directory marks the row deleted, and the tombstone says whether
-   *      it has, so the alarm asks it again until it does.
+   *   4. the directory marks the row deleted. The tombstone says which of
+   *      the emptying, the minter and the directory are still owed, and the
+   *      alarm finishes them until each is done (#finishPurge).
    *
    * A person's own vault is not this fleet's and is not touched.
    */
@@ -1045,16 +1046,8 @@ export class Fleet {
     if (!tenant || tenant.status === 'deleted' || !this.lifecycle.row.deleting) return;
     this.lifecycle.beginPurge(Date.now());
     await this.#saveLifecycle();
-    /** @type {any} */
-    let farewell = null;
-    if (this.env.MINTER) {
-      try {
-        const r = /** @type {any} */ (await minterCall(/** @type {any} */ (this.env.MINTER), '/fleet/forget', {}, this.#minterFleet()));
-        if (r?.farewell) farewell = JSON.stringify(r.farewell);
-      } catch (e) {
-        console.warn(`fleet: the minter did not forget this fleet: ${/** @type {any} */ (e)?.message || e}`);
-      }
-    }
+    const forgot = await this.#tellMinterForgotten();
+    const farewell = forgot.farewell;
     const told = [];
     for (const host of this.core.registry.hosts.values()) {
       const speaks = Number(/** @type {any} */ (host)?.health?.protocol);
@@ -1067,12 +1060,62 @@ export class Fleet {
     // this returns, and its event or state change must not put a row back.
     this.core.onStateChanged = () => {};
     this.core.onEvents = () => {};
-    const tomb = { id: tenant.id, slug: tenant.slug, origin: tenant.origin, since: tenant.since, status: 'deleted', deletedAt: Date.now(), directoryTold: false };
+    // THE TOMBSTONE SAYS WHAT IS STILL OWED: the rows beside it emptied, the
+    // minter told, the directory told. The alarm finishes each from it, so
+    // an object that dies between any two steps finishes them when it wakes.
+    const tomb = { id: tenant.id, slug: tenant.slug, origin: tenant.origin, since: tenant.since, status: 'deleted', deletedAt: Date.now(), emptied: false, minterTold: forgot.told, directoryTold: false };
     await this.state.storage.put(TENANT_SELF, tomb);
     this.tenant = /** @type {any} */ (tomb);
+    // AND THE ALARM ARMED NOW, before anything that can fail, so a step cut
+    // short is taken up again even if nothing asks this object anything.
+    await this.state.storage.setAlarm(Date.now() + DIRECTORY_RETRY_MS);
     this.#closeAllHosts(1000, 'this fleet was deleted');
-    await this.#emptyBesideTomb();
+    await this.#finishPurge();
+  }
+
+  /**
+   * Ask the minter to forget this fleet (worker/src/minter.js
+   * `/fleet/forget`), and whether it confirmed, with its farewell when it did.
+   *
+   * @returns {Promise<{ told: boolean, farewell: string|null }>}
+   */
+  async #tellMinterForgotten() {
+    if (!this.env.MINTER) return { told: true, farewell: null };
+    try {
+      const r = /** @type {any} */ (await minterCall(/** @type {any} */ (this.env.MINTER), '/fleet/forget', {}, this.#minterFleet()));
+      if (r?.ok === true) return { told: true, farewell: r.farewell ? JSON.stringify(r.farewell) : null };
+      console.warn(`fleet: the minter did not forget this fleet: ${r?.text || r?.error?.code || 'no answer'}`);
+    } catch (e) {
+      console.warn(`fleet: the minter did not forget this fleet: ${/** @type {any} */ (e)?.message || e}`);
+    }
+    return { told: false, farewell: null };
+  }
+
+  /**
+   * WHAT A PURGE STILL OWES, from its tombstone, in order: the rows beside
+   * it, then the minter, then the directory; each written down as done when
+   * it is. Whatever is left keeps the alarm armed, every DIRECTORY_RETRY_MS.
+   *
+   * A FAREWELL THAT ARRIVES LATE is not carried to any box: every socket was
+   * closed at the purge, and a deleted fleet answers no box's dial. A box
+   * that guards itself and was not told at the purge keeps its pin and
+   * dials as before until an admin enrols it elsewhere (docs/tenancy.md).
+   */
+  async #finishPurge() {
+    const tomb = /** @type {any} */ (this.tenant);
+    if (!tomb || tomb.status !== 'deleted') return;
+    if (tomb.emptied === false) {
+      await this.#emptyBesideTomb();
+      tomb.emptied = true;
+      await this.state.storage.put(TENANT_SELF, tomb);
+    }
+    if (tomb.minterTold === false && (await this.#tellMinterForgotten()).told) {
+      tomb.minterTold = true;
+      await this.state.storage.put(TENANT_SELF, tomb);
+    }
     await this.#tellDirectoryDeleted();
+    if (tomb.minterTold === false || !tomb.directoryTold) await this.state.storage.setAlarm(Date.now() + DIRECTORY_RETRY_MS);
+    else await this.state.storage.deleteAlarm?.();
   }
 
   /** Every row but the tombstone, in pages, so the tombstone is never gone. */
@@ -1114,9 +1157,6 @@ export class Fleet {
     if (told) {
       tomb.directoryTold = true;
       await this.state.storage.put(TENANT_SELF, tomb);
-      await this.state.storage.deleteAlarm?.();
-    } else {
-      await this.state.storage.setAlarm(Date.now() + DIRECTORY_RETRY_MS);
     }
   }
 
@@ -3565,11 +3605,12 @@ export class Fleet {
    * alarm is far too coarse to poll on.
    */
   async alarm() {
-    // A DELETED FLEET'S OBJECT HAS ONE THING LEFT TO DO: tell the directory,
-    // if it has not taken it yet (#tellDirectoryDeleted). Its tombstone is
-    // read first, since the alarm may wake an object nothing asked yet.
+    // A DELETED FLEET'S OBJECT HAS ONLY ITS PURGE LEFT TO FINISH: the rows
+    // beside the tombstone, the minter and the directory, whichever the
+    // tombstone says are still owed (#finishPurge). Its tombstone is read
+    // first, since the alarm may wake an object nothing asked yet.
     if (this.tenant === undefined) this.#adopt((await this.state.storage.get(TENANT_SELF)) ?? null);
-    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#tellDirectoryDeleted();
+    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#finishPurge();
     // Temporary machines a deploy or an eviction dropped without a close
     // (core.js retireStranded): first, and on every pass. Its clock of when
     // each went missing lives in memory, so in a fleet with no socket left an
