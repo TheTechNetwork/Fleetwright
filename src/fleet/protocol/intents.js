@@ -1930,6 +1930,15 @@ export const VERBS = Object.freeze({
         since: 29,
         describe: 'The id of the fleet that was deleted. A box takes this only for the fleet it is in.',
       },
+      farewell: {
+        type: 'raw',
+        required: false,
+        max: 1024,
+        since: 29,
+        describe:
+          "Written by the coordinator, which alone sends this verb. The minter's signed word that the fleet was deleted, as JSON: " +
+          '{ forget: { v, fleet, at }, signature } (forget-fleet.js). A box that pins its admins or keeps its minter\'s key takes the verb only with it.',
+      },
     },
     mutating: true,
     summary:
