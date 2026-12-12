@@ -124,7 +124,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ///   `?token=` so a Shortcut's "Get Contents of URL" can reach it, which is
     ///   why `beforeSend` below strips query strings anyway — the backstop is
     ///   for a URL this app did not build.
-    /// - `sendDefaultPii` stays OFF, so no IP address and no identifiers.
+    /// - `sendDefaultPii` stays OFF, so the SDK adds no identifiers, and
+    ///   `beforeSend` drops the user anyway. The address a report arrives
+    ///   from is Sentry's to keep or not: the project's "Prevent Storing of
+    ///   IP Addresses" setting, an owner step (docs/tenancy.md, step 18),
+    ///   not something this app can enforce.
     /// - Tracing is off entirely: the spans would be those same requests.
     /// - Session replay is ON, and is the one thing here that is not a refusal.
     ///   It records only when something broke — `sessionSampleRate` is 0, not
