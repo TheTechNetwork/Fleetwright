@@ -1,9 +1,11 @@
 package network.thetech.fleetwright
 
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -49,8 +51,8 @@ import kotlinx.coroutines.launch
  * Signed in, the address is a fact with "Sign out to change it".
  *
  * Each finished piece of setup is one row: Credentials, Temporary machines,
- * Linked repositories, Organization, Devices. What only an admin can do (People)
- * is drawn for an admin and nobody else.
+ * Linked repositories, Organization, Devices. What only an admin can do (People,
+ * and Export a copy of this fleet) is drawn for an admin and nobody else.
  */
 @Composable
 fun YouScreen(
@@ -114,6 +116,9 @@ fun YouScreen(
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     // Eggs.kt: taps on the build line. Not saved, so leaving You hides it again.
     var buildTaps by remember { mutableIntStateOf(0) }
+    // Taking a copy of this fleet: under way, or how it ended. Null until the
+    // button is pressed, and the line says what the copy is.
+    var exportSaid by remember { mutableStateOf<FleetExport.Said?>(null) }
     val inDemo = signedIn && Demo.isActive(settings.coordinatorUrl)
 
     LaunchedEffect(Unit) { pushDoubt = settings.pushKeyEvidence?.doubt }
@@ -410,6 +415,44 @@ fun YouScreen(
             // WHO ELSE IS ALLOWED IN, for the one person who can say. A member
             // was shown this and refused after the tap.
             if (admin == true && !viewAsMember && !inDemo) OpenRow("People") { open = "people" }
+            // A COPY OF THE WHOLE FLEET, for the one person who can take it: a
+            // member is refused it (GET /api/tenant/export), so a member is not
+            // shown it, and neither is the demo, which has no fleet to copy
+            // (C-2). The same place, words and states as iOS.
+            if (admin == true && !viewAsMember && !inDemo) {
+                QuietButton(
+                    FleetExport.BUTTON,
+                    enabled = exportSaid != FleetExport.Said.Working,
+                    onClick = {
+                        exportSaid = FleetExport.Said.Working
+                        scope.launch { exportSaid = FleetExport.take(context, settings) }
+                    },
+                )
+                // WHAT TAKING A COPY CAME TO, in words (C-5): what the copy is
+                // before anything is pressed, then that it is being taken, how
+                // many rows it holds, that only an admin may take one, or that
+                // it was not taken and why, smaller under it.
+                AnimatedContent(
+                    targetState = exportSaid,
+                    transitionSpec = { fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change()) },
+                    label = "fleet export",
+                ) { said ->
+                    Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+                        when (said) {
+                            null -> Hint(FleetExport.ABOUT)
+                            FleetExport.Said.Working -> Hint(FleetExport.WORKING)
+                            is FleetExport.Said.Taken -> Hint(said.sentence, color = Design.Palette.ink.now)
+                            FleetExport.Said.Refused -> Hint(FleetExport.NOT_ADMIN, color = Design.Palette.bad.now)
+                            is FleetExport.Said.Failed -> {
+                                Hint(FleetExport.NOT_TAKEN, color = Design.Palette.bad.now)
+                                SelectionContainer {
+                                    Text(said.why, style = Design.Style.micro, color = Design.Palette.inkDim.now)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // WHAT THE PEOPLE YOU INVITE SEE, for the one person who can ask.
             // The coordinator answers as it would a member, so this is their
             // view rather than this one with rows hidden.
