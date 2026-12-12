@@ -25,7 +25,10 @@ import { HEARTBEAT_PING, HEARTBEAT_PONG } from '../src/fleet/protocol/heartbeat.
  * @param {{
  *   onPing?: (conn: import('./helpers/ws-server.js').WsConnection) => void,
  *   authorise?: (req: any) => boolean|string,
+ *   hold?: Promise<unknown>,
  * }} [opts]
+ *   `hold` keeps every upgrade waiting until it settles: a coordinator that
+ *   answers a dial late
  */
 async function coordinatorFor(t, opts = {}) {
   const server = createServer((_req, res) => res.writeHead(404).end());
@@ -46,6 +49,17 @@ async function coordinatorFor(t, opts = {}) {
       });
     },
   });
+  /** Upgrades that have arrived, answered or still held. */
+  const arrived = { upgrades: 0 };
+  if (opts.hold) {
+    const hold = opts.hold;
+    const answer = server.listeners('upgrade');
+    server.removeAllListeners('upgrade');
+    server.on('upgrade', (req, socket, head) => {
+      arrived.upgrades += 1;
+      void hold.then(() => { for (const l of answer) /** @type {any} */ (l)(req, socket, head); });
+    });
+  }
   await new Promise((r) => server.listen(0, '127.0.0.1', () => r(null)));
   t.after(async () => {
     for (const c of conns) c.socket.destroy();
@@ -53,7 +67,7 @@ async function coordinatorFor(t, opts = {}) {
     await new Promise((r) => server.close(() => r(null)));
   });
   const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
-  return { origin: `http://127.0.0.1:${port}`, conns, frames, upgrades };
+  return { origin: `http://127.0.0.1:${port}`, conns, frames, upgrades, arrived };
 }
 
 /** @param {() => boolean} cond @param {number} [ms] */
@@ -196,6 +210,34 @@ test('a dial to the old address still in flight when the transport retargets is 
   assert.equal(fresh.conns.length, 1);
   assert.equal(transport.origin, fresh.origin);
   assert.ok(transport.connected);
+});
+
+// AND ONE THAT OPENS LATE: the proof was made and the upgrade sent to the old
+// address before the retarget, and the old coordinator answers it after. The
+// socket that opens is not this transport's any more, and is closed.
+test('a dial to the old address that opens after the transport retargets is closed, and the new address keeps the connection', async (t) => {
+  /** @type {(v?: unknown) => void} */
+  let release = () => {};
+  const old = await coordinatorFor(t, { hold: new Promise((r) => { release = r; }) });
+  const fresh = await coordinatorFor(t);
+  const transport = new WebSocketTransport({ origin: old.origin, hostId: 'box', logger: quiet, proof: async () => ({ nonce: 'n', proof: 'p' }) });
+  t.after(() => transport.stop());
+  const started = transport.start();
+  assert.ok(await until(() => old.arrived.upgrades === 1), 'the old address never got the dial');
+  transport.retarget(fresh.origin);
+  assert.ok(await until(() => transport.connected), 'the new address was never connected');
+  release();
+  await started;
+  assert.ok(await until(() => old.conns.length === 1), 'the late upgrade never completed');
+  const closed = await new Promise((r) => {
+    old.conns[0].on('close', (/** @type {number} */ code) => r(code));
+    setTimeout(() => r('still open'), 2000);
+  });
+  assert.equal(closed, 1000, 'the socket that opened late at the old address was kept');
+  assert.ok(transport.connected);
+  assert.equal(fresh.conns.length, 1);
+  assert.equal(transport.send({ kind: 'health' }), true);
+  assert.ok(await until(() => fresh.frames.some((f) => f.includes('"health"'))), 'what was sent did not reach the new address');
 });
 
 // A BUSY COORDINATOR IS NOT A REFUSAL. A box that is moving goes back at once
