@@ -460,6 +460,68 @@ and also takes one bound to no fleet, which it cannot tell apart from a
 runner of the legacy fleet or one never told a fleet
 ([`tenancy.md`](./tenancy.md#where-it-stops) has the gap and what still holds).
 
+## Which address it uses
+
+A box dials one address, its coordinator's: `FLEETWRIGHT_COORDINATOR_URL` in
+`/etc/fleetwright-sidecar.env`. When a fleet moves to an address of its own
+(the legacy fleet moving to `bbb.fltwrt.com`,
+[`tenancy.md`](./tenancy.md)), a box at protocol 28 or
+above is told to follow with `relocate`, and one below that is changed by
+hand.
+
+**The move is the minter's, not the coordinator's.** A coordinator that could
+change a box's address by its own word could hand the box to anybody, so
+`relocate` carries a move the minter signed: the fleet's id, the address the
+box is at, the new one and a window of at most thirty days
+([`src/fleet/protocol/relocate.js`](../src/fleet/protocol/relocate.js)). The
+box checks, in this order, and refuses with the sentence in brackets:
+
+- the signature, against the minter key it pinned (`relocate_unsigned`:
+  "This move is not signed by the fleet's minter, so this machine stays where
+  it is.");
+- the fleet, against the one it pinned (`relocate_fleet`: "This move is for
+  another fleet than the one this machine is in.");
+- the window (`relocate_window`);
+- that the move is from the address it is at (`relocate_from`);
+- that the new address is one label under `fltwrt.com`, or one
+  `FLEETWRIGHT_RELOCATE_TO` lists, comma separated; `none` there refuses every
+  move (`relocate_to`);
+- that the new address answers `/.well-known/fleetwright-minter` with the
+  same signing key (`relocate_minter`: "<to> answers with another minter key
+  than the one this machine keeps, so it stays where it is.").
+
+On a box that pins its admins it is box-wide, like `update`: one of them must
+have signed it. It answers "Moving to <to>. If this machine cannot connect
+there within ten minutes it comes back." and dials the new address.
+
+**The new address is kept in the state directory, and the env file wins.**
+`/etc` stays read-only to the sidecar, so the move is written as
+`coordinator.json` beside the key: `{ from, to, at, confirmedAt }`. The address
+the sidecar uses is `to` while the env file still says `from`; any other value
+there is a hand edit, and is used instead. The next `install.sh --upgrade`,
+which runs as root, writes a confirmed move into the env file and deletes
+`coordinator.json`, so the address is back in the one place people look.
+
+**Confirmed, or undone.** A move is confirmed when the new address takes the
+box's proof and its first config frame names the fleet the box pinned. If that
+has not happened within ten minutes, a restart included, or the frame names
+another fleet, or the new address refuses the box, `coordinator.json` is
+deleted and the box dials the old address again. Health's `relocation` says
+which: `{ state: 'moving' | 'moved' | 'reverted', from, to, at, confirmedAt?,
+why? }`, `why` being `unreachable`, `wrong_fleet` or `refused`.
+
+**By hand.** As the account that owns the key, like `pin-admin`:
+
+    sudo -u fleetwright-sidecar fleetwright-sidecar relocate
+
+prints "This machine uses <to>, moved from <from> on <date>." or "This machine
+uses <url>. It has not been moved." With `--back` it deletes the move and
+prints "Back to <from>. Restart the sidecar to reconnect: sudo systemctl
+restart fleetwright-sidecar". A box below protocol 28 is moved by editing the
+env file, with the line `GET /api/moving` and the app give:
+
+    sudo sed -i 's#^FLEETWRIGHT_COORDINATOR_URL=.*#FLEETWRIGHT_COORDINATOR_URL=https://bbb.fltwrt.com#' /etc/fleetwright-sidecar.env && sudo systemctl restart fleetwright-sidecar
+
 ## A session asking the fleet
 
 Since protocol 26 a session its person let start sessions asks the fleet

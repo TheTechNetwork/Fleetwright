@@ -1320,6 +1320,67 @@ get_env() { # get_env FILE KEY
   sed -n "s/^$2=//p" "$1" 2>/dev/null | tail -1 || true
 }
 
+# WHERE A BOX KEEPS A MOVE TO ITS FLEET'S NEW ADDRESS (protocol 28,
+# src/fleet/host/relocation.js): coordinator.json in the sidecar's state
+# directory, beside its key, because the unit keeps /etc read-only to it.
+relocation_file() { # → the path of the sidecar's coordinator.json
+  local key
+  key="$(get_env "$SIDECAR_ENV" FLEETWRIGHT_HOST_KEY)"
+  printf '%s/coordinator.json\n' "$(dirname "${key:-/var/lib/fleetwright-sidecar/host-key.json}")"
+}
+
+# THE ADDRESS THE SIDECAR USES, which is the env file's unless its fleet moved
+# it: then the move's `to`, while the env file still names the move's `from`.
+# Any other value in the env file is a hand edit, and wins. Quotes around the
+# value are taken off, as the sidecar's own reader does. CANNOT FAIL, like
+# get_env: a move that cannot be read is no move.
+#
+# READ AS $SIDECAR_USER (run_as), whose directory it is: root reading a name
+# there follows a link that account can plant.
+effective_url() { # → the coordinator address this box uses
+  local env_url kept
+  env_url="$(get_env "$SIDECAR_ENV" FLEETWRIGHT_COORDINATOR_URL | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
+  kept="$(run_as "$SIDECAR_USER" cat "$(relocation_file)" 2>/dev/null || true)"
+  if [ -n "$env_url" ] && [ -n "$kept" ] && [ -n "${NODE_BIN:-}" ]; then
+    RELOC_JSON="$kept" RELOC_ENV="$env_url" "$NODE_BIN" -e '
+      const strip = (u) => String(u || "").trim().replace(/\/+$/, "").toLowerCase();
+      let out = process.env.RELOC_ENV;
+      try {
+        const s = JSON.parse(process.env.RELOC_JSON);
+        if (s && typeof s.to === "string" && /^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(s.to) && strip(s.from) === strip(out)) out = s.to;
+      } catch {}
+      process.stdout.write(out);
+    ' 2>/dev/null || printf '%s' "$env_url"
+  else
+    printf '%s' "$env_url"
+  fi
+}
+
+# A CONFIRMED MOVE BECOMES THE ENV FILE'S, as root, on an upgrade: the line is
+# rewritten to the move's `to` and the state file deleted, so the address is
+# in the one place a person looks for it again. Only a confirmed one, and only
+# while the env file still names its `from`: a move still on its ten minutes
+# may yet go back, and a hand edit since is the operator's.
+fold_relocation() {
+  local file kept env_url to
+  file="$(relocation_file)"
+  kept="$(run_as "$SIDECAR_USER" cat "$file" 2>/dev/null || true)"
+  [ -n "$kept" ] && [ -n "${NODE_BIN:-}" ] || return 0
+  env_url="$(get_env "$SIDECAR_ENV" FLEETWRIGHT_COORDINATOR_URL | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
+  to="$(RELOC_JSON="$kept" RELOC_ENV="$env_url" "$NODE_BIN" -e '
+    const strip = (u) => String(u || "").trim().replace(/\/+$/, "").toLowerCase();
+    try {
+      const s = JSON.parse(process.env.RELOC_JSON);
+      if (s && Number.isSafeInteger(s.confirmedAt) && typeof s.to === "string" && /^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(s.to) && strip(s.from) === strip(process.env.RELOC_ENV)) process.stdout.write(s.to);
+    } catch {}
+  ' 2>/dev/null || true)"
+  [ -n "$to" ] || return 0
+  put_env "$SIDECAR_ENV" FLEETWRIGHT_COORDINATOR_URL "$to"
+  run_as "$SIDECAR_USER" rm -f "$file" 2>/dev/null \
+    || warn "could not remove $file as $SIDECAR_USER; it names the address $SIDECAR_ENV now says, so it changes nothing"
+  ok "this box's fleet moved it to $to, and $SIDECAR_ENV says so now"
+}
+
 # WHICH fleetwright-migrate ROOT RUNS ITSELF, for the heal below and the
 # conversion offer at the end. The installer's own tree's, $SELF_DIR — never
 # the payload's, which is the service user's `current` — rather than the copy
@@ -3721,7 +3782,7 @@ ok "no coordinator unit — it runs as a Worker, not on this box"
 # stick: nothing can find it to restart, this run or any later one.
 if [ "$PLATFORM" != macos ] && { [ -f /etc/systemd/system/fleetwright-coordinator.service ] \
      || [ -f /etc/systemd/system/agent-fleet-coordinator.service ]; }; then
-  COORD_URL="$(sed -n 's/^FLEETWRIGHT_COORDINATOR_URL=//p' "$SIDECAR_ENV" 2>/dev/null | tail -1 | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
+  COORD_URL="$(effective_url)"
   systemctl disable --now fleetwright-coordinator >/dev/null 2>&1 || true
   systemctl disable --now agent-fleet-coordinator >/dev/null 2>&1 || true
   rm -f /etc/systemd/system/fleetwright-coordinator.service /etc/systemd/system/agent-fleet-coordinator.service
@@ -4577,7 +4638,7 @@ sidecar_cli() {
 # the wizard, because an unattended install that was handed a pin enrols too.
 enrol_host() {
   local ENROL_URL
-  ENROL_URL="$(get_env "$SIDECAR_ENV" FLEETWRIGHT_COORDINATOR_URL)"
+  ENROL_URL="$(effective_url)"
   [ -n "$ENROL_URL" ] || return 0
 
   # Already enrolled? `doctor` is the one that asks the coordinator, because a
@@ -4789,7 +4850,7 @@ if [ "$WIZARD" = yes ]; then
     fi
   done
 
-  ENROL_URL="$(get_env "$SIDECAR_ENV" FLEETWRIGHT_COORDINATOR_URL)"
+  ENROL_URL="$(effective_url)"
 
   # --- system updates from chat --------------------------------------------
   # A NOPASSWD rule for ONE exact command, which is a much narrower grant than
@@ -5157,6 +5218,10 @@ if [ "$UPGRADE" = 1 ] && [ "$CHECK_ONLY" != 1 ]; then
            fleetwright-sidecar enrol <pin>"
   fi
 
+  # A MOVE THE FLEET MADE, confirmed, into the env file, before the sidecar
+  # restarts on it (fold_relocation).
+  fold_relocation
+
   # Only what is actually installed, so a unit an older install wrote and this
   # one retired is not a failure about something absent on purpose.
   for unit in fleetwright fleetwright-sidecar; do
@@ -5201,7 +5266,7 @@ if [ "$UPGRADE" = 1 ] && [ "$CHECK_ONLY" != 1 ]; then
   #
   # An upgrade is exactly when that gap opens, so this is where it gets said.
   say "Checking the protocol"
-  UPGRADE_URL="$(get_env "$SIDECAR_ENV" FLEETWRIGHT_COORDINATOR_URL)"
+  UPGRADE_URL="$(effective_url)"
   # BOTH SHAPES. A checkout has src/; a RELEASE has only bundled lib/, so this
   # read nothing on a packaged box and skipped the one check that catches the
   # failure described above — silently, on exactly the boxes an upgrade puts

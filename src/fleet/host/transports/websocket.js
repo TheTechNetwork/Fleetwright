@@ -57,14 +57,19 @@ export class WebSocketTransport {
    * @param {{
    *   origin: string,
    *   hostId: string,
-   *   proof?: (() => Promise<{ nonce: string, proof: string }>)|null,
-   *   diagnose?: (() => Promise<string|null>)|null,
+   *   proof?: ((origin: string) => Promise<{ nonce: string, proof: string }>)|null,
+   *   diagnose?: ((origin: string) => Promise<string|null>)|null,
    *   logger?: typeof import('../../../log.js').log,
    *   maxBackoffMs?: number,
    *   pingIntervalMs?: number,
    *   pongGraceMs?: number,
    *   onConnect?: (() => void)|null,
+   *   onRefused?: ((reason: string) => void)|null,
    * }} opts
+   *   `proof` and `diagnose` are handed the origin they are for, which
+   *   changes when the box follows its fleet to a new address (retarget);
+   *   `onRefused` is told when a coordinator answered and refused this box,
+   *   as against one that could not be reached
    */
   constructor({
     origin,
@@ -76,8 +81,10 @@ export class WebSocketTransport {
     pingIntervalMs = PING_INTERVAL_MS,
     pongGraceMs = PONG_GRACE_MS,
     onConnect = null,
+    onRefused = null,
   }) {
     this.origin = origin;
+    this.onRefused = onRefused;
     this.hostId = hostId;
     // A function rather than a value: it is called on every dial, because each
     // connection needs its own nonce.
@@ -156,7 +163,7 @@ export class WebSocketTransport {
         // Two headers, not one string to be split: the nonce says which
         // challenge this answers, and the coordinator holds no record of having
         // issued it — the nonce authenticates itself.
-        const { nonce, proof } = await this.proof();
+        const { nonce, proof } = await this.proof(this.origin);
         headers['x-fleet-nonce'] = nonce;
         headers['x-fleet-proof'] = proof;
       }
@@ -234,7 +241,10 @@ export class WebSocketTransport {
   async #explainRefusal() {
     if (!this.diagnose) return 'the coordinator did not accept the connection';
     try {
-      const reason = await this.diagnose();
+      const reason = await this.diagnose(this.origin);
+      if (reason && this.onRefused) {
+        try { this.onRefused(reason); } catch (e) { this.log.warn(`fleet: onRefused hook threw: ${/** @type {Error} */ (e).message}`); }
+      }
       return reason ? `the coordinator refused this host: ${reason}` : 'the coordinator did not accept the connection';
     } catch (e) {
       return `the coordinator did not accept the connection (and could not be asked why: ${/** @type {Error} */ (e).message})`;
@@ -360,6 +370,28 @@ export class WebSocketTransport {
       this.log.warn(`fleet: send failed: ${/** @type {Error} */ (e).message}`);
       return false;
     }
+  }
+
+  /**
+   * Dial another address from now on, at once: the box is following its
+   * fleet to a new one, or going back (sidecar.js, relocation.js). The socket
+   * to the old address is closed, not drained: nothing is in flight that a
+   * coordinator is not already timing out.
+   *
+   * @param {string} origin
+   */
+  retarget(origin) {
+    this.origin = origin;
+    this.backoff = INITIAL_BACKOFF_MS;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    const ws = this.ws;
+    this.#stopHeartbeat();
+    this.ws = null;
+    if (ws) {
+      try { ws.close(1000, 'moving'); } catch { /* already closing */ }
+    }
+    if (!this.stopped) void this.#dial();
   }
 
   async stop() {
