@@ -45,7 +45,8 @@ export function state() {
     storage: {
       get: async (/** @type {string} */ k) => rows.get(k),
       put: async (/** @type {string} */ k, /** @type {any} */ v) => void rows.set(k, structuredClone(v)),
-      delete: async (/** @type {string} */ k) => rows.delete(k),
+      // One key, or a list of them, as Durable Object storage takes both.
+      delete: async (/** @type {string|string[]} */ k) => (Array.isArray(k) ? k.filter((one) => rows.delete(one)).length : rows.delete(k)),
       deleteAll: async () => rows.clear(),
       list: async (/** @type {{ prefix?: string }} */ { prefix = '' } = {}) => new Map([...rows].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1))),
       getAlarm: async () => alarm.at,

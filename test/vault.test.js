@@ -4243,16 +4243,41 @@ test('a fleet the minter keeps nothing of is not asked after, and no number of f
     assert.deepEqual([r.ok, r.ended, r.text], [true, [], 'This minter keeps nothing for this fleet yet.']);
   }
   assert.equal(m.rows.size, before);
-  // FLEETS IT KEEPS, each with its own list: CLAUDE_CHECKS_PER_WINDOW are
-  // asked after in ten minutes, and the next is turned away without a row
-  // of its own, to be asked after next time.
-  const known = Array.from({ length: CLAUDE_CHECKS_PER_WINDOW + 1 }, (_, i) => fleetNo(100 + i));
-  for (const f of known) assert.equal((await m.send('/owners/add', { org: 'acme' }, f)).ok, true);
+  // FLEETS IT KEEPS, each with its own list: all but one of
+  // CLAUDE_CHECKS_PER_WINDOW are asked after in ten minutes, and the next is
+  // turned away without a row of its own, to be asked after next time.
+  const known = Array.from({ length: CLAUDE_CHECKS_PER_WINDOW }, (_, i) => fleetNo(100 + i));
+  for (const f of known) assert.equal((await m.send('/owners/set', { owners: [] }, f)).ok, true);
   for (const f of known.slice(0, -1)) assert.equal((await m.send('/claude/check', { members: [] }, f)).text, '');
   const last = /** @type {{ id: string }} */ (known.at(-1));
   const turned = await m.send('/claude/check', { members: [] }, last);
-  assert.match(turned.text, new RegExp(`for ${CLAUDE_CHECKS_PER_WINDOW} fleets in the last ten minutes`));
+  assert.match(turned.text, new RegExp(`for ${CLAUDE_CHECKS_PER_WINDOW - 1} fleets in the last ten minutes`));
   assert.equal(m.rows.has(`claude-checked:${last.id}`), false);
+  // THE ONE LEFT IS THE LEGACY FLEET'S, which no number of others uses up.
+  assert.equal((await m.send('/claude/check', { members: [] }, BBB)).text, '');
+});
+
+test('a box on a coordinator that holds one fleet names the id it was given, and is answered from the one tree there is', async (t) => {
+  // NO FLEET EVER NAMED HERE, as a minter behind a coordinator in single
+  // mode with FLEETWRIGHT_FLEET_ID set: that coordinator names none, and its
+  // box names the id it pinned. Refusing it as another fleet's handed a
+  // single-mode box nothing from protocol 29 on.
+  const m = await minter();
+  t.after(m.restore);
+  let clock = Date.now() - 60_000;
+  /** @param {Record<string, unknown>} body */
+  const as = (body) => m.phone(body, { person: ELI, at: (clock += 10) });
+  const office = await generateKeyPair();
+  assert.equal((await as({ op: 'devicekey', key: (await generateKeyPair()).publicJwk, label: 'a phone' })).ok, true);
+  assert.equal((await as({ op: 'put', name: 'secret:NPM_TOKEN', value: 'npm_abc' })).ok, true);
+  assert.equal((await as({ op: 'grant', hostKey: office.publicJwk, label: 'office-box' })).ok, true);
+  const single = 'q1w2e3r4t5y6u7i8o9p0';
+  const r = await m.box(office, { inFleet: single, members: [ELI], fleet: /** @type {any} */ (null) });
+  assert.equal(r.ok, true, r.text);
+  assert.equal(r.answer.accounts[0]?.items[0]?.value, 'npm_abc');
+  assert.equal((await m.keys(office, { inFleet: single, fleet: /** @type {any} */ (null) })).ok, true);
+  // A COORDINATOR THAT NAMES A FLEET is answered for that fleet only, here as anywhere.
+  assert.equal((await m.box(office, { inFleet: single, members: [ELI], fleet: YUMI })).error?.code, 'wrong_fleet');
 });
 
 test('a box that names its fleet is answered only for that fleet, and one that names none as before (protocol 29)', async (t) => {

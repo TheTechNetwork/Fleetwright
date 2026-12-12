@@ -35,6 +35,7 @@ import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader, canonicalOf, legacyMove
 import { MOVED_HEADER, movedAway, isLegacyPage } from '../../src/fleet/coordinator/moving.js';
 import { overLimit, noFleet, mayLookUp, tooManyLookups, SINGLE_FLEET } from './limit-key.js';
 import { OPERATOR_HEADER } from '../../src/fleet/coordinator/operator.js';
+import { DELETED_TEXT } from '../../src/fleet/coordinator/lifecycle.js';
 import { answerOps, isOpsHost } from './ops.js';
 import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
@@ -99,11 +100,15 @@ async function resolveTenant(request, env) {
   if (!at) return noFleet(request, env);
   const row = await rowFor(env, at.slug, Date.now(), () => mayLookUp(request, env));
   if (row === NOT_ASKED) return tooManyLookups();
-  // A DELETED fleet answers what a fleet that never existed does, from here:
-  // its name is never anybody's again. A SUSPENDED one is passed on, and its
+  // A SUSPENDED fleet is passed on, and its
   // object answers everything 503 with a sentence of its own, which tells its
   // people and its machines what happened rather than that it vanished
   // (fleet-do.js, lifecycle.js; CONTRACT-T §6).
+  // A DELETED one says so, for as long as the directory keeps its row, which
+  // is for good: 410 and the sentence its object said in its last minute,
+  // so a machine or a phone still pointed at it is told what happened rather
+  // than that nothing was ever there. Its name stays nobody else's.
+  if (row?.status === 'deleted') return json({ ok: false, error: { code: 'deleted' }, text: DELETED_TEXT }, 410);
   if (!row || (row.status !== 'active' && row.status !== 'suspended')) return noFleet(request, env);
   // THE LEGACY FLEET AFTER ITS MOVE (CONTRACT-T §5, docs/tenancy.md "Moving
   // to fltwrt.com"): its own address is the one it hands out from then, on
@@ -3301,20 +3306,20 @@ const OPENAPI = JSON.stringify({
         "tags": [
           "identity"
         ],
-        "summary": "Add an organization, proven by a GitHub sign-in made now",
-        "description": "A fleet admin, `{ org, code, verifier, redirectUri }`: the code GitHub's sign-in page handed back moments ago, with the PKCE verifier the phone made for it (the client id and callback from `GET /api/github/device`). The coordinator exchanges the code, asks GitHub with that admin's own token whether they are an owner of `org` (`role: admin`, `state: active`) and whether the shared GitHub App is installed on it, revokes the token, and tells the minter. Refusals: 400 `stale_signin` (\"Sign in with GitHub again to add an organization.\"), 403 `not_owner`, 409 `app_not_installed`, 409 `legacy_fleet`, 400 `bad_org`, 502 `github_unreachable`. Each add and refusal is in the fleet's events.",
+        "summary": "Add an organization, proven to the minter by a GitHub sign-in made now",
+        "description": "A fleet admin, `{ sealed }`: the phone's proof, sealed to the minting Worker's deposit key under `fleetwright-org-proof/v1` (`GET /.well-known/fleetwright-minter`), holding `{ v: 1, org, code, verifier, redirectUri, fleet, at }`: the code GitHub's sign-in page handed back moments ago, the PKCE verifier the phone made for it, the callback it went to (the client id and callback from `GET /api/github/device`), this fleet's id and when it was sealed. The coordinator cannot open it and relays it to the minter, which exchanges the code, asks GitHub with that admin's own token whether they are an owner of `org` (`role: admin`, `state: active`) and whether the shared GitHub App is installed on it, revokes the token, and adds the organization to this fleet's list itself. The coordinator hears back only the organization and the GitHub login. Refusals: 400 `stale_signin` (\"Sign in with GitHub again to add an organization.\"), 400 `unsealed`, 403 `wrong_fleet` (sealed for another fleet), 403 `not_owner`, 403 `members_permission` (GitHub would not say: the App has no Members permission there yet), 409 `app_not_installed`, 409 `legacy_fleet`, 400 `bad_org`, 502 `github_unreachable`. Each add and refusal is in the fleet's events.",
         "responses": {
           "200": {
             "description": "`{ ok, applies, orgs, text }`"
           },
           "400": {
-            "description": "no fresh sign-in, or not an organization's name"
+            "description": "no fresh sign-in, a proof that does not open, or not an organization's name"
           },
           "401": {
             "description": "no credential"
           },
           "403": {
-            "description": "not a fleet admin, or not an owner of the organization"
+            "description": "not a fleet admin, not an owner of the organization, GitHub not saying, or a proof made for another fleet"
           },
           "409": {
             "description": "the App is not installed there, or the list is the setting"

@@ -331,7 +331,10 @@ async function create(request, env, email) {
     ok: true,
     tenant: { slug: row.slug, origin, status: row.status, createdAt: row.createdAt },
     invite: init?.invite ?? { sent: false, why: 'the fleet did not answer when it was made' },
-  }, 201);
+    // Whether every step of making it is done; asking again for the same
+    // name and first admin does the ones that were not (#opsInit).
+    finished: init?.finished === true,
+  }, made.again ? 200 : 201);
 }
 
 /**
