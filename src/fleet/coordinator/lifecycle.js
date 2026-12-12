@@ -38,6 +38,9 @@ export const SUSPENDED_TEXT = 'This fleet is suspended.';
 /** And a deleted one's, from the tombstone its object keeps (fleet-do.js). */
 export const DELETED_TEXT = 'This fleet was deleted.';
 
+/** What an admin is told who cancels once the deletion has begun. */
+export const PURGING_TEXT = 'This fleet is being deleted now, so the deletion can no longer be cancelled.';
+
 /** The most admins whose consent a scheduled deletion records. */
 const MAX_CONFIRMED = 64;
 
@@ -82,12 +85,15 @@ export function deletionNotice(purgeAt) {
 /**
  * @typedef {{ at: number, by: string }} Request
  *   an admin asking the operator to delete the fleet
- * @typedef {{ at: number, purgeAt: number, by: string, confirmedBy: Array<{ email: string, at: number }>, toldAt: number|null }} Deleting
+ * @typedef {{ at: number, purgeAt: number, by: string, confirmedBy: Array<{ email: string, at: number }>, toldAt: number|null, purgingAt?: number|null }} Deleting
  *   a deletion the operator scheduled: when, when it happens, by which
- *   operator, the admins who confirmed it, and when the admins were last told
- * @typedef {{ status: 'active'|'suspended', since: number|null, reason: string|null, requested: Request|null, deleting: Deleting|null, made: { at: number, by: string }|null }} Row
- *   `made`: when the operator made this fleet, and who; null for one that was
- *   not made that way (the legacy fleet, and every fleet in single mode)
+ *   operator, the admins who confirmed it, when the admins were last told,
+ *   and when the purge began, after which nothing cancels it
+ * @typedef {{ at: number, by: string, invited?: boolean, minterKept?: boolean }} Made
+ * @typedef {{ status: 'active'|'suspended', since: number|null, reason: string|null, requested: Request|null, deleting: Deleting|null, made: Made|null }} Row
+ *   `made`: when the operator made this fleet, and who, and whether its first
+ *   admin was sent the invitation and the minter took it; null for one that
+ *   was not made that way (the legacy fleet, and every fleet in single mode)
  */
 
 /** @param {unknown} v */
@@ -127,6 +133,7 @@ export class Lifecycle {
             .filter((/** @type {any} */ c) => c.email && c.at)
             .slice(0, MAX_CONFIRMED),
           toldAt: time(d.toldAt),
+          purgingAt: time(d.purgingAt),
         }
       : null;
     this.row = {
@@ -135,7 +142,9 @@ export class Lifecycle {
       reason: typeof k.reason === 'string' && k.reason ? k.reason.slice(0, 300) : null,
       requested,
       deleting: /** @type {Deleting|null} */ (deleting),
-      made: k.made && time(k.made.at) && typeof k.made.by === 'string' ? { at: /** @type {number} */ (time(k.made.at)), by: String(k.made.by).slice(0, 320) } : null,
+      made: k.made && time(k.made.at) && typeof k.made.by === 'string'
+        ? { at: /** @type {number} */ (time(k.made.at)), by: String(k.made.by).slice(0, 320), invited: k.made.invited === true, minterKept: k.made.minterKept === true }
+        : null,
     };
   }
 
@@ -152,8 +161,14 @@ export class Lifecycle {
    */
   found(by, now) {
     if (this.row.made) return false;
-    this.row.made = { at: now, by: String(by).slice(0, 320) };
+    this.row.made = { at: now, by: String(by).slice(0, 320), invited: false, minterKept: false };
     return true;
+  }
+
+  /** Whether making this fleet left a step undone: the invitation, or the minter's row. */
+  get unfinished() {
+    const m = this.row.made;
+    return Boolean(m && (!m.invited || !m.minterKept));
   }
 
   get suspended() {
@@ -207,6 +222,7 @@ export class Lifecycle {
    * @returns {boolean} whether one was scheduled
    */
   cancel() {
+    if (this.purging) return false;
     const was = this.row.deleting !== null;
     this.row.deleting = null;
     this.row.requested = null;
@@ -242,6 +258,23 @@ export class Lifecycle {
     return d.toldAt === null || now - d.toldAt >= DELETION_TELL_EVERY_MS ? 'tell' : null;
   }
 
+  /**
+   * The purge begun: written before anything is forgotten, so a cancel
+   * that arrives while the machines and the minter are being told is
+   * refused in words rather than answered "will not be deleted" over a
+   * fleet that is then deleted anyway.
+   *
+   * @param {number} now
+   */
+  beginPurge(now) {
+    if (this.row.deleting && !this.row.deleting.purgingAt) this.row.deleting.purgingAt = now;
+  }
+
+  /** Whether the purge has begun, which nothing cancels. */
+  get purging() {
+    return Boolean(this.row.deleting?.purgingAt);
+  }
+
   /** @param {number} now */
   told(now) {
     if (this.row.deleting) this.row.deleting.toldAt = now;
@@ -255,7 +288,7 @@ export class Lifecycle {
     const d = this.row.deleting;
     return {
       requested: this.row.requested ? { ...this.row.requested } : null,
-      deleting: d ? { at: d.at, purgeAt: d.purgeAt, by: d.by, confirmedBy: d.confirmedBy.map((c) => c.email) } : null,
+      deleting: d ? { at: d.at, purgeAt: d.purgeAt, by: d.by, confirmedBy: d.confirmedBy.map((c) => c.email), purging: Boolean(d.purgingAt) } : null,
     };
   }
 

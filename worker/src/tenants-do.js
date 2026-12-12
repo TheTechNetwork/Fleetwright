@@ -144,7 +144,7 @@ export class Tenants {
    * (CONTRACT-T §3.9, §6).
    *
    * @param {string} slug @param {string} firstAdmin
-   * @returns {Promise<{ ok: true, row: TenantRow } | { ok: false, code: string, text: string }>}
+   * @returns {Promise<{ ok: true, row: TenantRow, again?: boolean } | { ok: false, code: string, text: string }>}
    */
   async create(slug, firstAdmin) {
     const mode = tenantMode(this.env);
@@ -155,7 +155,14 @@ export class Tenants {
     if (!/^[^@\s]+@[^@\s]+$/.test(admin)) return { ok: false, code: 'bad_admin', text: 'Name the first admin by the address they will sign in with.' };
     // A slug once used is never reused, deleted or not: a box or a phone
     // that still knows the old fleet's address must not reach a new one.
-    if (await this.get(slug)) return { ok: false, code: 'taken', text: `"${slug}" is taken.` };
+    // EXCEPT BY ASKING AGAIN FOR THE SAME FLEET: the same name, the same
+    // first admin, still active. That is the operator finishing a fleet whose
+    // making left a step undone (fleet-do.js #opsInit), and it changes no row.
+    const had = /** @type {TenantRow|null} */ (await this.get(slug));
+    if (had) {
+      if (had.status === 'active' && had.firstAdmin === admin) return { ok: true, row: had, again: true };
+      return { ok: false, code: 'taken', text: `"${slug}" is taken.` };
+    }
     const id = newFleetId();
     /** @type {TenantRow} */
     const row = {

@@ -2419,20 +2419,20 @@
         "tags": [
           "identity"
         ],
-        "summary": "Add an organization, proven by a GitHub sign-in made now",
-        "description": "A fleet admin, `{ org, code, verifier, redirectUri }`: the code GitHub's sign-in page handed back moments ago, with the PKCE verifier the phone made for it (the client id and callback from `GET /api/github/device`). The coordinator exchanges the code, asks GitHub with that admin's own token whether they are an owner of `org` (`role: admin`, `state: active`) and whether the shared GitHub App is installed on it, revokes the token, and tells the minter. Refusals: 400 `stale_signin` (\"Sign in with GitHub again to add an organization.\"), 403 `not_owner`, 409 `app_not_installed`, 409 `legacy_fleet`, 400 `bad_org`, 502 `github_unreachable`. Each add and refusal is in the fleet's events.",
+        "summary": "Add an organization, proven to the minter by a GitHub sign-in made now",
+        "description": "A fleet admin, `{ sealed }`: the phone's proof, sealed to the minting Worker's deposit key under `fleetwright-org-proof/v1` (`GET /.well-known/fleetwright-minter`), holding `{ v: 1, org, code, verifier, redirectUri, fleet, at }`: the code GitHub's sign-in page handed back moments ago, the PKCE verifier the phone made for it, the callback it went to (the client id and callback from `GET /api/github/device`), this fleet's id and when it was sealed. The coordinator cannot open it and relays it to the minter, which exchanges the code, asks GitHub with that admin's own token whether they are an owner of `org` (`role: admin`, `state: active`) and whether the shared GitHub App is installed on it, revokes the token, and adds the organization to this fleet's list itself. The coordinator hears back only the organization and the GitHub login. Refusals: 400 `stale_signin` (\"Sign in with GitHub again to add an organization.\"), 400 `unsealed`, 403 `wrong_fleet` (sealed for another fleet), 403 `not_owner`, 403 `members_permission` (GitHub would not say: the App has no Members permission there yet), 409 `app_not_installed`, 409 `legacy_fleet`, 400 `bad_org`, 502 `github_unreachable`. Each add and refusal is in the fleet's events.",
         "responses": {
           "200": {
             "description": "`{ ok, applies, orgs, text }`"
           },
           "400": {
-            "description": "no fresh sign-in, or not an organization's name"
+            "description": "no fresh sign-in, a proof that does not open, or not an organization's name"
           },
           "401": {
             "description": "no credential"
           },
           "403": {
-            "description": "not a fleet admin, or not an owner of the organization"
+            "description": "not a fleet admin, not an owner of the organization, GitHub not saying, or a proof made for another fleet"
           },
           "409": {
             "description": "the App is not installed there, or the list is the setting"

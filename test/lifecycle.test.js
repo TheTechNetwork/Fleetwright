@@ -17,7 +17,8 @@ import minterWorker, { ClaudeLogins } from '../worker/src/minter.js';
 import { Fleet } from '../worker/src/fleet-do.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
 import { OPERATOR_HEADER } from '../src/fleet/coordinator/operator.js';
-import { Lifecycle, DELETION_GRACE_MS, deletionNotice, momentOf } from '../src/fleet/coordinator/lifecycle.js';
+import { Lifecycle, DELETION_GRACE_MS, deletionNotice, momentOf, PURGING_TEXT } from '../src/fleet/coordinator/lifecycle.js';
+import { farewellShape } from '../src/fleet/protocol/forget-fleet.js';
 import { startIssuer } from './helpers/stub-issuer.js';
 import { deployment as deploymentOf, state, settle, AUDIENCE, LEGACY, OPS, DOMAIN } from './helpers/tenant-deployment.js';
 
@@ -201,7 +202,7 @@ test('the operator schedules a deletion unasked; every admin is told each day, a
 
   // Every member sees it; the fleet keeps working.
   const seen = await d.call(d.YUMI, '/api/tenant/deletion', { token: mo.token });
-  assert.deepEqual(seen.body.deleting, { at: purgeAt - DELETION_GRACE_MS, purgeAt, by: 'op@ops.test', confirmedBy: [] });
+  assert.deepEqual(seen.body.deleting, { at: purgeAt - DELETION_GRACE_MS, purgeAt, by: 'op@ops.test', confirmedBy: [], purging: false });
   assert.equal((await d.call(d.YUMI, '/api/hosts', { token: mo.token })).status, 200);
 
   // TOLD EACH DAY, and not more often.
@@ -261,7 +262,9 @@ test('on its day the fleet is deleted: its machines told, the minter told, every
     f.core.registry.connect(hostId, () => {});
     f.core.registry.recordHealth(hostId, { protocol, sessions: [] });
   }
-  f.core.send = async (/** @type {any} */ host, /** @type {any} */ spec) => (told.push(`${host.hostId} ${spec.verb} ${spec.params.fleet}`), { ok: true });
+  /** @type {any[]} */
+  const farewells = [];
+  f.core.send = async (/** @type {any} */ host, /** @type {any} */ spec) => (told.push(`${host.hostId} ${spec.verb} ${spec.params.fleet}`), farewells.push(spec.params.farewell), { ok: true });
   /** @type {Array<[number, string]>} */
   const closed = [];
   s.sockets.push({ close: (/** @type {number} */ code, /** @type {string} */ why) => void closed.push([code, why]) });
@@ -278,11 +281,22 @@ test('on its day the fleet is deleted: its machines told, the minter told, every
   await f.alarm();
   assert.deepEqual(told, [`new-box forgetfleet ${d.yumi.id}`]);
   assert.deepEqual(m.asked.filter((a) => a.path === '/fleet/forget').map((a) => a.fleet?.id), [d.yumi.id]);
+  // WITH THE MINTER'S WORD, which a box that pins its admins asks for
+  // (forget-fleet.js): signed with the key every box pinned.
+  assert.equal(farewells.length, 1);
+  assert.equal(farewellShape(farewells[0])?.forget.fleet, d.yumi.id);
   assert.deepEqual(closed, [[1000, 'this fleet was deleted']]);
   assert.deepEqual([...s.rows.keys()], ['tenant:self']);
   assert.equal(s.rows.get('tenant:self').status, 'deleted');
   assert.equal(s.alarm.at, null);
   assert.equal((await d.directory.get('yumi'))?.status, 'deleted');
+  assert.equal(s.rows.get('tenant:self').directoryTold, true);
+
+  // THE CLOSE OF A SOCKET THE PURGE CLOSED, reported after it, as the
+  // runtime does: nothing is written back beside the tombstone.
+  f.core.hostDisconnected('new-box', 'socket closed: 1000 this fleet was deleted');
+  await settle();
+  assert.deepEqual([...s.rows.keys()], ['tenant:self'], 'a late close put rows back');
 
   // A REQUEST NAMING IT STILL, from an isolate's minute-old copy of the row:
   // refused, and the object does not become it, or anything, again.
@@ -295,6 +309,98 @@ test('on its day the fleet is deleted: its machines told, the minter told, every
   const rebuilt = await again.fetch(new Request(`https://yumi.${DOMAIN}/api/me`, { headers: header }));
   assert.equal(rebuilt.status, 410);
   assert.deepEqual([...s.rows.keys()], ['tenant:self']);
+});
+
+test('a cancel that arrives while the fleet is being deleted is refused in words, and nothing is put back after', async (t) => {
+  const d = await deployment();
+  const yumi = await d.signIn(d.YUMI, 'yumi@b.test');
+  const { f, s } = await d.object(d.yumi.doName);
+  f.core.registry.connect('new-box', () => {});
+  f.core.registry.recordHealth('new-box', { protocol: 29, sessions: [] });
+  /** @type {() => void} */
+  let release = () => {};
+  const gate = new Promise((r) => { release = () => r(undefined); });
+  /** @type {string[]} */
+  const told = [];
+  f.core.send = async (/** @type {any} */ _host, /** @type {any} */ spec) => { told.push(spec.verb); await gate; return { ok: true }; };
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  t.after(() => { Date.now = real; });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  now = scheduled.body.purgeAt;
+  const purging = f.alarm();
+  for (let i = 0; i < 50 && !told.length; i += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(told, ['forgetfleet'], 'the purge did not reach the machines');
+  // The admin's cancel, and the operator's, while the machines are being told.
+  const cancel = await d.call(d.YUMI, '/api/tenant/deletion', { method: 'DELETE', token: yumi.token });
+  assert.deepEqual([cancel.status, cancel.body.error?.code, cancel.body.text], [409, 'purging', PURGING_TEXT]);
+  const opCancel = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'DELETE', token: await op() });
+  assert.equal(opCancel.status, 409);
+  release();
+  await purging;
+  assert.deepEqual([...s.rows.keys()], ['tenant:self']);
+  assert.equal((await d.directory.get('yumi'))?.status, 'deleted');
+});
+
+test('a suspended fleet can still be read and cancelled by its admins, and nothing else answers', async () => {
+  const d = await deployment();
+  const yumi = await d.signIn(d.YUMI, 'yumi@b.test');
+  assert.equal((await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() })).status, 200);
+  assert.equal((await d.call(OPS, '/ops/tenants/yumi/suspend', { method: 'POST', token: await op() })).status, 200);
+  const seen = await d.call(d.YUMI, '/api/tenant/deletion', { token: yumi.token });
+  assert.equal(seen.status, 200);
+  assert.ok(seen.body.deleting, 'the scheduled deletion is not shown while suspended');
+  const cancel = await d.call(d.YUMI, '/api/tenant/deletion', { method: 'DELETE', token: yumi.token });
+  assert.deepEqual([cancel.status, cancel.body.cancelled], [200, true]);
+  // Agreeing, and everything else, still waits for the suspension to lift.
+  assert.equal((await d.call(d.YUMI, '/api/tenant/deletion', { method: 'POST', token: yumi.token })).status, 503);
+  assert.equal((await d.call(d.YUMI, '/api/hosts', { token: yumi.token })).status, 503);
+});
+
+test('a deleted fleet tells the directory until the directory takes it', async (t) => {
+  const d = await deployment();
+  await d.signIn(d.YUMI, 'yumi@b.test');
+  const { f, s } = await d.object(d.yumi.doName);
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  t.after(() => { Date.now = real; });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  now = scheduled.body.purgeAt;
+  const directory = d.env.TENANTS;
+  d.env.TENANTS = { idFromName: directory.idFromName, get: () => ({ fetch: async () => { throw new Error('directory away'); } }) };
+  await f.alarm();
+  assert.equal(s.rows.get('tenant:self').directoryTold, false);
+  assert.ok(s.alarm.at !== null, 'nothing will ask the directory again');
+  assert.equal((await d.directory.get('yumi'))?.status, 'active');
+  d.env.TENANTS = directory;
+  now += 60_000;
+  await f.alarm();
+  assert.equal(s.rows.get('tenant:self').directoryTold, true);
+  assert.equal((await d.directory.get('yumi'))?.status, 'deleted');
+  assert.deepEqual([...s.rows.keys()], ['tenant:self']);
+});
+
+test('making a fleet that left a step undone is finished by asking again, and nothing done is done twice', async () => {
+  const m = minter();
+  const d = await deployment({ MINTER: m.binding });
+  const send = d.env.EMAIL.send;
+  d.env.EMAIL.send = async () => { throw new Error('mail away'); };
+  const first = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
+  assert.equal(first.status, 201);
+  assert.deepEqual([first.body.invite.sent, first.body.finished], [false, false]);
+  d.env.EMAIL.send = send;
+  const again = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.deepEqual([again.body.invite, again.body.finished], [{ sent: true }, true]);
+  assert.equal(d.mail.length, 1);
+  assert.equal(m.asked.filter((a) => a.path === '/owners/set').length, 1, 'the minter was asked twice');
+  // Finished, asking again changes nothing; another first admin is refused.
+  const third = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
+  assert.deepEqual([third.status, third.body.finished, d.mail.length], [200, true, 1]);
+  const other = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'mo@c.test' } });
+  assert.deepEqual([other.status, other.body.error.code], [409, 'taken']);
 });
 
 test('the deletion rules: told once a day, cancelled by anybody who may, and a date that never moves later', () => {

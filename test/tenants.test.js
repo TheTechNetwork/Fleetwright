@@ -262,8 +262,14 @@ test('a fleet is made only with a name it may have, a name nobody had, and a fir
   };
   for (const [slug, code] of Object.entries(refusals)) assert.equal(/** @type {any} */ (await tenants.create(slug, 'a@example.com')).code, code, slug);
   assert.equal(/** @type {any} */ (await tenants.create('yumi', 'not an address')).code, 'bad_admin');
-  assert.equal((await tenants.create('yumi', 'y@example.com')).ok, true);
-  assert.equal(/** @type {any} */ (await tenants.create('yumi', 'y@example.com')).code, 'taken');
+  const first = await tenants.create('yumi', 'y@example.com');
+  assert.equal(first.ok, true);
+  // ASKED AGAIN for the same fleet, as the operator finishing one whose
+  // making left a step undone: the same row, no second fleet. Anybody else
+  // naming it is told it is taken.
+  const again = /** @type {any} */ (await tenants.create('yumi', 'Y@example.com'));
+  assert.deepEqual([again.ok, again.again, again.row?.id], [true, true, /** @type {any} */ (first).row.id]);
+  assert.equal(/** @type {any} */ (await tenants.create('yumi', 'z@example.com')).code, 'taken');
   // A deleted fleet's name stays taken, and the fleet stays deleted.
   assert.equal((await tenants.setStatus('yumi', 'deleted')).ok, true);
   assert.equal(/** @type {any} */ (await tenants.setStatus('yumi', 'active')).code, 'deleted');
