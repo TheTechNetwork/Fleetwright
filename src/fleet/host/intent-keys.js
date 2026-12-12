@@ -150,6 +150,13 @@ export class IntentKeys {
     this.origin = new URL(origin).origin;
     /** The fleet this box pinned, named in what it signs (protocol 29), or null for none. @type {() => string|null} */
     this.fleet = fleet;
+    /**
+     * Whether the minter says it takes a box naming its fleet (`fleets` in
+     * its well-known answer), or null before it has been read. Named only
+     * where it does: a minter from before refuses a signature over a field
+     * it does not put back. @type {boolean|null}
+     */
+    this.fleets = null;
     /** Told each time a list is taken, after it is in place: whoever holds this may act on who it names now (sidecar.js, #tellHubWhoIsListed). @type {(() => void)|null} */
     this.onList = onList;
     this.file = dir ? path.join(dir, MINTER_KEY_FILE) : null;
@@ -269,6 +276,9 @@ export class IntentKeys {
       }
     }
     const served = p256(answer?.signing);
+    // WHETHER THIS MINTER TAKES A BOX NAMING ITS FLEET, as its answer says
+    // each time it is read: a minter that does not say is one from before.
+    if (answer && typeof answer === 'object') this.fleets = answer.fleets === true;
     if (!this.pinned) {
       if (!served) {
         this.unrouted = Boolean(gave);
@@ -304,10 +314,13 @@ export class IntentKeys {
    * vault answer can arrive before its first key list. Null when there is
    * none to be had, and `problem` then says why. Never throws.
    *
+   * AND ONCE, whether the minter takes a box naming its fleet (`fleets`),
+   * which a box asks before it names one.
+   *
    * @returns {Promise<{ kty: string, crv: string, x: string, y: string }|null>}
    */
   async minterKey() {
-    if (this.pinned) return this.pinned;
+    if (this.pinned && this.fleets !== null) return this.pinned;
     try {
       await this.#pin();
     } catch (e) {
@@ -327,8 +340,9 @@ export class IntentKeys {
       if (!pinned) return false;
       const hostKey = { kty: 'EC', crv: 'P-256', x: this.hostKey.publicJwk.x, y: this.hostKey.publicJwk.y };
       // THE FLEET IT PINNED, signed with the rest (protocol 29), so the
-      // minter lists keys for this box only in that fleet.
-      const fleetId = this.fleet();
+      // minter lists keys for this box only in that fleet: where the minter
+      // says it takes one.
+      const fleetId = this.fleets ? this.fleet() : null;
       const request = { v: 1, hostKey, at: this.now(), ...(fleetId ? { fleet: fleetId } : {}) };
       const signature = await this.hostKey.sign(signingInput('vault-keys', request));
       const answer = await this.ask(request, signature);

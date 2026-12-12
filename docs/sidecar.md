@@ -514,7 +514,10 @@ box checks, in this order, and refuses with the sentence in brackets:
   "This move is not signed by the fleet's minter, so this machine stays where
   it is.");
 - the fleet, against the one it pinned (`relocate_fleet`: "This move is for
-  another fleet than the one this machine is in.");
+  another fleet than the one this machine is in."), and a box that pinned no
+  fleet takes no move at all (`relocate_fleet_unknown`: "This machine has not
+  been told which fleet it is in, so it takes no move for any fleet and stays
+  where it is.");
 - the window (`relocate_window`);
 - that the move is from the address it is at (`relocate_from`);
 - that the new address is one label under `fltwrt.com`, or one
@@ -559,7 +562,9 @@ uses <url>. It has not been moved." With `--back` it deletes the move and
 prints where the box goes now, which is the env file's address: "Back to
 <that address>. Restart the sidecar to reconnect: sudo systemctl restart
 fleetwright-sidecar", or, when the env file was edited since and the move was
-not in use, that it is forgotten and nothing changes. A move forgotten while
+not in use, that it is forgotten, that the file's address is used from the
+next start, and that a sidecar running now keeps the address it started with
+until then. A move forgotten while
 the box was still dialling is not written back when the new address answers.
 Once `install.sh --upgrade` has written a move into the env file there is no
 move left to forget: going back is a hand edit of the env file. A box below protocol 28 is moved by editing the

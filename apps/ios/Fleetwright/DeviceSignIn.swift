@@ -11,7 +11,10 @@ import Security
 /// provider's own page in `WebAuth`, and takes the coordinator's callback
 /// back at `fleetwright://<host>`. It checks the state is the one it made,
 /// because a custom scheme is anybody's to send. The code is no use without
-/// the verifier, which goes to the minter sealed and nowhere else.
+/// the verifier, and both go to the minter sealed and nowhere else: a sign-in
+/// in Seal.githubRequestAAD, a vault's in Seal.vaultRequestAAD, and an admin
+/// adding a GitHub organization in Seal.orgProofAAD, which the coordinator
+/// relays and cannot open (OperatorAccess.swift, AddGitHubOrgSheet).
 enum DeviceSignIn {
     struct Back {
         let code: String

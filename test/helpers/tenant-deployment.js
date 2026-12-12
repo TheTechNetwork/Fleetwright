@@ -45,7 +45,8 @@ export function state() {
     storage: {
       get: async (/** @type {string} */ k) => rows.get(k),
       put: async (/** @type {string} */ k, /** @type {any} */ v) => void rows.set(k, structuredClone(v)),
-      delete: async (/** @type {string} */ k) => rows.delete(k),
+      // One key, or a list of them, as Durable Object storage takes both.
+      delete: async (/** @type {string|string[]} */ k) => (Array.isArray(k) ? k.filter((one) => rows.delete(one)).length : rows.delete(k)),
       deleteAll: async () => rows.clear(),
       list: async (/** @type {{ prefix?: string }} */ { prefix = '' } = {}) => new Map([...rows].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1))),
       getAlarm: async () => alarm.at,
@@ -135,8 +136,10 @@ export async function deployment(issuer, more = {}) {
   const asOperator = async (email = 'op@ops.test') => {
     const r = await call(OPS, '/ops/session', { method: 'POST', body: { idToken: await issuer.token(email, AUDIENCE) } });
     const set = String(r.headers.get('set-cookie') ?? '');
-    if (r.status !== 200 || !set) return { cookie: '' };
-    return { cookie: set.split(';')[0] };
+    // AND THE PAGE IT CAME FROM, as a browser names it on anything but a GET
+    // (ops.js, fromElsewhere).
+    if (r.status !== 200 || !set) return { cookie: '', origin: `https://${OPS}` };
+    return { cookie: set.split(';')[0], origin: `https://${OPS}` };
   };
   return { env, directory, objects, object, yumi, mail, pushed, call, signIn, asOperator, YUMI: `yumi.${DOMAIN}` };
 }

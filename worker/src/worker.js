@@ -35,6 +35,7 @@ import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader, canonicalOf, legacyMove
 import { MOVED_HEADER, movedAway, isLegacyPage } from '../../src/fleet/coordinator/moving.js';
 import { overLimit, noFleet, mayLookUp, tooManyLookups, SINGLE_FLEET } from './limit-key.js';
 import { OPERATOR_HEADER } from '../../src/fleet/coordinator/operator.js';
+import { DELETED_TEXT } from '../../src/fleet/coordinator/lifecycle.js';
 import { answerOps, isOpsHost } from './ops.js';
 import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
@@ -99,11 +100,15 @@ async function resolveTenant(request, env) {
   if (!at) return noFleet(request, env);
   const row = await rowFor(env, at.slug, Date.now(), () => mayLookUp(request, env));
   if (row === NOT_ASKED) return tooManyLookups();
-  // A DELETED fleet answers what a fleet that never existed does, from here:
-  // its name is never anybody's again. A SUSPENDED one is passed on, and its
+  // A SUSPENDED fleet is passed on, and its
   // object answers everything 503 with a sentence of its own, which tells its
   // people and its machines what happened rather than that it vanished
   // (fleet-do.js, lifecycle.js; CONTRACT-T §6).
+  // A DELETED one says so, for as long as the directory keeps its row, which
+  // is for good: 410 and the sentence its object said in its last minute,
+  // so a machine or a phone still pointed at it is told what happened rather
+  // than that nothing was ever there. Its name stays nobody else's.
+  if (row?.status === 'deleted') return json({ ok: false, error: { code: 'deleted' }, text: DELETED_TEXT }, 410);
   if (!row || (row.status !== 'active' && row.status !== 'suspended')) return noFleet(request, env);
   // THE LEGACY FLEET AFTER ITS MOVE (CONTRACT-T §5, docs/tenancy.md "Moving
   // to fltwrt.com"): its own address is the one it hands out from then, on
@@ -3301,20 +3306,20 @@ const OPENAPI = JSON.stringify({
         "tags": [
           "identity"
         ],
-        "summary": "Add an organization, proven by a GitHub sign-in made now",
-        "description": "A fleet admin, `{ org, code, verifier, redirectUri }`: the code GitHub's sign-in page handed back moments ago, with the PKCE verifier the phone made for it (the client id and callback from `GET /api/github/device`). The coordinator exchanges the code, asks GitHub with that admin's own token whether they are an owner of `org` (`role: admin`, `state: active`) and whether the shared GitHub App is installed on it, revokes the token, and tells the minter. Refusals: 400 `stale_signin` (\"Sign in with GitHub again to add an organization.\"), 403 `not_owner`, 409 `app_not_installed`, 409 `legacy_fleet`, 400 `bad_org`, 502 `github_unreachable`. Each add and refusal is in the fleet's events.",
+        "summary": "Add an organization, proven to the minter by a GitHub sign-in made now",
+        "description": "A fleet admin, `{ sealed }`: the phone's proof, sealed to the minting Worker's deposit key under `fleetwright-org-proof/v1` (`GET /.well-known/fleetwright-minter`), holding `{ v: 1, org, code, verifier, redirectUri, fleet, at }`: the code GitHub's sign-in page handed back moments ago, the PKCE verifier the phone made for it, the callback it went to (the client id and callback from `GET /api/github/device`), this fleet's id and when it was sealed. The coordinator cannot open it and relays it to the minter, which exchanges the code, asks GitHub with that admin's own token whether they are an owner of `org` (`role: admin`, `state: active`) and whether the shared GitHub App is installed on it, revokes the token, and adds the organization to this fleet's list itself. The coordinator hears back only the organization and the GitHub login. Refusals: 400 `stale_signin` (\"Sign in with GitHub again to add an organization.\"), 400 `unsealed`, 403 `wrong_fleet` (sealed for another fleet), 403 `not_owner`, 403 `members_permission` (GitHub would not say: the App has no Members permission there yet), 409 `app_not_installed`, 409 `legacy_fleet`, 400 `bad_org`, 502 `github_unreachable`. Each add and refusal is in the fleet's events.",
         "responses": {
           "200": {
             "description": "`{ ok, applies, orgs, text }`"
           },
           "400": {
-            "description": "no fresh sign-in, or not an organization's name"
+            "description": "no fresh sign-in, a proof that does not open, or not an organization's name"
           },
           "401": {
             "description": "no credential"
           },
           "403": {
-            "description": "not a fleet admin, or not an owner of the organization"
+            "description": "not a fleet admin, not an owner of the organization, GitHub not saying, or a proof made for another fleet"
           },
           "409": {
             "description": "the App is not installed there, or the list is the setting"
@@ -3369,7 +3374,7 @@ const OPENAPI = JSON.stringify({
           "identity"
         ],
         "summary": "Turn operator access on, with a grant the admin's phone signed",
-        "description": "A fleet admin, `{ grant, sig, kid, key }`: `grant` is `{ v: 1, fleet, level, from, until, by, nonce }`, signed under `agent-fleet/v1/operator-grant` with the phone's device signing key (`key`, a public P-256 JWK, whose id is `kid`). `fleet` is this fleet's id, `by` the admin, `from` within five minutes of now, and `until - from` one hour, one day or one week. The grant and its signature are kept as evidence; what lets the operator in is `until`, compared on every operator request. A new grant replaces the old one. 400 `bad_grant` (\"That grant is not one this fleet can keep.\"), 403 `not_admin`, 409 `no_operator` on a coordinator with one fleet.",
+        "description": "A fleet admin, `{ grant, sig, kid, key }`: `grant` is `{ v: 1, fleet, level, from, until, by, nonce }`, signed under `agent-fleet/v1/operator-grant` with the phone's device signing key (`key`, a public P-256 JWK, whose id is `kid`). `fleet` is this fleet's id, `by` the admin, `from` within five minutes of now, and `until - from` one hour, one day or one week. `key` must be one of the signing keys the admin listed from their own devices, which the minting Worker keeps, and each grant's `nonce` is taken once. The grant and its signature are kept as evidence; what lets the operator in is `from` and `until`, compared on every operator request. A new grant replaces the old one. 400 `bad_grant` (\"That grant is not one this fleet can keep.\", or a key not among the admin's devices', or a nonce already used), 502 `minter_unreachable` and 503 `no_minter` when the keys cannot be checked, 403 `not_admin`, 409 `no_operator` on a coordinator with one fleet.",
         "responses": {
           "200": {
             "description": "the state, on"
@@ -3385,6 +3390,12 @@ const OPENAPI = JSON.stringify({
           },
           "409": {
             "description": "no operator"
+          },
+          "502": {
+            "description": "the admin's signing keys could not be checked"
+          },
+          "503": {
+            "description": "nowhere to check the admin's signing keys"
           }
         }
       },
@@ -3416,7 +3427,7 @@ const OPENAPI = JSON.stringify({
           "identity"
         ],
         "summary": "What the operator did to this fleet",
-        "description": "A fleet admin, or the operator while access is on at Look or above. Newest first: `?before=<seq>&limit=<1-100>`. Each row is `{ seq, at, operator, level, route, target, result }`: every operator request, allowed or refused, with the level of the grant it was made under, and the grants, revokes and expiries (`operator` null). Kept 400 days, or the last 5,000 rows.",
+        "description": "A fleet admin, or the operator while access is on at Look or above. Newest first: `?before=<seq>&limit=<1-100>`. Each row is `{ seq, at, operator, level, route, target, result }`: every operator request, allowed or refused, with the level of the grant it was made under, and the grants, revokes and expiries (`operator` null). The same read or refusal again within a minute is the same row, with `count` and `lastAt`. Grants, revokes, expiries and every change are kept 400 days; reads and refusals 400 days or the last 5,000 rows. The operator is answered at most 120 requests a minute per fleet, and 429 `too_many` after.",
         "responses": {
           "200": {
             "description": "`{ ok, rows, more }`"

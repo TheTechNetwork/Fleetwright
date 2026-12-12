@@ -79,6 +79,12 @@ struct YouView: View {
 
     var body: some View {
         Form {
+            // A SCHEDULED DELETION FIRST: trouble comes forward
+            // (docs/design-system.md), and nothing else under You matters
+            // as much while it stands (OperatorAccess.swift).
+            if signedIn && !inDemo {
+                ScheduledDeletionSection(settings: settings, model: fleetOfItsOwn)
+            }
             if !signedIn {
                 firstRun
             } else if inDemo {

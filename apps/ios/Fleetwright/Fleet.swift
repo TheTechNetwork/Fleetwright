@@ -2869,9 +2869,10 @@ struct Fleet {
         try await exchange("DELETE", "/api/operator", body: nil)
     }
 
-    /// What the operator did here, newest first, for an admin.
-    func operatorAudit() async throws -> (data: Data, status: Int) {
-        try await exchange("GET", "/api/operator/audit?limit=50", body: nil)
+    /// What the operator did here, newest first, for an admin: fifty rows, or
+    /// the fifty before row `before`.
+    func operatorAudit(before: Int? = nil) async throws -> (data: Data, status: Int) {
+        try await exchange("GET", "/api/operator/audit?limit=50" + (before.map { "&before=\($0)" } ?? ""), body: nil)
     }
 
     /// WHETHER THIS FLEET IS BEING DELETED (`GET /api/tenant/deletion`), for
@@ -2903,11 +2904,13 @@ struct Fleet {
         try await exchange("GET", "/api/github/orgs", body: nil)
     }
 
-    /// Add one, with the code of a GitHub sign-in made for this add alone:
-    /// the coordinator exchanges it, checks the account is an owner of `org`
-    /// and that the app is installed there, and lets the token go.
-    func addGitHubOrg(_ org: String, code: String, verifier: String, redirectUri: String) async throws -> (data: Data, status: Int) {
-        try await exchange("POST", "/api/github/orgs", body: ["org": org, "code": code, "verifier": verifier, "redirectUri": redirectUri])
+    /// Add one, with a GitHub sign-in made for this add alone, sealed to the
+    /// minter's key with this fleet's id inside (Seal.orgProofAAD): the
+    /// coordinator relays it unopened, and the minter exchanges the code,
+    /// checks the account is an owner of the organization and that the app
+    /// is installed there, revokes the token and keeps the organization.
+    func addGitHubOrg(sealed: [String: String]) async throws -> (data: Data, status: Int) {
+        try await exchange("POST", "/api/github/orgs", body: ["sealed": sealed])
     }
 
     func removeGitHubOrg(_ org: String) async throws -> (data: Data, status: Int) {
@@ -2918,14 +2921,23 @@ struct Fleet {
     /// THE FLEET'S ID as `/api/me` says it, asked when it has not said in the
     /// last ten minutes (SigningFleet). Nil from a fleet that names none,
     /// and from a read that failed: nothing is made for a fleet then (C-5).
+    ///
+    /// A FAILED READ IS NOT "NO FLEET". It records nothing, and a fleet not
+    /// known, or known as none, is asked again: a vault request sealed with
+    /// no fleet is refused by a fleet of its own as if the app were old.
     func fleetId() async -> String? {
         let here = settings.coordinatorURL
-        if !SigningFleet.knowsFleet(at: here) {
-            do { _ = try await me() } catch {
-                if !SigningFleet.knowsFleet(at: here) { SigningFleet.heard(fleet: nil, at: here) }
-            }
-        }
+        if !SigningFleet.knowsFleet(at: here) || SigningFleet.fleet(at: here) == nil { _ = try? await me() }
         return SigningFleet.fleet(at: here)
+    }
+
+    /// Whether this coordinator said, in /api/me, that it names no fleet: a
+    /// coordinator that holds one fleet, or one from before fleets. A read
+    /// that failed is not that.
+    func saysNoFleet() async -> Bool {
+        let here = settings.coordinatorURL
+        if !SigningFleet.knowsFleet(at: here) { _ = try? await me() }
+        return SigningFleet.knowsFleet(at: here) && SigningFleet.fleet(at: here) == nil
     }
 
     /// What `GET /api/operator` answers.
