@@ -158,7 +158,9 @@ test('the launch line carries the egress arguments under an allowlist and none w
  */
 function stubPodman(t, { networks = { podman: '10.88.0.0/16' }, imageExists = true, proxyDies = false, imageLabel = '', buildFails = false } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'egress-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Retried, so a straggler writing as the directory goes (a pane tmux ran
+  // late, below) is waited out rather than failing a test that passed.
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const log = path.join(dir, 'calls.log');
   const net = path.join(dir, 'net');
   mkdirSync(net);
@@ -561,6 +563,7 @@ test('restoring a person’s sessions at boot starts their proxy once, with ever
   // and a gate run under load would otherwise restore nothing.
   sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
   await sm.restore();
+  for (const i of [1, 2]) await launched(s, `${tag}-${i}`);
   const runs = s.calls().filter((c) => c.startsWith('run -d') && c.includes(proxyContainerFor('eli@example.com')));
   assert.equal(runs.length, 1, s.calls().join('\n'));
   assert.ok(!s.calls().some((c) => c.startsWith('rm -f agent-egress-proxy-')), 'and it was not replaced');
@@ -600,6 +603,7 @@ test('a session that starts while its owner’s sign-in waits keeps that engine�
   sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
   sm.engineSignins = /** @type {any} */ ({ enginesSigningIn: (/** @type {string} */ o) => (ownerTag(o) === ownerTag('eli@example.com') ? ['codex'] : []) });
   await sm.restore();
+  await launched(s, `a2s${process.pid}`);
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
   assert.ok(allow.includes('^chatgpt\\.com$'), allow);
 });
@@ -631,7 +635,15 @@ function engineBox(t, over = {}) {
   });
   return { s, cfg };
 }
-/** The `podman run -it` a session's pane was launched with, once tmux has run it. @param {{ calls: () => string[] }} s @param {string} name */
+/**
+ * The `podman run -it` a session's pane was launched with, once tmux has run it.
+ * EVERY SESSION A TEST LAUNCHES IS AWAITED HERE, whether its line is asserted
+ * on or not. The pane is the tmux server's, not this process's, and runs the
+ * stub when tmux gets to it, which is often after start or restore has
+ * returned: a test that ended first had its directory removed while the pane
+ * wrote calls.log into it, and failed on ENOTEMPTY with every assertion passed.
+ * @param {{ calls: () => string[] }} s @param {string} name
+ */
 async function launched(s, name) {
   // Up to thirty seconds: tmux runs it when it can, and a loaded machine is slow to.
   for (let i = 0; i < 1200; i++) {
@@ -748,6 +760,7 @@ test('a session’s record says what it was launched with on the internet, at a 
   await sm.restore();
   assert.equal(registry.get(restored)?.status, 'running', registry.get(restored)?.detail ?? '');
   assert.equal(registry.get(restored)?.egress, 'allowlist');
+  for (const n of [fresh, resumed, restored]) await launched(s, n);
 });
 
 // A SESSION THAT WILL NOT BE BROUGHT BACK puts nothing on its owner's proxy:
@@ -765,6 +778,7 @@ test('a session restore refuses adds none of its hosts to its owner’s proxy', 
   const sm = new SessionManager(/** @type {any} */ (cfg), registry, null);
   sm.capacity = /** @type {any} */ (() => ({ free: 8, why: null, bound: null, limit: 8, ceiling: 8 }));
   await sm.restore();
+  await launched(s, `${name}-1`);
   assert.equal(registry.get(`${name}-2`)?.status, 'error');
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
   assert.ok(allow.includes('^chatgpt\\.com$'), allow);
