@@ -67,7 +67,7 @@ const METHODS = /** @type {Record<string, string[]>} */ ({
 });
 
 /** The status each of the directory's refusals to make a fleet goes back with. */
-const CREATE_STATUS = /** @type {Record<string, number>} */ ({ bad_slug: 400, bad_admin: 400, taken: 409, not_tenant_mode: 503 });
+const CREATE_STATUS = /** @type {Record<string, number>} */ ({ bad_slug: 400, bad_admin: 400, taken: 409, suspended: 409, not_tenant_mode: 503 });
 
 /** @param {unknown} body @param {number} [status] */
 function json(body, status = 200) {

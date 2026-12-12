@@ -161,6 +161,11 @@ export class Tenants {
     const had = /** @type {TenantRow|null} */ (await this.get(slug));
     if (had) {
       if (had.status === 'active' && had.firstAdmin === admin) return { ok: true, row: had, again: true };
+      // THE SAME FLEET, SUSPENDED: not somebody else's name, but this one,
+      // which is finished once it is resumed.
+      if (had.status === 'suspended' && had.firstAdmin === admin) {
+        return { ok: false, code: 'suspended', text: `"${slug}" is this fleet, and it is suspended. Lift the suspension first, then make it again to finish it.` };
+      }
       return { ok: false, code: 'taken', text: `"${slug}" is taken.` };
     }
     const id = newFleetId();
