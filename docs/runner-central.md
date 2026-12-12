@@ -171,8 +171,8 @@ differs is private code: a runner started by hand is minted repository tokens
 only by a permanent box that can check who started it
 ([below](#private-code-on-a-runner)).
 
-A runner token belongs to a person, so it is minted with a device credential
-rather than the admin token — the MCP server's, or a phone's. Both phones have
+A runner token belongs to a person, so it is minted with a device credential,
+the only kind there is — the MCP server's, or a phone's. Both phones have
 a screen for it, Runner tokens beside the pin for a permanent host: mint one
 for a repository, read it once, see whose each is and whether it has ever been
 used, revoke. From a terminal it is one curl:

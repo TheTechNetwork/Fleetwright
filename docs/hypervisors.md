@@ -2556,7 +2556,7 @@ when it goes, a rotation included. The screen says so while the setup runs.
 **What bounds a relay** (`src/fleet/coordinator/relays.js`):
 
 - **One person and one phone.** Only an admin's own device credential can
-  open one; the break-glass token has no phone. Only that device may name
+  open one. Only that device may name
   the relay in an intent.
 - **One machine, chosen when it is opened.** Frames from any other machine
   are refused.

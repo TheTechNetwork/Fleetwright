@@ -33,11 +33,36 @@ So: federated sign-in, and the coordinator checks the email it gets.
 ```
 
 The ID token is used **once**, to obtain a credential, and the coordinator
-holds it to that: each token's hash is kept until the token would have expired
-anyway, and a second presentation is refused as `token_reused`
-(`spent-tokens.js`). Everything after that is the per-device token from
-`clients.js` — which means revoking one phone stays a local act, and an intent
-can still say who sent it without re-verifying a third party on every request.
+holds it to that: each token's hash is kept until verification would stop
+taking the token, which is a minute past its `exp` because verification
+allows that much for a clock that is out (`CLOCK_TOLERANCE_S` in `oidc.js`),
+and a second presentation is refused as `token_reused` (`spent-tokens.js`).
+Forgotten at `exp`, a token could be spent once more in that minute.
+
+The table remembers a token for a day at most, so a token that would still
+verify after a day is not taken at all: one whose `exp`, with that minute,
+is more than a day away is refused with "the token is good for more than a
+day, and this coordinator remembers a used one for a day at most, so it
+could be used twice. Sign-in takes only tokens that expire within a day, and
+… has to issue those", naming the issuer (`SPENT_TOKEN_MEMORY_MS` in
+`oidc.js`, which `spent-tokens.js` reads for its ceiling). Apple's tokens
+last ten minutes and Google's an hour, so this is for an issuer an operator
+added to `FLEETWRIGHT_AUTH_ISSUERS` whose tokens live longer. Taken, a token
+good for thirty hours was forgotten after twenty-four and could buy a second
+credential in the six after.
+
+A token with no `exp` is not taken either. It would never stop verifying,
+and it passed the lifetime check above, because a missing `exp` compares as
+false with any time; jose checks `exp` only when a token has one. So every
+token `oidc.js` verifies must carry one (`requiredClaims`): a sign-in, a
+runner's token when it enrols, a runner's job asking for a repository token,
+and Apple's notifications. One
+without is refused with "the token says nothing about when it expires, so it
+would never stop working. A token is taken only with an expiry, and its
+issuer has to set one".
+Everything after that is the per-device token from `clients.js` — which
+means revoking one phone stays a local act, and an intent can still say who
+sent it without re-verifying a third party on every request.
 
 ## Provider-agnostic on purpose
 
@@ -103,9 +128,12 @@ allowlist is a *domain*, that is every colleague.
 
 **And it is a guardrail, not a security control.** It is enforced inside the
 coordinator, which `trust.md` assumes compromised; it protects against mistakes
-and against a colleague having a bad day, and against nothing else. The
-break-glass `FLEETWRIGHT_API_TOKEN` always passes it, because the case it exists
-for is the admin's phone being the thing that got lost.
+and against a colleague having a bad day, and against nothing else. Nothing
+passes it without a person any more: the admin token that did was removed on
+10 December 2026. An admin whose phone is lost signs in again, on another phone
+or at `/me`; a fleet that has lost every admin gets one back through
+`FLEETWRIGHT_FIRST_ADMIN`, which makes a named person admin once, by signing in
+([`coordinator-deploy.md`](./coordinator-deploy.md#the-admin-token-is-gone)).
 
 **It is not how hosts authenticate.** A host is a machine, not a person: it
 holds a keypair and signs a nonce per connection, and it joins with a pin
@@ -122,7 +150,7 @@ Server side, working and tested:
 | `POST /api/enroll/host`, `/api/host/challenge`, `/api/host/verify` | Also reachable without a fleet credential — a pin or a host signature gates these instead, since a host is not a person signing in |
 | `GET /api/clients` | which devices can reach this fleet |
 | `DELETE /api/clients/{id}` | revoke one |
-| every other route | accepts a device credential, **or** the break-glass admin token |
+| every other route | accepts a device credential, and nothing else: there is no admin token (removed 10 December 2026) |
 
 An intent from a device credential is attributed to the verified email it was
 issued to, and a caller-supplied `actor` cannot override it — an actor the
@@ -131,8 +159,8 @@ caller chooses is a label, not an attribution.
 Both coordinators — the Worker and the Node one — implement these identically,
 because an app must not be able to tell which one it is talking to. The one
 deliberate difference is `POST /api/enroll`, which mints a pin: the Worker
-refuses it without a token like every other route, while the Node coordinator,
-which is allowed to run with no admin token on loopback for testing, accepts it
+refuses it without a credential like every other route, while the Node coordinator,
+which is allowed to run with no sign-in on loopback for testing, accepts it
 from an unauthenticated caller — but only bound to loopback, and only for a
 plain host pin the local box uses to enrol itself. A device pin, a re-admitted
 named host, or a chosen actor still needs a credential there too, so the widest
@@ -208,8 +236,8 @@ gone, and its two jobs went to better homes. App Review, whose reviewers are on
 nobody's allowlist, gets a one-tap **"Look around the demo fleet"** button
 pointing at the demo Worker — whose token authorises nothing, because that
 Worker holds no fleet to protect. Getting back in when sign-in itself is broken
-is curl with `FLEETWRIGHT_API_TOKEN`, not a paste field on every user's
-settings screen. See [`coordinator-deploy.md`](./coordinator-deploy.md).
+is fixing the configuration, by whoever can deploy, not a paste field on every
+user's settings screen. See [`coordinator-deploy.md`](./coordinator-deploy.md#the-admin-token-is-gone).
 
 ## The hardening this stops short of
 

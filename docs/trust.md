@@ -268,6 +268,21 @@ User authentication is one link of four, and the others are weaker.
 | coordinator → host | trusted absolutely: an intent is obeyed because it arrived | intents signed by the device, verified by the host |
 | session ← host | unix socket, identity from the socket | already right |
 
+**On a coordinator that holds several fleets, the third row is that
+coordinator's over every box in every fleet on it.** Since 9 December 2026 we
+run one, on `fltwrt.com`, for invited tenants ([`tenancy.md`](./tenancy.md)),
+and this row used to be the reason we said we never would. It is still the row
+that decides what that costs. What bounds it is the box: a box in `signers`
+mode (the default) or `all` obeys only what a listed key signed, and from
+protocol 27 that signature names the fleet as well as the box, so a signature
+made in one fleet does not run on a box of the same name in another. Pinned
+admins keep updates, reboots and restoring somebody else's work to the people
+the box's own owner named. Each fleet is a Durable Object of its own, and the
+operator has no route into one. All of that is code the operator deploys, and
+the operator also runs the minter, which says whose keys are real; so a tenant
+trusts the operator as far as a self-hoster trusts themselves, and a tenant
+who will not should run their own coordinator.
+
 The third row is the interesting one, and it is where the design's own paranoia
 points. design.md is emphatic that the coordinator is a cache and never the
 authority — but a host today obeys any intent the coordinator sends, so a

@@ -47,8 +47,8 @@ would ever call read their host's other work.
 
 The coordinator now writes that listing itself, from the records the caller may
 see — `describeSessions` in `coordinator/core.js`, and `test/ownership.test.js`
-holds both renderings of the same fact to the same rule. An admin and the
-break-glass token get the same listing over every record, with whose each one
+holds both renderings of the same fact to the same rule. An admin gets the
+same listing over every record, with whose each one
 is: they used to get the host's own words, and a member's box wrote lines into
 them laid out as another host's, with an instruction an admin's agent took for
 the fleet's (eighth audit). Whatever else a box says in a fan-out reply is
@@ -385,6 +385,16 @@ Set `FLEETWRIGHT_PUBLIC_ORIGIN` when the coordinator cannot reach itself on the
 address it bound to — TLS terminated elsewhere, a container with a different
 internal address. Everywhere else it needs nothing.
 
+**On a coordinator that holds several fleets, both are the fleet's own
+address** ([`tenancy.md`](./tenancy.md)): the URL a client was added with,
+`https://<slug>.fltwrt.com/mcp`, picks the fleet, and every URL that fleet
+hands out comes from its directory row rather than from the request, which
+the Worker resolved before the object saw it. The legacy fleet's row says
+`https://fleet.thetech.network`, so a client added at that address keeps
+working unchanged, and one reached through `bbb.fltwrt.com` is told the old
+address too until the row moves. An access token is a device credential of
+the fleet that issued it, and is a 401 at any other fleet's address.
+
 The MCP server speaks to the fleet over HTTP even when the coordinator is
 serving it in-process, which is what lets the same code run as a stdio binary on
 somebody's laptop. That loopback is the request being protected here.
@@ -435,6 +445,17 @@ does nothing for this error, which is the wrong turn that costs an afternoon.
 The sign-in page prints its own origin in the footer for exactly this moment,
 because the error appears inside Google's popup where the page can neither see
 nor explain it.
+
+**A coordinator that holds several fleets registers one origin for all of
+them.** Google takes no wildcard, so with `FLEETWRIGHT_AUTH_HOST` set, the
+sign-in page on a fleet under `fltwrt.com` opens `/signin` on
+`https://auth.fltwrt.com`, the one JavaScript origin the web client lists, and
+that page hands the ID token back by `postMessage` only to a window on the
+fleet's own address, which checks it as before. Apple's web sign-in there
+needs the Services ID's return URL `https://auth.fltwrt.com/signin` as well.
+`fleet.thetech.network` is already a registered origin and keeps its own
+buttons. Until the auth host is set, each fleet's page signs in on its own
+address, as above ([`tenancy.md`](./tenancy.md#sign-in-through-one-address)).
 
 Testing against a Node coordinator on a box needs that origin registered too,
 and GIS refuses plain http except on `localhost` — so reach it as

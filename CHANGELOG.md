@@ -16,6 +16,36 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **The coordinator we run can hold more than one fleet, and yours is the
+  first.** Each fleet keeps its own machines, sessions, people and settings
+  in a store of its own, picked by the address it is reached at, and no
+  fleet can see another. Nothing changes on a phone, a machine or an MCP
+  client: `fleet.thetech.network` is the same fleet it was. Who may sign in
+  is now changed under People in the app, by an admin, where it used to be
+  a setting on the server. Nobody else's fleet is on it yet. What keeps
+  fleets apart, and where that stops, is `docs/tenancy.md`. **Running your
+  own coordinator?** Nothing changes: it holds one fleet unless you set
+  `FLEETWRIGHT_TENANT_DOMAIN`, and you should not.
+- **A request you sign names your fleet as well as the machine.** Once a
+  machine and your phone are both updated, a signature made for a machine
+  called `pi` in one fleet does not run on a machine called `pi` in
+  another. The phone does this only where every machine it reaches has the
+  update, and signs as before otherwise, so nothing is refused while some
+  are behind. A machine keeps the first fleet it is told, in `fleet-id`
+  beside its key, and refuses a different one, saying `fleet_changed`; it
+  never writes to `/etc`. To move a machine to another fleet, join the new
+  one, set `FLEETWRIGHT_FLEET_ID` to that fleet's id in
+  `/etc/fleetwright-sidecar.env`, and restart it. A machine in a fleet
+  does not take a delegation to every machine unless it was made for its
+  fleet, so while any machine is behind, or the app has not heard from your
+  machines in the last ten minutes, both apps make such a delegation twice,
+  once for the fleet and once as before. The two count as one of the eight
+  delegations you may keep, show as one row under You › Delegations, and
+  Revoke takes back both. Once your phones are updated and a
+  machine's health shows `signatures.v1` staying at 0,
+  `FLEETWRIGHT_FLEET_SIGNATURES=required` in the same file makes it take only
+  what names its fleet.
+
 - **A fleet's admins can read who may sign in to it.** `GET /api/settings`
   answers the allowlist and the fleet's name, and says they come from the
   coordinator's configuration. Nothing changes for a coordinator that holds
@@ -45,7 +75,9 @@ when that version is cut.
   `FLEETWRIGHT_FIRST_ADMIN` to their address and deploy; their next sign-in
   is made admin once. A new deploy asks for `FLEETWRIGHT_FIRST_ADMIN` and
   `FLEETWRIGHT_AUTH_ALLOW`, and the address named first may sign in by
-  being named.
+  being named. A sign-in token that would still be good in a day is refused,
+  because a used one is remembered for a day; Apple's and Google's last an
+  hour at most, so this touches only an issuer you added yourself.
 
 - **Notifications come through a relay of their own.** push-apn-relay, at
   push.consultinc.group, now holds the keys Apple and Google deliver with,

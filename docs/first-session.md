@@ -68,8 +68,9 @@ A box already installed takes the pin by hand, as the sidecar's account:
 sudo -u fleetwright-sidecar fleetwright-sidecar enrol <pin>
 ```
 
-No phone signed in yet? The break-glass admin token mints one over curl — see
-the Hosts section of [coordinator-deploy.md](./coordinator-deploy.md).
+No phone signed in yet? Sign in in a browser at `/me` on the coordinator's
+address and use Add a machine there — see the Hosts section of
+[coordinator-deploy.md](./coordinator-deploy.md).
 
 The pin is single-use and lasts ten minutes. Mint it when the box is ready for
 it; one that ran out is replaced from the same screen.
@@ -110,11 +111,16 @@ The sidecar's doctor is the one that answers the question above: its line
 machine, and FAIL — naming the step — until then. The box's own Claude login
 is printed as a note and never judged; it is normal for a box to have none.
 
-From the fleet, through a coordinator:
+From the fleet, through a coordinator: the app's session list, or an MCP
+client added with
+`claude mcp add --transport http fleetwright https://your-coordinator/mcp`,
+which signs you in once in a browser ([mcp.md](./mcp.md)). Over curl, the
+credential is one a signed-in person was issued, a phone's or an MCP
+client's (`fwk_…`); there is no shared admin token:
 
 ```sh
 curl -sX POST https://your-coordinator/api/intent \
-  -H "authorization: Bearer $FLEETWRIGHT_API_TOKEN" \
+  -H "authorization: Bearer $CREDENTIAL" \
   -H 'content-type: application/json' \
   -d '{"verb":"list","params":{}}'
 ```
