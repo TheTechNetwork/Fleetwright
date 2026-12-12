@@ -117,6 +117,11 @@ test('the default config names nobody, and could be deployed by anybody', () => 
     'testflight.apple.com',
     'play.google.com',
     'raw.githubusercontent.com',
+    // Our tenant domain and our push relay's. A fork inheriting the first
+    // would hold its fleet behind addresses under a domain it does not own,
+    // and answer its own hostname 404.
+    'fltwrt.com',
+    'consultinc.group',
   ]) {
     assert.equal(bare.includes(ours), false, `the default config still names ${ours}`);
   }
@@ -132,6 +137,8 @@ test('the default config names nobody, and could be deployed by anybody', () => 
   // to everything; anything else in [vars] is a setting a fork inherits.
   assert.match(DEFAULT, /^\[vars\]$/m);
   const vars = (/** @type {string} */ t) => Object.fromEntries(parse(t).filter((e) => e.table === 'vars').map((e) => [e.key, e.value]));
+  // A coordinator that holds several fleets is ours alone: none of the four
+  // tenant settings, which together are that switch, is a fork's.
   assert.deepEqual(Object.keys(vars(DEFAULT)).sort(), ['FLEETWRIGHT_AUTH_AUDIENCES', 'FLEETWRIGHT_AUTH_ISSUERS']);
   for (const key of ['FLEETWRIGHT_AUTH_AUDIENCES', 'FLEETWRIGHT_AUTH_ISSUERS']) {
     assert.equal(vars(DEFAULT)[key], vars(PRODUCTION)[key], `${key} in wrangler.toml is not production's`);
@@ -142,6 +149,20 @@ test('the production config is ours, says so, and is never the default', () => {
   const mine = settings(PRODUCTION);
   assert.match(mine, /^routes\s*=/m, 'our deployment has no route');
   assert.ok(mine.includes('fleet.thetech.network'));
+
+  // TENANT MODE, ON THE SAME OBJECT (CONTRACT-T §15.8): the legacy host is
+  // fleet `bbb`, whose object is the one single mode always used. Another
+  // object name is a fleet with nobody in it; another slug, a fleet whose
+  // phones and boxes are told a different address.
+  const vars = Object.fromEntries(parse(PRODUCTION).filter((e) => e.table === 'vars').map((e) => [e.key, e.value]));
+  assert.deepEqual(
+    ['FLEETWRIGHT_TENANT_DOMAIN', 'FLEETWRIGHT_LEGACY_HOST', 'FLEETWRIGHT_LEGACY_TENANT', 'FLEETWRIGHT_LEGACY_OBJECT'].map((k) => vars[k]),
+    ['"fltwrt.com"', '"fleet.thetech.network"', '"bbb"', '"fleet"'],
+  );
+  // AND ONLY THE LEGACY CUSTOM DOMAIN IS COMMITTED. The tenant domain's routes
+  // are added by the deploy once Cloudflare holds the zone; committed, a route
+  // in a zone the account does not hold yet fails every deploy until it does.
+  assert.deepEqual([...mine.matchAll(/pattern\s*=\s*"([^"]+)"/g)].map((m) => m[1]), ['fleet.thetech.network']);
   assert.match(PRODUCTION, /OUR deployment of the coordinator, and nobody else's/);
 
   // Same script, so `wrangler secret put` reaches both and a deploy from either
