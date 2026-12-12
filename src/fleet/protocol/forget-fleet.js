@@ -1,14 +1,26 @@
-// THE MINTER'S WORD THAT A FLEET WAS DELETED (protocol 29), which a box
-// checks before it takes `forgetfleet` from a coordinator.
+// THE MINTER'S WORD THAT IT WAS ASKED TO FORGET A FLEET (protocol 29), which
+// a box checks before it takes `forgetfleet` from a coordinator.
 //
 // `forgetfleet` makes a box stop working with its fleet: it writes down that
 // the fleet was deleted and dials once a day. A coordinator that could send it
-// on its own word could do that to any box that pins its own admins, which is
-// a box that asked to take nothing box-wide from the coordinator alone. So the
+// on its own word could do that to any box that guards itself, which is a box
+// that asked to take nothing box-wide from the coordinator alone. So the
 // fleet's minter, which the box already pinned the signing key of (relocate.js,
 // intent-keys.js), signs `{ v: 1, fleet, at }` when the purge asks it to
-// forget the fleet, and the coordinator carries that as `farewell`. A box that
-// pins admins or keeps its minter's key takes the verb only with it.
+// forget the fleet, and the coordinator carries that as `farewell`.
+//
+// WHAT IT SAYS, AND NO MORE (C-5): that the minter was asked, by the fleet's
+// own object, to forget this fleet, and did. The object asks only from a
+// purge, which runs only once a deletion is past its seven days and can no
+// longer be cancelled. It is not an independent record that the fleet was
+// deleted; it is the one party the box already trusts saying it was told to
+// let go.
+//
+// WHO NEEDS IT is decided in one place, sidecar.js #forgetFleet: a box that
+// pins its admins, enforces signatures, or keeps its minter's key takes the
+// verb only with a farewell that holds under that key. A box that guards
+// none of those takes the verb as it takes any other, and does not check a
+// farewell beside it.
 //
 // WHAT IS SIGNED: signingInput('forget-fleet', { v: 1, fleet, at })
 // (src/fleet/crypto.js), ES256 with the minter's signing key. A fleet's id is
@@ -53,7 +65,7 @@ export function farewellShape(raw) {
 }
 
 /**
- * Whether `raw` is the minter's word that `fleetId` was deleted, under the
+ * Whether `raw` is the minter's word that it was asked to forget `fleetId`, under the
  * key this box pinned.
  *
  * @param {{ raw: unknown, pinnedKey: any, fleetId: string|null|undefined, now?: number }} o
