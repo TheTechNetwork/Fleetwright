@@ -627,7 +627,9 @@ test('a minter nobody gave a key makes its own once, and a phone finds it at the
   const [a, b] = await Promise.all([m.lookup(), m.lookup()]);
   assert.equal(a.ok, true, a.text);
   assert.equal(b.key, a.key, 'two first asks at once made two keys');
-  assert.deepEqual(Object.keys(a).sort(), ['key', 'ok', 'signing', 'v'], 'the public answer says nothing but the two public keys');
+  // The two public keys, and `fleets`: that it takes a box naming its fleet (protocol 29).
+  assert.deepEqual(Object.keys(a).sort(), ['fleets', 'key', 'ok', 'signing', 'v'], 'the public answer says nothing but the two public keys and what it takes');
+  assert.equal(a.fleets, true);
   assert.equal(a.signing.d, undefined, 'the signing key’s private half left the minter');
   m.restart();
   assert.equal((await m.lookup()).key, a.key, 'the key did not survive the object starting again');
