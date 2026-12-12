@@ -6,9 +6,12 @@
 // to every box still connected, naming the fleet's id, and then forgets
 // everything. A box takes it only for the fleet it pinned (fleet-pin.js): a
 // coordinator of one fleet cannot tell a box of another that its fleet is
-// gone. A box that pins its admins or enforces signatures takes it only with
-// the minter's signed farewell (protocol/forget-fleet.js). Then it writes down that its fleet was deleted, here, closes its
-// socket, and dials the old address no more than once a day.
+// gone. A box that pins its admins, enforces signatures, or keeps its
+// minter's key takes it only with the minter's signed farewell, its word
+// that it was asked to forget the fleet (protocol/forget-fleet.js; the rule
+// is sidecar.js #forgetFleet). Then it writes down that its fleet was
+// deleted, here, closes its socket, and dials the old address no more than
+// once a day.
 //
 // WHAT IT DOES NOT DO. Its sessions, its files and every sign-in it keeps
 // stay exactly where they are: a deleted fleet is the coordinator's record of
@@ -27,7 +30,7 @@ import path from 'node:path';
 
 import { FLEET_ID_RE } from '../protocol/intents.js';
 import { FLEET_FILE } from './fleet-pin.js';
-import { forgetRelocation } from './relocation.js';
+import { effectiveCoordinatorUrl, forgetRelocation, readRelocation } from './relocation.js';
 
 /** The state file, in the sidecar's own state directory. */
 export const LEFT_FILE = 'left.json';
@@ -73,17 +76,23 @@ export function forgetLeft(dir) {
 
 /**
  * Is enrolling now joining another fleet? When this box's fleet was deleted,
- * or when the address it enrols at is not the one it enrolled at last
- * (identity.js recordAssignedName). Then the fleet it pinned, and any move,
- * belong to the fleet it is leaving (forgetFleetPin).
+ * or when the address it enrols at is not the one it uses now: where it
+ * enrolled last (identity.js recordAssignedName), AS MOVED. A box Round C
+ * moved keeps the old address as `assignedBy`, and a move never rewrites
+ * it, so enrolling again at its own fleet's new address is the same fleet:
+ * comparing with `assignedBy` alone forgot the move and sent the box back
+ * to the old address, which answers 410 once the legacy fleet is retired
+ * (second server review, B2). Then, and only then, the fleet it pinned and
+ * any move belong to the fleet it is leaving (forgetFleetPin).
  *
  * @param {{ dir: string|null|undefined, origin: string, assignedBy?: string|null }} o
  */
 export function joiningAnother({ dir, origin, assignedBy = null }) {
   if (readLeft(dir)) return true;
   if (!assignedBy) return false;
+  const using = effectiveCoordinatorUrl(assignedBy, dir ? readRelocation(dir) : null) ?? assignedBy;
   try {
-    return new URL(assignedBy).origin !== new URL(origin).origin;
+    return new URL(using).origin !== new URL(origin).origin;
   } catch {
     return false;
   }
@@ -116,6 +125,9 @@ export function leftText(at) {
 
 /** What a box that takes nothing unsigned says to a `forgetfleet` the minter did not sign. */
 export const UNSIGNED_FAREWELL_TEXT = 'This machine takes its fleet being deleted only on the word of the minter it pinned, and this came without it, so it carries on.';
+
+/** What a box that guards itself says when it holds no key of its minter's to check the farewell with. */
+export const NO_MINTER_KEY_FAREWELL_TEXT = 'This machine takes its fleet being deleted only on the word of its minter, and it holds no key of the minter’s to check that word with, so it carries on.';
 
 /** What a box says when the fleet named is not the one it pinned. */
 export const WRONG_FLEET_TEXT = 'This machine is in another fleet than the one that was deleted, so it carries on.';

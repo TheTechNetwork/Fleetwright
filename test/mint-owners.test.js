@@ -54,7 +54,12 @@ function github({ login = 'yumi-gh', roles = { acme: 'admin', globex: 'member' }
       if (roles[member[1]] === 'hidden') return json(403, { message: 'Resource not accessible by integration' });
       return roles[member[1]] ? json(200, { role: roles[member[1]], state: 'active' }) : json(404, {});
     }
-    if (u.pathname === '/user/installations') return json(200, { installations: installed.map((o) => ({ account: { login: o, type: 'Organization' } })) });
+    if (u.pathname === '/user/installations') {
+      // A hundred a page at most, as GitHub pages them.
+      const per = Math.min(Number(u.searchParams.get('per_page') ?? 30), 100);
+      const page = Number(u.searchParams.get('page') ?? 1);
+      return json(200, { installations: installed.slice((page - 1) * per, page * per).map((o) => ({ account: { login: o, type: 'Organization' } })) });
+    }
     if (u.pathname.startsWith('/applications/')) return new Response(null, { status: 204 });
     return json(404, {});
   });
@@ -122,11 +127,13 @@ test('an admin adds an organization only by signing in to GitHub now, as one of 
   // The code in the clear, as the coordinator once took it, is no proof.
   const plain = await d.call(d.YUMI, '/api/github/orgs', { method: 'POST', token: yumi.token, body: { org: 'acme', code: CODE, verifier: VERIFIER, redirectUri: REDIRECT } });
   assert.deepEqual([plain.status, plain.body.error.code], [400, 'stale_signin']);
-  // Not an owner: a member of globex, and nothing at initech.
-  for (const org of ['globex', 'initech']) {
-    const r = await add({ org });
-    assert.deepEqual([r.status, r.body.error.code, r.body.text], [403, 'not_owner', `Your GitHub account is not an owner of ${org}, so this fleet cannot mint for it.`]);
-  }
+  // Not an owner: a member of globex, where the App is installed.
+  const member = await add({ org: 'globex' });
+  assert.deepEqual([member.status, member.body.error.code, member.body.text], [403, 'not_owner', 'Your GitHub account is not an owner of globex, so this fleet cannot mint for it.']);
+  // Nothing at initech, the App included: the App is said first, since
+  // nothing can be minted there until it is installed, whoever owns it.
+  const nothing = await add({ org: 'initech' });
+  assert.deepEqual([nothing.status, nothing.body.error.code], [409, 'app_not_installed']);
   assert.equal(m.rows.get(`owners:${d.yumi.id}`), undefined, 'a refused organization reached the minter');
 
   const added = await add({ org: 'Acme' });
@@ -142,8 +149,8 @@ test('an admin adds an organization only by signing in to GitHub now, as one of 
   assert.deepEqual(gh.asked.slice(-5), [
     'POST github.com/login/oauth/access_token',
     'GET api.github.com/user',
-    'GET api.github.com/user/memberships/orgs/acme',
     'GET api.github.com/user/installations',
+    'GET api.github.com/user/memberships/orgs/acme',
     'DELETE api.github.com/applications/Iv23liTEST/token',
   ]);
   // Written into the fleet's events, the refusals too.
@@ -191,6 +198,18 @@ test('the App not installed is said by name, and the legacy fleet’s list is th
   t.after(gh.restore);
   const r = await add();
   assert.deepEqual([r.status, r.body.error.code, r.body.text], [409, 'app_not_installed', "Fleetwright's GitHub App is not installed on acme."]);
+  // AND WHERE GITHUB ANSWERS THE MEMBERSHIP 403, as it does for an
+  // organization without the App: still the App, not the Members permission.
+  gh.restore();
+  const without = github({ roles: { acme: 'hidden' }, installed: ['globex'] });
+  const w = await add();
+  without.restore();
+  assert.deepEqual([w.status, w.body.error.code], [409, 'app_not_installed'], w.body.text);
+  // INSTALLED BEYOND THE FIRST HUNDRED this person can see: found on the next page.
+  const many = github({ roles: { acme: 'admin' }, installed: [...Array.from({ length: 150 }, (_, i) => `org${i}`), 'acme'] });
+  const found = await add();
+  many.restore();
+  assert.equal(found.status, 200, JSON.stringify(found.body));
 
   // GITHUB NOT SAYING is not "not an owner": while the App has no Members
   // permission on the organization, GitHub answers 403, and the owner is told

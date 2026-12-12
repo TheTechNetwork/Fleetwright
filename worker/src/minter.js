@@ -48,8 +48,10 @@
 //                         to the deposit key by their phone and relayed by the
 //                         coordinator unopened (src/fleet/minter/org-proof.js)
 //   POST /owners/remove   or one fewer, as its admins decided
-//   POST /owners/set      emptied, when the operator makes the fleet; a list
-//                         with anything in it is refused, as is /owners/add:
+//   POST /owners/set      made empty, when the operator makes the fleet, and
+//                         only for a fleet with no list yet (one with a list
+//                         keeps it); a list with anything in it is refused,
+//                         as is /owners/add:
 //                         an organization is added only with its proof
 //                         (src/fleet/minter/answer.js, changeOwners); never
 //                         the legacy fleet, whose list is the setting
@@ -636,6 +638,22 @@ export class ClaudeLogins {
         if (standing.mismatch) return refusal('fleet_mismatch', mismatchText(named.slug));
         if (standing.legacy) return refusal('legacy_fleet', ORG_TEXT.legacy);
         return refusal('unproven', 'An organization is added to a fleet only with a fresh GitHub sign-in by one of its owners, sealed to this minter, so nothing was added.');
+      }
+      // THE EMPTY LIST IS A FLEET'S FIRST, and only its first: made when the
+      // operator makes the fleet, and asked again when making it is
+      // retried. A fleet that has a list already keeps it, so a retried
+      // making never wipes organizations its admins have since proven
+      // (second server review, items 3 and 4).
+      if (op === 'owners/set') {
+        const standing = await fleetStanding(this.storage, named, { legacySlug: legacySlug(this.env) });
+        if (standing.mismatch) return refusal('fleet_mismatch', mismatchText(named.slug));
+        if (standing.legacy) return refusal('legacy_fleet', ORG_TEXT.legacy);
+        /** @type {any} */
+        const kept = await this.storage.get(OWNERS_PREFIX + named.id);
+        if (kept !== undefined && kept !== null) {
+          const owners = Array.isArray(kept.owners) ? kept.owners : [];
+          return json(200, { ok: true, owners, changed: false, text: 'This fleet’s list of organizations was made already, so it is kept as it is.' });
+        }
       }
       const done = await changeOwners(this.storage, named, { op: /** @type {'add'|'remove'|'set'} */ (op.slice('owners/'.length)), ask: body }, { legacySlug: legacySlug(this.env) });
       return done.ok ? json(200, done) : refusal(done.error.code, done.text);

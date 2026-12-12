@@ -22,7 +22,7 @@ import { promisify } from 'node:util';
 
 import { Sidecar } from '../src/fleet/host/sidecar.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
-import { IntentKeys, KEY_LIST_MAX_AGE_MS } from '../src/fleet/host/intent-keys.js';
+import { IntentKeys, KEY_LIST_MAX_AGE_MS, MINTER_ASK_AGAIN_MS } from '../src/fleet/host/intent-keys.js';
 import { generateKeyPair } from '../src/fleet/crypto.js';
 import { adminCommand, rootRefusal, seedPins } from '../src/fleet/host/pinned-admins.js';
 import { loadSidecarConfig, validateSidecarConfig } from '../src/fleet/host/config.js';
@@ -388,6 +388,21 @@ test('a fleet address that answers without the minter’s key is said to be that
   writeFileSync(path.join(dir, 'minter-signing.json'), `${JSON.stringify({ kty, crv, x, y })}\n`);
   const given = keysFor(async () => new Response('Not found', { status: 404 }));
   assert.deepEqual(await given.minterKey(), { kty: 'EC', crv: 'P-256', x, y });
+
+  // AND NOT ASKED AGAIN ON EVERY CALL while the address keeps not answering:
+  // once, then the kept key, until MINTER_ASK_AGAIN_MS has passed.
+  let asked = 0;
+  let now = 0;
+  const quiet = new IntentKeys({
+    origin: 'https://coord.example.workers.dev', dir, now: () => now,
+    fetchImpl: /** @type {any} */ (async () => { asked += 1; return new Response('Not found', { status: 404 }); }),
+    hostKey: { publicJwk: { x: 'x', y: 'y' }, sign: async () => '' }, ask: async () => ({ ok: false }),
+  });
+  for (let i = 0; i < 5; i += 1) assert.deepEqual(await quiet.minterKey(), { kty: 'EC', crv: 'P-256', x, y });
+  assert.equal(asked, 1, 'the well-known was asked on every call');
+  now += MINTER_ASK_AGAIN_MS;
+  await quiet.minterKey();
+  assert.equal(asked, 2);
 });
 
 test('with no list to check with, a box whose every admin left says it checks nobody, and says so when it refuses', async (t) => {
