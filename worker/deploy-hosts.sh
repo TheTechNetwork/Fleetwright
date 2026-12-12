@@ -156,10 +156,22 @@ deploy_moving_check() {
     echo "::error::FLEETWRIGHT_LEGACY_MOVED is set and FLEETWRIGHT_AUTH_HOST is not, so every sign-in from the fleet's new address would come back to an address no provider lists. Set FLEETWRIGHT_AUTH_HOST first (docs/tenancy.md, \"Moving to fltwrt.com\")."
     return 1
   fi
+  # THE MINTER SIGNS A MOVE ONLY TO AN ADDRESS UNDER THE TENANT ZONE, and is
+  # told that zone only while Cloudflare holds it active (deploy_tenant_zone,
+  # which runs first and sets tenant_zone). Without it the fleet would hand
+  # out an address and no machine or phone could be given a move to it.
+  if [ -z "${tenant_zone:-}" ]; then
+    echo "::error::FLEETWRIGHT_LEGACY_MOVED is set and ${tenant_domain:-the tenant domain} is not an active zone this deploy can see, so the minter could sign no move to the fleet's new address. Put the zone on Cloudflare and let it go active first (docs/tenancy.md, \"Moving to fltwrt.com\")."
+    return 1
+  fi
   for pair in "FLEETWRIGHT_LEGACY_MOVED:$moved" "FLEETWRIGHT_LEGACY_RETIRES:$retires"; do
-    local value=${pair#*:}
+    local value=${pair#*:} day
     [ -z "$value" ] && continue
-    if ! printf '%s' "$value" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}(t[0-9:.]+z)?$'; then
+    # A DAY THE CALENDAR HAS, as the coordinator reads it (tenants.js
+    # settingDate): 2027-02-30 is not 2 March to anybody who wrote it.
+    day=${value%%t*}
+    if ! printf '%s' "$value" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}(t[0-9:.]+z)?$' \
+      || [ "$(date -u -d "$day" +%Y-%m-%d 2>/dev/null)" != "$day" ]; then
       echo "::error::${pair%%:*} is \"$value\", which is not a date like 2027-01-04."
       return 1
     fi
