@@ -72,7 +72,7 @@ import { Pools } from './pools.js';
 import { EdgeWatch } from './edge-watch.js';
 import { IntentKeys, MINTER_KEY_FILE } from './intent-keys.js';
 import { FleetPin } from './fleet-pin.js';
-import { readRelocation, writeRelocation, forgetRelocation, readKeptMinterKey, movingText, RELOCATE_CONFIRM_MS, RELOCATE_DIAL_AFTER_MS } from './relocation.js';
+import { readRelocation, writeRelocation, forgetRelocation, readKeptMinterKey, movingText, RELOCATE_CONFIRM_MS, RELOCATE_DIAL_AFTER_MS, RELOCATE_KEY_WAIT_MS } from './relocation.js';
 import { checkMove, moveShape } from '../protocol/relocate.js';
 import { readLeft, writeLeft, leftText, LEFT_REDIAL_MS, WRONG_FLEET_TEXT } from './left-fleet.js';
 import { MINTER_KEY_PATH } from './intent-keys.js';
@@ -4374,12 +4374,21 @@ export class Sidecar {
     const { to } = checked.move;
     // THE SAME MINTER THERE. A move signed by the minter to an address
     // whose minter is another is a box handed to somebody else's fleet.
+    // Asked of `to` itself and nowhere it redirects, and for a bounded time:
+    // the coordinator is waiting for this reply, and a key that arrives after
+    // it gave up must not write a move nobody will be told about.
+    const deadline = Date.now() + RELOCATE_KEY_WAIT_MS;
     /** @type {any} */
     let served = null;
     try {
-      const res = await this.fetchImpl(`${to}${MINTER_KEY_PATH}`, { headers: { accept: 'application/json' } });
+      const res = await this.fetchImpl(`${to}${MINTER_KEY_PATH}`, {
+        headers: { accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(RELOCATE_KEY_WAIT_MS),
+      });
       if (res.ok) served = (await res.json())?.signing ?? null;
-    } catch { /* not reachable: not the same key */ }
+    } catch { /* not reachable, redirected or too slow: not the same key */ }
+    if (Date.now() > deadline) served = null;
     if (!served || served.x !== pinnedKey?.x || served.y !== pinnedKey?.y) {
       return no('relocate_minter', `${to} answers with another minter key than the one this machine keeps, so it stays where it is.`);
     }
@@ -4441,6 +4450,9 @@ export class Sidecar {
   #retarget(origin) {
     this.relocationDialled = this.relocation?.state === 'moving' && origin === this.relocation.to;
     if (this.intentKeys) this.intentKeys.origin = new URL(origin).origin;
+    // What a machine image installs from and joins is this box's fleet as
+    // it dials it now, not as it was when the setups were first made.
+    if (this.xoSetups) this.xoSetups.coordinatorUrl = origin;
     this.transport.retarget?.(origin);
   }
 
@@ -4472,6 +4484,15 @@ export class Sidecar {
     if (!r || r.state !== 'moving') return;
     if (this.relocationTimer) clearTimeout(this.relocationTimer);
     this.relocationTimer = null;
+    // STILL THIS MOVE ON DISK. `relocate --back` may have forgotten it while
+    // the box was dialling, and writing it back would undo what a person did.
+    const kept = readRelocation(this.xoStateDir);
+    if (!kept || kept.from !== r.from || kept.to !== r.to || kept.at !== r.at) {
+      this.relocation = null;
+      this.relocationDialled = false;
+      this.log.warn(`sidecar: connected to ${r.to}, but the move there is no longer kept (relocate --back); nothing is written, and the next restart uses the env file's address`);
+      return;
+    }
     const confirmedAt = Date.now();
     try {
       writeRelocation(/** @type {string} */ (this.xoStateDir), { from: r.from, to: r.to, at: r.at, confirmedAt });

@@ -138,7 +138,13 @@ export async function checkEnrolled({ origin, hostId, privateJwk, fetchImpl }) {
     body: JSON.stringify({ hostId, nonce, proof }),
   });
   const body = /** @type {any} */ (await res.json().catch(() => null));
-  if (!res.ok || !body?.ok) return { ok: false, reason: body?.text || `coordinator said ${res.status}` };
+  // `refused` is the coordinator saying no about THIS KEY: a 401 with its
+  // own answer, which is how /api/host/verify says not enrolled or revoked.
+  // Anything else (a 503, a 429, a deploy's page) is a coordinator that did
+  // not answer the question, and a moving box must not read it as no.
+  if (!res.ok || !body?.ok) {
+    return { ok: false, reason: body?.text || `coordinator said ${res.status}`, refused: res.status === 401 && body?.ok === false };
+  }
   return { ok: true, fingerprint: body.fingerprint };
 }
 

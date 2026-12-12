@@ -1295,9 +1295,18 @@ put_env() { # put_env FILE KEY VALUE
     const fs = require("fs");
     const { ENVFILE, ENVKEY, ENVVAL } = process.env;
     const text = fs.readFileSync(ENVFILE, "utf8");
-    const line = new RegExp(`^${ENVKEY}=.*$`, "m");
-    const out = line.test(text)
-      ? text.replace(line, `${ENVKEY}=${ENVVAL}`)
+    // EVERY LINE FOR THE KEY BECOMES ONE, where the first was. systemd and
+    // get_env both read the last of several, so rewriting only the first left
+    // the value in force unchanged (a fold of a move undone by a stale line).
+    const mine = (l) => l.startsWith(`${ENVKEY}=`);
+    let put = false;
+    const kept = [];
+    for (const l of text.split("\n")) {
+      if (!mine(l)) kept.push(l);
+      else if (!put) { kept.push(`${ENVKEY}=${ENVVAL}`); put = true; }
+    }
+    const out = put
+      ? kept.join("\n")
       : `${text}${text.endsWith("\n") || text === "" ? "" : "\n"}${ENVKEY}=${ENVVAL}\n`;
     fs.writeFileSync(ENVFILE, out);
   '
