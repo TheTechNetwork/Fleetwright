@@ -52,6 +52,8 @@ let text = null;
 try { text = fs.readFileSync(config, 'utf8'); } catch {}
 if (args.includes('put')) fs.readFileSync(0);
 fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'npx', args, config, text }) + '\\n');
+// A deploy that fails, for the config whose text names STUB_FAIL.
+if (process.env.STUB_FAIL && args.includes('deploy') && String(text).includes(process.env.STUB_FAIL)) process.exit(1);
 `;
 const CURL = `#!/usr/bin/env node
 const fs = require('fs');
@@ -255,6 +257,18 @@ test('the bare fltwrt.com goes on the demo Worker only when the owner turns it o
   // And told it is there, so it answers its pages on it and nothing else.
   assert.ok(varsOf(on.calls, 'fleetwright-demo').includes('FLEETWRIGHT_PAGES_HOST:fltwrt.com'));
   assert.deepEqual(varsOf(off.calls, 'fleetwright-demo'), []);
+});
+
+test('a demo deploy that fails names the bare domain only when FLEETWRIGHT_APEX_DEMO is 1, as the deploy itself does', () => {
+  const said = (/** @type {string} */ value) => {
+    const r = run('Deploy', { zones: BOTH_ZONES, env: { SIGNING_HOST: 'sign.fltwrt.com', FLEETWRIGHT_APEX_DEMO: value, STUB_FAIL: 'fleetwright-demo' } });
+    const line = r.out.split('\n').find((l) => l.startsWith('::error::The demo Worker did not deploy'));
+    assert.ok(line, r.out);
+    return line;
+  };
+  assert.match(said('1'), /did not deploy, with the bare fltwrt\.com as its Custom Domain\./);
+  // "0" is off, here as in the deploy: it said "with the bare fltwrt.com" for it.
+  for (const off of ['0', '']) assert.doesNotMatch(said(off), /Custom Domain/, JSON.stringify(off));
 });
 
 test('with fltwrt.com active, the Workers get the routes CONTRACT-T §2.2 lists, beside the legacy ones', () => {

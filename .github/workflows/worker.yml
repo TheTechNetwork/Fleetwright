@@ -750,10 +750,16 @@ jobs:
           # does not stop the coordinator's secrets being synced in the next
           # step: it is said here, by name, and the job fails at its end.
           # On the bare domain it answers its pages and nothing else.
+          # The apex is on only for FLEETWRIGHT_APEX_DEMO=1, here and in the
+          # error below alike: "0", or anything else, is off.
           demo_vars=()
-          if [ "${FLEETWRIGHT_APEX_DEMO:-}" = 1 ] && [ -n "$tenant_zone" ]; then demo_vars=(--var "FLEETWRIGHT_PAGES_HOST:$tenant_zone"); fi
+          apex=""
+          if [ "${FLEETWRIGHT_APEX_DEMO:-}" = 1 ] && [ -n "$tenant_zone" ]; then
+            demo_vars=(--var "FLEETWRIGHT_PAGES_HOST:$tenant_zone")
+            apex=", with the bare $tenant_zone as its Custom Domain"
+          fi
           if ! npx wrangler deploy --config "$demo_config" ${demo_vars[@]+"${demo_vars[@]}"}; then
-            echo "::error::The demo Worker did not deploy${FLEETWRIGHT_APEX_DEMO:+, with the bare $tenant_zone as its Custom Domain}. The coordinator did, and its secrets are synced next; this job fails at its end so it is not missed."
+            echo "::error::The demo Worker did not deploy${apex}. The coordinator did, and its secrets are synced next; this job fails at its end so it is not missed."
             echo "DEMO_DEPLOY_FAILED=1" >> "$GITHUB_ENV"
           fi
           rm -f .wrangler.demo.routed.toml

@@ -118,7 +118,7 @@ Every session state is shown as a word, never as a colour alone; colour only rei
 
 DELIBERATELY SMALL
 
-No analytics, no advertising and no tracking. If the app crashes or hangs, a report goes to the developer's error tracker, with no identifiers, no IP address and every word on the screen masked. Everything else the app sends goes to the coordinator you typed in, or to a service you connect it to yourself.
+No analytics, no advertising and no tracking. If the app crashes or hangs, a report goes to the developer's error tracker, with no identifiers and every word on the screen masked. Everything else the app sends goes to the coordinator you typed in, or to a service you connect it to yourself.
 
 Requires iOS 26 or iPadOS 26 or later.
 ```
@@ -181,7 +181,14 @@ The same page both stores are given. It covers a coordinator a person runs
 and the fleets we host, and it is the product page's at the bare domain, so it
 does not depend on any one fleet's address. It answers once the deploy gives
 the demo Worker `fltwrt.com` as a Custom Domain (`docs/tenancy.md`, the owner's
-steps).
+steps 7 and 18).
+
+**Written only once it answers.** The App Store release
+(`tools/appstore-release.mjs`) checks that this address answers 200 with the
+privacy page before it writes it, and until it does keeps the URL already set
+on the App Store and says so in its log (`tools/privacy-page.mjs`). Play's
+privacy URL is not written by any tool: set it in Play Console, under App
+content, once the address answers.
 
 ```
 https://fltwrt.com/privacy
@@ -235,17 +242,24 @@ Account creation: *No*, the app has no accounts of its own.
 the user, used for App Functionality. Tracking: **No**.
 
 **And on the App Store, crash reports.** The iOS app sends crashes and hangs
-to Sentry, with no identifiers, no IP address and every word on the screen
-masked (`FleetwrightApp.swift`, `startErrorReporting`). The App Store
+to Sentry, with no identifiers and every word on the screen masked
+(`FleetwrightApp.swift`, `startErrorReporting`). The address a report comes
+from is not stored because the Sentry project is set not to store it (owner
+step 18 in `docs/tenancy.md`), not because of anything in the app. The App Store
 description says so, and the App Privacy answers have to agree with it:
 Diagnostics → Crash Data → **not** linked to the user, used for App
 Functionality. Checking the form against this is a step in App Store
 Connect, because nothing in this repository can write those answers.
 
 **And on Play, the same.** The Android app sends crashes to the same Sentry
-project, with no identifiers and a replay whose every word and image is
-masked (`AndroidManifest.xml`, `io.sentry.*`). Play's Data safety has to say
+project, with no identifiers, which its `beforeSend` takes out of every report
+(`Reporting.kt`, started by `FleetwrightApp.kt`: the per-install id the SDK
+puts in `user.id`, the device id and name), and a replay whose every word and
+image is masked (`AndroidManifest.xml`, `io.sentry.*`). Play's Data safety has to say
 so: App info and performance → Crash logs → *Collected*, not shared, **not**
-linked to the user, purpose *App functionality*. The privacy page at
+linked to the user, purpose *App functionality*. And Device or other IDs →
+*not collected*: rechecked for this release, it is true only because the
+`beforeSend` takes them out, which `ReportingTest.kt` and
+`test/sentry-scrub.test.js` hold. The privacy page at
 `https://fltwrt.com/privacy` names Sentry and GitHub, and both forms have to
 agree with it.

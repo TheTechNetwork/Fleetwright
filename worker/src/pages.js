@@ -83,12 +83,16 @@ suspend it or schedule it for deletion.</p>
   <li><strong>The coordinator lets us into your fleet only while one of its
       admins allows it.</strong> An admin turns operator access on from the app,
       to look or to look and fix, for an hour, a day or a week. Even then the
-      coordinator does not show us what a session says or holds, anybody's
+      coordinator does not show us what a session says or holds, what a task
+      asks or what a session reported back, an agent's instructions, anybody's
       sign-ins, or the secrets in a vault. Everything we do under it is written
       to a record your admins read in the app.</li>
   <li><strong>Deleting your fleet</strong> is seven days' notice: every admin is
-      told each day and any of them can cancel. On the day, the fleet's
-      machines, people, settings, events, tasks and records are deleted. What
+      told each day and any of them can cancel. On the day, the fleet's list
+      of machines, its people, settings, events, tasks and records are
+      deleted; machines that are connected then and up to date are told the
+      fleet is gone. The machines themselves, and what is on them, are
+      yours and are not touched. What
       stays: one row in our list of fleets with its name, its first admin's
       address and the last state it reported, so the name is never given to
       another fleet; one row in the fleet's own store saying it was deleted;
@@ -112,8 +116,11 @@ coordinator, as it does for anybody who deploys one there.</p>
 on iPhone or Android, a report goes to the developer's error tracker at
 Sentry: what failed and where in the app's code, the device model and system
 version, and a short recording of the screens before it with every word and
-image masked. No identifiers and no IP address. It is not linked to you, and
-it is used for nothing but fixing the app.</p>
+image masked. The app takes every identifier out of a report before it is
+sent. Sentry sees the internet address a report comes from, as any server
+does, and our Sentry project is set not to store it: that is a setting at
+Sentry, not something the app can enforce. It is not linked to you, and it is
+used for nothing but fixing the app.</p>
 <p><strong>GitHub</strong>, when you sign in to GitHub in the app, or when a
 fleet's admin adds a GitHub organization. GitHub confirms who you are and, for
 an organization, whether you own it. That sign-in goes to the minting Worker

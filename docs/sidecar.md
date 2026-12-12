@@ -465,8 +465,10 @@ runner of the legacy fleet or one never told a fleet
 A fleet on a coordinator that holds several can be deleted, seven days after
 the operator schedules it ([`tenancy.md`](./tenancy.md#making-suspending-and-deleting-a-fleet)).
 On that day the coordinator sends `forgetfleet` (protocol 29) to every box
-still connected, with the minter's signed word that it forgot the fleet
-(`src/fleet/protocol/forget-fleet.js`). A box takes it only for the fleet it
+connected at that moment, with the minter's signed word that it was asked to
+forget the fleet (`src/fleet/protocol/forget-fleet.js`), which it is asked only
+by a purge that can no longer be cancelled. A box that is offline then is not
+told, and finds out by being refused. A box takes it only for the fleet it
 pinned; one pinned to another fleet, or to none, refuses it with
 `wrong_fleet`, "This machine is in another fleet than the one that was
 deleted, so it carries on." A box that pins its admins, enforces signatures
@@ -474,7 +476,16 @@ or keeps its minter's key takes it only with the minter's word, checked with
 the key it pinned, and otherwise refuses it with `farewell_unsigned`, "This
 machine takes its fleet being deleted only on the word of the minter it
 pinned, and this came without it, so it carries on.": a coordinator cannot
-send such a box away for a day on its own say.
+send such a box away for a day on its own say. One of those that holds no key
+of the minter's, after asking for it as it does to check a signature, refuses
+with `farewell_no_key`, "This machine takes its fleet being deleted only on
+the word of its minter, and it holds no key of the minter’s to check that word
+with, so it carries on." A box that guards none of those takes the verb as it
+takes any other, and does not check a word beside it.
+
+A config frame from the fleet it pinned that arrives in the half second
+before it hangs up means its fleet is answering: it stays, and does not hang
+up for the day.
 
 Taken, the box writes `left.json` in its state directory, the fleet and the
 time, answers, and hangs up. From then it dials its coordinator no more than
