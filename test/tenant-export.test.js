@@ -24,7 +24,7 @@ const MAY_CONTAIN = [
   'lifecycle', 'mintOwners', 'operatorGrant',
 ];
 /** And the prefixes of the kinds kept one row a key: members, tasks, spend, approvals, custodians, what the operator did. */
-const MAY_CONTAIN_PREFIXED = /^(members:|tasks:|spend:|approvals:|custody:|opaudit:)/;
+const MAY_CONTAIN_PREFIXED = /^(members:|tasks:|spend:|approvals:|custody:|opaudit:|opauditk:)/;
 
 test('every row the fleet\'s object writes is named by the export as copied or left out', () => {
   // The other half of a list of what may be copied: a new kind of row nobody
@@ -123,7 +123,7 @@ test('the copy holds people, machines and settings, and no credential, no hash o
   // And what the fleet keeps for itself: who may sign in, and what the operator did to it.
   assert.deepEqual(body.rows.settings.allow, ['@example.com']);
   assert.equal(body.rows.recoveryAdmin, 'rescue@example.com');
-  assert.deepEqual(kinds.filter((k) => k.startsWith('opaudit:')).map((k) => body.rows[k].target), ['rescue@example.com']);
+  assert.deepEqual(kinds.filter((k) => /^opauditk?:/.test(k)).map((k) => body.rows[k].target), ['rescue@example.com']);
 
   for (const secret of [adminToken, ...clientHashes, pin, 'f'.repeat(64), 'apns-device-token-0123456789', 'relay-private-key-material', 'unclassified-secret-value']) {
     assert.ok(!text.includes(secret), `the copy holds ${secret.slice(0, 12)}…`);

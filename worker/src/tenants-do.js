@@ -97,8 +97,10 @@ function standing(seen) {
   const level = seen?.access?.level;
   return {
     // Operator access while it is on: the level and until when, and nothing
-    // of who turned it on, which is the fleet's own record's to say.
-    access: until && (level === 'look' || level === 'fix') ? { level, until } : null,
+    // of who turned it on, which is the fleet's own record's to say. Off is
+    // `{ on: false }`, said by the fleet; null is a fleet that has not said,
+    // which the list shows as not known rather than as off.
+    access: until && (level === 'look' || level === 'fix') ? { on: true, level, until } : seen?.access?.on === false ? { on: false } : null,
     deleting: purgeAt ? { purgeAt, confirmedBy: addresses(seen.deleting.confirmedBy) } : null,
     deletionRequested: asked ? { at: asked } : null,
     owners: Array.isArray(seen?.owners)
@@ -157,7 +159,7 @@ export class Tenants {
    * (CONTRACT-T §3.9, §6).
    *
    * @param {string} slug @param {string} firstAdmin
-   * @returns {Promise<{ ok: true, row: TenantRow } | { ok: false, code: string, text: string }>}
+   * @returns {Promise<{ ok: true, row: TenantRow, again?: boolean } | { ok: false, code: string, text: string }>}
    */
   async create(slug, firstAdmin) {
     const mode = tenantMode(this.env);
@@ -168,7 +170,14 @@ export class Tenants {
     if (!/^[^@\s]+@[^@\s]+$/.test(admin)) return { ok: false, code: 'bad_admin', text: 'Name the first admin by the address they will sign in with.' };
     // A slug once used is never reused, deleted or not: a box or a phone
     // that still knows the old fleet's address must not reach a new one.
-    if (await this.get(slug)) return { ok: false, code: 'taken', text: `"${slug}" is taken.` };
+    // EXCEPT BY ASKING AGAIN FOR THE SAME FLEET: the same name, the same
+    // first admin, still active. That is the operator finishing a fleet whose
+    // making left a step undone (fleet-do.js #opsInit), and it changes no row.
+    const had = /** @type {TenantRow|null} */ (await this.get(slug));
+    if (had) {
+      if (had.status === 'active' && had.firstAdmin === admin) return { ok: true, row: had, again: true };
+      return { ok: false, code: 'taken', text: `"${slug}" is taken.` };
+    }
     const id = newFleetId();
     /** @type {TenantRow} */
     const row = {
@@ -212,18 +221,22 @@ export class Tenants {
    * Null for each until the fleet has said, which is unknown and never none.
    *
    * @returns {Promise<Array<{ slug: string, status: string, createdAt: number, lastActivity: number|null, hosts: number|null, devices: number|null,
-   *   access: { level: string, until: number }|null, deleting: { purgeAt: number, confirmedBy: string[] }|null, deletionRequested: { at: number }|null, owners: string[]|null }>>}
+   *   legacy: boolean, access: { on: true, level: string, until: number }|{ on: false }|null, deleting: { purgeAt: number, confirmedBy: string[] }|null, deletionRequested: { at: number }|null, owners: string[]|null }>>}
    */
   async list() {
     const rows = /** @type {Map<string, TenantRow>} */ (await this.state.storage.list({ prefix: ROW }));
     const seen = /** @type {Map<string, any>} */ (await this.state.storage.list({ prefix: SEEN }));
     const out = [];
+    // THE LEGACY FLEET, said as such, so the operator's page offers it
+    // nothing that is refused for it (a deletion, its organizations).
+    const legacySlug = tenantMode(this.env)?.legacy?.slug ?? null;
     for (const [key, row] of rows) {
       if (!key.startsWith(ROW)) continue;
       const s = seen.get(SEEN + row.slug);
       out.push({
         slug: row.slug,
         status: row.status,
+        legacy: row.slug === legacySlug,
         createdAt: row.createdAt,
         // Null is cannot tell (a fleet that has not reported since this was
         // built), never none.

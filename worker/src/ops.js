@@ -66,7 +66,7 @@ import { credentialFrom } from '../../src/fleet/coordinator/credential.js';
 import { FLEET_HEADER, fleetHeader, slugRefusal, canonicalOf, tenantMode } from '../../src/fleet/coordinator/tenants.js';
 import { OPERATOR_HEADER, OPERATOR_COOKIE, OPERATOR_SESSION_MS, operatorsFrom } from '../../src/fleet/coordinator/operator.js';
 import { toB64Url } from '../../src/fleet/crypto.js';
-import { opsPage } from '../../src/fleet/coordinator/ops-page.js';
+import { opsPage, opsPolicy } from '../../src/fleet/coordinator/ops-page.js';
 import { signInClients } from '../../src/fleet/coordinator/member-page.js';
 import { NOT_FRAMED } from './pages.js';
 import { askDirectory, objectOf } from './tenants-do.js';
@@ -147,14 +147,19 @@ async function session(request, env) {
 /**
  * A request that changes something from a page that is not the operator's
  * own: refused. SameSite=Strict keeps the cookie off it already; this is the
- * second lock on the same door.
+ * second lock on the same door, and it is shut on a request that says
+ * nothing about where it came from too: a browser names the page on every
+ * request that is not a GET, so one with no Origin is not the operator's
+ * page. Signing in is the exception, which carries its ID token in the body
+ * and no cookie, and is what a command line does.
  *
- * @param {Request} request @param {{ domain: string }} mode
+ * @param {Request} request @param {{ domain: string }} mode @param {boolean} signingIn
  */
-function fromElsewhere(request, mode) {
+function fromElsewhere(request, mode, signingIn) {
   if (request.method === 'GET' || request.method === 'HEAD') return false;
   const origin = request.headers.get('origin');
-  return origin !== null && origin !== `https://ops.${mode.domain}`;
+  if (origin === null) return !signingIn;
+  return origin !== `https://ops.${mode.domain}`;
 }
 
 /**
@@ -233,8 +238,10 @@ export async function answerOps(request, env) {
   // be borrowed for an action the operator did not mean.
   if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
     const split = String(env.FLEETWRIGHT_AUTH_AUDIENCES ?? '').split(/[,\s]+/).filter(Boolean);
-    return new Response(request.method === 'HEAD' ? null : opsPage({ google: signInClients({ audiences: split }).google }), {
-      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...NOT_FRAMED },
+    const google = signInClients({ audiences: split }).google;
+    const nonce = toB64Url(crypto.getRandomValues(new Uint8Array(18)));
+    return new Response(request.method === 'HEAD' ? null : opsPage({ google, nonce }), {
+      headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...NOT_FRAMED, 'content-security-policy': opsPolicy(nonce, Boolean(google)) },
     });
   }
   const mode = /** @type {NonNullable<ReturnType<typeof tenantMode>>} */ (tenantMode(env));
@@ -248,7 +255,7 @@ export async function answerOps(request, env) {
       : into ? ['GET', 'POST', 'DELETE'].includes(request.method)
         : Boolean(one && METHODS[one[2]].includes(request.method)));
   if (!routed) return noFleet(request, env);
-  if (fromElsewhere(request, mode)) return json({ ok: false, error: { code: 'not_here' }, text: 'Operator actions are taken from the operator’s own page.' }, 403);
+  if (fromElsewhere(request, mode, signing && request.method === 'POST')) return json({ ok: false, error: { code: 'not_here' }, text: 'Operator actions are taken from the operator’s own page.' }, 403);
 
   // SIGNING IN: one ID token for a half-hour session on this host.
   if (signing && request.method === 'POST') {
@@ -347,7 +354,10 @@ async function create(request, env, email) {
     ok: true,
     tenant: { slug: row.slug, origin, status: row.status, createdAt: row.createdAt },
     invite: init?.invite ?? { sent: false, why: 'the fleet did not answer when it was made' },
-  }, 201);
+    // Whether every step of making it is done; asking again for the same
+    // name and first admin does the ones that were not (#opsInit).
+    finished: init?.finished === true,
+  }, made.again ? 200 : 201);
 }
 
 /**
