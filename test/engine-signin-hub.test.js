@@ -224,6 +224,23 @@ test('an attempt nobody approves expires on this box’s own clock, one the engi
   }
 });
 
+// THE BOX'S OWN TIMER, with nobody asking. An ask ends a code that is over
+// by the clock (#overdue, above and in the test of a suspended machine), so
+// this one asks nothing until the end and watches what the box reports,
+// which ends nothing. Nor is the start's answer waited for or looked at: on a
+// loaded machine the timer can come before the runner has given a code, and
+// that start is then never answered. Slower is only later; no order of
+// events here is a different ending.
+test('an attempt nobody approves or asks about is ended as expired by this box’s own timer', async (t) => {
+  const b = box(t, {}, { capMs: 300, graceMs: 100 });
+  void b.ask('start');
+  await until(() => b.signins.report()?.[0]?.state === 'expired', 'the attempt ended as expired with nobody asking', 60_000);
+  await until(() => !b.running('fw-signin-codex-debbie'), 'the expired attempt’s container ended', 60_000);
+  const expired = await b.ask('status');
+  assert.deepEqual([expired.state, expired.signedIn], ['expired', null]);
+  assert.equal(expired.text, 'The code ran out before anybody approved it, so Codex was not signed in for debbie on ops-box. Start again for a new code.');
+});
+
 test('an account with device code turned off is refused as that at the start, in Codex’s words, with nothing left waiting', async (t) => {
   const b = box(t);
   b.set('codex-off');
