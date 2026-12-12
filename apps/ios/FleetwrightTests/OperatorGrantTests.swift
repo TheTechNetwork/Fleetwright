@@ -87,4 +87,34 @@ final class OperatorGrantTests: XCTestCase {
         XCTAssertEqual(sent["kid"] as? String, device.kid)
         XCTAssertTrue(XOSetupKey.holds(OperatorAccess.grantInput(grant), sig: sig, hostKey: jwk))
     }
+
+    /// What `GET /api/operator` said, read the way Android's `OperatorAccess.read`
+    /// reads it: an answer is the answer, on or off, and anything else is
+    /// unknown with its status, never off (C-5).
+    func testReadsAnAnswerAndCallsEverythingElseUnknown() throws {
+        let on = Data(#"{"ok":true,"applies":true,"on":true,"level":"look","from":1,"until":2,"grantedBy":"eli@example.com","admin":true}"#.utf8)
+        guard case .known(let onReply) = OperatorAccess.read(status: 200, data: on) else { return XCTFail("an answer was read as unknown") }
+        XCTAssertEqual(onReply.on, true)
+        XCTAssertEqual(onReply.level, "look")
+        let off = Data(#"{"ok":true,"applies":true,"on":false,"admin":false}"#.utf8)
+        guard case .known(let offReply) = OperatorAccess.read(status: 200, data: off) else { return XCTFail("off was read as unknown") }
+        XCTAssertEqual(offReply.on, false)
+        for (status, body) in [(404, #"{"ok":false}"#), (500, #"{"ok":true,"on":false}"#), (200, "not an answer"), (200, #"{"ok":false,"on":false}"#)] {
+            XCTAssertEqual(OperatorAccess.read(status: status, data: Data(body.utf8)), .unknown(OperatorAccess.answered(status)), "\(status) \(body)")
+        }
+    }
+
+    /// An audit row says who did what and how it ended in words, never an
+    /// empty slot between two dots, and never puts an admin where the
+    /// operator goes.
+    func testAnAuditRowIsASentence() throws {
+        let decode = { (json: String) in try JSONDecoder().decode(Fleet.OperatorAuditRow.self, from: Data(json.utf8)) }
+        let read = try decode(#"{"seq":1,"at":0,"operator":"op@ops.test","level":"look","route":"GET /api/hosts","target":null,"result":"ok"}"#)
+        XCTAssertTrue(OperatorAccess.auditLine(read).hasSuffix("op@ops.test · GET /api/hosts · done"), OperatorAccess.auditLine(read))
+        let granted = try decode(#"{"seq":2,"at":0,"operator":null,"level":"fix","route":"grant","target":"eli@example.com","result":"fix until 2027-01-01T00:00:00.000Z"}"#)
+        XCTAssertTrue(OperatorAccess.auditLine(granted).hasSuffix("eli@example.com turned operator access on, at Look and fix."), OperatorAccess.auditLine(granted))
+        let refused = try decode(#"{"seq":3,"at":0,"operator":null,"level":null,"route":"grant","target":"eli@example.com","result":"bad_grant:from"}"#)
+        XCTAssertTrue(OperatorAccess.auditLine(refused).hasSuffix("eli@example.com tried to turn operator access on, and the grant was refused."))
+        for row in [read, granted, refused] { XCTAssertFalse(OperatorAccess.auditLine(row).contains("·  ·")) }
+    }
 }

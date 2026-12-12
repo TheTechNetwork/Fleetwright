@@ -41,12 +41,23 @@ export const OPERATOR_WORDS = Object.freeze({
   auditTitle: 'What the operator did',
   auditEmpty: 'Nothing yet.',
   auditUnknown: 'What the operator did is unknown.',
+  auditMore: 'Show older',
+  auditExpired: 'Operator access ended.',
+  auditDone: 'done',
+  auditAlready: 'nothing to change',
+  auditRefusedOff: 'refused: operator access was off',
+  auditRefusedLevel: 'refused: that needs Look and fix',
+  auditRefusedNever: 'refused: operator access never reaches that',
 });
 
 export const DELETION_WORDS = Object.freeze({
   sectionTitle: 'Deleting this fleet',
   cancel: 'Cancel deletion',
-  confirm: 'Confirm',
+  agree: 'Agree to the deletion',
+  cancelTitle: "Cancel this fleet's deletion?",
+  cancelBody: 'Every admin is told it was cancelled. To delete this fleet after all, the operator has to schedule it again, and it then takes another seven days.',
+  keepScheduled: 'Keep it scheduled',
+  whatGoes: "On that day this fleet's list of machines, its people, settings, events and tasks are deleted, and the machines connected then are told it is gone. It works as usual until then. To keep a copy, use Export a copy of this fleet under You.",
   ask: 'Ask the operator to delete this fleet…',
   askTitle: 'Ask the operator to delete this fleet?',
   askBody: 'The operator can then delete it, seven days after they schedule it, and every admin is told each day until then. Take a copy first with Export a copy of this fleet.',
@@ -62,37 +73,45 @@ export const ORG_WORDS = Object.freeze({
   add: 'Add an organization…',
   sheetTitle: 'Add an organization',
   field: 'Organization name',
-  why: 'GitHub asks you to sign in, so this fleet can check that you are an owner of the organization and that the Fleetwright app is installed on it.',
+  why: "GitHub asks you to sign in, so this fleet can check that you are an owner of the organization and that Fleetwright's GitHub App is installed on it.",
   signInAndAdd: 'Sign in to GitHub and add',
   working: 'Checking with GitHub…',
   remove: 'Remove',
   unknown: 'Which GitHub organizations this fleet uses is unknown.',
   noSignIn: 'This fleet cannot start a GitHub sign-in.',
+  noFleetId: 'This fleet did not say which fleet it is, so nothing was added. Try again.',
 });
 
 /**
  * The sentences with something in them, as the pieces around each value, in
  * order: `on` is "On: Look, until Thu 14 Jan 18:00, turned on by
- * eli@example.com."
+ * eli@example.com."; `onNoBy` is the same with nobody to name.
  */
 export const OPERATOR_TEMPLATES = Object.freeze({
   on: ['On: ', ', until ', ', turned on by ', '.'],
-  auditRow: ['', ' · ', ' · ', ' · ', ''],
+  onNoBy: ['On: ', ', until ', '.'],
+  grantEnds: ['Ends ', '.'],
+  auditLine: ['', ' · ', ''],
+  auditGranted: ['', ' turned operator access on, at ', '.'],
+  auditRefusedGrant: ['', ' tried to turn operator access on, and the grant was refused.'],
+  auditRevoked: ['', ' turned operator access off.'],
+  auditRefused: ['refused (', ')'],
   answered: ['The request came back with status ', '.'],
   scheduled: ['This fleet will be deleted on ', '.'],
-  confirmedBy: ['Confirmed by ', '.'],
+  agreedBy: ['Agreed to by ', '.'],
   asked: ['', ' asked the operator to delete this fleet.'],
   addedBy: ['Added by ', ' on ', ''],
   removeAsk: ["Stop giving this fleet's runners tokens for ", '?'],
 });
 
 /**
- * How a time is written in these sentences, the same on both phones: a grant's
- * end and an audit row in the phone's own time zone, and the deletion day in
- * UTC, as src/fleet/coordinator/lifecycle.js `dayOf` writes it in the push.
+ * How a moment is written in these sentences, the same on both phones and in
+ * the phone's own time zone: a grant's end, an audit row, the deletion. The
+ * push names its zone instead, since one push reaches every zone
+ * (src/fleet/coordinator/lifecycle.js `momentOf`).
  */
 export const OPERATOR_DATES = Object.freeze({
-  until: 'EEE d MMM HH:mm',
+  moment: 'EEE d MMM HH:mm',
   day: 'EEE d MMM yyyy',
 });
 
