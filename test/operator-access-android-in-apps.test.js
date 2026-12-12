@@ -41,6 +41,8 @@ const KT = 'main/java/network/thetech/fleetwright/';
 /** Code without its commentary, so a rule is never confused with a note about one. */
 const bare = (/** @type {string} */ s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
 const esc = (/** @type {string} */ s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A string as Kotlin writes it between quotes: its backslashes, quotes and dollar signs escaped. */
+const kotlinLiteral = (/** @type {string} */ s) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$')}"`;
 
 const OPS = bare(read(`${KT}OperatorAccess.kt`));
 const FLEET = bare(read(`${KT}Fleet.kt`));
@@ -121,7 +123,7 @@ test('Android signs the grant for its own fleet and admin, for a length the coor
   assert.match(turnOn, /if \(signed == null\) \{\s*failed = OperatorAccess\.NOT_SIGNED/);
   assert.ok(turnOn.indexOf('OperatorAccess.signed(') < turnOn.indexOf('fleet.grantOperator(signed)'), 'signed before it is sent');
   // The bytes, and the fields, are operator-grant.js's.
-  assert.match(OPS, new RegExp(`IntentSigning\\.signingInput\\("${OPERATOR_WIRE.context}", grant\\)`));
+  assert.match(OPS, new RegExp(`IntentSigning\\.signingInput\\("${esc(OPERATOR_WIRE.context)}", grant\\)`));
   assert.match(OPS, /\.put\("v", 1\)\s*\.put\("fleet", fleet\)\s*\.put\("level", level\)\s*\.put\("from", nowMs\)\s*\.put\("until", nowMs \+ ms\)\s*\.put\("by", by\.trim\(\)\.lowercase\(\)\)\s*\.put\("nonce", nonce\)/);
   assert.match(OPS, /JSONObject\(\)\.put\("grant", grant\)\.put\("sig", sig\)\.put\("kid", key\.kid\)\.put\("key", key\.jwk\)/);
   // The three lengths, each with its word, and nothing else.
@@ -176,7 +178,7 @@ test('Android says the same sentences as iOS', () => {
   /** @param {string} src @param {Record<string, string>} words */
   const holds = (src, words) => {
     for (const [key, text] of Object.entries(words)) {
-      assert.ok(src.includes(`const val ${name(key)} = "${text}"`), `${key} is "${text}"`);
+      assert.ok(src.includes(`const val ${name(key)} = ${kotlinLiteral(text)}`), `${key} is "${text}"`);
     }
   };
   holds(OPERATOR_OBJECT(), OPERATOR_WORDS);
