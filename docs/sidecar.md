@@ -506,7 +506,13 @@ which runs as root, writes a confirmed move into the env file and deletes
 box's proof and its first config frame names the fleet the box pinned. If that
 has not happened within ten minutes, a restart included, or the frame names
 another fleet, or the new address refuses the box, `coordinator.json` is
-deleted and the box dials the old address again. Health's `relocation` says
+deleted and the box dials the old address again. Refuses means the new
+address answered that it does not know this key or revoked it (a 401 from
+`/api/host/verify`); a 503, a 429 or a deploy's "come back in a moment" is a
+busy coordinator, and the box keeps trying for the ten minutes. A dial to the
+old address still under way when the box moves is dropped, so only the new
+address can confirm the move. The new address's minter key is asked of it
+directly, with no redirect followed, for at most ten seconds. Health's `relocation` says
 which: `{ state: 'moving' | 'moved' | 'reverted', from, to, at, confirmedAt?,
 why? }`, `why` being `unreachable`, `wrong_fleet` or `refused`.
 
@@ -516,8 +522,13 @@ why? }`, `why` being `unreachable`, `wrong_fleet` or `refused`.
 
 prints "This machine uses <to>, moved from <from> on <date>." or "This machine
 uses <url>. It has not been moved." With `--back` it deletes the move and
-prints "Back to <from>. Restart the sidecar to reconnect: sudo systemctl
-restart fleetwright-sidecar". A box below protocol 28 is moved by editing the
+prints where the box goes now, which is the env file's address: "Back to
+<that address>. Restart the sidecar to reconnect: sudo systemctl restart
+fleetwright-sidecar", or, when the env file was edited since and the move was
+not in use, that it is forgotten and nothing changes. A move forgotten while
+the box was still dialling is not written back when the new address answers.
+Once `install.sh --upgrade` has written a move into the env file there is no
+move left to forget: going back is a hand edit of the env file. A box below protocol 28 is moved by editing the
 env file, with the line `GET /api/moving` and the app give:
 
     sudo sed -i 's#^FLEETWRIGHT_COORDINATOR_URL=.*#FLEETWRIGHT_COORDINATOR_URL=https://bbb.fltwrt.com#' /etc/fleetwright-sidecar.env && sudo systemctl restart fleetwright-sidecar

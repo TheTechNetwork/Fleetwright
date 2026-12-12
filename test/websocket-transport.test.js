@@ -166,6 +166,64 @@ test('a refused dial without a diagnose hook still says it was refused', async (
   assert.match(warned[0], /did not accept the connection/);
 });
 
+// A BOX FOLLOWING ITS FLEET (relocation.js) reads "connected" as the new
+// address answering. A dial to the old one still in flight when it retargets
+// must not be the socket it ends up with.
+test('a dial to the old address still in flight when the transport retargets is dropped, and only the new address is connected', async (t) => {
+  const old = await coordinatorFor(t);
+  const fresh = await coordinatorFor(t);
+  /** @type {(v?: unknown) => void} */
+  let release = () => {};
+  const held = new Promise((r) => { release = r; });
+  const transport = new WebSocketTransport({
+    origin: old.origin,
+    hostId: 'box',
+    logger: quiet,
+    // The old address's proof is slow; the new one's is not.
+    proof: async (origin) => {
+      if (origin === old.origin) await held;
+      return { nonce: 'n', proof: 'p' };
+    },
+  });
+  t.after(() => transport.stop());
+  const started = transport.start();
+  transport.retarget(fresh.origin);
+  assert.ok(await until(() => transport.connected), 'the new address was never connected');
+  release();
+  await started;
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(old.conns.length, 0, 'the old address got a connection after the transport left it');
+  assert.equal(fresh.conns.length, 1);
+  assert.equal(transport.origin, fresh.origin);
+  assert.ok(transport.connected);
+});
+
+// A BUSY COORDINATOR IS NOT A REFUSAL. A box that is moving goes back at once
+// only when the new address says it does not know this key (a 401 from
+// /api/host/verify); a 503, a 429 or a deploy's "come back in a moment" waits
+// for the ten minutes.
+test('only a real refusal reaches onRefused, and a busy answer is logged and retried', async (t) => {
+  for (const refused of [false, true]) {
+    const c = await coordinatorFor(t, { authorise: () => 'nope' });
+    let asked = 0;
+    /** @type {string[]} */
+    const told = [];
+    const transport = new WebSocketTransport({
+      origin: c.origin,
+      hostId: 'box',
+      logger: quiet,
+      maxBackoffMs: 50,
+      proof: async () => ({ nonce: 'n', proof: 'p' }),
+      diagnose: async () => { asked += 1; return { reason: refused ? 'this host is not enrolled' : 'coordinator said 503', refused }; },
+      onRefused: (why) => { told.push(why); },
+    });
+    await transport.start();
+    assert.ok(await until(() => asked >= 2), 'the transport did not keep asking');
+    await transport.stop();
+    assert.deepEqual([...new Set(told)], refused ? ['this host is not enrolled'] : [], `refused: ${refused}`);
+  }
+});
+
 test('stop() closes cleanly and the coordinator sees a normal close', async (t) => {
   const c = await coordinatorFor(t);
   const transport = new WebSocketTransport({ origin: c.origin, hostId: 'box', logger: quiet });
