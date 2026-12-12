@@ -114,7 +114,10 @@ function settingDate(value, name) {
   const text = String(value ?? '').trim();
   if (!text) return null;
   const at = /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z)?$/i.test(text) ? Date.parse(text.toUpperCase()) : NaN;
-  if (Number.isFinite(at)) return at;
+  // A DAY THE CALENDAR HAS: Date.parse takes 2027-02-30 as 2 March, which is
+  // a date nobody meant, so the day it lands on must be the day written.
+  // worker/deploy-hosts.sh refuses the same ones before a deploy.
+  if (Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === text.slice(0, 10)) return at;
   sayOnce(`${name} is ${JSON.stringify(text.slice(0, 40))}, which is not a date like 2027-01-04, so it is read as unset.`);
   return null;
 }
