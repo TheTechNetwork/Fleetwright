@@ -4214,6 +4214,94 @@ class Fleet(
         runCatching { exchange("GET", "/api/tenant/export", null) }
     }
 
+    // A FLEET OF ITS OWN, AS ITS ADMINS LOOK AFTER IT (protocol 29). Each with
+    // the status beside the body, as moving and tenantExport are: a coordinator
+    // from before the route answers 404, and a refusal carries its own
+    // sentence, and neither is the answer itself. What each reply means is
+    // OperatorAccess's to say (OperatorAccess.kt).
+
+    /**
+     * WHETHER THE OPERATOR MAY LOOK AT THIS FLEET (`GET /api/operator`), for
+     * any member: `applies` false where there is no operator at all.
+     */
+    suspend fun operatorAccess(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("GET", "/api/operator", null) }
+    }
+
+    /** Turn operator access on with a grant this phone signed ([OperatorAccess.signed]). */
+    suspend fun grantOperator(signed: JSONObject): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("POST", "/api/operator", signed) }
+    }
+
+    /** Turn operator access off now. */
+    suspend fun revokeOperator(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("DELETE", "/api/operator", null) }
+    }
+
+    /** What the operator did here, newest first, for an admin. */
+    suspend fun operatorAudit(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("GET", "/api/operator/audit?limit=50", null) }
+    }
+
+    /**
+     * WHETHER THIS FLEET IS BEING DELETED (`GET /api/tenant/deletion`), for any
+     * member; an admin confirms with POST and cancels with DELETE.
+     */
+    suspend fun deletion(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("GET", "/api/tenant/deletion", null) }
+    }
+
+    suspend fun confirmDeletion(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("POST", "/api/tenant/deletion", JSONObject()) }
+    }
+
+    suspend fun cancelDeletion(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("DELETE", "/api/tenant/deletion", null) }
+    }
+
+    /** An admin asking the operator to delete this fleet, and withdrawing it. */
+    suspend fun askDeletion(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("POST", "/api/tenant/delete-request", JSONObject()) }
+    }
+
+    suspend fun withdrawDeletionAsk(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("DELETE", "/api/tenant/delete-request", null) }
+    }
+
+    /**
+     * THE GITHUB ORGANIZATIONS THIS FLEET'S RUNNERS ARE GIVEN TOKENS FOR
+     * (`GET /api/github/orgs`), for an admin.
+     */
+    suspend fun githubOrgs(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("GET", "/api/github/orgs", null) }
+    }
+
+    /**
+     * Add one, with the code of a GitHub sign-in made for this add alone: the
+     * coordinator exchanges it, checks the account is an owner of [org] and
+     * that the app is installed there, and lets the token go.
+     */
+    suspend fun addGitHubOrg(org: String, code: String, verifier: String, redirectUri: String): Result<Pair<Int, String>> =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("org", org).put("code", code).put("verifier", verifier).put("redirectUri", redirectUri)
+            runCatching { exchange("POST", "/api/github/orgs", body) }
+        }
+
+    suspend fun removeGitHubOrg(org: String): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("DELETE", "/api/github/orgs/" + URLEncoder.encode(org, "UTF-8"), null) }
+    }
+
+    /**
+     * THE FLEET'S ID as `/api/me` says it, asked when it has not said in the
+     * last ten minutes (SigningFleet). Null from a fleet that names none, and
+     * from a read that failed: nothing is made for a fleet then (C-5).
+     */
+    suspend fun fleetId(): String? {
+        val here = settings.coordinatorUrl
+        if (!SigningFleet.knowsFleet(here) && me().isFailure && !SigningFleet.knowsFleet(here)) SigningFleet.heardFleet(here, null)
+        return SigningFleet.fleet(here)
+    }
+
     /** The machines in this fleet, with their key fingerprints. */
     suspend fun enrolledHosts(): List<Host> = withContext(Dispatchers.IO) {
         runCatching {

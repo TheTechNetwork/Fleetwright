@@ -183,6 +183,13 @@ internal class PhoneVault(private val settings: Settings) {
             .put("op", op)
             .put("at", System.currentTimeMillis())
             .put("reply", reply.publicKey)
+        // WHICH FLEET IT WAS MADE FOR, inside the seal, so the vault takes a
+        // change to the organization only from the fleet it was made in
+        // (src/fleet/minter/vault.js, fleetSealProblem). None where /api/me
+        // names none: a fleet that is the only one, which takes requests that
+        // name none. The same on iOS and on the signing page.
+        payload.remove("fleet")
+        fleet.fleetId()?.let { payload.put("fleet", it) }
         val r = fleet.vault(Seal.seal(pin, Seal.VAULT_REQUEST_AAD, payload))
         if (r.optBoolean("ok") != true) {
             throw Refused(
