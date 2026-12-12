@@ -45,6 +45,20 @@ async function until(/** @type {() => boolean|Promise<boolean>} */ said, /** @ty
   }
 }
 
+/**
+ * A file's text, or '' when it is not there. One read and not a look then a
+ * read: a file the box or its Podman removes can go in between, and a test
+ * failed on a removal it had not asked about (sayingBox's pid files).
+ */
+function readIfThere(/** @type {string} */ file) {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (e) {
+    if (/** @type {NodeJS.ErrnoException} */ (e).code === 'ENOENT') return '';
+    throw e;
+  }
+}
+
 /** Everything this process logs while a test runs, so it can be searched. */
 function logged(/** @type {import('node:test').TestContext} */ t) {
   /** @type {string[]} */
@@ -68,7 +82,7 @@ function box(/** @type {import('node:test').TestContext} */ t, /** @type {Record
     answers.push(r);
     return r;
   };
-  const kept = () => (existsSync(signins.file) ? readFileSync(signins.file, 'utf8') : '');
+  const kept = () => readIfThere(signins.file);
   return { ...b, cfg, signins, ask, answers, kept };
 }
 
@@ -587,10 +601,19 @@ cat "$D/lines"
 ${ends ? 'exit 0' : 'exec sleep 30'}
 `);
   chmodSync(podmanBin, 0o755);
-  const pid = (/** @type {string} */ container) => (existsSync(path.join(dir, `ctr-${container}.pid`)) ? Number(readFileSync(path.join(dir, `ctr-${container}.pid`), 'utf8')) : 0);
+  // The Podman's `rm` deletes a container's pid file, and the box runs one
+  // without waiting on it as an attempt ends (EngineSignins #remove): it can
+  // still be going when a test reads, or when the test is over and tidies up.
+  // Gone, empty or half-written is 0, which is nothing to look at or kill.
+  const pid = (/** @type {string} */ container) => {
+    const n = Number(readIfThere(path.join(dir, `ctr-${container}.pid`)));
+    return Number.isInteger(n) && n > 0 ? n : 0;
+  };
   const running = (/** @type {string} */ container) => {
+    // Read once: a second read could find the file gone and ask after group 0, which is this process's own and always there.
+    const p = pid(container);
     try {
-      return pid(container) > 0 && (process.kill(pid(container), 0), true);
+      return p > 0 && (process.kill(p, 0), true);
     } catch {
       return false;
     }
@@ -608,8 +631,8 @@ ${ends ? 'exit 0' : 'exec sleep 30'}
     }
     rmSync(dir, { recursive: true, force: true });
   });
-  const kept = () => (existsSync(signins.file) ? readFileSync(signins.file, 'utf8') : '');
-  const calls = () => (existsSync(path.join(dir, 'podman.log')) ? readFileSync(path.join(dir, 'podman.log'), 'utf8').split('\n').filter(Boolean) : []);
+  const kept = () => readIfThere(signins.file);
+  const calls = () => readIfThere(path.join(dir, 'podman.log')).split('\n').filter(Boolean);
   return { dir, cfg, signins, running, kept, calls, ask: (/** @type {string} */ action, /** @type {Record<string, unknown>} */ over = {}) => signins.ask({ ...DEBBIE, engine: 'codex', action, ...over }) };
 }
 
