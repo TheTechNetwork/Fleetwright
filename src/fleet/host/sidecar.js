@@ -74,7 +74,7 @@ import { IntentKeys, MINTER_KEY_FILE } from './intent-keys.js';
 import { FleetPin } from './fleet-pin.js';
 import { readRelocation, writeRelocation, forgetRelocation, readKeptMinterKey, movingText, RELOCATE_CONFIRM_MS, RELOCATE_DIAL_AFTER_MS, RELOCATE_KEY_WAIT_MS } from './relocation.js';
 import { checkMove, moveShape } from '../protocol/relocate.js';
-import { readLeft, writeLeft, forgetLeft, leftText, LEFT_REDIAL_MS, WRONG_FLEET_TEXT, UNSIGNED_FAREWELL_TEXT } from './left-fleet.js';
+import { readLeft, writeLeft, forgetLeft, leftText, LEFT_REDIAL_MS, WRONG_FLEET_TEXT, UNSIGNED_FAREWELL_TEXT, NO_MINTER_KEY_FAREWELL_TEXT } from './left-fleet.js';
 import { checkFarewell } from '../protocol/forget-fleet.js';
 import { MINTER_KEY_PATH } from './intent-keys.js';
 import { decideBoxWide, decidePin, forgetPinned, isBoxWide, ownerOf, pinReport, readPins, updatePins } from './pinned-admins.js';
@@ -4421,13 +4421,14 @@ export class Sidecar {
    * for nobody (C-5: it does not guess). Then it is written down, the reply
    * sent, and the socket closed, to be dialled again no sooner than a day.
    *
-   * ON THE MINTER'S WORD WHERE THIS BOX CAN TELL: a box that pins its
-   * admins, enforces signatures, or keeps its minter's key takes it only with the farewell
-   * the minter signed when it forgot the fleet (forget-fleet.js), checked
-   * with the key this box pinned. A coordinator cannot make one, so it cannot
-   * send a box it holds away for a day by saying its fleet is gone. A
-   * farewell sent to any box is checked, and one that does not hold is
-   * refused.
+   * ON THE MINTER'S WORD WHERE THIS BOX GUARDS ITSELF: a box that pins its
+   * admins, enforces signatures, or keeps its minter's key takes it only
+   * with the farewell the minter signed when it was asked to forget the
+   * fleet (forget-fleet.js), checked with the key this box pinned. A
+   * coordinator cannot make one, so it cannot send such a box away for a
+   * day by saying its fleet is gone. A box that guards none of those takes
+   * the verb as it takes every other, and a farewell beside it is not
+   * checked.
    *
    * @param {import('../protocol/intents.js').Intent} intent
    */
@@ -4437,9 +4438,21 @@ export class Sidecar {
     const pins = readPins(this.xoStateDir);
     const pinnedKey = await this.#keptMinterKey();
     const guarded = pins.admins.length > 0 || pins.unreadable || this.requireSigned !== 'off' || Boolean(pinnedKey);
-    const farewell = intent.params?.farewell;
-    if (guarded || (farewell !== undefined && farewell !== null)) {
-      const held = await checkFarewell({ raw: farewell, pinnedKey, fleetId: this.fleet.id, now: Date.now() });
+    // A BOX THAT GUARDS NOTHING takes the verb on the coordinator's word, as
+    // it takes everything else, so a farewell beside it changes nothing and
+    // is not checked: with no minter's key kept there is nothing to check it
+    // with, and refusing a genuine one while taking the bare verb was
+    // backwards (second server review, item 10).
+    if (guarded) {
+      // GUARDED, WITH NO KEY KEPT: asked for as an intent's check asks for
+      // it (#keptMinterKey fetches when it can), and when it cannot be had,
+      // said as that, not as a farewell that failed to hold.
+      if (!pinnedKey) {
+        const why = this.intentKeys?.problem ? ` (${this.intentKeys.problem})` : '';
+        this.log.warn(`sidecar: refused forgetfleet ${intent.id}: ${NO_MINTER_KEY_FAREWELL_TEXT}${why}`);
+        return { ok: false, error: { code: 'farewell_no_key' }, text: NO_MINTER_KEY_FAREWELL_TEXT };
+      }
+      const held = await checkFarewell({ raw: intent.params?.farewell, pinnedKey, fleetId: this.fleet.id, now: Date.now() });
       if (!held) {
         this.log.warn(`sidecar: refused forgetfleet ${intent.id}: ${UNSIGNED_FAREWELL_TEXT}`);
         return { ok: false, error: { code: 'farewell_unsigned' }, text: UNSIGNED_FAREWELL_TEXT };
@@ -4455,8 +4468,15 @@ export class Sidecar {
       }
     }
     this.log.warn(`sidecar: ${leftText(at)}`);
-    // AFTER THE REPLY IS SENT, on the socket it was asked on.
-    const go = setTimeout(() => this.transport.leave?.(LEFT_REDIAL_MS), RELOCATE_DIAL_AFTER_MS);
+    // AFTER THE REPLY IS SENT, on the socket it was asked on, and only if
+    // nothing reclaimed the box meanwhile: a config frame naming its fleet in
+    // that half second is a fleet that is not deleted (#rejoined), and
+    // hanging up for a day after it would undo that (second server review,
+    // item 11).
+    const left = this.left;
+    const go = setTimeout(() => {
+      if (this.left === left) this.transport.leave?.(LEFT_REDIAL_MS);
+    }, RELOCATE_DIAL_AFTER_MS);
     go.unref?.();
     return { ok: true, text: leftText(at) };
   }
