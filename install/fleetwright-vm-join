@@ -20,7 +20,9 @@
 #      and names it in the sidecar's environment. The sidecar enrols itself
 #      with the ticket on its first start, asks for its owner's Claude login
 #      and hands it to the hub (src/fleet/host/vm-join.js, sidecar.js), then
-#      deletes the file.
+#      deletes the file, once the hub has the login and the ticket is spent.
+#      Until both, the file stays; a Claude login an older box put in it is
+#      taken out once the hub has it.
 #   3. Applies what the machine may do from chat, when its owner chose on the
 #      pool's policy (`grants` in the file, src/core/grants.js): the same
 #      `fleetwright grant` a person runs on a box, once per answer, before

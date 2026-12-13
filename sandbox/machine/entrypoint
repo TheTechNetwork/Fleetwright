@@ -17,12 +17,14 @@
 # claude/intelligent-cori-0sfasc-e2b-later. A ticket that came this way is
 # written to the join file, mode 0600, and taken out of the environment
 # before anything else is started: a session's pane does not inherit it. The sidecar spends
-# it at once and blanks it in the file once the coordinator has answered,
-# whether or not it took it (src/fleet/host/vm-join.js); a ticket that never
-# reached the coordinator stays in the file. The file is removed once the hub
-# has its owner's Claude login. A ticket that came in the environment stays
-# readable in the environment this container's first process was started
-# with, to root in here; by then it is spent, as a VM's is in its boot data.
+# it at once and blanks it in the file on any answer from the coordinator,
+# taken or refused (src/fleet/host/vm-join.js). Only a request that got no
+# answer at all (no network, a dropped connection) leaves it in the file,
+# unspent. The file is removed once the hub has its owner's Claude login and
+# the ticket is spent. A ticket that came in the environment stays readable
+# in the environment this container's first process was started with, to
+# root in here; by then it is spent, as a VM's is in its boot data, unless
+# that first request got no answer.
 #
 # OR THE JOIN FILE IS ALREADY THERE, which is how a box of the fleet's own
 # starts one (src/core/machines.js): it writes the file into this machine's

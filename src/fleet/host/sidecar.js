@@ -773,6 +773,9 @@ export class Sidecar {
     this.onVmLoginHanded = onVmLoginHanded;
     /** Whether the last ask for this machine's login came back empty, so the next socket asks again (coordinatorConnected). */
     this.vmLoginAgain = false;
+    /** Whether an ask for it is running now, and whether the socket opened while it ran. */
+    this.vmLoginAsking = false;
+    this.vmLoginOpened = false;
     /** @type {XoSetups|null} made on first use */
     this.xoSetups = null;
     // CONNECTIONS THROUGH SOMEBODY'S PHONE, for a pool no machine reaches
@@ -2929,9 +2932,19 @@ export class Sidecar {
    * now: the usual reason it was empty is that there was no socket to ask
    * over. Once per empty answer, so a socket that keeps reopening asks no
    * more than the answers it gets.
+   *
+   * OPENED WHILE AN ASK IS RUNNING, it is noted and not missed: that ask may
+   * have gone out before the socket did, or its answer been lost with the
+   * one that dropped, and come back empty with the socket already open, when
+   * nothing would open it again. #handVmLogin asks once more when it ends.
    */
   coordinatorConnected() {
-    if (!this.vmLoginAgain || !this.vmLogin || this.jobToken) return;
+    if (!this.vmLogin || this.jobToken) return;
+    if (this.vmLoginAsking) {
+      this.vmLoginOpened = true;
+      return;
+    }
+    if (!this.vmLoginAgain) return;
     this.vmLoginAgain = false;
     this.claudeLoginReady = this.#handVmLogin();
   }
@@ -2958,6 +2971,24 @@ export class Sidecar {
    * than that still carries the login, which is used as it was given.
    */
   async #handVmLogin() {
+    this.vmLoginAsking = true;
+    this.vmLoginOpened = false;
+    try {
+      await this.#handVmLoginOnce();
+    } finally {
+      this.vmLoginAsking = false;
+    }
+    // THE SOCKET OPENED WHILE THAT RAN, and it came back empty: once more,
+    // now, however often it opened. Another empty answer waits for the next
+    // opening, as any does.
+    if (this.vmLoginAgain && this.vmLoginOpened && this.vmLogin) {
+      this.vmLoginAgain = false;
+      await this.#handVmLogin();
+    }
+  }
+
+  /** One ask and one hand-over, for #handVmLogin. */
+  async #handVmLoginOnce() {
     const given = /** @type {{ email: string, token: string|null }} */ (this.vmLogin);
     let token = given.token;
     /** @type {string|null} */

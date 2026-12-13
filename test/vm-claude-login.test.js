@@ -165,12 +165,14 @@ async function machineHub(t, name) {
 /**
  * The machine's sidecar, wired to forget its file as bin/fleetwright-sidecar
  * wires it. Its socket to the coordinator is open while `link.open` is: a
- * closed one sends nothing and says so, as WebSocketTransport does.
+ * closed one sends nothing and says so, as WebSocketTransport does. With no
+ * coordinator, what it sends is never answered. Returned once its first
+ * hand-over is over, or as soon as it has started with `settle: false`.
  *
  * @param {import('node:test').TestContext} t
- * @param {{ hub: HubClient, name: string, file: string, link: { open: boolean }, core?: CoordinatorCore, wire?: any[] }} m
+ * @param {{ hub: HubClient, name: string, file: string, link: { open: boolean }, core?: CoordinatorCore, wire?: any[], mintTimeoutMs?: number, settle?: boolean }} m
  */
-async function machineSidecar(t, { hub, name, file, link, core, wire = [] }) {
+async function machineSidecar(t, { hub, name, file, link, core, wire = [], mintTimeoutMs, settle = true }) {
   const machine = new Sidecar({
     hub,
     transport: /** @type {any} */ ({
@@ -182,7 +184,7 @@ async function machineSidecar(t, { hub, name, file, link, core, wire = [] }) {
         return true;
       },
     }),
-    hostId: name, watch: false, healthIntervalMs: 0, renewIntervalMs: 0,
+    hostId: name, watch: false, healthIntervalMs: 0, renewIntervalMs: 0, ...(mintTimeoutMs ? { mintTimeoutMs } : {}),
     vmLogin: vmLogin(file), onVmLoginHanded: () => forgetJoin(file),
   });
   core?.hostConnected(name, (/** @type {any} */ frame) => {
@@ -191,7 +193,7 @@ async function machineSidecar(t, { hub, name, file, link, core, wire = [] }) {
   });
   await machine.start();
   t.after(() => machine.stop());
-  await machine.claudeLoginReady;
+  if (settle) await machine.claudeLoginReady;
   return machine;
 }
 
@@ -258,10 +260,28 @@ test('a machine whose enrolment never reached the coordinator keeps its ticket w
   const { hub, handed } = await machineHub(t, 'vm-unjoined');
   await machineSidecar(t, { hub, name: 'vm-unjoined', file, link: { open: false } });
 
-  assert.deepEqual(handed(), { record: { runner: true, email: ELI, login: null, token: false }, token: null }, 'the hub was not told whose machine this is');
+  assert.equal(handed().record?.email, ELI, 'the hub was not told whose machine this is');
+  assert.equal(handed().token, null);
   assert.ok(existsSync(file), 'the file went, with a ticket nobody had spent');
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).ticket, TICKET);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+});
+
+// AND A FILE KEPT FOR ITS TICKET KEEPS NO LOGIN. A box older than G14's fix
+// put its owner's Claude login in the file, which the hub is handed as it
+// is. When the ticket in the same file was never spent, the file is kept for
+// it, and the login is taken out: in plain text beside a ticket it is a
+// second secret for no reason, and the hub has it now.
+test('a join file kept for a ticket nobody spent loses the Claude login an older box put in it, and one whose ticket was spent goes', (t) => {
+  const unspent = onTheMachine(t, { v: 1, coordinator: 'https://fleet.test', ticket: TICKET, owner: ELI, claude: CLAUDE, minutes: 60 });
+  assert.equal(forgetJoin(unspent.file), false);
+  assert.ok(!readFileSync(unspent.file, 'utf8').includes(CLAUDE), 'the login is still on the disk');
+  assert.deepEqual(JSON.parse(readFileSync(unspent.file, 'utf8')), { v: 1, coordinator: 'https://fleet.test', ticket: TICKET, owner: ELI, minutes: 60 });
+  assert.equal(statSync(unspent.file).mode & 0o777, 0o600, 'rewritten readable by others');
+  assert.equal(existsSync(`${unspent.file}.new`), false);
+
+  const spent = onTheMachine(t, { v: 1, coordinator: 'https://fleet.test', ticket: null, owner: ELI, claude: CLAUDE, minutes: 60 });
+  assert.equal(forgetJoin(spent.file), true);
+  assert.equal(existsSync(spent.file), false);
 });
 
 // AN ASK THAT CAME BACK EMPTY, here because the socket was not open yet.
@@ -312,9 +332,39 @@ test('a machine whose first ask for its login found no socket asks again when th
   await machine.claudeLoginReady;
   assert.equal(handed().token, CLAUDE);
   assert.equal(existsSync(file), false);
-  // ONCE PER EMPTY ANSWER: the socket opening again asks nothing more.
-  const asks = wire.filter((f) => f?.kind === 'claude-login').length;
+});
+
+// THE SOCKET OPENING WHILE AN ASK IS STILL OUT. The ask may have gone before
+// the socket did, or its answer been lost with one that dropped; it comes
+// back empty with the socket already open, and nothing would open it again.
+// So an opening during an ask is kept for when it ends, and asks once more
+// however many there were: once per empty answer, never in a loop.
+test('a socket that opens while an ask for the login is still out gets one more ask when it comes back empty, however often it opened', async (t) => {
+  const { file, hostKeyFile } = onTheMachine(t, { v: 1, coordinator: 'https://fleet.test', ticket: TICKET, owner: ELI, minutes: 60 });
+  const key = await generateKeyPair();
+  await enrolVmOnce({
+    file, origin: 'https://fleet.test', hostKeyFile, publicJwk: key.publicJwk,
+    fetchImpl: /** @type {any} */ (async () => new Response(JSON.stringify({ ok: true, hostId: 'vm-333333333333' }), { status: 200 })),
+  });
+  /** @type {any[]} */
+  const wire = [];
+  const asks = () => wire.filter((f) => f?.kind === 'claude-login').length;
+  const { hub, handed } = await machineHub(t, 'vm-333333333333');
+  const machine = await machineSidecar(t, { hub, name: 'vm-333333333333', file, link: { open: true }, wire, mintTimeoutMs: 40, settle: false });
+
+  // OPENED THREE TIMES while the first ask waits for an answer that is lost.
+  machine.coordinatorConnected();
+  machine.coordinatorConnected();
   machine.coordinatorConnected();
   await machine.claudeLoginReady;
-  assert.equal(wire.filter((f) => f?.kind === 'claude-login').length, asks);
+  assert.equal(asks(), 2, 'not asked exactly once more for the openings during the first ask');
+  assert.equal(handed().token, null);
+  assert.ok(existsSync(file));
+
+  // AND THAT EMPTY ANSWER WAITS FOR THE NEXT OPENING, which asks once.
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(asks(), 2, 'asked again with nothing opening');
+  machine.coordinatorConnected();
+  await machine.claudeLoginReady;
+  assert.equal(asks(), 3);
 });

@@ -816,8 +816,9 @@ export class Machines {
         // The fleet it joins, which is no secret. The ticket is in the
         // volume below and nowhere here.
         '-e', `FLEETWRIGHT_COORDINATOR=${coordinator}`,
-        // Its key and its join file, so a restart of the container is the
-        // same machine. Gone when the machine ends.
+        // Its key and its join file, which the sidecar keeps, blanks and
+        // removes in place. Gone when the machine ends; nothing starts its
+        // container twice (sandbox/machine/entrypoint).
         '-v', `${volume}:/var/lib/fleetwright-sidecar`,
         // What this box gives a session, since they share its memory.
         ...(cfg.sandboxMemory ? [`--memory=${cfg.sandboxMemory}`] : []),
