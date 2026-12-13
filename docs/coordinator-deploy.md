@@ -662,6 +662,9 @@ Cloudflare whether the zone is in the account and active, and only then adds,
 in copies of the configs, `*.<domain>/*` and `ops.<domain>/*` for the
 coordinator, the minter's key path on every fleet's address,
 `demo.<domain>/*`, and `auth.<domain>/*` when the relay's Worker is deployed.
+Without the relay, `auth.<domain>` falls under the coordinator's wildcard and
+the coordinator answers it as the auth host, with the same code
+([`tenancy.md`](./tenancy.md#sign-in-through-one-address)).
 Without the zone each Worker gets the routes it always had, with a notice.
 Each question about the zone gives up after 20 seconds and is read as no
 zone, so a hung connection cannot hold the deploy until the job's own

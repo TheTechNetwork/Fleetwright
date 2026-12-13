@@ -104,7 +104,7 @@ and the App lists that address alongside the ones above:
 | field | add | why |
 |---|---|---|
 | Callback URL | `https://auth.fltwrt.com/oauth/github/callback` | the auth host hands the code to the fleet the state names (`<slug>.<nonce>`), and that fleet checks the state is one it minted |
-| Callback URL | `https://auth.fltwrt.com/relay/v1/github/callback` | the sign-in relay for coordinators that are not ours: the same Worker serves its paths on the auth host, and listing this lets it move there without a gap. The old address keeps serving |
+| Callback URL | `https://auth.fltwrt.com/relay/v1/github/callback` | the sign-in relay for coordinators that are not ours: when its Worker is deployed it serves its paths on the auth host too, and listing this lets it move there without a gap. While it is off, the coordinator answers the auth host and this path is a 404 that says so. The old address keeps serving |
 | Homepage URL | `https://fltwrt.com` | |
 
 **Keep every callback that is there.** `fleet.thetech.network` signs in at its

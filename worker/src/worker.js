@@ -35,6 +35,7 @@ import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader } from '../../src/fleet/
 import { overLimit, noFleet, mayLookUp, tooManyLookups, SINGLE_FLEET } from './limit-key.js';
 import { OPERATOR_HEADER } from '../../src/fleet/coordinator/operator.js';
 import { answerOps, isOpsHost } from './ops.js';
+import { answerAuth, isAuthHost } from './auth-host.js';
 import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
 // THE DURABLE OBJECT REPORTS TOO, and it is where the interesting failures
@@ -754,6 +755,11 @@ const guarded = {
       // routes read the directory and nothing else (ops.js).
       const mode = tenantMode(env);
       if (mode && !mode.refusal && isOpsHost(request, mode)) return await answerOps(request, env);
+      // AND THE AUTH HOST, which is no fleet either: every provider's one
+      // callback address and Google's one origin, forwarded to the fleet the
+      // state names (auth-host.js). Answered by the relay's Worker instead
+      // when that is deployed, on its more specific route.
+      if (mode && !mode.refusal && isAuthHost(request, mode)) return await answerAuth(request, env);
       // WHICH FLEET, decided here and nowhere below, before any route runs,
       // so no route can answer for a fleet it was not asked about or build a
       // rate-limit key without one (limit-key.js). One fleet in single mode;

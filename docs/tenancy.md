@@ -219,12 +219,15 @@ which fleet's owners to check without taking the coordinator's word for it.
 GitHub, Cloudflare and Google each take a short list of callbacks or origins,
 and Google no wildcard, so a deployment with a fleet per address cannot
 register every fleet's. With `FLEETWRIGHT_AUTH_HOST` set (it is not, yet),
-every flow's redirect is `auth.fltwrt.com`'s, served by the relay's Worker,
-which holds no fleet. The state carries the fleet in front: `<slug>.<nonce>`
+every flow's redirect is `auth.fltwrt.com`'s. The coordinator answers that
+address itself, under the wildcard every fleet's address has, and reaches no
+fleet's object there; if the relay's Worker is ever deployed, its more
+specific `auth.fltwrt.com/*` route takes the address over and serves the same
+code, less the directory check below. The state carries the fleet in front: `<slug>.<nonce>`
 for a box's sign-in, `d.<slug>.<nonce>` for a phone's, `s.<slug>.<nonce>` for
 the signing page's. The auth host sends the person on to that fleet's own
-callback, and only to `https://<slug>.fltwrt.com`; any other state is a 400
-that names no host. The fleet's object then checks the state is one it
+callback, and only to `https://<slug>.fltwrt.com` for a fleet the directory
+holds and is active; any other state is a 400 that names no host. The fleet's object then checks the state is one it
 minted, so a state from one fleet presented at another is an expired link.
 Flows through the auth host need PKCE; a box keeps its paste route. Browser
 sign-in on a fleet under `fltwrt.com` opens `/signin` on the auth host, the
@@ -397,7 +400,7 @@ does it. Each step that touches production is a go-ahead of its own.
 | 4 | After the release: delete the old admin token's secret from the coordinator Worker and from the repository's Actions secrets | go-ahead |
 | 5 | Put `fltwrt.com` on Cloudflare, full setup, in the same account, nameservers at the registrar. The deploy adds no route until Cloudflare says the zone is **active** | |
 | 6 | DNS on `fltwrt.com`: a proxied `AAAA` record for `*` pointing at `100::`, which the tenant route answers on. CI's token cannot make DNS records | **done 10 December 2026** |
-| 7 | Widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: Workers Routes edit, zone read. The next deploy then adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys. The apex and `www` are not routed | |
+| 7 | Widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: Workers Routes edit, zone read. The next deploy then adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys; without it the coordinator's wildcard answers `auth.fltwrt.com`, as the auth host. The apex and `www` are not routed | |
 | 8 | Optionally, the repository variable `FLEETWRIGHT_SIGNING_HOST=sign.fltwrt.com`: the minter gets it as a Custom Domain, with a `sign.fltwrt.com/*` route beside it so the wildcard cannot take it, once the zone is active | |
 | 9 | `npx wrangler secret put FLEETWRIGHT_OPERATORS` on the coordinator, your own address. CI does not sync it | |
 | 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`; with Apple's web sign-in on, the Services ID gains the return URL `https://auth.fltwrt.com/signin`. Keep every old entry | |
