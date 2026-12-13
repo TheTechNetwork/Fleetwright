@@ -105,6 +105,16 @@ export class SpentTokens {
   }
 
   /**
+   * Whether this hash is spent and not yet past when it would stop verifying.
+   *
+   * @param {string} hash
+   */
+  has(hash) {
+    this.#sweep();
+    return this.spent.has(hash);
+  }
+
+  /**
    * What to write down. Expired entries are dropped on the way out, so the
    * file never carries a hash the coordinator would ignore on the way back in.
    * @returns {Array<{ hash: string, until: number }>}

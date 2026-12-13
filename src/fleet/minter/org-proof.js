@@ -126,7 +126,10 @@ export async function proveOrgOwner({ org, code, verifier, redirectUri, clientId
     let there = false;
     for (let page = 1; page <= INSTALLATION_PAGES && !there; page += 1) {
       const installs = await ask(`/user/installations?per_page=100&page=${page}`);
-      if (installs.status !== 200) break;
+      // NOT ANSWERED IS NOT "NOT INSTALLED": a page GitHub did not give
+      // (rate limited, down, a 5xx) says nothing about the App, and calling
+      // it missing would send the owner to install what is already there.
+      if (installs.status !== 200) return refuse('github_unreachable', ORG_TEXT.unreachable, 502);
       const list = Array.isArray(installs.body?.installations) ? installs.body.installations : [];
       there = list.some((/** @type {any} */ i) => String(i?.account?.login ?? '').toLowerCase() === name);
       if (list.length < 100) break;
