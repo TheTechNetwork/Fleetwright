@@ -11,10 +11,10 @@
 // still checks the state it minted, so a forged route lands on an object
 // that never minted that state and finishes nothing.
 //
-// DORMANT UNTIL SET. FLEETWRIGHT_AUTH_HOST unset, or a deployment with one
+// ONLY WHERE SET. FLEETWRIGHT_AUTH_HOST unset, or a deployment with one
 // fleet, and every flow uses the fleet's own callbacks exactly as before.
-// Setting it waits for the owner's provider registrations (CONTRACT-T §9,
-// steps 9, 13, 14 and 15), and is its own go-ahead.
+// Ours sets it (worker/wrangler.production.toml), after the owner listed the
+// address with every provider (docs/tenancy.md, steps 10 and 11).
 //
 // THE ROUTE IS IN THE STATE, because a provider hands back nothing else of
 // ours. One grammar, read in two places (the auth Worker, to know where to

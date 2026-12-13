@@ -129,10 +129,14 @@ even reached at `bbb.fltwrt.com` it hands out URLs naming the old address.
 Moving those clients to the new one, and retiring the old address after a
 fixed period, are later rounds and not built.
 
-The legacy host keeps its own sign-in buttons. With the [auth
+The legacy host keeps its own browser sign-in buttons. With the [auth
 host](#sign-in-through-one-address) set, a fleet under `fltwrt.com` signs in
 in a window on `auth.fltwrt.com`; the legacy host is already a registered
-origin with every provider and signs in on its own page as it always did.
+origin with every provider and its page signs in as it always did. Its
+GitHub and Cloudflare sign-ins are another matter: the route through the
+auth host belongs to the fleet, not to the address it was asked on, so a
+phone or a box of `bbb` comes back through `auth.fltwrt.com` whether it
+reached the fleet at `fleet.thetech.network` or at `bbb.fltwrt.com`.
 
 ## How each client finds its fleet
 
@@ -218,7 +222,7 @@ which fleet's owners to check without taking the coordinator's word for it.
 
 GitHub, Cloudflare and Google each take a short list of callbacks or origins,
 and Google no wildcard, so a deployment with a fleet per address cannot
-register every fleet's. With `FLEETWRIGHT_AUTH_HOST` set (it is not, yet),
+register every fleet's. With `FLEETWRIGHT_AUTH_HOST` set (ours is, from step 11),
 every flow's redirect is `auth.fltwrt.com`'s. The coordinator answers that
 address itself, under the wildcard every fleet's address has, and reaches no
 fleet's object there; if the relay's Worker is ever deployed, its more
@@ -403,8 +407,8 @@ does it. Each step that touches production is a go-ahead of its own.
 | 7 | Widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: Workers Routes edit, zone read. The next deploy then adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys; without it the coordinator's wildcard answers `auth.fltwrt.com`, as the auth host. The apex and `www` are not routed | |
 | 8 | Optionally, the repository variable `FLEETWRIGHT_SIGNING_HOST=sign.fltwrt.com`: the minter gets it as a Custom Domain, with a `sign.fltwrt.com/*` route beside it so the wildcard cannot take it, once the zone is active | |
 | 9 | `npx wrangler secret put FLEETWRIGHT_OPERATORS` on the coordinator, your own address. CI does not sync it | |
-| 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`; with Apple's web sign-in on, the Services ID gains the return URL `https://auth.fltwrt.com/signin`. Keep every old entry | |
-| 11 | Set `FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"` in `worker/wrangler.production.toml` and deploy | go-ahead |
+| 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`; with Apple's web sign-in on, the Services ID would gain the return URL `https://auth.fltwrt.com/signin`. Keep every old entry | **done 13 December 2026**, with `https://ops.fltwrt.com` as a Google origin too. There is no Apple Services ID, because web Sign in with Apple is not on, so nothing to add there |
+| 11 | Set `FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"` in `worker/wrangler.production.toml` and deploy | go-ahead; set in the config, live from the deploy that carries it. Rolled back by deleting the line and deploying |
 | 12 | Ship both apps (TestFlight and the App Store, Play) with the Round B changes | |
 
 `FLEETWRIGHT_GITHUB_MINT_OWNERS` needs nothing: it stays Eli's fleet's owner

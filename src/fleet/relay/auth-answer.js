@@ -20,8 +20,8 @@
 // DORMANT WITHOUT A DOMAIN. The relay is told the tenant domain
 // (FLEETWRIGHT_TENANT_DOMAIN) only when the deploy routes `auth.<domain>` to
 // it, and the coordinator has one only in tenant mode; without it every path
-// below is not found. Nothing is sent here until a coordinator has
-// FLEETWRIGHT_AUTH_HOST set, a go-ahead of its own.
+// below is not found. Nothing is sent here by a coordinator without
+// FLEETWRIGHT_AUTH_HOST; ours has it (worker/wrangler.production.toml).
 //
 // NEVER ANYWHERE ELSE. The host a person is sent to is built from a slug that
 // passed the fleet-name rules and the configured domain, and nothing else in
