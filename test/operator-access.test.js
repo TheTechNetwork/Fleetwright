@@ -18,7 +18,7 @@ import minterWorker, { ClaudeLogins } from '../worker/src/minter.js';
 import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { grantInput } from '../src/fleet/protocol/operator-grant.js';
 import { keyId } from '../src/fleet/protocol/intent-signature.js';
-import { OPERATOR_ROUTES, OPERATOR_VERBS, OPERATOR_SESSION_MS, OPERATOR_PER_MINUTE, MAX_OPAUDIT_KEPT, UNROUTED, auditKey, operatorRoute, operatorView } from '../src/fleet/coordinator/operator.js';
+import { OPERATOR_ROUTES, OPERATOR_VERBS, OPERATOR_SESSION_MS, OPERATOR_PER_MINUTE, MAX_OPAUDIT_KEPT, MAX_OPAUDIT_ADMIN, UNROUTED, auditKey, auditResult, operatorRoute, operatorView } from '../src/fleet/coordinator/operator.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
 import { startIssuer } from './helpers/stub-issuer.js';
 import { deployment as deploymentOf, state, settle, AUDIENCE, LEGACY, OPS, DOMAIN } from './helpers/tenant-deployment.js';
@@ -252,6 +252,9 @@ test('a grant is used once, is nothing before its `from`, and the record keeps g
   assert.deepEqual([ahead.body.on, typeof ahead.body.from], [false, 'number']);
   assert.equal((await d.call(d.YUMI, '/api/operator', { token: yumi.token })).body.on, false);
   assert.match(told(d.pushed).at(-1) ?? '', /turned operator access on from \d{4}-\d\d-\d\d \d\d:\d\d UTC: Look, until /);
+  // Its title too: not "is on" while it is not.
+  const title = d.pushed.at(-1)?.items?.[0]?.apns?.payload?.aps?.alert?.title ?? '';
+  assert.match(title, /^Operator access from \d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
 
   // READS, AS FAST AS THE FLEET ANSWERS: one row a minute per route, counted,
   // the operator held to OPERATOR_PER_MINUTE, and the grant still in the record.
@@ -264,10 +267,11 @@ test('a grant is used once, is nothing before its `from`, and the record keeps g
   for (let i = 0; i < OPERATOR_PER_MINUTE + 5; i += 1) statuses.push((await asOp('/api/hosts')).status);
   assert.equal(statuses.filter((x) => x === 200).length, OPERATOR_PER_MINUTE);
   assert.equal(statuses.at(-1), 429);
-  const reads = [...s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => v);
+  // The operator's: a grant refused as already used is a row too, the admin's.
+  const reads = [...s.rows].filter(([k, v]) => k.startsWith('opaudit:') && v?.operator).map(([, v]) => v);
   assert.ok(reads.length <= 3, `${reads.length} rows for one minute's reads`);
   assert.equal(reads.find((/** @type {any} */ r) => r.route === 'GET /api/hosts' && r.result === 'ok')?.count, OPERATOR_PER_MINUTE);
-  const kept = [...s.rows].filter(([k]) => k.startsWith('opauditk:')).map(([, v]) => /** @type {any} */ (v).route);
+  const kept = [...s.rows].filter(([k]) => k.startsWith('opauditg:')).map(([, v]) => /** @type {any} */ (v).route);
   assert.deepEqual(kept.filter((r) => r === 'grant').length >= 3, true, kept.join(', '));
   assert.ok(kept.includes('revoke'));
   const listed = await d.call(d.YUMI, '/api/operator/audit?limit=100', { token: yumi.token });
@@ -303,13 +307,13 @@ test('the operator can neither flush nor fill the record: refusals are limited a
     Date.now = real;
   }
 
-  // THE CAP: at MAX_OPAUDIT_KEPT kept rows, the next pushes out the oldest.
-  const oldest = auditKey(1, true);
+  // THE CAP: at MAX_OPAUDIT_ADMIN admin rows, the next pushes out the oldest.
+  const oldest = auditKey(1, 'admin');
   await s.storage.put(oldest, { seq: 1, at: Date.now(), operator: null, level: null, route: 'grant', target: 'x', result: 'look' });
-  await s.storage.put('opauditKeptN', MAX_OPAUDIT_KEPT);
+  await s.storage.put('opauditAdminN', MAX_OPAUDIT_ADMIN);
   assert.equal((await turnOn('look')).status, 200);
-  assert.equal(s.rows.has(oldest), false, 'past the cap the oldest kept row stays');
-  assert.equal(await s.storage.get('opauditKeptN'), MAX_OPAUDIT_KEPT);
+  assert.equal(s.rows.has(oldest), false, 'past the cap the oldest admin row stays');
+  assert.equal(await s.storage.get('opauditAdminN'), MAX_OPAUDIT_ADMIN);
 
   // A PAGE IS READ AS A PAGE: every listing of the record is bounded.
   const list = s.storage.list;
@@ -321,6 +325,58 @@ test('the operator can neither flush nor fill the record: refusals are limited a
   assert.equal(page.body.rows.length, 5);
   const audit = asked.filter((o) => String(o?.prefix).startsWith('opaudit'));
   assert.ok(audit.length > 0 && audit.every((o) => Number.isInteger(o.limit) && o.limit <= 101), JSON.stringify(audit));
+});
+
+test('a refused intent is written down refused, and how an answer ended is read from its body as well as its status', async (t) => {
+  const { d, asOp, turnOn } = await setUp();
+  const real = Date.now;
+  Date.now = () => real() + 60_000;
+  t.after(() => { Date.now = real; });
+  assert.equal((await turnOn('fix')).status, 200);
+  const r = await asOp('/api/intent', { method: 'POST', body: { verb: 'updates', host: 'no-such-host' } });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.ok, false);
+  const { s } = await d.object(d.yumi.doName);
+  const rows = [...s.rows].filter(([k]) => k.startsWith('opaudit')).map(([k, v]) => [k.split(':')[0], v.route, v.result]);
+  const intent = rows.find(([, route]) => route === 'POST /api/intent');
+  assert.deepEqual(intent, ['opaudit', 'POST /api/intent', r.body.error.code], 'a refused intent was written down as done, and kept');
+  assert.deepEqual([auditResult(200, { ok: true }), auditResult(200, { ok: true, reply: { ok: false, error: { code: 'busy' } } }), auditResult(502, null), auditResult(200, { ok: false })], ['ok', 'busy', '502', 'refused']);
+});
+
+test('no run of operator actions pushes out who let the operator in: 2,100 intents, kept rows at their cap, and an /ops loop', async (t) => {
+  const { d, asOp, turnOn } = await setUp();
+  const real = Date.now;
+  let skew = 60_000;
+  Date.now = () => real() + skew;
+  t.after(() => { Date.now = real; });
+  assert.equal((await turnOn('fix')).status, 200);
+  const { s } = await d.object(d.yumi.doName);
+  const grantRow = () => [...s.rows].some(([k, v]) => k.startsWith('opaudit') && v?.route === 'grant' && !String(v.result).startsWith('bad_grant'));
+  assert.ok(grantRow());
+  // 2,100 INTENTS the host refuses, a minute's worth at a time.
+  for (let i = 0; i < 2_100; i += 1) {
+    if (i % OPERATOR_PER_MINUTE === 0) skew += 61_000;
+    await asOp('/api/intent', { method: 'POST', body: { verb: 'updates', host: 'no-such-host' } });
+  }
+  assert.ok(grantRow(), '2,100 refused intents pushed out the grant');
+  // THE OPERATOR'S KEPT ROWS AT THEIR CAP: the next change pushes out the
+  // oldest of the operator's own, never the grant.
+  await s.storage.put('opauditKeptN', MAX_OPAUDIT_KEPT);
+  skew += 61_000;
+  assert.equal((await d.call(OPS, '/ops/tenants/yumi/suspend', { method: 'POST', headers: await d.asOperator(), body: { reason: 'a test' } })).status, 200);
+  assert.ok(grantRow(), 'the operator\'s kept rows at their cap pushed out the grant');
+  // AN /ops LOOP, suspend and lift, over and over: limited a minute at a
+  // time, the same change folded into one row, and the grant still there.
+  /** @type {number[]} */
+  const said = [];
+  for (let i = 0; i < 2_100; i += 1) {
+    if (i % (OPERATOR_PER_MINUTE * 2) === 0) skew += 61_000;
+    said.push((await d.call(OPS, `/ops/tenants/yumi/${i % 2 ? 'unsuspend' : 'suspend'}`, { method: 'POST', headers: await d.asOperator(), body: { reason: 'a test' } })).status);
+  }
+  assert.ok(said.includes(429), '/ops actions are not limited');
+  assert.ok(grantRow(), 'an /ops loop pushed out the grant');
+  const kept = [...s.rows].filter(([k]) => k.startsWith('opauditk:')).length;
+  assert.ok(kept < 100, `${kept} kept rows for one loop of the same two changes`);
 });
 
 test('a minter from before /vault/key-held is said to need updating, not to be tried again', async () => {

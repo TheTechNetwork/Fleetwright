@@ -18,7 +18,9 @@
 //
 // WHO NEEDS IT is decided in one place, sidecar.js #forgetFleet: a box that
 // pins its admins, enforces signatures, or keeps its minter's key takes the
-// verb only with a farewell that holds under that key. A box that guards
+// verb only with a farewell that holds under that key. A pin file the box
+// cannot read counts as pinning: a box that cannot tell whether it guards
+// itself is treated as one that does. A box that guards
 // none of those takes the verb as it takes any other, and does not check a
 // farewell beside it.
 //
