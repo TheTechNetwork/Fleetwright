@@ -291,6 +291,8 @@ test('on its day the fleet is deleted: its machines told, the minter told, every
   assert.equal(s.alarm.at, null);
   assert.equal((await d.directory.get('yumi'))?.status, 'deleted');
   assert.equal(s.rows.get('tenant:self').directoryTold, true);
+  // AND THE OPERATOR'S LIST IS TOLD THE MINTER FORGOT IT, plainly: false.
+  assert.equal((await d.directory.list()).find((r) => r.slug === 'yumi')?.minterOwed, false, 'a purge the minter confirmed at once never said so');
 
   // THE CLOSE OF A SOCKET THE PURGE CLOSED, reported after it, as the
   // runtime does: nothing is written back beside the tombstone.
@@ -431,7 +433,8 @@ test('a purge cut short finishes from its tombstone: the rows beside it emptied,
   assert.deepEqual(m.asked.filter((a) => a.path === '/fleet/forget').map((a) => a.fleet?.id), [d.yumi.id]);
   assert.equal(s.alarm.at, null);
   assert.equal((await d.directory.get('yumi'))?.status, 'deleted');
-  assert.equal((await d.directory.list()).find((r) => r.slug === 'yumi')?.minterOwed, null);
+  // SAID PLAINLY once the minter confirmed: false, not the null of nothing said.
+  assert.equal((await d.directory.list()).find((r) => r.slug === 'yumi')?.minterOwed, false);
 });
 
 test('rows that will not go leave the emptying owed, and the alarm tries again', async (t) => {
