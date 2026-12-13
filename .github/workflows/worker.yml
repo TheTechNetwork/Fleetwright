@@ -581,8 +581,19 @@ jobs:
               fleet_origins="https://$minter_host"
               [ -n "$tenant_zone" ] && fleet_origins="$fleet_origins,https://*.$tenant_zone"
               minter_vars+=(--var "FLEETWRIGHT_SIGNING_HOST:$signing_host" --var "FLEETWRIGHT_FLEET_ORIGIN:$fleet_origins")
-              auth_host=$(deploy_var "$config" FLEETWRIGHT_AUTH_HOST)
-              [ -n "$tenant_zone" ] && [ -n "$auth_host" ] && minter_vars+=(--var "FLEETWRIGHT_AUTH_HOST:$auth_host")
+              # Only auth.<domain>: the one name the coordinator answers
+              # as the auth host and the relays' step routes. Any other is
+              # refused by the coordinator too (tenants.js, authHostOf).
+              # Read as authHostOf reads it: lower case, no https://, and
+              # no trailing dots.
+              auth_host=$(deploy_var "$config" FLEETWRIGHT_AUTH_HOST | tr 'A-Z' 'a-z' | sed -e 's|^https://||' -e 's/\.*$//')
+              if [ -n "$tenant_zone" ] && [ -n "$auth_host" ]; then
+                if [ "$auth_host" = "auth.$tenant_zone" ]; then
+                  minter_vars+=(--var "FLEETWRIGHT_AUTH_HOST:$auth_host")
+                else
+                  echo "::warning::FLEETWRIGHT_AUTH_HOST is $auth_host, but the only auth host this coordinator answers is auth.$tenant_zone, so it is not used: every fleet signs in at its own address. Set it to auth.$tenant_zone or remove it."
+                fi
+              fi
             fi
             # THE ONE ADDRESS A FLEET MAY MOVE TO: its own, one label under
             # the tenant domain. The minter signs a move only there

@@ -75,6 +75,12 @@ function box(t, env = {}) {
   assert.equal(applyVault(cfg, { accounts: [{ email: 'bob@example.com', items: [{ name: 'secret:DEPLOY_KEY', value: 'bobs-deploy-key' }] }] }).ok, true);
   const registry = new Registry({ stateFile: path.join(dir, 'sessions.json'), spoolFile: path.join(dir, 'spool') });
   const sessions = new SessionManager(cfg, registry, null);
+  // AN IDLE MACHINE, whatever this one is doing. A box too busy or too short
+  // of memory takes no new session (capacity.js), and on a loaded runner
+  // every start here was refused, "Too busy for another session", so each
+  // session's secret then read as not granted. Which store answers is the
+  // question here, not whether there is room.
+  sessions.machine = { freeMemBytes: () => 64 * 1024 ** 3, load1: () => 0, cpus: () => 4 };
   /** @param {string} actor @param {string} line */
   const run = (actor, line) => dispatch(/** @type {any} */ ({ cfg, sessions, actor, login: {} }), line);
   /** @param {string} name @param {string} asked */
