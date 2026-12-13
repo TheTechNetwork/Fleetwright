@@ -1547,16 +1547,21 @@ fleet is told is the verified result, in `x-fleetwright-apple-withdrawal` on
 an internal path; the front door deletes that header from every request that
 arrives from outside, as it does the fleet and operator headers, so the body
 Apple sent never reaches a fleet and nobody outside can ask one to revoke. A
-fleet that does not take it makes the answer 502 and Apple sends the
-notification again: revoking is the same the second time, and no row holds a
-person's address waiting for a retry. Each fleet's own `/apple/notifications`
+fleet that does not take it is asked again, up to three times; revoking is the
+same the second time. Nothing counts on Apple sending the notification again:
+Apple documents retries for App Store Server Notifications and promises none
+for these. WHAT IS LOST when a fleet still does not take it: in that fleet,
+and only there, the person stays signed in until an admin removes them or
+another notification arrives. The fleet is named in the coordinator's log at
+error level, and the answer is 502. No row holds a person's address waiting
+for a retry. Each fleet's own `/apple/notifications`
 still verifies and revokes for that fleet alone, so nothing breaks while the
 endpoint is moved. Single mode is unchanged.
 *Falsify:* `worker/src/apple.js`, `src/fleet/coordinator/apple-notify.js`,
 `worker.js` `toObject`; `test/apple-notifications.test.js` signs a person out of
 two fleets with one notification, signs nobody out on a forged one or on the
-internal path from outside with a credential, never asks a deleted fleet, and
-answers 502 when a fleet fails.
+internal path from outside with a credential, never asks a deleted fleet,
+asks a failing fleet again, and answers 502 when one fails three times.
 
 ---
 

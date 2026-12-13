@@ -185,8 +185,9 @@ steps 7 and 18).
 
 **Written only once it answers.** The App Store release
 (`tools/appstore-release.mjs`) checks that this address answers 200 with the
-privacy page before it writes it, and until it does keeps the URL already set
-on the App Store and says so in its log (`tools/privacy-page.mjs`). Play's
+privacy page, at this address after any redirect, before it writes it, and
+until it does leaves the App Store's privacy URL as it is, none if none was set,
+and says so in its log (`tools/privacy-page.mjs`). Play's
 privacy URL is not written by any tool: set it in Play Console, under App
 content, once the address answers.
 
@@ -242,24 +243,32 @@ Account creation: *No*, the app has no accounts of its own.
 the user, used for App Functionality. Tracking: **No**.
 
 **And on the App Store, crash reports.** The iOS app sends crashes and hangs
-to Sentry, with no identifiers and every word on the screen masked
-(`FleetwrightApp.swift`, `startErrorReporting`). The address a report comes
-from is not stored because the Sentry project is set not to store it (owner
-step 18 in `docs/tenancy.md`), not because of anything in the app. The App Store
+to Sentry, and a replay with every word on the screen masked
+(`FleetwrightApp.swift`, `startErrorReporting`). Its `beforeSend` removes the
+user, which the SDK fills with a per-installation id, from every report and
+from every replay's event, which passes the same callback (sentry-cocoa
+9.36.1, `SentryClient.m`); sessions, which carry that id and pass no callback,
+are turned off. The address a report comes from is not stored because the
+Sentry project is set not to store it (owner step 7 in `docs/tenancy.md`), not
+because of anything in the app. The App Store
 description says so, and the App Privacy answers have to agree with it:
 Diagnostics → Crash Data → **not** linked to the user, used for App
 Functionality. Checking the form against this is a step in App Store
 Connect, because nothing in this repository can write those answers.
 
 **And on Play, the same.** The Android app sends crashes to the same Sentry
-project, with no identifiers, which its `beforeSend` takes out of every report
-(`Reporting.kt`, started by `FleetwrightApp.kt`: the per-install id the SDK
-puts in `user.id`, the device id and name), and a replay whose every word and
-image is masked (`AndroidManifest.xml`, `io.sentry.*`). Play's Data safety has to say
-so: App info and performance → Crash logs → *Collected*, not shared, **not**
+project, and a replay whose every word and image is masked
+(`AndroidManifest.xml`, `io.sentry.*`). The SDK fills each with a
+per-installation id in `user.id`, a device id and the device's name; the app
+removes all three, from a report in `beforeSend` and from a replay in
+`beforeSendReplay`, the separate callback replays go through (`Reporting.kt`,
+started by `FleetwrightApp.kt`). Sessions, which carry the same id as their
+`distinctId` and pass neither callback, are turned off in the manifest
+(`io.sentry.auto-session-tracking.enable`). Play's Data safety has to say so:
+App info and performance → Crash logs → *Collected*, not shared, **not**
 linked to the user, purpose *App functionality*. And Device or other IDs →
-*not collected*: rechecked for this release, it is true only because the
-`beforeSend` takes them out, which `ReportingTest.kt` and
+*not collected*: rechecked for this release, it is true only because of
+those two callbacks and the sessions being off, which `ReportingTest.kt` and
 `test/sentry-scrub.test.js` hold. The privacy page at
 `https://fltwrt.com/privacy` names Sentry and GitHub, and both forms have to
 agree with it.

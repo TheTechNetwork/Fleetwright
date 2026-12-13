@@ -247,12 +247,13 @@ async function writeVersionFacts(appId, versionId) {
       console.log(`::warning::copyright not set: ${reason(e)}`);
     }
 
-    // ONLY A URL THAT ANSWERS WITH THE PAGE is written: a new address that
-    // does not answer yet keeps the one already set, and the log says so
+    // ONLY A URL THAT ANSWERS WITH THE PAGE is written: until the new address
+    // does, the App Store's privacy URL is left as it is, none included, and
+    // the log says so
     // (privacy-page.mjs). App Review opens it, and a dead link holds a version.
     const ready = await privacyPageAnswers(listing.privacyPolicyUrl);
     if (!ready.ok) {
-      console.log(`::warning::privacy policy URL left as it is: ${ready.why}, so the URL already set on the App Store stays until it does`);
+      console.log(`::warning::privacy policy URL not written: ${ready.why}. The App Store's privacy URL is left as it is, which is none if none was ever set, until it answers`);
     } else {
       try {
         // The privacy policy URL lives on the app INFO's localisation, which is

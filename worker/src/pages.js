@@ -116,11 +116,14 @@ coordinator, as it does for anybody who deploys one there.</p>
 on iPhone or Android, a report goes to the developer's error tracker at
 Sentry: what failed and where in the app's code, the device model and system
 version, and a short recording of the screens before it with every word and
-image masked. The app takes every identifier out of a report before it is
-sent. Sentry sees the internet address a report comes from, as any server
-does, and our Sentry project is set not to store it: that is a setting at
-Sentry, not something the app can enforce. It is not linked to you, and it is
-used for nothing but fixing the app.</p>
+image masked. Before a report or a recording is sent, the app removes the
+user the error tracker would attach to it, which is an id it makes for each
+installation of the app, and on Android the device's id and name too. It sends
+no usage sessions, which would carry that installation id. Sentry sees the
+internet address a report comes from, as any server does, and our Sentry
+project is set not to store it: that is a setting at Sentry, not something the
+app can enforce. It is not linked to you, and it is used for nothing but
+fixing the app.</p>
 <p><strong>GitHub</strong>, when you sign in to GitHub in the app, or when a
 fleet's admin adds a GitHub organization. GitHub confirms who you are and, for
 an organization, whether you own it. That sign-in goes to the minting Worker
