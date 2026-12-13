@@ -1178,7 +1178,41 @@ export class Fleet {
     const soon = Date.now() + DIRECTORY_RETRY_MS;
     if (tomb.emptied === false || !tomb.directoryTold) await this.state.storage.setAlarm(soon);
     else if (tomb.minterTold === false) await this.state.storage.setAlarm(Number(tomb.minterNextAt) || soon);
+    // AND UNTIL THE DIRECTORY HAS HEARD WHAT THE TOMBSTONE KNOWS: a report
+    // that failed once is sent again, rather than leaving the operator's
+    // list at "not confirmed yet" for good.
+    else if (this.#owedUnsaid()) await this.state.storage.setAlarm(soon);
     else await this.state.storage.deleteAlarm?.();
+  }
+
+  /** What the tombstone knows the minter owes: its refusals, or false once it confirmed. */
+  #owedNow() {
+    const tomb = /** @type {any} */ (this.tenant);
+    return tomb.minterTold === false ? { tries: Number(tomb.minterTries) || 0, since: tomb.deletedAt, next: tomb.minterNextAt ?? null } : false;
+  }
+
+  /** Whether the directory has not yet been told what the tombstone knows (#reportOwed). */
+  #owedUnsaid() {
+    const tomb = /** @type {any} */ (this.tenant);
+    if (!tomb || tomb.status !== 'deleted' || !tenantMode(this.env) || !this.env.TENANTS) return false;
+    return tomb.owedSaid === undefined || JSON.stringify(this.#owedNow()) !== JSON.stringify(tomb.owedSaid);
+  }
+
+  /**
+   * A deleted fleet's answer, after finishing what its tombstone still owes
+   * the directory. A tombstone whose purge ended before it reported, or
+   * before this was written, says it on the first request that reaches it
+   * (ops.js asks the ones the operator's list has heard nothing from).
+   */
+  async #tombAnswer() {
+    if (this.#owedUnsaid()) {
+      try {
+        await this.#finishPurge();
+      } catch (e) {
+        console.warn(`fleet: a deleted fleet could not finish its report: ${/** @type {any} */ (e)?.message || e}`);
+      }
+    }
+    return this.#deletedAnswer();
   }
 
   /**
@@ -1192,8 +1226,8 @@ export class Fleet {
   async #reportOwed() {
     const tomb = /** @type {any} */ (this.tenant);
     if (!tomb || tomb.status !== 'deleted' || !tenantMode(this.env) || !this.env.TENANTS) return;
-    const owed = tomb.minterTold === false ? { tries: Number(tomb.minterTries) || 0, since: tomb.deletedAt, next: tomb.minterNextAt ?? null } : false;
-    if (tomb.owedSaid !== undefined && JSON.stringify(owed) === JSON.stringify(tomb.owedSaid)) return;
+    if (!this.#owedUnsaid()) return;
+    const owed = this.#owedNow();
     try {
       const r = /** @type {any} */ (await askDirectory(this.env, 'seen', { slug: tomb.slug, tomb: true, hosts: 0, devices: 0, minterOwed: owed }));
       if (r?.ok !== true) return;
@@ -1612,7 +1646,7 @@ export class Fleet {
     // A TOMBSTONE IS NEVER ADOPTED AGAIN, whatever the header says: the
     // directory's row may still be in an isolate's minute-old copy, and a
     // fresh object here would otherwise become this fleet with none of it.
-    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#deletedAnswer();
+    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#tombAnswer();
     if (!told || (this.tenant && this.tenant.id !== told.id)) {
       const why = !told ? 'a fleet header the Worker could not have written' : `a request for fleet ${told.slug} (${told.id}) reached the object of fleet ${this.tenant?.slug} (${this.tenant?.id})`;
       console.error(`fleet: refused ${why}`);
@@ -2167,7 +2201,7 @@ export class Fleet {
   /** @param {Request} request */
   async fetch(request) {
     const url = new URL(request.url);
-    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#deletedAnswer();
+    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#tombAnswer();
     const wrongFleet = await this.#knowTenant(request);
     if (wrongFleet) return wrongFleet;
     this.#reportSeen();

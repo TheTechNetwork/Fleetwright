@@ -37,7 +37,10 @@ const EXPORTED = {
   // design: a host's private key never leaves it.
   hostIds: true,
   // Who holds a device credential, and who is admin. The hash each was
-  // issued against is the credential, and stays behind.
+  // issued against is the credential, and stays behind. The Apple user id a
+  // credential was bought with goes along, so a fleet restored from this
+  // still finds the person when Apple says they withdrew (core.js
+  // withdrawnAtApple).
   clients: (rows) => (Array.isArray(rows) ? rows.map(({ secretHash, ...client }) => client) : rows),
   firstAdminUsed: true,
   runnerRepos: true,

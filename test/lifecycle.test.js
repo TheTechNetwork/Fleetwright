@@ -435,6 +435,41 @@ test('a purge cut short finishes from its tombstone: the rows beside it emptied,
   assert.equal((await d.directory.list()).find((r) => r.slug === 'yumi')?.minterOwed, false);
 });
 
+test('what the minter owes reaches the operator\'s list even when the first report is lost, and a tombstone that never reported says so on the next listing', async (t) => {
+  const m = minter();
+  const d = await deployment({ MINTER: m.binding });
+  await d.signIn(d.YUMI, 'yumi@b.test');
+  const { f, s } = await d.object(d.yumi.doName);
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  t.after(() => { Date.now = real; });
+  const owed = async () => (await d.directory.list()).find((r) => r.slug === 'yumi')?.minterOwed;
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  now = scheduled.body.purgeAt;
+  // THE DIRECTORY REFUSES THE REPORT ONCE: the alarm stays armed for it.
+  const seen = d.directory.seen.bind(d.directory);
+  /** @type {any} */ (d.directory).seen = async () => ({ ok: false, code: 'unknown', text: 'not now' });
+  await f.alarm();
+  assert.equal(await owed(), null);
+  assert.ok(s.alarm.at !== null, 'a report the directory did not take is never sent again');
+  /** @type {any} */ (d.directory).seen = seen;
+  now = s.alarm.at;
+  await f.alarm();
+  assert.equal(await owed(), false);
+  assert.equal(s.alarm.at, null, 'the alarm stayed armed once everything was said');
+  // A TOMBSTONE FROM BEFORE REPORTS WERE SENT: finished, no alarm, nothing
+  // said. The operator's list asks it, and the next listing says it.
+  delete f.tenant.owedSaid;
+  const kept = s.rows.get('tenant:self');
+  delete kept.owedSaid;
+  await d.directory.state.storage.delete('seen:yumi');
+  assert.equal(await owed(), null);
+  const listed = await d.call(OPS, '/ops/tenants', { token: await op() });
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.equal(listed.body.tenants.find((/** @type {any} */ r) => r.slug === 'yumi')?.minterOwed, false, 'a tombstone that never reported stays "not confirmed" for good');
+});
+
 test('rows that will not go leave the emptying owed, and the alarm tries again', async (t) => {
   const d = await deployment();
   await d.signIn(d.YUMI, 'yumi@b.test');

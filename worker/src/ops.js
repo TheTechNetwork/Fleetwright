@@ -66,6 +66,9 @@ import { askDirectory, objectOf } from './tenants-do.js';
 import { tokenDigest } from '../../src/fleet/coordinator/spent-tokens.js';
 import { limitKey, noFleet } from './limit-key.js';
 
+/** The most deleted fleets one listing asks to report, so a list of many costs a bounded few subrequests. */
+const SILENT_TOMBS_ASKED = 8;
+
 /** The bucket the operator's sign-ins spend: not a fleet, and never a real fleet id, which is twenty characters. */
 export const OPS_FLEET = 'ops';
 
@@ -277,7 +280,21 @@ export async function answerOps(request, env) {
   }
 
   if (listing && request.method === 'GET') {
-    const { tenants } = await askDirectory(env, 'list', {});
+    let { tenants } = await askDirectory(env, 'list', {});
+    // A DELETED FLEET THE LIST HAS HEARD NOTHING FROM is asked once, a few
+    // at a time: a tombstone whose purge ended before it reported says what
+    // the minter owes on the first request that reaches it (fleet-do.js
+    // #tombAnswer), and nothing else would ever reach it, since the front
+    // door answers a deleted fleet's address itself.
+    const silent = (Array.isArray(tenants) ? tenants : []).filter((/** @type {any} */ t) => t?.status === 'deleted' && t.minterOwed === null).slice(0, SILENT_TOMBS_ASKED);
+    if (silent.length) {
+      await Promise.allSettled(silent.map(async (/** @type {any} */ t) => {
+        const row = /** @type {any} */ (await askDirectory(env, 'get', { slug: t.slug }))?.row;
+        if (!row || row.status !== 'deleted') return;
+        await objectOf(env, row).fetch(new Request(`${row.canonicalOrigin}/api/health`, { headers: { [FLEET_HEADER]: fleetHeader(row) } }));
+      }));
+      ({ tenants } = await askDirectory(env, 'list', {}));
+    }
     return json({ ok: true, tenants: Array.isArray(tenants) ? tenants : [] });
   }
   if (listing) return create(request, env, who.email);
