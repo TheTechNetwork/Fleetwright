@@ -90,7 +90,21 @@ export function forgetLeft(dir) {
 export function joiningAnother({ dir, origin, assignedBy = null }) {
   if (readLeft(dir)) return true;
   if (!assignedBy) return false;
-  const using = effectiveCoordinatorUrl(assignedBy, dir ? readRelocation(dir) : null) ?? assignedBy;
+  const move = dir ? readRelocation(dir) : null;
+  /** @param {string} a @param {string} b */
+  const same = (a, b) => {
+    try {
+      return new URL(a).origin === new URL(b).origin;
+    } catch {
+      return false;
+    }
+  };
+  // MID-MOVE, not yet confirmed at the new address: both ends are this
+  // fleet's, so enrolling again at the old one is the same fleet, and its
+  // pin and the move it is making stay. Comparing with the new address
+  // alone called it another fleet and forgot both.
+  if (move && move.confirmedAt === null && same(assignedBy, move.from) && (same(origin, move.from) || same(origin, move.to))) return false;
+  const using = effectiveCoordinatorUrl(assignedBy, move) ?? assignedBy;
   try {
     return new URL(using).origin !== new URL(origin).origin;
   } catch {
