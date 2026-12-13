@@ -465,7 +465,7 @@ runner of the legacy fleet or one never told a fleet
 A box dials one address, its coordinator's: `FLEETWRIGHT_COORDINATOR_URL` in
 `/etc/fleetwright-sidecar.env`. When a fleet moves to an address of its own
 (the legacy fleet moving to `bbb.fltwrt.com`,
-[`tenancy.md`](./tenancy.md)), a box at protocol 28 or
+[`tenancy.md`](./tenancy.md#moving-to-fltwrtcom)), a box at protocol 28 or
 above is told to follow with `relocate`, and one below that is changed by
 hand.
 

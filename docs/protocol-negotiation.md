@@ -145,7 +145,7 @@ it by name as a machine to update, before anything reaches the host.
 | 22 | `members` on a delegation | A grant that names members is never carried to it (`grantUnreadable`) |
 | 26 | `spawn` on a delegation | No tree is started on it and no child placed there (`spawnTooOld`) |
 | 27 | `fleet`, the fleet's id, in intents and delegations, when the device knows it (`fleet` on `GET /api/me`); the config frame gains `fleet` | A signature made for the fleet goes to it unsigned, a grant made for the fleet is not carried to it, and it is never told the id: the frame that carries it is sent only once a host's report says 27 or above |
-| 28 | `relocate`, a new verb whose one parameter, `move`, the minter signs (`src/fleet/protocol/relocate.js`); the coordinator writes it, so a phone's signature leaves it out | It is never sent one: `move` is required and new at 28, so `buildIntent` refuses, and the coordinator answers `needs_protocol` with the line to change on the machine by hand |
+| 28 | `relocate`, a new verb whose one parameter, `move`, the minter signs (`src/fleet/protocol/relocate.js`); the coordinator writes it, so a phone's signature leaves it out | It is never sent one: `move` is required and new at 28, so `buildIntent` refuses, and the coordinator answers `needs_protocol` with the line to change on the machine by hand ([`tenancy.md`](./tenancy.md#moving-to-fltwrtcom)) |
 
 A signature made without the field is the same bytes it always was, so every
 device that has not updated keeps working against every host. The fixtures
