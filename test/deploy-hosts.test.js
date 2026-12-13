@@ -272,26 +272,47 @@ test('with fltwrt.com active, the Workers get the routes CONTRACT-T §2.2 lists,
   });
   // The signing page is told whose fleets may open it: the legacy origin
   // first, and every fleet's own address under the domain (the tenant
-  // suffix rule, sign-page.js). Production names no auth host, so the
-  // minter is told none: the auth host is dormant until that line is added.
+  // suffix rule, sign-page.js). Production names the auth host, and the
+  // minter's signing page follows it there.
   const minterVars = varsOf(deploy.calls, 'fleetwright-minter');
   assert.ok(minterVars.includes('FLEETWRIGHT_FLEET_ORIGIN:https://fleet.thetech.network,https://*.fltwrt.com'), minterVars.join(' '));
-  assert.ok(!minterVars.some((v) => v.startsWith('FLEETWRIGHT_AUTH_HOST:')), 'the minter was told an auth host production does not set');
+  assert.deepEqual(minterVars.filter((v) => v.startsWith('FLEETWRIGHT_AUTH_HOST:')), ['FLEETWRIGHT_AUTH_HOST:auth.fltwrt.com'], minterVars.join(' '));
   // The auth host's half forwards into the domain it is routed under.
   assert.ok(varsOf(relays.calls, 'fleetwright-relay').includes('FLEETWRIGHT_TENANT_DOMAIN:fltwrt.com'));
   // And the minter signs a fleet's move only to its own address under it.
   assert.ok(minterVars.includes('FLEETWRIGHT_TENANT_DOMAIN:fltwrt.com'), minterVars.join(' '));
   assert.deepEqual(deploy.leftover, [], 'the copies of the configs are left behind');
 
-  // The go-ahead is one line in the coordinator's config, and the minter's
-  // signing page follows it.
+  // The rollback is that one line deleted, and the minter's signing page
+  // follows it back to every fleet's own address.
   const switched = run('Deploy', {
     zones: BOTH_ZONES,
     env: { SIGNING_HOST: 'sign.fltwrt.com' },
-    write: { 'wrangler.production.toml': PRODUCTION.replace(/^FLEETWRIGHT_LEGACY_OBJECT = .*$/m, '$&\nFLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"') },
+    write: { 'wrangler.production.toml': PRODUCTION.replace(/^FLEETWRIGHT_AUTH_HOST = .*\n/m, '') },
   });
   assert.equal(switched.status, 0, switched.out);
-  assert.ok(varsOf(switched.calls, 'fleetwright-minter').includes('FLEETWRIGHT_AUTH_HOST:auth.fltwrt.com'));
+  assert.ok(!varsOf(switched.calls, 'fleetwright-minter').some((v) => v.startsWith('FLEETWRIGHT_AUTH_HOST:')), 'the minter was told an auth host the config no longer sets');
+
+  // Any name but auth.<domain> is one nothing answers: not passed on, and said.
+  const misnamed = run('Deploy', {
+    zones: BOTH_ZONES,
+    env: { SIGNING_HOST: 'sign.fltwrt.com' },
+    write: { 'wrangler.production.toml': PRODUCTION.replace(/^FLEETWRIGHT_AUTH_HOST = .*$/m, 'FLEETWRIGHT_AUTH_HOST = "login.fltwrt.com"') },
+  });
+  assert.equal(misnamed.status, 0, misnamed.out);
+  assert.ok(!varsOf(misnamed.calls, 'fleetwright-minter').some((v) => v.startsWith('FLEETWRIGHT_AUTH_HOST:')), 'the minter was told an auth host nothing answers');
+  assert.match(misnamed.out, /::warning::FLEETWRIGHT_AUTH_HOST is login\.fltwrt\.com, but the only auth host this coordinator answers is auth\.fltwrt\.com/);
+
+  // Read as the coordinator reads it (tenants.js, authHostOf): case and
+  // trailing dots are the same name, and it is passed on as the one name.
+  const spelled = run('Deploy', {
+    zones: BOTH_ZONES,
+    env: { SIGNING_HOST: 'sign.fltwrt.com' },
+    write: { 'wrangler.production.toml': PRODUCTION.replace(/^FLEETWRIGHT_AUTH_HOST = .*$/m, 'FLEETWRIGHT_AUTH_HOST = "AUTH.fltwrt.com.."') },
+  });
+  assert.equal(spelled.status, 0, spelled.out);
+  assert.deepEqual(varsOf(spelled.calls, 'fleetwright-minter').filter((v) => v.startsWith('FLEETWRIGHT_AUTH_HOST:')), ['FLEETWRIGHT_AUTH_HOST:auth.fltwrt.com']);
+  assert.doesNotMatch(spelled.out, /::warning::FLEETWRIGHT_AUTH_HOST/);
 });
 
 test('a fork still finds its own host in its custom_domain line, and never asks about fltwrt.com', () => {
@@ -400,7 +421,9 @@ test('the routes check takes a list of inline tables and nothing else, and reads
 // is refused before any Worker is deployed. And a date that is not one, which
 // the coordinator would read as no move at all while somebody believed it on.
 test('the deploy refuses FLEETWRIGHT_LEGACY_MOVED without FLEETWRIGHT_AUTH_HOST or an active tenant zone, or with a date that is not one, before deploying anything', () => {
-  const withLines = (/** @type {string} */ lines) => ({ 'wrangler.production.toml': PRODUCTION.replace(/^FLEETWRIGHT_LEGACY_OBJECT = .*$/m, `$&\n${lines}`) });
+  // The committed config names the auth host (owner step 11, which has
+  // happened); each case here says for itself whether it has one.
+  const withLines = (/** @type {string} */ lines) => ({ 'wrangler.production.toml': PRODUCTION.replace(/^FLEETWRIGHT_AUTH_HOST = .*\n/m, '').replace(/^FLEETWRIGHT_LEGACY_OBJECT = .*$/m, `$&\n${lines}`) });
   const moved = run('Deploy', { zones: BOTH_ZONES, write: withLines('FLEETWRIGHT_LEGACY_MOVED = "2027-01-04"') });
   assert.notEqual(moved.status, 0, moved.out);
   assert.match(moved.out, /::error::FLEETWRIGHT_LEGACY_MOVED is set and FLEETWRIGHT_AUTH_HOST is not/);

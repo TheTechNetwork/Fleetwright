@@ -243,12 +243,13 @@ test('isolation 4: an address names a fleet only by its row, and anything else i
   // no-fleet bucket instead (its own test is test/limit-keys.test.js).
   let n = 0;
   const get = (/** @type {string} */ url) => server.fetch(url, { headers: { 'cf-connecting-ip': `198.51.100.${++n}` } });
-  const reserved = await get(`https://auth.${DOMAIN}/healthz`);
+  // `www`, not `auth`: the auth host is no fleet either, but it is answered
+  // in words of its own (the test below).
+  const reserved = await get(`https://www.${DOMAIN}/healthz`);
   assert.equal(reserved.status, 404);
   const bytes = await reserved.text();
   for (const url of [
     `https://${DOMAIN}/healthz`, // the apex
-    `https://www.${DOMAIN}/healthz`, // reserved
     `https://ops.${DOMAIN}/api/me`, // reserved, and a route the object has
     `https://nobody-here.${DOMAIN}/healthz`, // a valid name with no row
     `https://x.b-fleet.${DOMAIN}/healthz`, // two labels
@@ -347,4 +348,24 @@ test('a suspended fleet answers its API, a box\'s connect and MCP 503 with one s
     await setTo('active');
   }
   assert.equal((await call(B, '/api/me', { token: fleet.bToken })).status, 200, 'b did not answer once its suspension was lifted');
+});
+
+test('the auth host is answered by the coordinator: a sign-in goes on to the fleet its state names, and only to one the directory holds', async () => {
+  let n = 100;
+  const get = (/** @type {string} */ url) => server.fetch(url, { headers: { 'cf-connecting-ip': `198.51.100.${++n}` }, redirect: 'manual' });
+  const state = 'd.b-fleet.0123456789abcdefghijklmnopqrstuv';
+  const back = await get(`https://auth.${DOMAIN}/oauth/github/callback?code=c0de1234&state=${state}`);
+  assert.equal(back.status, 302);
+  const to = new URL(String(back.headers.get('location')));
+  assert.equal(to.origin, `https://b-fleet.${DOMAIN}`);
+  assert.equal(to.pathname, '/oauth/github/callback');
+  assert.deepEqual([...to.searchParams], [['code', 'c0de1234'], ['state', state]]);
+  for (const refused of ['d.nobody-here.0123456789abcdefghijklmnopqrstuv', 'evil.test.0123456789abcdefghijklmnop']) {
+    const res = await get(`https://auth.${DOMAIN}/oauth/github/callback?code=c0de1234&state=${refused}`);
+    assert.equal(res.status, 400, refused);
+    assert.equal(res.headers.get('location'), null, refused);
+  }
+  const relay = await get(`https://auth.${DOMAIN}/relay/v1/github/callback`);
+  assert.equal(relay.status, 404);
+  assert.match(await relay.text(), /sign-in relay is not deployed/);
 });
