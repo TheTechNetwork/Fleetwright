@@ -10,14 +10,13 @@
 // request to (worker/deploy-hosts.sh). The verifying and the fan-out owe
 // nothing to which Worker calls them (apple-notify.js).
 //
-// A FLEET THAT DID NOT TAKE IT MAKES THE ANSWER 502, so Apple sends the
-// notification again, and every fleet is told again. Revoking is the same
-// the second time (core.js revokePerson finds nothing left to revoke), so a
-// repeat costs a fleet nothing, and Apple's own retry is a queue this Worker
-// does not have to keep: no row here holds a person's address waiting to be
-// retried.
+// A FLEET THAT DID NOT TAKE IT is asked again, up to TELL_ATTEMPTS times, and
+// then given up on and named in the log, with a 502 to whoever reads the
+// answer. No retry by Apple is counted on: Apple documents none for these
+// notifications (apple-notify.js says what is lost). No row here holds a
+// person's address waiting to be retried.
 
-import { APPLE_WITHDRAWAL_HEADER, APPLE_WITHDRAWAL_PATH, fanOutAppleNotification } from '../../src/fleet/coordinator/apple-notify.js';
+import { APPLE_WITHDRAWAL_HEADER, APPLE_WITHDRAWAL_PATH, TELL_ATTEMPTS, fanOutAppleNotification } from '../../src/fleet/coordinator/apple-notify.js';
 import { FLEET_HEADER, fleetHeader, canonicalOf, tenantMode } from '../../src/fleet/coordinator/tenants.js';
 import { askDirectory, objectOf } from './tenants-do.js';
 
@@ -30,7 +29,7 @@ const split = (v) => String(v ?? '').split(/[,\s]+/).map((s) => s.trim()).filter
 const SAID = /** @type {const} */ ({
   200: { ok: true },
   401: { ok: false, text: 'that notification did not verify' },
-  502: { ok: false, text: 'not every fleet took it yet' },
+  502: { ok: false, text: 'not every fleet took it' },
 });
 
 /**
@@ -68,6 +67,8 @@ export async function answerAppleNotification(request, env) {
     },
     name: (/** @type {any} */ row) => row.slug,
   });
-  if (failed.length) console.warn(`apple: a withdrawal did not reach every fleet, so Apple is asked to send it again: ${failed.join('; ')}`);
+  // NAMED, so an admin of each can be told to remove the person by hand: in
+  // that fleet, and only there, they are still signed in.
+  if (failed.length) console.error(`apple: a withdrawal at Apple did not reach every fleet after ${TELL_ATTEMPTS} tries each, so the person is still signed in there: ${failed.join('; ')}`);
   return json(SAID[status], status);
 }
