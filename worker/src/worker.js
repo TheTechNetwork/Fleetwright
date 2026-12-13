@@ -37,6 +37,8 @@ import { overLimit, noFleet, mayLookUp, tooManyLookups, SINGLE_FLEET } from './l
 import { OPERATOR_HEADER } from '../../src/fleet/coordinator/operator.js';
 import { DELETED_TEXT } from '../../src/fleet/coordinator/lifecycle.js';
 import { answerOps, isOpsHost } from './ops.js';
+import { answerAppleNotification } from './apple.js';
+import { APPLE_WITHDRAWAL_HEADER, isAppleAuthHost } from '../../src/fleet/coordinator/apple-notify.js';
 import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
 // THE DURABLE OBJECT REPORTS TOO, and it is where the interesting failures
@@ -229,13 +231,17 @@ function neverCached(path, res) {
  * @param {Request} request @param {FleetRoute} fleet
  */
 function toObject(request, fleet) {
-  if (fleet.header === null && !request.headers.has(FLEET_HEADER) && !request.headers.has(OPERATOR_HEADER)) return request;
+  if (fleet.header === null && !request.headers.has(FLEET_HEADER) && !request.headers.has(OPERATOR_HEADER) && !request.headers.has(APPLE_WITHDRAWAL_HEADER)) return request;
   const headers = new Headers(request.headers);
   headers.delete(FLEET_HEADER);
   // And never the operator's: only the operator's own routes set it
   // (ops.js), on requests they make, so an object that sees it knows the
   // operator is asking and who. From outside it is somebody claiming to be.
   headers.delete(OPERATOR_HEADER);
+  // Nor a verified Apple withdrawal: only the auth host's notification sets
+  // it, after Apple's signature held (apple.js). From outside it would be
+  // anybody asking a fleet to sign a person out.
+  headers.delete(APPLE_WITHDRAWAL_HEADER);
   if (fleet.header !== null) headers.set(FLEET_HEADER, fleet.header);
   return new Request(request, { headers });
 }
@@ -828,6 +834,9 @@ const guarded = {
       // routes read the directory and nothing else (ops.js).
       const mode = tenantMode(env);
       if (mode && !mode.refusal && isOpsHost(request, mode)) return await answerOps(request, env);
+      // APPLE'S ONE NOTIFICATION ADDRESS, on the auth host, for every fleet
+      // (apple-notify.js): no fleet's own, so before any is looked up.
+      if (mode && !mode.refusal && isAppleAuthHost(request, env, mode)) return await answerAppleNotification(request, env);
       // WHICH FLEET, decided here and nowhere below, before any route runs,
       // so no route can answer for a fleet it was not asked about or build a
       // rate-limit key without one (limit-key.js). One fleet in single mode;
@@ -4053,7 +4062,7 @@ const OPENAPI = JSON.stringify({
         ],
         "security": [],
         "summary": "Apple's server-to-server notification",
-        "description": "Apple POSTs a signed JWT here when a user changes mail forwarding, REVOKES this app from their Apple ID settings, or deletes their Apple Account. The last two mean a person has withdrawn consent, and every credential issued to that address is revoked \u2014 along with the push registrations that went with them.\n\nPublic by necessity: Apple holds no credential of ours, so the signature on the JWT is the entire authentication. Anyone may POST here; only a message signed by Apple, for this app's audience, does anything.\n\nAnswers 200 to anything it can verify, including notifications it deliberately ignores, because Apple retries on failure and there is nothing to gain from making it retry a message we understood.",
+        "description": "Apple POSTs a signed JWT here when a user changes mail forwarding, REVOKES this app from their Apple ID settings, or deletes their Apple Account. The last two mean a person has withdrawn consent, and every credential issued to that address is revoked \u2014 along with the push registrations that went with them.\n\nPublic by necessity: Apple holds no credential of ours, so the signature on the JWT is the entire authentication. Anyone may POST here; only a message signed by Apple, for this app's audience, does anything.\n\nAnswers 200 to anything it can verify, including notifications it deliberately ignores, because Apple retries on failure and there is nothing to gain from making it retry a message we understood.\n\nOn a coordinator that holds several fleets, Apple's one endpoint for the App ID is `https://auth.<domain>/apple/notifications`: it verifies once and tells every fleet that is not deleted to revoke the address, and answers 502 when a fleet did not take it, so Apple sends it again; revoking twice changes nothing. Each fleet's own address still answers for that fleet alone.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4079,6 +4088,9 @@ const OPENAPI = JSON.stringify({
           },
           "401": {
             "description": "the notification did not verify"
+          },
+          "502": {
+            "description": "on the auth host: a fleet did not take the withdrawal, so Apple sends it again"
           },
           "503": {
             "description": "this coordinator has no audience configured, so it cannot check one"
