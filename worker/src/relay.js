@@ -5,8 +5,9 @@
 // the push relay for coordinators that
 // registered here, which delivers until FLEETWRIGHT_RELAY_FORWARD_PUSH is set
 // and then hands the push paths on to push-apn-relay. What it answers and
-// what it keeps is in src/fleet/relay/relay.js and docs/relay-terms.md; this
-// file is only the Worker around it.
+// what it keeps is in src/fleet/relay/relay.js (the auth host's half in
+// src/fleet/relay/auth-answer.js, which the coordinator serves too) and
+// docs/relay-terms.md; this file is only the Worker around it.
 //
 //   cd worker && npx wrangler deploy --config wrangler.relay.toml
 //
@@ -17,7 +18,8 @@
 // A push handed on keeps nothing there either: it is translated and sent on,
 // and push-apn-relay counts it.
 
-import { RELAY_PREFIX, answerAuthHost, answerRelay, readBytes, tooBig } from '../../src/fleet/relay/relay.js';
+import { RELAY_PREFIX, answerRelay, readBytes, tooBig } from '../../src/fleet/relay/relay.js';
+import { answerAuthHost } from '../../src/fleet/relay/auth-answer.js';
 
 export class RelayState {
   /** @param {any} state @param {Record<string, string|undefined>} env */
@@ -48,7 +50,7 @@ export default {
   /** @param {Request} request @param {any} env */
   async fetch(request, env) {
     const url = new URL(request.url);
-    const auth = answerAuthHost(request, env);
+    const auth = await answerAuthHost(request, env);
     if (auth) return auth;
     if (!url.pathname.startsWith(`${RELAY_PREFIX}/`)) return new Response('Not found', { status: 404 });
     // THE BODY IS READ HERE, to the cap and no further, and only what fits is
