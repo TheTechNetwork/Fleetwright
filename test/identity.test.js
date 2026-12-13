@@ -1156,6 +1156,8 @@ test('a user revoking the app at Apple revokes their credentials here', async (t
   });
   assert.equal(res.status, 200);
 
+  // THE ID IS KEPT on what an Apple sign-in bought, and only there.
+  assert.deepEqual(c.core.clients.emailsForAppleSub('001234.eli'), ['eli@thetech.network']);
   // BOTH of that person's devices, because the subject is the person.
   for (const [what, token] of [['phone', phone.body.token], ['tablet', tablet.body.token]]) {
     const after = await fetch(`${origin}/api/hosts`, { headers: { authorization: `Bearer ${token}` } });
@@ -1164,6 +1166,15 @@ test('a user revoking the app at Apple revokes their credentials here', async (t
   // And nobody else's.
   assert.equal((await fetch(`${origin}/api/hosts`, { headers: { authorization: `Bearer ${other.body.token}` } })).status, 200);
   assert.ok(c.core.events.some((e) => e.event === 'client.withdrawn'));
+});
+
+test('a sign-in Apple did not sign keeps no Apple user id, so no Apple notice can reach it by one', async (t) => {
+  const { provider: p, coordinator: c, origin } = await signInFleet(t);
+  // GOOGLE'S, or anybody's but Apple's: a `sub` is there, and is theirs.
+  const r = await session(origin, { idToken: await p.token({ email: 'eli@thetech.network', sub: '001234.eli' }) });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual([...c.core.clients.clients.values()].map((x) => x.appleSub ?? null), [null]);
+  assert.deepEqual(c.core.clients.emailsForAppleSub('001234.eli'), []);
 });
 
 test('an unsigned notification does nothing at all', async (t) => {

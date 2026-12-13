@@ -3716,17 +3716,6 @@ export class CoordinatorCore {
   }
 
   /**
-   * Revoke everything belonging to one person.
-   *
-   * For when the person themselves withdraws consent — revoking this app from
-   * their Apple ID settings, or deleting their Apple Account. An admin removing
-   * a lost phone revokes one credential; this revokes all of them, because the
-   * subject is the person rather than the device.
-   *
-   * @param {string} email
-   * @param {string} why
-   */
-  /**
    * A person who withdrew consent at Apple, or deleted their Apple account:
    * everybody whose credentials that Apple user id bought, signed out
    * (revokePerson). `matched` is how many addresses that was, which is none
@@ -3757,7 +3746,16 @@ export class CoordinatorCore {
   }
 
   /**
-   * @param {string} email @param {string} why
+   * Revoke everything belonging to one person.
+   *
+   * For when the person themselves withdraws consent — revoking this app from
+   * their Apple ID settings, or deleting their Apple Account. An admin removing
+   * a lost phone revokes one credential; this revokes all of them, because the
+   * subject is the person rather than the device: every credential of the
+   * address, whichever provider's sign-in bought it.
+   *
+   * @param {string} email
+   * @param {string} why
    */
   revokePerson(email, why) {
     const address = String(email || '').toLowerCase();
