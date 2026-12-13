@@ -1,0 +1,49 @@
+{
+  "why": "One move as the minter signs it (worker/src/minter.js `/relocate`, src/fleet/protocol/relocate.js): the fleet `bbb` leaving https://fleet.thetech.network for https://bbb.fltwrt.com, signed with the minter’s signing key, whose public half is `minterKey` (what /.well-known/fleetwright-minter serves as `signing`). A box checks it against the key it pinned, and a phone against the key its current address serves, which must equal the key `to` serves; `otherKey` is a different minter’s, under which it must not verify. `now` is a moment inside the window. Every entry in `changed` is the move with one field changed, and none of them verifies. test/relocate.test.js holds this file to the box’s own code; MoveVerifyTests.swift and MoveVerifyTest.kt hold the phones to it. An ECDSA signature is different each time it is made, so it cannot be made again here; test/helpers/make-relocate-vectors.mjs is how it was made.",
+  "context": "relocate",
+  "minterKey": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "JSbZDMSvp2HXD35Y_vr5R1EMKaR9iEiJNI0ZwRs1qYE",
+    "y": "yr6uN-vC46xJdkkrYcCIO-IHrepo-qccLJGtucpdEhU"
+  },
+  "otherKey": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "0ZAF_gcLIKhu5KU8Ek-hd6adDA3qb1tfvuoNuE8ft4g",
+    "y": "UU0s1RyY_BF3DlptxaNbYdJgS5z96EnSCkmZ5LDRFRE"
+  },
+  "move": {
+    "v": 1,
+    "fleet": "k3v9q2m7x4t8w1p6r5zc",
+    "from": "https://fleet.thetech.network",
+    "to": "https://bbb.fltwrt.com",
+    "notBefore": 1799020800000,
+    "notAfter": 1801612800000
+  },
+  "signingInput": "agent-fleet/v1/relocate\n{\"fleet\":\"k3v9q2m7x4t8w1p6r5zc\",\"from\":\"https://fleet.thetech.network\",\"notAfter\":1801612800000,\"notBefore\":1799020800000,\"to\":\"https://bbb.fltwrt.com\",\"v\":1}",
+  "signature": "NnVfp5Ai4uq4YMxDA1Vur2qN2horbZSqb7YECQsbzUV169Mc5Z7pu9F97nqtMwmbfhuPzQrKGDUd1lKsN3_Pgw",
+  "now": 1799582400000,
+  "changed": [
+    {
+      "why": "another address",
+      "field": "to",
+      "value": "https://evil.fltwrt.com"
+    },
+    {
+      "why": "another fleet",
+      "field": "fleet",
+      "value": "b7n2c9d4f1g6h3j8k5mq"
+    },
+    {
+      "why": "another old address",
+      "field": "from",
+      "value": "https://other.thetech.network"
+    },
+    {
+      "why": "a later end",
+      "field": "notAfter",
+      "value": 1801699200000
+    }
+  ]
+}

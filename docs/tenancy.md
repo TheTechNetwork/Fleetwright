@@ -124,15 +124,153 @@ have vanished has a line saying where it went.
 
 `fleet.thetech.network` is fleet `bbb`. Every phone, box and MCP client that
 existed before Round B knows that address, and none of them has had to change
-anything. Its canonical origin is still `https://fleet.thetech.network`, so
-even reached at `bbb.fltwrt.com` it hands out URLs naming the old address.
-Moving those clients to the new one, and retiring the old address after a
-fixed period, are later rounds and not built.
+anything. Until the day the fleet moves, its canonical origin is still
+`https://fleet.thetech.network`, so even reached at `bbb.fltwrt.com` it hands
+out URLs naming the old address. Moving every client to the new one, and
+retiring the old address after a fixed period, is built and waits on one
+setting: [Moving to fltwrt.com](#moving-to-fltwrtcom), below.
 
-The legacy host keeps its own sign-in buttons. With the [auth
+The legacy host keeps its own browser sign-in buttons. With the [auth
 host](#sign-in-through-one-address) set, a fleet under `fltwrt.com` signs in
 in a window on `auth.fltwrt.com`; the legacy host is already a registered
-origin with every provider and signs in on its own page as it always did.
+origin with every provider and its page signs in as it always did. Its
+GitHub and Cloudflare sign-ins are another matter: the route through the
+auth host belongs to the fleet, not to the address it was asked on, so a
+phone or a box of `bbb` comes back through `auth.fltwrt.com` whether it
+reached the fleet at `fleet.thetech.network` or at `bbb.fltwrt.com`, and the
+auth host hands it on to `fleet.thetech.network`, the origin on `bbb`'s
+directory row, where the page that finishes a box's sign-in finds the
+browser's credential.
+
+## Moving to fltwrt.com
+
+The legacy fleet gets an address of its own, `https://bbb.fltwrt.com`, and
+every client follows it there. **Nothing moves data**: both addresses reach
+the same object, so until the old address retires every step is undone by
+configuration, and a client that already followed keeps working after a
+rollback because `bbb.fltwrt.com` answered for the fleet before the move as
+well (protocol 28; CONTRACT-T §5 and §7).
+
+### Two dates
+
+Both go in `worker/wrangler.production.toml`, by a reviewed pull request.
+
+| Setting | What it is | Unset |
+|---|---|---|
+| `FLEETWRIGHT_LEGACY_MOVED` | T0, the day the fleet moves, like `2027-01-04` | not moved, and removing it moves the fleet back |
+| `FLEETWRIGHT_LEGACY_RETIRES` | R, the day the old address stops answering | ninety days after T0, and never more than 180 |
+
+The deploy refuses `FLEETWRIGHT_LEGACY_MOVED` without `FLEETWRIGHT_AUTH_HOST`,
+because a sign-in started at the new address would come back to an address no
+provider lists; it refuses `FLEETWRIGHT_LEGACY_RETIRES` alone, and anything
+that is not a date (`deploy_moving_check` in `worker/deploy-hosts.sh`). A date
+the Worker cannot read is taken as unset and logged once, so a typo is no move
+rather than a move on the wrong day. The deploy also refuses the move while
+`fltwrt.com` is not an active zone it can see, because the minter signs a move
+only to an address under it, and refuses a day the calendar does not have
+(`2027-02-30`), which the Worker would read as unset too.
+
+One thing already uses the new address before T0: the ephemeral Mac
+workflow's default coordinator is `https://bbb.fltwrt.com`
+(`.github/workflows/ephemeral-mac.yml`). That is harmless, because
+`bbb.fltwrt.com` has reached the same fleet since Round B; it only means CI's
+Macs are never on the list of what still uses the old address.
+
+### What changes at T0, and at R
+
+From T0 the fleet names `https://bbb.fltwrt.com` as its address: in install
+lines and in `/api/me`. The operator's `/ops/tenants` still lists the origin
+stored in the directory row, which is the old one until the row is changed.
+On the old address:
+
+- **A browser asking for a page** gets a 308 to the same page at the new
+  address.
+- **Everything that cannot follow a redirect to another origin with its
+  credential** is answered as before, with a `fleetwright-moved` header naming
+  the new address: the API, a machine's socket, MCP, OAuth, `/install`,
+  `/.well-known/`, `/healthz`.
+- **`GET /api/me` carries `moved`**: a move the minter signed (`/relocate` on
+  the minter, for the fleet the coordinator names, only to
+  `https://<that fleet's slug>.<FLEETWRIGHT_TENANT_DOMAIN>`, for at most
+  thirty days), and `retiresAt`. Asked again a week before it runs out.
+- **An MCP client** is still sent to the old address to sign in, so it keeps
+  working, and is told in its instructions and beside every tool reply:
+  "This fleet has moved to https://bbb.fltwrt.com. Remove this MCP server and
+  add https://bbb.fltwrt.com/mcp; https://fleet.thetech.network stops
+  answering on 4 April 2027."
+- **The fleet notes what still uses the old address**: each machine by its
+  socket, each phone by the credential it signs in with, MCP clients marked,
+  and anything seen at the new address since T0. One row, `legacySeen`,
+  bounded and written at most every ten minutes. An admin reads it as
+  `GET /api/moving`, and on either phone under You › Fleet address. Something
+  never seen at all is listed as "Not seen since the move", never left out.
+- **From fourteen days before R**, once a week while the list has anything on
+  it, every admin is notified: "fleet.thetech.network stops answering on
+  4 April 2027. 2 machines and 3 sign-ins still use it." (`fleet.moving` in the
+  event log).
+
+From R the coordinator answers 410 to everything on the old address, a
+socket included: "This fleet moved to https://bbb.fltwrt.com, and this address
+no longer answers." That includes `/apple/notifications`, so Sign in with
+Apple's server-to-server notifications must be registered at the new address
+before R (runbook step 3), and any link to the old host stops working; the
+apps here register no Universal or App Links on it, and come back from a
+provider through `fleetwright://`. Two paths on the old hostname are other
+Workers' routes and keep answering: `/.well-known/fleetwright-minter`, the
+minter's key, until its route is removed with the hostname at step 10, and
+the relay's `/relay/*`, whose own retirement is in
+[`relay-terms.md`](./relay-terms.md). Nothing else changes.
+
+### How each client follows
+
+| Client | How it moves | Back |
+|---|---|---|
+| A machine at protocol 28 or above | An admin presses **Move** beside it under You › Fleet address. The phone signs `relocate` for that machine, and the coordinator writes the minter's move into it (`move`, set by the fleet and so outside the phone's signature, as [`signed-intents.md`](./signed-intents.md#a-move-signed-by-the-minter) says). The machine checks the move against what it pinned, dials the new address, and comes back by itself unless it connects there and is told its own fleet within ten minutes ([`sidecar.md`](./sidecar.md#which-address-it-uses)) | `sudo -u <the key's account> fleetwright-sidecar relocate --back`, then restart the sidecar. Once `install.sh --upgrade` has written the move into `/etc/fleetwright-sidecar.env` there is no move left for `--back` to forget, and going back is a hand edit of that file |
+| A machine below 28 | By hand, with the line the list shows for it, which is the one `relocate` refuses to need: `sudo sed -i 's#^FLEETWRIGHT_COORDINATOR_URL=.*#FLEETWRIGHT_COORDINATOR_URL=https://bbb.fltwrt.com#' /etc/fleetwright-sidecar.env && sudo systemctl restart fleetwright-sidecar` | the same line with the old address |
+| A phone | By itself, on a build with this round, when it next opens or comes back to the front. It takes `moved` only when the new address is one label under `fltwrt.com`, the move is from the address it uses, now is inside the window, the fleet is the one `/api/me` names, the minter key the new address serves is the one the old address serves, and the signature holds. It keeps its credential and says once: "Your fleet's address is now bbb.fltwrt.com." | Sign out and type the old address |
+| A phone where a check fails | It keeps its address and says under You: "Whether this fleet moved is unknown: the move could not be checked, so this phone kept the address above." | — |
+| An MCP client | Its owner removes the server and adds `https://bbb.fltwrt.com/mcp` | — |
+| A browser | The 308 | — |
+
+An upgrade with the installer writes a move a machine confirmed into
+`/etc/fleetwright-sidecar.env` and deletes `coordinator.json`, so the env file
+says where the machine is again. A move it did not confirm is left for the
+sidecar to finish or undo.
+
+### The runbook
+
+CONTRACT-T §7, as built. Each step marked go-ahead is the owner's.
+
+| # | Step | Undone by | Check |
+|---|---|---|---|
+| 0 | As an admin, read what the fleet has: machines and what they speak (`GET /api/hosts`), phones, members, MCP clients. Keep it off Cloudflare | — | the list is saved |
+| 1 | Take `GET /api/tenant/export`, or You › Export a copy of this fleet, and keep it off Cloudflare | — | its rows match step 0 |
+| 2 | Round B's addresses in place ([What the owner does](#what-the-owner-does-in-order), 5 to 11) | removing them | `bbb.fltwrt.com/api/me` answers an existing phone's credential; `fleet.thetech.network` is unchanged; `/.well-known/fleetwright-minter` is the same on both |
+| 3 | Before T0, the new callbacks are registered (owner step 10), which `FLEETWRIGHT_AUTH_HOST` already needs; and Sign in with Apple's server-to-server notification endpoint is changed to `https://bbb.fltwrt.com/apple/notifications`, because the old address answers it 410 from R | removing them | one GitHub link and one Cloudflare link end to end from the new address; Apple's console names the new endpoint |
+| 4 | **Go-ahead.** Set `FLEETWRIGHT_LEGACY_MOVED`, and `FLEETWRIGHT_LEGACY_RETIRES` if ninety days is wrong, and deploy. This is T0 | removing the line and deploying | the install line on either address names `bbb.fltwrt.com`; the old address sends `fleetwright-moved`; `GET /api/moving` says `moved: true` |
+| 5 | **Go-ahead.** Before Move, any machine behind an egress allowlist, or in a lab whose edge router resolves only the old hostname, has `bbb.fltwrt.com` allowed: otherwise it cannot connect, and goes back as unreachable after ten minutes (and at R it loses the fleet). Then move the machine that matters least, with Move | `relocate --back`, or ten minutes unconnected | `fleetwright-sidecar relocate` on it says "This machine uses https://bbb.fltwrt.com, moved from https://fleet.thetech.network on <date>."; a session starts and stops from a phone |
+| 6 | **Go-ahead.** The rest in batches; those below 28 by hand | the same | no machines under Still on the old address |
+| 7 | Ship both apps; phones follow when they open. Re-add each MCP client | typing the old address | no phones or MCP clients on the list |
+| 8 | Self-hosted relay senders are told, by a dated change to `relay-terms.md` | — | the old relay's list drains. The owner's to write; nothing in this round does it |
+| 9 | The window runs to R. Look at the list weekly; the admins are notified from fourteen days before | — | — |
+| 10 | **Go-ahead.** At R the old address answers 410 by itself. Thirty days later, remove the old hostname's DNS record and the coordinator's route on it | until then, a later `FLEETWRIGHT_LEGACY_RETIRES` (at most 180 days after T0) and a deploy | nothing on the list; the 410 is served |
+
+### What the tests hold
+
+| | What | Where |
+|---|---|---|
+| M1 | A move made for one fleet is refused by a machine pinned to another (`relocate_fleet`), and nothing is written or dialled | `test/relocation.test.js` |
+| M2 | A machine moved to an address whose coordinator names another fleet goes back at once (`wrong_fleet`) | `test/relocation.test.js` |
+| M3 | After T0 the old address sends a page to the new one and serves the API, a socket and `/api/me` with the header and `moved`; the new address carries neither | `worker/test/moving.test.js` in workerd; `test/moving.test.js` |
+| M4 | After R the old address is 410 to everything, an upgrade included, and the new one is unaffected | `worker/test/moving.test.js`; `test/moving.test.js` |
+| M5 | A phone seen at the old address since T0 is listed, one seen only at the new one is not, and a machine never seen is listed as not seen | `test/moving.test.js` |
+| M6 | `relocate` moves a machine at 28 with the minter's move in place of the caller's, and is refused for a member, a machine below 28 and a fleet that has not moved | `test/moving.test.js` |
+| M7 | Before T0 nothing changes: no header, no `moved`, no redirect; and a coordinator with one fleet is byte for byte as it was | `test/moving.test.js` |
+
+The phones are held to the same signed move the minter makes by
+`MoveVerifyTests.swift` and `MoveVerifyTest.kt`, which read
+`test/fixtures/parity/relocate-move.json`, and to the same sentences by
+`test/helpers/moving-words.js`.
 
 ## How each client finds its fleet
 
@@ -218,13 +356,21 @@ which fleet's owners to check without taking the coordinator's word for it.
 
 GitHub, Cloudflare and Google each take a short list of callbacks or origins,
 and Google no wildcard, so a deployment with a fleet per address cannot
-register every fleet's. With `FLEETWRIGHT_AUTH_HOST` set (it is not, yet),
-every flow's redirect is `auth.fltwrt.com`'s, served by the relay's Worker,
-which holds no fleet. The state carries the fleet in front: `<slug>.<nonce>`
+register every fleet's. With `FLEETWRIGHT_AUTH_HOST` set (ours is, from step 11),
+every flow's redirect is `auth.fltwrt.com`'s. The coordinator answers that
+address itself, under the wildcard every fleet's address has, and reaches no
+fleet's object there; if the relay's Worker is ever deployed, its more
+specific `auth.fltwrt.com/*` route takes the address over and serves the same
+code, less the directory check below. The state carries the fleet in front: `<slug>.<nonce>`
 for a box's sign-in, `d.<slug>.<nonce>` for a phone's, `s.<slug>.<nonce>` for
 the signing page's. The auth host sends the person on to that fleet's own
-callback, and only to `https://<slug>.fltwrt.com`; any other state is a 400
-that names no host. The fleet's object then checks the state is one it
+callback, only for a fleet the directory holds and is active, and only at
+the canonical origin on that fleet's own row: `https://<slug>.fltwrt.com`,
+or for the legacy fleet `https://fleet.thetech.network`, where its people's
+browser credentials are, until it moves. Any other state is a 400 that names
+no host. The auth host is `auth.<domain>` or nothing: a
+`FLEETWRIGHT_AUTH_HOST` naming anything else is refused, logged, and every
+fleet signs in at its own address. The fleet's object then checks the state is one it
 minted, so a state from one fleet presented at another is an expired link.
 Flows through the auth host need PKCE; a box keeps its paste route. Browser
 sign-in on a fleet under `fltwrt.com` opens `/signin` on the auth host, the
@@ -397,12 +543,13 @@ does it. Each step that touches production is a go-ahead of its own.
 | 4 | After the release: delete the old admin token's secret from the coordinator Worker and from the repository's Actions secrets | go-ahead |
 | 5 | Put `fltwrt.com` on Cloudflare, full setup, in the same account, nameservers at the registrar. The deploy adds no route until Cloudflare says the zone is **active** | |
 | 6 | DNS on `fltwrt.com`: a proxied `AAAA` record for `*` pointing at `100::`, which the tenant route answers on. CI's token cannot make DNS records | **done 10 December 2026** |
-| 7 | Widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: Workers Routes edit, zone read. The next deploy then adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys. The apex and `www` are not routed | |
+| 7 | Widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: Workers Routes edit, zone read. The next deploy then adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys; without it the coordinator's wildcard answers `auth.fltwrt.com`, as the auth host. The apex and `www` are not routed | |
 | 8 | Optionally, the repository variable `FLEETWRIGHT_SIGNING_HOST=sign.fltwrt.com`: the minter gets it as a Custom Domain, with a `sign.fltwrt.com/*` route beside it so the wildcard cannot take it, once the zone is active | |
 | 9 | `npx wrangler secret put FLEETWRIGHT_OPERATORS` on the coordinator, your own address. CI does not sync it | |
-| 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`; with Apple's web sign-in on, the Services ID gains the return URL `https://auth.fltwrt.com/signin`. Keep every old entry | |
-| 11 | Set `FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"` in `worker/wrangler.production.toml` and deploy | go-ahead |
+| 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`; with Apple's web sign-in on, the Services ID would gain the return URL `https://auth.fltwrt.com/signin`. Keep every old entry | **done 13 December 2026**, with `https://ops.fltwrt.com` as a Google origin too. There is no Apple Services ID, because web Sign in with Apple is not on, so nothing to add there |
+| 11 | Set `FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"` in `worker/wrangler.production.toml` and deploy | go-ahead; set in the config, live from the deploy that carries it. Rolled back by deleting the line and deploying |
 | 12 | Ship both apps (TestFlight and the App Store, Play) with the Round B changes | |
+| 13 | When the fleet is to move to `bbb.fltwrt.com`: the runbook in [Moving to fltwrt.com](#the-runbook), from its step 0 | go-ahead at steps 4, 5, 6 and 10 |
 
 `FLEETWRIGHT_GITHUB_MINT_OWNERS` needs nothing: it stays Eli's fleet's owner
 list. `FLEETWRIGHT_INVITE_FROM` is unchanged; moving invitations to

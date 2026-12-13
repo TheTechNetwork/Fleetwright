@@ -39,7 +39,7 @@ on:
       coordinator:
         description: 'Coordinator URL.'
         required: false
-        default: 'https://fleet.thetech.network'
+        default: 'https://bbb.fltwrt.com'
         type: string
 
 permissions:

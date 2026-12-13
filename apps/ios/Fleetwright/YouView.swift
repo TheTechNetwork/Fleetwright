@@ -60,6 +60,11 @@ struct YouView: View {
     @State private var exportSaid: FleetExport.Said?
     /// The copy, once written, for the share sheet.
     @State private var exportFile: FleetExport.File?
+    /// WHAT STILL USES THE OLD ADDRESS, once the fleet moved (GET /api/moving):
+    /// nil while it has not, or before it was asked, which draws nothing.
+    @State private var movingReply: Fleet.MovingReply?
+    /// Why asking failed, said in the section's place with a way to ask again.
+    @State private var movingFailed: String?
 
     private var signedIn: Bool { !settings.credential.isEmpty }
     private var inDemo: Bool { Demo.isActive(settings.coordinatorURL) }
@@ -178,6 +183,27 @@ struct YouView: View {
             if signedIn {
                 fleetSection
             }
+            // THE FLEET'S NEW ADDRESS, for an admin, and only once the fleet
+            // moved (C-2): what still uses the old one, and moving it.
+            if signedIn && settings.showsAdmin && !inDemo {
+                if let movingReply {
+                    FleetAddressSection(settings: settings, reply: movingReply) { await loadMoving() }
+                } else if let movingFailed {
+                    Section {
+                        VStack(alignment: .leading, spacing: Design.Space.hair) {
+                            Text(Moving.failed).fleetType(.label).foregroundStyle(Design.Palette.bad)
+                            Text(movingFailed)
+                                .fleetType(.micro)
+                                .foregroundStyle(Design.Palette.inkDim)
+                                .textSelection(.enabled)
+                        }
+                        Button(Moving.tryAgain) { Task { await loadMoving() } }
+                            .buttonStyle(.fleetQuiet)
+                    } header: {
+                        SectionHead(Moving.sectionTitle)
+                    }
+                }
+            }
         }
         .fleetPage()
         .navigationTitle("You")
@@ -198,6 +224,7 @@ struct YouView: View {
             }
         }
         .task(id: settings.credential) { await loadRunners() }
+        .task(id: "\(settings.credential)|\(settings.coordinatorURL)|\(settings.showsAdmin)") { await loadMoving() }
         .task { await readPushKeyDoubt() }
         // THE COPY GOES WHERE THE PERSON KEEPS THINGS, through the system's
         // own sheet, and leaves the phone once that sheet is done with it.
@@ -242,7 +269,7 @@ struct YouView: View {
 
     @ViewBuilder private var firstRun: some View {
         Section {
-            TextField("https://fleet.thetech.network", text: Bindable(settings).coordinatorURL)
+            TextField("https://yourname.fltwrt.com", text: Bindable(settings).coordinatorURL)
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .keyboardType(.URL)
@@ -346,6 +373,14 @@ struct YouView: View {
                     .fleetType(.label)
                     .textSelection(.enabled)
             }
+            // THE FLEET SAID IT MOVED AND THIS PHONE COULD NOT CHECK IT, so
+            // it kept the address above (Moving.follow). Never a silent
+            // switch, and never a claim it cannot back.
+            if settings.moveDoubt {
+                Text(Moving.cannotTell)
+                    .fleetType(.label)
+                    .foregroundStyle(Design.Palette.bad)
+            }
             // WHO ELSE IS ALLOWED IN, for the one person who can say. A member
             // was shown this and refused after the tap.
             if settings.showsAdmin && !inDemo {
@@ -438,6 +473,37 @@ struct YouView: View {
     }
 
     // MARK: - actions
+
+    /// Ask what still uses the old address. A fleet that has not moved, a
+    /// coordinator from before the route (404), and a member are drawn
+    /// nothing; a request that failed is said as that, with a way to ask
+    /// again, and never as nothing to show.
+    @MainActor
+    private func loadMoving() async {
+        guard settings.configured, settings.showsAdmin, !inDemo else {
+            movingReply = nil
+            movingFailed = nil
+            return
+        }
+        do {
+            let got = try await Fleet(settings: settings).moving()
+            if got.status == 404 || got.status == 403 {
+                movingReply = nil
+                movingFailed = nil
+                return
+            }
+            guard got.status == 200, let reply = try? JSONDecoder().decode(Fleet.MovingReply.self, from: got.data) else {
+                movingReply = nil
+                movingFailed = Moving.answered(got.status)
+                return
+            }
+            movingFailed = nil
+            movingReply = reply.moved == true ? reply : nil
+        } catch {
+            movingReply = nil
+            movingFailed = error.localizedDescription
+        }
+    }
 
     /// Ask for the copy, check it is one, write it unchanged, and offer it
     /// to the share sheet. Nothing is written unless the reply is a copy, and

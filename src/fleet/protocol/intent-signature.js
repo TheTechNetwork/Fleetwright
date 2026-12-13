@@ -62,6 +62,11 @@ export const UNSIGNED_VERBS = Object.freeze(['list', 'status', 'health', 'update
  * an enforcing box refuses it until then.
  */
 export const COORDINATOR_UNSIGNED_VERBS = Object.freeze(['forgetperson', 'vmlogin', 'mint']);
+// NOT `relocate` (protocol 28), though the coordinator writes its one
+// parameter: the minter signs where a box moves to (relocate.js), and an
+// admin's phone signs that it asked, with `move` left out of the bytes as
+// every `setBy: 'fleet'` parameter is. A box that enforces takes it signed,
+// as it takes `update`, and one that pins its admins takes it from them alone.
 
 /**
  * The verbs an MCP client offers that the phones leave out of the delegation

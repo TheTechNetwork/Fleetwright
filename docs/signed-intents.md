@@ -334,6 +334,40 @@ with what a coordinator forging it could do:
 | a member's name, role and instructions on a `start` (`memberName`, `memberRole`, `memberBrief`, [members.md](./members.md)) | change what a member's session is told when it opens | unsigned by design: they are the coordinator's record. The start itself, with which member and which task, is signed or delegated by somebody the minter lists for that member, and a box refuses it otherwise whatever its mode |
 | a page through a machine (`browse` frames, [browse.md](./browse.md)), naming whose it is | open a running, contained session's ports as the person who started it, and on a box whose owner turned them on, its listed names and the web, for somebody it says administers the box | unsigned, not yet delegated: the frames are not intents, so the box checks the session is that person's and running, and pins for its own rules, but takes the person from the coordinator. A phone-signed delegation for the socket would close it (not built) |
 
+## A move, signed by the minter
+
+`relocate` (protocol 28) tells a box to dial its fleet's new address, and an
+address is the one thing a box takes from nobody else: a coordinator that
+could change it by its own word could hand the box to anybody. So the phone's
+signature on `relocate` says only that a person asked for that box to move.
+**The move itself is the minter's.** The coordinator asks the minter
+(`/relocate`) for the fleet it names, and the minter signs only a move to that
+fleet's own address, `https://<slug>.<FLEETWRIGHT_TENANT_DOMAIN>`, from an
+https address, for at most thirty days:
+
+```
+agent-fleet/v1/relocate
+{"fleet":"<id>","from":"<old address>","notAfter":<ms>,"notBefore":<ms>,"to":"<new address>","v":1}
+```
+
+canonical JSON as everywhere here, ES256 with the minter's signing key, the
+signature as raw r||s in base64url. The coordinator writes it into the
+intent's `move`, replacing anything a caller sent; `move` is `setBy: 'fleet'`,
+so it is outside the phone's signature as `archive` and `boxSecrets` are. The
+box checks it against the minter key it pinned and the fleet it pinned
+([`sidecar.md`](./sidecar.md#which-address-it-uses)), and on a box that pins
+its admins `relocate` is box-wide: one of them must have signed it.
+
+**A phone checks the same bytes when it follows its fleet.** `/api/me` on the
+old address carries the move, and the phone pinned no minter key of its own, so
+it asks both addresses for `/.well-known/fleetwright-minter` and takes the move
+only when they serve the same signing key and the signature holds under it
+(`Moving.swift`, `Moving.kt`). `test/fixtures/parity/relocate-move.json` holds
+one move and the changes that must break it, for the box and both phones.
+
+`relocate` is offered to phones and not to MCP clients: an MCP client acts
+under a delegation, and moving a machine is not something to grant for a week.
+
 ## Who may do what
 
 A signature proves who asked. Whether that person may do it on this box is

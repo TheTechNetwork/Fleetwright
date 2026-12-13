@@ -23,12 +23,21 @@
 // table, so a reader choosing the container was told sign-in was the only
 // thing left unmetered. The list is read from the fork-safe config, which is
 // the one a container mirrors, so a binding added there without a row fails.
+//
+// AND THE RUNBOOK FOR MOVING (tenancy Round C), which the owner follows a
+// step at a time on production. Its sentences are quoted to say what a person
+// will see, and its hand-edit line is pasted onto machines, so both are held
+// to the code that produces them; its table of tests names files and test
+// names that must still exist, or the table is a claim nothing backs.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { handEdit, mcpNotice, movedAwayText, reminderText } from '../src/fleet/coordinator/moving.js';
+import { MOVING_WORDS } from './helpers/moving-words.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -100,4 +109,56 @@ test('every binding the container runs without has a row saying what that costs'
   const rows = new Set([...section.matchAll(/^\| `([A-Z_]+)` \|/gm)].map((m) => m[1]));
   const missing = absent.filter((name) => !rows.has(name));
   assert.deepEqual(missing, [], `the container runs without these, and its table in docs/coordinator-deploy.md does not say so:\n${missing.join('\n')}`);
+});
+
+/** The "Moving to fltwrt.com" section of docs/tenancy.md, as written. */
+function movingSection() {
+  const body = readFileSync(path.join(ROOT, 'docs/tenancy.md'), 'utf8');
+  const section = body.split(/^## /m).find((s) => s.startsWith('Moving to fltwrt.com'));
+  assert.ok(section, 'docs/tenancy.md has no "Moving to fltwrt.com" section');
+  return section;
+}
+
+test('the moving runbook quotes what the fleet and the phones actually say, and the line a machine is moved by', () => {
+  const section = movingSection().replace(/\s+/g, ' ');
+  const move = { from: 'https://fleet.thetech.network', to: 'https://bbb.fltwrt.com', retiresAt: Date.UTC(2027, 3, 4) };
+  for (const said of [
+    mcpNotice(move),
+    reminderText(move, 2, 3),
+    movedAwayText(move.to),
+    handEdit(move.to),
+    MOVING_WORDS.cannotTell,
+    MOVING_WORDS.notSeen,
+  ]) {
+    assert.ok(section.includes(said), `docs/tenancy.md no longer says what the code says:\n${said}`);
+  }
+});
+
+test('the moving runbook has every step from 0 to 10, and the settings it names are the ones read', () => {
+  const section = movingSection();
+  const runbook = section.split(/^### /m).find((s) => s.startsWith('The runbook'));
+  assert.ok(runbook, 'the section has no runbook');
+  const steps = [...runbook.matchAll(/^\| (\d+) \|/gm)].map((m) => Number(m[1]));
+  assert.deepEqual(steps, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  const tenants = readFileSync(path.join(ROOT, 'src/fleet/coordinator/tenants.js'), 'utf8');
+  const deploy = readFileSync(path.join(ROOT, 'worker/deploy-hosts.sh'), 'utf8');
+  for (const name of ['FLEETWRIGHT_LEGACY_MOVED', 'FLEETWRIGHT_LEGACY_RETIRES']) {
+    assert.ok(section.includes(`\`${name}\``), `the runbook does not name ${name}`);
+    assert.ok(tenants.includes(`env.${name}`), `${name} is no longer read by tenants.js`);
+    assert.ok(deploy.includes(name), `${name} is no longer checked by the deploy`);
+  }
+});
+
+test('every test the moving table names still exists under that name', () => {
+  const section = movingSection();
+  const table = section.split(/^### /m).find((s) => s.startsWith('What the tests hold'));
+  assert.ok(table, 'the section has no table of tests');
+  const rows = [...table.matchAll(/^\| (M\d) \|[^|]*\| ([^|]+) \|$/gm)];
+  assert.deepEqual(rows.map((r) => r[1]), ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7']);
+  for (const [, id, where] of rows) {
+    const files = [...where.matchAll(/`([^`]+\.test\.js)`/g)].map((m) => m[1]);
+    assert.ok(files.length > 0, `${id} names no test file`);
+    const named = files.some((f) => readFileSync(path.join(ROOT, f), 'utf8').includes(`test('${id}:`));
+    assert.ok(named, `${id}: none of ${files.join(', ')} has a test named ${id}`);
+  }
 });

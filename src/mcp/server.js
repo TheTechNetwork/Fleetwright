@@ -71,6 +71,10 @@ const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
  *   token on THIS computer, for starting a runner with no permanent box. Only
  *   the stdio server has one: it runs as the person, where `gh` is signed in.
  *   The hosted server leaves it out and provisions through a box as before.
+ * @property {string|null} [notice]  one line the client is told in the
+ *   instructions and after every tool result: that the fleet it was added at
+ *   has moved, and where (src/fleet/coordinator/moving.js, mcpNotice). Only
+ *   the hosted server on a fleet's old address after its move sets it.
  */
 
 /**
@@ -613,8 +617,10 @@ export class McpServer {
     maxWaitMs = 0,
     setTimer = (/** @type {() => void} */ fn, /** @type {number} */ ms) => setTimeout(fn, ms).unref?.(),
     githubToken = null,
+    notice = null,
   }) {
     this.githubToken = githubToken;
+    this.notice = notice ? String(notice) : null;
     this.coordinator = String(coordinator || '').replace(/\/+$/, '');
     this.credential = credential;
     this.budgetMinutes = budgetMinutes;
@@ -954,6 +960,7 @@ export class McpServer {
       '',
       'Refusals name a reason. Read it — "claude is not logged in on deb132" is a different problem',
       'from "no hosts", and retrying will fix neither.',
+      ...(this.notice ? ['', this.notice] : []),
     ].join('\n');
   }
 
@@ -1058,8 +1065,13 @@ export class McpServer {
         return {
           tools: this.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
         };
-      case 'tools/call':
-        return await this.#call(message.params || {});
+      case 'tools/call': {
+        const result = await this.#call(message.params || {});
+        // THE FLEET HAS MOVED, said after every answer as well as in the
+        // instructions, which a client reads once and may not show again.
+        if (!this.notice || !result || !Array.isArray(result.content)) return result;
+        return { ...result, content: [...result.content, { type: 'text', text: this.notice }] };
+      }
       case 'logging/setLevel':
         // Accepted and honoured. A server that declares the capability and
         // then ignores the level is worse than one that never declared it.

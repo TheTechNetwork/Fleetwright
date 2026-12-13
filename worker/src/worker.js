@@ -31,10 +31,12 @@ import { sentryOptions, tagFleet } from './sentry.js';
 import { PRIVACY, NOT_FRAMED } from './pages.js';
 import { SPEC_ORIGIN } from '../../src/fleet/coordinator/spec.js';
 import { normaliseOrigin } from '../../src/fleet/coordinator/oauth.js';
-import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader } from '../../src/fleet/coordinator/tenants.js';
+import { FLEET_HEADER, tenantMode, fleetAt, fleetHeader, canonicalOf, legacyMove } from '../../src/fleet/coordinator/tenants.js';
+import { MOVED_HEADER, movedAway, isLegacyPage } from '../../src/fleet/coordinator/moving.js';
 import { overLimit, noFleet, mayLookUp, tooManyLookups, SINGLE_FLEET } from './limit-key.js';
 import { OPERATOR_HEADER } from '../../src/fleet/coordinator/operator.js';
 import { answerOps, isOpsHost } from './ops.js';
+import { answerAuth, isAuthHost } from './auth-host.js';
 import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
 // THE DURABLE OBJECT REPORTS TOO, and it is where the interesting failures
@@ -55,6 +57,7 @@ export const Tenants = Sentry.instrumentDurableObjectWithSentry(sentryOptions, T
  *   origin: string|null,
  *   header: string|null,
  *   object: () => DurableObjectStub,
+ *   moved?: { to: string, retired: boolean }|null,
  * }} FleetRoute
  *   Which fleet a request is for: `fleet` is the first part of every
  *   rate-limit key (limit-key.js), `origin` the address every URL handed out
@@ -72,7 +75,7 @@ export const Tenants = Sentry.instrumentDurableObjectWithSentry(sentryOptions, T
  * @returns {FleetRoute}
  */
 function singleFleet(env) {
-  return { fleet: SINGLE_FLEET, slug: null, origin: null, header: null, object: () => env.FLEET.get(env.FLEET.idFromName('fleet')) };
+  return { fleet: SINGLE_FLEET, slug: null, origin: null, header: null, object: () => env.FLEET.get(env.FLEET.idFromName('fleet')), moved: null };
 }
 
 /**
@@ -101,7 +104,72 @@ async function resolveTenant(request, env) {
   // does, from here, until the object enforces suspension itself with words
   // of its own (CONTRACT-T §6).
   if (!row || row.status !== 'active') return noFleet(request, env);
-  return { fleet: row.id, slug: row.slug, origin: row.canonicalOrigin, header: fleetHeader(row), object: () => objectOf(env, row) };
+  // THE LEGACY FLEET AFTER ITS MOVE (CONTRACT-T §5, docs/tenancy.md "Moving
+  // to fltwrt.com"): its own address is the one it hands out from then, on
+  // either host, and a request that came by the old one says so to the
+  // object (`via`), which writes down who still uses it. Before
+  // FLEETWRIGHT_LEGACY_MOVED, and for every other fleet, this is the row's,
+  // and the header is what it always was.
+  const now = Date.now();
+  const origin = canonicalOf(row, mode, now);
+  const move = at.legacy ? legacyMove(mode, now) : null;
+  return {
+    fleet: row.id,
+    slug: row.slug,
+    origin,
+    header: fleetHeader({ ...row, canonicalOrigin: origin }, move ? 'legacy' : undefined),
+    object: () => objectOf(env, row),
+    moved: move ? { to: move.to, retired: now >= move.retiresAt } : null,
+  };
+}
+
+/**
+ * A request that came by the legacy host after the move. Retired: 410 with
+ * the one line that says where, for everything, a socket's upgrade included.
+ * Before that, a browser asking for a page goes to the same page at the new
+ * address (308), and everything else, which cannot follow a redirect across
+ * origins and keep its credential, is answered here as it always was. Every
+ * answer says where the fleet is now (`fleetwright-moved`).
+ *
+ * @param {Request} request @param {any} env @param {FleetRoute & { moved: { to: string, retired: boolean } }} fleet
+ */
+async function answerMoved(request, env, fleet) {
+  const url = new URL(request.url);
+  const { to, retired } = fleet.moved;
+  if (retired) return movedAway(to, request.headers.get('accept'));
+  if (isLegacyPage(request.method, url.pathname, request.headers.get('accept'))) {
+    return new Response(null, { status: 308, headers: { location: `${to}${url.pathname}${url.search}`, [MOVED_HEADER]: to, 'cache-control': 'no-store' } });
+  }
+  const res = neverCached(url.pathname, await handler.fetch(request, env, fleet));
+  return withMovedHeader(res, to);
+}
+
+/**
+ * The same answer with `fleetwright-moved` on it. A socket's upgrade too,
+ * where the runtime lets its headers be written; a box learns of the move
+ * from `relocate` either way.
+ *
+ * @param {Response} res @param {string} to
+ */
+function withMovedHeader(res, to) {
+  try {
+    res.headers.set(MOVED_HEADER, to);
+    return res;
+  } catch {
+    // Headers that came back immutable, as a fetched answer's do.
+  }
+  if (res.status === 101 || /** @type {any} */ (res).webSocket) {
+    try {
+      const headers = new Headers(res.headers);
+      headers.set(MOVED_HEADER, to);
+      return new Response(null, { status: 101, webSocket: /** @type {any} */ (res).webSocket, headers });
+    } catch {
+      return res;
+    }
+  }
+  const copy = new Response(res.body, res);
+  copy.headers.set(MOVED_HEADER, to);
+  return copy;
 }
 
 /**
@@ -754,6 +822,11 @@ const guarded = {
       // routes read the directory and nothing else (ops.js).
       const mode = tenantMode(env);
       if (mode && !mode.refusal && isOpsHost(request, mode)) return await answerOps(request, env);
+      // AND THE AUTH HOST, which is no fleet either: every provider's one
+      // callback address and Google's one origin, forwarded to the fleet the
+      // state names (auth-host.js). Answered by the relay's Worker instead
+      // when that is deployed, on its more specific route.
+      if (mode && !mode.refusal && isAuthHost(request, mode)) return await answerAuth(request, env);
       // WHICH FLEET, decided here and nowhere below, before any route runs,
       // so no route can answer for a fleet it was not asked about or build a
       // rate-limit key without one (limit-key.js). One fleet in single mode;
@@ -763,6 +836,7 @@ const guarded = {
       const fleet = await resolveTenant(request, env);
       if (fleet instanceof Response) return fleet;
       tagFleet(Sentry.setTag, fleet.slug);
+      if (fleet.moved) return await answerMoved(request, env, /** @type {any} */ (fleet));
       return neverCached(new URL(request.url).pathname, await handler.fetch(request, env, fleet));
     } catch (e) {
       const message = String(/** @type {any} */ (e)?.message || e);
@@ -2808,7 +2882,7 @@ const OPENAPI = JSON.stringify({
           "identity"
         ],
         "summary": "Who this credential belongs to, whether they are an admin, and which view this request is answered in",
-        "description": "So an app draws admin-only controls for admins and nothing for members, instead of drawing them for everyone and refusing after the tap. `admin` is the same check the destructive routes make, and it grants nothing. Any request carrying `x-fleetwright-view: member` from an admin is answered as a member's would be (filtered lists, admin routes refused), so an admin can see what the people they invite see; `viewing` says which view this reply is in, and `admin` keeps the real role so the app can offer the way back. The header can only take privilege away. `fleet`, where this fleet has an id (a coordinator that holds several fleets): `{ id, slug, origin }`, the id being twenty characters of `[a-z0-9]` that never changes. A device signs `id` beside a machine's name, in intents and in delegations, so what it signs for a machine here holds at no machine of the same name in another fleet (docs/signed-intents.md). Absent where the fleet has none, and a device then signs without it, as before protocol 27.",
+        "description": "So an app draws admin-only controls for admins and nothing for members, instead of drawing them for everyone and refusing after the tap. `admin` is the same check the destructive routes make, and it grants nothing. Any request carrying `x-fleetwright-view: member` from an admin is answered as a member's would be (filtered lists, admin routes refused), so an admin can see what the people they invite see; `viewing` says which view this reply is in, and `admin` keeps the real role so the app can offer the way back. The header can only take privilege away. `fleet`, where this fleet has an id (a coordinator that holds several fleets): `{ id, slug, origin }`, the id being twenty characters of `[a-z0-9]` that never changes. A device signs `id` beside a machine's name, in intents and in delegations, so what it signs for a machine here holds at no machine of the same name in another fleet (docs/signed-intents.md). Absent where the fleet has none, and a device then signs without it, as before protocol 27. `moved`, only on a request that came by the legacy fleet's old address after the fleet moved to its own (docs/tenancy.md, \"Moving to fltwrt.com\"): `{ move, signature, retiresAt }`, the move the minter signed (`{ v, fleet, from, to, notBefore, notAfter }`, ES256 over `agent-fleet/v1/relocate` and the move's canonical JSON, src/fleet/protocol/relocate.js) and when the old address stops answering. A phone checks the signature against the minter key the new address serves, which must be the one the old address serves, and then uses the new address with the credential it has. Never on the new address, and absent when the minter did not sign one.",
         "responses": {
           "200": {
             "description": "email, admin, viewing, and fleet where the fleet has an id",
@@ -2859,6 +2933,65 @@ const OPENAPI = JSON.stringify({
                           "description": "The fleet's own address, https://\u2026"
                         }
                       }
+                    },
+                    "moved": {
+                      "type": "object",
+                      "description": "Present only on the old address after the move, and only when the minter signed one; never made up.",
+                      "required": [
+                        "move",
+                        "signature",
+                        "retiresAt"
+                      ],
+                      "properties": {
+                        "move": {
+                          "type": "object",
+                          "required": [
+                            "v",
+                            "fleet",
+                            "from",
+                            "to",
+                            "notBefore",
+                            "notAfter"
+                          ],
+                          "properties": {
+                            "v": {
+                              "type": "integer",
+                              "enum": [
+                                1
+                              ]
+                            },
+                            "fleet": {
+                              "type": "string",
+                              "pattern": "^[a-z0-9]{20}$"
+                            },
+                            "from": {
+                              "type": "string",
+                              "description": "The old address, https://\u2026"
+                            },
+                            "to": {
+                              "type": "string",
+                              "description": "The fleet's own address, https://<slug>.fltwrt.com"
+                            },
+                            "notBefore": {
+                              "type": "integer",
+                              "description": "Milliseconds since the epoch."
+                            },
+                            "notAfter": {
+                              "type": "integer",
+                              "description": "Milliseconds since the epoch; at most thirty days after notBefore."
+                            }
+                          }
+                        },
+                        "signature": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9_-]{86}$",
+                          "description": "The minter's P-256 signature, r || s, base64url."
+                        },
+                        "retiresAt": {
+                          "type": "integer",
+                          "description": "When the old address stops answering, milliseconds since the epoch."
+                        }
+                      }
                     }
                   }
                 }
@@ -2867,6 +3000,181 @@ const OPENAPI = JSON.stringify({
           },
           "401": {
             "description": "no credential"
+          }
+        }
+      }
+    },
+    "/api/moving": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "What still uses this fleet's old address, after it moved to its own",
+        "description": "A fleet admin only. Before the legacy fleet's move (FLEETWRIGHT_LEGACY_MOVED), on any other fleet and on a coordinator with one fleet: `{ ok: true, moved: false }`. After it: where from and to, since when, when the old address stops answering (`retiresAt`), and every machine, device and MCP client not seen at the new address since the move, one never seen at all included. A machine that speaks protocol 28 can be moved from here with the `relocate` intent (`canMove`); one older is moved by hand with the line in `handEdit` (docs/tenancy.md, \"Moving to fltwrt.com\").",
+        "responses": {
+          "200": {
+            "description": "not moved, or what still uses the old address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "moved"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "moved": {
+                      "type": "boolean"
+                    },
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    },
+                    "since": {
+                      "type": "integer"
+                    },
+                    "retiresAt": {
+                      "type": "integer"
+                    },
+                    "hosts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "hostId": {
+                            "type": "string"
+                          },
+                          "protocol": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "What the machine last said it speaks; null when it has not said."
+                          },
+                          "canMove": {
+                            "type": "boolean",
+                            "description": "It speaks 28 or above and is connected, so `relocate` can move it."
+                          },
+                          "handEdit": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "For a machine below 28: the line that changes its address on the machine. Null otherwise."
+                          },
+                          "lastLegacyAt": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "The last time it came by the old address since the move; null when it has not."
+                          },
+                          "seenSinceMove": {
+                            "type": "boolean",
+                            "description": "Whether it has come by the new address since the move. False for one never seen at all, which is not the same as fine."
+                          }
+                        },
+                        "required": [
+                          "hostId",
+                          "protocol",
+                          "canMove",
+                          "handEdit",
+                          "lastLegacyAt",
+                          "seenSinceMove"
+                        ]
+                      }
+                    },
+                    "devices": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "email": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "lastLegacyAt": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "The last time it came by the old address since the move; null when it has not."
+                          },
+                          "seenSinceMove": {
+                            "type": "boolean",
+                            "description": "Whether it has come by the new address since the move. False for one never seen at all, which is not the same as fine."
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "email",
+                          "lastLegacyAt",
+                          "seenSinceMove"
+                        ]
+                      }
+                    },
+                    "mcp": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "email": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "lastLegacyAt": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "The last time it came by the old address since the move; null when it has not."
+                          },
+                          "seenSinceMove": {
+                            "type": "boolean",
+                            "description": "Whether it has come by the new address since the move. False for one never seen at all, which is not the same as fine."
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "email",
+                          "lastLegacyAt",
+                          "seenSinceMove"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
           }
         }
       }
@@ -3138,6 +3446,7 @@ const OPENAPI = JSON.stringify({
                       "purge",
                       "readfile",
                       "reboot",
+                      "relocate",
                       "renew",
                       "restore",
                       "resume",

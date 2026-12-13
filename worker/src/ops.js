@@ -28,7 +28,7 @@
 
 import { identify } from '../../src/fleet/coordinator/identity.js';
 import { credentialFrom } from '../../src/fleet/coordinator/credential.js';
-import { FLEET_HEADER, fleetHeader, slugRefusal } from '../../src/fleet/coordinator/tenants.js';
+import { FLEET_HEADER, fleetHeader, slugRefusal, canonicalOf, tenantMode } from '../../src/fleet/coordinator/tenants.js';
 import { OPERATOR_HEADER, operatorsFrom } from '../../src/fleet/coordinator/operator.js';
 import { askDirectory, objectOf } from './tenants-do.js';
 import { tokenDigest } from '../../src/fleet/coordinator/spent-tokens.js';
@@ -143,11 +143,15 @@ export async function answerOps(request, env) {
   // To the fleet's own object, which alone writes its record and tells its
   // admins: the fleet header as every request to it carries, and the
   // operator's, which no request from outside can (worker.js toObject).
-  return objectOf(env, row).fetch(new Request(`${row.canonicalOrigin}/ops/recovery-admin`, {
+  // THE ADDRESS IT HANDS OUT NOW, as every request the Worker passes it says
+  // (worker.js resolveTenant): the stored row's would tell the legacy fleet,
+  // after its move, that it had moved back.
+  const origin = canonicalOf(row, tenantMode(env), Date.now());
+  return objectOf(env, row).fetch(new Request(`${origin}/ops/recovery-admin`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      [FLEET_HEADER]: fleetHeader(row),
+      [FLEET_HEADER]: fleetHeader({ ...row, canonicalOrigin: origin }),
       [OPERATOR_HEADER]: JSON.stringify({ email: who.email }),
     },
     body,

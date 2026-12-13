@@ -11,7 +11,7 @@ import { iosSources } from './helpers/ios-sources.js';
 import { androidSources } from './helpers/android-sources.js';
 import { VERBS } from '../src/fleet/protocol/intents.js';
 import { DELEGATION_LIMITS, MCP_UNDELEGATED_VERBS, needsSignature } from '../src/fleet/protocol/intent-signature.js';
-import { COORDINATOR_ONLY, DEFAULT_DENY } from '../src/mcp/tools.js';
+import { APP_ONLY, COORDINATOR_ONLY, DEFAULT_DENY } from '../src/mcp/tools.js';
 
 /** The quoted strings in the list literal that follows `marker`: Swift's `[…]`, Kotlin's `listOf(…)`. */
 function listAfter(src, marker) {
@@ -29,7 +29,7 @@ function listAfter(src, marker) {
 // sends an MCP client to delegate one of them), the same on both phones, and
 // small enough for a box to take.
 test('both phones delegate to an MCP client exactly the verbs it offers that a box would want signed', () => {
-  const offered = Object.keys(VERBS).filter((v) => !DEFAULT_DENY.includes(v) && !COORDINATOR_ONLY.includes(v) && needsSignature(v));
+  const offered = Object.keys(VERBS).filter((v) => !DEFAULT_DENY.includes(v) && !COORDINATOR_ONLY.includes(v) && !APP_ONLY.includes(v) && needsSignature(v));
   const expected = offered.filter((v) => !MCP_UNDELEGATED_VERBS.includes(v)).sort();
   const ios = listAfter(iosSources(), 'static let mcpVerbs');
   const android = listAfter(androidSources(), 'internal val MCP_DELEGATED_VERBS');

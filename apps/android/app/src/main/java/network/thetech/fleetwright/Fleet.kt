@@ -4172,6 +4172,39 @@ class Fleet(
     }
 
     /**
+     * WHETHER THIS FLEET MOVED, from `GET /api/me` on its old address (`moved`,
+     * docs/tenancy.md "Moving to fltwrt.com"), and the fleet's id to check it
+     * against. No offer: nothing said, which is every fleet that did not move
+     * and every reply from the new address. A `moved` that is not in its shape
+     * is an offer no check passes, so it is said as unknown ([Moving.follow]).
+     */
+    suspend fun movedOffer(): Result<Moving.Asked> = withContext(Dispatchers.IO) {
+        runCatching {
+            val reply = get("/api/me")
+            val fleetId = reply.optJSONObject("fleet")?.opt("id") as? String
+            val moved = reply.optJSONObject("moved")
+            val offer = moved?.let { Moving.Offer(it.optJSONObject("move") ?: JSONObject(), it.opt("signature") as? String ?: "") }
+            Moving.Asked(offer, fleetId)
+        }
+    }
+
+    /**
+     * What still uses the fleet's old address, for its admin (`GET
+     * /api/moving`). The status beside the body: a coordinator from before
+     * the route answers 404, which is no move to show ([Moving.loaded]).
+     */
+    suspend fun moving(): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching { exchange("GET", "/api/moving", null) }
+    }
+
+    /**
+     * Ask one machine to follow the fleet to its new address (protocol 28).
+     * Signed by this phone, which says only that it asked: the coordinator
+     * writes the move the minter signed, and the machine checks it.
+     */
+    suspend fun relocate(host: String): Reply = intent("relocate", host = host)
+
+    /**
      * A COPY OF THIS WHOLE FLEET, for its admin (`GET /api/tenant/export`,
      * tenant-export.js). The status and the body as they came: the phone keeps
      * the body unchanged, and a 403 is an answer about this person, not a

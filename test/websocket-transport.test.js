@@ -25,7 +25,10 @@ import { HEARTBEAT_PING, HEARTBEAT_PONG } from '../src/fleet/protocol/heartbeat.
  * @param {{
  *   onPing?: (conn: import('./helpers/ws-server.js').WsConnection) => void,
  *   authorise?: (req: any) => boolean|string,
+ *   hold?: Promise<unknown>,
  * }} [opts]
+ *   `hold` keeps every upgrade waiting until it settles: a coordinator that
+ *   answers a dial late
  */
 async function coordinatorFor(t, opts = {}) {
   const server = createServer((_req, res) => res.writeHead(404).end());
@@ -46,6 +49,17 @@ async function coordinatorFor(t, opts = {}) {
       });
     },
   });
+  /** Upgrades that have arrived, answered or still held. */
+  const arrived = { upgrades: 0 };
+  if (opts.hold) {
+    const hold = opts.hold;
+    const answer = server.listeners('upgrade');
+    server.removeAllListeners('upgrade');
+    server.on('upgrade', (req, socket, head) => {
+      arrived.upgrades += 1;
+      void hold.then(() => { for (const l of answer) /** @type {any} */ (l)(req, socket, head); });
+    });
+  }
   await new Promise((r) => server.listen(0, '127.0.0.1', () => r(null)));
   t.after(async () => {
     for (const c of conns) c.socket.destroy();
@@ -53,7 +67,7 @@ async function coordinatorFor(t, opts = {}) {
     await new Promise((r) => server.close(() => r(null)));
   });
   const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
-  return { origin: `http://127.0.0.1:${port}`, conns, frames, upgrades };
+  return { origin: `http://127.0.0.1:${port}`, conns, frames, upgrades, arrived };
 }
 
 /** @param {() => boolean} cond @param {number} [ms] */
@@ -164,6 +178,92 @@ test('a refused dial without a diagnose hook still says it was refused', async (
   await transport.start();
   assert.ok(await until(() => warned.length >= 1));
   assert.match(warned[0], /did not accept the connection/);
+});
+
+// A BOX FOLLOWING ITS FLEET (relocation.js) reads "connected" as the new
+// address answering. A dial to the old one still in flight when it retargets
+// must not be the socket it ends up with.
+test('a dial to the old address still in flight when the transport retargets is dropped, and only the new address is connected', async (t) => {
+  const old = await coordinatorFor(t);
+  const fresh = await coordinatorFor(t);
+  /** @type {(v?: unknown) => void} */
+  let release = () => {};
+  const held = new Promise((r) => { release = r; });
+  const transport = new WebSocketTransport({
+    origin: old.origin,
+    hostId: 'box',
+    logger: quiet,
+    // The old address's proof is slow; the new one's is not.
+    proof: async (origin) => {
+      if (origin === old.origin) await held;
+      return { nonce: 'n', proof: 'p' };
+    },
+  });
+  t.after(() => transport.stop());
+  const started = transport.start();
+  transport.retarget(fresh.origin);
+  assert.ok(await until(() => transport.connected), 'the new address was never connected');
+  release();
+  await started;
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(old.conns.length, 0, 'the old address got a connection after the transport left it');
+  assert.equal(fresh.conns.length, 1);
+  assert.equal(transport.origin, fresh.origin);
+  assert.ok(transport.connected);
+});
+
+// AND ONE THAT OPENS LATE: the proof was made and the upgrade sent to the old
+// address before the retarget, and the old coordinator answers it after. The
+// socket that opens is not this transport's any more, and is closed.
+test('a dial to the old address that opens after the transport retargets is closed, and the new address keeps the connection', async (t) => {
+  /** @type {(v?: unknown) => void} */
+  let release = () => {};
+  const old = await coordinatorFor(t, { hold: new Promise((r) => { release = r; }) });
+  const fresh = await coordinatorFor(t);
+  const transport = new WebSocketTransport({ origin: old.origin, hostId: 'box', logger: quiet, proof: async () => ({ nonce: 'n', proof: 'p' }) });
+  t.after(() => transport.stop());
+  const started = transport.start();
+  assert.ok(await until(() => old.arrived.upgrades === 1), 'the old address never got the dial');
+  transport.retarget(fresh.origin);
+  assert.ok(await until(() => transport.connected), 'the new address was never connected');
+  release();
+  await started;
+  assert.ok(await until(() => old.conns.length === 1), 'the late upgrade never completed');
+  const closed = await new Promise((r) => {
+    old.conns[0].on('close', (/** @type {number} */ code) => r(code));
+    setTimeout(() => r('still open'), 2000);
+  });
+  assert.equal(closed, 1000, 'the socket that opened late at the old address was kept');
+  assert.ok(transport.connected);
+  assert.equal(fresh.conns.length, 1);
+  assert.equal(transport.send({ kind: 'health' }), true);
+  assert.ok(await until(() => fresh.frames.some((f) => f.includes('"health"'))), 'what was sent did not reach the new address');
+});
+
+// A BUSY COORDINATOR IS NOT A REFUSAL. A box that is moving goes back at once
+// only when the new address says it does not know this key (a 401 from
+// /api/host/verify); a 503, a 429 or a deploy's "come back in a moment" waits
+// for the ten minutes.
+test('only a real refusal reaches onRefused, and a busy answer is logged and retried', async (t) => {
+  for (const refused of [false, true]) {
+    const c = await coordinatorFor(t, { authorise: () => 'nope' });
+    let asked = 0;
+    /** @type {string[]} */
+    const told = [];
+    const transport = new WebSocketTransport({
+      origin: c.origin,
+      hostId: 'box',
+      logger: quiet,
+      maxBackoffMs: 50,
+      proof: async () => ({ nonce: 'n', proof: 'p' }),
+      diagnose: async () => { asked += 1; return { reason: refused ? 'this host is not enrolled' : 'coordinator said 503', refused }; },
+      onRefused: (why) => { told.push(why); },
+    });
+    await transport.start();
+    assert.ok(await until(() => asked >= 2), 'the transport did not keep asking');
+    await transport.stop();
+    assert.deepEqual([...new Set(told)], refused ? ['this host is not enrolled'] : [], `refused: ${refused}`);
+  }
 });
 
 test('stop() closes cleanly and the coordinator sees a normal close', async (t) => {

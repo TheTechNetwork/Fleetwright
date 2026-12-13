@@ -37,6 +37,10 @@
 //                         check the intents it is sent against; the answer is
 //                         signed with this Worker's signing key
 //                         (docs/signed-intents.md)
+//   POST /relocate        a move of the fleet the coordinator names to that
+//                         fleet's own address under FLEETWRIGHT_TENANT_DOMAIN,
+//                         signed with the same key, which every box pinned
+//                         (src/fleet/protocol/relocate.js)
 //   POST /owners/add      a fleet of its own mints into one more organization,
 //   POST /owners/remove   or one fewer, or exactly these (`set`), as its own
 //   POST /owners/set      admins decided and the coordinator checked with
@@ -90,7 +94,8 @@ import { ORG_ADMINS_ROW, ORG_MEMBER_PREFIX, orgAdminsRow } from '../../src/fleet
 import { answerDeposit, answerLogin, depositKeyAnswer } from '../../src/fleet/minter/claude.js';
 import { answerGithubToken, SIGNIN_PREFIX } from '../../src/fleet/minter/github.js';
 import { answerVaultDevice, answerVaultBox, answerVaultKeys, answerClaudeFresh, answerClaudeCheck, forgetFleetTree } from '../../src/fleet/minter/vault.js';
-import { generateKeyPair } from '../../src/fleet/crypto.js';
+import { generateKeyPair, sign } from '../../src/fleet/crypto.js';
+import { moveFields, moveInput, MOVE_ORIGIN_RE, MOVE_WINDOW_MAX_MS } from '../../src/fleet/protocol/relocate.js';
 import { importAppKey, checkRunnerRepoForApp, checkLinkedRepoForApp } from '../../src/core/repo-tokens.js';
 import { importDepositKey, newDepositKey } from '../../src/fleet/seal.js';
 import { storedSecret, snapshot, latestCopy, exportKeys, BACKUP_AFTER_MS, BACKUP_WARN_BYTES } from '../../src/fleet/minter/backup.js';
@@ -102,7 +107,7 @@ import { FLEET_HEADER, readFleetHeader } from '../../src/fleet/coordinator/tenan
 const MAX_BODY = 16 * 1024;
 
 /** Everything this Worker answers. */
-const ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/github/token', '/claude/key', '/claude/deposit', '/claude/login', '/claude/check', '/vault/device', '/vault/box', '/vault/keys', '/owners/add', '/owners/remove', '/owners/set', '/fleet/forget'];
+const ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/github/token', '/claude/key', '/claude/deposit', '/claude/login', '/claude/check', '/vault/device', '/vault/box', '/vault/keys', '/relocate', '/owners/add', '/owners/remove', '/owners/set', '/fleet/forget'];
 
 /** The calls that change whose repositories a fleet of its own mints into. */
 const OWNER_WRITES = ['/owners/add', '/owners/remove', '/owners/set'];
@@ -540,6 +545,23 @@ export class ClaudeLogins {
       const { publicJwk } = await this.signingKey();
       return json(200, { ok: true, key: { kty: publicJwk.kty, crv: publicJwk.crv, x: publicJwk.x, y: publicJwk.y } });
     }
+    // A MOVE, signed with the key every box pinned. The Worker in front has
+    // checked the address is the named fleet's; this checks the move is in
+    // the one shape a box takes BEFORE anything is signed, and, for the one
+    // fleet this Worker keeps an id and a slug for (the legacy fleet, pinned
+    // by fleetOwners), that the coordinator named the two together.
+    if (op === 'relocate') {
+      const move = moveFields(body?.move);
+      if (!move) return json(400, { ok: false, error: { code: 'bad_move' } });
+      /** @type {any} */
+      const kept = await this.storage.get(LEGACY_FLEET_ROW);
+      const slug = String(body?.slug ?? '');
+      if (kept?.id && kept?.slug && (kept.id === move.fleet) !== (kept.slug === slug)) {
+        return json(400, { ok: false, error: { code: 'fleet_mismatch' } });
+      }
+      const { privateJwk } = await this.signingKey();
+      return json(200, { ok: true, signature: await sign(privateJwk, moveInput(move)) });
+    }
     // A SIGN-IN RENEWED FOR A RUNNER here, under the vault's lock, because
     // the Worker in front cannot hold it (src/fleet/minter/claude-login.js).
     if (op === 'claude/fresh') {
@@ -654,6 +676,55 @@ function vaultConfig(env, storage, own, signingKey = null) {
       cloudflare: { clientId: String(env.FLEETWRIGHT_CLOUDFLARE_CLIENT_ID || ''), secret: String(env.FLEETWRIGHT_CLOUDFLARE_CLIENT_SECRET || '') },
     },
   };
+}
+
+/**
+ * A move for the fleet the coordinator names, to that fleet's own address
+ * and no other (CONTRACT-T §5.1, src/fleet/protocol/relocate.js).
+ *
+ * WHY HERE AND NOT IN THE COORDINATOR: a box takes a move on this key's word
+ * alone, and the coordinator is the party a box does not believe. So the one
+ * thing a compromised coordinator could otherwise do with a move, hand a box
+ * to an address of its choosing, is the one thing checked here: `to` is
+ * `https://<the named fleet's slug>.<FLEETWRIGHT_TENANT_DOMAIN>`, and the
+ * fleet in the move is the named fleet's id.
+ *
+ * WHAT IS AND IS NOT CHECKED ABOUT THE NAMING. The id and the slug are the
+ * coordinator's header, as for every call here. For the legacy fleet this
+ * Worker keeps the id and slug it was first named under (LEGACY_FLEET_ROW,
+ * fleetOwners), and refuses a move that names one of them without the other
+ * (`fleet_mismatch`). For any other fleet it keeps no such record, so what
+ * holds is narrower: `to` is always under the tenant domain, never an address
+ * of the coordinator's choosing; a box takes only a move whose fleet is the id
+ * it pinned (relocate_fleet); and at the new address it goes back unless the
+ * coordinator there names that same fleet in its first frame (`wrong_fleet`,
+ * relocation.js), which a box not enrolled at the other label cannot be told.
+ *
+ * @param {any} ask  { from, to, notBefore, notAfter }
+ * @param {{ id: string, slug: string, origin: string }|null} named
+ * @param {Record<string, any>} env
+ */
+async function relocate(ask, named, env) {
+  /** @param {string} code @param {string} text */
+  const no = (code, text) => json(400, { ok: false, error: { code }, text });
+  if (!named) return no('bad_fleet', 'A move is signed only for a fleet the coordinator names.');
+  const domain = String(env.FLEETWRIGHT_TENANT_DOMAIN || '').trim().toLowerCase();
+  const own = domain ? `https://${named.slug}.${domain}` : null;
+  if (!own || ask?.to !== own) return no('bad_to', 'A fleet moves only to its own address.');
+  if (typeof ask?.from !== 'string' || !MOVE_ORIGIN_RE.test(ask.from)) return no('bad_from', 'A move is from an https address.');
+  const { notBefore, notAfter } = ask ?? {};
+  if (!Number.isSafeInteger(notBefore) || !Number.isSafeInteger(notAfter) || notAfter <= notBefore || notAfter - notBefore > MOVE_WINDOW_MAX_MS) {
+    return no('bad_window', 'A move is signed for at most thirty days.');
+  }
+  if (!env.LOGINS) return json(503, { ok: false, error: { code: 'no_store' }, text: 'This minting Worker has no storage bound, so it keeps no signing key.' });
+  const move = { v: 1, fleet: named.id, from: ask.from, to: own, notBefore, notAfter };
+  const stub = env.LOGINS.get(env.LOGINS.idFromName('logins'));
+  const res = await stub.fetch('https://logins.internal/relocate', { method: 'POST', body: JSON.stringify({ move, slug: named.slug }) });
+  /** @type {any} */
+  const r = await res.json().catch(() => null);
+  if (r?.error?.code === 'fleet_mismatch') return no('bad_fleet', "This fleet's id and address are not the same fleet's.");
+  if (!res.ok || !r?.ok || typeof r.signature !== 'string') return json(503, { ok: false, error: { code: 'not_signed' }, text: 'The move could not be signed.' });
+  return json(200, { ok: true, move, signature: r.signature });
 }
 
 /**
@@ -812,6 +883,7 @@ export default {
     if (header !== null && !named) {
       return json(400, { ok: false, error: { code: 'bad_fleet' }, text: 'The coordinator named its fleet in a shape it does not write, so nothing was asked.' });
     }
+    if (url.pathname === '/relocate') return relocate(ask, named, env);
     // A FLEET'S LIST OR TREE CHANGED, in the object that keeps both, and
     // only for a fleet named: no header is the legacy fleet, whose list is
     // the setting, and which is not forgotten.

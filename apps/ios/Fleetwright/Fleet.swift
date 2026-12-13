@@ -2763,6 +2763,80 @@ struct Fleet {
         return (reply.email, admin)
     }
 
+    /// WHETHER THIS FLEET MOVED, from `GET /api/me` on its old address
+    /// (`moved`, docs/tenancy.md "Moving to fltwrt.com"), and the fleet's
+    /// id to check it against. Nil offer: nothing said, which is every
+    /// fleet that did not move and every reply from the new address. A
+    /// `moved` that is not in its shape is an offer no check passes, so it
+    /// is said as cannot tell (Moving.follow).
+    func movedOffer() async throws -> (offer: Moving.Offer?, fleetId: String?) {
+        let data = try await get("/api/me")
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw FleetError.message("The reply could not be read.")
+        }
+        let fleetId = (object["fleet"] as? [String: Any])?["id"] as? String
+        guard let moved = object["moved"] as? [String: Any] else { return (nil, fleetId) }
+        let move = moved["move"] as? [String: Any] ?? [:]
+        let signature = moved["signature"] as? String ?? ""
+        return (Moving.Offer(move: move, signature: signature, retiresAt: (moved["retiresAt"] as? NSNumber)?.doubleValue), fleetId)
+    }
+
+    /// What still uses the fleet's old address, for its admin
+    /// (`GET /api/moving`). The status beside the body: a coordinator from
+    /// before the route answers 404, which is no move to show.
+    func moving() async throws -> (data: Data, status: Int) {
+        try await exchange("GET", "/api/moving", body: nil)
+    }
+
+    /// Ask one machine to follow the fleet to its new address (protocol 28).
+    /// Signed by this phone, which says only that it asked: the coordinator
+    /// writes the move the minter signed, and the machine checks it.
+    func relocate(host: String) async throws -> Reply {
+        try await intent("relocate", host: host)
+    }
+
+    /// What `GET /api/moving` answers once the fleet moved.
+    struct MovingReply: Codable, Equatable {
+        let ok: Bool?
+        let moved: Bool?
+        let from: String?
+        let to: String?
+        let since: Double?
+        let retiresAt: Double?
+        let hosts: [MovingHost]?
+        let devices: [MovingClient]?
+        let mcp: [MovingClient]?
+    }
+
+    /// A machine not seen at the new address since the move.
+    struct MovingHost: Codable, Equatable, Identifiable {
+        let hostId: String
+        /// What it last said it speaks; nil when it has not said.
+        let protocolVersion: Int?
+        let lastLegacyAt: Double?
+        let seenSinceMove: Bool?
+        /// At 28 or above and connected: `relocate` can move it.
+        let canMove: Bool?
+        /// Below 28: the line that changes its address on the machine.
+        let handEdit: String?
+        var id: String { hostId }
+
+        enum CodingKeys: String, CodingKey {
+            case hostId, lastLegacyAt, seenSinceMove, canMove, handEdit
+            case protocolVersion = "protocol"
+        }
+    }
+
+    /// A phone or an MCP client not seen at the new address since the move.
+    struct MovingClient: Codable, Equatable, Identifiable {
+        let id: String
+        /// What the phone or client called itself; nil when it said nothing.
+        let name: String?
+        let email: String?
+        let lastLegacyAt: Double?
+        let seenSinceMove: Bool?
+    }
+
     /// A COPY OF THIS WHOLE FLEET, for its admin (`GET /api/tenant/export`,
     /// tenant-export.js). The status and the body as they came: the phone
     /// keeps the body byte for byte, and a 403 is an answer about this
@@ -4846,6 +4920,11 @@ final class Settings {
             UserDefaults.standard.set(coordinatorURL, forKey: "coordinatorURL")
         }
     }
+
+    /// THE FLEET SAID IT MOVED, AND THIS PHONE COULD NOT CHECK IT, so it kept
+    /// its address (Moving.follow). Shown under You until a check passes or
+    /// the fleet says nothing. Not kept across launches: the next one asks.
+    var moveDoubt = false
 
     /// Where this app was pointed before somebody tapped into the demo, so
     /// leaving it puts them back rather than making them re-type a URL.

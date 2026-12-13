@@ -19,7 +19,8 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-import minterWorker, { ClaudeLogins } from '../worker/src/minter.js';
+import minterWorker, { ClaudeLogins, KEY_PATH } from '../worker/src/minter.js';
+import { checkMove } from '../src/fleet/protocol/relocate.js';
 import { bindingFor, newSealKey } from '../src/fleet/seal.js';
 import { forgetJwks } from '../src/fleet/coordinator/oidc.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
@@ -229,6 +230,56 @@ test('the calls with no job token read the list of the fleet the coordinator nam
   );
   assert.equal(res.status, 400);
   assert.equal(/** @type {any} */ (await res.json()).error?.code, 'bad_fleet');
+});
+
+// A MOVE IS SIGNED ONLY TO THE NAMED FLEET'S OWN ADDRESS (CONTRACT-T §5.1).
+// A box takes a move on this key's word, against the key it pinned from
+// KEY_PATH, so this is the one place a coordinator naming fleet `yumi` could
+// otherwise have a box sent to an address of its choosing.
+test('a move is signed only for the named fleet, only to its own address, and with the key boxes pin', async (t) => {
+  const m = await minter({ FLEETWRIGHT_TENANT_DOMAIN: 'fltwrt.com' });
+  t.after(m.restore);
+  const notBefore = Date.parse('2027-01-04T00:00:00Z');
+  const ask = { from: 'https://fleet.thetech.network', to: 'https://bbb.fltwrt.com', notBefore, notAfter: notBefore + 30 * 86_400_000 };
+
+  const made = await m.ask('/relocate', ask, BBB);
+  assert.equal(made.ok, true, made.text);
+  assert.deepEqual(made.move, { v: 1, fleet: BBB.id, ...ask });
+  // The key a box pinned is the public half on the one public path.
+  const pinned = /** @type {any} */ (await (await minterWorker.fetch(new Request(`https://fleet.thetech.network${KEY_PATH}`), m.env)).json()).signing;
+  assert.ok(pinned?.x, 'the well-known answer carries no signing key');
+  const atBox = { move: made.move, signature: made.signature, pinnedKey: pinned, fleetId: BBB.id, current: ask.from, now: notBefore + 1 };
+  assert.deepEqual(await checkMove(atBox), { ok: true, move: made.move });
+
+  // Another fleet's address, named by the coordinator as bbb.
+  const other = await m.ask('/relocate', { ...ask, to: 'https://yumi.fltwrt.com' }, BBB);
+  assert.deepEqual(other, { ok: false, error: { code: 'bad_to' }, text: 'A fleet moves only to its own address.' });
+  // A fleet named, and no header: nothing to sign for.
+  assert.equal((await m.ask('/relocate', ask, null)).error?.code, 'bad_fleet');
+  assert.equal((await m.ask('/relocate', { ...ask, from: 'http://fleet.thetech.network' }, BBB)).error?.code, 'bad_from');
+  assert.equal((await m.ask('/relocate', { ...ask, notAfter: ask.notAfter + 1 }, BBB)).error?.code, 'bad_window');
+
+  // THE ONE FLEET WHOSE ID AND SLUG THIS WORKER KEEPS, the legacy one: a
+  // coordinator naming its slug with another id, or its id with another
+  // slug, is not naming it, and nothing is signed.
+  m.rows.set('legacy:fleet', { id: BBB.id, slug: 'bbb', at: 0 });
+  const mismatch = { ok: false, error: { code: 'bad_fleet' }, text: "This fleet's id and address are not the same fleet's." };
+  assert.deepEqual(await m.ask('/relocate', ask, { ...BBB, id: YUMI.id }), mismatch);
+  assert.deepEqual(await m.ask('/relocate', { ...ask, to: 'https://yumi.fltwrt.com' }, { ...BBB, slug: 'yumi' }), mismatch);
+  assert.equal((await m.ask('/relocate', ask, BBB)).ok, true, 'the legacy fleet named as itself is still signed for');
+
+  // A move in no shape a box takes is refused before anything is signed.
+  const object = m.env.LOGINS.get();
+  const bad = await object.fetch('https://logins.internal/relocate', { method: 'POST', body: JSON.stringify({ move: { ...made.move, v: 2 }, slug: 'bbb' }) });
+  assert.deepEqual([bad.status, /** @type {any} */ (await bad.json()).error?.code], [400, 'bad_move']);
+});
+
+test('a minter told no tenant domain signs no move', async (t) => {
+  const m = await minter();
+  t.after(m.restore);
+  const notBefore = Date.parse('2027-01-04T00:00:00Z');
+  const r = await m.ask('/relocate', { from: 'https://fleet.thetech.network', to: 'https://bbb.fltwrt.com', notBefore, notAfter: notBefore + 1 }, BBB);
+  assert.equal(r.error?.code, 'bad_to');
 });
 
 /** A third fleet, which nobody has named an organization for. */

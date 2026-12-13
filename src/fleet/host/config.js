@@ -7,6 +7,7 @@
 // EnvironmentFile, next to the one fleetwright already reads.
 
 import os from 'node:os';
+import path from 'node:path';
 import { REPLAY_TTL_MS } from './sidecar.js';
 import { PIN_EMAIL_RE, FLEET_ID_RE } from '../protocol/intents.js';
 import { readApiToken, readSidecarToken } from '../../core/api-token.js';
@@ -14,6 +15,8 @@ import { adoptLegacyEnv } from '../legacy-names.js';
 import { preferExisting } from '../legacy-paths.js';
 import { readAssignedName } from './identity.js';
 import { parseBrowseHosts } from './browse.js';
+import { readRelocation, effectiveCoordinatorUrl } from './relocation.js';
+import { relocateTargets } from '../protocol/relocate.js';
 
 /** @typedef {ReturnType<typeof loadSidecarConfig>} SidecarConfig */
 
@@ -73,7 +76,19 @@ export function loadSidecarConfig(env = process.env) {
     // §5: the agent pins the expected coordinator origin. The sidecar refuses
     // to start without one — a transport that will talk to whoever answers is
     // the same shape of mistake as accepting command strings.
-    coordinatorUrl: str(env, 'FLEETWRIGHT_COORDINATOR_URL'),
+    //
+    // THE ADDRESS IT USES, which is not always the env file's: a fleet that
+    // moved told this box to follow (protocol 28, relocation.js), and the new
+    // address is kept in the state directory beside the key, used while the
+    // env file still names the old one. Any other value there is a hand edit,
+    // and wins.
+    coordinatorUrl: effectiveCoordinatorUrl(str(env, 'FLEETWRIGHT_COORDINATOR_URL'), readRelocation(path.dirname(hostKeyFile))),
+    // The env file's own, for `relocate` to say what a move is from.
+    coordinatorEnvUrl: str(env, 'FLEETWRIGHT_COORDINATOR_URL'),
+    // WHERE ELSE A MOVE MAY TAKE IT, besides one label under fltwrt.com: a
+    // comma-separated list of addresses, or `none` for no move at all
+    // (relocate.js relocateTargets). From this box's env file only.
+    relocateTo: relocateTargets(str(env, 'FLEETWRIGHT_RELOCATE_TO')),
     // `websocket` is the real one: a persistent outbound connection, so nothing
     // on this box ever listens. `stdio` speaks the same protocol over
     // stdin/stdout and exists for driving the sidecar by hand.
