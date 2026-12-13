@@ -962,12 +962,14 @@ export class Fleet {
   /**
    * A person who withdrew consent at Apple, or deleted their Apple account,
    * signed out of this fleet: every credential of theirs revoked, their
-   * devices with them, and the boxes they hold told.
+   * devices with them, and the boxes they hold told. Found by the Apple user
+   * id their sign-ins were bought with (core.js withdrawnAtApple), since
+   * Apple's notification carries that and no address.
    *
-   * @param {string} email @param {string} type
+   * @param {{ sub?: string|null, email?: string|null }} who @param {string} type
    */
-  async #appleWithdrawn(email, type) {
-    const r = this.core.revokePerson(email, `withdrew consent at Apple (${type})`);
+  async #appleWithdrawn(who, type) {
+    const r = this.core.withdrawnAtApple(who, type);
     if (r.revoked) {
       await this.#saveClients();
       await this.#saveDevices();
@@ -1757,7 +1759,9 @@ export class Fleet {
     if (url.pathname === APPLE_WITHDRAWAL_PATH && request.method === 'POST') {
       const told = readWithdrawal(request.headers.get(APPLE_WITHDRAWAL_HEADER));
       if (!told || !isWithdrawal(told.type)) return json({ ok: false, error: { code: 'not_found' } }, 404);
-      await this.#appleWithdrawn(told.email, told.type);
+      // NOBODY HERE BY THAT ID is still taken: 200, so the fan-out does not
+      // ask again about a person this fleet has never seen.
+      await this.#appleWithdrawn(told, told.type);
       return json({ ok: true });
     }
 
@@ -2132,14 +2136,14 @@ export class Fleet {
       const body = await readJson(request);
       const audiences = split(this.env.FLEETWRIGHT_AUTH_AUDIENCES);
       if (!audiences.length) return json({ ok: false, text: 'no audience configured' }, 503);
-      /** @type {{ type: string, email: string|null }} */
+      /** @type {{ type: string, email: string|null, sub: string|null }} */
       let note;
       try {
         note = await verifyAppleNotification(String(body?.payload || ''), { audiences });
       } catch {
         return json({ ok: false, text: 'that notification did not verify' }, 401);
       }
-      if (isWithdrawal(note.type) && note.email) await this.#appleWithdrawn(note.email, note.type);
+      if (isWithdrawal(note.type) && (note.sub || note.email)) await this.#appleWithdrawn(note, note.type);
       return json({ ok: true });
     }
 

@@ -959,8 +959,8 @@ export class Coordinator {
       if (!audiences.length) return json(res, 503, { ok: false, text: 'no audience configured' });
       try {
         const note = await verifyAppleNotification(String(body?.payload || ''), { audiences });
-        if (isWithdrawal(note.type) && note.email) {
-          const r = this.core.revokePerson(note.email, `withdrew consent at Apple (${note.type})`);
+        if (isWithdrawal(note.type) && (note.sub || note.email)) {
+          const r = this.core.withdrawnAtApple(note, note.type);
           if (r.revoked) this.saveState();
           for (const hostId of r.hosts) this.connections.get(hostId)?.close(1008, 'revoked');
         }
