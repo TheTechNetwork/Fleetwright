@@ -453,7 +453,7 @@ test('the hooks are wired, not merely defined', () => {
   assert.equal(JSON.stringify(crumb).includes(CREDENTIAL), false);
 });
 
-test('Android sends no identifier: its own start, with a beforeSend, and the SDK\'s provider off', () => {
+test('Android sends no identifier: its own start, a beforeSend and a beforeSendReplay, no sessions, and the SDK\'s provider off', () => {
   // THE SDK PUTS A PER-INSTALL ID in user.id whatever send-default-pii says,
   // and only code takes it out. Started from the manifest alone there was no
   // code; so the provider is off and the app starts it, with the scrub.
@@ -461,7 +461,14 @@ test('Android sends no identifier: its own start, with a beforeSend, and the SDK
   assert.match(androidManifest(), /<application\s[^>]*android:name="\.FleetwrightApp"/);
   const app = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/FleetwrightApp.kt', import.meta.url), 'utf8');
   assert.match(app, /SentryAndroid\.init\(this\)[\s\S]*beforeSend = SentryOptions\.BeforeSendCallback \{ event, _ -> Reporting\.scrub\(event\) \}/);
-  // What the scrub does is run on a real event in ReportingTest.kt.
+  // AND THE OTHER DOORS (sentry-android 8.67.0): a replay is sent through
+  // beforeSendReplay, never beforeSend, with the per-install id filled in;
+  // a session carries it as its distinctId and passes through neither, so
+  // sessions are not started at all.
+  assert.match(app, /beforeSendReplay = SentryOptions\.BeforeSendReplayCallback \{ event, _ -> Reporting\.scrubReplay\(event\) \}/);
+  assert.equal(androidMeta('io.sentry.auto-session-tracking.enable'), 'false', 'sessions leave with the per-install id');
+  // What the scrub does is run on a real event, and a real replay, in ReportingTest.kt.
   const test = readFileSync(new URL('../apps/android/app/src/test/java/network/thetech/fleetwright/ReportingTest.kt', import.meta.url), 'utf8');
-  assert.match(test, /assertNull\(sent\.user\)/);
+  assert.match(test, /fun aReportLeavesWithNoIdentifier\(\)[\s\S]*assertNull\(sent\.user\)/);
+  assert.match(test, /fun aReplayLeavesWithNoIdentifier\(\)[\s\S]*Reporting\.scrubReplay\(replay\)[\s\S]*assertNull\(sent\.user\)/);
 });

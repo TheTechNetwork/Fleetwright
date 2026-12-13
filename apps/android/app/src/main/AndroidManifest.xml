@@ -66,6 +66,12 @@
          it back out (Reporting.kt). Every key above is still read: the init
          call applies this manifest's meta-data before its own. -->
     <meta-data android:name="io.sentry.auto-init" android:value="false" />
+    <!-- NO SESSIONS. A session carries the SDK's per-install id as its
+         distinctId (AndroidOptionsInitializer sets it from Installation.id)
+         and is sent without passing beforeSend or beforeSendReplay, so it
+         cannot be scrubbed: it is not started. Crash-free rates are lost;
+         the crashes themselves still come. -->
+    <meta-data android:name="io.sentry.auto-session-tracking.enable" android:value="false" />
 
     <!-- SESSION REPLAY, WHICH IS A RECORDING OF THIS APP'S SCREENS AND IS THE
          ONE THING IN THIS BLOCK THAT IS NOT A REFUSAL.
