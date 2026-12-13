@@ -122,7 +122,7 @@ export class Authorizations {
   /** @param {{ now?: () => number }} [opts] */
   constructor({ now = () => Date.now() } = {}) {
     this.now = now;
-    /** @type {Map<string, { email: string, name: string|null, clientId: string, redirectUri: string, challenge: string, expiresAt: number }>} */
+    /** @type {Map<string, { email: string, name: string|null, appleSub?: string|null, clientId: string, redirectUri: string, challenge: string, expiresAt: number }>} */
     this.codes = new Map();
     /** @type {Map<string, { redirectUris: string[], name: string, usedAt?: number|null }>} */
     this.clients = new Map();
