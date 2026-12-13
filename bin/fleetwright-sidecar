@@ -236,7 +236,14 @@ async function run() {
           logger: log,
           // Reaching the coordinator confirms an update on trial. A no-op when
           // nothing is on trial, so it costs a connected box nothing.
-          onConnect: onCoordinatorConnect,
+          // AND A MACHINE FROM A POOL ASKS AGAIN FOR ITS OWNER'S LOGIN, when
+          // its ask at start found no socket to ask over
+          // (Sidecar#coordinatorConnected). The sidecar is made below; this
+          // socket opens only from its start().
+          onConnect: () => {
+            onCoordinatorConnect();
+            sidecar.coordinatorConnected();
+          },
         })
       : new StdioTransport({ origin: cfg.coordinatorUrl });
   /**
