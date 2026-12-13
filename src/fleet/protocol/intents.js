@@ -645,11 +645,25 @@ export const PVESETUP_STEPS = Object.freeze([
 // signed, so the coordinator never sends it one made with the fleet, never
 // carries it a grant that names one, and never tells it the id. No verb or
 // parameter changes.
+//
+// v28, 12 Dec 2026: A FLEET MAY MOVE, AND ITS MACHINES WITH IT (CONTRACT-T §5,
+// docs/tenancy.md). A fleet that was served at one address and is now served
+// at another tells each box to follow with `relocate`, whose one parameter,
+// `move`, the coordinator writes: the new address, signed by the minter's
+// signing key, which every box already pins (relocate.js). A box checks that
+// signature, the fleet, the window and both addresses, asks the new address
+// for the same minter key, and goes; if it cannot connect there within ten
+// minutes it comes back. A new verb with a required parameter, so a box under
+// 28 is never sent it (buildIntent refuses) and the coordinator says, by
+// name, what to change on the machine instead.
 /** @type {number} */
-export const PROTOCOL_VERSION = 27;
+export const PROTOCOL_VERSION = 28;
 
 /** The first protocol whose boxes check a signature or a grant made for their fleet, and are told it. */
 export const FLEET_PROTOCOL = 27;
+
+/** The first protocol whose boxes take `relocate`, a move to their fleet's new address (relocate.js). */
+export const RELOCATE_PROTOCOL = 28;
 
 /**
  * The GitHub images each runner platform may run on, newest first, and the
@@ -1605,6 +1619,34 @@ export const VERBS = Object.freeze({
     summary:
       "Delete a file or directory from a session's workspace. Not recoverable — `forget` is the recoverable one, " +
       'and it takes the whole workspace rather than part of it.',
+  },
+
+  // FOLLOW THE FLEET TO ITS NEW ADDRESS (v28, relocate.js, docs/tenancy.md
+  // "Moving to fltwrt.com"). A coordinator that could change a box's address
+  // by its own word could hand the box to anybody, so the address is not its
+  // word: `move` is the minter's signature over the fleet, the old address,
+  // the new one and a window, and the box checks it against the minter key it
+  // pinned before it believes any of it, then asks the new address for that
+  // same key. SET BY THE FLEET, replacing anything a caller sent, and so out
+  // of what an admin's phone signs: the phone signs that it asked, the minter
+  // signs where to. Box-wide, like `update` (pinned-admins.js isBoxWide): the
+  // machine and every session on it go. Not an MCP tool (src/mcp/tools.js
+  // APP_ONLY): moving machines is an admin's act from the app.
+  relocate: {
+    params: {
+      move: {
+        type: 'raw',
+        required: true,
+        max: 2048,
+        since: 28,
+        setBy: 'fleet',
+        describe:
+          'Set by the fleet; anything sent here is replaced. The move the minter signed, as JSON: ' +
+          '{ move: { v, fleet, from, to, notBefore, notAfter }, signature }.',
+      },
+    },
+    mutating: true,
+    summary: "Move this machine to its fleet's new address.",
   },
 
   update: {

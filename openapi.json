@@ -2326,6 +2326,7 @@
                       "purge",
                       "readfile",
                       "reboot",
+                      "relocate",
                       "renew",
                       "restore",
                       "resume",

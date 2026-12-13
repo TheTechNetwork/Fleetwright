@@ -110,6 +110,10 @@ test('the verb set is exactly what is documented', () => {
     'purge',
     'readfile',
     'reboot',
+    // A machine following its fleet to a new address (v28, relocate.js): its
+    // one parameter is the minter's signature over where, so it is new on a
+    // new verb and required, and a box under 28 is never sent it.
+    'relocate',
     'renew',
     'restore',
     'resume',
@@ -311,8 +315,10 @@ test('only state-changing verbs are marked mutating', () => {
     // had already ended" for the one it just cancelled.
     // boxengines is sandbox's sibling: it writes which engines the next
     // session on the box may run, and with no params it reads.
+    // relocate moves the box to another address; a retry must not answer
+    // "already there" for the move it just made.
     // files/readfile are reads and are deliberately absent.
-    ['answer', 'boxengines', 'channel', 'connect', 'copyfile', 'deletefile', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
+    ['answer', 'boxengines', 'channel', 'connect', 'copyfile', 'deletefile', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'relocate', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
   );
   for (const readOnly of ['list', 'status', 'peek', 'health', 'files', 'readfile']) {
     assert.equal(isMutating(readOnly), false, `${readOnly} must not be mutating`);

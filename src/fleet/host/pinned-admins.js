@@ -441,7 +441,9 @@ export function isBoxWide(intent) {
   // And what sessions started by sessions run on here (v26), the admins'
   // own word over the fleet's: set or cleared, as box-wide as the lists.
   if (intent.verb === 'boxengines') return intent.params?.engines !== undefined || intent.params?.providers !== undefined || intent.params?.spawnEngines !== undefined;
-  return intent.verb === 'reboot' || intent.verb === 'update' || intent.verb === 'restore';
+  // Moving the box to its fleet's new address (v28, relocate.js): every
+  // session on it goes where the box goes.
+  return intent.verb === 'reboot' || intent.verb === 'update' || intent.verb === 'restore' || intent.verb === 'relocate';
 }
 
 /**

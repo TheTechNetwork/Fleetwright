@@ -54,6 +54,7 @@ enum IntentSigning {
         "resume": ["boxSecrets"],
         "provision": ["ticket", "repo"],
         "endrunner": ["repo", "run"],
+        "relocate": ["move"],
     ]
 
     /// The bytes signed for a delegation, as `delegationSigningInput`: the grant,
