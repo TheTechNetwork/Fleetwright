@@ -4073,7 +4073,7 @@ const OPENAPI = JSON.stringify({
         ],
         "security": [],
         "summary": "Apple's server-to-server notification",
-        "description": "Apple POSTs a signed JWT here when a user changes mail forwarding, REVOKES this app from their Apple ID settings, or deletes their Apple Account. The last two mean a person has withdrawn consent, and every credential issued to that address is revoked \u2014 along with the push registrations that went with them.\n\nPublic by necessity: Apple holds no credential of ours, so the signature on the JWT is the entire authentication. Anyone may POST here; only a message signed by Apple, for this app's audience, does anything.\n\nAnswers 200 to anything it can verify, including notifications it deliberately ignores, because Apple retries on failure and there is nothing to gain from making it retry a message we understood.\n\nOn a coordinator that holds several fleets, Apple's one endpoint for the App ID is `https://auth.<domain>/apple/notifications`: it verifies once and tells every fleet that is not deleted to revoke the address, and answers 502 when a fleet did not take it, so Apple sends it again; revoking twice changes nothing. Each fleet's own address still answers for that fleet alone.",
+        "description": "Apple POSTs a signed JWT here when a user changes mail forwarding, REVOKES this app from their Apple ID settings, or deletes their Apple Account. The last two mean a person has withdrawn consent, and every credential issued to that address is revoked \u2014 along with the push registrations that went with them.\n\nPublic by necessity: Apple holds no credential of ours, so the signature on the JWT is the entire authentication. Anyone may POST here; only a message signed by Apple, for this app's audience, does anything.\n\nAnswers 200 to anything it can verify, including notifications it deliberately ignores, because Apple retries on failure and there is nothing to gain from making it retry a message we understood.\n\nOn a coordinator that holds several fleets, Apple's one endpoint for the App ID is `https://auth.<domain>/apple/notifications`: it verifies once and tells every fleet that is not deleted to revoke the address, and asks a fleet up to three times; one that still did not take it is named in the log, and the answer is 502. Apple documents no retry for these notifications, so none is counted on. Each fleet's own address still answers for that fleet alone.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4101,7 +4101,7 @@ const OPENAPI = JSON.stringify({
             "description": "the notification did not verify"
           },
           "502": {
-            "description": "on the auth host: a fleet did not take the withdrawal, so Apple sends it again"
+            "description": "on the auth host: a fleet did not take the withdrawal after three tries, and the person is still signed in there"
           },
           "503": {
             "description": "this coordinator has no audience configured, so it cannot check one"
