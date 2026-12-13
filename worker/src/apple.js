@@ -2,13 +2,13 @@
 // (src/fleet/coordinator/apple-notify.js says why there is one address, and
 // does the verifying and the fan-out; this file only gives it the directory).
 //
-// WHICH WORKER ANSWERS IT. `auth.<domain>/*` is the sign-in relay's Worker's
-// once the relay deploys (worker/deploy-hosts.sh, `auth`), and until then the
-// coordinator's `*.<domain>/*` answers the name. The coordinator also holds
-// `auth.<domain>/apple/notifications` itself, a more specific route than
-// either, and Cloudflare gives a request to the most specific pattern that
-// matches. So this path reaches the coordinator whichever of the two owns the
-// rest of the auth host, and the relay needs no binding to every fleet.
+// WHICH WORKER ANSWERS IT: the coordinator's, which serves the auth host
+// itself, reached by its `*.<domain>/*` wildcard; the relay is not deployed.
+// IF THE RELAY IS EVER TURNED ON, its `auth.<domain>/*` route takes that
+// host, and `auth.<domain>/apple/*` then needs a coordinator route of its
+// own, more specific than the relay's, which Cloudflare would give the
+// request to (worker/deploy-hosts.sh). The verifying and the fan-out owe
+// nothing to which Worker calls them (apple-notify.js).
 //
 // A FLEET THAT DID NOT TAKE IT MAKES THE ANSWER 502, so Apple sends the
 // notification again, and every fleet is told again. Revoking is the same
