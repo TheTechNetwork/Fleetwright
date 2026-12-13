@@ -372,7 +372,10 @@ the signing page's. The auth host sends the person on to that fleet's own
 callback, only for a fleet the directory holds and is active, and only at
 the canonical origin on that fleet's own row: `https://<slug>.fltwrt.com`,
 or for the legacy fleet `https://fleet.thetech.network`, where its people's
-browser credentials are, until it moves. Any other state is a 400 that names
+browser credentials are, until it moves, and from `FLEETWRIGHT_LEGACY_MOVED`
+on its new address, `https://<slug>.fltwrt.com`: the old address does not
+pass `/oauth/` paths on, so a callback sent there would finish away from the
+credential a browser now holds, and on a 410 once it retired. Any other state is a 400 that names
 no host. The auth host is `auth.<domain>` or nothing: a
 `FLEETWRIGHT_AUTH_HOST` naming anything else is refused, logged, and every
 fleet signs in at its own address. The fleet's object then checks the state is one it
@@ -522,7 +525,12 @@ and on it, are held to 120 a minute for that fleet. Reads and refusals are
 `opaudit:` rows, the same one within a minute counted on one row, and go
 past 5,000 rows or 400 days. A change the operator made that took effect,
 judged by what the answer's body says and not only its status, is an
-`opauditk:` row, kept for 400 days or until 2,000 newer ones. A grant, a
+`opauditk:` row, kept for 400 days, with the verb and the machine that acted
+for an intent, the same change within a minute counted on one row. None goes
+before it is 30 days old: with 2,000 younger, the operator's next change is
+refused 429, "This fleet's record of operator changes is full of changes
+made in the last thirty days, so it takes no more until the oldest is
+thirty days old." A grant, a
 revoke and an expiry are `opauditg:` rows, under a cap of 1,000 of their
 own that nothing the operator does adds to, so no run of operator actions
 pushes out the row that says who let the operator in.

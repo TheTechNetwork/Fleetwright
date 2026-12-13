@@ -91,6 +91,19 @@ unless an error arrives. That is real battery on a phone that is often just
 sitting on a session list, and it is the price of the replay being there for
 the crash that does not reproduce.
 
+**On iOS it is started by hand.** The app sends no sessions, since a session
+carries the install id where no `beforeSend` reaches it, and in sentry-cocoa
+9.36.1 replay starts on its own only when a session does
+(`sentrySessionStarted`, `SentrySessionReplayIntegration.swift` lines 242 to
+264). So the app calls `SentrySDK.replay.startBuffering()` once the SDK is up:
+public (`SentryReplayApi.h` line 77), it buffers with no session and sends
+only on an error picked by `onErrorSampleRate`, or for a crash on the next
+launch from the frames left on disk. Android needs no such call: in
+sentry-android 8.67.0 `LifecycleWatcher` starts the replay on coming to the
+foreground whether or not it starts a session, and the watcher is there while
+app-lifecycle breadcrumbs are on, which they are. `test/sentry-scrub.test.js`
+fails if either side loses its starter.
+
 **No version bump was needed.** Replay wants sentry-cocoa 8.43.0 or newer and
 `project.yml` already pins 9.27.0 exact; on the v9 line the options live at
 `options.sessionReplay` rather than the 8.x `options.experimental.sessionReplay`.

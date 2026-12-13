@@ -1549,7 +1549,20 @@ took it, until it would stop verifying: the same notification sent again
 acts on nobody. A payload that does not verify spends the no-fleet
 rate-limit bucket, as the auth host's other refusals do. Then it tells each
 fleet in the directory
-that is not deleted, suspended ones included, to revoke the address. What a
+that is not deleted, suspended ones included, who withdrew. BY APPLE'S USER
+ID: a withdrawal carries `type`, `sub` and `event_time` and no email (Apple,
+"Processing changes for Sign in with Apple accounts"), so a sign-in Apple
+signed keeps that `sub` on the credential it buys, an MCP client's included,
+and a fleet revokes every address whose credentials that id bought, and an
+email only where Apple sent one. WHAT A WITHDRAWAL CANNOT REACH: a person
+whose credentials in a fleet were all bought before ids were kept, or through
+Google, is not found there, and stays signed in until they sign in with Apple
+again, which records the id, or an admin removes them; and a person whose
+every credential there was revoked more than thirty days ago, when the
+revoked row is cleared, which leaves nothing to sign out. A fleet that knows
+nobody by the id answers 200, so Apple is never shown an error for a person
+it has no reason to think we lack, and the `jti` is spent: sent again it would
+match nobody either. What a
 fleet is told is the verified result, in `x-fleetwright-apple-withdrawal` on
 an internal path; the front door deletes that header from every request that
 arrives from outside, as it does the fleet and operator headers, so the body
@@ -1562,8 +1575,8 @@ and only there, the person stays signed in until an admin removes them or
 another notification arrives. The fleet is named in the coordinator's log at
 error level, and the answer is 502. No row holds a person's address waiting
 for a retry. WHAT IT COSTS, in one request: the directory's list, then a
-row and a telling for each fleet, 2N+1 subrequests, and more for a fleet
-asked again. Cloudflare counts each against the Worker's subrequest limit,
+row and a telling for each fleet, and the directory asked twice about the
+`jti`, 2N+3 subrequests, and more for a fleet asked again. Cloudflare counts each against the Worker's subrequest limit,
 1,000 to its own services on the free plan, about 500 fleets, and 10,000 by
 default on a paid one, about 5,000, raised with `[limits] subrequests` in
 the Wrangler file. Past it the fan-out stops part way, and the fleets it did
@@ -1576,7 +1589,10 @@ two fleets with one notification, signs nobody out on a forged one or on the
 internal path from outside with a credential, never asks a deleted fleet,
 asks a failing fleet again, answers 502 when one fails three times, acts on
 the same notification once, refuses one a day old, takes `account-deleted`,
-and does not answer a fleet's own path as the fan-out.
+does not answer a fleet's own path as the fan-out, and finds the person by
+Apple's user id from a notification that carries no email, as Apple's do,
+through the fan-out and a fleet's own path, while one signed in before ids
+were kept is not reached.
 
 ---
 
