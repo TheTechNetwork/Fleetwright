@@ -3,17 +3,18 @@
 //
 // A coordinator that holds a fleet per address cannot put every fleet's
 // address on GitHub's, Cloudflare's and Google's lists, so with the setting
-// every sign-in comes back through one address, `auth.<domain>`, served by
-// the relay's Worker, which reads the fleet off the front of the state and
-// sends the person to that fleet's own callback. Without the setting nothing
+// every sign-in comes back through one address, `auth.<domain>`, answered by
+// the coordinator itself or, when it is deployed, by the relay's Worker, with
+// the same module: it reads the fleet off the front of the state and sends
+// the person to that fleet's own callback. Without the setting nothing
 // changes, and the first test here says so in numbers.
 //
 // Driven through the coordinator's own front door (worker/src/worker.js),
 // with a directory and a real object per fleet, people signed in with ID
 // tokens from a stub issuer on loopback, and a box answering `connect` and
-// `exchange` as a sidecar would; and through the auth host's own Worker
-// (worker/src/relay.js). Nothing leaves the process but the issuer's
-// loopback fetch.
+// `exchange` as a sidecar would; and at the auth host through both Workers
+// that serve it, the relay's (worker/src/relay.js) and the coordinator's.
+// Nothing leaves the process but the issuer's loopback fetch.
 
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
@@ -150,7 +151,7 @@ async function deployment({ authHost = AUTH, challenge = true } = {}) {
     const entry = (/** @type {string} */ p) => r.body.connections.catalogue.find((/** @type {any} */ c) => c.provider === p);
     return { github: entry('github'), cloudflare: entry('cloudflare') };
   };
-  return { env, call, ask, pat, exchanged, connect };
+  return { env, call, ask, pat, exchanged, connect, directory, objects };
 }
 
 /** What a callback page hands back to be finished: the `finish` object its script carries. @param {Response} res */
@@ -159,7 +160,7 @@ async function handedBack(res) {
   return m ? JSON.parse(m[1]) : null;
 }
 
-/** The auth host's Worker, as a browser reaches it. @param {string} pathAndQuery @param {Record<string, string>} [env] */
+/** The relay's Worker at the auth host, as a browser reaches it. @param {string} pathAndQuery @param {Record<string, string>} [env] */
 const atAuth = (pathAndQuery, env = { FLEETWRIGHT_TENANT_DOMAIN: DOMAIN }, method = 'GET') =>
   relayWorker.fetch(new Request(`https://${AUTH}${pathAndQuery}`, { method }), /** @type {any} */ (env));
 
@@ -344,4 +345,86 @@ test('the auth host’s browser sign-in hands an ID token only to a fleet’s ow
   const mcp = await (await d.call(`alpha.${DOMAIN}`, authorize)).text();
   assert.match(mcp, /id="signin-auth"/);
   assert.doesNotMatch(mcp, /accounts\.google\.com\/gsi\/client/);
+});
+
+// ---- the coordinator answers the auth host itself -------------------------
+//
+// Production runs with the relay's Worker off, so `auth.<domain>` falls under
+// the coordinator's wildcard. These drive that address through the
+// coordinator's own front door, and nothing through the relay.
+
+test('a phone’s GitHub sign-in on the legacy fleet comes back through the coordinator’s auth host to the app', async () => {
+  const d = await deployment();
+  // Pat founds the legacy fleet, which reads the deployment's first admin.
+  d.env.FLEETWRIGHT_FIRST_ADMIN = 'pat@x.test';
+  const bbb = await d.ask(LEGACY, '/api/session', { method: 'POST', body: { idToken: await issuer.token('pat@x.test', AUDIENCE) } });
+  assert.equal(bbb.status, 200, JSON.stringify(bbb.body));
+  // The legacy address is a registered callback of its own, and with the
+  // setting its phones are sent through the auth host all the same: the
+  // route belongs to the fleet, not to the address it was asked on.
+  const device = await d.ask(LEGACY, '/api/github/device', { token: bbb.body.token });
+  assert.equal(device.status, 200, JSON.stringify(device.body));
+  assert.equal(device.body.redirectUri, `https://${AUTH}/oauth/github/callback`);
+  assert.equal(device.body.statePrefix, 'd.bbb.');
+  // What GitHub sends the browser back to, with the state the app made.
+  const state = 'd.bbb.0123456789abcdefghijklmnopqrstuv';
+  const res = await d.call(AUTH, `/oauth/github/callback?code=c0de1234&state=${state}`);
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
+  const to = new URL(String(res.headers.get('location')));
+  assert.equal(to.origin, `https://bbb.${DOMAIN}`);
+  assert.equal(to.pathname, '/oauth/github/callback');
+  assert.deepEqual([...to.searchParams], [['code', 'c0de1234'], ['state', state]]);
+  // And bbb's own address hands the code to the app, which holds the verifier.
+  const said = await (await d.call(to.host, to.pathname + to.search)).text();
+  assert.ok(said.includes(`fleetwright://github?code=c0de1234&amp;state=${state}`) || said.includes(`fleetwright://github?code=c0de1234&state=${state}`), said.slice(0, 300));
+});
+
+test('a box’s sign-in through the coordinator’s auth host finishes at its own fleet, whether or not the setting is on', async () => {
+  const d = await deployment();
+  const state = String(new URL((await d.connect()).github.url).searchParams.get('state'));
+  const back = await d.call(AUTH, `/oauth/github/callback?code=RIGHTCODE1&state=${state}`);
+  const here = new URL(String(back.headers.get('location')));
+  assert.equal(here.host, `alpha.${DOMAIN}`);
+  const finish = await handedBack(await d.call(here.host, here.pathname + here.search));
+  assert.deepEqual(finish, { provider: 'github', state: state.slice('alpha.'.length), code: 'RIGHTCODE1' });
+  // The address answers before any coordinator sends anybody there, which is
+  // what makes it safe to deploy before the setting.
+  const off = await deployment({ authHost: null });
+  const early = await off.call(AUTH, `/oauth/cloudflare/callback?code=c0de.1234&state=alpha.${NONCE}`);
+  assert.equal(early.status, 302);
+  assert.equal(new URL(String(early.headers.get('location'))).origin, `https://alpha.${DOMAIN}`);
+});
+
+test('the coordinator’s auth host forwards only to a fleet its directory holds, and reaches no fleet’s object', async () => {
+  const d = await deployment();
+  await d.directory.create('gone', 'owner@x.test');
+  await d.directory.setStatus('gone', 'suspended');
+  await d.directory.create('erased', 'owner@x.test');
+  await d.directory.setStatus('erased', 'deleted');
+  const objects = d.objects.size;
+  const nonce = 'abcdefghijklmnopqrstuv0123456789';
+  for (const state of [
+    `nobody.${NONCE}`, `d.nobody.${nonce}`, `gone.${NONCE}`, `d.erased.${nonce}`, // well formed, no live fleet
+    '', 'alpha', `alpha.short`, `ALPHA.${NONCE}`, `auth.${NONCE}`, // malformed or reserved
+    `evil.com.${NONCE}`, `alpha@evil.com.${NONCE}`, `//evil.com.${NONCE}`, `https://evil.com/.${NONCE}`, `alpha.${NONCE}#@evil.com`, // a host in the state
+  ]) {
+    const res = await d.call(AUTH, `/oauth/github/callback?code=c0de1234&state=${encodeURIComponent(state)}`);
+    assert.equal(res.status, 400, `forwarded ${JSON.stringify(state)}`);
+    assert.equal(res.headers.get('location'), null, state);
+    assert.match(await res.text(), /does not say which fleet it is for/, state);
+  }
+  // The browser sign-in window, only for a page on a fleet there is.
+  assert.equal((await d.call(AUTH, `/signin?origin=${encodeURIComponent(`https://alpha.${DOMAIN}`)}&google=${AUDIENCE}`)).status, 200);
+  for (const slug of ['nobody', 'gone']) {
+    assert.equal((await d.call(AUTH, `/signin?origin=${encodeURIComponent(`https://${slug}.${DOMAIN}`)}&google=${AUDIENCE}`)).status, 400, slug);
+  }
+  // The relay's paths are not answered here while the relay is off, and say so.
+  const relay = await d.call(AUTH, '/relay/v1/github/callback?code=c0de1234&state=x.y');
+  assert.equal(relay.status, 404);
+  assert.match(await relay.text(), /sign-in relay is not deployed/);
+  const other = await d.call(AUTH, '/api/hosts');
+  assert.equal(other.status, 404);
+  assert.match(await other.text(), /sign-in callbacks/);
+  assert.equal(d.objects.size, objects, 'the auth host reached a fleet’s object');
 });

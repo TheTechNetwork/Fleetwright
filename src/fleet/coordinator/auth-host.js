@@ -4,10 +4,12 @@
 // OAuth client a list of redirects, and Google a list of JavaScript origins
 // with no wildcard. A coordinator that holds a fleet per address cannot put
 // every fleet's address on those lists, so each provider is given one,
-// `auth.<domain>` (FLEETWRIGHT_AUTH_HOST), and that Worker hands what comes
-// back to the fleet that asked. It holds no fleet: the fleet's object still
-// checks the state it minted, so a forged route lands on an object that
-// never minted that state and finishes nothing.
+// `auth.<domain>` (FLEETWRIGHT_AUTH_HOST), and whichever Worker answers it
+// hands what comes back to the fleet that asked: the coordinator itself
+// (worker/src/auth-host.js), or the relay's when that is deployed, both
+// with src/fleet/relay/auth-answer.js. It holds no fleet: the fleet's object
+// still checks the state it minted, so a forged route lands on an object
+// that never minted that state and finishes nothing.
 //
 // DORMANT UNTIL SET. FLEETWRIGHT_AUTH_HOST unset, or a deployment with one
 // fleet, and every flow uses the fleet's own callbacks exactly as before.
