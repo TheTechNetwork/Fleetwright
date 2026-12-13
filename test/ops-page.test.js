@@ -137,7 +137,11 @@ test('at a phone\'s width the operator sees the fleets, makes one, suspends one,
   rows.set('dk:yumi@b.test', { keys: [{ kid: await keyId(key), key, label: 'a phone', at: Date.now() }] });
   /** @param {'look'|'fix'} level */
   const allow = async (level) => {
-    const g = { v: 1, fleet: d.yumi.id, level, from: Date.now(), until: Date.now() + 3_600_000, by: 'yumi@b.test', nonce: crypto.randomUUID().replace(/-/g, '') };
+    // ONE READING OF THE CLOCK: read twice, a millisecond between them made
+    // the grant an hour and a millisecond long, which is no length a grant
+    // may have (operator-grant.js GRANT_DURATIONS_MS), and it was refused.
+    const now = Date.now();
+    const g = { v: 1, fleet: d.yumi.id, level, from: now, until: now + 3_600_000, by: 'yumi@b.test', nonce: crypto.randomUUID().replace(/-/g, '') };
     const r = await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: { grant: g, sig: await sign(pair.privateJwk, grantInput(/** @type {any} */ (g))), kid: await keyId(key), key } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
   };
