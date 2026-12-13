@@ -280,8 +280,9 @@ test('the operator: signed in on ops, sees fleets by counts and times only, and 
   assert.deepEqual(listed.body.tenants.map((/** @type {any} */ t) => t.slug), ['bbb', 'yumi']);
   for (const t of listed.body.tenants) {
     // §4.1's counts and times, and each fleet's standing (decisions 3 and
-    // 4): a deletion scheduled, a deletion asked for, its organizations.
-    assert.deepEqual(Object.keys(t).sort(), ['createdAt', 'deleting', 'deletionRequested', 'devices', 'hosts', 'lastActivity', 'owners', 'slug', 'status'], 'the list says more than §4.1 allows');
+    // 4): a deletion scheduled, a deletion asked for, its organizations,
+    // and for a deleted fleet, how often the minter refused to forget it.
+    assert.deepEqual(Object.keys(t).sort(), ['createdAt', 'deleting', 'deletionRequested', 'devices', 'hosts', 'lastActivity', 'minterOwed', 'owners', 'slug', 'status'], 'the list says more than §4.1 allows');
   }
   const bbb = listed.body.tenants.find((/** @type {any} */ t) => t.slug === 'bbb');
   assert.equal(bbb.hosts, 0);

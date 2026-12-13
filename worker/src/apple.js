@@ -52,6 +52,19 @@ export async function answerAppleNotification(request, env) {
     audiences,
     // Every fleet in the directory that is not deleted, suspended ones
     // included: a person who withdrew consent is signed out of those too.
+    //
+    // WHAT IT COSTS, IN SUBREQUESTS, all in this one request: the list,
+    // then for each of N fleets its row and the telling, 2N+1, and the
+    // directory asked twice more about the jti. A fleet that does not take
+    // it is told up to TELL_ATTEMPTS times, so at worst (TELL_ATTEMPTS+1)N+3.
+    // Cloudflare counts calls to a Durable Object against the Worker's
+    // subrequest limit: 1,000 to its own services on the free plan, about
+    // 500 fleets, and 10,000 by default on a paid one, about 5,000, raised
+    // with `[limits] subrequests` in the Wrangler file
+    // (developers.cloudflare.com/workers/platform/limits/#subrequests).
+    // Past that the fan-out fails part way and answers 500; Apple's
+    // notification is then lost for the fleets not reached
+    // (docs/security.md SEC-ID-9).
     fleets: async () => {
       const { tenants } = /** @type {any} */ (await askDirectory(env, 'list', {}));
       const rows = await Promise.all((Array.isArray(tenants) ? tenants : [])

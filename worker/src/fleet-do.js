@@ -59,6 +59,15 @@ import { tagFleet } from './sentry.js';
 const ALARM_MS = 30_000;
 /** How soon a deleted fleet asks the directory again to mark it deleted. */
 const DIRECTORY_RETRY_MS = 60_000;
+/**
+ * The longest a deleted fleet waits between asking the minter to forget it.
+ * A minter that keeps refusing is asked after a minute, then two, then four,
+ * and so on up to this, and never given up on: what it holds is this
+ * fleet's GitHub access, which must go.
+ */
+const MINTER_RETRY_MAX_MS = 6 * 60 * 60_000;
+/** When to ask the minter again after `tries` refusals. @param {number} tries */
+const minterRetryIn = (tries) => Math.min(DIRECTORY_RETRY_MS * 2 ** Math.max(0, Math.min(tries - 1, 20)), MINTER_RETRY_MAX_MS);
 
 /** How often a fleet in tenant mode tells the directory its counts for the operator's list (#reportSeen). */
 const SEEN_EVERY_MS = 10 * 60_000;
@@ -1076,7 +1085,12 @@ export class Fleet {
     // THE TOMBSTONE SAYS WHAT IS STILL OWED: the rows beside it emptied, the
     // minter told, the directory told. The alarm finishes each from it, so
     // an object that dies between any two steps finishes them when it wakes.
-    const tomb = { id: tenant.id, slug: tenant.slug, origin: tenant.origin, since: tenant.since, status: 'deleted', deletedAt: Date.now(), emptied: false, minterTold: forgot.told, directoryTold: false };
+    const at = Date.now();
+    const tomb = {
+      id: tenant.id, slug: tenant.slug, origin: tenant.origin, since: tenant.since, status: 'deleted', deletedAt: at, emptied: false, minterTold: forgot.told, directoryTold: false,
+      // HOW OFTEN THE MINTER REFUSED, and when it is asked again (minterRetryIn).
+      minterTries: forgot.told ? 0 : 1, minterNextAt: forgot.told ? null : at + minterRetryIn(1),
+    };
     await this.state.storage.put(TENANT_SELF, tomb);
     this.tenant = /** @type {any} */ (tomb);
     // AND THE ALARM ARMED NOW, before anything that can fail, so a step cut
@@ -1107,7 +1121,11 @@ export class Fleet {
   /**
    * WHAT A PURGE STILL OWES, from its tombstone, in order: the rows beside
    * it, then the minter, then the directory; each written down as done when
-   * it is. Whatever is left keeps the alarm armed, every DIRECTORY_RETRY_MS.
+   * it is. Whatever is left keeps the alarm armed: every DIRECTORY_RETRY_MS
+   * while the rows or the directory are owed, and for the minter alone, at
+   * the time its refusals so far have earned (minterRetryIn). The directory
+   * is told how often the minter refused, so the operator's list shows a
+   * deleted fleet whose GitHub access is not yet gone (#reportOwed).
    *
    * A FAREWELL THAT ARRIVES LATE is not carried to any box: every socket was
    * closed at the purge, and a deleted fleet answers no box's dial. A box
@@ -1117,34 +1135,71 @@ export class Fleet {
   async #finishPurge() {
     const tomb = /** @type {any} */ (this.tenant);
     if (!tomb || tomb.status !== 'deleted') return;
-    if (tomb.emptied === false) {
-      await this.#emptyBesideTomb();
+    if (tomb.emptied === false && (await this.#emptyBesideTomb())) {
       tomb.emptied = true;
       await this.state.storage.put(TENANT_SELF, tomb);
     }
-    if (tomb.minterTold === false && (await this.#tellMinterForgotten()).told) {
-      tomb.minterTold = true;
+    if (tomb.minterTold === false && Date.now() >= (Number(tomb.minterNextAt) || 0)) {
+      if ((await this.#tellMinterForgotten()).told) {
+        tomb.minterTold = true;
+        tomb.minterNextAt = null;
+      } else {
+        tomb.minterTries = (Number(tomb.minterTries) || 0) + 1;
+        tomb.minterNextAt = Date.now() + minterRetryIn(tomb.minterTries);
+      }
       await this.state.storage.put(TENANT_SELF, tomb);
     }
     await this.#tellDirectoryDeleted();
-    if (tomb.minterTold === false || !tomb.directoryTold) await this.state.storage.setAlarm(Date.now() + DIRECTORY_RETRY_MS);
+    await this.#reportOwed();
+    const soon = Date.now() + DIRECTORY_RETRY_MS;
+    if (tomb.emptied === false || !tomb.directoryTold) await this.state.storage.setAlarm(soon);
+    else if (tomb.minterTold === false) await this.state.storage.setAlarm(Number(tomb.minterNextAt) || soon);
     else await this.state.storage.deleteAlarm?.();
   }
 
-  /** Every row but the tombstone, in pages, so the tombstone is never gone. */
+  /**
+   * What the operator's list shows of a deleted fleet still owed by the
+   * minter: how many times it refused, since when and when it is asked
+   * again; null once it confirmed. Said to the directory each time it
+   * changes, best effort: the alarm says it again on the next try.
+   */
+  async #reportOwed() {
+    const tomb = /** @type {any} */ (this.tenant);
+    if (!tomb || tomb.status !== 'deleted' || !tenantMode(this.env) || !this.env.TENANTS) return;
+    const owed = tomb.minterTold === false ? { tries: Number(tomb.minterTries) || 0, since: tomb.deletedAt, next: tomb.minterNextAt ?? null } : null;
+    if (JSON.stringify(owed) === JSON.stringify(tomb.owedSaid ?? null)) return;
+    try {
+      const r = /** @type {any} */ (await askDirectory(this.env, 'seen', { slug: tomb.slug, tomb: true, hosts: 0, devices: 0, minterOwed: owed }));
+      if (r?.ok !== true) return;
+      tomb.owedSaid = owed;
+      await this.state.storage.put(TENANT_SELF, tomb);
+    } catch (e) {
+      console.warn(`fleet: could not tell the directory what the minter still owes: ${/** @type {any} */ (e)?.message || e}`);
+    }
+  }
+
+  /**
+   * Every row but the tombstone, in pages, so the tombstone is never gone.
+   * True only when nothing but the tombstone is left: a page that did not
+   * go leaves the emptying owed, and the alarm tries it again.
+   *
+   * @returns {Promise<boolean>}
+   */
   async #emptyBesideTomb() {
     const storage = /** @type {any} */ (this.state.storage);
     if (!storage.list || !storage.delete) {
       await storage.deleteAll?.();
       await storage.put(TENANT_SELF, this.tenant);
-      return;
+      return true;
     }
     /** @type {string|null} */
     let last = null;
     for (;;) {
       const keys = [...(await storage.list({ limit: 512 })).keys()].filter((k) => k !== TENANT_SELF);
-      // A page that did not go is not asked for again for ever.
-      if (!keys.length || keys[0] === last) break;
+      if (!keys.length) return true;
+      // A page that did not go is not asked for again for ever, and is not
+      // called emptied either.
+      if (keys[0] === last) return false;
       last = keys[0];
       for (let i = 0; i < keys.length; i += 128) await storage.delete(keys.slice(i, i + 128));
     }

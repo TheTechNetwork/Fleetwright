@@ -90,6 +90,10 @@ function standing(seen) {
   return {
     deleting: purgeAt ? { purgeAt, confirmedBy: addresses(seen.deleting.confirmedBy) } : null,
     deletionRequested: asked ? { at: asked } : null,
+    // A DELETED FLEET THE MINTER HAS NOT FORGOTTEN: how many times it
+    // refused, since when, and when it is asked again (fleet-do.js
+    // #finishPurge). Null once it confirmed, and for every other fleet.
+    minterOwed: count(seen?.minterOwed?.since) ? { tries: count(seen.minterOwed.tries) ?? 0, since: count(seen.minterOwed.since), next: count(seen.minterOwed.next) } : null,
     owners: Array.isArray(seen?.owners)
       ? seen.owners.map(String).filter((/** @type {string} */ o) => /^[a-z0-9](?:-?[a-z0-9]){0,38}$/.test(o)).slice(0, MAX_REPORTED)
       : null,
@@ -246,7 +250,10 @@ export class Tenants {
    */
   async seen(slug, seen) {
     if (!(await this.get(slug))) return { ok: false, code: 'unknown', text: `There is no fleet "${slug}".` };
-    await this.state.storage.put(SEEN + slug, { at: Date.now(), hosts: count(seen?.hosts), devices: count(seen?.devices), ...standing(seen) });
+    // A TOMBSTONE'S REPORT is not activity: the time it was last heard from
+    // stays the time it last answered anybody.
+    const at = /** @type {any} */ (seen)?.tomb === true ? count((/** @type {any} */ (await this.state.storage.get(SEEN + slug)))?.at) : Date.now();
+    await this.state.storage.put(SEEN + slug, { at, hosts: count(seen?.hosts), devices: count(seen?.devices), ...standing(seen) });
     return { ok: true };
   }
 
