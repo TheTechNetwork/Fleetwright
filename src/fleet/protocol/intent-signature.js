@@ -61,10 +61,10 @@ export const UNSIGNED_VERBS = Object.freeze(['list', 'status', 'health', 'update
  * stops working with its fleet, dialling once a day until its fleet speaks
  * again, which a coordinator could otherwise do to any box on its own word.
  * So it carries the minter's signed word that it was asked to forget the
- * fleet (forget-fleet.js), and a box that pins its admins, enforces
- * signatures, or keeps its minter's key takes it only with that (sidecar.js
- * #forgetFleet); a box that guards none of those takes it as it takes
- * anything. Nothing else the coordinator says alone is on this list: each of
+ * fleet (forget-fleet.js), and a box that pins its admins (or has a pin file
+ * it cannot read, which counts as pinning), enforces signatures, or keeps
+ * its minter's key takes it only with that (sidecar.js #forgetFleet); a box
+ * that guards none of those takes it as it takes anything. Nothing else the coordinator says alone is on this list: each of
  * those waits for the delegations and signed sign-ins phase 3 describes, and
  * an enforcing box refuses it until then.
  */

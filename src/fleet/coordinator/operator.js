@@ -26,13 +26,21 @@ export const OPERATOR_HEADER = 'x-fleetwright-operator';
 export const OPAUDIT_PREFIX = 'opaudit:';
 
 /**
- * THE ROWS THAT ARE KEPT, under a prefix of their own: a grant, a revoke, an
- * expiry, and anything the operator changed or asked to change. These leave
- * only by age; the count that flushes the oldest rows counts reads and
+ * THE OPERATOR'S ROWS THAT ARE KEPT, under a prefix of their own: whatever
+ * the operator changed. These leave by age, or past MAX_OPAUDIT_KEPT of
+ * them; the count that flushes the oldest plain rows counts reads and
  * refusals alone, so an operator reading a fleet as fast as it answers
  * pushes out nothing an admin would look for.
  */
 export const OPAUDIT_KEPT_PREFIX = 'opauditk:';
+
+/**
+ * WHAT AN ADMIN OR THE CLOCK DID, a grant, a revoke, an expiry, under a
+ * prefix and a cap of their own (MAX_OPAUDIT_ADMIN). No operator writes one,
+ * so no run of operator actions, however long, pushes out the row that
+ * says who let the operator in (third server review, the kept record).
+ */
+export const OPAUDIT_ADMIN_PREFIX = 'opauditg:';
 
 /** What an admin or the clock did: kept whatever it said, since no operator can make one. */
 const ADMIN_ROUTES = new Set(['grant', 'revoke', 'expired']);
@@ -52,19 +60,50 @@ const EFFECTS = new Set(['ok', 'named', 'invited', 'not_invited', 'done', 'sched
 export const UNROUTED = 'unknown';
 
 /**
- * Is this row one that stays until it is old, or until MAX_OPAUDIT_KEPT
- * newer ones push it out? What an admin's grant or the clock wrote, and
- * whatever the operator did that took effect: a Look-and-fix route answered
- * ok, or one of the operator's own actions on the fleet that changed it.
+ * Which of the three a row is. `admin`: what an admin's grant or revoke or
+ * the clock wrote, kept under OPAUDIT_ADMIN_PREFIX; a grant refused as
+ * malformed changed nothing and is `plain`. `kept`: whatever the operator
+ * did that took effect, a Look-and-fix route answered ok or one of the
+ * operator's own actions on the fleet that changed it. `plain`: every read
+ * and every refusal.
+ *
+ * @param {{ route: string, result?: string }} row
+ * @returns {'admin'|'kept'|'plain'}
+ */
+export function auditKind(row) {
+  if (ADMIN_ROUTES.has(row.route)) return String(row.result).startsWith('bad_grant') ? 'plain' : 'admin';
+  if (!EFFECTS.has(String(row.result))) return 'plain';
+  if (OPS_ROUTES.has(row.route)) return 'kept';
+  const routed = /** @type {string} */ (row.route).split(' ');
+  return routed.length === 2 && OPERATOR_ROUTES.fix.includes(row.route) && routed[0] !== 'GET' ? 'kept' : 'plain';
+}
+
+/**
+ * Is this row one that stays until it is old, or until its cap? Anything
+ * but a read or a refusal (auditKind).
  *
  * @param {{ route: string, result?: string }} row
  */
 export function auditKept(row) {
-  if (ADMIN_ROUTES.has(row.route)) return true;
-  if (!EFFECTS.has(String(row.result))) return false;
-  if (OPS_ROUTES.has(row.route)) return true;
-  const routed = /** @type {string} */ (row.route).split(' ');
-  return routed.length === 2 && OPERATOR_ROUTES.fix.includes(row.route) && routed[0] !== 'GET';
+  return auditKind(row) !== 'plain';
+}
+
+/**
+ * HOW AN ANSWER TO THE OPERATOR ENDED, as the record writes it: `ok` only
+ * when it did what was asked. A 200 whose body says `ok: false`, as an
+ * intent's does when the host refused it or is not there, is that refusal's
+ * code, and so is a host's own reply that says it did not; written as `ok`,
+ * a refused intent was a kept row, and two thousand of them pushed out
+ * everything before them (third server review).
+ *
+ * @param {number} status the HTTP status @param {any} said the parsed body, or null
+ */
+export function auditResult(status, said) {
+  const code = (/** @type {any} */ e) => (typeof e?.code === 'string' && e.code ? e.code : null);
+  if (!(status >= 200 && status < 300)) return code(said?.error) ?? String(status);
+  if (said?.ok === false) return code(said?.error) ?? 'refused';
+  if (said?.reply && typeof said.reply === 'object' && said.reply.ok === false) return code(said.reply.error) ?? 'refused';
+  return 'ok';
 }
 
 /** Rows for the same read or refusal within this long are one row, with a count. */
@@ -89,6 +128,13 @@ export const MAX_OPAUDIT_ROWS = 5_000;
  */
 export const MAX_OPAUDIT_KEPT = 2_000;
 
+/**
+ * THE MOST ADMIN ROWS, grants, revokes and expiries, oldest out first. A
+ * grant is made by hand on a phone, so this is years of them; the bound is
+ * there so storage still has one.
+ */
+export const MAX_OPAUDIT_ADMIN = 1_000;
+
 /** How long a row is kept: 400 days (CONTRACT-T §4.4). */
 export const OPAUDIT_RETENTION_MS = 400 * 24 * 3600_000;
 
@@ -109,14 +155,18 @@ export function operatorsFrom(raw) {
     .filter((a) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(a));
 }
 
+/** The prefix each kind of row is written under (auditKind). */
+export const AUDIT_PREFIXES = Object.freeze({ plain: OPAUDIT_PREFIX, kept: OPAUDIT_KEPT_PREFIX, admin: OPAUDIT_ADMIN_PREFIX });
+
 /**
  * The row key for the `seq`th thing, zero-padded so the rows list oldest first,
- * under the kept prefix when it is one that stays (auditKept).
+ * under its kind's prefix (auditKind); `true` is the operator's kept rows.
  *
- * @param {number} seq @param {boolean} [kept]
+ * @param {number} seq @param {boolean|'admin'|'kept'|'plain'} [kind]
  */
-export function auditKey(seq, kept = false) {
-  return `${kept ? OPAUDIT_KEPT_PREFIX : OPAUDIT_PREFIX}${String(seq).padStart(10, '0')}`;
+export function auditKey(seq, kind = false) {
+  const k = kind === true ? 'kept' : kind === false ? 'plain' : kind;
+  return `${AUDIT_PREFIXES[k]}${String(seq).padStart(10, '0')}`;
 }
 
 /**
