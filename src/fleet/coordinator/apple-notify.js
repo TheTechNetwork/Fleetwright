@@ -52,17 +52,19 @@ export function isAppleAuthHost(request, _env, mode) {
 
 /**
  * The verified withdrawal a header carries, or null for one in no shape the
- * front door writes.
+ * front door writes: Apple's user id, and the address where Apple sent one,
+ * which for a withdrawal it does not (verifyAppleNotification).
  *
- * @param {string|null} raw @returns {{ email: string, type: string }|null}
+ * @param {string|null} raw @returns {{ sub: string|null, email: string|null, type: string }|null}
  */
 export function readWithdrawal(raw) {
   if (!raw) return null;
   try {
     const o = JSON.parse(raw);
-    const email = typeof o?.email === 'string' ? o.email.trim().toLowerCase() : '';
+    const email = typeof o?.email === 'string' && o.email.includes('@') ? o.email.trim().toLowerCase() : null;
+    const sub = typeof o?.sub === 'string' && o.sub ? o.sub : null;
     const type = typeof o?.type === 'string' ? o.type : '';
-    return email.includes('@') && type ? { email, type } : null;
+    return (email || sub) && type ? { sub, email, type } : null;
   } catch {
     return null;
   }
@@ -93,14 +95,18 @@ export function readWithdrawal(raw) {
  * ONCE: `seen` asks whether a notification's `jti` was acted on already,
  * and `spend` writes it down once every fleet took it. One sent again is
  * answered 200 and acts on nobody; one a fleet did not take is not spent,
- * so it is acted on if it comes again.
+ * so it is acted on if it comes again. A fleet that knows nobody by that
+ * Apple id still took it, answering 200, so a notification nobody matched is
+ * spent too: sent again it would match nobody again, since an id is only
+ * written down when its person signs in, and a person who signs in after
+ * withdrawing has consented afresh.
  *
  * @template F
  * @param {unknown} payload  the `payload` field Apple posted
  * @param {{
  *   audiences: string[],
  *   fleets: () => Promise<F[]>,
- *   tell: (fleet: F, withdrawal: { email: string, type: string }) => Promise<boolean>,
+ *   tell: (fleet: F, withdrawal: { sub: string|null, email: string|null, type: string }) => Promise<boolean>,
  *   name?: (fleet: F) => string,
  *   seen?: (jti: string) => Promise<boolean>,
  *   spend?: (jti: string, untilMs: number) => Promise<void>,
@@ -108,7 +114,7 @@ export function readWithdrawal(raw) {
  * @returns {Promise<{ status: 200|401|502, failed: string[], again?: boolean }>}
  */
 export async function fanOutAppleNotification(payload, { audiences, fleets, tell, name = (f) => String(f), seen, spend }) {
-  /** @type {{ type: string, email: string|null, jti: string|null, iat: number }} */
+  /** @type {{ type: string, email: string|null, sub: string|null, jti: string|null, iat: number }} */
   let note;
   try {
     note = await verifyAppleNotification(String(payload || ''), { audiences });
@@ -117,8 +123,14 @@ export async function fanOutAppleNotification(payload, { audiences, fleets, tell
   }
   // Housekeeping Apple tells us about, an email relay switched off or on, is
   // not a withdrawal and changes nobody's sign-in anywhere.
-  if (!isWithdrawal(note.type) || !note.email) return { status: 200, failed: [] };
-  const withdrawal = { email: note.email, type: note.type };
+  //
+  // BY APPLE'S USER ID. A withdrawal names the person by `sub` alone, with
+  // no email (Apple, "Processing changes for Sign in with Apple accounts"):
+  // each fleet finds who that is from the credentials Apple sign-ins bought
+  // there (core.js withdrawnAtApple). An address goes along only where Apple
+  // sent one.
+  if (!isWithdrawal(note.type) || (!note.sub && !note.email)) return { status: 200, failed: [] };
+  const withdrawal = { sub: note.sub, email: note.email, type: note.type };
   if (note.jti && seen && (await seen(note.jti))) return { status: 200, failed: [], again: true };
   const all = await fleets();
   const told = await Promise.allSettled(all.map(async (f) => {

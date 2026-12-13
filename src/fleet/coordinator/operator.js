@@ -129,6 +129,15 @@ export const MAX_OPAUDIT_ROWS = 5_000;
 export const MAX_OPAUDIT_KEPT = 2_000;
 
 /**
+ * NO KEPT ROW OF THE OPERATOR'S GOES YOUNGER THAN THIS, whatever the count.
+ * At MAX_OPAUDIT_KEPT with the oldest still younger, the operator is refused
+ * any change, 429 `record_full`, rather than a change pushing out the
+ * record of an earlier one: otherwise an operator making changes as fast as
+ * the limit allows rewrote its own record in about half an hour.
+ */
+export const OPAUDIT_KEPT_MIN_AGE_MS = 30 * 24 * 3600_000;
+
+/**
  * THE MOST ADMIN ROWS, grants, revokes and expiries, oldest out first. A
  * grant is made by hand on a phone, so this is years of them; the bound is
  * there so storage still has one.
@@ -436,6 +445,7 @@ export const OPERATOR_TEXT = Object.freeze({
   noOperator: 'This fleet runs on a coordinator of its own, so it has no operator.',
   verb: 'At Look and fix the operator may stop a session, or check, update, upgrade or reboot a machine, and nothing else.',
   tooMany: 'The operator has asked this fleet more than it answers in a minute. Wait a minute.',
+  recordFull: 'This fleet\'s record of operator changes is full of changes made in the last thirty days, so it takes no more until the oldest is thirty days old.',
   // NOT LISTED YET, which is what it nearly always is: a phone's key is
   // listed when that phone signs in to GitHub under Runners, and the app's
   // own sentence for that is the one said here (second server review, item 8).

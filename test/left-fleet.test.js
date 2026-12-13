@@ -319,6 +319,9 @@ test('enrolling in another fleet forgets the last one\'s pin and any move, and s
   assert.equal(joiningAnother({ dir: moving, origin: 'https://fleet.thetech.network', assignedBy: 'https://fleet.thetech.network' }), false, 'a box mid-move enrolled at its old address was called another fleet');
   assert.equal(joiningAnother({ dir: moving, origin: 'https://yumi.fltwrt.com', assignedBy: 'https://fleet.thetech.network' }), false);
   assert.equal(joiningAnother({ dir: moving, origin: 'https://koji.fltwrt.com', assignedBy: 'https://fleet.thetech.network' }), true);
+  // CONFIRMED, the old address is still the same fleet's alias: enrolled
+  // there again, its pin and move stay.
+  assert.equal(joiningAnother({ dir: moved, origin: 'https://fleet.thetech.network', assignedBy: 'https://fleet.thetech.network' }), false, 'a box enrolled again at its fleet\'s old address after a confirmed move was called another fleet');
 
   const dir = pinned(true);
   await enrol({ origin: 'https://koji.fltwrt.com', code: '123456', hostId: 'pi', publicJwk: keys.publicJwk, fetchImpl: ok, stateDir: dir, joining: true });
