@@ -138,6 +138,9 @@ struct FleetApp: View {
         // from this and nothing else, so a member never meets a control that
         // only answers "needs an admin credential".
         .task(id: settings.credential) { await settings.refreshAdmin() }
+        // WHETHER THE FLEET MOVED TO AN ADDRESS OF ITS OWN, and following it
+        // when every check holds (Moving.follow). Nothing happens otherwise.
+        .task(id: settings.credential) { await Moving.follow(settings: settings) }
     }
 }
 
