@@ -46,7 +46,7 @@ import { moveShape } from '../../src/fleet/protocol/relocate.js';
 import { authRoute, pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
 import { APPLE_WITHDRAWAL_HEADER, APPLE_WITHDRAWAL_PATH, readWithdrawal } from '../../src/fleet/coordinator/apple-notify.js';
 import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
-import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_ADMIN_PREFIX, AUDIT_PREFIXES, OPAUDIT_SWEEP, OPAUDIT_COLLAPSE_MS, OPAUDIT_RETENTION_MS, OPERATOR_PER_MINUTE, MAX_GRANT_NONCES, MAX_OPAUDIT_KEPT, MAX_OPAUDIT_ADMIN, UNROUTED, auditKey, auditKind, auditResult, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, operatorEvents, operatorTasks, operatorApprovals, operatorMembers, operatorInvites, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
+import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_ADMIN_PREFIX, AUDIT_PREFIXES, OPAUDIT_SWEEP, OPAUDIT_COLLAPSE_MS, OPAUDIT_RETENTION_MS, OPERATOR_PER_MINUTE, MAX_GRANT_NONCES, MAX_OPAUDIT_KEPT, MAX_OPAUDIT_ADMIN, OPAUDIT_KEPT_MIN_AGE_MS, UNROUTED, auditKey, auditKind, auditResult, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, operatorEvents, operatorTasks, operatorApprovals, operatorMembers, operatorInvites, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
 import { checkGrant } from '../../src/fleet/protocol/operator-grant.js';
 import { askDirectory } from './tenants-do.js';
 import { exportRows, TENANT_SELF } from '../../src/fleet/coordinator/tenant-export.js';
@@ -984,12 +984,14 @@ export class Fleet {
   /**
    * A person who withdrew consent at Apple, or deleted their Apple account,
    * signed out of this fleet: every credential of theirs revoked, their
-   * devices with them, and the boxes they hold told.
+   * devices with them, and the boxes they hold told. Found by the Apple user
+   * id their sign-ins were bought with (core.js withdrawnAtApple), since
+   * Apple's notification carries that and no address.
    *
-   * @param {string} email @param {string} type
+   * @param {{ sub?: string|null, email?: string|null }} who @param {string} type
    */
-  async #appleWithdrawn(email, type) {
-    const r = this.core.revokePerson(email, `withdrew consent at Apple (${type})`);
+  async #appleWithdrawn(who, type) {
+    const r = this.core.withdrawnAtApple(who, type);
     if (r.revoked) {
       await this.#saveClients();
       await this.#saveDevices();
@@ -1182,14 +1184,16 @@ export class Fleet {
   /**
    * What the operator's list shows of a deleted fleet still owed by the
    * minter: how many times it refused, since when and when it is asked
-   * again; null once it confirmed. Said to the directory each time it
-   * changes, best effort: the alarm says it again on the next try.
+   * again; `false` once it confirmed, said as plainly, so the list can tell
+   * "the minter forgot it" from "nothing said yet" (null). Said to the
+   * directory each time it changes, best effort: the alarm says it again on
+   * the next try.
    */
   async #reportOwed() {
     const tomb = /** @type {any} */ (this.tenant);
     if (!tomb || tomb.status !== 'deleted' || !tenantMode(this.env) || !this.env.TENANTS) return;
-    const owed = tomb.minterTold === false ? { tries: Number(tomb.minterTries) || 0, since: tomb.deletedAt, next: tomb.minterNextAt ?? null } : null;
-    if (JSON.stringify(owed) === JSON.stringify(tomb.owedSaid ?? null)) return;
+    const owed = tomb.minterTold === false ? { tries: Number(tomb.minterTries) || 0, since: tomb.deletedAt, next: tomb.minterNextAt ?? null } : false;
+    if (tomb.owedSaid !== undefined && JSON.stringify(owed) === JSON.stringify(tomb.owedSaid)) return;
     try {
       const r = /** @type {any} */ (await askDirectory(this.env, 'seen', { slug: tomb.slug, tomb: true, hosts: 0, devices: 0, minterOwed: owed }));
       if (r?.ok !== true) return;
@@ -1302,6 +1306,9 @@ export class Fleet {
     if (!grant) return refuse(403, 'operator_access_off', OPERATOR_TEXT.off);
     if (!routed) return refuse(403, 'not_for_operator', OPERATOR_TEXT.never);
     if (routed.level === 'fix' && grant.level !== 'fix') return refuse(403, 'operator_access_level', OPERATOR_TEXT.level);
+    // A CHANGE NEEDS ROOM IN THE RECORD, never made by pushing out an earlier
+    // one (#keptRecordFull).
+    if (routed.level === 'fix' && request.method !== 'GET' && (await this.#keptRecordFull(now))) return refuse(429, 'record_full', OPERATOR_TEXT.recordFull);
     // THE FIRST REQUEST IN A GRANT is told to the admins, as the grant was.
     if (grant.usedAt === null) {
       grant.usedAt = now;
@@ -1313,7 +1320,7 @@ export class Fleet {
     /** @type {any} */
     const said = await res.clone().json().catch(() => null);
     const target = routed.params.hostId ?? routed.params.id ?? (typeof said?.target === 'string' ? said.target : null);
-    await this.#audit({ operator: email, route: routed.route, target, result: auditResult(res.status, said), level: grant.level });
+    await this.#audit({ operator: email, route: routed.route, target, result: auditResult(res.status, said), level: grant.level, verb: typeof said?.verb === 'string' ? said.verb : null });
     return res;
   }
 
@@ -1380,8 +1387,17 @@ export class Fleet {
           actor: operatorActor(email),
           requester: as,
           preferHost: typeof body?.host === 'string' ? body.host : undefined,
+          reportHost: true,
         });
-        return json({ ...reply, target: typeof body?.host === 'string' ? body.host : (reply?.hostId ?? null) });
+        // THE HOST THAT ACTED, from the reply, never the one asked for: a
+        // session's verbs go to wherever it runs whatever host was named
+        // (scheduler.js, PINNED), and a row naming a host nothing touched is
+        // a record of something that did not happen. With the verb, so a
+        // reboot and an update are two rows, never one counted twice.
+        const acted = typeof reply?.hostId === 'string' ? reply.hostId
+          : Array.isArray(reply?.hosts) ? reply.hosts.map((/** @type {any} */ h) => String(h?.hostId ?? '')).filter(Boolean).join(', ').slice(0, 200) || null
+            : null;
+        return json({ ...reply, verb, target: acted });
       }
       case 'DELETE /api/hosts/{hostId}': {
         const hostId = routed.params.hostId;
@@ -1444,7 +1460,7 @@ export class Fleet {
     return {
       ok: true,
       rows: rows.slice(0, limit).map((r) => ({
-        seq: r.seq, at: r.at, operator: r.operator ?? null, level: r.level ?? null, route: r.route, target: r.target ?? null, result: r.result,
+        seq: r.seq, at: r.at, operator: r.operator ?? null, level: r.level ?? null, route: r.route, ...(r.verb ? { verb: r.verb } : {}), target: r.target ?? null, result: r.result,
         ...(Number(r.count) > 1 ? { count: Number(r.count), lastAt: r.lastAt ?? null } : {}),
       })),
       more: rows.length > limit,
@@ -1652,6 +1668,10 @@ export class Fleet {
     if (this.#operatorOver(Date.now())) {
       await this.#audit({ operator: operator.email, route: OPS_ACTIONS[route] ?? UNROUTED, target: null, result: 'too_many' });
       return json({ ok: false, error: { code: 'too_many' }, text: OPERATOR_TEXT.tooMany }, 429);
+    }
+    if (OPS_ACTIONS[route] && (await this.#keptRecordFull(Date.now()))) {
+      await this.#audit({ operator: operator.email, route: OPS_ACTIONS[route], target: null, result: 'record_full' });
+      return json({ ok: false, error: { code: 'record_full' }, text: OPERATOR_TEXT.recordFull }, 429);
     }
     if (route === 'POST /ops/init') return this.#opsInit(operator.email);
     if (route === 'POST /ops/status') return this.#opsStatus(operator.email, await readJson(request));
@@ -1958,6 +1978,21 @@ export class Fleet {
   }
 
   /**
+   * IS THERE NO ROOM FOR ANOTHER CHANGE? At MAX_OPAUDIT_KEPT of the
+   * operator's kept rows, with the oldest younger than
+   * OPAUDIT_KEPT_MIN_AGE_MS, the next change would have to push out the
+   * record of an earlier one, so it is refused instead.
+   *
+   * @param {number} now
+   */
+  async #keptRecordFull(now) {
+    if (!this.state.storage.list) return false;
+    if ((Number(await this.state.storage.get('opauditKeptN')) || 0) < MAX_OPAUDIT_KEPT) return false;
+    const [first] = [...(await this.state.storage.list({ prefix: OPAUDIT_KEPT_PREFIX, limit: 1 }))];
+    return Boolean(first) && Number(/** @type {any} */ (first[1])?.at) > now - OPAUDIT_KEPT_MIN_AGE_MS;
+  }
+
+  /**
    * One row of this fleet's record of what the operator did to it
    * (CONTRACT-T §4.4): when, who, the route, what it was about and how it
    * ended. Append-only: nothing here rewrites a row, and the oldest go only
@@ -1967,9 +2002,9 @@ export class Fleet {
    * revoke) and on an expiry, and `level` is the grant's on every operator
    * request made under one.
    *
-   * @param {{ operator: string|null, route: string, target: string|null, result: string, level?: 'look'|'fix'|null }} row
+   * @param {{ operator: string|null, route: string, target: string|null, result: string, level?: 'look'|'fix'|null, verb?: string|null }} row
    */
-  async #audit({ operator, route, target, result, level = null }) {
+  async #audit({ operator, route, target, result, level = null, verb = null }) {
     const now = Date.now();
     const kind = auditKind({ route, result });
     // THE SAME THING AGAIN within a minute is the row already written,
@@ -1977,7 +2012,7 @@ export class Fleet {
     // a minute per route, not one per request, and so does an operator
     // making the same change over and over. What an admin or the clock did
     // is never folded into another.
-    const same = `${operator}\n${route}\n${target}\n${result}\n${level}`;
+    const same = `${operator}\n${route}\n${verb}\n${target}\n${result}\n${level}`;
     const last = this.auditLast.get(same);
     if (kind !== 'admin' && last && now - last.at < OPAUDIT_COLLAPSE_MS) {
       /** @type {any} */
@@ -1989,7 +2024,7 @@ export class Fleet {
     }
     const seq = (Number(await this.state.storage.get('opauditSeq')) || 0) + 1;
     const key = auditKey(seq, kind);
-    await this.state.storage.put(key, { seq, at: now, operator, level, route, target, result });
+    await this.state.storage.put(key, { seq, at: now, operator, level, route, ...(verb ? { verb } : {}), target, result });
     await this.state.storage.put('opauditSeq', seq);
     if (kind !== 'admin') {
       this.auditLast.set(same, { key, at: now });
@@ -2013,7 +2048,11 @@ export class Fleet {
     const counter = kind === 'admin' ? 'opauditAdminN' : 'opauditKeptN';
     let count = (Number(await this.state.storage.get(counter)) || 0) + 1;
     const over = Math.max(0, count - (kind === 'admin' ? MAX_OPAUDIT_ADMIN : MAX_OPAUDIT_KEPT));
-    const gone = oldest.filter(([, row], i) => i < over || !(Number(/** @type {any} */ (row)?.at) > now - OPAUDIT_RETENTION_MS)).map(([k]) => k);
+    // THE OPERATOR'S OWN go past the count only once they are a month old
+    // (OPAUDIT_KEPT_MIN_AGE_MS): before that the operator is refused a
+    // change instead (#keptRecordFull), so no change pushes out another.
+    const old = (/** @type {any} */ row) => kind !== 'kept' || !(Number(row?.at) > now - OPAUDIT_KEPT_MIN_AGE_MS);
+    const gone = oldest.filter(([, row], i) => (i < over && old(row)) || !(Number(/** @type {any} */ (row)?.at) > now - OPAUDIT_RETENTION_MS)).map(([k]) => k);
     for (const k of gone) await this.state.storage.delete(k);
     count -= gone.length;
     if (kind === 'admin') await this.state.storage.put('opauditAdminN', count);
@@ -2149,7 +2188,9 @@ export class Fleet {
     if (url.pathname === APPLE_WITHDRAWAL_PATH && request.method === 'POST') {
       const told = readWithdrawal(request.headers.get(APPLE_WITHDRAWAL_HEADER));
       if (!told || !isWithdrawal(told.type)) return json({ ok: false, error: { code: 'not_found' } }, 404);
-      await this.#appleWithdrawn(told.email, told.type);
+      // NOBODY HERE BY THAT ID is still taken: 200, so the fan-out does not
+      // ask again about a person this fleet has never seen.
+      await this.#appleWithdrawn(told, told.type);
       return json({ ok: true });
     }
 
@@ -2524,14 +2565,14 @@ export class Fleet {
       const body = await readJson(request);
       const audiences = split(this.env.FLEETWRIGHT_AUTH_AUDIENCES);
       if (!audiences.length) return json({ ok: false, text: 'no audience configured' }, 503);
-      /** @type {{ type: string, email: string|null }} */
+      /** @type {{ type: string, email: string|null, sub: string|null }} */
       let note;
       try {
         note = await verifyAppleNotification(String(body?.payload || ''), { audiences });
       } catch {
         return json({ ok: false, text: 'that notification did not verify' }, 401);
       }
-      if (isWithdrawal(note.type) && note.email) await this.#appleWithdrawn(note.email, note.type);
+      if (isWithdrawal(note.type) && (note.sub || note.email)) await this.#appleWithdrawn(note, note.type);
       return json({ ok: true });
     }
 
