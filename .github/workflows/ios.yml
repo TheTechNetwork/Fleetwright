@@ -339,7 +339,7 @@ jobs:
           TESTS: ${{ needs.changes.outputs.tests }}
           PARITY_TESTS: >-
             EggsTests EngineSignInTests HolderJoinTests IntentSigningTests
-            ManageParityTests PushCryptoTests ReassuranceParityTests SealTests
+            ManageParityTests MoveVerifyTests PushCryptoTests ReassuranceParityTests SealTests
         run: |
           set -euo pipefail
           only=''
