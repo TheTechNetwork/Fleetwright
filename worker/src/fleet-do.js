@@ -200,6 +200,8 @@ export class Fleet {
     // that decides. One row, `mintOwners`.
     /** @type {Record<string, { by: string, at: number }>} */
     this.mintOwners = {};
+    // Whether it has said its FLEETWRIGHT_AUTH_HOST is refused (#adopt).
+    this.saidWhichAuthHost = false;
     const logger = {
       info: (/** @type {any[]} */ ...a) => console.log(...a),
       warn: (/** @type {any[]} */ ...a) => console.warn(...a),
@@ -700,7 +702,14 @@ export class Fleet {
     // holds several fleets (CONTRACT-T §3.6): every provider's redirect is
     // the auth host's, and the state carries this fleet's slug so the auth
     // host knows where to hand the code. Unset, its own callbacks as before.
-    this.core.authRoute = mode ? authRoute({ authHost: this.env.FLEETWRIGHT_AUTH_HOST, slug: tenant.slug }) : null;
+    // Only `auth.<domain>`: any other name is refused (tenants.js,
+    // authHostOf), said once here, and this fleet signs in at its own
+    // address rather than at one nothing answers.
+    this.core.authRoute = mode ? authRoute({ authHost: mode.authHost, domain: mode.domain, slug: tenant.slug }) : null;
+    if (mode?.authRefusal && !this.saidWhichAuthHost) {
+      this.saidWhichAuthHost = true;
+      console.warn(`fleet: ${mode.authRefusal}`);
+    }
     // SAID ONCE, AND PLAINLY, when the copy and the environment disagree:
     // which one this fleet is reading, so an edit that seems to have
     // vanished after tenant mode was switched off or on again has a line in

@@ -20,7 +20,6 @@
 // on its own address and on the legacy one, so nothing breaks while Apple's
 // setting is moved. Single mode is unchanged.
 
-import { hostname } from './auth-host.js';
 import { verifyAppleNotification, isWithdrawal } from './oidc.js';
 
 /** The verified withdrawal, `{ email, type }`, as the front door tells a fleet. */
@@ -34,17 +33,18 @@ export const APPLE_WITHDRAWAL_PATH = '/internal/apple-withdrawal';
 
 /**
  * Is this request the auth host's Apple notification? In tenant mode, on
- * `auth.<domain>` whether or not FLEETWRIGHT_AUTH_HOST is set yet, or on
- * FLEETWRIGHT_AUTH_HOST when it names another name.
+ * `auth.<domain>`, the one name the coordinator answers as the auth host
+ * (tenants.js authHostOf, worker/src/auth-host.js), whether or not
+ * FLEETWRIGHT_AUTH_HOST is set yet.
  *
- * @param {Request} request @param {Record<string, unknown>} env @param {{ domain: string }} mode
+ * @param {Request} request @param {Record<string, unknown>} _env @param {{ domain: string }} mode
  */
-export function isAppleAuthHost(request, env, mode) {
+export function isAppleAuthHost(request, _env, mode) {
   const url = new URL(request.url);
   if (url.pathname !== APPLE_NOTIFICATIONS_PATH) return false;
   let host = url.hostname.toLowerCase();
   if (host.endsWith('.')) host = host.slice(0, -1);
-  return host === `auth.${mode.domain}` || host === hostname(env.FLEETWRIGHT_AUTH_HOST);
+  return host === `auth.${mode.domain}`;
 }
 
 /**

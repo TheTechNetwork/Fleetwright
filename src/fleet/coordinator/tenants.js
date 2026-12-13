@@ -143,7 +143,11 @@ function settingDate(value, name) {
  *   one and the legacy host an alias for it; `retiresAt`, R: from then the
  *   legacy host answers 410 (CONTRACT-T §5, docs/tenancy.md "Moving to
  *   fltwrt.com"). Both null until FLEETWRIGHT_LEGACY_MOVED is set
- * @typedef {{ domain: string, legacy: Legacy|null, refusal: string|null }} TenantMode
+ * @typedef {{ domain: string, legacy: Legacy|null, refusal: string|null, authHost: string|null, authRefusal: string|null }} TenantMode
+ *   `authHost`: `auth.<domain>` when FLEETWRIGHT_AUTH_HOST names it, the one
+ *   name the coordinator answers as the auth host; null otherwise.
+ *   `authRefusal`: why a FLEETWRIGHT_AUTH_HOST that names anything else is
+ *   not used, in words for the log; null when it is unset or right.
  */
 
 /**
@@ -183,21 +187,23 @@ function movingDates(env) {
 export function tenantMode(env) {
   const domain = clean(env.FLEETWRIGHT_TENANT_DOMAIN).replace(/^\.+|\.+$/g, '');
   if (!domain) return null;
+  const auth = authHostOf(env, domain);
   const host = clean(env.FLEETWRIGHT_LEGACY_HOST).replace(/\.+$/, '');
   const slug = clean(env.FLEETWRIGHT_LEGACY_TENANT);
   const object = String(env.FLEETWRIGHT_LEGACY_OBJECT ?? '').trim();
   const given = [host, slug, object].filter(Boolean).length;
-  if (given === 0) return { domain, legacy: null, refusal: null };
+  if (given === 0) return { domain, legacy: null, refusal: null, ...auth };
   if (given < 3) {
     return {
       domain,
       legacy: null,
       refusal: 'FLEETWRIGHT_LEGACY_HOST, FLEETWRIGHT_LEGACY_TENANT and FLEETWRIGHT_LEGACY_OBJECT are set together or not at all.',
+      ...auth,
     };
   }
   const why = slugRefusal(slug);
-  if (why) return { domain, legacy: null, refusal: `FLEETWRIGHT_LEGACY_TENANT cannot name a fleet: ${why}` };
-  return { domain, legacy: { host, slug, object, ...movingDates(env) }, refusal: null };
+  if (why) return { domain, legacy: null, refusal: `FLEETWRIGHT_LEGACY_TENANT cannot name a fleet: ${why}`, ...auth };
+  return { domain, legacy: { host, slug, object, ...movingDates(env) }, refusal: null, ...auth };
 }
 
 /**
@@ -225,6 +231,27 @@ export function legacyMove(mode, now) {
 export function canonicalOf(row, mode, now) {
   const move = legacyMove(mode, now);
   return move && row.slug === mode?.legacy?.slug ? move.to : row.canonicalOrigin;
+}
+
+/**
+ * THE AUTH HOST IS `auth.<domain>` OR NOTHING. The coordinator answers that
+ * one name as the auth host (worker/src/auth-host.js) and the deploy routes
+ * that one name (worker/deploy-hosts.sh), so a setting naming any other
+ * would send every fleet's sign-ins to an address nothing answers. It is
+ * refused rather than followed: every fleet signs in at its own address, as
+ * with it unset, and the reason is there to be logged (fleet-do.js).
+ *
+ * @param {Record<string, unknown>} env @param {string} domain
+ * @returns {{ authHost: string|null, authRefusal: string|null }}
+ */
+function authHostOf(env, domain) {
+  const given = clean(env.FLEETWRIGHT_AUTH_HOST).replace(/^https:\/\//, '').replace(/\.+$/, '');
+  if (!given) return { authHost: null, authRefusal: null };
+  if (given === `auth.${domain}`) return { authHost: given, authRefusal: null };
+  return {
+    authHost: null,
+    authRefusal: `FLEETWRIGHT_AUTH_HOST is ${given}, but the only auth host this coordinator answers is auth.${domain}, so it is not used and every fleet signs in at its own address.`,
+  };
 }
 
 /**

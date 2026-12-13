@@ -39,6 +39,7 @@ import { DELETED_TEXT } from '../../src/fleet/coordinator/lifecycle.js';
 import { answerOps, isOpsHost } from './ops.js';
 import { answerAppleNotification } from './apple.js';
 import { APPLE_WITHDRAWAL_HEADER, isAppleAuthHost } from '../../src/fleet/coordinator/apple-notify.js';
+import { answerAuth, isAuthHost } from './auth-host.js';
 import { RELAY_PAGE_RE } from '../../src/fleet/relay/registrar.js';
 
 // THE DURABLE OBJECT REPORTS TOO, and it is where the interesting failures
@@ -835,11 +836,18 @@ const guarded = {
       const mode = tenantMode(env);
       if (mode && !mode.refusal && isOpsHost(request, mode)) return await answerOps(request, env);
       // APPLE'S ONE NOTIFICATION ADDRESS, on the auth host, for every fleet
-      // (apple-notify.js): no fleet's own, so before any is looked up. The
-      // coordinator serves the auth host itself, through its wildcard. If
-      // the relay is ever turned on, its auth.<domain>/* route takes the
-      // host, and /apple/* then needs a more specific coordinator route.
+      // (apple-notify.js): no fleet's own, so before any is looked up, and
+      // FIRST on the auth host, before its forwarding and its 404s
+      // (auth-host.js). The coordinator serves the auth host itself, through
+      // its wildcard. If the relay is ever turned on, its auth.<domain>/*
+      // route takes the host, and /apple/* then needs a more specific
+      // coordinator route.
       if (mode && !mode.refusal && isAppleAuthHost(request, env, mode)) return await answerAppleNotification(request, env);
+      // AND THE AUTH HOST, which is no fleet either: every provider's one
+      // callback address and Google's one origin, forwarded to the fleet the
+      // state names (auth-host.js). Answered by the relay's Worker instead
+      // when that is deployed, on its more specific route.
+      if (mode && !mode.refusal && isAuthHost(request, mode)) return await answerAuth(request, env);
       // WHICH FLEET, decided here and nowhere below, before any route runs,
       // so no route can answer for a fleet it was not asked about or build a
       // rate-limit key without one (limit-key.js). One fleet in single mode;

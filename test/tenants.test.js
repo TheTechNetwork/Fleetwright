@@ -170,7 +170,10 @@ test('an address that names no fleet reaches no object, and is told the same 404
   let n = 0;
   /** @type {Set<string>} */
   const bodies = new Set();
-  for (const host of ['auth.fltwrt.com', 'nobody.fltwrt.com', 'a.b.fltwrt.com', 'fltwrt.com', 'x.workers.dev', 'yumi.fltwrt.com:8443']) {
+  // Not `auth.`: that is the auth host, answered without a fleet in words of
+  // its own (worker/src/auth-host.js, test/auth-host.test.js). Nor `gone.`,
+  // a deleted fleet, which says so above.
+  for (const host of ['nobody.fltwrt.com', 'a.b.fltwrt.com', 'fltwrt.com', 'x.workers.dev', 'yumi.fltwrt.com:8443']) {
     const res = await send(host, '/healthz', env, { 'cf-connecting-ip': `192.0.2.${++n}` });
     assert.equal(res.status, 404, host);
     assert.equal(res.headers.get('cache-control'), 'no-store', host);
