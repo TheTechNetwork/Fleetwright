@@ -14,8 +14,13 @@
 // `auth.<domain>/*`, which is more specific than the wildcard and wins
 // (worker/deploy-hosts.sh), and it serves this same module. What differs is
 // only what each Worker can know: the coordinator holds the directory and
-// passes a fleet only when it exists and is active (`known`); the relay holds
-// none and passes every well-formed name, and the fleet's object decides.
+// passes a fleet only when it exists and is active, and at the canonical
+// origin its row names (`known`), which is the legacy fleet's own address
+// until it moves; the relay holds none, passes every well-formed name to
+// `<slug>.<domain>`, and the fleet's object decides. So the relay, if it is
+// ever turned on before the legacy fleet moves, sends that fleet's browser
+// finishes to an address that holds none of its people's credentials, and
+// would need the directory's answer first.
 //
 // DORMANT WITHOUT A DOMAIN. The relay is told the tenant domain
 // (FLEETWRIGHT_TENANT_DOMAIN) only when the deploy routes `auth.<domain>` to
@@ -47,13 +52,15 @@ const AUTH_CODE_RE = /^[A-Za-z0-9._-]{8,256}$/;
 const NO_FLEET = 'This sign-in does not say which fleet it is for, so it was not passed on. Start again from the app.';
 
 /**
- * Whether a fleet of this name is one to send a person to: `true`, `false`
- * (the same refusal as a state that names no fleet), or the answer to give
- * instead, such as a coordinator's "too many lookups".
+ * Whether a fleet of this name is one to send a person to, and where:
+ * `true` for its address under the tenant domain, a string for the one
+ * canonical origin its own directory row names (the legacy fleet's, until it
+ * moves), `false` for the same refusal as a state that names no fleet, or
+ * the answer to give instead, such as a coordinator's "too many lookups".
  *
  * @callback KnownFleet
  * @param {string} slug  one label that passed the fleet-name rules
- * @returns {Promise<boolean|Response>}
+ * @returns {Promise<boolean|string|Response>}
  */
 
 /** The relay's: it holds no directory, so every well-formed name is passed on and the fleet's object decides. */
@@ -88,14 +95,16 @@ export async function answerAuthHost(request, env, { known = ANY_FLEET, here = '
   // to their fleet, which says nothing was connected, in its own words.
   const code = url.searchParams.get('code');
   if (code !== null && !AUTH_CODE_RE.test(code)) return page(400, NO_FLEET);
-  const target = fleetCallback({ path: url.pathname, state, code, domain });
-  if (!target) return page(400, NO_FLEET);
+  if (!fleetCallback({ path: url.pathname, state, code, domain })) return page(400, NO_FLEET);
   // A NAME THE DIRECTORY HOLDS, where there is one: a well-formed slug of no
   // fleet, or of one suspended or deleted, is the same refusal, and the
-  // person is sent nowhere.
+  // person is sent nowhere. And sent to the address the row names, checked
+  // again as the fleet's own address is (fleetCallback).
   const asked = await known(/** @type {{ slug: string }} */ (routeOf(state)).slug);
   if (asked instanceof Response) return asked;
   if (!asked) return page(400, NO_FLEET);
+  const target = fleetCallback({ path: url.pathname, state, code, domain, origin: typeof asked === 'string' ? asked : null });
+  if (!target) return page(400, NO_FLEET);
   return new Response(null, {
     status: 302,
     headers: {

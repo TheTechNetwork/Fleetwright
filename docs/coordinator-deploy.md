@@ -642,7 +642,7 @@ Three more are read only in tenant mode:
 | Setting | Kind | What it does |
 |---|---|---|
 | `FLEETWRIGHT_OPERATORS` | secret, whole addresses | who may sign in on `ops.<domain>` to list the fleets and name a recovery admin for one. Unset is nobody. Not synced by CI: `npx wrangler secret put FLEETWRIGHT_OPERATORS` |
-| `FLEETWRIGHT_AUTH_HOST` | `[vars]` | the one host every fleet's GitHub, Cloudflare and browser sign-ins come back through, `auth.<domain>`. Unset, each fleet uses its own callbacks. Ours is `auth.fltwrt.com`, set once the providers listed it, and it moves the legacy fleet's GitHub and Cloudflare sign-ins too, whichever address they start on; only that fleet's browser buttons stay on its own address. The coordinator answers the address itself while the relay's Worker is off. Rolled back by deleting the line and deploying |
+| `FLEETWRIGHT_AUTH_HOST` | `[vars]` | the one host every fleet's GitHub, Cloudflare and browser sign-ins come back through, `auth.<domain>`. Unset, each fleet uses its own callbacks. Ours is `auth.fltwrt.com`, set once the providers listed it, and it moves the legacy fleet's GitHub and Cloudflare sign-ins too, whichever address they start on; only that fleet's browser buttons stay on its own address. The coordinator answers the address itself while the relay's Worker is off. It must be `auth.<domain>`: any other name is refused with a log line and a deploy warning, and every fleet signs in at its own address. Rolled back by deleting the line and deploying |
 | `FLEETWRIGHT_INVITE_FROM` | `[vars]`, as before | still one address for the deployment; each invitation names its own fleet and address |
 
 **And one binding, `DIRECTORY_RATE_LIMIT`, spent only in tenant mode.** One

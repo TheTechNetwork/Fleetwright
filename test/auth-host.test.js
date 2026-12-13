@@ -24,6 +24,9 @@ import relayWorker from '../worker/src/relay.js';
 import { Fleet } from '../worker/src/fleet-do.js';
 import { Tenants } from '../worker/src/tenants-do.js';
 import { authorizeUrl, cloudflareAuthorizeUrl } from '../src/fleet/coordinator/oauth.js';
+import { fleetCallback } from '../src/fleet/coordinator/auth-host.js';
+import { tenantMode } from '../src/fleet/coordinator/tenants.js';
+import { answerAuthHost } from '../src/fleet/relay/auth-answer.js';
 import { admit } from './helpers/enrolled-hosts.js';
 import { startIssuer } from './helpers/stub-issuer.js';
 
@@ -353,7 +356,7 @@ test('the auth host’s browser sign-in hands an ID token only to a fleet’s ow
 // the coordinator's wildcard. These drive that address through the
 // coordinator's own front door, and nothing through the relay.
 
-test('a phone’s GitHub sign-in on the legacy fleet comes back through the coordinator’s auth host to the app', async () => {
+test('the legacy fleet’s sign-ins come back through the coordinator’s auth host to the address its people hold their credential on', async () => {
   const d = await deployment();
   // Pat founds the legacy fleet, which reads the deployment's first admin.
   d.env.FLEETWRIGHT_FIRST_ADMIN = 'pat@x.test';
@@ -372,12 +375,33 @@ test('a phone’s GitHub sign-in on the legacy fleet comes back through the coor
   assert.equal(res.status, 302);
   assert.equal(res.headers.get('referrer-policy'), 'no-referrer');
   const to = new URL(String(res.headers.get('location')));
-  assert.equal(to.origin, `https://bbb.${DOMAIN}`);
+  // Its directory row's canonical origin, the legacy address, and not
+  // `bbb.<domain>`: a browser's credential for this fleet is on the legacy
+  // address, and the page that finishes a box's sign-in reads it there.
+  assert.equal(to.origin, `https://${LEGACY}`);
   assert.equal(to.pathname, '/oauth/github/callback');
   assert.deepEqual([...to.searchParams], [['code', 'c0de1234'], ['state', state]]);
-  // And bbb's own address hands the code to the app, which holds the verifier.
+  // And the fleet hands the code to the app, which holds the verifier.
   const said = await (await d.call(to.host, to.pathname + to.search)).text();
   assert.ok(said.includes(`fleetwright://github?code=c0de1234&amp;state=${state}`) || said.includes(`fleetwright://github?code=c0de1234&state=${state}`), said.slice(0, 300));
+  // A box's state and the signing page's go to the same address, each path.
+  for (const [path, routed] of [['/oauth/cloudflare/callback', `bbb.${NONCE}`], ['/oauth/github/callback', 's.bbb.0123456789abcdefghijklmnopqrstuv']]) {
+    const there = new URL(String((await d.call(AUTH, `${path}?code=c0de1234&state=${routed}`)).headers.get('location')));
+    assert.equal(there.origin, `https://${LEGACY}`, routed);
+    assert.equal(there.pathname, path, routed);
+  }
+});
+
+test('an auth host forwards only to the fleet’s own address or the one origin on its own row, never to one it is handed', () => {
+  const args = { path: '/oauth/github/callback', state: `bbb.${NONCE}`, code: 'c0de1234', domain: DOMAIN };
+  assert.equal(fleetCallback({ ...args, origin: `https://${LEGACY}` }), `https://${LEGACY}/oauth/github/callback?code=c0de1234&state=bbb.${NONCE}`);
+  assert.equal(fleetCallback(args), `https://bbb.${DOMAIN}/oauth/github/callback?code=c0de1234&state=bbb.${NONCE}`);
+  for (const origin of [
+    `https://${LEGACY}:8443`, `https://${LEGACY}/`, `https://${LEGACY}/x`, `http://${LEGACY}`, `https://${LEGACY.toUpperCase()}`,
+    `https://user@${LEGACY}`, `https://${LEGACY}.`, `https://${LEGACY}#x`, LEGACY, 'javascript:alert(1)', '', 'https://', 'https://a',
+  ]) {
+    assert.equal(fleetCallback({ ...args, origin }), null, origin);
+  }
 });
 
 test('a box’s sign-in through the coordinator’s auth host finishes at its own fleet, whether or not the setting is on', async () => {
@@ -427,4 +451,69 @@ test('the coordinator’s auth host forwards only to a fleet its directory holds
   assert.equal(other.status, 404);
   assert.match(await other.text(), /sign-in callbacks/);
   assert.equal(d.objects.size, objects, 'the auth host reached a fleet’s object');
+});
+
+test('the auth host is auth.<domain> or nothing: any other name is refused, said once, and every fleet signs in at its own address', async () => {
+  for (const [given, host] of [[AUTH, AUTH], [`${AUTH}.`, AUTH], [`https://${AUTH.toUpperCase()}`, AUTH]]) {
+    assert.deepEqual([tenantMode({ FLEETWRIGHT_TENANT_DOMAIN: `${DOMAIN}.`, FLEETWRIGHT_AUTH_HOST: given })?.authHost, tenantMode({ FLEETWRIGHT_TENANT_DOMAIN: DOMAIN, FLEETWRIGHT_AUTH_HOST: given })?.authRefusal], [host, null], given);
+  }
+  const wrong = tenantMode({ FLEETWRIGHT_TENANT_DOMAIN: DOMAIN, FLEETWRIGHT_AUTH_HOST: `login.${DOMAIN}` });
+  assert.equal(wrong?.authHost, null);
+  assert.match(String(wrong?.authRefusal), new RegExp(`login\\.${DOMAIN}.*only auth host .* is auth\\.${DOMAIN}`));
+  // Refused on half a legacy setting too: the reason is the auth host's own.
+  assert.match(String(tenantMode({ FLEETWRIGHT_TENANT_DOMAIN: DOMAIN, FLEETWRIGHT_LEGACY_HOST: LEGACY, FLEETWRIGHT_AUTH_HOST: 'auth.evil.test' })?.authRefusal), /auth\.evil\.test/);
+
+  const said = [];
+  const warn = console.warn;
+  console.warn = (/** @type {any[]} */ ...a) => void said.push(a.join(' '));
+  try {
+    const d = await deployment({ authHost: `login.${DOMAIN}` });
+    for (const p of ['github', 'cloudflare']) {
+      const device = await d.ask(`alpha.${DOMAIN}`, `/api/${p}/device`, { token: d.pat.alpha });
+      assert.equal(device.body.redirectUri, `https://alpha.${DOMAIN}/oauth/${p}/callback`, p);
+      assert.equal(device.body.statePrefix, 'd.', p);
+    }
+    assert.equal(new URL((await d.connect()).github.url).searchParams.get('redirect_uri'), `https://alpha.${DOMAIN}/oauth/github/callback`);
+    assert.doesNotMatch(await (await d.call(`alpha.${DOMAIN}`, '/me')).text(), /signin-auth/);
+  } finally {
+    console.warn = warn;
+  }
+  assert.ok(said.some((l) => l.includes(`FLEETWRIGHT_AUTH_HOST is login.${DOMAIN}`)), said.join('\n'));
+});
+
+test('a tenant domain written with a trailing dot is the same domain to the auth host', async () => {
+  const res = await atAuth(`/oauth/github/callback?code=c0de1234&state=alpha.${NONCE}`, { FLEETWRIGHT_TENANT_DOMAIN: `${DOMAIN}.` });
+  assert.equal(res.status, 302);
+  assert.equal(new URL(String(res.headers.get('location'))).origin, `https://alpha.${DOMAIN}`);
+});
+
+test('the coordinator’s auth host says when it cannot ask the directory, and sends nobody anywhere', async () => {
+  const d = await deployment();
+  // Out of lookups: a fleet this isolate already holds is still forwarded,
+  // and a name it does not is a 429, because whether it is a fleet was never
+  // found out.
+  d.env.DIRECTORY_RATE_LIMIT = { limit: async () => ({ success: false }) };
+  assert.equal((await d.call(AUTH, `/oauth/github/callback?code=c0de1234&state=alpha.${NONCE}`)).status, 302);
+  const spent = await d.call(AUTH, `/oauth/github/callback?code=c0de1234&state=nobody.${NONCE}`);
+  assert.equal(spent.status, 429);
+  assert.equal(spent.headers.get('location'), null);
+  // The directory down: a page that says so, not a 500.
+  d.env.DIRECTORY_RATE_LIMIT = undefined;
+  d.env.TENANTS = { idFromName: (/** @type {string} */ n) => n, get: () => ({ fetch: async () => { throw new Error('the directory is down'); } }) };
+  const error = console.error;
+  console.error = () => {};
+  try {
+    const down = await d.call(AUTH, `/oauth/github/callback?code=c0de1234&state=alpha.${NONCE}`);
+    assert.equal(down.status, 503);
+    assert.equal(down.headers.get('location'), null);
+    assert.match(await down.text(), /list of fleets did not answer/);
+  } finally {
+    console.error = error;
+  }
+});
+
+test('the shared auth host module leaves /apple/notifications to the Worker, for Round D’s handler', async () => {
+  for (const method of ['POST', 'GET']) {
+    assert.equal(await answerAuthHost(new Request(`https://${AUTH}/apple/notifications`, { method, body: method === 'POST' ? '{}' : undefined }), { FLEETWRIGHT_TENANT_DOMAIN: DOMAIN }), null, method);
+  }
 });

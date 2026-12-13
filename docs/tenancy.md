@@ -136,7 +136,10 @@ origin with every provider and its page signs in as it always did. Its
 GitHub and Cloudflare sign-ins are another matter: the route through the
 auth host belongs to the fleet, not to the address it was asked on, so a
 phone or a box of `bbb` comes back through `auth.fltwrt.com` whether it
-reached the fleet at `fleet.thetech.network` or at `bbb.fltwrt.com`.
+reached the fleet at `fleet.thetech.network` or at `bbb.fltwrt.com`, and the
+auth host hands it on to `fleet.thetech.network`, the origin on `bbb`'s
+directory row, where the page that finishes a box's sign-in finds the
+browser's credential.
 
 ## How each client finds its fleet
 
@@ -230,8 +233,13 @@ specific `auth.fltwrt.com/*` route takes the address over and serves the same
 code, less the directory check below. The state carries the fleet in front: `<slug>.<nonce>`
 for a box's sign-in, `d.<slug>.<nonce>` for a phone's, `s.<slug>.<nonce>` for
 the signing page's. The auth host sends the person on to that fleet's own
-callback, and only to `https://<slug>.fltwrt.com` for a fleet the directory
-holds and is active; any other state is a 400 that names no host. The fleet's object then checks the state is one it
+callback, only for a fleet the directory holds and is active, and only at
+the canonical origin on that fleet's own row: `https://<slug>.fltwrt.com`,
+or for the legacy fleet `https://fleet.thetech.network`, where its people's
+browser credentials are, until it moves. Any other state is a 400 that names
+no host. The auth host is `auth.<domain>` or nothing: a
+`FLEETWRIGHT_AUTH_HOST` naming anything else is refused, logged, and every
+fleet signs in at its own address. The fleet's object then checks the state is one it
 minted, so a state from one fleet presented at another is an expired link.
 Flows through the auth host need PKCE; a box keeps its paste route. Browser
 sign-in on a fleet under `fltwrt.com` opens `/signin` on the auth host, the

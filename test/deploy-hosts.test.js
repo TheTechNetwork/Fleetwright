@@ -287,6 +287,16 @@ test('with fltwrt.com active, the Workers get the routes CONTRACT-T §2.2 lists,
   });
   assert.equal(switched.status, 0, switched.out);
   assert.ok(!varsOf(switched.calls, 'fleetwright-minter').some((v) => v.startsWith('FLEETWRIGHT_AUTH_HOST:')), 'the minter was told an auth host the config no longer sets');
+
+  // Any name but auth.<domain> is one nothing answers: not passed on, and said.
+  const misnamed = run('Deploy', {
+    zones: BOTH_ZONES,
+    env: { SIGNING_HOST: 'sign.fltwrt.com' },
+    write: { 'wrangler.production.toml': PRODUCTION.replace(/^FLEETWRIGHT_AUTH_HOST = .*$/m, 'FLEETWRIGHT_AUTH_HOST = "login.fltwrt.com"') },
+  });
+  assert.equal(misnamed.status, 0, misnamed.out);
+  assert.ok(!varsOf(misnamed.calls, 'fleetwright-minter').some((v) => v.startsWith('FLEETWRIGHT_AUTH_HOST:')), 'the minter was told an auth host nothing answers');
+  assert.match(misnamed.out, /::warning::FLEETWRIGHT_AUTH_HOST is login\.fltwrt\.com, but the only auth host this coordinator answers is auth\.fltwrt\.com/);
 });
 
 test('a fork still finds its own host in its custom_domain line, and never asks about fltwrt.com', () => {

@@ -109,8 +109,12 @@ is), and the App lists that address alongside the ones above:
 
 **Keep every callback that is there.** The legacy fleet's GitHub sign-ins come
 back through the auth host too, once it is set, whichever of its addresses a
-phone or a box used: the route belongs to the fleet, not to the address. Only
-its browser buttons stay on `fleet.thetech.network`. But a flow keeps the
+phone or a box used: the route belongs to the fleet, not to the address. The
+auth host then hands each one on to `https://fleet.thetech.network`, the
+canonical origin on that fleet's directory row (every other fleet's is its
+own `https://<slug>.fltwrt.com`), so the fleet's own callback there still
+finishes it. Only its browser buttons never leave `fleet.thetech.network`.
+But a flow keeps the
 redirect it was authorized with, so one in flight across the switch still
 finishes at the old callback, and unsetting the auth host sends every fleet
 back to its own. A flow through the auth host must carry PKCE; a box that

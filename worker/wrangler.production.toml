@@ -129,8 +129,12 @@ FLEETWRIGHT_LEGACY_OBJECT = "fleet"
 # the fleet its state names (worker/src/auth-host.js). The legacy fleet's
 # GitHub and Cloudflare sign-ins move there too, whichever address its phones
 # and boxes use, because the route belongs to the fleet and not to the address
-# it was asked on; only the browser buttons on fleet.thetech.network stay its
-# own, a registered origin already.
+# it was asked on, and the auth host hands them on to fleet.thetech.network,
+# the origin on that fleet's directory row; only the browser buttons on
+# fleet.thetech.network never leave it, a registered origin already.
+#
+# ONLY auth.<FLEETWRIGHT_TENANT_DOMAIN>: any other name is refused and logged
+# (src/fleet/coordinator/tenants.js, authHostOf), and the deploy says so.
 #
 # Set after the owner listed the address with every provider (docs/tenancy.md,
 # step 10): the GitHub App's two callbacks, the Cloudflare OAuth client's
