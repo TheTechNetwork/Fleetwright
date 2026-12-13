@@ -412,14 +412,48 @@ test('a purge cut short finishes from its tombstone: the rows beside it emptied,
   assert.deepEqual([...s.rows.keys()], ['tenant:self']);
   assert.deepEqual([s.rows.get('tenant:self').emptied, s.rows.get('tenant:self').minterTold], [true, false]);
   assert.ok(s.alarm.at !== null, 'the minter will never be asked again');
-  // The minter back: asked, confirms, and nothing is left for the alarm.
+  // A MINTER THAT KEEPS REFUSING is asked less often, a minute, then two,
+  // and so on, and the operator's list says so.
+  assert.equal(s.rows.get('tenant:self').minterTries, 2);
+  assert.equal(s.alarm.at, now + 120_000, 'the minter is asked every minute however long it refuses');
+  const owed = (await d.directory.list()).find((r) => r.slug === 'yumi')?.minterOwed;
+  assert.deepEqual([owed?.tries, owed?.next], [2, now + 120_000], 'the operator cannot see the minter still holds this fleet');
   d.env.MINTER = binding;
   now += 60_000;
+  await woken.alarm();
+  assert.equal(m.asked.filter((a) => a.path === '/fleet/forget').length, 0, 'asked before its time');
+  // The minter back, at its time: asked, confirms, and nothing is left.
+  now = s.alarm.at;
   await woken.alarm();
   assert.equal(s.rows.get('tenant:self').minterTold, true);
   assert.deepEqual(m.asked.filter((a) => a.path === '/fleet/forget').map((a) => a.fleet?.id), [d.yumi.id]);
   assert.equal(s.alarm.at, null);
   assert.equal((await d.directory.get('yumi'))?.status, 'deleted');
+  assert.equal((await d.directory.list()).find((r) => r.slug === 'yumi')?.minterOwed, null);
+});
+
+test('rows that will not go leave the emptying owed, and the alarm tries again', async (t) => {
+  const d = await deployment();
+  await d.signIn(d.YUMI, 'yumi@b.test');
+  const { f, s } = await d.object(d.yumi.doName);
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  t.after(() => { Date.now = real; });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
+  now = scheduled.body.purgeAt;
+  // A DELETE THAT SAYS NOTHING AND REMOVES NOTHING: the rows stay.
+  const del = s.storage.delete;
+  s.storage.delete = async () => true;
+  await f.alarm();
+  assert.ok([...s.rows.keys()].length > 1);
+  assert.equal(s.rows.get('tenant:self').emptied, false, 'rows still there were written down as emptied');
+  assert.ok(s.alarm.at !== null, 'nothing will finish the emptying');
+  s.storage.delete = del;
+  now = s.alarm.at;
+  await f.alarm();
+  assert.deepEqual([...s.rows.keys()], ['tenant:self']);
+  assert.equal(s.rows.get('tenant:self').emptied, true);
 });
 
 test('making a fleet that left a step undone is finished by asking again, and nothing done is done twice', async () => {

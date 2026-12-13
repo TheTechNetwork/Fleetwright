@@ -311,6 +311,14 @@ test('enrolling in another fleet forgets the last one\'s pin and any move, and s
   // From anywhere else it is another fleet, moved or not.
   assert.equal(joiningAnother({ dir: moved, origin: 'https://koji.fltwrt.com', assignedBy: 'https://fleet.thetech.network' }), true);
   assert.equal(joiningAnother({ dir: moved, origin: 'https://fleet.thetech.network', assignedBy: 'https://koji.fltwrt.com' }), true);
+  // MID-MOVE, the new address not yet confirmed: enrolled again at the old
+  // address it is still this fleet, and at the new one too; elsewhere not.
+  const moving = tempDir(t);
+  writeFileSync(path.join(moving, FLEET_FILE), `${A}\n`);
+  writeFileSync(path.join(moving, RELOCATION_FILE), `${JSON.stringify({ from: 'https://fleet.thetech.network', to: 'https://yumi.fltwrt.com', at: 1, confirmedAt: null })}\n`);
+  assert.equal(joiningAnother({ dir: moving, origin: 'https://fleet.thetech.network', assignedBy: 'https://fleet.thetech.network' }), false, 'a box mid-move enrolled at its old address was called another fleet');
+  assert.equal(joiningAnother({ dir: moving, origin: 'https://yumi.fltwrt.com', assignedBy: 'https://fleet.thetech.network' }), false);
+  assert.equal(joiningAnother({ dir: moving, origin: 'https://koji.fltwrt.com', assignedBy: 'https://fleet.thetech.network' }), true);
 
   const dir = pinned(true);
   await enrol({ origin: 'https://koji.fltwrt.com', code: '123456', hostId: 'pi', publicJwk: keys.publicJwk, fetchImpl: ok, stateDir: dir, joining: true });
