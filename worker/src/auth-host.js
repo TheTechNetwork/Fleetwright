@@ -35,6 +35,7 @@
 import { answerAuthHost } from '../../src/fleet/relay/auth-answer.js';
 import { page } from '../../src/fleet/relay/pages.js';
 import { rowFor, NOT_ASKED } from './tenants-do.js';
+import { canonicalOf, tenantMode } from '../../src/fleet/coordinator/tenants.js';
 import { mayLookUp, overNoFleet, tooManyLookups } from './limit-key.js';
 
 /**
@@ -74,6 +75,12 @@ export async function answerAuth(request, env) {
   // `https://<slug>.<domain>` for every fleet but the legacy one, whose
   // people hold their browser credential on the address it always had
   // (fleet.thetech.network) until it moves. Re-checked in fleetCallback.
+  //
+  // AFTER THE MOVE, its new address (canonicalOf), not the old one. The old
+  // address does not send an OAuth path on (moving.js isLegacyPage leaves
+  // `/oauth/` where it was asked), so a callback forwarded there finished on
+  // the old address while it answered, away from the credential a browser
+  // now holds on the new one, and on a 410 once it retired.
   const known = async (/** @type {string} */ slug) => {
     let row;
     try {
@@ -86,7 +93,7 @@ export async function answerAuth(request, env) {
     }
     if (row === NOT_ASKED) return tooManyLookups();
     if (!row || row.status !== 'active' || row.slug !== slug) return false;
-    return row.canonicalOrigin;
+    return canonicalOf(row, tenantMode(env), Date.now());
   };
   const answer = await answerAuthHost(request, env, { known, here: 'this address' });
   if (answer) return answer;

@@ -71,8 +71,8 @@ function bearer(header) {
  * @typedef {object} Deps
  * @property {import('./oauth.js').Authorizations} authorizations
  * @property {(token: string) => Promise<{ email?: string, admin?: boolean }|null>} verifyCredential
- * @property {(idToken: string) => Promise<{ ok: true, email: string, name: string|null } | { ok: false, status: number, text: string }>} verifyIdentity
- * @property {(who: { email: string, name?: string|null }, deviceName: string) => Promise<{ token: string } | { ok: false, code?: string, error?: string }>} issueCredential
+ * @property {(idToken: string) => Promise<{ ok: true, email: string, name: string|null, appleSub?: string|null } | { ok: false, status: number, text: string }>} verifyIdentity
+ * @property {(who: { email: string, name?: string|null, appleSub?: string|null }, deviceName: string) => Promise<{ token: string } | { ok: false, code?: string, error?: string }>} issueCredential
  * @property {(email: string) => boolean} mayStillSignIn  whether this person is
  *   still on the allowlist or the invites, which /oauth/authorize asked and
  *   the code outlives — see /oauth/token
@@ -185,6 +185,7 @@ export async function mcpRoutes(req, deps) {
     const issued = deps.authorizations.issueCode({
       email: who.email,
       name: who.name,
+      appleSub: who.appleSub ?? null,
       clientId: String(req.body?.clientId || ''),
       redirectUri: String(req.body?.redirectUri || ''),
       challenge: String(req.body?.challenge || ''),
@@ -226,7 +227,7 @@ export async function mcpRoutes(req, deps) {
     // THE ACCESS TOKEN IS A DEVICE CREDENTIAL. Named so a person looking at
     // their device list can tell what it is and revoke it without guessing.
     const issued = await deps.issueCredential(
-      { email: spent.email, name: spent.name ?? null },
+      { email: spent.email, name: spent.name ?? null, appleSub: spent.appleSub ?? null },
       'an MCP client',
     );
     // A FULL CREDENTIAL STORE REFUSES THE EXCHANGE. The ID token has already
