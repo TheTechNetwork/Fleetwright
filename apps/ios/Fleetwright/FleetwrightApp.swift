@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// - `sendDefaultPii` stays OFF, so the SDK adds no identifiers, and
     ///   `beforeSend` drops the user anyway. The address a report arrives
     ///   from is Sentry's to keep or not: the project's "Prevent Storing of
-    ///   IP Addresses" setting, an owner step (docs/tenancy.md, step 18),
+    ///   IP Addresses" setting, an owner step (docs/tenancy.md, step 7),
     ///   not something this app can enforce.
     /// - Tracing is off entirely: the spans would be those same requests.
     /// - Session replay is ON, and is the one thing here that is not a refusal.
