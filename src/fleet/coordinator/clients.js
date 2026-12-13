@@ -115,7 +115,11 @@ function timingSafeEqual(a, b) {
  * @property {string} [email]     the verified address this was issued to
  * @property {string} [appleSub]  the Apple user id it was signed in with,
  *                                which is all Apple names a person by when they
- *                                withdraw (identity.js appleSubOf); never listed
+ *                                withdraw (identity.js appleSubOf). Not in
+ *                                list(), so no device list shows it; it is in
+ *                                the admin-only export (tenant-export.js), on
+ *                                purpose, so a fleet restored from one still
+ *                                finds a person who withdraws
  * @property {boolean} [admin]    may this credential remove machines and other
  *                                people's devices
  */
