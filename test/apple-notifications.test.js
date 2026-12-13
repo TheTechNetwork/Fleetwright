@@ -48,11 +48,14 @@ async function apple(t) {
   });
   t.after(() => { globalThis.fetch = real; forgetJwks(); });
   const b64 = (/** @type {any} */ o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  /** A notification of `type` for `email`. @param {string} type @param {string} email */
-  const note = async (type, email) => {
-    const now = Math.floor(Date.now() / 1000);
+  /**
+   * A notification of `type` for `email`, with Apple's claims: `iat` and
+   * `jti`, and no `exp`, as Apple's decoded examples have none.
+   * @param {string} type @param {string} email @param {{ iat?: number, jti?: string }} [o]
+   */
+  const note = async (type, email, { iat = Math.floor(Date.now() / 1000), jti = crypto.randomUUID() } = {}) => {
     const h = b64({ alg: 'RS256', kid: 'a1', typ: 'JWT' });
-    const c = b64({ iss: 'https://appleid.apple.com', aud: AUDIENCE, iat: now, exp: now + 600, jti: crypto.randomUUID(), events: JSON.stringify({ type, email, sub: 'u1' }) });
+    const c = b64({ iss: 'https://appleid.apple.com', aud: AUDIENCE, iat, jti, events: JSON.stringify({ type, email, sub: 'u1' }) });
     const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(`${h}.${c}`));
     return `${h}.${c}.${Buffer.from(sig).toString('base64url')}`;
   };
@@ -173,4 +176,46 @@ test('the fan-out needs no Worker: given fleets and a way to tell one, it verifi
   const down = await fanOutAppleNotification(await note('account-delete', 'yumi@b.test'), { ...o, fleets: async () => ['yumi', 'down'] });
   assert.equal(down.status, 502);
   assert.match(down.failed.join(), /down/);
+});
+
+test('the same notification twice acts once, an old one is refused, account-deleted is a withdrawal, and what does not verify spends the no-fleet bucket', async (t) => {
+  const { note } = await apple(t);
+  const { d, KOJI, atYumi, atKoji, opens } = await twoFleets();
+  /** @type {string[]} */
+  const asked = [];
+  const fleets = d.env.FLEET;
+  d.env.FLEET = { idFromName: fleets.idFromName, get: (/** @type {string} */ n) => ({ fetch: async (/** @type {Request} */ r) => (asked.push(new URL(r.url).pathname), fleets.get(n).fetch(r)) }) };
+  // APPLE'S OWN SPELLING, account-deleted (developer forums, thread 808898).
+  const once = await note('account-deleted', 'yumi@b.test', { jti: 'same-jti' });
+  assert.equal((await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: once } })).status, 200);
+  const told = asked.filter((p) => p === '/internal/apple-withdrawal').length;
+  assert.ok(told >= 2, `told ${told} fleets`);
+  assert.equal(await opens(d.YUMI, atYumi.token) || await opens(KOJI, atKoji.token), false);
+  // THE SAME ONE AGAIN, by its jti: answered, and no fleet is told.
+  const again = await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: once } });
+  assert.equal(again.status, 200);
+  assert.equal(asked.filter((p) => p === '/internal/apple-withdrawal').length, told, 'a notification sent again was acted on again');
+  // OLDER THAN A DAY: refused, since its jti could have been forgotten.
+  const old = await note('consent-revoked', 'yumi@b.test', { iat: Math.floor(Date.now() / 1000) - 25 * 3600 });
+  assert.equal((await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: old } })).status, 401);
+  // WHAT DID NOT VERIFY spends the no-fleet bucket, and then is refused 429.
+  let left = 2;
+  d.env.SIGNIN_RATE_LIMIT = { limit: async () => ({ success: (left -= 1) >= 0 }) };
+  const said = [];
+  for (let i = 0; i < 4; i += 1) said.push((await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: 'not-a-jwt' } })).status);
+  assert.deepEqual(said, [401, 401, 429, 429]);
+  // A real one is not held to it.
+  assert.equal((await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'yumi@b.test') } })).status, 200);
+  d.env.FLEET = fleets;
+});
+
+test('a FLEETWRIGHT_AUTH_HOST naming a fleet does not make that fleet\'s own /apple/notifications the fan-out', async (t) => {
+  const { note } = await apple(t);
+  const { d, KOJI, atKoji, opens } = await twoFleets();
+  // MISTYPED as a fleet's own address: main refuses it as the auth host
+  // (tenants.js authHostOf), and the fleet's own path stays the fleet's own.
+  d.env.FLEETWRIGHT_AUTH_HOST = d.YUMI;
+  const own = await d.call(d.YUMI, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'yumi@b.test') } });
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  assert.equal(await opens(KOJI, atKoji.token), true, 'a fleet\'s own notification address signed the person out of another fleet');
 });

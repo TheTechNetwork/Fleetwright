@@ -31,9 +31,12 @@ const REDIRECT = 'https://yumi.fltwrt.test/oauth/github/callback';
  * `login`, who is `roles[org]` of each org, where the App is installed on
  * `installed`. Every call written down.
  *
- * @param {{ login?: string, roles?: Record<string, string>, installed?: string[], codes?: string[] }} o
+ * `installs`, when given, is the status GitHub answers the installations
+ * list with instead of 200.
+ *
+ * @param {{ login?: string, roles?: Record<string, string>, installed?: string[], codes?: string[], installs?: number }} o
  */
-function github({ login = 'yumi-gh', roles = { acme: 'admin', globex: 'member' }, installed = ['Acme', 'globex'], codes = [CODE] } = {}) {
+function github({ login = 'yumi-gh', roles = { acme: 'admin', globex: 'member' }, installed = ['Acme', 'globex'], codes = [CODE], installs } = {}) {
   /** @type {string[]} */
   const asked = [];
   const beneath = globalThis.fetch;
@@ -55,6 +58,7 @@ function github({ login = 'yumi-gh', roles = { acme: 'admin', globex: 'member' }
       return roles[member[1]] ? json(200, { role: roles[member[1]], state: 'active' }) : json(404, {});
     }
     if (u.pathname === '/user/installations') {
+      if (installs) return json(installs, { message: 'API rate limit exceeded' });
       // A hundred a page at most, as GitHub pages them.
       const per = Math.min(Number(u.searchParams.get('per_page') ?? 30), 100);
       const page = Number(u.searchParams.get('page') ?? 1);
@@ -210,6 +214,14 @@ test('the App not installed is said by name, and the legacy fleet’s list is th
   const found = await add();
   many.restore();
   assert.equal(found.status, 200, JSON.stringify(found.body));
+  // GITHUB NOT ANSWERING THE INSTALLATIONS is not the App missing: said as
+  // GitHub unreachable, so the owner is not sent to install it again.
+  for (const status of [403, 503]) {
+    const down = github({ roles: { acme: 'admin' }, installed: ['Acme'], installs: status });
+    const u = await add();
+    down.restore();
+    assert.deepEqual([u.status, u.body.error.code], [502, 'github_unreachable'], `${status}: ${u.body.text}`);
+  }
 
   // GITHUB NOT SAYING is not "not an owner": while the App has no Members
   // permission on the organization, GitHub answers 403, and the owner is told

@@ -20,11 +20,11 @@ import { generateKeyPair } from '../src/fleet/crypto.js';
 const MAY_CONTAIN = [
   'tenant:self', 'hostIds', 'clients', 'firstAdminUsed', 'runnerRepos', 'linkedRepos', 'runnerStarts', 'routing',
   'spawning', 'budgetSettings', 'approvalSeq', 'taskSeq', 'custodyAt', 'vmStandby', 'pushLimits', 'xoWatchdogs',
-  'removals', 'delegations', 'decide', 'invites', 'mcpClients', 'events', 'settings', 'recoveryAdmin', 'opauditSeq', 'opauditKeptN',
+  'removals', 'delegations', 'decide', 'invites', 'mcpClients', 'events', 'settings', 'recoveryAdmin', 'opauditSeq', 'opauditKeptN', 'opauditAdminN',
   'lifecycle', 'mintOwners', 'operatorGrant',
 ];
 /** And the prefixes of the kinds kept one row a key: members, tasks, spend, approvals, custodians, what the operator did. */
-const MAY_CONTAIN_PREFIXED = /^(members:|tasks:|spend:|approvals:|custody:|opaudit:|opauditk:)/;
+const MAY_CONTAIN_PREFIXED = /^(members:|tasks:|spend:|approvals:|custody:|opaudit:|opauditk:|opauditg:)/;
 
 test('every row the fleet\'s object writes is named by the export as copied or left out', () => {
   // The other half of a list of what may be copied: a new kind of row nobody

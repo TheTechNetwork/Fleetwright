@@ -226,6 +226,9 @@ const SCRIPT = String.raw`
   const open = new Set();
   /** What a fleet's row says, in one line, and whether it is asking for a look. */
   function verdict(t) {
+    // A DELETED FLEET is quiet, unless the minter still holds its GitHub
+    // access: that is the one thing about it the operator has to chase.
+    if (t.status === 'deleted') return t.minterOwed ? { words: 'Deleted, GitHub access not yet removed', tone: 'bad', asking: true } : { words: 'Deleted', tone: '', asking: false };
     if (t.deleting) return { words: 'Deleted on ' + day(t.deleting.purgeAt) + ' unless an admin cancels', tone: 'attention', asking: true };
     if (t.status === 'suspended') return { words: 'Suspended', tone: 'bad', asking: true };
     if (t.deletionRequested) return { words: 'Its admins asked for it to be deleted', tone: 'attention', asking: true };
@@ -270,7 +273,25 @@ const SCRIPT = String.raw`
     const sorted = [...fleets].sort((a, b) => (verdict(b).asking - verdict(a).asking) || a.slug.localeCompare(b.slug));
     for (const t of sorted) list.append(fleetRow(t));
   }
+  // A DELETED FLEET'S ROW: what is left to know, and no action, since there
+  // is nothing left to suspend, schedule or name an admin for.
+  function deletedRow(t) {
+    const v = verdict(t);
+    const owed = t.minterOwed;
+    return el('details', { class: v.asking ? 'fleet card asking' : 'fleet', 'data-slug': t.slug, open: open.has(t.slug) },
+      el('summary', {},
+        el('span', {}, el('span', { class: 'name' }, t.slug), ' '),
+        el('span', { class: 'state ' + v.tone }, v.words),
+        el('span', { class: 'chev', 'aria-hidden': 'true' }, '›')),
+      el('div', { class: 'body' },
+        el('dl', {},
+          el('dt', {}, 'Made'), el('dd', {}, day(t.createdAt)),
+          ...(owed
+            ? [el('dt', {}, 'GitHub access'), el('dd', {}, 'Still held by the minting Worker, which refused to forget it ' + owed.tries + (owed.tries === 1 ? ' time' : ' times') + ' since ' + day(owed.since) + (owed.next ? '. Asked again ' + time(owed.next) + '.' : '.'))]
+            : [el('dt', {}, 'GitHub access'), el('dd', {}, 'Removed')]))));
+  }
   function fleetRow(t) {
+    if (t.status === 'deleted') return deletedRow(t);
     const v = verdict(t);
     const say = el('p', { class: 'say', role: 'status' });
     const box = el('div', { class: 'body' });
