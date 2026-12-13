@@ -366,7 +366,11 @@ export class Tenants {
    * on already, and, with `spend`, written down as acted on until it is too
    * old to verify. Spent only once every fleet took it, so a notification a
    * fleet did not take can be acted on when it comes again. Bounded as the
-   * operator's spent tokens are (spent-tokens.js).
+   * operator's spent tokens are (spent-tokens.js): at most 5,000 hashes, each
+   * 64 hex characters and a time, about 450 KB in one value. This object is
+   * SQLite-backed (`new_sqlite_classes = ["Tenants"]` in both Wrangler
+   * files), where a key and its value may together reach 2 MB; on the
+   * key-value backend, 128 KiB, it would not fit.
    *
    * @param {unknown} hash @param {unknown} expiresAt @param {unknown} spend
    * @returns {Promise<{ ok: true, seen: boolean } | { ok: false, code: string, text: string }>}

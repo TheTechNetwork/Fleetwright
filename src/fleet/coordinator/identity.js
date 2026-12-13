@@ -13,7 +13,10 @@
 import { verifyIdToken, isAllowed, isPrivateRelay } from './oidc.js';
 
 /**
- * @typedef {{ ok: true, email: string, name: string|null }} Identified
+ * @typedef {{ ok: true, email: string, name: string|null, appleSub: string|null }} Identified
+ *   `appleSub`: the person's Apple user id when Apple signed the token, which
+ *   is what Apple names them by when they withdraw (apple-notify.js); null
+ *   for any other issuer
  * @typedef {{ ok: false, status: number, code: string, text: string }} Refused
  */
 
@@ -77,5 +80,23 @@ export async function identify(idToken, { issuers, audiences, allow, invites, sp
     };
   }
 
-  return { ok: true, email: who.email, name: who.name };
+  return { ok: true, email: who.email, name: who.name, appleSub: appleSubOf(who) };
 }
+
+/**
+ * THE APPLE USER ID, kept with the credential it buys (clients.js
+ * `appleSub`): Apple's notifications that a person withdrew consent or
+ * deleted their account carry `sub` and no email, so a credential that
+ * remembers only an address can never be matched to one.
+ *
+ * @param {{ issuer: string, sub: string }} who
+ * @returns {string|null}
+ */
+export function appleSubOf(who) {
+  return who.issuer === APPLE_ISSUER && who.sub ? String(who.sub).slice(0, MAX_APPLE_SUB) : null;
+}
+
+/** Apple's issuer, as its ID tokens and notifications name it. */
+export const APPLE_ISSUER = 'https://appleid.apple.com';
+/** Apple's user ids are about 44 characters; anything longer is cut, never stored whole. */
+const MAX_APPLE_SUB = 128;
