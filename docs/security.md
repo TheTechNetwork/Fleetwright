@@ -1554,7 +1554,10 @@ ID: a withdrawal carries `type`, `sub` and `event_time` and no email (Apple,
 "Processing changes for Sign in with Apple accounts"), so a sign-in Apple
 signed keeps that `sub` on the credential it buys, an MCP client's included,
 and a fleet revokes every address whose credentials that id bought, and an
-email only where Apple sent one. WHAT A WITHDRAWAL CANNOT REACH: a person
+email only where Apple sent one. It signs out the address, not only what
+Apple's sign-in bought: where that person also holds credentials bought by
+a Google sign-in to the same address, those are revoked too, as the subject
+is the person. WHAT A WITHDRAWAL CANNOT REACH: a person
 whose credentials in a fleet were all bought before ids were kept, or through
 Google, is not found there, and stays signed in until they sign in with Apple
 again, which records the id, or an admin removes them; and a person whose
@@ -1576,7 +1579,8 @@ another notification arrives. The fleet is named in the coordinator's log at
 error level, and the answer is 502. No row holds a person's address waiting
 for a retry. WHAT IT COSTS, in one request: the directory's list, then a
 row and a telling for each fleet, and the directory asked twice about the
-`jti`, 2N+3 subrequests, and more for a fleet asked again. Cloudflare counts each against the Worker's subrequest limit,
+`jti`, 2N+3 subrequests, 2N+4 when Apple's keys are not already held and
+are fetched to verify it, and more for a fleet asked again. Cloudflare counts each against the Worker's subrequest limit,
 1,000 to its own services on the free plan, about 500 fleets, and 10,000 by
 default on a paid one, about 5,000, raised with `[limits] subrequests` in
 the Wrangler file. Past it the fan-out stops part way, and the fleets it did

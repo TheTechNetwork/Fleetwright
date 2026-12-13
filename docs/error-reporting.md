@@ -105,7 +105,7 @@ app-lifecycle breadcrumbs are on, which they are. `test/sentry-scrub.test.js`
 fails if either side loses its starter.
 
 **No version bump was needed.** Replay wants sentry-cocoa 8.43.0 or newer and
-`project.yml` already pins 9.27.0 exact; on the v9 line the options live at
+`project.yml` pins 9.36.1 exact; on the v9 line the options live at
 `options.sessionReplay` rather than the 8.x `options.experimental.sessionReplay`.
 The install snippet's `from: "9.28.0"` is a range, and a range is a build that
 changes without a commit — the pin stays exact and stays where it is. Replay
