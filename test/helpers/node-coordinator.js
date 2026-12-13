@@ -1217,6 +1217,13 @@ export class Coordinator {
       return json(res, 200, { ok: true, email: client?.email ?? null, admin: isAdmin, viewing: client && !client.admin ? 'member' : 'admin' });
     }
 
+    // What still uses a moved fleet's old address — see the Worker's copy.
+    // One fleet here, which has nowhere to have moved from.
+    if (p === '/api/moving' && req.method === 'GET') {
+      if (!isAdmin) return json(res, 403, { ok: false, error: { code: 'not_admin' }, text: "What still uses this fleet's old address is for its admins to see." });
+      return json(res, 200, { ok: true, moved: false });
+    }
+
     // Finishing a provider sign-in, for the person who started it: the
     // Worker's route, from the same core method.
     if (p === '/api/oauth/finish' && req.method === 'POST') {

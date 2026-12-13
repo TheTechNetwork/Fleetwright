@@ -146,6 +146,14 @@ FLEETWRIGHT_LEGACY_OBJECT = "fleet"
 # finishes (src/fleet/coordinator/oauth.js, arrivedState).
 FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"
 
+# NOT SET HERE EITHER: FLEETWRIGHT_LEGACY_MOVED = "<the day>", T0, when the
+# legacy fleet `bbb` moves to https://bbb.fltwrt.com and fleet.thetech.network
+# becomes an alias that says so (docs/tenancy.md, "Moving to fltwrt.com").
+# Added by a reviewed pull request, after FLEETWRIGHT_AUTH_HOST above, which
+# the deploy requires beside it (worker/deploy-hosts.sh, deploy_moving_check);
+# FLEETWRIGHT_LEGACY_RETIRES, R, defaults to ninety days later. Rolling back
+# is removing the line and deploying: nothing moved any data.
+
 # WHERE THE PRODUCT PAGE IS. /docs on the coordinator is a 302 to this and
 # nothing else — a coordinator holds the fleet and should not also be the
 # surface a stranger loads HTML from.

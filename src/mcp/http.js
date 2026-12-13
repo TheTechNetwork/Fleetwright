@@ -105,6 +105,7 @@ export const MAX_REMOTE_WAIT_MS = 25_000;
  * @param {typeof fetch} [opts.fetch]
  * @param {() => number} [opts.now]                 the clock, for tests
  * @param {(ms: number) => Promise<void>} [opts.sleep]  the wait, for tests
+ * @param {string|null} [opts.notice]  that the fleet has moved, for a client on its old address (McpServer `notice`)
  *
  * `now` and `sleep` are the same seam `fetch` is, and exist for the same
  * reason: the only way to prove a 25-second cap with a real clock is to wait
@@ -112,7 +113,7 @@ export const MAX_REMOTE_WAIT_MS = 25_000;
  * skipping.
  * @returns {Promise<{ status: number, body: any|null }>}
  */
-export async function handleMcpRequest({ body, credential, coordinator, fetch: doFetch = fetch, now, sleep }) {
+export async function handleMcpRequest({ body, credential, coordinator, fetch: doFetch = fetch, now, sleep, notice = null }) {
   if (!body || typeof body !== 'object') {
     return { status: 400, body: { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'not JSON-RPC' } } };
   }
@@ -131,6 +132,7 @@ export async function handleMcpRequest({ body, credential, coordinator, fetch: d
     // this transport has nowhere to put.
     watchMs: 0,
     maxWaitMs: MAX_REMOTE_WAIT_MS,
+    notice,
     ...(now ? { now } : {}),
     ...(sleep ? { sleep } : {}),
   });

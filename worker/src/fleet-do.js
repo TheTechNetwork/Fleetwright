@@ -40,7 +40,9 @@ import { emailOf, installCommand, canInstall, runAsRefusal, PINS_FULL, RUN_AS_DE
 import { mcpRoutes, isMcpPath } from '../../src/mcp/routes.js';
 import { HEARTBEAT_PING, HEARTBEAT_PONG } from '../../src/fleet/protocol/heartbeat.js';
 import { decideRequest, DECIDE_MODEL, DECIDE_MODEL_FIELD } from '../../src/core/decide-questions.js';
-import { FLEET_HEADER, readFleetHeader, tenantMode } from '../../src/fleet/coordinator/tenants.js';
+import { FLEET_HEADER, readFleetHeader, tenantMode, legacyMove } from '../../src/fleet/coordinator/tenants.js';
+import { MovingSeen, movingList, mcpNotice, reminderDue, reminderText, moveWindow, MOVE_REFRESH_MS, MOVE_RETRY_MS } from '../../src/fleet/coordinator/moving.js';
+import { moveShape } from '../../src/fleet/protocol/relocate.js';
 import { authRoute, pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
 import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
 import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_SWEEP, auditKey, auditSweep, readOperatorHeader } from '../../src/fleet/coordinator/operator.js';
@@ -171,6 +173,15 @@ export class Fleet {
     this.recoveryAdmin = null;
     // When this fleet last told the directory its counts (#reportSeen).
     this.seenReportedAt = 0;
+    // WHO STILL USES THE OLD ADDRESS, for the legacy fleet after its move
+    // (#noteSeen, moving.js): written at most every ten minutes, as
+    // `legacySeen`. And the move the minter last signed for it (#signedMove).
+    this.legacySeen = new MovingSeen();
+    /** @type {{ move: any, signature: string }|null} */
+    this.signedMove = null;
+    // When the minter last refused or could not be asked, so a fleet whose
+    // minter is down is not asking it again, and logging, on every /api/me.
+    this.signedMoveFailedAt = 0;
     // Whether it has said which of two disagreeing allowlists it reads (#adopt).
     this.saidWhichSettings = false;
     // Whether it has said its FLEETWRIGHT_AUTH_HOST is refused (#adopt).
@@ -320,6 +331,17 @@ export class Fleet {
           ? { pick: (/** @type {{ state: string, questions: Record<string, any> }} */ q) => this.#askModel({ model: DECIDE_MODEL_FIELD, state: q.state, questions: q.questions }) }
           : null,
     });
+    // THE MOVE, for `relocate` (core.js #relocating): this object alone
+    // knows which fleet it is, who came by which address, and how to ask the
+    // minter.
+    this.core.moving = {
+      state: () => this.#move(),
+      hostOn: (hostId) => {
+        const move = this.#move();
+        return move ? this.legacySeen.hostOn(hostId, move.since) : null;
+      },
+      signed: () => this.#signedMove(),
+    };
     // A runner ticket is minted at dispatch and spent by a job that starts
     // minutes later — a gap this object is evicted across as a matter of
     // course, so it goes to storage the moment it is minted.
@@ -464,6 +486,7 @@ export class Fleet {
       this.core.settings.restore(await this.state.storage.get('settings'));
       this.recoveryAdmin = /** @type {string|null} */ ((await this.state.storage.get('recoveryAdmin')) ?? null);
       this.core.recoveryAdmin = this.recoveryAdmin;
+      this.legacySeen.restore(await this.state.storage.get('legacySeen'));
       // Which fleet this is, when it has been told: before anything that
       // reads its first admin or spends a rate limit.
       this.#adopt((await this.state.storage.get(TENANT_SELF)) ?? null);
@@ -705,6 +728,134 @@ export class Fleet {
   }
 
   /**
+   * THE LEGACY FLEET'S MOVE, once it has happened (tenants.js legacyMove):
+   * from and to, since when, and when the old address retires. Null for every
+   * other fleet, before FLEETWRIGHT_LEGACY_MOVED, and in single mode.
+   */
+  #move() {
+    const mode = tenantMode(this.env);
+    if (!mode?.legacy || !this.tenant || this.tenant.slug !== mode.legacy.slug) return null;
+    return legacyMove(mode, Date.now());
+  }
+
+  /**
+   * Which address a request came by, from what the Worker said: `legacy`
+   * after the move on the old host, `canonical` for any other the Worker
+   * passed, and null for one it did not (single mode, this object's own
+   * calls to itself), which is nobody arriving anywhere.
+   *
+   * @param {Request} request @returns {'legacy'|'canonical'|null}
+   */
+  #via(request) {
+    const raw = request.headers.get(FLEET_HEADER);
+    if (raw === null) return null;
+    return readFleetHeader(raw)?.via === 'legacy' ? 'legacy' : 'canonical';
+  }
+
+  /**
+   * A machine or a device arriving since the move, by one address or the
+   * other (moving.js MovingSeen). In memory, and written at most once every
+   * ten minutes, never awaited: a lost write costs a row that reads as not
+   * seen since the move, which is the honest answer to have nothing else.
+   *
+   * @param {'host'|'client'} kind @param {string} id @param {'legacy'|'canonical'|null} via @param {boolean} [mcp]
+   */
+  #noteSeen(kind, id, via, mcp = false) {
+    const move = via ? this.#move() : null;
+    if (!move || !via) return;
+    const now = Date.now();
+    if (!this.legacySeen.note(kind, id, via, move.since, now, mcp)) return;
+    this.legacySeen.saved(now);
+    const write = this.state.storage.put('legacySeen', this.legacySeen.serialise())
+      .catch((/** @type {any} */ e) => console.warn(`fleet: could not write who still uses the old address: ${e?.message || e}`));
+    this.state.waitUntil?.(write);
+  }
+
+  /**
+   * The move the minter signed for this fleet (worker/src/minter.js
+   * `/relocate`), asked once and kept until a week before it ends, unless it
+   * already ends when the old address retires. Null when there is no move,
+   * no minter, or the minter did not sign one: a phone then keeps its address
+   * and a machine is not asked to move, both of which say so.
+   *
+   * @returns {Promise<{ move: any, signature: string }|null>}
+   */
+  async #signedMove() {
+    const move = this.#move();
+    if (!move || !this.env.MINTER || !this.tenant) return null;
+    const now = Date.now();
+    const kept = this.signedMove;
+    // STILL GOOD is not the same as not due: a move inside its last week is
+    // asked for again, and while that fails the one kept still holds until
+    // its own notAfter. Null only when there is nothing valid to give.
+    const valid = kept && kept.move.from === move.from && kept.move.to === move.to && kept.move.notBefore >= move.since
+      && now >= kept.move.notBefore && now < kept.move.notAfter ? kept : null;
+    if (valid && (valid.move.notAfter - now > MOVE_REFRESH_MS || valid.move.notAfter >= move.retiresAt)) return valid;
+    if (now - this.signedMoveFailedAt < MOVE_RETRY_MS) return valid;
+    try {
+      /** @type {any} */
+      const r = await minterCall(/** @type {any} */ (this.env.MINTER), '/relocate', { from: move.from, to: move.to, ...moveWindow(move, now) }, this.#minterFleet());
+      const shaped = r?.ok ? moveShape({ move: r.move, signature: r.signature }) : null;
+      if (!shaped || shaped.move.fleet !== this.tenant.id || shaped.move.to !== move.to || shaped.move.from !== move.from) {
+        this.signedMoveFailedAt = now;
+        console.warn(`fleet: the minter did not sign a move for this fleet: ${r?.error?.code || 'not in the shape a move takes'}; asked again in a minute`);
+        return valid;
+      }
+      this.signedMove = shaped;
+      this.signedMoveFailedAt = 0;
+      return shaped;
+    } catch (e) {
+      this.signedMoveFailedAt = now;
+      console.warn(`fleet: could not ask the minter for a move: ${/** @type {any} */ (e)?.message || e}; asked again in a minute`);
+      return valid;
+    }
+  }
+
+  /**
+   * What GET /api/moving lists, after the move (moving.js movingList): every
+   * machine enrolled for good, and every live credential.
+   */
+  #movingList() {
+    const move = /** @type {{ from: string, to: string, since: number, retiresAt: number }} */ (this.#move());
+    const hosts = this.core.hostIds.list()
+      .filter((/** @type {any} */ h) => !h.ephemeral)
+      .map((/** @type {any} */ h) => {
+        const entry = this.core.registry.hosts.get(h.hostId);
+        const protocol = entry?.health?.protocol;
+        return { hostId: h.hostId, protocol: Number.isInteger(protocol) ? protocol : null, connected: entry?.connected === true };
+      });
+    const clients = this.core.clients.list()
+      .filter((/** @type {any} */ c) => !c.revokedAt)
+      .map((/** @type {any} */ c) => ({ id: c.id, name: c.name, email: c.email ?? null }));
+    return movingList(move, this.legacySeen, hosts, clients);
+  }
+
+  /**
+   * Each week from two weeks before the old address retires, while machines
+   * or phones still use it, the admins are told how many (moving.js). Run
+   * from alarm(), after the next alarm is armed.
+   */
+  async #remindMoving() {
+    const move = this.#move();
+    if (!move) return;
+    const now = Date.now();
+    if (!reminderDue(move, this.legacySeen.since === move.since ? this.legacySeen.toldAt : null, now)) return;
+    const list = this.#movingList();
+    if (!list.hosts.length && !list.devices.length) return;
+    this.legacySeen.begin(move.since);
+    this.legacySeen.toldAt = now;
+    this.legacySeen.saved(now);
+    await this.state.storage.put('legacySeen', this.legacySeen.serialise());
+    const text = reminderText(move, list.hosts.length, list.devices.length);
+    this.core.record({ event: 'fleet.moving', actor: null, text });
+    try {
+      await this.core.tellAdmins({ title: 'Still on the old address', body: text, event: 'fleet.moving' });
+    } catch (e) {
+      console.warn(`fleet: could not tell the admins what still uses the old address: ${/** @type {any} */ (e)?.message || e}`);
+    }
+  }
+
+  /**
    * WHO THE WORKER SAYS THIS IS, checked against who this object already is.
    *
    * The first request that names a fleet makes this object that fleet, for
@@ -858,13 +1009,21 @@ export class Fleet {
    * credential, no new list of who is allowed.
    *
    * @param {URL} url  the request's own URL, for the fallback public origin
+   * @param {'legacy'|'canonical'|null} [via]  which address the request came by (#via)
+   * @param {string|null} [notice]  that the fleet has moved, for a client on the old address
    * @returns {import('../../src/mcp/routes.js').Deps}
    */
-  #mcpDeps(url) {
+  #mcpDeps(url, via = null, notice = null) {
     const audiences = split(this.env.FLEETWRIGHT_AUTH_AUDIENCES);
     return {
       authorizations: this.core.mcpAuthorizations,
-      verifyCredential: (token) => this.core.clients.verify(token),
+      notice,
+      // An MCP client, written down by the address it used since the move.
+      verifyCredential: async (token) => {
+        const client = await this.core.clients.verify(token);
+        if (client?.id) this.#noteSeen('client', client.id, via, true);
+        return client;
+      },
       verifyIdentity: (idToken) => this.#identify(idToken),
       issueCredential: (who, deviceName) => this.core.issueClient(who, deviceName),
       // The lists #identify reads, asked again when a code is spent (routes.js).
@@ -967,16 +1126,22 @@ export class Fleet {
     // isMcpPath first, and the body only after: reading it to decide would
     // consume the stream for every other route in this object.
     if (isMcpPath(url.pathname)) {
+      // ON THE OLD ADDRESS AFTER THE MOVE, until it retires: discovery, the
+      // sign-in and WWW-Authenticate name the address the client is using,
+      // so a client added there still signs in there, and every answer says
+      // where to add it again (moving.js mcpNotice).
+      const via = this.#via(request);
+      const moved = via === 'legacy' ? this.#move() : null;
       const answer = await mcpRoutes(
         {
           method: request.method,
           path: url.pathname,
-          origin: this.#origin(url),
+          origin: moved ? url.origin : this.#origin(url),
           query: url.searchParams,
           body: request.method === 'POST' ? await readMcpBody(request) : null,
           authorization: request.headers.get('authorization'),
         },
-        this.#mcpDeps(url),
+        this.#mcpDeps(url, via, moved ? mcpNotice(moved) : null),
       );
       if (answer) {
         // An absent header is dropped rather than written as the string
@@ -1046,8 +1211,11 @@ export class Fleet {
     // can ask anything.
     const isAdmin = client ? Boolean(client.admin) : false;
     if (client?.admin && viewsAsMember(request.headers.get('x-fleetwright-view'))) client = { ...client, admin: false };
+    // Which address a device used, since the legacy fleet's move.
+    const via = this.#via(request);
+    if (client) this.#noteSeen('client', client.id, via);
 
-    if (url.pathname === '/host/connect') return this.#acceptHost(request, url);
+    if (url.pathname === '/host/connect') return this.#acceptHost(request, url, via);
 
     // --- enrolment ---------------------------------------------------------
     //
@@ -1984,9 +2152,27 @@ export class Fleet {
     // device signs the id beside a box's name, so a signature for `pi` here
     // does not hold at a `pi` in another fleet on this coordinator. Absent in
     // single mode, never made up (C-5), and a device then signs as before.
+    // AND ON THE OLD ADDRESS AFTER THE MOVE, the move the minter signed
+    // (`moved`): a phone checks it against the minter key both addresses
+    // serve, then keeps its credential and uses the new address. Never on the
+    // new address, and absent when the minter did not sign one, which a phone
+    // reads as nothing to do (CONTRACT-T §5.2).
     if (url.pathname === '/api/me' && request.method === 'GET') {
       const fleet = this.core.fleetId && this.tenant ? { id: this.tenant.id, slug: this.tenant.slug, origin: this.tenant.origin } : null;
-      return json({ ok: true, email: client?.email ?? null, admin: isAdmin, viewing: client && !client.admin ? 'member' : 'admin', ...(fleet ? { fleet } : {}) });
+      const move = via === 'legacy' ? this.#move() : null;
+      const signed = move ? await this.#signedMove() : null;
+      const moved = move && signed ? { move: signed.move, signature: signed.signature, retiresAt: move.retiresAt } : null;
+      return json({ ok: true, email: client?.email ?? null, admin: isAdmin, viewing: client && !client.admin ? 'member' : 'admin', ...(fleet ? { fleet } : {}), ...(moved ? { moved } : {}) });
+    }
+
+    // WHAT STILL USES THE OLD ADDRESS, for the admins (moving.js): every
+    // machine, device and MCP client not seen at the new one since the move.
+    // Before the move, for any other fleet and in single mode: not moved.
+    if (url.pathname === '/api/moving' && request.method === 'GET') {
+      if (!client?.admin) {
+        return json({ ok: false, error: { code: 'not_admin' }, text: "What still uses this fleet's old address is for its admins to see." }, 403);
+      }
+      return json(this.#move() ? this.#movingList() : { ok: true, moved: false });
     }
 
     if (url.pathname === '/api/clients' && request.method === 'GET') {
@@ -2283,8 +2469,8 @@ export class Fleet {
     return json({ ok: false, error: { code: 'not_found' } }, 404);
   }
 
-  /** @param {Request} request @param {URL} url */
-  async #acceptHost(request, url) {
+  /** @param {Request} request @param {URL} url @param {'legacy'|'canonical'|null} [via] */
+  async #acceptHost(request, url, via = null) {
     if (request.headers.get('upgrade') !== 'websocket') {
       return new Response('expected a websocket upgrade', { status: 426 });
     }
@@ -2318,6 +2504,9 @@ export class Fleet {
       return new Response(outcome.reason, { status: 401, statusText: outcome.reason.replace(/[^\x20-\x7e]/g, ' ') });
     }
     await this.#saveHosts();
+    // Which address it connected by, since the legacy fleet's move: what
+    // GET /api/moving lists, and what `relocate` reads to say it already moved.
+    this.#noteSeen('host', hostId, via);
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
@@ -2487,6 +2676,7 @@ export class Fleet {
       await this.state.storage.setAlarm(Date.now() + CLAUDE_CHECK_MS);
       await this.#checkClaude();
       await this.registrar?.attempt('alarm');
+      await this.#remindMoving();
       return;
     }
     for (const host of this.core.registry.schedulable()) {
@@ -2505,6 +2695,10 @@ export class Fleet {
     // due, however often this runs: ten minutes after a refusal and longer
     // after each, up to an hour (registrar.js, `due`).
     await this.registrar?.attempt('alarm');
+    // WHAT STILL USES THE OLD ADDRESS, told to the admins once a week from
+    // two weeks before it retires (#remindMoving); after the next alarm is
+    // armed, so it cannot hold up the health pings.
+    await this.#remindMoving();
   }
 
   /**

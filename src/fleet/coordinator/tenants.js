@@ -88,14 +88,91 @@ export function newFleetId() {
 /** @param {unknown} v */
 const clean = (v) => String(v ?? '').trim().toLowerCase();
 
+const DAY_MS = 24 * 60 * 60_000;
+/** How long the legacy address goes on answering after the move, unless FLEETWRIGHT_LEGACY_RETIRES says (CONTRACT-T §5.3). */
+export const LEGACY_WINDOW_MS = 90 * DAY_MS;
+/** And the latest it may be told to: one extension of up to ninety days, for machines that cannot move by themselves. */
+export const LEGACY_WINDOW_MAX_MS = 180 * DAY_MS;
+
+/** What has been said about a moving date already, so a setting read on every request is complained about once. */
+const said = new Set();
+/** @param {string} line */
+function sayOnce(line) {
+  if (said.has(line)) return;
+  said.add(line);
+  console.warn(`tenants: ${line}`);
+}
+
 /**
- * @typedef {{ host: string, slug: string, object: string }} Legacy
+ * The moment a moving date names, or null when it names none. THE ONE
+ * READER, which worker/deploy-hosts.sh runs as well before a deploy, so the
+ * deploy refuses exactly what the Worker would read as unset.
+ *
+ * A DAY THE CALENDAR HAS: Date.parse takes 2027-02-30 as 2 March and
+ * 2027-01-04T24:00Z as the 5th, which nobody meant, so the day it lands on
+ * must be the day written.
+ *
+ * @param {unknown} value
+ * @returns {number|null}
+ */
+export function readSettingDate(value) {
+  const text = String(value ?? '').trim();
+  const at = /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+Z)?$/i.test(text) ? Date.parse(text.toUpperCase()) : NaN;
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === text.slice(0, 10) ? at : null;
+}
+
+/**
+ * A date from a setting: `2027-01-04`, or an ISO time. Null for unset, and
+ * for anything else, said once: a moving date that cannot be read moves
+ * nothing, which is the state before it was set.
+ *
+ * @param {unknown} value @param {string} name
+ */
+function settingDate(value, name) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const at = readSettingDate(text);
+  if (at !== null) return at;
+  sayOnce(`${name} is ${JSON.stringify(text.slice(0, 40))}, which is not a date like 2027-01-04, so it is read as unset.`);
+  return null;
+}
+
+/**
+ * @typedef {{ host: string, slug: string, object: string, movedAt: number|null, retiresAt: number|null }} Legacy
+ *   `movedAt`, T0: from then the legacy fleet's own address is its canonical
+ *   one and the legacy host an alias for it; `retiresAt`, R: from then the
+ *   legacy host answers 410 (CONTRACT-T §5, docs/tenancy.md "Moving to
+ *   fltwrt.com"). Both null until FLEETWRIGHT_LEGACY_MOVED is set
  * @typedef {{ domain: string, legacy: Legacy|null, refusal: string|null, authHost: string|null, authRefusal: string|null }} TenantMode
  *   `authHost`: `auth.<domain>` when FLEETWRIGHT_AUTH_HOST names it, the one
  *   name the coordinator answers as the auth host; null otherwise.
  *   `authRefusal`: why a FLEETWRIGHT_AUTH_HOST that names anything else is
  *   not used, in words for the log; null when it is unset or right.
  */
+
+/**
+ * When the legacy fleet moved and when its old address retires, from
+ * FLEETWRIGHT_LEGACY_MOVED and FLEETWRIGHT_LEGACY_RETIRES. Retirement is
+ * ninety days after the move unless set, and never more than 180: a later
+ * value is held to that, and said once.
+ *
+ * @param {Record<string, unknown>} env
+ * @returns {{ movedAt: number|null, retiresAt: number|null }}
+ */
+function movingDates(env) {
+  const movedAt = settingDate(env.FLEETWRIGHT_LEGACY_MOVED, 'FLEETWRIGHT_LEGACY_MOVED');
+  if (movedAt === null) return { movedAt: null, retiresAt: null };
+  let retiresAt = settingDate(env.FLEETWRIGHT_LEGACY_RETIRES, 'FLEETWRIGHT_LEGACY_RETIRES') ?? movedAt + LEGACY_WINDOW_MS;
+  if (retiresAt <= movedAt) {
+    sayOnce('FLEETWRIGHT_LEGACY_RETIRES is not after FLEETWRIGHT_LEGACY_MOVED, so the old address retires ninety days after the move.');
+    retiresAt = movedAt + LEGACY_WINDOW_MS;
+  }
+  if (retiresAt > movedAt + LEGACY_WINDOW_MAX_MS) {
+    sayOnce('FLEETWRIGHT_LEGACY_RETIRES is more than 180 days after FLEETWRIGHT_LEGACY_MOVED, so the old address retires 180 days after the move.');
+    retiresAt = movedAt + LEGACY_WINDOW_MAX_MS;
+  }
+  return { movedAt, retiresAt };
+}
 
 /**
  * Whether this deployment holds more than one fleet, and how.
@@ -126,7 +203,34 @@ export function tenantMode(env) {
   }
   const why = slugRefusal(slug);
   if (why) return { domain, legacy: null, refusal: `FLEETWRIGHT_LEGACY_TENANT cannot name a fleet: ${why}`, ...auth };
-  return { domain, legacy: { host, slug, object }, refusal: null, ...auth };
+  return { domain, legacy: { host, slug, object, ...movingDates(env) }, refusal: null, ...auth };
+}
+
+/**
+ * The legacy fleet's move, once it has happened: where from and to, since
+ * when, and when the old address stops answering. Null before T0, with no
+ * legacy fleet, and in single mode.
+ *
+ * @param {TenantMode|null} mode @param {number} now
+ * @returns {{ from: string, to: string, since: number, retiresAt: number }|null}
+ */
+export function legacyMove(mode, now) {
+  const legacy = mode?.legacy;
+  if (!legacy || legacy.movedAt === null || legacy.retiresAt === null || now < legacy.movedAt) return null;
+  return { from: `https://${legacy.host}`, to: `https://${legacy.slug}.${mode.domain}`, since: legacy.movedAt, retiresAt: legacy.retiresAt };
+}
+
+/**
+ * The address a fleet hands out (CONTRACT-T §5, gap 2): its directory row's,
+ * except the legacy fleet's after the move, which is its own under the
+ * domain. Computed from the setting and never written to the row, so
+ * unsetting FLEETWRIGHT_LEGACY_MOVED and deploying puts it back.
+ *
+ * @param {TenantRow} row @param {TenantMode|null} mode @param {number} now
+ */
+export function canonicalOf(row, mode, now) {
+  const move = legacyMove(mode, now);
+  return move && row.slug === mode?.legacy?.slug ? move.to : row.canonicalOrigin;
 }
 
 /**
@@ -197,14 +301,20 @@ export function fleetAt(host, mode) {
  * nobody else does. The legacy fleet has none, and keeps reading
  * FLEETWRIGHT_FIRST_ADMIN as it always did.
  *
- * @param {TenantRow} row
+ * `via: 'legacy'`, on a request that came by the legacy host after the move:
+ * the object answers it as it does any other, and also writes down who still
+ * uses that address and says the new one (fleet-do.js, moving.js). Never
+ * before the move, so until then the header is what it always was.
+ *
+ * @param {TenantRow} row @param {'legacy'} [via]
  */
-export function fleetHeader(row) {
+export function fleetHeader(row, via) {
   return JSON.stringify({
     id: row.id,
     slug: row.slug,
     origin: row.canonicalOrigin,
     ...(row.firstAdmin ? { firstAdmin: row.firstAdmin } : {}),
+    ...(via ? { via } : {}),
   });
 }
 
@@ -212,7 +322,7 @@ export function fleetHeader(row) {
  * The header back, or null when it is not one the Worker could have written.
  *
  * @param {string|null} value
- * @returns {{ id: string, slug: string, origin: string, firstAdmin?: string }|null}
+ * @returns {{ id: string, slug: string, origin: string, firstAdmin?: string, via?: 'legacy' }|null}
  */
 export function readFleetHeader(value) {
   if (typeof value !== 'string') return null;
@@ -226,10 +336,12 @@ export function readFleetHeader(value) {
   if (!told || !isFleetId(told.id) || typeof told.slug !== 'string' || slugRefusal(told.slug)) return null;
   if (typeof told.origin !== 'string' || !/^https?:\/\/[a-z0-9.:-]+$/.test(told.origin)) return null;
   if (told.firstAdmin !== undefined && (typeof told.firstAdmin !== 'string' || !told.firstAdmin.includes('@'))) return null;
+  if (told.via !== undefined && told.via !== 'legacy') return null;
   return {
     id: told.id,
     slug: told.slug,
     origin: told.origin,
     ...(told.firstAdmin ? { firstAdmin: String(told.firstAdmin).toLowerCase() } : {}),
+    ...(told.via ? { via: /** @type {'legacy'} */ ('legacy') } : {}),
   };
 }
