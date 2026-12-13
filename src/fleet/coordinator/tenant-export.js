@@ -20,7 +20,7 @@ import { MEMBERS_PREFIX } from './org-members.js';
 import { TASKS_PREFIX } from './org-tasks.js';
 import { SPEND_PREFIX, APPROVALS_PREFIX } from './org-budgets.js';
 import { CUSTODY_PREFIX } from './org-custody.js';
-import { OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX } from './operator.js';
+import { OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_ADMIN_PREFIX } from './operator.js';
 
 /** The row a fleet's object keeps about which fleet it is (worker/src/fleet-do.js). */
 export const TENANT_SELF = 'tenant:self';
@@ -76,6 +76,9 @@ const EXPORTED = {
   opauditSeq: true,
   // And how many of them are kept rows, the count that caps them (MAX_OPAUDIT_KEPT).
   opauditKeptN: true,
+  // And how many are an admin's or the clock's, grants, revokes and
+  // expiries, under `opauditg:`, the count that caps those (MAX_OPAUDIT_ADMIN).
+  opauditAdminN: true,
   // Suspended or not, a deletion asked for or scheduled and who confirmed it,
   // and when the operator made the fleet (lifecycle.js): times and addresses.
   lifecycle: true,
@@ -89,7 +92,7 @@ const EXPORTED = {
 };
 
 /** Row kinds kept one key each, under a prefix. */
-const EXPORTED_PREFIXES = [MEMBERS_PREFIX, TASKS_PREFIX, SPEND_PREFIX, APPROVALS_PREFIX, CUSTODY_PREFIX, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX];
+const EXPORTED_PREFIXES = [MEMBERS_PREFIX, TASKS_PREFIX, SPEND_PREFIX, APPROVALS_PREFIX, CUSTODY_PREFIX, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_ADMIN_PREFIX];
 
 /**
  * Rows left out, and why: each is a credential, the hash of one, or a

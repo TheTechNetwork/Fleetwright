@@ -219,6 +219,23 @@ test('at a phone\'s width the operator sees the fleets, makes one, suspends one,
   assert.deepEqual(stopped, ['pi stop night-build']);
   assert.deepEqual(await fits(), { sideways: 0, short: [] });
 
+  // A DELETED FLEET whose GitHub access the minter still holds asks for a
+  // look, says how often it was refused, and offers nothing to press; one
+  // the minter forgot is quiet.
+  await d.directory.setStatus('koji', 'deleted');
+  await d.directory.seen('koji', { tomb: true, hosts: 0, devices: 0, minterOwed: { tries: 3, since: Date.now(), next: Date.now() + 240_000 } });
+  await page.reload();
+  await page.waitForSelector('[data-slug="koji"].card.asking');
+  assert.match(String(await page.textContent('[data-slug="koji"] summary')), /^koji Deleted, GitHub access not yet removed/);
+  await page.click('[data-slug="koji"] summary');
+  assert.match(String(await page.textContent('[data-slug="koji"] dl')), /refused to forget it 3 times since .+\. Asked again /);
+  assert.equal(await page.$('[data-slug="koji"] button'), null, 'a deleted fleet offers an action');
+  await d.directory.seen('koji', { tomb: true, hosts: 0, devices: 0, minterOwed: null });
+  await page.reload();
+  await page.waitForSelector('[data-slug="koji"]:not(.asking)');
+  assert.match(String(await page.textContent('[data-slug="koji"] summary')), /^koji Deleted/);
+  assert.deepEqual(await fits(), { sideways: 0, short: [] });
+
   // SIGNED OUT: the page asks for a sign-in, and the list is gone.
   await page.click('#out');
   await page.waitForSelector('#signin:not([hidden])');

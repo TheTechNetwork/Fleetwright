@@ -468,9 +468,19 @@ export function forgetJwks() {
  * for our audience. The signature is the entire authentication — this endpoint
  * is public by necessity, and anyone can POST to it.
  *
+ * NOT AN ID TOKEN'S CLAIMS, though. Apple's decoded examples of these carry
+ * `iss`, `aud`, `iat`, `jti` and `events`, and no `exp` (Apple's "Processing
+ * changes for Sign in with Apple accounts"; the decoded consent-revoked
+ * example at blakecrosley.com/blog/sign-in-with-apple-server-notifications).
+ * Required to carry `exp`, as an ID token is, every real one would be
+ * refused. So `iat` is required instead, and one older than
+ * APPLE_NOTIFICATION_MAX_AGE_S is refused; an `exp`, where one is sent, is
+ * still checked. `jti` and `iat` are returned, for the caller to refuse the
+ * same notification twice within that age (worker/src/apple.js).
+ *
  * @param {string} token the `payload` field Apple sends
  * @param {{ audiences: string[] }} opts
- * @returns {Promise<{ type: string, email: string|null, sub: string|null }>}
+ * @returns {Promise<{ type: string, email: string|null, sub: string|null, jti: string|null, iat: number }>}
  */
 export async function verifyAppleNotification(token, { audiences }) {
   const raw = String(token || '');
@@ -488,7 +498,8 @@ export async function verifyAppleNotification(token, { audiences }) {
       audience: audiences,
       algorithms: ['RS256', 'ES256'],
       clockTolerance: CLOCK_TOLERANCE_S,
-      requiredClaims: [...REQUIRED_CLAIMS],
+      requiredClaims: ['iat'],
+      maxTokenAge: APPLE_NOTIFICATION_MAX_AGE_S,
     }));
   } catch (e) {
     throw new Error(reasonFor(/** @type {any} */ (e)));
@@ -508,11 +519,26 @@ export async function verifyAppleNotification(token, { audiences }) {
     type: String(e.type || ''),
     email: e.email ? String(e.email).toLowerCase() : null,
     sub: e.sub ? String(e.sub) : null,
+    jti: typeof payload.jti === 'string' && payload.jti ? payload.jti : null,
+    iat: Number(payload.iat),
   };
 }
 
-/** The two that mean a person has withdrawn consent, as opposed to housekeeping.
- *  @param {string} type */
+/**
+ * How old a notification from Apple may be and still be taken: as long as a
+ * spent token is remembered (SPENT_TOKEN_MEMORY_MS), so one cannot be sent
+ * again after its `jti` is forgotten and taken a second time.
+ */
+export const APPLE_NOTIFICATION_MAX_AGE_S = SPENT_TOKEN_MEMORY_MS / 1000;
+
+/**
+ * The ones that mean a person has withdrawn consent, as opposed to
+ * housekeeping. `account-deleted` as well as the documented `account-delete`:
+ * Apple's DTS confirmed `account-deleted` is what is sent (developer forums,
+ * thread 808898).
+ *
+ * @param {string} type
+ */
 export function isWithdrawal(type) {
-  return type === 'consent-revoked' || type === 'account-delete';
+  return type === 'consent-revoked' || type === 'account-delete' || type === 'account-deleted';
 }

@@ -1139,6 +1139,9 @@ test('a user revoking the app at Apple revokes their credentials here', async (t
   // the provider stub can produce a real one.
   const note = await p.token({
     iss: 'https://appleid.apple.com',
+    // As Apple's are: issued at, and no `exp` (oidc.js verifyAppleNotification).
+    iat: Math.floor(Date.now() / 1000),
+    exp: undefined,
     events: JSON.stringify({ type: 'consent-revoked', email: 'eli@thetech.network', sub: 'u1' }),
   });
   const res = await fetch(`${origin}/apple/notifications`, {
@@ -1183,6 +1186,9 @@ test('a mail-forwarding change is acknowledged and ignored', async (t) => {
 
   const note = await p.token({
     iss: 'https://appleid.apple.com',
+    // As Apple's are: issued at, and no `exp` (oidc.js verifyAppleNotification).
+    iat: Math.floor(Date.now() / 1000),
+    exp: undefined,
     events: JSON.stringify({ type: 'email-disabled', email: 'eli@thetech.network' }),
   });
   const res = await fetch(`${origin}/apple/notifications`, {

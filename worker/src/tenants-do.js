@@ -59,6 +59,8 @@ const DECIDE = 'decide';
  * token itself would have expired (spendOperatorToken).
  */
 const OPSPENT = 'opspent';
+/** The Apple notifications already acted on, by the hash of their `jti` (apple-notify.js). */
+const APPLESPENT = 'appleSpent';
 
 /**
  * An operator's session on `ops.<domain>` (Eli's decision 1): one row each,
@@ -103,6 +105,10 @@ function standing(seen) {
     access: until && (level === 'look' || level === 'fix') ? { on: true, level, until } : seen?.access?.on === false ? { on: false } : null,
     deleting: purgeAt ? { purgeAt, confirmedBy: addresses(seen.deleting.confirmedBy) } : null,
     deletionRequested: asked ? { at: asked } : null,
+    // A DELETED FLEET THE MINTER HAS NOT FORGOTTEN: how many times it
+    // refused, since when, and when it is asked again (fleet-do.js
+    // #finishPurge). Null once it confirmed, and for every other fleet.
+    minterOwed: count(seen?.minterOwed?.since) ? { tries: count(seen.minterOwed.tries) ?? 0, since: count(seen.minterOwed.since), next: count(seen.minterOwed.next) } : null,
     owners: Array.isArray(seen?.owners)
       ? seen.owners.map(String).filter((/** @type {string} */ o) => /^[a-z0-9](?:-?[a-z0-9]){0,38}$/.test(o)).slice(0, MAX_REPORTED)
       : null,
@@ -263,7 +269,10 @@ export class Tenants {
    */
   async seen(slug, seen) {
     if (!(await this.get(slug))) return { ok: false, code: 'unknown', text: `There is no fleet "${slug}".` };
-    await this.state.storage.put(SEEN + slug, { at: Date.now(), hosts: count(seen?.hosts), devices: count(seen?.devices), ...standing(seen) });
+    // A TOMBSTONE'S REPORT is not activity: the time it was last heard from
+    // stays the time it last answered anybody.
+    const at = /** @type {any} */ (seen)?.tomb === true ? count((/** @type {any} */ (await this.state.storage.get(SEEN + slug)))?.at) : Date.now();
+    await this.state.storage.put(SEEN + slug, { at, hosts: count(seen?.hosts), devices: count(seen?.devices), ...standing(seen) });
     return { ok: true };
   }
 
@@ -359,6 +368,26 @@ export class Tenants {
   }
 
   /**
+   * AN APPLE NOTIFICATION ONCE (apple-notify.js): whether its `jti` was acted
+   * on already, and, with `spend`, written down as acted on until it is too
+   * old to verify. Spent only once every fleet took it, so a notification a
+   * fleet did not take can be acted on when it comes again. Bounded as the
+   * operator's spent tokens are (spent-tokens.js).
+   *
+   * @param {unknown} hash @param {unknown} expiresAt @param {unknown} spend
+   * @returns {Promise<{ ok: true, seen: boolean } | { ok: false, code: string, text: string }>}
+   */
+  async appleNotice(hash, expiresAt, spend) {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return { ok: false, code: 'bad_params', text: 'A notification is spent by its hash.' };
+    const table = new SpentTokens();
+    table.restore(/** @type {any} */ (await this.state.storage.get(APPLESPENT)) ?? []);
+    if (spend !== true) return { ok: true, seen: table.has(hash) };
+    const first = table.spendDigest(hash, Number(expiresAt));
+    if (first) await this.state.storage.put(APPLESPENT, table.serialise());
+    return { ok: true, seen: !first };
+  }
+
+  /**
    * The calls, over the stub. Never reached from outside: no route in the
    * Worker forwards here.
    *
@@ -377,7 +406,8 @@ export class Tenants {
                 : pathname === '/decide' ? await this.decide(ask.neurons, ask.day)
                   : pathname === '/spend' ? await this.spendOperatorToken(ask.hash, ask.expiresAt)
                     : pathname === '/opsession' ? await this.operatorSession(ask.op, ask.hash, ask)
-                      : null;
+                      : pathname === '/apple' ? await this.appleNotice(ask.hash, ask.expiresAt, ask.spend)
+                        : null;
     if (!answer) return new Response('{"ok":false}', { status: 404, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } });
   }
@@ -395,7 +425,7 @@ export function directory(env) {
 /**
  * Ask the directory something, over its stub.
  *
- * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'|'opsession'} what @param {Record<string, unknown>} ask
+ * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'|'opsession'|'apple'} what @param {Record<string, unknown>} ask
  */
 export async function askDirectory(env, what, ask) {
   const res = await directory(env).fetch(`https://directory.internal/${what}`, {
