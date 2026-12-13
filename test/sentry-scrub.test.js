@@ -474,6 +474,8 @@ test('Android sends no identifier: its own start, a beforeSend and a beforeSendR
   // on (AppLifecycleIntegration). With sessions off, the breadcrumbs are what
   // keep the on-error replay recording.
   assert.notEqual(androidMeta('io.sentry.breadcrumbs.app-lifecycle'), 'false', 'with sessions off, nothing would start the replay');
+  // Nor in code, where SentryAndroid.init's options would override the manifest.
+  assert.doesNotMatch(app, /isEnableAppLifecycleBreadcrumbs\s*=\s*false|setEnableAppLifecycleBreadcrumbs\(\s*false/, 'with sessions off, nothing would start the replay');
   // What the scrub does is run on a real event, and a real replay, in ReportingTest.kt.
   const test = readFileSync(new URL('../apps/android/app/src/test/java/network/thetech/fleetwright/ReportingTest.kt', import.meta.url), 'utf8');
   assert.match(test, /fun aReportLeavesWithNoIdentifier\(\)[\s\S]*assertNull\(sent\.user\)/);
