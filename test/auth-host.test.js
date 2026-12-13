@@ -392,6 +392,28 @@ test('the legacy fleet’s sign-ins come back through the coordinator’s auth h
   }
 });
 
+test('after the legacy fleet moves, the auth host sends its sign-ins to the new address, before and after the old one retires', async () => {
+  const d = await deployment();
+  d.env.FLEETWRIGHT_FIRST_ADMIN = 'pat@x.test';
+  assert.equal((await d.ask(LEGACY, '/api/session', { method: 'POST', body: { idToken: await issuer.token('pat@x.test', AUDIENCE) } })).status, 200);
+  const NEW = `https://bbb.${DOMAIN}`;
+  for (const [moved, retires] of [['2026-01-04', undefined], ['2025-01-04', '2025-03-04']]) {
+    d.env.FLEETWRIGHT_LEGACY_MOVED = moved;
+    if (retires) d.env.FLEETWRIGHT_LEGACY_RETIRES = retires;
+    for (const [path, state] of [['/oauth/github/callback', 'd.bbb.0123456789abcdefghijklmnopqrstuv'], ['/oauth/cloudflare/callback', `bbb.${NONCE}`]]) {
+      const res = await d.call(AUTH, `${path}?code=c0de1234&state=${state}`);
+      assert.equal(res.status, 302, `${moved} ${path}`);
+      const to = new URL(String(res.headers.get('location')));
+      assert.equal(to.origin, NEW, `${moved} ${path}: sent to the old address, which does not pass /oauth/ on`);
+      // The query whole: the code and the state the app checks.
+      assert.deepEqual([...to.searchParams], [['code', 'c0de1234'], ['state', state]]);
+    }
+    // AND THE NEW ADDRESS FINISHES IT, as the old one did.
+    const said = await (await d.call(`bbb.${DOMAIN}`, '/oauth/github/callback?code=c0de1234&state=d.bbb.0123456789abcdefghijklmnopqrstuv')).text();
+    assert.ok(said.includes('fleetwright://github?code=c0de1234'), `${moved}: ${said.slice(0, 200)}`);
+  }
+});
+
 test('an auth host forwards only to the fleet’s own address or the one origin on its own row, never to one it is handed', () => {
   const args = { path: '/oauth/github/callback', state: `bbb.${NONCE}`, code: 'c0de1234', domain: DOMAIN, legacyHost: LEGACY };
   assert.equal(fleetCallback({ ...args, origin: `https://${LEGACY}` }), `https://${LEGACY}/oauth/github/callback?code=c0de1234&state=bbb.${NONCE}`);
