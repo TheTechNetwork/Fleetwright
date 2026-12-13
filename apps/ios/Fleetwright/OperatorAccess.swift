@@ -216,7 +216,7 @@ enum OperatorAccess {
     static func zoned(_ ms: Double) -> String {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "EEE d MMM HH:mm z"
+        f.dateFormat = "EEE d MMM HH:mm O"
         return f.string(from: Date(timeIntervalSince1970: ms / 1000))
     }
 
@@ -334,6 +334,9 @@ final class FleetOfItsOwn {
         do {
             let got = try await fleet.operatorAccess()
             if got.status == 404, await fleet.saysNoFleet() {
+                // EVERY ANSWER SAYS WHETHER THE FLEET IS STOPPED (C-5): a
+                // sentence from an earlier load is not left standing.
+                withAnimation(Design.Motion.change) { halted = nil }
                 show(nil, failed: nil)
                 return
             }
@@ -361,6 +364,9 @@ final class FleetOfItsOwn {
                 }
             }
         } catch {
+            // NOT ASKED IS NOT STILL STOPPED: the earlier sentence goes, and
+            // the reason this load failed is said instead.
+            withAnimation(Design.Motion.change) { halted = nil }
             show(nil, failed: error.localizedDescription)
         }
     }

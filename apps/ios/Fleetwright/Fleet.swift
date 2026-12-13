@@ -2749,9 +2749,16 @@ struct Fleet {
         // for what this phone signs (SigningFleet). Read on its own, so a
         // malformed one costs the admin answer nothing, and kept as none
         // when absent: a coordinator with one fleet, or an older one.
-        struct Named: Codable { let id: String? }
-        struct FleetReply: Codable { let fleet: Named? }
-        SigningFleet.heard(fleet: (try? JSONDecoder().decode(FleetReply.self, from: data))?.fleet?.id, at: settings.coordinatorURL)
+        //
+        // ONLY FROM AN ANSWER THAT IS JSON: a 200 that is not (a captive
+        // portal's sign-in page, a proxy's) is no answer, and recording "no
+        // fleet" from it signed every intent for no fleet. It throws, as a
+        // failure does, and nothing is recorded; Android reads it the same.
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw FleetError.message("This fleet’s answer about who you are could not be read.")
+        }
+        let id = ((object["fleet"] as? [String: Any])?["id"] as? String).flatMap { $0.isEmpty || $0 == "null" ? nil : $0 }
+        SigningFleet.heard(fleet: id, at: settings.coordinatorURL)
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         // A reply without the field is an older coordinator's "no such route",
         // which is not an answer about this person.

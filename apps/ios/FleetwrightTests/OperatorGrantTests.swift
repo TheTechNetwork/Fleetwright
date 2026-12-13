@@ -142,4 +142,12 @@ final class OperatorGrantTests: XCTestCase {
         XCTAssertTrue(OperatorAccess.auditLine(scheduled).contains(OperatorAccess.zoned(1_799_953_500_000)), OperatorAccess.auditLine(scheduled))
         XCTAssertFalse(OperatorAccess.auditLine(scheduled).contains("2027-01-14T"))
     }
+
+    /// The deletion's moment, written as Android writes it: the zone as an offset from GMT, never a name only one of them knows.
+    func testTheDeletionMomentIsWrittenAsAndroidWritesIt() {
+        let was = NSTimeZone.default
+        defer { NSTimeZone.default = was }
+        NSTimeZone.default = TimeZone(identifier: "Europe/Paris")!
+        XCTAssertEqual(OperatorAccess.zoned(1_799_953_500_000), "Thu 14 Jan 20:05 GMT+1")
+    }
 }

@@ -118,9 +118,14 @@ export const OPERATOR_DATES = Object.freeze({
   moment: 'EEE d MMM HH:mm',
   day: 'EEE d MMM yyyy',
   // The deletion, with the phone's zone named beside it, as the push names
-  // UTC: the two visibly say the same moment.
-  zoned: 'EEE d MMM HH:mm z',
+  // UTC: the two visibly say the same moment. As an offset from GMT (`O`),
+  // which Java and ICU write alike; `z` gave "CET" on Android and "GMT+1"
+  // on iOS for the same moment.
+  zoned: 'EEE d MMM HH:mm O',
 });
+
+/** One moment as both phones must write it with OPERATOR_DATES.zoned, in one zone: each phone's unit test holds it. */
+export const ZONED_SAMPLE = Object.freeze({ ms: 1_799_953_500_000, zone: 'Europe/Paris', text: 'Thu 14 Jan 20:05 GMT+1' });
 
 /** The grant's durations, as the phones offer them (operator-grant.js GRANT_DURATIONS_MS). */
 export const GRANT_CHOICES = Object.freeze([
