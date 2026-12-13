@@ -11,7 +11,7 @@ import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { forgetJwks } from '../src/fleet/coordinator/oidc.js';
-import { APPLE_WITHDRAWAL_HEADER } from '../src/fleet/coordinator/apple-notify.js';
+import { APPLE_WITHDRAWAL_HEADER, fanOutAppleNotification } from '../src/fleet/coordinator/apple-notify.js';
 import { startIssuer } from './helpers/stub-issuer.js';
 import { deployment as deploymentOf, AUDIENCE, DOMAIN, LEGACY } from './helpers/tenant-deployment.js';
 
@@ -145,4 +145,22 @@ test('single mode is as it was: one fleet, its own address, and no auth host', a
   const r = await d.call(host, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'eli@a.test') } });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal((await d.call(host, '/api/hosts', { token: eli.token })).status, 401);
+});
+
+test('the fan-out needs no Worker: given fleets and a way to tell one, it verifies once and says what to answer Apple', async (t) => {
+  const { note } = await apple(t);
+  /** @type {Array<[string, any]>} */
+  const told = [];
+  const o = {
+    audiences: [AUDIENCE],
+    fleets: async () => ['yumi', 'koji'],
+    tell: async (/** @type {string} */ f, /** @type {any} */ w) => (told.push([f, w]), f !== 'down'),
+  };
+  assert.deepEqual(await fanOutAppleNotification(await note('consent-revoked', 'Yumi@B.test'), o), { status: 200, failed: [] });
+  assert.deepEqual(told, [['yumi', { email: 'yumi@b.test', type: 'consent-revoked' }], ['koji', { email: 'yumi@b.test', type: 'consent-revoked' }]]);
+  assert.equal((await fanOutAppleNotification('forged.jwt.here', o)).status, 401);
+  assert.equal(told.length, 2, 'a fleet was told on a notification that did not verify');
+  const down = await fanOutAppleNotification(await note('account-delete', 'yumi@b.test'), { ...o, fleets: async () => ['yumi', 'down'] });
+  assert.equal(down.status, 502);
+  assert.match(down.failed.join(), /down/);
 });
