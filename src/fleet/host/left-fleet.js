@@ -99,11 +99,11 @@ export function joiningAnother({ dir, origin, assignedBy = null }) {
       return false;
     }
   };
-  // MID-MOVE, not yet confirmed at the new address: both ends are this
-  // fleet's, so enrolling again at the old one is the same fleet, and its
-  // pin and the move it is making stay. Comparing with the new address
-  // alone called it another fleet and forgot both.
-  if (move && move.confirmedAt === null && same(assignedBy, move.from) && (same(origin, move.from) || same(origin, move.to))) return false;
+  // BOTH ENDS OF A MOVE ARE THIS FLEET'S, mid-move or confirmed: the old
+  // address is the same fleet's alias until it retires, so enrolling again
+  // there is the same fleet, and its pin and the move stay. Comparing with
+  // the new address alone called it another fleet and forgot both.
+  if (move && same(assignedBy, move.from) && (same(origin, move.from) || same(origin, move.to))) return false;
   const using = effectiveCoordinatorUrl(assignedBy, move) ?? assignedBy;
   try {
     return new URL(using).origin !== new URL(origin).origin;

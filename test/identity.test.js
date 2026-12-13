@@ -366,8 +366,8 @@ async function provider({ issuer: iss = 'https://accounts.example.com', audience
 }
 
 /** @param {import('node:test').TestContext} t */
-async function signInFleet(t, allow = '@thetech.network') {
-  const p = await provider();
+async function signInFleet(t, allow = '@thetech.network', { issuer: iss } = /** @type {{ issuer?: string }} */ ({})) {
+  const p = await provider(iss ? { issuer: iss } : {});
   t.after(p.restore);
   const before = { ...process.env };
   process.env.FLEETWRIGHT_AUTH_ISSUERS = p.issuer;
@@ -1128,11 +1128,14 @@ test('a user revoking the app at Apple revokes their credentials here', async (t
   // Revocation flowed one way. An admin could remove a lost phone; a person
   // revoking this app in their own Apple ID settings left every credential they
   // held working indefinitely, and nothing here would ever learn about it.
-  const { provider: p, coordinator: c, origin } = await signInFleet(t);
+  // SIGNED IN WITH APPLE, which is the only sign-in Apple can withdraw: the
+  // credential keeps Apple's user id, and the notification names the person
+  // by that alone.
+  const { provider: p, coordinator: c, origin } = await signInFleet(t, '@thetech.network', { issuer: 'https://appleid.apple.com' });
 
-  const phone = await session(origin, { idToken: await p.token({ email: 'eli@thetech.network' }), deviceName: 'phone' });
-  const tablet = await session(origin, { idToken: await p.token({ email: 'eli@thetech.network' }), deviceName: 'tablet' });
-  const other = await session(origin, { idToken: await p.token({ email: 'colleague@thetech.network' }), deviceName: 'theirs' });
+  const phone = await session(origin, { idToken: await p.token({ email: 'eli@thetech.network', sub: '001234.eli' }), deviceName: 'phone' });
+  const tablet = await session(origin, { idToken: await p.token({ email: 'eli@thetech.network', sub: '001234.eli' }), deviceName: 'tablet' });
+  const other = await session(origin, { idToken: await p.token({ email: 'colleague@thetech.network', sub: '005678.colleague' }), deviceName: 'theirs' });
   assert.equal((await fetch(`${origin}/api/hosts`, { headers: { authorization: `Bearer ${phone.body.token}` } })).status, 200);
 
   // Apple signs the notification with the same key it signs ID tokens with, so
@@ -1142,7 +1145,9 @@ test('a user revoking the app at Apple revokes their credentials here', async (t
     // As Apple's are: issued at, and no `exp` (oidc.js verifyAppleNotification).
     iat: Math.floor(Date.now() / 1000),
     exp: undefined,
-    events: JSON.stringify({ type: 'consent-revoked', email: 'eli@thetech.network', sub: 'u1' }),
+    // APPLE'S SHAPE for a withdrawal: the type, the user id and when, and
+    // no email (Apple, "Processing changes for Sign in with Apple accounts").
+    events: JSON.stringify({ type: 'consent-revoked', sub: '001234.eli', event_time: Date.now() }),
   });
   const res = await fetch(`${origin}/apple/notifications`, {
     method: 'POST',
