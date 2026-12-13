@@ -141,9 +141,11 @@ code the operator deploys, not by cryptography the tenant holds.
 push relay and the sign-in relay still hold no fleet, no session and no host,
 can start nothing on anybody's machine, and keep what this document says and
 nothing more, for coordinators that are ours and coordinators that are not.
-Once `fltwrt.com`'s routes are deployed, the sign-in relay's Worker also
-answers `auth.fltwrt.com` for that coordinator's fleets, where it sends a
-provider's code on to the fleet the state names and keeps nothing ([`tenancy.md`](./tenancy.md#sign-in-through-one-address)).
+When the sign-in relay's Worker is deployed with `fltwrt.com`'s routes, it
+also answers `auth.fltwrt.com` for that coordinator's fleets, where it sends a
+provider's code on to the fleet the state names and keeps nothing. While it
+is not deployed, the coordinator answers that address itself with the same
+code, and the relay's own paths there are not found ([`tenancy.md`](./tenancy.md#sign-in-through-one-address)).
 
 ---
 

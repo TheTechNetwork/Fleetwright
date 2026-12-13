@@ -122,13 +122,29 @@ FLEETWRIGHT_LEGACY_HOST = "fleet.thetech.network"
 FLEETWRIGHT_LEGACY_TENANT = "bbb"
 FLEETWRIGHT_LEGACY_OBJECT = "fleet"
 
-# NOT SET HERE, AND THAT IS THE POINT: FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"
-# sends every fleet's GitHub, Cloudflare and browser sign-ins through the one
-# address the providers list (CONTRACT-T §3.6, src/fleet/coordinator/auth-host.js).
-# It is added here only after the owner has put fltwrt.com on Cloudflare and
-# added that address to the GitHub App, the Cloudflare OAuth client and the
-# Google web client (CONTRACT-T §9, steps 9, 13, 14 and 15), as a go-ahead of
-# its own. Unset, every fleet signs in at its own address, as today.
+# THE AUTH HOST, SET (CONTRACT-T §3.6, src/fleet/coordinator/auth-host.js):
+# every fleet's GitHub and Cloudflare sign-ins, and the browser sign-in on a
+# fleet's address under fltwrt.com, come back through auth.fltwrt.com, the one
+# address the providers list, and the coordinator answers it and hands each to
+# the fleet its state names (worker/src/auth-host.js). The legacy fleet's
+# GitHub and Cloudflare sign-ins move there too, whichever address its phones
+# and boxes use, because the route belongs to the fleet and not to the address
+# it was asked on, and the auth host hands them on to fleet.thetech.network,
+# the origin on that fleet's directory row; only the browser buttons on
+# fleet.thetech.network never leave it, a registered origin already.
+#
+# ONLY auth.<FLEETWRIGHT_TENANT_DOMAIN>: any other name is refused and logged
+# (src/fleet/coordinator/tenants.js, authHostOf), and the deploy says so.
+#
+# Set after the owner listed the address with every provider (docs/tenancy.md,
+# step 10): the GitHub App's two callbacks, the Cloudflare OAuth client's
+# redirect, and the Google web client's origins. There is no Apple Services ID
+# to update, because web Sign in with Apple is not on.
+#
+# ROLLING BACK is deleting this line and deploying: every fleet signs in at its
+# own address again, and a sign-in in flight across either switch still
+# finishes (src/fleet/coordinator/oauth.js, arrivedState).
+FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"
 
 # NOT SET HERE EITHER: FLEETWRIGHT_LEGACY_MOVED = "<the day>", T0, when the
 # legacy fleet `bbb` moves to https://bbb.fltwrt.com and fleet.thetech.network
