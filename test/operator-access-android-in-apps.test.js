@@ -33,7 +33,7 @@ import { existsSync, readFileSync } from 'node:fs';
 
 import { androidSources } from './helpers/android-sources.js';
 import {
-  DELETION_WORDS, GRANT_CHOICES, OPERATOR_DATES, OPERATOR_TEMPLATES, OPERATOR_WIRE, OPERATOR_WORDS, ORG_WORDS,
+  DELETION_WORDS, GRANT_CHOICES, OPERATOR_DATES, OPERATOR_TEMPLATES, OPERATOR_WIRE, OPERATOR_WORDS, ORG_WORDS, ZONED_SAMPLE,
 } from './helpers/operator-access-words.js';
 import { GRANT_DURATIONS_MS } from '../src/fleet/protocol/operator-grant.js';
 import { ORG_PROOF_AAD } from '../src/fleet/seal.js';
@@ -240,7 +240,7 @@ test('Android asks the coordinator\'s routes for operator access, deletion and o
   assert.ok(SECTIONS().includes('enabled = !model.loadingOlder') && fn(MODEL(), 'loadOlder').includes('if (loadingOlder) return'), 'two taps add a page twice');
   assert.ok(SECTIONS().includes('model.olderFailed?.let { UnknownLine(OperatorAccess.AUDIT_UNKNOWN, it) }'), 'an older page that failed is silent');
   // A suspended or deleted fleet is one sentence, the coordinator's.
-  assert.ok(SECTIONS().includes('model.halted?.let') && MODEL().includes('OperatorAccess.halted('), 'a suspended fleet is three unknowns');
+  assert.ok(/targetState = model\.halted,[\s\S]{0,200}label = "halted"/.test(SECTIONS()) && MODEL().includes('OperatorAccess.halted('), 'a suspended fleet is three unknowns, or its sentence jumps');
   assert.match(OPS, /r\.opt\("operator"\) as\? String/);
 });
 
@@ -265,13 +265,15 @@ test('Android says the same sentences as iOS', () => {
     assert.ok(OPS.includes(`DateTimeFormatter.ofPattern("${format}", Locale.ENGLISH).withZone(ZoneId.systemDefault())`), format);
   }
   assert.doesNotMatch(OPS, /ZoneOffset\.UTC/);
+  // And the deletion's moment, the one with a zone, is held in OperatorGrantTest to the shared sample.
+  assert.ok(TESTS.includes(`TimeZone.getTimeZone("${ZONED_SAMPLE.zone}")`) && TESTS.includes(`assertEquals("${ZONED_SAMPLE.text}", OperatorAccess.zoned(${String(ZONED_SAMPLE.ms).replace(/\B(?=(\d{3})+(?!\d))/g, '_')}L))`), 'the zone is written however Android likes');
   assert.match(SECTIONS(), /title = \{ Text\(FleetDeletion\.ASK_TITLE\) \},\s*text = \{ Text\(FleetDeletion\.ASK_BODY\) \}/);
   assert.match(SECTIONS(), /Text\(OperatorAccess\.FOOTNOTE, style = Design\.Style\.micro/);
 });
 
 test('Android moves each change of state, and its rows are a thumb\'s size', () => {
   const sections = SECTIONS();
-  for (const label of ['operator access', 'deletion', 'organizations']) {
+  for (const label of ['halted', 'operator access', 'deletion', 'organizations']) {
     assert.match(sections, new RegExp(`transitionSpec = \\{ \\(fadeIn\\(Design\\.Motion\\.change\\(\\)\\) togetherWith fadeOut\\(Design\\.Motion\\.change\\(\\)\\)\\)\\.using\\(null\\) \\},\\s*label = "${label}"`), label);
   }
   // A crossfade, not a resize that slides: no transition keeps the default SizeTransform.

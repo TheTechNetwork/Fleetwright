@@ -165,7 +165,7 @@ object OperatorAccess {
      * daily push names in UTC, so the two visibly say the same moment.
      */
     fun zoned(ms: Long): String =
-        DateTimeFormatter.ofPattern("EEE d MMM HH:mm z", Locale.ENGLISH).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
+        DateTimeFormatter.ofPattern("EEE d MMM HH:mm O", Locale.ENGLISH).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(ms))
 
     /** A day, for when an organization was added. */
     fun day(ms: Long): String =
@@ -672,9 +672,19 @@ fun FleetOfItsOwnSections(settings: Settings, admin: Boolean, model: FleetOfItsO
 
     // A FLEET THAT ANSWERS EVERYTHING WITH ONE SENTENCE, suspended or deleted:
     // that sentence once, in operator access's place.
-    model.halted?.let { stopped ->
-        SectionHead(OperatorAccess.SECTION_TITLE)
-        SelectionContainer { Hint(stopped, color = Design.Palette.bad.now) }
+    // It comes and goes with a crossfade, as every change of state does here
+    // and as iOS draws it (MOTION 2).
+    AnimatedContent(
+        targetState = model.halted,
+        transitionSpec = { (fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change())).using(null) },
+        label = "halted",
+    ) { stopped ->
+        if (stopped != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(Design.Space.hair)) {
+                SectionHead(OperatorAccess.SECTION_TITLE)
+                SelectionContainer { Hint(stopped, color = Design.Palette.bad.now) }
+            }
+        }
     }
 
     // OPERATOR ACCESS.

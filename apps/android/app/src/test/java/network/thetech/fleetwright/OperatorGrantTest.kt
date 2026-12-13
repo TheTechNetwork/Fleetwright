@@ -153,4 +153,16 @@ class OperatorGrantTest {
         assertTrue(read is FleetDeletion.State.Known && read.deletion.deleting?.purging == true)
         assertEquals(read, FleetDeletion.read(200, body))
     }
+
+    /** The deletion's moment, written as iOS writes it: the zone as an offset from GMT, never a name only one of them knows. */
+    @Test
+    fun theDeletionMomentIsWrittenAsIOSWritesIt() {
+        val was = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Europe/Paris"))
+            assertEquals("Thu 14 Jan 20:05 GMT+1", OperatorAccess.zoned(1_799_953_500_000L))
+        } finally {
+            java.util.TimeZone.setDefault(was)
+        }
+    }
 }
