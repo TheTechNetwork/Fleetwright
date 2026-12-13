@@ -4481,7 +4481,7 @@ export class CoordinatorCore {
   /**
    * @param {any} host
    * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null,
-   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, fromApp?: boolean, spawnGrant?: string }} spec
+   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, fromApp?: boolean, spawnGrant?: string, reportHost?: boolean }} spec
    *   `spawnGrant`, a request in a session's tree (#onSessionAsk): carried under that grant alone
    *   `fromApp`, when the request came from one of the phones (the Worker reads
    *   it off the `app:` actor the apps send and nothing else claims): it
@@ -4751,7 +4751,7 @@ export class CoordinatorCore {
   /**
    * Route one intent and return the reply.
    * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null, startAfter?: Record<string, any>|null, memberEngines?: Array<{ engine: string, model?: string }>|null, ownEngines?: Array<{ engine: string, model?: string }>, memberSays?: string, approvalId?: string, internal?: boolean, setupRouted?: boolean, device?: string|null,
-   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, signedFleet?: string, delegation?: unknown, fromApp?: boolean, spawnGrant?: string }} spec
+   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, signedFleet?: string, delegation?: unknown, fromApp?: boolean, spawnGrant?: string, reportHost?: boolean }} spec
    *   `signedFleet`, the fleet a device says it signed for (`fleet` beside `sig`, protocol 27)
    *   `delegation`, what the asking person signed for a request that will reach
    *   a box unsigned (a placed one, or a start held for a runner): kept, and
