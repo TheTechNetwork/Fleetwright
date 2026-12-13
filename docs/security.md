@@ -1533,15 +1533,22 @@ mismatch; `githubCallback`, `relayedGithubCallback` and `cloudflareCallback`
 in `core.js` dispatch nothing; `test/fleet-do.test.js` forwards a link through
 the routes and asserts nothing is stored until the starter finishes.
 
-**SEC-ID-9** — A withdrawal at Apple (`consent-revoked`, `account-delete`)
+**SEC-ID-9** — A withdrawal at Apple (`consent-revoked`, `account-delete`,
+and `account-deleted`, the spelling Apple's developer support says is sent)
 MUST sign the person out of every fleet on the coordinator, and a fleet MUST
 revoke on nothing but Apple's verified word. Apple takes one server-to-server
 endpoint per App ID, so on a coordinator that holds several fleets it is the
 auth host's, `https://auth.<domain>/apple/notifications`, answered by the
-front door in tenant mode on `auth.<domain>` whether or not
-`FLEETWRIGHT_AUTH_HOST` is set, and on that name when it is another. It checks
-the JWT once, against Apple's keys, the same audiences and the same
-`isWithdrawal` rule a fleet uses, and then tells each fleet in the directory
+front door in tenant mode on `auth.<domain>` and on no other name, so a
+`FLEETWRIGHT_AUTH_HOST` mistyped as a fleet's own address never makes that
+fleet's path the fan-out. It checks the JWT once, against Apple's keys, the
+same audiences and the same `isWithdrawal` rule a fleet uses. These carry
+`iat` and `jti` and no `exp`, so `iat` is required and one older than a day
+is refused, and each `jti` is written down in the directory once every fleet
+took it, until it would stop verifying: the same notification sent again
+acts on nobody. A payload that does not verify spends the no-fleet
+rate-limit bucket, as the auth host's other refusals do. Then it tells each
+fleet in the directory
 that is not deleted, suspended ones included, to revoke the address. What a
 fleet is told is the verified result, in `x-fleetwright-apple-withdrawal` on
 an internal path; the front door deletes that header from every request that
@@ -1554,14 +1561,22 @@ for these. WHAT IS LOST when a fleet still does not take it: in that fleet,
 and only there, the person stays signed in until an admin removes them or
 another notification arrives. The fleet is named in the coordinator's log at
 error level, and the answer is 502. No row holds a person's address waiting
-for a retry. Each fleet's own `/apple/notifications`
+for a retry. WHAT IT COSTS, in one request: the directory's list, then a
+row and a telling for each fleet, 2N+1 subrequests, and more for a fleet
+asked again. Cloudflare counts each against the Worker's subrequest limit,
+1,000 to its own services on the free plan, about 500 fleets, and 10,000 by
+default on a paid one, about 5,000, raised with `[limits] subrequests` in
+the Wrangler file. Past it the fan-out stops part way, and the fleets it did
+not reach keep the person signed in as above. Each fleet's own `/apple/notifications`
 still verifies and revokes for that fleet alone, so nothing breaks while the
 endpoint is moved. Single mode is unchanged.
 *Falsify:* `worker/src/apple.js`, `src/fleet/coordinator/apple-notify.js`,
 `worker.js` `toObject`; `test/apple-notifications.test.js` signs a person out of
 two fleets with one notification, signs nobody out on a forged one or on the
 internal path from outside with a credential, never asks a deleted fleet,
-asks a failing fleet again, and answers 502 when one fails three times.
+asks a failing fleet again, answers 502 when one fails three times, acts on
+the same notification once, refuses one a day old, takes `account-deleted`,
+and does not answer a fleet's own path as the fan-out.
 
 ---
 

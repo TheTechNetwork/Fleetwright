@@ -509,15 +509,23 @@ ID token, and none takes a token of any other kind.
 |---|---|
 | `GET /` | the page: every fleet, its standing, and what can be done to it |
 | `POST /ops/session`, `GET /ops/session`, `POST /ops/logout` | the session |
-| `GET /ops/tenants` | each fleet's slug, status, when it was made and last asked anything, how many machines and phones it has, whether operator access is on and until when, a scheduled deletion and who confirmed it, whether an admin asked for one, and its GitHub organizations. Read from the directory: it never opens a fleet |
+| `GET /ops/tenants` | each fleet's slug, status, when it was made and last asked anything, how many machines and phones it has, whether operator access is on and until when, a scheduled deletion and who confirmed it, whether an admin asked for one, its GitHub organizations, and for a deleted fleet the minter has not yet forgotten, how often it refused and when it is asked again (`minterOwed`). Read from the directory: it never opens a fleet |
 | `POST /ops/tenants` | makes a fleet, `{ slug, firstAdmin }` |
 | `POST /ops/tenants/<slug>/suspend`, `POST /ops/tenants/<slug>/unsuspend` | below |
 | `POST /ops/tenants/<slug>/delete`, `DELETE /ops/tenants/<slug>/delete` | schedules a deletion, and cancels it |
 | `POST /ops/tenants/<slug>/recovery-admin` | below |
 | `GET`, `POST`, `DELETE /ops/tenants/<slug>/api/…` | into a fleet, only while it has [operator access](#operator-access) on, and only along its table |
 
-Each writes a row to that fleet's own record of what the operator did
-(`opaudit:` rows), which its admins read in the app.
+Each writes a row to that fleet's own record of what the operator did,
+which its admins read in the app, and all of them together, into a fleet
+and on it, are held to 120 a minute for that fleet. Reads and refusals are
+`opaudit:` rows, the same one within a minute counted on one row, and go
+past 5,000 rows or 400 days. A change the operator made that took effect,
+judged by what the answer's body says and not only its status, is an
+`opauditk:` row, kept for 400 days or until 2,000 newer ones. A grant, a
+revoke and an expiry are `opauditg:` rows, under a cap of 1,000 of their
+own that nothing the operator does adds to, so no run of operator actions
+pushes out the row that says who let the operator in.
 
 **A recovery admin is for a fleet that has lost its admins.** For a fleet that
 has never had one, the fleet refuses with a 409, `never_had_admin`: "This
@@ -586,7 +594,11 @@ it is done, and an alarm finishes whichever is not, so an object that stops
 in the middle finishes when it wakes.
 
 **A minter that did not answer at the purge** is asked again from the alarm
-until it confirms, and its list and tree are then forgotten. Its farewell is
+until it confirms, and its list and tree are then forgotten: after a minute,
+then two, four and so on up to six hours between tries, never given up on.
+Until it confirms, the operator's list shows the deleted fleet asking for a
+look, "Deleted, GitHub access not yet removed", with how often the minter
+refused and when it is asked next. Its farewell is
 not carried to any machine afterwards: every socket closed at the purge, and a
 deleted fleet answers no machine's dial. So a machine that guards itself
 (below) and was not told at the purge keeps its pin, and goes on dialling an
