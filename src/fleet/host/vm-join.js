@@ -21,6 +21,9 @@
 // ticket is single-use and spent on the first start: it is removed from the
 // file the moment the coordinator has taken it, so a restart has nothing to
 // enrol with and dials under the name it was given, like any other host.
+// Any answer spends it, taken or refused; only a request that got no answer
+// at all (no network yet, a dropped connection) leaves it in the file,
+// unspent, for the next start (forgetJoin).
 //
 // THE POOL'S OWN MACHINE asks to join instead, when the person's phone gave
 // the policy job a secret for it (src/fleet/protocol/holder-join.js): under
@@ -33,7 +36,7 @@
 // asks for one: a permanent host, and nobody's temporary machine, that holds
 // nothing until approved.
 
-import { readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, rmSync, renameSync } from 'node:fs';
 
 import { recordAssignedName, enrol, checkEnrolled } from './identity.js';
 import { HOLDER_ID_RE, HOLDER_SECRET_RE, keyHashOf, proofOf } from '../protocol/holder-join.js';
@@ -192,8 +195,31 @@ export function vmLogin(file) {
 /**
  * The file, once the hub has the login: nothing in it is needed again.
  *
+ * UNLESS ITS TICKET WAS NEVER SPENT. enrolVmOnce blanks the ticket on any
+ * answer from the coordinator, but a request that got none (no network yet,
+ * a dropped connection) leaves the ticket in the file, and it is the only
+ * thing a restart can enrol with. So the file is kept, WITHOUT THE CLAUDE
+ * LOGIN an older box put in it: the hub has that now, and a file kept for
+ * its ticket is no reason to keep a login in plain text beside it. Written
+ * whole and renamed over, so the file is never half one and half the other.
+ * Answers whether the file is gone.
+ *
  * @param {string} file
+ * @returns {boolean}
  */
 export function forgetJoin(file) {
+  const join = readJoin(file);
+  if (typeof join?.ticket === 'string' && TICKET_RE.test(join.ticket)) {
+    if ('claude' in join) {
+      const kept = { ...join };
+      delete kept.claude;
+      const next = `${file}.new`;
+      rmSync(next, { force: true });
+      writeFileSync(next, `${JSON.stringify(kept)}\n`, { mode: 0o600 });
+      renameSync(next, file);
+    }
+    return false;
+  }
   rmSync(file, { force: true });
+  return true;
 }
