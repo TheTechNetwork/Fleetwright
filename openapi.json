@@ -2540,7 +2540,7 @@
           "identity"
         ],
         "summary": "What the operator did to this fleet",
-        "description": "A fleet admin, or the operator while access is on at Look or above. Newest first: `?before=<seq>&limit=<1-100>`. Each row is `{ seq, at, operator, level, route, target, result }`: every operator request, allowed or refused, with the level of the grant it was made under, and the grants, revokes and expiries (`operator` null). The same read or refusal again within a minute is the same row, with `count` and `lastAt`. Grants, revokes, expiries and every change are kept 400 days; reads and refusals 400 days or the last 5,000 rows. The operator is answered at most 120 requests a minute per fleet, and 429 `too_many` after.",
+        "description": "A fleet admin, or the operator while access is on at Look or above. Newest first: `?before=<seq>&limit=<1-100>`. Each row is `{ seq, at, operator, level, route, target, result }`, and `verb` on an intent, whose `target` is the machine that acted: every operator request, allowed or refused, with the level of the grant it was made under, and the grants, revokes and expiries (`operator` null). The same read or refusal again within a minute is the same row, with `count` and `lastAt`. Grants, revokes and expiries are kept 400 days or the last 1,000; the operator's changes 400 days or the last 2,000, and none goes before it is 30 days old: with 2,000 younger, a change is refused 429 `record_full`. Reads and refusals are kept 400 days or the last 5,000 rows. The operator is answered at most 120 requests a minute per fleet, and 429 `too_many` after.",
         "responses": {
           "200": {
             "description": "`{ ok, rows, more }`"

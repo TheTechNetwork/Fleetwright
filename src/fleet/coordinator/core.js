@@ -5646,8 +5646,11 @@ export class CoordinatorCore {
       // SAID, when an engine the member names was left out on this machine:
       // the session started, on fewer engines than the record promises.
       const said = enginesNote && answer?.ok !== false ? { ...answer, text: `${answer?.text ? `${answer.text}\n` : ''}${enginesNote}` } : answer;
-      // AND WHICH MACHINE A CHILD WENT TO, for the session that asked (#onSessionAsk).
-      return withArchiveNote(spec.spawnGrant && said && typeof said === 'object' ? { ...said, hostId: lockedOn } : said, spec, placement.host);
+      // AND WHICH MACHINE A CHILD WENT TO, for the session that asked
+      // (#onSessionAsk), and which one acted, for the operator's record,
+      // which names the machine a verb reached and not the one asked for
+      // (fleet-do.js #operatorAnswer, `reportHost`).
+      return withArchiveNote((spec.spawnGrant || spec.reportHost) && said && typeof said === 'object' ? { ...said, hostId: lockedOn } : said, spec, placement.host);
     } catch (e) {
       // NOT GIVEN BACK, where the start may have left: a box that did not
       // answer may have started the session all the same, and an approval
