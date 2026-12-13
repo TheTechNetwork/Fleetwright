@@ -1,0 +1,148 @@
+// Sign in with Apple's one notification address, for every fleet
+// (src/fleet/coordinator/apple-notify.js, worker/src/apple.js).
+//
+// Apple takes one server-to-server endpoint per App ID. In tenant mode it is
+// the auth host's, which checks Apple's signature once and tells every fleet
+// in the directory that is not deleted to sign the person out. Through the
+// Worker's front door, with Apple's keys stood in for as identity.test.js
+// does it: a key of our own, served where Apple's would be fetched.
+
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { forgetJwks } from '../src/fleet/coordinator/oidc.js';
+import { APPLE_WITHDRAWAL_HEADER } from '../src/fleet/coordinator/apple-notify.js';
+import { startIssuer } from './helpers/stub-issuer.js';
+import { deployment as deploymentOf, AUDIENCE, DOMAIN, LEGACY } from './helpers/tenant-deployment.js';
+
+/** @type {Awaited<ReturnType<typeof startIssuer>>} */
+let issuer;
+before(async () => { issuer = await startIssuer(); });
+after(() => issuer.close());
+
+const AUTH = `auth.${DOMAIN}`;
+
+/**
+ * Apple, as far as a notification's signature goes: a key served at Apple's
+ * key address, and a notification signed with it. Only Apple's own URLs are
+ * answered here; everything else goes where it was going.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function apple(t) {
+  forgetJwks();
+  const pair = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const keys = [{ ...(await crypto.subtle.exportKey('jwk', pair.publicKey)), kid: 'a1', alg: 'RS256', use: 'sig' }];
+  const real = globalThis.fetch;
+  globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ input, /** @type {any} */ init) => {
+    const url = String(typeof input === 'string' ? input : input.url);
+    if (url === 'https://appleid.apple.com/.well-known/openid-configuration') {
+      return new Response(JSON.stringify({ issuer: 'https://appleid.apple.com', jwks_uri: 'https://appleid.apple.com/auth/keys' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (url === 'https://appleid.apple.com/auth/keys') return new Response(JSON.stringify({ keys }), { status: 200, headers: { 'content-type': 'application/json' } });
+    return real(input, init);
+  });
+  t.after(() => { globalThis.fetch = real; forgetJwks(); });
+  const b64 = (/** @type {any} */ o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  /** A notification of `type` for `email`. @param {string} type @param {string} email */
+  const note = async (type, email) => {
+    const now = Math.floor(Date.now() / 1000);
+    const h = b64({ alg: 'RS256', kid: 'a1', typ: 'JWT' });
+    const c = b64({ iss: 'https://appleid.apple.com', aud: AUDIENCE, iat: now, exp: now + 600, jti: crypto.randomUUID(), events: JSON.stringify({ type, email, sub: 'u1' }) });
+    const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', pair.privateKey, new TextEncoder().encode(`${h}.${c}`));
+    return `${h}.${c}.${Buffer.from(sig).toString('base64url')}`;
+  };
+  return { note };
+}
+
+/** Two fleets yumi@b.test is in, signed in to both. */
+async function twoFleets() {
+  const d = await deploymentOf(issuer);
+  await d.directory.create('koji', 'yumi@b.test');
+  const KOJI = `koji.${DOMAIN}`;
+  const atYumi = await d.signIn(d.YUMI, 'yumi@b.test');
+  const atKoji = await d.signIn(KOJI, 'yumi@b.test');
+  assert.deepEqual([atYumi.status, atKoji.status], [200, 200], JSON.stringify([atYumi.body, atKoji.body]));
+  /** Whether this credential still opens this fleet. @param {string} host @param {string} token */
+  const opens = async (host, token) => (await d.call(host, '/api/hosts', { token })).status === 200;
+  return { d, KOJI, atYumi, atKoji, opens };
+}
+
+test('a withdrawal at Apple, posted once to the auth host, signs the person out of every fleet', async (t) => {
+  const { note } = await apple(t);
+  const { d, KOJI, atYumi, atKoji, opens } = await twoFleets();
+  assert.ok(await opens(d.YUMI, atYumi.token) && await opens(KOJI, atKoji.token));
+  const r = await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'yumi@b.test') } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(await opens(d.YUMI, atYumi.token), false, 'still signed in to yumi');
+  assert.equal(await opens(KOJI, atKoji.token), false, 'still signed in to koji');
+  // And on FLEETWRIGHT_AUTH_HOST when it names the address, the same.
+  d.env.FLEETWRIGHT_AUTH_HOST = `sign-in.${DOMAIN}`;
+  const again = await d.call(`sign-in.${DOMAIN}`, '/apple/notifications', { method: 'POST', body: { payload: await note('account-delete', 'yumi@b.test') } });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+});
+
+test('a notification that does not verify signs nobody out, and nobody can tell a fleet to from outside', async (t) => {
+  const { note } = await apple(t);
+  const { d, KOJI, atYumi, atKoji, opens } = await twoFleets();
+  const forged = (await note('consent-revoked', 'yumi@b.test')).replace(/\.[^.]+$/, '.AAAA');
+  for (const payload of [forged, 'not-a-jwt', '']) {
+    const r = await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload } });
+    assert.equal(r.status, 401, payload);
+  }
+  // HOUSEKEEPING, signed, is not a withdrawal.
+  assert.equal((await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: await note('email-disabled', 'yumi@b.test') } })).status, 200);
+  // THE INTERNAL PATH, with the header the front door writes, from outside
+  // and past the credential gate: the front door deletes the header, and the
+  // fleet does nothing.
+  const sneak = await d.call(d.YUMI, '/internal/apple-withdrawal', { method: 'POST', token: atYumi.token, headers: { [APPLE_WITHDRAWAL_HEADER]: JSON.stringify({ email: 'yumi@b.test', type: 'consent-revoked' }) } });
+  assert.notEqual(sneak.status, 200);
+  assert.ok(await opens(d.YUMI, atYumi.token) && await opens(KOJI, atKoji.token), 'somebody was signed out');
+});
+
+test('a deleted fleet is skipped, a fleet that does not take it makes Apple send it again, and each fleet\'s own address still answers', async (t) => {
+  const { note } = await apple(t);
+  const { d, KOJI, atYumi, opens } = await twoFleets();
+  await d.directory.create('gone', 'yumi@b.test');
+  const gone = /** @type {any} */ (await d.directory.get('gone'));
+  await d.directory.setStatus('gone', 'deleted');
+  assert.equal((/** @type {any} */ (await d.directory.get('gone')))?.status, 'deleted');
+  // The deleted fleet's object would fail if it were asked: it is not asked.
+  const asked = [];
+  const fleets = d.env.FLEET;
+  d.env.FLEET = { idFromName: fleets.idFromName, get: (/** @type {string} */ n) => (asked.push(n), fleets.get(n)) };
+  const r = await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'yumi@b.test') } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.ok(!asked.includes(gone.doName), 'a deleted fleet was asked');
+  assert.equal(await opens(KOJI, (await d.signIn(KOJI, 'yumi@b.test')).token), true, 'a fresh sign-in after the withdrawal works');
+  void atYumi;
+
+  // A FLEET THAT DOES NOT TAKE IT: 502, so Apple sends it again.
+  d.env.FLEET = { idFromName: fleets.idFromName, get: (/** @type {string} */ n) => (n === d.yumi.doName ? { fetch: async () => { throw new Error('evicted'); } } : fleets.get(n)) };
+  const failed = await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'yumi@b.test') } });
+  assert.equal(failed.status, 502);
+  d.env.FLEET = fleets;
+
+  // A FLEET'S OWN ADDRESS, and the legacy one, until Apple's setting moves.
+  const fresh = await d.signIn(d.YUMI, 'yumi@b.test');
+  const own = await d.call(d.YUMI, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'yumi@b.test') } });
+  assert.equal(own.status, 200);
+  assert.equal(await opens(d.YUMI, fresh.token), false);
+  assert.equal((await d.call(LEGACY, '/apple/notifications', { method: 'POST', body: { payload: 'not-a-jwt' } })).status, 401);
+});
+
+test('single mode is as it was: one fleet, its own address, and no auth host', async (t) => {
+  const { note } = await apple(t);
+  const d = await deploymentOf(issuer, { FLEETWRIGHT_TENANT_DOMAIN: undefined, FLEETWRIGHT_LEGACY_HOST: undefined, FLEETWRIGHT_LEGACY_TENANT: undefined, FLEETWRIGHT_LEGACY_OBJECT: undefined });
+  const host = 'fleet.single.test';
+  const eli = await d.signIn(host, 'eli@a.test');
+  assert.equal(eli.status, 200, JSON.stringify(eli.body));
+  // No auth host in single mode: a request naming one is the fleet's own, which knows no such path.
+  const r = await d.call(host, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'eli@a.test') } });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((await d.call(host, '/api/hosts', { token: eli.token })).status, 401);
+});

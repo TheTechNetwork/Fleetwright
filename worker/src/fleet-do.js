@@ -44,6 +44,7 @@ import { FLEET_HEADER, readFleetHeader, tenantMode, legacyMove } from '../../src
 import { MovingSeen, movingList, mcpNotice, reminderDue, reminderText, moveWindow, MOVE_REFRESH_MS, MOVE_RETRY_MS } from '../../src/fleet/coordinator/moving.js';
 import { moveShape } from '../../src/fleet/protocol/relocate.js';
 import { authRoute, pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
+import { APPLE_WITHDRAWAL_HEADER, APPLE_WITHDRAWAL_PATH, readWithdrawal } from '../../src/fleet/coordinator/apple-notify.js';
 import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
 import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_SWEEP, OPAUDIT_COLLAPSE_MS, OPAUDIT_RETENTION_MS, OPERATOR_PER_MINUTE, MAX_GRANT_NONCES, MAX_OPAUDIT_KEPT, UNROUTED, auditKey, auditKept, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, operatorEvents, operatorTasks, operatorApprovals, operatorMembers, operatorInvites, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
 import { checkGrant } from '../../src/fleet/protocol/operator-grant.js';
@@ -951,6 +952,22 @@ export class Fleet {
       status: 503,
       headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'retry-after': String(SUSPENDED_RETRY_AFTER_S) },
     });
+  }
+
+  /**
+   * A person who withdrew consent at Apple, or deleted their Apple account,
+   * signed out of this fleet: every credential of theirs revoked, their
+   * devices with them, and the boxes they hold told.
+   *
+   * @param {string} email @param {string} type
+   */
+  async #appleWithdrawn(email, type) {
+    const r = this.core.revokePerson(email, `withdrew consent at Apple (${type})`);
+    if (r.revoked) {
+      await this.#saveClients();
+      await this.#saveDevices();
+    }
+    this.#closeRevoked(r.hosts);
   }
 
   /** And a deleted one's, from its tombstone. Never adopted again (#knowTenant). */
@@ -2031,6 +2048,19 @@ export class Fleet {
     // carries it.
     if (request.headers.has(OPERATOR_HEADER)) return this.#operator(request, url);
 
+    // A WITHDRAWAL AT APPLE, verified once by the front door on the auth
+    // host and told to every fleet (apple-notify.js). The header is the
+    // verified result, and the front door deletes it from every request that
+    // arrives from outside, so its presence is the front door's word. Taken
+    // while suspended too: a person who withdrew consent is signed out of a
+    // suspended fleet as of any other.
+    if (url.pathname === APPLE_WITHDRAWAL_PATH && request.method === 'POST') {
+      const told = readWithdrawal(request.headers.get(APPLE_WITHDRAWAL_HEADER));
+      if (!told || !isWithdrawal(told.type)) return json({ ok: false, error: { code: 'not_found' } }, 404);
+      await this.#appleWithdrawn(told.email, told.type);
+      return json({ ok: true });
+    }
+
     // SUSPENDED, by the operator: everything else answered 503 with the one
     // sentence, a machine's connect included, and nothing kept here is
     // touched (lifecycle.js). Lifted by the operator, from the line above.
@@ -2402,20 +2432,15 @@ export class Fleet {
       const body = await readJson(request);
       const audiences = split(this.env.FLEETWRIGHT_AUTH_AUDIENCES);
       if (!audiences.length) return json({ ok: false, text: 'no audience configured' }, 503);
+      /** @type {{ type: string, email: string|null }} */
+      let note;
       try {
-        const note = await verifyAppleNotification(String(body?.payload || ''), { audiences });
-        if (isWithdrawal(note.type) && note.email) {
-          const r = this.core.revokePerson(note.email, `withdrew consent at Apple (${note.type})`);
-          if (r.revoked) {
-            await this.#saveClients();
-            await this.#saveDevices();
-          }
-          this.#closeRevoked(r.hosts);
-        }
-        return json({ ok: true });
+        note = await verifyAppleNotification(String(body?.payload || ''), { audiences });
       } catch {
         return json({ ok: false, text: 'that notification did not verify' }, 401);
       }
+      if (isWithdrawal(note.type) && note.email) await this.#appleWithdrawn(note.email, note.type);
+      return json({ ok: true });
     }
 
     if (url.pathname === '/api/host/challenge' && request.method === 'POST') {
