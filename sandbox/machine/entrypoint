@@ -17,9 +17,10 @@
 # claude/intelligent-cori-0sfasc-e2b-later. A ticket that came this way is
 # written to the join file, mode 0600, and taken out of the environment
 # before anything else is started: a session's pane does not inherit it. The sidecar spends
-# it at once and blanks it in the file whether or not that worked
-# (src/fleet/host/vm-join.js), so a restart finds no ticket and dials under
-# the name it was given. A ticket that came in the environment stays
+# it at once and blanks it in the file once the coordinator has answered,
+# whether or not it took it (src/fleet/host/vm-join.js); a ticket that never
+# reached the coordinator stays in the file. The file is removed once the hub
+# has its owner's Claude login. A ticket that came in the environment stays
 # readable in the environment this container's first process was started
 # with, to root in here; by then it is spent, as a VM's is in its boot data.
 #
@@ -27,6 +28,12 @@
 # starts one (src/core/machines.js): it writes the file into this machine's
 # volume before the machine starts, so the ticket is in no environment at
 # all. Then only the coordinator's address is in the environment.
+#
+# THIS RUNS ONCE PER MACHINE. Nothing starts a machine's container a second
+# time: one that stopped is removed with its volume by the box that made it
+# (src/core/machines.js, `list`). Started again by hand after its file was
+# removed, it would be refused below for want of a ticket, though it has a
+# name to dial under; nothing does that, so nothing here allows for it.
 #
 # NO TIMER IN HERE. A VM powers itself off when its minutes are up. A
 # container is ended by whatever made it, which also knows when its time was

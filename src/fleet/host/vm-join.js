@@ -20,7 +20,9 @@
 // into enrolling somewhere else. Here nobody is at the machine, and the
 // ticket is single-use and spent on the first start: it is removed from the
 // file the moment the coordinator has taken it, so a restart has nothing to
-// enrol with and dials under the name it was given, like any other host.
+// enrol with and dials under the name it was given, like any other host. A
+// ticket that never reached the coordinator is not spent, and stays in the
+// file for the next start (forgetJoin).
 //
 // THE POOL'S OWN MACHINE asks to join instead, when the person's phone gave
 // the policy job a secret for it (src/fleet/protocol/holder-join.js): under
@@ -192,8 +194,18 @@ export function vmLogin(file) {
 /**
  * The file, once the hub has the login: nothing in it is needed again.
  *
+ * UNLESS ITS TICKET WAS NEVER SPENT. enrolVmOnce blanks the ticket once the
+ * coordinator has answered, but an enrolment that never reached it (no
+ * network yet, a dropped fetch) leaves the ticket in the file, and it is the
+ * only thing a restart can enrol with. Kept, as it was written. Answers
+ * whether the file is gone.
+ *
  * @param {string} file
+ * @returns {boolean}
  */
 export function forgetJoin(file) {
+  const join = readJoin(file);
+  if (typeof join?.ticket === 'string' && TICKET_RE.test(join.ticket)) return false;
   rmSync(file, { force: true });
+  return true;
 }
