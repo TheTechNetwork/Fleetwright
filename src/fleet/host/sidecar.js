@@ -549,7 +549,8 @@ export class Sidecar {
     // THIS BOX AS A MACHINE FROM SOMEBODY'S HYPERVISOR: whose it is and the
     // Claude login it runs on, from the file it was booted with
     // (src/fleet/host/vm-join.js), handed to the hub before the first health
-    // frame like a runner's. And what to do once the hub has it: forget it.
+    // frame like a runner's. And what to do once the hub has a real login:
+    // forget the file. Not before (#handVmLogin).
     vmLogin = null,
     onVmLoginHanded = null,
     // WHAT THIS BOX OPENS FOR A PHONE'S WEB VIEW besides its people's own
@@ -801,6 +802,11 @@ export class Sidecar {
     this.edgeWatch = this.pools ? (edgeWatch ?? new EdgeWatch({ pools: this.pools, log: this.log, onChange: () => void this.#pushHealth() })) : null;
     this.vmLogin = vmLogin;
     this.onVmLoginHanded = onVmLoginHanded;
+    /** Whether the last ask for this machine's login came back empty, so the next socket asks again (coordinatorConnected). */
+    this.vmLoginAgain = false;
+    /** Whether an ask for it is running now, and whether the socket opened while it ran. */
+    this.vmLoginAsking = false;
+    this.vmLoginOpened = false;
     /** @type {XoSetups|null} made on first use */
     this.xoSetups = null;
     // CONNECTIONS THROUGH SOMEBODY'S PHONE, for a pool no machine reaches
@@ -2969,10 +2975,43 @@ export class Sidecar {
   }
 
   /**
+   * THE SOCKET TO THE COORDINATOR HAS JUST OPENED (the transport's
+   * `onConnect`, bin/fleetwright-sidecar). On a machine from somebody's
+   * hypervisor whose ask for its owner's login came back empty, ask again
+   * now: the usual reason it was empty is that there was no socket to ask
+   * over. Once per empty answer, so a socket that keeps reopening asks no
+   * more than the answers it gets.
+   *
+   * OPENED WHILE AN ASK IS RUNNING, it is noted and not missed: that ask may
+   * have gone out before the socket did, or its answer been lost with the
+   * one that dropped, and come back empty with the socket already open, when
+   * nothing would open it again. #handVmLogin asks once more when it ends.
+   */
+  coordinatorConnected() {
+    if (!this.vmLogin || this.jobToken) return;
+    if (this.vmLoginAsking) {
+      this.vmLoginOpened = true;
+      return;
+    }
+    if (!this.vmLoginAgain) return;
+    this.vmLoginAgain = false;
+    this.claudeLoginReady = this.#handVmLogin();
+  }
+
+  /**
    * On a machine from somebody's hypervisor: tell the hub whose machine this
    * is and the Claude login it runs on. The hub may still be starting, so
-   * this tries for two minutes; once it has the answer the file is forgotten
-   * (vm-join.js). Never rejects.
+   * this tries for two minutes. Never rejects.
+   *
+   * THE FILE IS FORGOTTEN ONLY ONCE THE HUB HAS A REAL LOGIN, and
+   * forgetJoin keeps it besides while it holds a ticket not yet spent
+   * (vm-join.js). This used to forget it as soon as the hub answered, login
+   * or none, and a machine whose first enrolment never reached the
+   * coordinator lost its only ticket seconds after its hub came up. An ask
+   * that came back empty, most often because the socket was not open yet,
+   * is made again the next time it opens (coordinatorConnected), and the
+   * file stays for a restart to ask from: with its ticket spent it holds no
+   * secret.
    *
    * THE LOGIN IS ASKED FOR, now that the machine has enrolled: the same
    * `claude-login` frame a runner sends, without a job token, which the
@@ -2981,6 +3020,24 @@ export class Sidecar {
    * than that still carries the login, which is used as it was given.
    */
   async #handVmLogin() {
+    this.vmLoginAsking = true;
+    this.vmLoginOpened = false;
+    try {
+      await this.#handVmLoginOnce();
+    } finally {
+      this.vmLoginAsking = false;
+    }
+    // THE SOCKET OPENED WHILE THAT RAN, and it came back empty: once more,
+    // now, however often it opened. Another empty answer waits for the next
+    // opening, as any does.
+    if (this.vmLoginAgain && this.vmLoginOpened && this.vmLogin) {
+      this.vmLoginAgain = false;
+      await this.#handVmLogin();
+    }
+  }
+
+  /** One ask and one hand-over, for #handVmLogin. */
+  async #handVmLoginOnce() {
     const given = /** @type {{ email: string, token: string|null }} */ (this.vmLogin);
     let token = given.token;
     /** @type {string|null} */
@@ -2993,14 +3050,18 @@ export class Sidecar {
     for (let attempt = 0; attempt < 24; attempt++) {
       try {
         const r = await this.hub.runnerLogin({ email: given.email, login: null, token });
-        if (r.ok) {
+        if (r.ok && token) {
           this.vmLogin = null;
+          this.vmLoginAgain = false;
           try {
             this.onVmLoginHanded?.();
           } catch { /* the file is gone or going; nothing reads it again */ }
-          this.log.info(token
-            ? `sidecar: sessions ${given.email} starts on this machine run on their Claude login`
-            : `sidecar: this machine has no Claude login for ${given.email}, so sessions here have nothing to run on: ${why ?? 'none came with it'}`);
+          this.log.info(`sidecar: sessions ${given.email} starts on this machine run on their Claude login`);
+          return;
+        }
+        if (r.ok) {
+          this.vmLoginAgain = true;
+          this.log.warn(`sidecar: this machine has no Claude login for ${given.email} yet, so sessions here have nothing to run on until it is asked again, when the fleet's socket next opens: ${why ?? 'none came with it'}`);
           return;
         }
         this.log.warn(`sidecar: the hub did not take this machine's Claude login: ${r.text}`);
