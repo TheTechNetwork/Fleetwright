@@ -487,6 +487,13 @@ test('Android sends no identifier: its own start, a beforeSend and a beforeSendR
   // sessions are not started at all.
   assert.match(app, /beforeSendReplay = SentryOptions\.BeforeSendReplayCallback \{ event, _ -> Reporting\.scrubReplay\(event\) \}/);
   assert.equal(androidMeta('io.sentry.auto-session-tracking.enable'), 'false', 'sessions leave with the per-install id');
+  // AND REPLAY STILL STARTS WITHOUT ONE. In 8.67.0 it is started by
+  // LifecycleWatcher.startSession, which calls ReplayController
+  // .onAppForegrounded whether or not it started a session, and that
+  // watcher exists only while auto sessions or app-lifecycle breadcrumbs are
+  // on (AppLifecycleIntegration). With sessions off, the breadcrumbs are what
+  // keep the on-error replay recording.
+  assert.notEqual(androidMeta('io.sentry.breadcrumbs.app-lifecycle'), 'false', 'with sessions off, nothing would start the replay');
   // What the scrub does is run on a real event, and a real replay, in ReportingTest.kt.
   const test = readFileSync(new URL('../apps/android/app/src/test/java/network/thetech/fleetwright/ReportingTest.kt', import.meta.url), 'utf8');
   assert.match(test, /fun aReportLeavesWithNoIdentifier\(\)[\s\S]*assertNull\(sent\.user\)/);
