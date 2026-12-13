@@ -395,22 +395,64 @@ test('the operator cannot push out its own earlier changes: a loop of suspends w
   assert.equal((await ops('recovery-admin', { email: 'rescue@b.test' })).status, 200);
   const first = [...s.rows].find(([k, v]) => k.startsWith('opauditk:') && v?.route === 'recovery-admin');
   assert.ok(first, 'naming a recovery admin was not kept');
-  // THE RECORD NEARLY FULL, and then a suspend with a new reason each time,
-  // and a lift between: every one a different row, none folded.
+  // THE RECORD NEARLY FULL: three changes fill it, each a row of its own.
   await s.storage.put('opauditKeptN', MAX_OPAUDIT_KEPT - 3);
+  assert.deepEqual([(await ops('suspend', { reason: 'r0' })).status, (await ops('unsuspend', { reason: 'r1' })).status, (await ops('suspend', { reason: 'r2' })).status], [200, 200, 200]);
+  // UNDOING IS NEVER REFUSED: the fleet is lifted with the record full, and
+  // the lift is kept like any change, one over the cap.
+  const kept = () => [...s.rows.keys()].filter((k) => k.startsWith('opauditk:')).length;
+  const keptBefore = kept();
+  const lifted = await ops('unsuspend', { reason: 'lift it' });
+  assert.equal(lifted.status, 200, JSON.stringify(lifted.body));
+  assert.ok([...s.rows].some(([k, v]) => k.startsWith('opauditk:') && v?.route === 'unsuspend' && v?.target === 'lift it'), 'the lift was not kept');
+  assert.equal(kept(), keptBefore + 1);
+  // THEN SUSPENDS WITH A NEW REASON EACH TIME, and a lift between: every
+  // suspend is refused, and the first change stays.
   /** @type {number[]} */
-  const said = [];
-  for (let i = 0; i < 20; i += 1) said.push((await ops(i % 2 ? 'unsuspend' : 'suspend', { reason: `reason ${i}` })).status);
+  const suspends = [];
+  for (let i = 0; i < 20; i += 1) {
+    suspends.push((await ops('suspend', { reason: `reason ${i}` })).status);
+    await ops('unsuspend', { reason: `lift ${i}` });
+  }
+  assert.ok(suspends.every((x) => x === 429), JSON.stringify(suspends));
   assert.ok(s.rows.has(first[0]), 'a run of changes pushed out the first one');
-  assert.deepEqual(said.slice(0, 3), [200, 200, 200]);
-  assert.ok(said.slice(3).every((x) => x === 429), JSON.stringify(said));
   const full = await ops('suspend', { reason: 'one more' });
   assert.deepEqual([full.status, full.body.error.code], [429, 'record_full']);
   // A MONTH LATER the oldest may go, and the next change is taken.
   await s.storage.put(first[0], { ...first[1], at: Date.now() - 31 * 24 * 3600_000 });
-  // (Suspended by the third change above, so a lift is a change.)
-  assert.equal((await ops('unsuspend', { reason: 'a month on' })).status, 200);
+  // A change, the record no longer full of young rows, is taken.
+  assert.equal((await ops('suspend', { reason: 'a month on' })).status, 200);
   assert.equal(s.rows.has(first[0]), false);
+});
+
+test('two changes at once, one place left in the record: the first holds it while it waits on the box, and the second is refused', async (t) => {
+  const { d, asOp, turnOn } = await setUp();
+  const { f, s } = await d.object(d.yumi.doName);
+  const real = Date.now;
+  Date.now = () => real() + 60_000;
+  t.after(() => { Date.now = real; });
+  assert.equal((await turnOn('fix')).status, 200);
+  f.core.registry.connect('pi', () => {});
+  f.core.registry.recordHealth('pi', { protocol: 29, sessions: [{ name: 'job-a', status: 'running', createdBy: 'fleet:yumi@b.test' }, { name: 'job-b', status: 'running', createdBy: 'fleet:yumi@b.test' }] });
+  /** @type {() => void} */
+  let release = () => {};
+  const held = new Promise((r) => { release = () => r(undefined); });
+  f.core.send = async () => (await held, { ok: true, text: 'stopped' });
+  // A YOUNG KEPT ROW, and one place left.
+  await s.storage.put(auditKey(1, true), { seq: 1, at: Date.now(), operator: 'op@ops.test', level: 'fix', route: 'recovery-admin', target: 'x@b.test', result: 'named' });
+  await s.storage.put('opauditKeptN', MAX_OPAUDIT_KEPT - 1);
+  const first = asOp('/api/intent', { method: 'POST', body: { verb: 'stop', params: { name: 'job-a' } } });
+  for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+  t.after(() => release());
+  // Taken, the second would wait on the box as the first does: a refusal
+  // comes back at once, a second change does not come back at all.
+  const second = await Promise.race([
+    asOp('/api/intent', { method: 'POST', body: { verb: 'stop', params: { name: 'job-b' } } }),
+    new Promise((r) => setTimeout(() => r({ status: 'sent to the box', body: {} }), 2_000)),
+  ]);
+  assert.deepEqual([second.status, second.body.error?.code], [429, 'record_full'], 'two changes both took the last place');
+  release();
+  assert.equal((await first).status, 200);
 });
 
 test('a minter from before /vault/key-held is said to need updating, not to be tried again', async () => {
