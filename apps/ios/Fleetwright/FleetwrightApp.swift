@@ -171,6 +171,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             options.enableCaptureFailedRequests = false
             options.enableUserInteractionTracing = false
             options.tracesSampleRate = 0.0
+            // NO SESSIONS. A session carries this install's id: SentryHub.m
+            // (startSession, line 130 in sentry-cocoa 9.36.1) gives it
+            // `distinctId` from SentryInstallation, SentrySession.swift
+            // (line 259) sends it as `did`, and it goes out through
+            // captureSession, which never reaches `beforeSend`. On by default
+            // (Options.swift line 302), so it is turned off here rather than
+            // scrubbed. A replay's event, by contrast, does pass `beforeSend`:
+            // captureReplayEvent (SentryClient+ReplayAndFeedback.m line 66)
+            // calls prepareEvent, which sets the installation id as the user
+            // (SentryClient.m line 442) and then calls `beforeSend` for every
+            // event but a transaction or user feedback (line 491), so the
+            // scrub below covers it. Crash-free rates are what is lost.
+            options.enableAutoSessionTracking = false
             // SESSION REPLAY, WHICH IS A RECORDING OF THIS APP'S SCREENS
             // AND THEREFORE NEEDS A PARAGRAPH RATHER THAN A LINE.
             //
@@ -191,7 +204,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // line is not, and these two are the entire reason the feature is
             // defensible in an app holding a fleet credential, a coordinator
             // address and a signed-in email. Nothing downstream catches them if
-            // they go — a frame never passes through `beforeSend`. Turning
+            // they go — a frame never passes through `beforeSend` (the
+            // replay's event does, and loses its user there). Turning
             // either off is not a tuning change; it is the credentials sheet,
             // legible, on somebody else's server.
             options.sessionReplay.maskAllText = true
