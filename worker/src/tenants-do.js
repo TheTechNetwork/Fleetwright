@@ -105,8 +105,11 @@ function standing(seen) {
     deletionRequested: asked ? { at: asked } : null,
     // A DELETED FLEET THE MINTER HAS NOT FORGOTTEN: how many times it
     // refused, since when, and when it is asked again (fleet-do.js
-    // #finishPurge). Null once it confirmed, and for every other fleet.
-    minterOwed: count(seen?.minterOwed?.since) ? { tries: count(seen.minterOwed.tries) ?? 0, since: count(seen.minterOwed.since), next: count(seen.minterOwed.next) } : null,
+    // #finishPurge). `false` once its tombstone said the minter confirmed;
+    // null where nothing was said, which is every other fleet and a deleted
+    // one whose tombstone has not reported yet: not known, never "done".
+    minterOwed: seen?.minterOwed === false ? false
+      : count(seen?.minterOwed?.since) ? { tries: count(seen.minterOwed.tries) ?? 0, since: count(seen.minterOwed.since), next: count(seen.minterOwed.next) } : null,
     owners: Array.isArray(seen?.owners)
       ? seen.owners.map(String).filter((/** @type {string} */ o) => /^[a-z0-9](?:-?[a-z0-9]){0,38}$/.test(o)).slice(0, MAX_REPORTED)
       : null,

@@ -1184,14 +1184,16 @@ export class Fleet {
   /**
    * What the operator's list shows of a deleted fleet still owed by the
    * minter: how many times it refused, since when and when it is asked
-   * again; null once it confirmed. Said to the directory each time it
-   * changes, best effort: the alarm says it again on the next try.
+   * again; `false` once it confirmed, said as plainly, so the list can tell
+   * "the minter forgot it" from "nothing said yet" (null). Said to the
+   * directory each time it changes, best effort: the alarm says it again on
+   * the next try.
    */
   async #reportOwed() {
     const tomb = /** @type {any} */ (this.tenant);
     if (!tomb || tomb.status !== 'deleted' || !tenantMode(this.env) || !this.env.TENANTS) return;
-    const owed = tomb.minterTold === false ? { tries: Number(tomb.minterTries) || 0, since: tomb.deletedAt, next: tomb.minterNextAt ?? null } : null;
-    if (JSON.stringify(owed) === JSON.stringify(tomb.owedSaid ?? null)) return;
+    const owed = tomb.minterTold === false ? { tries: Number(tomb.minterTries) || 0, since: tomb.deletedAt, next: tomb.minterNextAt ?? null } : false;
+    if (tomb.owedSaid !== undefined && JSON.stringify(owed) === JSON.stringify(tomb.owedSaid)) return;
     try {
       const r = /** @type {any} */ (await askDirectory(this.env, 'seen', { slug: tomb.slug, tomb: true, hosts: 0, devices: 0, minterOwed: owed }));
       if (r?.ok !== true) return;
