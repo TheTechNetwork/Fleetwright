@@ -286,9 +286,12 @@ const SCRIPT = String.raw`
       el('div', { class: 'body' },
         el('dl', {},
           el('dt', {}, 'Made'), el('dd', {}, day(t.createdAt)),
-          ...(owed
-            ? [el('dt', {}, 'GitHub access'), el('dd', {}, 'Still held by the minting Worker, which refused to forget it ' + owed.tries + (owed.tries === 1 ? ' time' : ' times') + ' since ' + day(owed.since) + (owed.next ? '. Asked again ' + time(owed.next) + '.' : '.'))]
-            : [el('dt', {}, 'GitHub access'), el('dd', {}, 'Removed')]))));
+          // REMOVED ONLY ON THE TOMBSTONE'S WORD (false). Null is a fleet
+          // whose tombstone has not said yet, which is not known (C-5).
+          el('dt', {}, 'GitHub access'),
+          el('dd', {}, owed
+            ? 'Still held by the minting Worker, which refused to forget it ' + owed.tries + (owed.tries === 1 ? ' time' : ' times') + ' since ' + day(owed.since) + (owed.next ? '. Asked again ' + time(owed.next) + '.' : '.')
+            : owed === false ? 'Removed' : 'Not confirmed yet'))));
   }
   function fleetRow(t) {
     if (t.status === 'deleted') return deletedRow(t);
