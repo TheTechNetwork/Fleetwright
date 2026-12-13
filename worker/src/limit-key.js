@@ -133,11 +133,24 @@ const PLAIN = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'n
  * @param {{ SIGNIN_RATE_LIMIT?: { limit: (o: { key: string }) => Promise<{ success: boolean }> } }} env
  */
 export async function noFleet(request, env) {
+  return (await overNoFleet(request, env)) ?? new Response('Not found.\n', { status: 404, headers: PLAIN });
+}
+
+/**
+ * The no-fleet bucket spent once, and the 429 when that was the last of it,
+ * or null. Also spent by the auth host's own refusals (auth-host.js), which
+ * are no fleet's either.
+ *
+ * @param {Request} request
+ * @param {{ SIGNIN_RATE_LIMIT?: { limit: (o: { key: string }) => Promise<{ success: boolean }> } }} env
+ * @returns {Promise<Response|null>}
+ */
+export async function overNoFleet(request, env) {
   const address = request.headers.get('cf-connecting-ip') || 'unknown';
   if (env.SIGNIN_RATE_LIMIT && !(await env.SIGNIN_RATE_LIMIT.limit({ key: limitKey(NO_FLEET, 'host', address) })).success) {
     return new Response('Too many requests for addresses that are not a fleet. Try again in a minute.\n', { status: 429, headers: PLAIN });
   }
-  return new Response('Not found.\n', { status: 404, headers: PLAIN });
+  return null;
 }
 
 /**
