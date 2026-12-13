@@ -279,9 +279,6 @@ test('with fltwrt.com active, the Workers get the routes CONTRACT-T §2.2 lists,
   assert.deepEqual({ ...deployed(deploy.calls), ...deployed(relays.calls) }, {
     'agent-fleet-coordinator': [
       '*.fltwrt.com/* [fltwrt.com]',
-      // Apple's one notification address, more specific than the relay's
-      // auth.fltwrt.com/*, so the coordinator answers it (apple-notify.js).
-      'auth.fltwrt.com/apple/notifications [fltwrt.com]',
       'fleet.thetech.network (custom domain)',
       'ops.fltwrt.com/* [fltwrt.com]',
     ],
