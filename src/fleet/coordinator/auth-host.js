@@ -11,10 +11,10 @@
 // still checks the state it minted, so a forged route lands on an object
 // that never minted that state and finishes nothing.
 //
-// DORMANT UNTIL SET. FLEETWRIGHT_AUTH_HOST unset, or a deployment with one
+// ONLY WHERE SET. FLEETWRIGHT_AUTH_HOST unset, or a deployment with one
 // fleet, and every flow uses the fleet's own callbacks exactly as before.
-// Setting it waits for the owner's provider registrations (CONTRACT-T §9,
-// steps 9, 13, 14 and 15), and is its own go-ahead.
+// Ours sets it (worker/wrangler.production.toml), after the owner listed the
+// address with every provider (docs/tenancy.md, steps 10 and 11).
 //
 // THE ROUTE IS IN THE STATE, because a provider hands back nothing else of
 // ours. One grammar, read in two places (the auth Worker, to know where to
@@ -34,8 +34,11 @@ import { slugRefusal, tenantMode } from './tenants.js';
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /**
- * A hostname of two labels or more, lower-cased, or null. Split rather than
- * matched whole, so no pattern here can backtrack on a long input.
+ * A hostname of two labels or more, lower-cased and without a trailing dot,
+ * or null. Split rather than matched whole, so no pattern here can backtrack
+ * on a long input. The dot goes because it is the same name to DNS, and
+ * tenantMode reads the tenant domain the same way: a domain configured as
+ * `fltwrt.com.` is one name to both.
  *
  * @param {unknown} value  a hostname, or an https origin naming one
  * @returns {string|null}
@@ -43,6 +46,7 @@ const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 export function hostname(value) {
   let host = String(value ?? '').trim().toLowerCase();
   if (host.startsWith('https://')) host = host.slice('https://'.length);
+  host = host.replace(/\.+$/, '');
   if (!host || host.length > 253) return null;
   const labels = host.split('.');
   return labels.length >= 2 && labels.every((l) => LABEL.test(l)) ? host : null;
@@ -55,13 +59,19 @@ export function hostname(value) {
  * Only for a fleet with a slug, which only a deployment holding several
  * fleets gives one: single mode has no route and keeps its own callbacks.
  *
+ * AND ONLY `auth.<domain>`, the one name the coordinator answers as the auth
+ * host (worker/src/auth-host.js) and the deploy routes. Any other name would
+ * send every sign-in to an address nothing answers, so it is no route at all,
+ * and tenantMode says why (`authRefusal`).
+ *
  * @typedef {{ origin: string, slug: string }} AuthRoute
- * @param {{ authHost: unknown, slug: string|null|undefined }} args
+ * @param {{ authHost: unknown, domain: unknown, slug: string|null|undefined }} args
  * @returns {AuthRoute|null}
  */
-export function authRoute({ authHost, slug }) {
+export function authRoute({ authHost, domain, slug }) {
   const host = hostname(authHost);
-  if (!host || typeof slug !== 'string' || slugRefusal(slug)) return null;
+  const zone = hostname(domain);
+  if (!host || !zone || host !== `auth.${zone}` || typeof slug !== 'string' || slugRefusal(slug)) return null;
   return { origin: `https://${host}`, slug };
 }
 
@@ -89,23 +99,46 @@ export function routeOf(state) {
 
 /**
  * Where a person who signed in on the auth host goes next: the fleet whose
- * route the state carries, at its own address under the tenant domain, on
- * the same callback path. Null for anything that does not name a fleet, so
- * the auth host forwards nobody anywhere else.
+ * route the state carries, on the same callback path, at its own address
+ * under the tenant domain or at `origin`, the one canonical origin the
+ * fleet's own directory row names. Null for anything that does not name a
+ * fleet, so the auth host forwards nobody anywhere else.
  *
- * Built from the slug and the domain, never from the request: the slug is
- * one label of [a-z0-9-] that passed the fleet-name rules, and the host is
- * checked again once the URL is built.
+ * WHY THE ROW'S ORIGIN. The legacy fleet's people hold their browser
+ * credential on the address it always had (fleet.thetech.network), and the
+ * page that finishes a box's sign-in reads it there (oauth.js,
+ * finishingPage). Sent to `bbb.<domain>` instead, that page found nothing
+ * and fell back to the app, which on a desktop is nowhere. The row says
+ * which address is the fleet's. Nothing rewrites the legacy row's origin
+ * yet: it names the legacy host until the round that moves that fleet to
+ * `bbb.<domain>` changes it, and then this follows without a change here.
  *
- * @param {{ path: string, state: unknown, code?: string|null, domain: string }} args
+ * Built from the slug and the domain, or from the row, never from the
+ * request. The slug is one label of [a-z0-9-] that passed the fleet-name
+ * rules. A row's origin is accepted only when it is exactly one of the two
+ * a fleet can have: `https://<slug>.<domain>`, or `https://<legacyHost>`,
+ * the configured legacy host. Anything else a row might hold is the same
+ * refusal, so a bad row is never an open redirect. And the host is checked
+ * again once the URL is built.
+ *
+ * @param {{ path: string, state: unknown, code?: string|null, domain: string, origin?: string|null, legacyHost?: string|null }} args
+ *   `origin`: the canonical origin on the directory row of the fleet the
+ *   state names, which only the caller holding that row can pass.
+ *   `legacyHost`: the configured legacy host (tenants.js, tenantMode), the
+ *   one address outside the tenant domain a row may name
  * @returns {string|null}
  */
-export function fleetCallback({ path, state, code = null, domain }) {
+export function fleetCallback({ path, state, code = null, domain, origin = null, legacyHost = null }) {
   const route = routeOf(state);
   const zone = hostname(domain);
   if (!route || !zone) return null;
-  const target = new URL(`https://${route.slug}.${zone}${path}`);
-  if (target.hostname !== `${route.slug}.${zone}` || target.origin !== `https://${route.slug}.${zone}`) return null;
+  const own = `${route.slug}.${zone}`;
+  const legacy = hostname(legacyHost);
+  const host = origin === null ? own : hostname(origin);
+  if (!host || (origin !== null && origin !== `https://${host}`)) return null;
+  if (host !== own && host !== legacy) return null;
+  const target = new URL(`https://${host}${path}`);
+  if (target.hostname !== host || target.origin !== `https://${host}`) return null;
   if (code) target.searchParams.set('code', code);
   target.searchParams.set('state', /** @type {string} */ (state));
   return target.toString();
@@ -190,6 +223,5 @@ export function authHostScript({ auth, google = null, apple = null }) {
  */
 export function pageAuthHost(env, host) {
   const mode = tenantMode(env);
-  const auth = hostname(env.FLEETWRIGHT_AUTH_HOST);
-  return mode && auth && tenantOrigin(`https://${String(host).toLowerCase()}`, mode.domain) ? `https://${auth}` : null;
+  return mode?.authHost && tenantOrigin(`https://${String(host).toLowerCase()}`, mode.domain) ? `https://${mode.authHost}` : null;
 }

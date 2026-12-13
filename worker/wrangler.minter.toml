@@ -103,11 +103,11 @@ preview_urls = false
 #                                     passes the fleet-name rules (the tenant
 #                                     suffix rule), added once that zone is
 #                                     active
-#   FLEETWRIGHT_AUTH_HOST             OPTIONAL, and unset until the owner's
-#                                     go-ahead (CONTRACT-T §3.6): where a fleet
+#   FLEETWRIGHT_AUTH_HOST             OPTIONAL (CONTRACT-T §3.6): where a fleet
 #                                     under the tenant domain signs in through.
 #                                     The deploy passes the coordinator
-#                                     config's value, and only with the zone
+#                                     config's value, and only with the zone;
+#                                     ours is auth.fltwrt.com
 #   FLEETWRIGHT_NAME                  the fleet's name, for the page's heading
 #   FLEETWRIGHT_MINTER_DEPOSIT_KEY    SECRET, OPTIONAL. The P-256 key people
 #                                     seal their logins and vaults to, as the

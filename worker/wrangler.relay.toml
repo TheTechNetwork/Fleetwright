@@ -33,7 +33,10 @@
 # code to the fleet named at the front of the state
 # (src/fleet/coordinator/auth-host.js) and serves the browser sign-in page
 # Google lists as the one JavaScript origin for all of them. It keeps
-# nothing, and forwards nobody outside the tenant domain. With this Worker
+# nothing, and forwards nobody outside the tenant domain: this Worker holds no
+# directory, so it never forwards to the legacy host, which only the
+# coordinator does, for the legacy fleet, from that fleet's own row
+# (src/fleet/coordinator/auth-host.js, fleetCallback). With this Worker
 # not deployed, the coordinator answers that address itself under its
 # wildcard, with the same module (src/fleet/relay/auth-answer.js); this
 # route, being more specific, takes it over when this Worker is deployed.

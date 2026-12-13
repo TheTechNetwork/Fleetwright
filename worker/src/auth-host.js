@@ -19,9 +19,10 @@
 //
 //   /oauth/github/callback, /oauth/cloudflare/callback
 //                    a 302 to the same path on the fleet the state names, at
-//                    `https://<slug>.<domain>`, only when the directory holds
-//                    that fleet and it is active; else a 400 that names no
-//                    host
+//                    the canonical origin on its directory row (its address
+//                    under the domain, or the legacy fleet's own address),
+//                    only when the directory holds that fleet and it is
+//                    active; else a 400 that names no host
 //   /signin          the browser sign-in window, for a page on a fleet's own
 //                    address, again only for a fleet there is
 //   /relay/...      the relay's, never this Worker's: a 404 that says so
@@ -32,6 +33,7 @@
 // request goes where it always went.
 
 import { answerAuthHost } from '../../src/fleet/relay/auth-answer.js';
+import { page } from '../../src/fleet/relay/pages.js';
 import { rowFor, NOT_ASKED } from './tenants-do.js';
 import { mayLookUp, overNoFleet, tooManyLookups } from './limit-key.js';
 
@@ -67,10 +69,24 @@ export async function answerAuth(request, env) {
   // door asks it for a fleet's own address (worker.js, resolveTenant): from
   // this isolate's copy when it has one, and spending the asker's lookups
   // when it does not, so a flood of made-up names stops here too.
+  //
+  // WHERE TO, from the same row: its canonical origin, which is
+  // `https://<slug>.<domain>` for every fleet but the legacy one, whose
+  // people hold their browser credential on the address it always had
+  // (fleet.thetech.network) until it moves. Re-checked in fleetCallback.
   const known = async (/** @type {string} */ slug) => {
-    const row = await rowFor(env, slug, Date.now(), () => mayLookUp(request, env));
+    let row;
+    try {
+      row = await rowFor(env, slug, Date.now(), () => mayLookUp(request, env));
+    } catch (e) {
+      // The directory did not answer. Nobody is sent anywhere, and the
+      // person is told to try again rather than shown a 500.
+      console.error(`auth host: the directory did not answer for ${slug}: ${/** @type {Error} */ (e)?.message || e}`);
+      return page(503, 'The list of fleets did not answer, so this sign-in was not passed on. Try again in a minute, from the app.');
+    }
     if (row === NOT_ASKED) return tooManyLookups();
-    return Boolean(row && row.status === 'active');
+    if (!row || row.status !== 'active' || row.slug !== slug) return false;
+    return row.canonicalOrigin;
   };
   const answer = await answerAuthHost(request, env, { known, here: 'this address' });
   if (answer) return answer;

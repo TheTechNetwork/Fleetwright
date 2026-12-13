@@ -98,8 +98,8 @@ and generate a **Client secret**.
 One App serves every fleet on our coordinator, and GitHub takes a short fixed
 list of callback URLs with no room for one per fleet's address
 ([`tenancy.md`](./tenancy.md)). So every fleet under `fltwrt.com` signs in
-through one address, `auth.fltwrt.com`, once `FLEETWRIGHT_AUTH_HOST` is set,
-and the App lists that address alongside the ones above:
+through one address, `auth.fltwrt.com`, with `FLEETWRIGHT_AUTH_HOST` set (ours
+is), and the App lists that address alongside the ones above:
 
 | field | add | why |
 |---|---|---|
@@ -107,12 +107,20 @@ and the App lists that address alongside the ones above:
 | Callback URL | `https://auth.fltwrt.com/relay/v1/github/callback` | the sign-in relay for coordinators that are not ours: when its Worker is deployed it serves its paths on the auth host too, and listing this lets it move there without a gap. While it is off, the coordinator answers the auth host and this path is a 404 that says so. The old address keeps serving |
 | Homepage URL | `https://fltwrt.com` | |
 
-**Keep every callback that is there.** `fleet.thetech.network` signs in at its
-own address whatever the auth host does, and a flow keeps the redirect it was
-authorized with, so one in flight across the switch still finishes. A flow
-through the auth host must carry PKCE; a box that cannot keeps its paste
-route. Setting `FLEETWRIGHT_AUTH_HOST` before these are listed sends every
-fleet's GitHub sign-in to a callback GitHub refuses, which is why it waits.
+**Keep every callback that is there.** The legacy fleet's GitHub sign-ins come
+back through the auth host too, once it is set, whichever of its addresses a
+phone or a box used: the route belongs to the fleet, not to the address. The
+auth host then hands each one on to `https://fleet.thetech.network`, the
+canonical origin on that fleet's directory row (every other fleet's is its
+own `https://<slug>.fltwrt.com`), so the fleet's own callback there still
+finishes it. Only its browser buttons never leave `fleet.thetech.network`.
+But a flow keeps the
+redirect it was authorized with, so one in flight across the switch still
+finishes at the old callback, and unsetting the auth host sends every fleet
+back to its own. A flow through the auth host must carry PKCE; a box that
+cannot keeps its paste route. Setting `FLEETWRIGHT_AUTH_HOST` before these
+are listed sends every fleet's GitHub sign-in to a callback GitHub refuses,
+which is why it waited for them.
 
 ## Where each piece may live, which is the whole design
 
