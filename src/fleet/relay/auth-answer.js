@@ -28,9 +28,14 @@
 // below is not found. Nothing is sent here by a coordinator without
 // FLEETWRIGHT_AUTH_HOST; ours has it (worker/wrangler.production.toml).
 //
-// NEVER ANYWHERE ELSE. The host a person is sent to is built from a slug that
-// passed the fleet-name rules and the configured domain, and nothing else in
-// the request; a state that names no fleet is a 400 and goes nowhere. Raw
+// NEVER ANYWHERE ELSE. The host a person is sent to is one of two, and
+// nothing in the request picks it: the fleet's own address under the
+// tenant domain, built from a slug that passed the fleet-name rules, or, for
+// the legacy fleet on the coordinator, the configured legacy host
+// (FLEETWRIGHT_LEGACY_HOST), which is outside the tenant domain and is the
+// origin on that fleet's directory row until it moves. A row naming anything
+// else is refused (coordinator/auth-host.js, fleetCallback). A state that
+// names no fleet is a 400 and goes nowhere. Raw
 // codes cross here in a redirect as they cross a browser already, and a
 // fleet sends them through here only with PKCE (oauth.js, sentBack), so a
 // code is worth nothing without the verifier the box or phone kept.
@@ -38,6 +43,7 @@
 // PORTABLE, like the rest of src/fleet/: nothing here imports from `node:`.
 
 import { SIGNED_IN, appleService, fleetCallback, googleClient, hostname, routeOf, tenantOrigin } from '../coordinator/auth-host.js';
+import { tenantMode } from '../coordinator/tenants.js';
 import { escape, html, page, reply } from './pages.js';
 
 /** The provider callbacks this host forwards, each to the same path on the fleet's address. */
@@ -103,7 +109,14 @@ export async function answerAuthHost(request, env, { known = ANY_FLEET, here = '
   const asked = await known(/** @type {{ slug: string }} */ (routeOf(state)).slug);
   if (asked instanceof Response) return asked;
   if (!asked) return page(400, NO_FLEET);
-  const target = fleetCallback({ path: url.pathname, state, code, domain, origin: typeof asked === 'string' ? asked : null });
+  const target = fleetCallback({
+    path: url.pathname,
+    state,
+    code,
+    domain,
+    origin: typeof asked === 'string' ? asked : null,
+    legacyHost: tenantMode(env)?.legacy?.host ?? null,
+  });
   if (!target) return page(400, NO_FLEET);
   return new Response(null, {
     status: 302,

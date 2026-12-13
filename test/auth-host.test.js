@@ -393,9 +393,16 @@ test('the legacy fleet’s sign-ins come back through the coordinator’s auth h
 });
 
 test('an auth host forwards only to the fleet’s own address or the one origin on its own row, never to one it is handed', () => {
-  const args = { path: '/oauth/github/callback', state: `bbb.${NONCE}`, code: 'c0de1234', domain: DOMAIN };
+  const args = { path: '/oauth/github/callback', state: `bbb.${NONCE}`, code: 'c0de1234', domain: DOMAIN, legacyHost: LEGACY };
   assert.equal(fleetCallback({ ...args, origin: `https://${LEGACY}` }), `https://${LEGACY}/oauth/github/callback?code=c0de1234&state=bbb.${NONCE}`);
+  assert.equal(fleetCallback({ ...args, origin: `https://bbb.${DOMAIN}` }), `https://bbb.${DOMAIN}/oauth/github/callback?code=c0de1234&state=bbb.${NONCE}`);
   assert.equal(fleetCallback(args), `https://bbb.${DOMAIN}/oauth/github/callback?code=c0de1234&state=bbb.${NONCE}`);
+  // A row's origin is one of those two or nothing: a bad row is never a
+  // redirect to wherever it says, another fleet's address included.
+  assert.equal(fleetCallback({ ...args, origin: `https://${LEGACY}`, legacyHost: null }), null, 'the legacy host, on a coordinator with none');
+  for (const origin of ['https://evil.com', `https://bravo.${DOMAIN}`, `https://evil.${LEGACY}`, `https://${DOMAIN}`]) {
+    assert.equal(fleetCallback({ ...args, origin }), null, origin);
+  }
   for (const origin of [
     `https://${LEGACY}:8443`, `https://${LEGACY}/`, `https://${LEGACY}/x`, `http://${LEGACY}`, `https://${LEGACY.toUpperCase()}`,
     `https://user@${LEGACY}`, `https://${LEGACY}.`, `https://${LEGACY}#x`, LEGACY, 'javascript:alert(1)', '', 'https://', 'https://a',
@@ -516,4 +523,22 @@ test('the shared auth host module leaves /apple/notifications to the Worker, for
   for (const method of ['POST', 'GET']) {
     assert.equal(await answerAuthHost(new Request(`https://${AUTH}/apple/notifications`, { method, body: method === 'POST' ? '{}' : undefined }), { FLEETWRIGHT_TENANT_DOMAIN: DOMAIN }), null, method);
   }
+});
+
+test('a directory row naming an origin no fleet can have is refused, not followed', async () => {
+  const d = await deployment();
+  const row = { id: 'eeeeeeeeeeeeeeeeeeee', slug: 'evil', status: 'active', doName: 'tenant:eeeeeeeeeeeeeeeeeeee', canonicalOrigin: 'https://evil.com' };
+  d.env.TENANTS = { idFromName: (/** @type {string} */ n) => n, get: () => ({ fetch: async () => Response.json({ row }) }) };
+  for (const state of [`evil.${NONCE}`, 'd.evil.0123456789abcdefghijklmnopqrstuv']) {
+    const res = await d.call(AUTH, `/oauth/github/callback?code=c0de1234&state=${state}`);
+    assert.equal(res.status, 400, state);
+    assert.equal(res.headers.get('location'), null, state);
+    assert.match(await res.text(), /does not say which fleet it is for/, state);
+  }
+  // The control: the same row with the fleet's own address is followed.
+  row.canonicalOrigin = `https://evil.${DOMAIN}`;
+  d.env.TENANTS = { idFromName: (/** @type {string} */ n) => n, get: () => ({ fetch: async () => Response.json({ row }) }) };
+  const ok = await d.call(AUTH, `/oauth/github/callback?code=c0de1234&state=evil.${NONCE}`);
+  assert.equal(ok.status, 302);
+  assert.equal(new URL(String(ok.headers.get('location'))).origin, `https://evil.${DOMAIN}`);
 });

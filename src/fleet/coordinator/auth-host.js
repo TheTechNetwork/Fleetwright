@@ -109,25 +109,34 @@ export function routeOf(state) {
  * page that finishes a box's sign-in reads it there (oauth.js,
  * finishingPage). Sent to `bbb.<domain>` instead, that page found nothing
  * and fell back to the app, which on a desktop is nowhere. The row says
- * which address is the fleet's, and keeps saying so when the fleet moves.
+ * which address is the fleet's. Nothing rewrites the legacy row's origin
+ * yet: it names the legacy host until the round that moves that fleet to
+ * `bbb.<domain>` changes it, and then this follows without a change here.
  *
  * Built from the slug and the domain, or from the row, never from the
- * request: the slug is one label of [a-z0-9-] that passed the fleet-name
- * rules, an origin is accepted only as `https://<hostname>` exactly (no
- * port, path, user or upper case), and the host is checked again once the
- * URL is built.
+ * request. The slug is one label of [a-z0-9-] that passed the fleet-name
+ * rules. A row's origin is accepted only when it is exactly one of the two
+ * a fleet can have: `https://<slug>.<domain>`, or `https://<legacyHost>`,
+ * the configured legacy host. Anything else a row might hold is the same
+ * refusal, so a bad row is never an open redirect. And the host is checked
+ * again once the URL is built.
  *
- * @param {{ path: string, state: unknown, code?: string|null, domain: string, origin?: string|null }} args
+ * @param {{ path: string, state: unknown, code?: string|null, domain: string, origin?: string|null, legacyHost?: string|null }} args
  *   `origin`: the canonical origin on the directory row of the fleet the
- *   state names, which only the caller holding that row can pass
+ *   state names, which only the caller holding that row can pass.
+ *   `legacyHost`: the configured legacy host (tenants.js, tenantMode), the
+ *   one address outside the tenant domain a row may name
  * @returns {string|null}
  */
-export function fleetCallback({ path, state, code = null, domain, origin = null }) {
+export function fleetCallback({ path, state, code = null, domain, origin = null, legacyHost = null }) {
   const route = routeOf(state);
   const zone = hostname(domain);
   if (!route || !zone) return null;
-  const host = origin === null ? `${route.slug}.${zone}` : hostname(origin);
+  const own = `${route.slug}.${zone}`;
+  const legacy = hostname(legacyHost);
+  const host = origin === null ? own : hostname(origin);
   if (!host || (origin !== null && origin !== `https://${host}`)) return null;
+  if (host !== own && host !== legacy) return null;
   const target = new URL(`https://${host}${path}`);
   if (target.hostname !== host || target.origin !== `https://${host}`) return null;
   if (code) target.searchParams.set('code', code);

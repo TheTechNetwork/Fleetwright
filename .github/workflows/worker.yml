@@ -584,9 +584,9 @@ jobs:
               # Only auth.<domain>: the one name the coordinator answers
               # as the auth host and the relays' step routes. Any other is
               # refused by the coordinator too (tenants.js, authHostOf).
-              auth_host=$(deploy_var "$config" FLEETWRIGHT_AUTH_HOST)
-              auth_host=${auth_host#https://}
-              auth_host=${auth_host%.}
+              # Read as authHostOf reads it: lower case, no https://, and
+              # no trailing dots.
+              auth_host=$(deploy_var "$config" FLEETWRIGHT_AUTH_HOST | tr 'A-Z' 'a-z' | sed -e 's|^https://||' -e 's/\.*$//')
               if [ -n "$tenant_zone" ] && [ -n "$auth_host" ]; then
                 if [ "$auth_host" = "auth.$tenant_zone" ]; then
                   minter_vars+=(--var "FLEETWRIGHT_AUTH_HOST:$auth_host")
