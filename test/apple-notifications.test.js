@@ -108,7 +108,7 @@ test('a notification that does not verify signs nobody out, and nobody can tell 
   assert.ok(await opens(d.YUMI, atYumi.token) && await opens(KOJI, atKoji.token), 'somebody was signed out');
 });
 
-test('a deleted fleet is skipped, a fleet that does not take it makes Apple send it again, and each fleet\'s own address still answers', async (t) => {
+test('a deleted fleet is skipped, a fleet that does not take it is asked again and then named with a 502, and each fleet\'s own address still answers', async (t) => {
   const { note } = await apple(t);
   const { d, KOJI, atYumi, opens } = await twoFleets();
   await d.directory.create('gone', 'yumi@b.test');
@@ -125,10 +125,16 @@ test('a deleted fleet is skipped, a fleet that does not take it makes Apple send
   assert.equal(await opens(KOJI, (await d.signIn(KOJI, 'yumi@b.test')).token), true, 'a fresh sign-in after the withdrawal works');
   void atYumi;
 
-  // A FLEET THAT DOES NOT TAKE IT: 502, so Apple sends it again.
-  d.env.FLEET = { idFromName: fleets.idFromName, get: (/** @type {string} */ n) => (n === d.yumi.doName ? { fetch: async () => { throw new Error('evicted'); } } : fleets.get(n)) };
+  // A FLEET THAT FAILS ONCE, evicted mid-request, is asked again and takes it.
+  let tries = 0;
+  d.env.FLEET = { idFromName: fleets.idFromName, get: (/** @type {string} */ n) => (n === d.yumi.doName ? { fetch: async (/** @type {any} */ r) => { tries += 1; if (tries === 1) throw new Error('evicted'); return fleets.get(n).fetch(r); } } : fleets.get(n)) };
+  const once = await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'yumi@b.test') } });
+  assert.deepEqual([once.status, tries], [200, 2], JSON.stringify(once.body));
+  // ONE THAT FAILS EVERY TIME is given up on after three tries: 502.
+  tries = 0;
+  d.env.FLEET = { idFromName: fleets.idFromName, get: (/** @type {string} */ n) => (n === d.yumi.doName ? { fetch: async () => { tries += 1; throw new Error('evicted'); } } : fleets.get(n)) };
   const failed = await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: await note('consent-revoked', 'yumi@b.test') } });
-  assert.equal(failed.status, 502);
+  assert.deepEqual([failed.status, tries], [502, 3]);
   d.env.FLEET = fleets;
 
   // A FLEET'S OWN ADDRESS, and the legacy one, until Apple's setting moves.

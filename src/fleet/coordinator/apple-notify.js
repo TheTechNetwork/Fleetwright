@@ -28,6 +28,9 @@ export const APPLE_WITHDRAWAL_HEADER = 'x-fleetwright-apple-withdrawal';
 /** The path Apple posts to, on a fleet's address and on the auth host alike. */
 export const APPLE_NOTIFICATIONS_PATH = '/apple/notifications';
 
+/** How many times a fleet is asked to take a withdrawal before it is given up on (fanOutAppleNotification). */
+export const TELL_ATTEMPTS = 3;
+
 /** The internal path a fleet is told a withdrawal on. Never routed from outside. */
 export const APPLE_WITHDRAWAL_PATH = '/internal/apple-withdrawal';
 
@@ -75,7 +78,17 @@ export function readWithdrawal(raw) {
  *
  * Answers what to say to Apple: 401 for a notification that did not verify,
  * 200 for one verified and either not a withdrawal or taken by every fleet,
- * 502 when a fleet did not take it, so Apple sends it again.
+ * 502 when a fleet did not take it.
+ *
+ * NOTHING HERE COUNTS ON APPLE SENDING IT AGAIN. Apple documents retries for
+ * App Store Server Notifications, and no such promise for Sign in with
+ * Apple's server-to-server notifications, so a fleet is asked TELL_ATTEMPTS
+ * times, here, before it is given up on. Revoking twice changes nothing, so
+ * a repeat costs a fleet nothing. WHAT IS LOST when a fleet still does not
+ * take it: in that fleet, and only there, the person stays signed in until
+ * an admin removes them or another notification arrives; `failed` names it,
+ * and the caller logs it. The 502 is for anyone reading the answer, Apple
+ * included if it does retry, not a queue this relies on.
  *
  * @template F
  * @param {unknown} payload  the `payload` field Apple posted
@@ -101,7 +114,17 @@ export async function fanOutAppleNotification(payload, { audiences, fleets, tell
   const withdrawal = { email: note.email, type: note.type };
   const all = await fleets();
   const told = await Promise.allSettled(all.map(async (f) => {
-    if (!(await tell(f, withdrawal))) throw new Error(`${name(f)} did not take it`);
+    /** @type {unknown} */
+    let last = null;
+    for (let attempt = 1; attempt <= TELL_ATTEMPTS; attempt += 1) {
+      try {
+        if (await tell(f, withdrawal)) return;
+        last = new Error(`${name(f)} did not take it`);
+      } catch (e) {
+        last = e;
+      }
+    }
+    throw last;
   }));
   const failed = told.flatMap((r, i) => (r.status === 'rejected' ? [`${name(all[i])}: ${String(/** @type {any} */ (r).reason?.message ?? r.reason)}`] : []));
   return { status: failed.length ? 502 : 200, failed };
