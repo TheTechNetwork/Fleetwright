@@ -448,6 +448,14 @@ test('iOS sends no session, whose install id no beforeSend could take out, and s
   const app = iosApp();
   assert.match(app, /options\.enableAutoSessionTracking = false/, 'sessions leave with the install id');
   assert.match(app, /options\.beforeSend = \{ event in\s*event\.user = nil/);
+  // AND WITH SESSIONS OFF, NOTHING STARTS REPLAY BUT THIS: in 9.36.1 it
+  // starts on its own only from a session (SentrySessionReplayIntegration
+  // .swift, sentrySessionStarted), so an on-error rate with no start is a
+  // replay that never records.
+  if (/onErrorSampleRate = (?!0\.0\b)[0-9.]+/.test(app)) {
+    assert.match(app, /SentrySDK\.replay\.startBuffering\(\)/, 'replay is configured and nothing starts it');
+    assert.ok(app.indexOf('SentrySDK.replay.startBuffering()') > app.indexOf('SentrySDK.start {'), 'the buffer is started before the SDK');
+  }
 });
 
 test('the hooks are wired, not merely defined', () => {

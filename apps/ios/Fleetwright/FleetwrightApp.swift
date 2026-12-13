@@ -132,7 +132,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// - Tracing is off entirely: the spans would be those same requests.
     /// - Session replay is ON, and is the one thing here that is not a refusal.
     ///   It records only when something broke — `sessionSampleRate` is 0, not
-    ///   the quickstart's 0.1 — and every text run and image in the frame is a
+    ///   the quickstart's 0.1, and the buffer is started by hand because
+    ///   sessions are off — and every text run and image in the frame is a
     ///   rectangle before it is encoded. What it sends is the order the screens
     ///   came in, which is the part the stack trace is missing. The paragraph
     ///   at the call site is the long version, including why this and
@@ -239,6 +240,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // No `if #available(iOS 16.0, *)`: replay needs 16 and the
             // deployment target is 26, so the guard would be unreachable.
             // docs/error-reporting.md carries the rest of the argument.
+            //
+            // BUT NOTHING ABOVE STARTS IT, with sessions off. In sentry-cocoa
+            // 9.36.1 replay starts on its own only when a session does:
+            // sentrySessionStarted calls startSession, which samples and
+            // starts recording (SentrySessionReplayIntegration.swift lines
+            // 242 to 264), and the only thing that starts a session is the
+            // auto session tracker turned off above. So it is started by
+            // hand, below, once the SDK is up.
             options.beforeSend = { event in
                 event.user = nil
                 event.request?.headers = nil
@@ -273,6 +282,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 return event
             }
         }
+        // THE ON-ERROR REPLAY, WITHOUT A SESSION. `startBuffering` is public
+        // (SentryReplayApi.h, line 77): it starts replay in buffer mode,
+        // keeping the last seconds of frames and sending them only when an
+        // error is captured and picked by `onErrorSampleRate`
+        // (SentrySessionReplay.swift lines 383 to 408), and for a crash, on
+        // the next launch, from the frames left on disk
+        // (SentrySessionReplayIntegration.swift line 204,
+        // SessionReplayRecovery.swift line 243). It starts no session, so
+        // no install id leaves with a `did`, and the replay's event still
+        // passes `beforeSend`, which drops its user.
+        SentrySDK.replay.startBuffering()
     }
 
     /// A URL with nothing secret left in it.

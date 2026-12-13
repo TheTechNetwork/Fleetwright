@@ -99,7 +99,7 @@ test('off by default: every member sees that, and the operator reaches nothing, 
 
 test('isolation 9: at Look the operator reads and changes nothing; at Look and fix stops a session; and after `until` nothing at all', async (t) => {
   const { d, yumi, mo, asOp, turnOn } = await setUp();
-  const { f } = await d.object(d.yumi.doName);
+  const { f, s } = await d.object(d.yumi.doName);
   // A member's session on a box, with what it says.
   f.core.registry.connect('pi', () => {});
   f.core.registry.recordHealth('pi', {
@@ -195,12 +195,20 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
   const stopped = await asOp('/api/intent', { method: 'POST', body: { verb: 'stop', params: { name: 'mo-job' } } });
   assert.equal(stopped.status, 200, JSON.stringify(stopped.body));
   assert.deepEqual(sent.map((x) => [x.host, x.verb, x.actor]), [['pi', 'stop', 'operator:op@ops.test']]);
+  // THE RECORD NAMES THE HOST THAT ACTED AND THE VERB. A stop naming another
+  // host goes to wherever the session runs (scheduler.js, PINNED); written
+  // under the host named, the record told of a machine nothing touched.
+  const elsewhere = await asOp('/api/intent', { method: 'POST', body: { verb: 'stop', host: 'ghost', params: { name: 'mo-job' } } });
+  assert.equal(elsewhere.status, 200, JSON.stringify(elsewhere.body));
+  assert.deepEqual(sent.at(-1)?.host, 'pi');
+  const intents = [...s.rows].filter(([k, v]) => k.startsWith('opauditk:') && v?.route === 'POST /api/intent').map(([, v]) => [v.verb, v.target, v.count ?? 1]);
+  assert.deepEqual(intents, [['stop', 'pi', 2]], 'the record named a host nothing touched, or lost the verb');
   // Never start, read, or anything that moves a credential.
   for (const verb of ['start', 'peek', 'logs', 'readfile', 'link', 'secrets']) {
     const r = await asOp('/api/intent', { method: 'POST', body: { verb, params: { name: 'mo-job' } } });
     assert.deepEqual([r.status, r.body.error.code], [403, 'not_for_operator'], verb);
   }
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
 
   // AFTER `until`, nothing, with no alarm needed.
   const real = Date.now;
@@ -377,6 +385,32 @@ test('no run of operator actions pushes out who let the operator in: 2,100 inten
   assert.ok(grantRow(), 'an /ops loop pushed out the grant');
   const kept = [...s.rows].filter(([k]) => k.startsWith('opauditk:')).length;
   assert.ok(kept < 100, `${kept} kept rows for one loop of the same two changes`);
+});
+
+test('the operator cannot push out its own earlier changes: a loop of suspends with a new reason each time is refused once the record is full, and the first change stays', async () => {
+  const { d } = await setUp();
+  const { s } = await d.object(d.yumi.doName);
+  const ops = (/** @type {string} */ path, /** @type {any} */ body) => d.asOperator().then((h) => d.call(OPS, `/ops/tenants/yumi/${path}`, { method: 'POST', headers: h, body }));
+  // THE FIRST CHANGE: a recovery admin named.
+  assert.equal((await ops('recovery-admin', { email: 'rescue@b.test' })).status, 200);
+  const first = [...s.rows].find(([k, v]) => k.startsWith('opauditk:') && v?.route === 'recovery-admin');
+  assert.ok(first, 'naming a recovery admin was not kept');
+  // THE RECORD NEARLY FULL, and then a suspend with a new reason each time,
+  // and a lift between: every one a different row, none folded.
+  await s.storage.put('opauditKeptN', MAX_OPAUDIT_KEPT - 3);
+  /** @type {number[]} */
+  const said = [];
+  for (let i = 0; i < 20; i += 1) said.push((await ops(i % 2 ? 'unsuspend' : 'suspend', { reason: `reason ${i}` })).status);
+  assert.ok(s.rows.has(first[0]), 'a run of changes pushed out the first one');
+  assert.deepEqual(said.slice(0, 3), [200, 200, 200]);
+  assert.ok(said.slice(3).every((x) => x === 429), JSON.stringify(said));
+  const full = await ops('suspend', { reason: 'one more' });
+  assert.deepEqual([full.status, full.body.error.code], [429, 'record_full']);
+  // A MONTH LATER the oldest may go, and the next change is taken.
+  await s.storage.put(first[0], { ...first[1], at: Date.now() - 31 * 24 * 3600_000 });
+  // (Suspended by the third change above, so a lift is a change.)
+  assert.equal((await ops('unsuspend', { reason: 'a month on' })).status, 200);
+  assert.equal(s.rows.has(first[0]), false);
 });
 
 test('a minter from before /vault/key-held is said to need updating, not to be tried again', async () => {
