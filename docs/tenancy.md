@@ -135,10 +135,17 @@ out URLs naming the old address. Moving every client to the new one, and
 retiring the old address after a fixed period, is built and waits on one
 setting: [Moving to fltwrt.com](#moving-to-fltwrtcom), below.
 
-The legacy host keeps its own sign-in buttons. With the [auth
+The legacy host keeps its own browser sign-in buttons. With the [auth
 host](#sign-in-through-one-address) set, a fleet under `fltwrt.com` signs in
 in a window on `auth.fltwrt.com`; the legacy host is already a registered
-origin with every provider and signs in on its own page as it always did.
+origin with every provider and its page signs in as it always did. Its
+GitHub and Cloudflare sign-ins are another matter: the route through the
+auth host belongs to the fleet, not to the address it was asked on, so a
+phone or a box of `bbb` comes back through `auth.fltwrt.com` whether it
+reached the fleet at `fleet.thetech.network` or at `bbb.fltwrt.com`, and the
+auth host hands it on to `fleet.thetech.network`, the origin on `bbb`'s
+directory row, where the page that finishes a box's sign-in finds the
+browser's credential.
 
 ## Moving to fltwrt.com
 
@@ -354,13 +361,21 @@ which fleet's owners to check without taking the coordinator's word for it.
 
 GitHub, Cloudflare and Google each take a short list of callbacks or origins,
 and Google no wildcard, so a deployment with a fleet per address cannot
-register every fleet's. With `FLEETWRIGHT_AUTH_HOST` set (it is not, yet),
-every flow's redirect is `auth.fltwrt.com`'s, served by the relay's Worker,
-which holds no fleet. The state carries the fleet in front: `<slug>.<nonce>`
+register every fleet's. With `FLEETWRIGHT_AUTH_HOST` set (ours is, from step 11),
+every flow's redirect is `auth.fltwrt.com`'s. The coordinator answers that
+address itself, under the wildcard every fleet's address has, and reaches no
+fleet's object there; if the relay's Worker is ever deployed, its more
+specific `auth.fltwrt.com/*` route takes the address over and serves the same
+code, less the directory check below. The state carries the fleet in front: `<slug>.<nonce>`
 for a box's sign-in, `d.<slug>.<nonce>` for a phone's, `s.<slug>.<nonce>` for
 the signing page's. The auth host sends the person on to that fleet's own
-callback, and only to `https://<slug>.fltwrt.com`; any other state is a 400
-that names no host. The fleet's object then checks the state is one it
+callback, only for a fleet the directory holds and is active, and only at
+the canonical origin on that fleet's own row: `https://<slug>.fltwrt.com`,
+or for the legacy fleet `https://fleet.thetech.network`, where its people's
+browser credentials are, until it moves. Any other state is a 400 that names
+no host. The auth host is `auth.<domain>` or nothing: a
+`FLEETWRIGHT_AUTH_HOST` naming anything else is refused, logged, and every
+fleet signs in at its own address. The fleet's object then checks the state is one it
 minted, so a state from one fleet presented at another is an expired link.
 Flows through the auth host need PKCE; a box keeps its paste route. Browser
 sign-in on a fleet under `fltwrt.com` opens `/signin` on the auth host, the
@@ -783,18 +798,18 @@ does it. Each step that touches production is a go-ahead of its own.
 | 4 | After the release: delete the old admin token's secret from the coordinator Worker and from the repository's Actions secrets | go-ahead |
 | 5 | Put `fltwrt.com` on Cloudflare, full setup, in the same account, nameservers at the registrar. The deploy adds no route until Cloudflare says the zone is **active** | |
 | 6 | DNS on `fltwrt.com`: a proxied `AAAA` record for `*` pointing at `100::`, which the tenant route answers on. CI's token cannot make DNS records | **done 10 December 2026** |
-| 7 | **Before the deploy that follows**: check that nothing you keep is on the bare `fltwrt.com`, no DNS record and no Worker. Then widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: **Zone › Workers Routes › Edit** and **Zone › Zone › Read**, both scoped to `fltwrt.com`, beside the account's **Workers Scripts › Edit** it already holds. That is what `wrangler deploy` needs to add, change or remove a route or a Custom Domain on a zone (Cloudflare's "Routes and Custom Domains", developers.cloudflare.com/workers/authorization/workers/, which names the permission Workers Routes Write); a Custom Domain's DNS record and certificate are made by Cloudflare itself and need no DNS permission on the token. The next deploy adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys. The bare `fltwrt.com`, for the product page and `https://fltwrt.com/privacy`, is added only when the repository variable `FLEETWRIGHT_APEX_DEMO=1` is set: as a Custom Domain on the demo Worker, which **takes the name over**, replacing any DNS record or Worker already on it without asking. It answers `/`, `/docs` and `/privacy` there and nothing else. `www` is not routed | go-ahead for the apex |
+| 7 | **Before the deploy that follows**: in Sentry, on the project both apps report to, Settings › Security & Privacy › **Prevent Storing of IP Addresses**, on: the privacy page this step puts live says it is, and the apps cannot enforce it themselves. Check that nothing you keep is on the bare `fltwrt.com`, no DNS record and no Worker. Then widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: **Zone › Workers Routes › Edit** and **Zone › Zone › Read**, both scoped to `fltwrt.com`, beside the account's **Workers Scripts › Edit** it already holds. That is what `wrangler deploy` needs to add, change or remove a route or a Custom Domain on a zone (Cloudflare's "Routes and Custom Domains", developers.cloudflare.com/workers/authorization/workers/, which names the permission Workers Routes Write); a Custom Domain's DNS record and certificate are made by Cloudflare itself and need no DNS permission on the token. The next deploy adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys; without it the coordinator's wildcard answers `auth.fltwrt.com`, as the auth host, Apple's notification address included. The bare `fltwrt.com`, for the product page and `https://fltwrt.com/privacy`, is added only when the repository variable `FLEETWRIGHT_APEX_DEMO=1` is set: as a Custom Domain on the demo Worker, which **takes the name over**, replacing any DNS record or Worker already on it without asking. It answers `/`, `/docs` and `/privacy` there and nothing else. `www` is not routed | go-ahead for the apex |
 | 8 | Optionally, the repository variable `FLEETWRIGHT_SIGNING_HOST=sign.fltwrt.com`: the minter gets it as a Custom Domain, with a `sign.fltwrt.com/*` route beside it so the wildcard cannot take it, once the zone is active | |
 | 9 | `npx wrangler secret put FLEETWRIGHT_OPERATORS` on the coordinator, your own address. CI does not sync it | |
-| 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`. There is no Apple Services ID, since web Sign in with Apple is not on, so nothing changes at Apple for sign-in; register `https://auth.fltwrt.com/apple/notifications` on the App ID (Certificates, IDs & Profiles → Identifiers → network.thetech.fleetwright → Sign in with Apple → Server-to-Server Notification Endpoint), which the coordinator answers there from its next deploy whether or not step 11 is done (security.md, SEC-ID-9). Keep every old entry | |
-| 11 | Set `FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"` in `worker/wrangler.production.toml` and deploy | go-ahead |
+| 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`. There is no Apple Services ID, since web Sign in with Apple is not on, so nothing changes at Apple for sign-in; and register `https://auth.fltwrt.com/apple/notifications` on the App ID (Certificates, IDs & Profiles → Identifiers → network.thetech.fleetwright → Sign in with Apple → Server-to-Server Notification Endpoint), which the coordinator answers there from its next deploy whether or not step 11 is done (security.md, SEC-ID-9). Keep every old entry | the callbacks and origins **done 13 December 2026**, with `https://ops.fltwrt.com` as a Google origin too; the Apple notification endpoint is still to register |
+| 11 | Set `FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"` in `worker/wrangler.production.toml` and deploy | go-ahead; set in the config, live from the deploy that carries it. Rolled back by deleting the line and deploying |
 | 12 | Ship both apps (TestFlight and the App Store, Play) with the Round B changes | |
 | 13 | When the fleet is to move to `bbb.fltwrt.com`: the runbook in [Moving to fltwrt.com](#the-runbook), from its step 0 | go-ahead at steps 4, 5, 6 and 10 |
 | 14 | Before Round D deploys: run `node scripts/minter-tenancy-check.mjs`, which only reads, and confirm the legacy fleet's pin and that no fleet of its own has organization rows yet | |
 | 15 | Deploy the Workers carrying Round D before any machine updates to protocol 29: a machine at 29 names its fleet in its vault requests, which a minter from before refuses, and the machine keeps what it holds and asks again until the minter is new | go-ahead |
 | 16 | The Google web client gains the JavaScript origin `https://ops.fltwrt.com`, so the operator's page can sign in | |
 | 17 | For a fleet's admins to add GitHub organizations: the GitHub App's organization permission Members, read, which each organization's owner then accepts. **Until an organization's owner accepts it, GitHub answers 403 for that organization, and its owners are told GitHub would not say, not that they are not owners.** The App's client secret is already the minter's, synced by CI from the Actions secret `FLEETWRIGHT_GITHUB_CLIENT_SECRET`; a minter without it answers every add 503 | |
-| 18 | In Sentry, on the project both apps report to: Settings › Security & Privacy › **Prevent Storing of IP Addresses**, on. The apps strip every identifier from a report themselves; the address a report arrives from is Sentry's to keep or not, and the privacy page says this setting is on. Then ship both apps with the Round D changes. The App Store release (`tools/appstore-release.mjs`) writes the privacy URL `https://fltwrt.com/privacy` only once that address answers 200 with the privacy page, which step 7 makes it do, and until then keeps the URL already set and says so in its log; Play's privacy URL is set by hand in Play Console, under App content, once it answers. Check the App Store's App Privacy answers and Play's Data safety against the page, which names Sentry and GitHub | |
+| 18 | Check that Sentry's **Prevent Storing of IP Addresses** is still on (step 7); the address a report arrives from is Sentry's to keep or not, and the privacy page says it is not kept. Then ship both apps with the Round D changes. The App Store release (`tools/appstore-release.mjs`) writes the privacy URL `https://fltwrt.com/privacy` only once that address answers 200 with the privacy page, which step 7 makes it do, and until then keeps the URL already set and says so in its log; Play's privacy URL is set by hand in Play Console, under App content, once it answers. Check the App Store's App Privacy answers and Play's Data safety against the page, which names Sentry and GitHub | |
 | 19 | Make a second fleet from `https://ops.fltwrt.com/`, naming its first admin | go-ahead |
 
 `FLEETWRIGHT_GITHUB_MINT_OWNERS` needs nothing: it stays Eli's fleet's owner

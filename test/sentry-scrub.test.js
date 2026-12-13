@@ -438,6 +438,18 @@ test('the data-collection switches are off, and the sample rate is not 1.0', () 
   assert.equal(sentryOptions({ SENTRY_TRACES_SAMPLE_RATE: '0.5' }).tracesSampleRate, 0.5);
 });
 
+test('iOS sends no session, whose install id no beforeSend could take out, and scrubs the replay\'s event in beforeSend', () => {
+  // sentry-cocoa 9.36.1: SentryHub.m startSession gives a session the
+  // SentryInstallation id as its distinctId, sent as `did` through
+  // captureSession, which never reaches beforeSend; auto session tracking is
+  // on by default. A replay's event goes through prepareEvent and beforeSend
+  // (SentryClient+ReplayAndFeedback.m, SentryClient.m), so the user is
+  // dropped there with everything else's.
+  const app = iosApp();
+  assert.match(app, /options\.enableAutoSessionTracking = false/, 'sessions leave with the install id');
+  assert.match(app, /options\.beforeSend = \{ event in\s*event\.user = nil/);
+});
+
 test('the hooks are wired, not merely defined', () => {
   // scrubEvent could be perfect and never called. beforeSend and
   // beforeSendTransaction are the only two places it runs; streamed spans

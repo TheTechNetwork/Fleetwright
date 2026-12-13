@@ -32,7 +32,7 @@ import { existsSync, readFileSync } from 'node:fs';
 
 import { iosSources } from './helpers/ios-sources.js';
 import {
-  DELETION_WORDS, GRANT_CHOICES, OPERATOR_DATES, OPERATOR_TEMPLATES, OPERATOR_WIRE, OPERATOR_WORDS, ORG_WORDS,
+  DELETION_WORDS, GRANT_CHOICES, OPERATOR_DATES, OPERATOR_TEMPLATES, OPERATOR_WIRE, OPERATOR_WORDS, ORG_WORDS, ZONED_SAMPLE,
 } from './helpers/operator-access-words.js';
 import { GRANT_DURATIONS_MS } from '../src/fleet/protocol/operator-grant.js';
 import { ORG_PROOF_AAD } from '../src/fleet/seal.js';
@@ -207,6 +207,12 @@ test('iOS never takes a failed /api/me for "no fleet"', () => {
   assert.ok(fn(FLEET, 'me').includes('SigningFleet.heard(fleet:'), 'the one record is not /api/me\'s answer');
   // And Turn on, offline, says the network's words, not "this fleet did not say".
   assert.ok(fn(between(OPS, 'struct OperatorGrantSheet', 'struct AddGitHubOrgSheet'), 'turnOn').includes('fleetIdOrWhy()'));
+  // NOR A 200 THAT IS NOT JSON, a captive portal's page: it throws before anything is recorded.
+  const me = fn(FLEET, 'me');
+  assert.ok(me.indexOf('JSONSerialization.jsonObject(with: data)') >= 0 && me.indexOf('JSONSerialization.jsonObject(with: data)') < me.indexOf('SigningFleet.heard(fleet:'), 'a page that is not JSON is recorded as no fleet');
+  assert.doesNotMatch(me, /heard\(fleet: \(try\? JSONDecoder/);
+  // AND A STOPPED FLEET'S SENTENCE IS CLEARED ON EVERY LOAD (C-5), not only when the status path runs.
+  assert.equal((fn(OPS, 'loadAccess').match(/halted = nil/g) ?? []).length >= 2, true, 'a stale suspended sentence stays after a load that did not ask');
 });
 
 test('iOS names its fleet inside every vault request it seals, and seals an organization\'s proof to the minter', () => {
@@ -271,6 +277,8 @@ test('iOS says the same sentences as Android', () => {
     assert.ok(body.includes(`f.dateFormat = "${format}"`), name);
     assert.doesNotMatch(body, /timeZone/, `${name} names a zone`);
   }
+  // And the deletion's moment, the one with a zone, is held in OperatorGrantTests to the shared sample.
+  assert.ok(TESTS.includes(`TimeZone(identifier: "${ZONED_SAMPLE.zone}")`) && TESTS.includes(`XCTAssertEqual(OperatorAccess.zoned(${String(ZONED_SAMPLE.ms).replace(/\B(?=(\d{3})+(?!\d))/g, '_')}), "${ZONED_SAMPLE.text}")`), 'the zone is written however iOS likes');
   assert.match(SECTIONS(), /\.confirmationDialog\(FleetDeletion\.askTitle, isPresented: \$askingDelete, titleVisibility: \.visible\)[\s\S]*?Text\(FleetDeletion\.askBody\)/);
   assert.match(SECTIONS(), /footer: \{\s*Text\(OperatorAccess\.footnote\)/);
 });

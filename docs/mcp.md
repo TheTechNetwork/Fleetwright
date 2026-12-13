@@ -456,8 +456,11 @@ on a deployment that turns it on, needs the Services ID's return URL
 `https://auth.fltwrt.com/signin` as well; ours has no Services ID, since web
 Sign in with Apple is not on, so this does not apply to it.
 `fleet.thetech.network` is already a registered origin and keeps its own
-buttons. Until the auth host is set, each fleet's page signs in on its own
-address, as above ([`tenancy.md`](./tenancy.md#sign-in-through-one-address)).
+buttons; only its browser sign-in stays there, and its GitHub and Cloudflare
+sign-ins come back through the auth host with every other fleet's. Without
+the auth host, which is a fork's default, each fleet's page signs in on its
+own address, as above ([`tenancy.md`](./tenancy.md#sign-in-through-one-address)).
+Ours has it set.
 
 Testing against a Node coordinator on a box needs that origin registered too,
 and GIS refuses plain http except on `localhost` — so reach it as

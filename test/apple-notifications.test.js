@@ -80,10 +80,14 @@ test('a withdrawal at Apple, posted once to the auth host, signs the person out 
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(await opens(d.YUMI, atYumi.token), false, 'still signed in to yumi');
   assert.equal(await opens(KOJI, atKoji.token), false, 'still signed in to koji');
-  // And on FLEETWRIGHT_AUTH_HOST when it names the address, the same.
-  d.env.FLEETWRIGHT_AUTH_HOST = `sign-in.${DOMAIN}`;
-  const again = await d.call(`sign-in.${DOMAIN}`, '/apple/notifications', { method: 'POST', body: { payload: await note('account-delete', 'yumi@b.test') } });
+  // AND WITH THE AUTH HOST SET, the auth host's own routing (auth-host.js)
+  // answers everything else there, and this path is still Apple's: it is
+  // taken first, before the auth host's refusals would call it nobody's.
+  d.env.FLEETWRIGHT_AUTH_HOST = AUTH;
+  const again = await d.call(AUTH, '/apple/notifications', { method: 'POST', body: { payload: await note('account-delete', 'yumi@b.test') } });
   assert.equal(again.status, 200, JSON.stringify(again.body));
+  const other = await d.call(AUTH, '/apple/something-else', { method: 'POST', body: {} });
+  assert.equal(other.status, 404, 'the auth host answered a path that is not Apple\'s as Apple\'s');
 });
 
 test('a notification that does not verify signs nobody out, and nobody can tell a fleet to from outside', async (t) => {
