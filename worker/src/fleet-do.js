@@ -46,7 +46,7 @@ import { moveShape } from '../../src/fleet/protocol/relocate.js';
 import { authRoute, pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
 import { APPLE_WITHDRAWAL_HEADER, APPLE_WITHDRAWAL_PATH, readWithdrawal } from '../../src/fleet/coordinator/apple-notify.js';
 import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
-import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_SWEEP, OPAUDIT_COLLAPSE_MS, OPAUDIT_RETENTION_MS, OPERATOR_PER_MINUTE, MAX_GRANT_NONCES, MAX_OPAUDIT_KEPT, UNROUTED, auditKey, auditKept, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, operatorEvents, operatorTasks, operatorApprovals, operatorMembers, operatorInvites, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
+import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_ADMIN_PREFIX, AUDIT_PREFIXES, OPAUDIT_SWEEP, OPAUDIT_COLLAPSE_MS, OPAUDIT_RETENTION_MS, OPERATOR_PER_MINUTE, MAX_GRANT_NONCES, MAX_OPAUDIT_KEPT, MAX_OPAUDIT_ADMIN, UNROUTED, auditKey, auditKind, auditResult, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, operatorEvents, operatorTasks, operatorApprovals, operatorMembers, operatorInvites, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
 import { checkGrant } from '../../src/fleet/protocol/operator-grant.js';
 import { askDirectory } from './tenants-do.js';
 import { exportRows, TENANT_SELF } from '../../src/fleet/coordinator/tenant-export.js';
@@ -58,6 +58,15 @@ import { tagFleet } from './sentry.js';
 
 /** How often to ask hosts for health if they have gone quiet. */
 const ALARM_MS = 30_000;
+/** The name each operator action on a fleet is written under in its record. */
+const OPS_ACTIONS = Object.freeze(/** @type {Record<string, string>} */ ({
+  'POST /ops/init': 'init',
+  'POST /ops/status': 'status',
+  'POST /ops/delete': 'delete',
+  'DELETE /ops/delete': 'cancel-delete',
+  'POST /ops/recovery-admin': 'recovery-admin',
+}));
+
 /** How soon a deleted fleet asks the directory again to mark it deleted. */
 const DIRECTORY_RETRY_MS = 60_000;
 /**
@@ -1289,13 +1298,7 @@ export class Fleet {
       await this.#audit({ operator: email, route: name, target: null, result: code, level: grant?.level ?? null });
       return json({ ok: false, error: { code }, text }, status);
     };
-    // AT MOST OPERATOR_PER_MINUTE A MINUTE, for this fleet, refusals
-    // included: whatever the operator asks, on or off, the fleet's own
-    // people are answered first.
-    const minute = Math.floor(now / 60_000);
-    if (this.operatorRate.minute !== minute) this.operatorRate = { minute, n: 0 };
-    this.operatorRate.n += 1;
-    if (this.operatorRate.n > OPERATOR_PER_MINUTE) return refuse(429, 'too_many', OPERATOR_TEXT.tooMany);
+    if (this.#operatorOver(now)) return refuse(429, 'too_many', OPERATOR_TEXT.tooMany);
     if (!grant) return refuse(403, 'operator_access_off', OPERATOR_TEXT.off);
     if (!routed) return refuse(403, 'not_for_operator', OPERATOR_TEXT.never);
     if (routed.level === 'fix' && grant.level !== 'fix') return refuse(403, 'operator_access_level', OPERATOR_TEXT.level);
@@ -1310,8 +1313,24 @@ export class Fleet {
     /** @type {any} */
     const said = await res.clone().json().catch(() => null);
     const target = routed.params.hostId ?? routed.params.id ?? (typeof said?.target === 'string' ? said.target : null);
-    await this.#audit({ operator: email, route: routed.route, target, result: res.ok ? 'ok' : String(said?.error?.code ?? res.status), level: grant.level });
+    await this.#audit({ operator: email, route: routed.route, target, result: auditResult(res.status, said), level: grant.level });
     return res;
+  }
+
+  /**
+   * AT MOST OPERATOR_PER_MINUTE OPERATOR REQUESTS A MINUTE, for this fleet,
+   * into the fleet and on it (`/ops/*`) together, refusals included:
+   * whatever the operator asks, on or off, the fleet's own people are
+   * answered first, and no loop of suspends and lifts writes faster than
+   * this. True when this one is over.
+   *
+   * @param {number} now
+   */
+  #operatorOver(now) {
+    const minute = Math.floor(now / 60_000);
+    if (this.operatorRate.minute !== minute) this.operatorRate = { minute, n: 0 };
+    this.operatorRate.n += 1;
+    return this.operatorRate.n > OPERATOR_PER_MINUTE;
   }
 
   /**
@@ -1418,7 +1437,7 @@ export class Fleet {
     const page = async (prefix) => (this.state.storage.list
       ? [...(await this.state.storage.list({ prefix, reverse: true, limit: limit + 1, ...(below === null ? {} : { end: `${prefix}${String(below).padStart(10, '0')}` }) }))]
       : []);
-    const rows = [...(await page(OPAUDIT_PREFIX)), ...(await page(OPAUDIT_KEPT_PREFIX))]
+    const rows = [...(await page(OPAUDIT_PREFIX)), ...(await page(OPAUDIT_KEPT_PREFIX)), ...(await page(OPAUDIT_ADMIN_PREFIX))]
       .map(([, v]) => /** @type {any} */ (v))
       .filter((v) => v && Number.isSafeInteger(v.seq) && (below === null || v.seq < below))
       .sort((a, b) => b.seq - a.seq);
@@ -1522,7 +1541,7 @@ export class Fleet {
       // kept and not yet on: the answer and the push say so, as GET does,
       // rather than "on" while every operator request is still refused.
       const started = g.from <= now;
-      await this.#tellStanding('operator.granted', 'Operator access is on', `${who} turned operator access on${started ? '' : ` from ${this.#when(g.from)}`}: ${g.level === 'fix' ? 'Look and fix' : 'Look'}, until ${this.#when(g.until)}.`, who);
+      await this.#tellStanding('operator.granted', started ? 'Operator access is on' : `Operator access from ${this.#when(g.from)}`, `${who} turned operator access on${started ? '' : ` from ${this.#when(g.from)}`}: ${g.level === 'fix' ? 'Look and fix' : 'Look'}, until ${this.#when(g.until)}.`, who);
       await this.#armSoon();
       this.#reportSeen(true);
       return json({ ok: true, applies: true, on: started, level: g.level, from: g.from, until: g.until, grantedBy: who, admin: true });
@@ -1630,6 +1649,10 @@ export class Fleet {
     const route = `${request.method} ${url.pathname}`;
     // THE FLEET ITSELF, while an admin has let the operator in (§4.2).
     if (url.pathname.startsWith('/api/')) return this.#operatorApi(request, url, operator.email);
+    if (this.#operatorOver(Date.now())) {
+      await this.#audit({ operator: operator.email, route: OPS_ACTIONS[route] ?? UNROUTED, target: null, result: 'too_many' });
+      return json({ ok: false, error: { code: 'too_many' }, text: OPERATOR_TEXT.tooMany }, 429);
+    }
     if (route === 'POST /ops/init') return this.#opsInit(operator.email);
     if (route === 'POST /ops/status') return this.#opsStatus(operator.email, await readJson(request));
     if (route === 'POST /ops/delete') return this.#opsDelete(operator.email);
@@ -1948,13 +1971,15 @@ export class Fleet {
    */
   async #audit({ operator, route, target, result, level = null }) {
     const now = Date.now();
-    const kept = auditKept({ route, result });
-    // THE SAME READ OR REFUSAL AGAIN within a minute is the row already
-    // written, counted: an operator reading as fast as the fleet answers
-    // writes a row a minute per route, not one per request.
+    const kind = auditKind({ route, result });
+    // THE SAME THING AGAIN within a minute is the row already written,
+    // counted: an operator reading as fast as the fleet answers writes a row
+    // a minute per route, not one per request, and so does an operator
+    // making the same change over and over. What an admin or the clock did
+    // is never folded into another.
     const same = `${operator}\n${route}\n${target}\n${result}\n${level}`;
     const last = this.auditLast.get(same);
-    if (!kept && last && now - last.at < OPAUDIT_COLLAPSE_MS) {
+    if (kind !== 'admin' && last && now - last.at < OPAUDIT_COLLAPSE_MS) {
       /** @type {any} */
       const row = await this.state.storage.get(last.key);
       if (row) {
@@ -1963,33 +1988,36 @@ export class Fleet {
       }
     }
     const seq = (Number(await this.state.storage.get('opauditSeq')) || 0) + 1;
-    const key = auditKey(seq, kept);
+    const key = auditKey(seq, kind);
     await this.state.storage.put(key, { seq, at: now, operator, level, route, target, result });
     await this.state.storage.put('opauditSeq', seq);
-    if (!kept) {
+    if (kind !== 'admin') {
       this.auditLast.set(same, { key, at: now });
       if (this.auditLast.size > 64) this.auditLast.delete(/** @type {string} */ (this.auditLast.keys().next().value));
     }
     if (!this.state.storage.list || !this.state.storage.delete) return;
-    // THE OLDEST GO, reads and refusals by count or age, and the kept rows
-    // (auditKept) by age alone.
-    const prefix = kept ? OPAUDIT_KEPT_PREFIX : OPAUDIT_PREFIX;
+    // THE OLDEST GO, each kind under its own prefix: reads and refusals by
+    // count or age, the operator's kept rows by age or past MAX_OPAUDIT_KEPT,
+    // and what an admin or the clock did by age or past MAX_OPAUDIT_ADMIN,
+    // which nothing the operator does adds to.
+    const prefix = AUDIT_PREFIXES[kind];
     const oldest = [...(await this.state.storage.list({ prefix, limit: OPAUDIT_SWEEP }))]
       .filter(([k]) => k.startsWith(prefix))
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .slice(0, OPAUDIT_SWEEP);
-    if (!kept) {
+    if (kind === 'plain') {
       for (const k of auditSweep(oldest, seq, now)) await this.state.storage.delete(k);
       return;
     }
-    // KEPT ROWS go by age, and past MAX_OPAUDIT_KEPT the oldest go whatever
-    // their age: counted as they are written, so the cap needs no listing.
-    let count = (Number(await this.state.storage.get('opauditKeptN')) || 0) + 1;
-    const over = Math.max(0, count - MAX_OPAUDIT_KEPT);
+    // Counted as they are written, so the cap needs no listing.
+    const counter = kind === 'admin' ? 'opauditAdminN' : 'opauditKeptN';
+    let count = (Number(await this.state.storage.get(counter)) || 0) + 1;
+    const over = Math.max(0, count - (kind === 'admin' ? MAX_OPAUDIT_ADMIN : MAX_OPAUDIT_KEPT));
     const gone = oldest.filter(([, row], i) => i < over || !(Number(/** @type {any} */ (row)?.at) > now - OPAUDIT_RETENTION_MS)).map(([k]) => k);
     for (const k of gone) await this.state.storage.delete(k);
     count -= gone.length;
-    await this.state.storage.put('opauditKeptN', count);
+    if (kind === 'admin') await this.state.storage.put('opauditAdminN', count);
+    else await this.state.storage.put('opauditKeptN', count);
   }
 
   /**
