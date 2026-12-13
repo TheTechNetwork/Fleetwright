@@ -445,7 +445,7 @@ test('what the minter owes reaches the operator\'s list even when the first repo
   Date.now = () => now;
   t.after(() => { Date.now = real; });
   const owed = async () => (await d.directory.list()).find((r) => r.slug === 'yumi')?.minterOwed;
-  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
   now = scheduled.body.purgeAt;
   // THE DIRECTORY REFUSES THE REPORT ONCE: the alarm stays armed for it.
   const seen = d.directory.seen.bind(d.directory);
@@ -465,7 +465,7 @@ test('what the minter owes reaches the operator\'s list even when the first repo
   delete kept.owedSaid;
   await d.directory.state.storage.delete('seen:yumi');
   assert.equal(await owed(), null);
-  const listed = await d.call(OPS, '/ops/tenants', { token: await op() });
+  const listed = await d.call(OPS, '/ops/tenants', { headers: await d.asOperator() });
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
   assert.equal(listed.body.tenants.find((/** @type {any} */ r) => r.slug === 'yumi')?.minterOwed, false, 'a tombstone that never reported stays "not confirmed" for good');
 });
