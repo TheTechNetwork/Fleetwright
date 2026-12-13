@@ -227,6 +227,8 @@ export class Fleet {
     this.operatorGrant = null;
     /** The last row each read or refusal wrote, to count the same one again in it (#audit). @type {Map<string, { key: string, at: number }>} */
     this.auditLast = new Map();
+    /** Changes the operator is making now, each holding a place in the record (#inKeptSlot). */
+    this.keptReserved = 0;
     /** Operator requests answered this minute (#operatorApi). */
     this.operatorRate = { minute: 0, n: 0 };
     // Whether it has said its FLEETWRIGHT_AUTH_HOST is refused (#adopt).
@@ -1178,7 +1180,41 @@ export class Fleet {
     const soon = Date.now() + DIRECTORY_RETRY_MS;
     if (tomb.emptied === false || !tomb.directoryTold) await this.state.storage.setAlarm(soon);
     else if (tomb.minterTold === false) await this.state.storage.setAlarm(Number(tomb.minterNextAt) || soon);
+    // AND UNTIL THE DIRECTORY HAS HEARD WHAT THE TOMBSTONE KNOWS: a report
+    // that failed once is sent again, rather than leaving the operator's
+    // list at "not confirmed yet" for good.
+    else if (this.#owedUnsaid()) await this.state.storage.setAlarm(soon);
     else await this.state.storage.deleteAlarm?.();
+  }
+
+  /** What the tombstone knows the minter owes: its refusals, or false once it confirmed. */
+  #owedNow() {
+    const tomb = /** @type {any} */ (this.tenant);
+    return tomb.minterTold === false ? { tries: Number(tomb.minterTries) || 0, since: tomb.deletedAt, next: tomb.minterNextAt ?? null } : false;
+  }
+
+  /** Whether the directory has not yet been told what the tombstone knows (#reportOwed). */
+  #owedUnsaid() {
+    const tomb = /** @type {any} */ (this.tenant);
+    if (!tomb || tomb.status !== 'deleted' || !tenantMode(this.env) || !this.env.TENANTS) return false;
+    return tomb.owedSaid === undefined || JSON.stringify(this.#owedNow()) !== JSON.stringify(tomb.owedSaid);
+  }
+
+  /**
+   * A deleted fleet's answer, after finishing what its tombstone still owes
+   * the directory. A tombstone whose purge ended before it reported, or
+   * before this was written, says it on the first request that reaches it
+   * (ops.js asks the ones the operator's list has heard nothing from).
+   */
+  async #tombAnswer() {
+    if (this.#owedUnsaid()) {
+      try {
+        await this.#finishPurge();
+      } catch (e) {
+        console.warn(`fleet: a deleted fleet could not finish its report: ${/** @type {any} */ (e)?.message || e}`);
+      }
+    }
+    return this.#deletedAnswer();
   }
 
   /**
@@ -1192,8 +1228,8 @@ export class Fleet {
   async #reportOwed() {
     const tomb = /** @type {any} */ (this.tenant);
     if (!tomb || tomb.status !== 'deleted' || !tenantMode(this.env) || !this.env.TENANTS) return;
-    const owed = tomb.minterTold === false ? { tries: Number(tomb.minterTries) || 0, since: tomb.deletedAt, next: tomb.minterNextAt ?? null } : false;
-    if (tomb.owedSaid !== undefined && JSON.stringify(owed) === JSON.stringify(tomb.owedSaid)) return;
+    if (!this.#owedUnsaid()) return;
+    const owed = this.#owedNow();
     try {
       const r = /** @type {any} */ (await askDirectory(this.env, 'seen', { slug: tomb.slug, tomb: true, hosts: 0, devices: 0, minterOwed: owed }));
       if (r?.ok !== true) return;
@@ -1308,7 +1344,8 @@ export class Fleet {
     if (routed.level === 'fix' && grant.level !== 'fix') return refuse(403, 'operator_access_level', OPERATOR_TEXT.level);
     // A CHANGE NEEDS ROOM IN THE RECORD, never made by pushing out an earlier
     // one (#keptRecordFull).
-    if (routed.level === 'fix' && request.method !== 'GET' && (await this.#keptRecordFull(now))) return refuse(429, 'record_full', OPERATOR_TEXT.recordFull);
+    const changing = routed.level === 'fix' && request.method !== 'GET';
+    if (changing && (await this.#keptRecordFull(now))) return refuse(429, 'record_full', OPERATOR_TEXT.recordFull);
     // THE FIRST REQUEST IN A GRANT is told to the admins, as the grant was.
     if (grant.usedAt === null) {
       grant.usedAt = now;
@@ -1316,12 +1353,16 @@ export class Fleet {
       await this.#tellStanding('operator.used', 'The operator is looking', `The operator (${email}) used operator access for the first time since it was turned on.`, email);
     }
     const as = operatorRequester(email);
-    const res = await this.#operatorAnswer(request, url, routed, as, email);
-    /** @type {any} */
-    const said = await res.clone().json().catch(() => null);
-    const target = routed.params.hostId ?? routed.params.id ?? (typeof said?.target === 'string' ? said.target : null);
-    await this.#audit({ operator: email, route: routed.route, target, result: auditResult(res.status, said), level: grant.level, verb: typeof said?.verb === 'string' ? said.verb : null });
-    return res;
+    // The place a change holds lasts until its row is written.
+    const answer = async () => {
+      const res = await this.#operatorAnswer(request, url, routed, as, email);
+      /** @type {any} */
+      const said = await res.clone().json().catch(() => null);
+      const target = routed.params.hostId ?? routed.params.id ?? (typeof said?.target === 'string' ? said.target : null);
+      await this.#audit({ operator: email, route: routed.route, target, result: auditResult(res.status, said), level: grant.level, verb: typeof said?.verb === 'string' ? said.verb : null });
+      return res;
+    };
+    return changing ? this.#inKeptSlot(answer) : answer();
   }
 
   /**
@@ -1612,7 +1653,7 @@ export class Fleet {
     // A TOMBSTONE IS NEVER ADOPTED AGAIN, whatever the header says: the
     // directory's row may still be in an isolate's minute-old copy, and a
     // fresh object here would otherwise become this fleet with none of it.
-    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#deletedAnswer();
+    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#tombAnswer();
     if (!told || (this.tenant && this.tenant.id !== told.id)) {
       const why = !told ? 'a fleet header the Worker could not have written' : `a request for fleet ${told.slug} (${told.id}) reached the object of fleet ${this.tenant?.slug} (${this.tenant?.id})`;
       console.error(`fleet: refused ${why}`);
@@ -1669,10 +1710,44 @@ export class Fleet {
       await this.#audit({ operator: operator.email, route: OPS_ACTIONS[route] ?? UNROUTED, target: null, result: 'too_many' });
       return json({ ok: false, error: { code: 'too_many' }, text: OPERATOR_TEXT.tooMany }, 429);
     }
-    if (OPS_ACTIONS[route] && (await this.#keptRecordFull(Date.now()))) {
+    // UNDOING IS NEVER REFUSED FOR A FULL RECORD: lifting a suspension and
+    // cancelling a deletion only follow a change that was checked, so they
+    // take the record over its cap by one at most, and refusing them could
+    // leave a fleet suspended for a month.
+    const undoing = route === 'DELETE /ops/delete'
+      || (route === 'POST /ops/status' && /** @type {any} */ (await readJson(request.clone()))?.status === 'active');
+    if (!OPS_ACTIONS[route] || undoing) return this.#opsAction(request, route, operator.email);
+    if (await this.#keptRecordFull(Date.now())) {
       await this.#audit({ operator: operator.email, route: OPS_ACTIONS[route], target: null, result: 'record_full' });
       return json({ ok: false, error: { code: 'record_full' }, text: OPERATOR_TEXT.recordFull }, 429);
     }
+    return this.#inKeptSlot(() => this.#opsAction(request, route, operator.email));
+  }
+
+  /**
+   * A CHANGE HOLDS ITS PLACE IN THE RECORD while it runs. Two changes
+   * awaiting their answers together each passed the count at one below
+   * the cap; counted as reserved from the check to the row, the second is
+   * refused instead (#keptRecordFull).
+   *
+   * @template T @param {() => Promise<T>} fn @returns {Promise<T>}
+   */
+  async #inKeptSlot(fn) {
+    this.keptReserved += 1;
+    try {
+      return await fn();
+    } finally {
+      this.keptReserved -= 1;
+    }
+  }
+
+  /**
+   * One of the operator's actions on this fleet, once it may be taken.
+   *
+   * @param {Request} request @param {string} route @param {string} by  the operator's address
+   */
+  async #opsAction(request, route, by) {
+    const operator = { email: by };
     if (route === 'POST /ops/init') return this.#opsInit(operator.email);
     if (route === 'POST /ops/status') return this.#opsStatus(operator.email, await readJson(request));
     if (route === 'POST /ops/delete') return this.#opsDelete(operator.email);
@@ -1987,7 +2062,7 @@ export class Fleet {
    */
   async #keptRecordFull(now) {
     if (!this.state.storage.list) return false;
-    if ((Number(await this.state.storage.get('opauditKeptN')) || 0) < MAX_OPAUDIT_KEPT) return false;
+    if ((Number(await this.state.storage.get('opauditKeptN')) || 0) + this.keptReserved < MAX_OPAUDIT_KEPT) return false;
     const [first] = [...(await this.state.storage.list({ prefix: OPAUDIT_KEPT_PREFIX, limit: 1 }))];
     return Boolean(first) && Number(/** @type {any} */ (first[1])?.at) > now - OPAUDIT_KEPT_MIN_AGE_MS;
   }
@@ -2167,7 +2242,7 @@ export class Fleet {
   /** @param {Request} request */
   async fetch(request) {
     const url = new URL(request.url);
-    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#deletedAnswer();
+    if (/** @type {any} */ (this.tenant)?.status === 'deleted') return this.#tombAnswer();
     const wrongFleet = await this.#knowTenant(request);
     if (wrongFleet) return wrongFleet;
     this.#reportSeen();
