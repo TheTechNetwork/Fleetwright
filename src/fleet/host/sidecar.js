@@ -72,6 +72,9 @@ import { Pools } from './pools.js';
 import { EdgeWatch } from './edge-watch.js';
 import { IntentKeys, MINTER_KEY_FILE } from './intent-keys.js';
 import { FleetPin } from './fleet-pin.js';
+import { readRelocation, writeRelocation, forgetRelocation, readKeptMinterKey, movingText, RELOCATE_CONFIRM_MS, RELOCATE_DIAL_AFTER_MS, RELOCATE_KEY_WAIT_MS } from './relocation.js';
+import { checkMove, moveShape } from '../protocol/relocate.js';
+import { MINTER_KEY_PATH } from './intent-keys.js';
 import { decideBoxWide, decidePin, forgetPinned, isBoxWide, ownerOf, pinReport, readPins, updatePins } from './pinned-admins.js';
 import { actorEmail, needsSignature, keyId, signinAnswerInput, delegationShape, takenOnlySigned, SESSION_VERBS } from '../protocol/intent-signature.js';
 import { accountOfMember, memberOfAccount, composeFirstMessage, MEMBER_ID_RE } from '../protocol/members.js';
@@ -397,6 +400,7 @@ const CAPABILITY_VERBS = new Set([
  * @property {(msg: object) => void|Promise<void>} send
  * @property {() => Promise<unknown>} start
  * @property {() => Promise<unknown>} stop
+ * @property {(origin: string) => void} [retarget]  dial another address from now on (relocation.js)
  */
 
 /**
@@ -488,6 +492,7 @@ export class Sidecar {
    *   browse?: { hosts?: string[], web?: boolean }|null,
    *   fleet?: string|null,
    *   fleetSignatures?: 'transition'|'required'|null,
+   *   relocateTo?: { none: boolean, listed: string[] },
    * }} opts
    */
   constructor({ hub, transport, hostId, labels = [], machine = null, maxSkewMs = 300_000, requireSigned = false, logger = SILENT, healthIntervalMs = 15_000, watch = true, updates = null,
@@ -560,6 +565,10 @@ export class Sidecar {
     // AND WHAT IT TAKES THAT WAS SIGNED WITHOUT IT (FLEETWRIGHT_FLEET_SIGNATURES,
     // config.js): `transition` by default, `required` for v2 alone.
     fleetSignatures = 'transition',
+    // WHERE A MOVE MAY TAKE IT besides one label under fltwrt.com
+    // (FLEETWRIGHT_RELOCATE_TO, relocate.js relocateTargets), from this
+    // box's own env file.
+    relocateTo = { none: false, listed: [] },
   }) {
     // The acceptance window must be shorter than the replay cache's memory.
     // Otherwise there is a band — older than the cache, younger than the skew
@@ -638,6 +647,18 @@ export class Sidecar {
      * @type {'transition'|'required'}
      */
     this.fleetSignatures = fleetSignatures === 'required' ? 'required' : 'transition';
+    /** Where a move may take this box (relocate.js relocateTargets). */
+    this.relocateTo = relocateTo;
+    /**
+     * A MOVE TO THE FLEET'S NEW ADDRESS, for health (relocation.js): moving
+     * until confirmed, moved, or reverted and why. Null when there is none.
+     * @type {{ state: 'moving'|'moved'|'reverted', from: string, to: string, at: number, confirmedAt?: number, why?: 'unreachable'|'wrong_fleet'|'refused' }|null}
+     */
+    this.relocation = null;
+    /** Set once the transport dials the new address, so only its frames can confirm the move. */
+    this.relocationDialled = false;
+    /** @type {any} */
+    this.relocationTimer = null;
     const sandboxNames = sandboxProviders.map((p) => String(p).trim().toLowerCase());
     // A BOX SET UP FOR E2B, which this release does not include (machines
     // rented from a sandbox provider; the work is kept on the branch
@@ -844,6 +865,10 @@ export class Sidecar {
     }
     this.transport.onMessage((msg) => this.#onMessage(msg));
     await this.transport.start();
+    // A MOVE NOT YET CONFIRMED when this process last stopped: the
+    // transport is dialling its new address (config.js), and it has what is
+    // left of its ten minutes to be confirmed there.
+    this.#resumeRelocation();
     // BEFORE THE FIRST HEALTH FRAME, because that frame is what tells the
     // coordinator to start a session it was holding for this runner.
     if (this.jobToken) this.claudeLoginReady = this.#takeClaudeLogin();
@@ -904,6 +929,8 @@ export class Sidecar {
     if (this.claudeLoginTimer) clearTimeout(this.claudeLoginTimer);
     this.claudeLoginTimer = null;
     this.watcher?.stop();
+    if (this.relocationTimer) clearTimeout(this.relocationTimer);
+    this.relocationTimer = null;
     await this.transport.stop();
   }
 
@@ -2276,6 +2303,11 @@ export class Sidecar {
         const refused = await this.#boxWide(intent, verdict);
         if (refused) return reply(refused);
       }
+
+      // FOLLOWING THE FLEET TO ITS NEW ADDRESS (protocol 28), after the
+      // pinned admins above have agreed where this box pins them. It never
+      // becomes a command line: the address is this process's.
+      if (intent.verb === 'relocate') return reply(await this.#relocate(intent));
 
       // Two verbs never reach the command registry, because they read host
       // state rather than acting on a session.
@@ -3848,6 +3880,10 @@ export class Sidecar {
       // FLEETWRIGHT_FLEET_SIGNATURES). `id` null is a box no coordinator has
       // named a fleet to: it checks v1 alone, whatever `signatures` says.
       fleet: { ...this.fleet.report(), signatures: this.fleetSignatures },
+      // A MOVE TO THE FLEET'S NEW ADDRESS (protocol 28, relocation.js):
+      // `moving` until the new address confirms it, `moved`, or `reverted`
+      // with why. Null when this box was never moved.
+      relocation: this.relocation,
       // WHICH SERVICE LOGS THIS BOX CAN READ, so a screen offers a button for
       // exactly those. The chat surface already checks — logButtons in
       // commands.js filters on unitInstalled, because "no log entries for
@@ -4359,6 +4395,161 @@ export class Sidecar {
   }
 
   /**
+   * `relocate`: the minter's move, checked, and the same minter at the new
+   * address, before anything is written (relocate.js, relocation.js). Then
+   * the move is kept, the reply sent, and the box dials the new address; it
+   * comes back if that is not confirmed within ten minutes.
+   *
+   * @param {import('../protocol/intents.js').Intent} intent
+   */
+  async #relocate(intent) {
+    /** @param {string} code @param {string} text */
+    const no = (code, text) => ({ ok: false, error: { code }, text });
+    if (!this.xoStateDir) return no('relocate_nowhere', 'This machine has no state directory to keep a move in, so it stays where it is.');
+    const shaped = moveShape(intent.params?.move);
+    const pinnedKey = await this.#keptMinterKey();
+    const current = new URL(this.transport.origin).origin;
+    const checked = await checkMove({ move: shaped?.move, signature: shaped?.signature, pinnedKey, fleetId: this.fleet.id, current, allowTo: this.relocateTo });
+    if (checked.ok === false) return no(checked.code, checked.text);
+    const { to } = checked.move;
+    // THE SAME MINTER THERE. A move signed by the minter to an address
+    // whose minter is another is a box handed to somebody else's fleet.
+    // Asked of `to` itself and nowhere it redirects, and for a bounded time:
+    // the coordinator is waiting for this reply, and a key that arrives after
+    // it gave up must not write a move nobody will be told about.
+    const deadline = Date.now() + RELOCATE_KEY_WAIT_MS;
+    /** @type {any} */
+    let served = null;
+    try {
+      const res = await this.fetchImpl(`${to}${MINTER_KEY_PATH}`, {
+        headers: { accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(RELOCATE_KEY_WAIT_MS),
+      });
+      if (res.ok) served = (await res.json())?.signing ?? null;
+    } catch { /* not reachable, redirected or too slow: not the same key */ }
+    if (Date.now() > deadline) served = null;
+    if (!served || served.x !== pinnedKey?.x || served.y !== pinnedKey?.y) {
+      return no('relocate_minter', `${to} answers with another minter key than the one this machine keeps, so it stays where it is.`);
+    }
+    const state = { from: current, to, at: Date.now(), confirmedAt: null };
+    try {
+      writeRelocation(this.xoStateDir, state);
+    } catch (e) {
+      this.log.warn(`sidecar: could not keep a move to ${to}: ${/** @type {Error} */ (e).message}`);
+      return no('relocate_nowhere', 'This machine could not keep the move in its state directory, so it stays where it is.');
+    }
+    this.relocation = { state: 'moving', from: state.from, to, at: state.at };
+    this.#armRelocation(RELOCATE_CONFIRM_MS);
+    this.log.info(`sidecar: moving to ${to} from ${state.from}, as the fleet's minter signed`);
+    // AFTER THE REPLY IS SENT, on the socket it was asked on: half a second
+    // is long past the send, and nothing a coordinator times out.
+    const go = setTimeout(() => this.#retarget(to), RELOCATE_DIAL_AFTER_MS);
+    go.unref?.();
+    return { ok: true, text: movingText(to) };
+  }
+
+  /**
+   * The minter's signing key this box keeps: the one its key list is
+   * checked with (intent-keys.js), or, on a box that asks for no list, the
+   * file it would be kept in. Null when it keeps none.
+   */
+  async #keptMinterKey() {
+    if (this.intentKeys) return this.intentKeys.minterKey();
+    return readKeptMinterKey(this.xoStateDir);
+  }
+
+  /** Dial `origin` from now on, and check signature lists there. @param {string} origin */
+  #retarget(origin) {
+    this.relocationDialled = this.relocation?.state === 'moving' && origin === this.relocation.to;
+    if (this.intentKeys) this.intentKeys.origin = new URL(origin).origin;
+    // What a machine image installs from and joins is this box's fleet as
+    // it dials it now, not as it was when the setups were first made.
+    if (this.xoSetups) this.xoSetups.coordinatorUrl = origin;
+    this.transport.retarget?.(origin);
+  }
+
+  /** @param {number} ms */
+  #armRelocation(ms) {
+    if (this.relocationTimer) clearTimeout(this.relocationTimer);
+    this.relocationTimer = setTimeout(() => {
+      this.relocationTimer = null;
+      if (this.relocation?.state === 'moving') this.#revertRelocation('unreachable');
+    }, Math.max(0, ms));
+    this.relocationTimer.unref?.();
+  }
+
+  /** A move this process found kept when it started (start()). */
+  #resumeRelocation() {
+    const state = readRelocation(this.xoStateDir);
+    if (!state || new URL(this.transport.origin).origin !== state.to) return;
+    if (state.confirmedAt !== null) {
+      this.relocation = { state: 'moved', from: state.from, to: state.to, at: state.at, confirmedAt: state.confirmedAt };
+      return;
+    }
+    this.relocation = { state: 'moving', from: state.from, to: state.to, at: state.at };
+    this.relocationDialled = true;
+    this.#armRelocation(state.at + RELOCATE_CONFIRM_MS - Date.now());
+  }
+
+  #confirmRelocation() {
+    const r = this.relocation;
+    if (!r || r.state !== 'moving') return;
+    if (this.relocationTimer) clearTimeout(this.relocationTimer);
+    this.relocationTimer = null;
+    // STILL THIS MOVE ON DISK. `relocate --back` may have forgotten it while
+    // the box was dialling, and writing it back would undo what a person did.
+    const kept = readRelocation(this.xoStateDir);
+    if (!kept || kept.from !== r.from || kept.to !== r.to || kept.at !== r.at) {
+      this.relocation = null;
+      this.relocationDialled = false;
+      this.log.warn(`sidecar: connected to ${r.to}, but the move there is no longer kept (relocate --back); nothing is written, and the next restart uses the env file's address`);
+      return;
+    }
+    const confirmedAt = Date.now();
+    try {
+      writeRelocation(/** @type {string} */ (this.xoStateDir), { from: r.from, to: r.to, at: r.at, confirmedAt });
+    } catch (e) {
+      this.log.warn(`sidecar: could not record that the move to ${r.to} is confirmed: ${/** @type {Error} */ (e).message}`);
+    }
+    this.relocation = { state: 'moved', from: r.from, to: r.to, at: r.at, confirmedAt };
+    this.log.info(`sidecar: the move to ${r.to} is confirmed: it took this box's proof and named its fleet`);
+    setImmediate(() => void this.#pushHealth());
+  }
+
+  /**
+   * Back to the address the move was from, the kept move forgotten.
+   *
+   * @param {'unreachable'|'wrong_fleet'|'refused'} why
+   */
+  #revertRelocation(why) {
+    const r = this.relocation;
+    if (!r || r.state !== 'moving') return;
+    if (this.relocationTimer) clearTimeout(this.relocationTimer);
+    this.relocationTimer = null;
+    try {
+      forgetRelocation(this.xoStateDir);
+    } catch (e) {
+      this.log.warn(`sidecar: could not forget the move to ${r.to}: ${/** @type {Error} */ (e).message}`);
+    }
+    this.relocation = { state: 'reverted', from: r.from, to: r.to, at: Date.now(), why };
+    this.relocationDialled = false;
+    this.log.warn(`sidecar: went back to ${r.from}: ${r.to} ${why === 'wrong_fleet' ? 'named another fleet' : why === 'refused' ? 'refused this box' : 'could not be reached within ten minutes'}`);
+    this.#retarget(r.from);
+    setImmediate(() => void this.#pushHealth());
+  }
+
+  /**
+   * The transport's word that the address it dials refused this box (not
+   * enrolled, revoked): a move there goes back at once.
+   *
+   * @param {string} _reason
+   */
+  relocationRefused(_reason) {
+    if (this.relocation?.state === 'moving' && this.relocationDialled) this.#revertRelocation('refused');
+  }
+
+  /**
    * Take a config frame.
    *
    * Returns nothing: there is no reply to a frame that carries no id, and a
@@ -4382,6 +4573,17 @@ export class Sidecar {
     // the next report was up to a health interval away: a child under a
     // grant made without the fleet could be placed here in that time, by a
     // report that still said no fleet, and be refused on arrival.
+    // A MOVE IS CONFIRMED by the first frame from its new address that
+    // names this box's fleet, and undone by one that names another, before
+    // the pin is told: a coordinator at the new address naming another fleet
+    // is a box moved to the wrong one, not a pin to refuse and keep.
+    if (this.relocation?.state === 'moving' && this.relocationDialled && read.values.fleet !== undefined) {
+      if (this.fleet.id && read.values.fleet === this.fleet.id) this.#confirmRelocation();
+      else {
+        this.#revertRelocation('wrong_fleet');
+        return { kind: 'none' };
+      }
+    }
     if (read.values.fleet !== undefined) {
       if (this.fleet.told(read.values.fleet) === 'pinned') setImmediate(() => void this.#pushHealth());
       delete read.values.fleet;

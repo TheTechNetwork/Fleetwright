@@ -7,6 +7,8 @@
 //   fleetwright-sidecar doctor     check this box can actually drive its fleetwright
 //   fleetwright-sidecar admins     who this box takes reboots and updates from
 //                                  (pin-admin, unpin-admin, reset-admins change it)
+//   fleetwright-sidecar relocate   which address this box uses, and whether its
+//                                  fleet moved it there (--back undoes a move)
 //
 // Config comes from the environment — see src/fleet/host/config.js. This process
 // does not touch the session manager's state directly: it is an HTTP client of it.
@@ -34,6 +36,7 @@ import { sign } from '../src/fleet/crypto.js';
 import { actionsJobToken, serveRunnerBroker } from '../src/fleet/host/runner-broker.js';
 import { enrolVmOnce, vmLogin, forgetJoin, waitToBeLetIn } from '../src/fleet/host/vm-join.js';
 import { adminCommand, seedPins } from '../src/fleet/host/pinned-admins.js';
+import { relocateCommand } from '../src/fleet/host/relocation.js';
 
 // Before loadSidecarConfig, so the CLI sees exactly what the service sees.
 // systemd supplies this file with EnvironmentFile=; a shell does not, which is
@@ -56,6 +59,7 @@ else if (sub === 'enrol' || sub === 'enroll') await doEnrol(process.argv[3]);
 else if (sub === 'enrol-actions' || sub === 'enroll-actions') await doEnrolActions(process.argv[3]);
 else if (sub === 'identity') await identity();
 else if (['admins', 'pin-admin', 'unpin-admin', 'reset-admins'].includes(sub)) await admins(sub, process.argv.slice(3));
+else if (sub === 'relocate') relocate(process.argv.slice(3));
 else if (sub === 'help' || sub === '--help' || sub === '-h') usage();
 else await run();
 
@@ -81,6 +85,11 @@ function usage() {
                                  pin nobody: the box takes the fleet's word again
                                  These three run as the account that owns the box's
                                  key, never as root: sudo -u <that account> ...
+  fleetwright-sidecar relocate   which address this box uses, and whether its fleet
+                                 moved it there (docs/sidecar.md, "Which address it uses")
+  fleetwright-sidecar relocate --back
+                                 forget a move and use the env file's address again,
+                                 after a restart. As that account too
 
 Environment:
   FLEETWRIGHT_COORDINATOR_URL    required — the origin this sidecar pins
@@ -94,6 +103,8 @@ Environment:
   FLEETWRIGHT_VM_JOIN            on a machine from a hypervisor: the file it was booted with,
                                  which it enrols itself with once (install/fleetwright-vm-join)
   FLEETWRIGHT_ADMINS             addresses to pin when nobody is pinned yet
+  FLEETWRIGHT_RELOCATE_TO        addresses a move may take this box to besides one label
+                                 under fltwrt.com, comma separated; none for no move at all
 
 Repository tokens for runners (docs/runner-central.md) — on ONE permanent box:
   FLEETWRIGHT_GITHUB_APP_KEY        the GitHub App's private key, a PEM file (or the
@@ -192,22 +203,30 @@ async function run() {
     fromVm = vmLogin(cfg.vmJoin);
   }
 
+  /** The sidecar, once made, for the transport's hook below. @type {{ current: Sidecar|null }} */
+  const sidecarRef = { current: null };
   const transport =
     cfg.transport === 'websocket'
       ? new WebSocketTransport({
           origin: cfg.coordinatorUrl,
           hostId,
-          proof: () =>
-            proveIdentity({ origin: cfg.coordinatorUrl, hostId, privateJwk: key.privateJwk }),
+          // THE ORIGIN IT IS DIALLING, handed in, because a box that follows
+          // its fleet to a new address dials there from then on (relocate).
+          proof: (origin) =>
+            proveIdentity({ origin, hostId, privateJwk: key.privateJwk }),
           // WHY A DIAL WAS REFUSED. The platform WebSocket does not surface the
           // body of a rejected upgrade, and the coordinator puts the reason
           // there — "not enrolled", "revoked", "the signature does not match"
           // are three different afternoons for whoever reads this journal. So
           // the transport asks the same question `doctor` asks, over HTTP, and
           // logs the sentence.
-          diagnose: () =>
-            checkEnrolled({ origin: cfg.coordinatorUrl, hostId, privateJwk: key.privateJwk })
-              .then((known) => (known.ok ? null : known.reason)),
+          diagnose: (origin) =>
+            checkEnrolled({ origin, hostId, privateJwk: key.privateJwk })
+              .then((known) => (known.ok ? null : { reason: known.reason, refused: known.refused === true })),
+          // A NEW ADDRESS THAT REFUSED THIS BOX sends it back at once,
+          // rather than after ten minutes of asking (relocation.js). Only a
+          // refusal (`refused`, a 401): a busy coordinator waits the ten.
+          onRefused: (reason) => sidecarRef.current?.relocationRefused(reason),
           logger: log,
           // Reaching the coordinator confirms an update on trial. A no-op when
           // nothing is on trial, so it costs a connected box nothing.
@@ -300,6 +319,10 @@ const sidecar = new Sidecar({
     // And whether it still takes what was signed without the fleet
     // (FLEETWRIGHT_FLEET_SIGNATURES), from that file only.
     fleetSignatures: cfg.fleetSignatures,
+    // WHERE IT MAY BE MOVED TO when its fleet moves (relocate, protocol 28):
+    // one label under fltwrt.com, or what FLEETWRIGHT_RELOCATE_TO lists,
+    // from that file only.
+    relocateTo: cfg.relocateTo,
     promptText: cfg.promptText,
     decide: cfg.decide,
     idleRestartMs: cfg.idleRestartMs,
@@ -339,6 +362,7 @@ const sidecar = new Sidecar({
     // own and so never runs git in. See running-version.js.
     version: () => runningVersion(loadConfig()),
   });
+  sidecarRef.current = sidecar;
 
   // --- the update check, off the health path -------------------------------
   //
@@ -741,6 +765,21 @@ async function admins(sub, args) {
     process.exitCode = r.code;
   } catch (e) {
     console.error(`${sub}: ${/** @type {Error} */ (e).message}`);
+    process.exitCode = 1;
+  }
+}
+
+// WHICH ADDRESS THIS BOX USES, and taking a move back (relocation.js). Run
+// as the account that owns the key, like pin-admin: the move is kept beside
+// it. `--back` takes effect when the sidecar next starts.
+/** @param {string[]} args */
+function relocate(args) {
+  try {
+    const r = relocateCommand(path.dirname(cfg.hostKeyFile), cfg.coordinatorEnvUrl, args);
+    (r.code === 0 ? console.log : console.error)(r.text);
+    process.exitCode = r.code;
+  } catch (e) {
+    console.error(`relocate: ${/** @type {Error} */ (e).message}`);
     process.exitCode = 1;
   }
 }

@@ -71,6 +71,10 @@ export function sidecarConfig({ env = process.env, readFile } = {}) {
   }
   // The process environment WINS over the file, so a test or a hand-run hub can
   // point at something else without editing /etc.
+  //
+  // THE ADDRESS IS THE ONE THE SIDECAR USES (config.js): a move its fleet made
+  // where this process can read the sidecar's state directory, which on an
+  // installed box, another account's, it cannot, and the env file's there.
   return { ...loadSidecarConfig({ ...fromFile, ...env }), unreadable };
 }
 
