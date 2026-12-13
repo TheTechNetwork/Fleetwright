@@ -21,6 +21,7 @@
 // setting is moved. Single mode is unchanged.
 
 import { hostname } from './auth-host.js';
+import { verifyAppleNotification, isWithdrawal } from './oidc.js';
 
 /** The verified withdrawal, `{ email, type }`, as the front door tells a fleet. */
 export const APPLE_WITHDRAWAL_HEADER = 'x-fleetwright-apple-withdrawal';
@@ -62,4 +63,46 @@ export function readWithdrawal(raw) {
   } catch {
     return null;
   }
+}
+
+/**
+ * THE FAN-OUT ITSELF, owing nothing to which Worker received the POST: the
+ * coordinator's front door calls it today (worker/src/apple.js), and so
+ * could the sign-in relay's Worker if it ever answers this path, given the
+ * same two things to do with the directory. Apple's JWT is verified here,
+ * once; `fleets` lists the fleets to tell and `tell` tells one, with the
+ * verified `{ email, type }` and nothing of the body.
+ *
+ * Answers what to say to Apple: 401 for a notification that did not verify,
+ * 200 for one verified and either not a withdrawal or taken by every fleet,
+ * 502 when a fleet did not take it, so Apple sends it again.
+ *
+ * @template F
+ * @param {unknown} payload  the `payload` field Apple posted
+ * @param {{
+ *   audiences: string[],
+ *   fleets: () => Promise<F[]>,
+ *   tell: (fleet: F, withdrawal: { email: string, type: string }) => Promise<boolean>,
+ *   name?: (fleet: F) => string,
+ * }} o
+ * @returns {Promise<{ status: 200|401|502, failed: string[] }>}
+ */
+export async function fanOutAppleNotification(payload, { audiences, fleets, tell, name = (f) => String(f) }) {
+  /** @type {{ type: string, email: string|null }} */
+  let note;
+  try {
+    note = await verifyAppleNotification(String(payload || ''), { audiences });
+  } catch {
+    return { status: 401, failed: [] };
+  }
+  // Housekeeping Apple tells us about, an email relay switched off or on, is
+  // not a withdrawal and changes nobody's sign-in anywhere.
+  if (!isWithdrawal(note.type) || !note.email) return { status: 200, failed: [] };
+  const withdrawal = { email: note.email, type: note.type };
+  const all = await fleets();
+  const told = await Promise.allSettled(all.map(async (f) => {
+    if (!(await tell(f, withdrawal))) throw new Error(`${name(f)} did not take it`);
+  }));
+  const failed = told.flatMap((r, i) => (r.status === 'rejected' ? [`${name(all[i])}: ${String(/** @type {any} */ (r).reason?.message ?? r.reason)}`] : []));
+  return { status: failed.length ? 502 : 200, failed };
 }
