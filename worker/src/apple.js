@@ -19,6 +19,8 @@
 import { APPLE_WITHDRAWAL_HEADER, APPLE_WITHDRAWAL_PATH, TELL_ATTEMPTS, fanOutAppleNotification } from '../../src/fleet/coordinator/apple-notify.js';
 import { FLEET_HEADER, fleetHeader, canonicalOf, tenantMode } from '../../src/fleet/coordinator/tenants.js';
 import { askDirectory, objectOf } from './tenants-do.js';
+import { overNoFleet } from './limit-key.js';
+import { tokenDigest } from '../../src/fleet/coordinator/spent-tokens.js';
 
 /** @param {unknown} body @param {number} [status] */
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -44,6 +46,9 @@ export async function answerAppleNotification(request, env) {
   const body = await request.json().catch(() => null);
   const mode = tenantMode(env);
   const { status, failed } = await fanOutAppleNotification(body?.payload, {
+    // ONCE, by `jti`, in the directory, until it is too old to verify.
+    seen: async (jti) => /** @type {any} */ (await askDirectory(env, 'apple', { hash: await tokenDigest(jti) }))?.seen === true,
+    spend: async (jti, untilMs) => void (await askDirectory(env, 'apple', { hash: await tokenDigest(jti), expiresAt: untilMs, spend: true })),
     audiences,
     // Every fleet in the directory that is not deleted, suspended ones
     // included: a person who withdrew consent is signed out of those too.
@@ -69,6 +74,14 @@ export async function answerAppleNotification(request, env) {
   });
   // NAMED, so an admin of each can be told to remove the person by hand: in
   // that fleet, and only there, they are still signed in.
+  // WHAT DID NOT VERIFY SPENDS THE NO-FLEET BUCKET, as the auth host's other
+  // refusals do (auth-host.js): a flood of forged notifications is held to
+  // it. A notification that verifies spends nothing, so Apple's own are
+  // never refused for somebody else's flood from the same address.
+  if (status === 401) {
+    const over = await overNoFleet(request, env);
+    if (over) return over;
+  }
   if (failed.length) console.error(`apple: a withdrawal at Apple did not reach every fleet after ${TELL_ATTEMPTS} tries each, so the person is still signed in there: ${failed.join('; ')}`);
   return json(SAID[status], status);
 }

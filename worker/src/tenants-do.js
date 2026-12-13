@@ -58,6 +58,8 @@ const DECIDE = 'decide';
  * token itself would have expired (spendOperatorToken).
  */
 const OPSPENT = 'opspent';
+/** The Apple notifications already acted on, by the hash of their `jti` (apple-notify.js). */
+const APPLESPENT = 'appleSpent';
 
 /** 'YYYY-MM-DD' in UTC, the day Cloudflare's free allowance resets on. */
 const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 10);
@@ -305,6 +307,26 @@ export class Tenants {
   }
 
   /**
+   * AN APPLE NOTIFICATION ONCE (apple-notify.js): whether its `jti` was acted
+   * on already, and, with `spend`, written down as acted on until it is too
+   * old to verify. Spent only once every fleet took it, so a notification a
+   * fleet did not take can be acted on when it comes again. Bounded as the
+   * operator's spent tokens are (spent-tokens.js).
+   *
+   * @param {unknown} hash @param {unknown} expiresAt @param {unknown} spend
+   * @returns {Promise<{ ok: true, seen: boolean } | { ok: false, code: string, text: string }>}
+   */
+  async appleNotice(hash, expiresAt, spend) {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return { ok: false, code: 'bad_params', text: 'A notification is spent by its hash.' };
+    const table = new SpentTokens();
+    table.restore(/** @type {any} */ (await this.state.storage.get(APPLESPENT)) ?? []);
+    if (spend !== true) return { ok: true, seen: table.has(hash) };
+    const first = table.spendDigest(hash, Number(expiresAt));
+    if (first) await this.state.storage.put(APPLESPENT, table.serialise());
+    return { ok: true, seen: !first };
+  }
+
+  /**
    * The calls, over the stub. Never reached from outside: no route in the
    * Worker forwards here.
    *
@@ -322,6 +344,7 @@ export class Tenants {
               : pathname === '/seen' ? await this.seen(String(ask.slug), ask)
                 : pathname === '/decide' ? await this.decide(ask.neurons, ask.day)
                   : pathname === '/spend' ? await this.spendOperatorToken(ask.hash, ask.expiresAt)
+                    : pathname === '/apple' ? await this.appleNotice(ask.hash, ask.expiresAt, ask.spend)
                     : null;
     if (!answer) return new Response('{"ok":false}', { status: 404, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } });
@@ -340,7 +363,7 @@ export function directory(env) {
 /**
  * Ask the directory something, over its stub.
  *
- * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'} what @param {Record<string, unknown>} ask
+ * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'|'apple'} what @param {Record<string, unknown>} ask
  */
 export async function askDirectory(env, what, ask) {
   const res = await directory(env).fetch(`https://directory.internal/${what}`, {

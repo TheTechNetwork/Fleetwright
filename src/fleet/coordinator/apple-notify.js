@@ -20,7 +20,7 @@
 // on its own address and on the legacy one, so nothing breaks while Apple's
 // setting is moved. Single mode is unchanged.
 
-import { verifyAppleNotification, isWithdrawal } from './oidc.js';
+import { verifyAppleNotification, isWithdrawal, APPLE_NOTIFICATION_MAX_AGE_S } from './oidc.js';
 
 /** The verified withdrawal, `{ email, type }`, as the front door tells a fleet. */
 export const APPLE_WITHDRAWAL_HEADER = 'x-fleetwright-apple-withdrawal';
@@ -90,6 +90,11 @@ export function readWithdrawal(raw) {
  * and the caller logs it. The 502 is for anyone reading the answer, Apple
  * included if it does retry, not a queue this relies on.
  *
+ * ONCE: `seen` asks whether a notification's `jti` was acted on already,
+ * and `spend` writes it down once every fleet took it. One sent again is
+ * answered 200 and acts on nobody; one a fleet did not take is not spent,
+ * so it is acted on if it comes again.
+ *
  * @template F
  * @param {unknown} payload  the `payload` field Apple posted
  * @param {{
@@ -97,11 +102,13 @@ export function readWithdrawal(raw) {
  *   fleets: () => Promise<F[]>,
  *   tell: (fleet: F, withdrawal: { email: string, type: string }) => Promise<boolean>,
  *   name?: (fleet: F) => string,
+ *   seen?: (jti: string) => Promise<boolean>,
+ *   spend?: (jti: string, untilMs: number) => Promise<void>,
  * }} o
- * @returns {Promise<{ status: 200|401|502, failed: string[] }>}
+ * @returns {Promise<{ status: 200|401|502, failed: string[], again?: boolean }>}
  */
-export async function fanOutAppleNotification(payload, { audiences, fleets, tell, name = (f) => String(f) }) {
-  /** @type {{ type: string, email: string|null }} */
+export async function fanOutAppleNotification(payload, { audiences, fleets, tell, name = (f) => String(f), seen, spend }) {
+  /** @type {{ type: string, email: string|null, jti: string|null, iat: number }} */
   let note;
   try {
     note = await verifyAppleNotification(String(payload || ''), { audiences });
@@ -112,6 +119,7 @@ export async function fanOutAppleNotification(payload, { audiences, fleets, tell
   // not a withdrawal and changes nobody's sign-in anywhere.
   if (!isWithdrawal(note.type) || !note.email) return { status: 200, failed: [] };
   const withdrawal = { email: note.email, type: note.type };
+  if (note.jti && seen && (await seen(note.jti))) return { status: 200, failed: [], again: true };
   const all = await fleets();
   const told = await Promise.allSettled(all.map(async (f) => {
     /** @type {unknown} */
@@ -127,5 +135,6 @@ export async function fanOutAppleNotification(payload, { audiences, fleets, tell
     throw last;
   }));
   const failed = told.flatMap((r, i) => (r.status === 'rejected' ? [`${name(all[i])}: ${String(/** @type {any} */ (r).reason?.message ?? r.reason)}`] : []));
+  if (!failed.length && note.jti && spend) await spend(note.jti, (note.iat + APPLE_NOTIFICATION_MAX_AGE_S) * 1000);
   return { status: failed.length ? 502 : 200, failed };
 }
