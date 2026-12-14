@@ -227,4 +227,9 @@ test('the sidecar carries the sentence into its frame, and both phones draw it',
   const ktPage = readFileSync(path.join(ROOT, 'apps/android/app/src/main/java/network/thetech/fleetwright/MachinesScreen.kt'), 'utf8');
   assert.match(iosPage, /updates\?\.incomplete/);
   assert.match(ktPage, /updateIncomplete/);
+  // AND IT CAN BE COPIED, on both phones. The reason names a path (the node
+  // the installer refused) and the command is typed on the box; a sentence
+  // that could only be read had to be retyped, character by character.
+  assert.match(iosPage, /Text\(incomplete\)[^}]*\.textSelection\(\.enabled\)/, 'iOS lets the sentence be selected');
+  assert.match(ktPage, /updateIncomplete\?\.let \{ SelectionContainer \{ Hint\(it/, 'Android lets the sentence be selected');
 });
