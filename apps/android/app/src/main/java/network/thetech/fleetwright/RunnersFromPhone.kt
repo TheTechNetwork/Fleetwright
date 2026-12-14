@@ -1,8 +1,13 @@
 package network.thetech.fleetwright
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -17,7 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * This phone's own GitHub sign-in, and the minter key it seals to. See
@@ -58,6 +65,21 @@ internal fun PhoneGitHubSignIn(settings: Settings, onChanged: () -> Unit = {}) {
     var busy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf(false) }
+    // WHETHER THIS PHONE'S KEY IS LISTED (DeviceSigning.listNow): null while
+    // the Keystore is asked, which CANNOT TELL yet and draws nothing.
+    var keyListed by remember { mutableStateOf<Boolean?>(null) }
+    var keyRefusal by remember { mutableStateOf(KeyListing.refusal) }
+    var listing by remember { mutableStateOf(false) }
+    LaunchedEffect(signedIn) { keyListed = withContext(Dispatchers.IO) { DeviceSigning(settings).signs } }
+
+    /** List this phone's key now, and say how it went. */
+    suspend fun listKey() {
+        listing = true
+        DeviceSigning(settings).listNow(Fleet(settings))
+        keyListed = withContext(Dispatchers.IO) { DeviceSigning(settings).signs }
+        keyRefusal = KeyListing.refusal
+        listing = false
+    }
 
     /** Run one action, showing its sentence either way. */
     fun act(block: suspend () -> Result<String>) {
@@ -78,6 +100,23 @@ internal fun PhoneGitHubSignIn(settings: Settings, onChanged: () -> Unit = {}) {
                 style = Design.Style.body,
                 color = Design.Palette.ink.now,
             )
+            // WHETHER WHAT THIS PHONE SIGNS IS CHECKED, said where the
+            // sign-in that lists its key is, with the vault's own reason when
+            // it refused, and a button that asks again now. It was said
+            // nowhere: a refused listing was dropped, and an admin was turned
+            // away from operator access with no way to tell why.
+            keyListed?.let { listed ->
+                AnimatedContent(
+                    targetState = if (listing) KeyListing.LISTING else KeyListing.line(listed, keyRefusal),
+                    transitionSpec = { (fadeIn(Design.Motion.change()) togetherWith fadeOut(Design.Motion.change())).using(null) },
+                    label = "key listed",
+                ) { said ->
+                    SelectionContainer { Hint(said, color = if (!listing && !listed && !keyRefusal.isNullOrBlank()) Design.Palette.bad.now else Design.Palette.inkDim.now) }
+                }
+                if (!listed) {
+                    QuietButton(KeyListing.LIST_KEY, enabled = !busy && !listing, onClick = { scope.launch { listKey() } })
+                }
+            }
             TextButton(
                 enabled = !busy,
                 onClick = {
@@ -134,6 +173,12 @@ internal fun PhoneGitHubSignIn(settings: Settings, onChanged: () -> Unit = {}) {
                                 signedIn = phone.signedIn
                                 signedInAs = phone.signIn?.login
                                 onChanged()
+                            }.also {
+                                // THE SIGN-IN IS WHAT LISTS THIS PHONE'S KEY,
+                                // as every sentence that sends a person here
+                                // says. It listed nothing until a command
+                                // went to a machine.
+                                if (it.isSuccess) listKey()
                             }
                         }
                     },
