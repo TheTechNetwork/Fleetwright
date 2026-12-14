@@ -471,17 +471,53 @@ internal class DeviceSigning(private val settings: Settings, private val fleet: 
      * List this phone's key with the minter for the account it is signed in
      * as, when it has a GitHub sign-in to do that with and has not already. At
      * most once in ten minutes, so a minter that is down is not asked on every
-     * tap. Never throws: until it is listed, nothing is signed.
+     * tap. Never throws: until it is listed, nothing is signed, and what the
+     * vault said when it refused is kept for You › GitHub ([listNow]).
      */
     suspend fun listIfNeeded(fleet: Fleet) {
         settings.forgetDeviceKeyListedPair()
         if (email.isEmpty() || !PhoneGitHub(settings).signedIn) return
         val key = runCatching { DeviceKey.load() }.getOrNull() ?: return
         if (isListed(key)) return
-        val now = System.currentTimeMillis()
-        if (now - settings.deviceKeyListTriedAt < 600_000) return
-        settings.deviceKeyListTriedAt = now
-        if (PhoneVault(settings).listDeviceKey(fleet, key).isSuccess) settings.deviceKeyListedDigest = listedDigest(key.kid, email)
+        if (System.currentTimeMillis() - settings.deviceKeyListTriedAt < 600_000) return
+        listNow(fleet)
+    }
+
+    /**
+     * List this phone's key NOW, whatever the ten minutes say: when this
+     * phone signs in to GitHub, before it signs an operator grant, and when a
+     * person taps [KeyListing.LIST_KEY] under You › GitHub.
+     *
+     * WHY THERE IS A NOW. Listing happened only on the way to a machine, at
+     * most once in ten minutes, and a refusal was dropped where it fell: an
+     * admin signed in to GitHub whose key had never been listed was refused
+     * operator access with a sentence telling them to sign in to GitHub,
+     * which listed nothing, and nothing on the phone said why. A key listed
+     * already is listed again, which changes nothing at the minter and
+     * proves the mark this phone keeps is still true.
+     *
+     * A REFUSAL IS KEPT, in the vault's own words ([KeyListing.refusal]), and
+     * a listing that lands clears it. Never throws.
+     */
+    suspend fun listNow(fleet: Fleet): Result<Unit> {
+        settings.forgetDeviceKeyListedPair()
+        settings.deviceKeyListTriedAt = System.currentTimeMillis()
+        val outcome = runCatching {
+            val key = DeviceKey.load()
+            PhoneVault(settings).listDeviceKey(fleet, key).getOrThrow()
+            settings.deviceKeyListedDigest = listedDigest(key.kid, email)
+        }
+        KeyListing.refusal = outcome.exceptionOrNull()?.let { it.message?.takeIf(String::isNotBlank) ?: KeyListing.NO_ANSWER }
+        return outcome
+    }
+
+    /**
+     * Forget that this phone's key is listed: the fleet said the minter does
+     * not hold it (`not_listed`), so the mark kept here is stale, and nothing
+     * is signed until it is listed again.
+     */
+    fun forgetListed() {
+        settings.deviceKeyListedDigest = ""
     }
 
     companion object {
@@ -505,4 +541,38 @@ internal class DeviceSigning(private val settings: Settings, private val fleet: 
         fun listedDigest(kid: String, email: String): String =
             MessageDigest.getInstance("SHA-256").digest("$kid $email".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
+}
+
+/**
+ * WHETHER THIS PHONE'S KEY IS LISTED, as You › GitHub says it beside the
+ * GitHub sign-in, and why turning operator access on stopped when it is not.
+ * The same sentences as iOS (DeviceSigning.swift, `KeyListing`), which
+ * test/helpers/key-listing-words.js holds both to.
+ */
+object KeyListing {
+    const val LISTED = "This phone's key is listed, so your machines can check what it signs."
+    const val NOT_YET = "This phone's key is not listed yet, so it signs nothing."
+    const val REFUSED_LEAD = "This phone's key is not listed, so it signs nothing."
+    const val LISTING = "Listing this phone's key…"
+    const val LIST_KEY = "List this phone's key"
+    const val GRANT_LEAD = "This phone's key could not be listed, so operator access is still off."
+    const val NO_ANSWER = "The vault did not answer."
+
+    /**
+     * What the last listing was refused with, in the vault's own words, or
+     * null after one that landed. IN MEMORY ONLY: a refusal can name the
+     * address (`address_taken`), which the preference store already holds
+     * once as `signedInAs` and is kept out of a second time (CodeQL).
+     */
+    @Volatile var refusal: String? = null
+
+    /** The line: listed, refused and why, or not yet. */
+    fun line(listed: Boolean, refusal: String?): String = when {
+        listed -> LISTED
+        !refusal.isNullOrBlank() -> "$REFUSED_LEAD $refusal"
+        else -> NOT_YET
+    }
+
+    /** Why turning operator access on stopped before anything was signed. */
+    fun grantStopped(refusal: String?): String = "$GRANT_LEAD ${refusal?.takeIf { it.isNotBlank() } ?: NO_ANSWER}"
 }

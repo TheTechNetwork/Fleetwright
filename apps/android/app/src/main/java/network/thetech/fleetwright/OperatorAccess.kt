@@ -922,6 +922,20 @@ private fun OperatorGrantPage(settings: Settings, onDone: () -> Unit, onDismiss:
                 busy = false
                 return@launch
             }
+            // THIS PHONE'S KEY, LISTED FIRST. The fleet takes a grant only
+            // from a key its admin listed, and this signed and sent whatever
+            // the minter held, so a phone signed in to GitHub whose key had
+            // never been listed was refused with nothing here saying why.
+            // Listed now, whatever the ten minutes say; when that is refused
+            // and this phone has never had it listed, the vault's own reason
+            // is the line and nothing is sent.
+            val signing = DeviceSigning(settings)
+            val listed = signing.listNow(fleet)
+            if (listed.isFailure && !withContext(Dispatchers.IO) { signing.signs }) {
+                failed = KeyListing.grantStopped(KeyListing.refusal)
+                busy = false
+                return@launch
+            }
             val grant = OperatorAccess.grant(id, level, ms, settings.signedInAs, System.currentTimeMillis(), OperatorAccess.nonce())
             val signed = withContext(Dispatchers.IO) { runCatching { OperatorAccess.signed(grant, DeviceKey.load()) }.getOrNull() }
             if (signed == null) {
@@ -934,6 +948,10 @@ private fun OperatorGrantPage(settings: Settings, onDone: () -> Unit, onDismiss:
                     if (status == 200 && OperatorAccess.read(status, body) is OperatorAccess.State.Known) {
                         onDone()
                     } else {
+                        // THE MINTER DOES NOT HOLD THE KEY this phone marked
+                        // listed: the mark is stale, and goes, so the next
+                        // tap lists it again rather than trusting it.
+                        if (OperatorAccess.json(body)?.optJSONObject("error")?.optString("code") == "not_listed") signing.forgetListed()
                         failed = OperatorAccess.refusal(status, body)
                     }
                 }
