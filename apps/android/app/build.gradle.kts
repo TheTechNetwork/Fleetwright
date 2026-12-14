@@ -368,7 +368,7 @@ dependencies {
   // what bcprov 1.86 beside sshj's bcutil 1.84 did (#1563). Naming all three
   // here makes Gradle resolve every one to this version, and Renovate moves
   // them as one group ("bouncycastle" in renovate.json).
-  implementation("com.hierynomus:sshj:0.41.2")
+  implementation("com.hierynomus:sshj:0.50.0")
   implementation("org.bouncycastle:bcprov-jdk18on:1.87")
   implementation("org.bouncycastle:bcpkix-jdk18on:1.87")
   implementation("org.bouncycastle:bcutil-jdk18on:1.87")
