@@ -2049,9 +2049,10 @@ boot restore brings it back, because the rule is placement's and the hub
 restores its own; an operator should stop those. A box whose service runs as
 root said `true` until the hub that reports the user namespace, and members
 it took then lose start and resume there when it updates; it warns on every
-start, and the way back is a dedicated service user, which `install.sh` does
-not make when run from a root shell (it keeps `FLEETWRIGHT_USER`, the unit's
-user, or the user behind `sudo`). And until each box is updated none reports
+start, and the way back is a dedicated service user. `install.sh` makes one
+(`fleetwright`) on a fresh Linux box when the line is run from root's own
+shell, and otherwise keeps `FLEETWRIGHT_USER`, the unit's user, or the user
+behind `sudo`; a box already installed as root keeps root until it is moved. And until each box is updated none reports
 `sandboxed`, so for that window a member starts and resumes only on boxes they
 administer.
 

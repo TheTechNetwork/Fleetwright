@@ -59,7 +59,6 @@ these two lines is the address of the fleet the box will join — this one is
 your own fleet means your own coordinator's URL in its place:
 
 ```sh
-curl -fsSL https://fleet.thetech.network/prereq  | sudo /bin/sh   # once, if node is old
 curl -fsSL https://fleet.thetech.network/install | sudo FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
 ```
 
@@ -67,18 +66,14 @@ The six digits are a pin from the app — Fleet → Add a host mints one and sho
 this exact line beside it, so the usual way to run it is to copy it from the
 phone. Leave the variable off and the installer asks for the pin instead.
 
-The first line is separate on purpose, and is a no-op if this box already has
-Node 24. It is the one thing the installer will not do on your behalf: closing
-the gap between what Debian ships and what this needs means changing how the
-machine gets software, which is a different kind of act from installing a
-package. The installer refuses *before it changes anything* and points at it,
-so a box is never taken apart and then turned away.
-
-It uses **nvm**, into the run user's home — no apt repository, no signing key,
-nothing system-wide, and `rm -rf ~/.nvm` undoes it. The units bake an absolute
-node path, so nothing needs to be on `PATH` and no shell profile is touched.
-The cost is that nothing patches it afterwards: re-run that line to move to a
-newer Node.
+The line installs what the box is missing, Node included. When nothing new
+enough that only root can change is there, it uses the distribution's `nodejs`
+if that is 24 or newer. Otherwise it installs Node's own build, checked against
+nodejs.org's `SHASUMS256.txt`, into `/usr/local`, at the version the deb
+carries. On a box with only root, such as a fresh LXC container, it makes an
+account called `fleetwright` and runs the box as that account, never as root.
+`/prereq` is the Node step on its own.
+[`docs/deployment.md`](./docs/deployment.md#prerequisites) has the reasoning.
 
 **Or through apt**, on Debian or Ubuntu, amd64 or arm64. With a coordinator
 already deployed, that is the whole setup: install, then

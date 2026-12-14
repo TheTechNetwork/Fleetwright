@@ -72,7 +72,7 @@ the fleet's own Durable Object, as it did when there was only one.
 | **Fleet id** | twenty characters of `[a-z0-9]`, random, made once, never changed. It is what a device signs and what a box pins. It is never the slug |
 | **Slug** | the fleet's name in its address: 3 to 30 characters of lower-case letters, digits and single hyphens, starting with a letter and not ending with a hyphen. No `--`, which also refuses every `xn--` punycode label. Never changed once made. Eli's is `bbb` |
 | **Reserved** | labels no fleet may have, because each is or may become a host of the deployment's own: `www`, `auth`, `sign`, `demo`, `docs`, `api`, `admin`, `ops`, `operator`, `push`, `relay`, `mail`, `invites`, `status`, `apt`, `install`, `help`, `support`, `static`, `assets`, `cdn`, `mcp`, `app`, `apps`, `minter`, `fleet`, `root`, `test`, `staging`, `dev`, `eu`, `us` |
-| **Canonical origin** | the address the fleet hands out in every URL it builds: the install line, OAuth redirects, the MCP metadata, invitation links, a runner's coordinator. `https://<slug>.fltwrt.com` for a new fleet, and `https://fleet.thetech.network` for Eli's |
+| **Canonical origin** | the address the fleet hands out in every URL it builds: the install line and every command `/install` and `/prereq` print, OAuth redirects, the MCP metadata, invitation links, a runner's coordinator. `https://<slug>.fltwrt.com` for a new fleet, and `https://fleet.thetech.network` for Eli's |
 | **Status** | `active`, `suspended` or `deleted`. A deleted fleet's slug is never given to anybody else |
 
 The fleets are listed in a directory, a Durable Object of its own (`Tenants`,
@@ -404,7 +404,7 @@ key; the numbers are CONTRACT-T's isolation tests.
 | A host enrolled in one fleet is not in another's list (1); a device credential, a host key or an MCP token from one fleet is refused at another (2, 3, 10) | `worker/test/tenants.test.js`, in workerd |
 | An address that names no fleet answers nothing, the same way every time (4) | `test/tenants.test.js`, `worker/test/tenants.test.js` |
 | An object told it is a different fleet refuses (5); an inbound fleet header is deleted | `worker/test/tenants.test.js` |
-| Every `/api/*`, `/mcp`, `/oauth/*`, `/host/*` and `/install` answer is `no-store`, because Workers' cache key does not include the host (11) | `worker/test/tenants.test.js` |
+| Every `/api/*`, `/mcp`, `/oauth/*`, `/host/*`, `/install` and `/prereq` answer is `no-store`, because Workers' cache key does not include the host (11) | `worker/test/tenants.test.js` |
 | An invitation names its own fleet and address (13) | `test/tenants.test.js` |
 | Who may sign in is each fleet's own list, and another fleet's admits nobody | `test/tenant-settings.test.js` |
 | Sign-ins, MCP sign-ins, registrations and decisions are limited per fleet | `test/limit-keys.test.js` |

@@ -264,10 +264,10 @@ pins itself*).
 | Xen guest agent | `GUEST_AGENT` in `vm-image.js` | GitLab releases | `node scripts/pin-guest-agent.mjs` |
 | Xen Orchestra installer | `INSTALLER` in `src/fleet/host/xo-deploy.js` | github-digest, the fork's master | `node scripts/pin-xo-installer.mjs`: `base` and every file's SHA-256 |
 | Homebrew's installer script, offered on a Mac with no Homebrew | `HOMEBREW_INSTALL_COMMIT` in `install/install.sh` | github-digest, `Homebrew/install`'s main | `node scripts/pin-homebrew-install.mjs`: `HOMEBREW_INSTALL_SHA256`, the script's SHA-256 at that commit. brew itself is not pinned: the script clones it from upstream |
-| Node bundled in the deb | `install/deb/node.env` | node-version, LTS lines | checked against nodejs.org's SHASUMS256.txt when the deb is built |
+| Node bundled in the deb, and the one the installer puts in `/usr/local` | `install/deb/node.env`, and `NODE_VERSION` in `install/prereq.sh`, moved together (a test holds them equal) | node-version, LTS lines | checked against nodejs.org's SHASUMS256.txt when the deb is built, and by the box when it installs it |
 | Node and the JDK in CI | `node-version:`, `java-version:` in `.github/workflows/` | node-version; Adoptium's assets API (`custom.adoptium`), LTS lines only | none |
 | Images CI runs | `docker run … debian:<n>` in workflows, `FROM` in each Containerfile | docker | none; tags by number, never codename |
-| Claude Code, nvm, Renovate itself | annotated where they are written | npm, GitHub releases | none |
+| Claude Code, Renovate itself | annotated where they are written | npm, GitHub releases | none |
 | The sandbox's Node line | `ARG NODE_MAJOR` in `sandbox/Containerfile` | node-version, even majors only | none |
 | reverse-api-engineer, on the browser image | `ARG REVERSE_API_VERSION` in `sandbox/Containerfile` | pypi | none: the Playwright MCP it starts is the version it pins, read from it when the image is built. Its Python dependencies are what pip resolves for that version that day, as the engines' npm dependencies are |
 | Sentry for iOS | `packages:` in `apps/ios/project.yml` | GitHub releases | none |

@@ -44,10 +44,11 @@ machine never needs a terminal.
 **Dependencies: `node` (>= 24 — see below), `tmux`, `claude`.**
 
 > **Upstream said 18+.** `package.json` in this repository requires `>= 24` and
-> that is the number to believe. Node is the one thing the installer refuses to
-> install for you — `curl -fsSL <coordinator>/prereq | sudo /bin/sh` (or
-> `install/prereq.sh`) puts it in the run user's home with nvm; the installer
-> itself installs tmux, podman, git and curl. A beta tester found three
+> that is the number to believe. The installer installs it, where only root can
+> change it: the distribution's `nodejs` when that is new enough, Node's own
+> checked build in `/usr/local` otherwise. `curl -fsSL <coordinator>/prereq |
+> sudo /bin/sh` (or `install/prereq.sh`) is that step on its own. It installs
+> tmux, podman, git and curl too. A beta tester found three
 > different answers across three files and could not tell which was real.
  No database, no build step, no
 npm install, no cloud account. Clone it and run it.
