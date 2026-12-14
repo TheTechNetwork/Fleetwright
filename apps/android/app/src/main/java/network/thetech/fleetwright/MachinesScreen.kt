@@ -1027,11 +1027,15 @@ private fun MachinePage(
                 }
             }
             // WHAT THE LAST UPDATE DID NOT FINISH, in the host's words: the
-            // session image it could not pull, the root repair sudo refused,
-            // each with the command that finishes it. It stays until an update
-            // finishes the step. Attention, not error: the box works, and part
-            // of what was asked for is still waiting. Same rule as iOS.
-            h.updateIncomplete?.let { Hint(it, color = Design.Palette.attention.now) }
+            // session image it could not pull, the root repair and why it
+            // stopped, in the installer's own words where it gave them
+            // (src/core/migrate.js, healStopped), with a command only where
+            // running it would help. It stays until an update finishes the
+            // step. Attention, not error: the box works, and part of what was
+            // asked for is still waiting. SELECTABLE, as it is on iOS: the
+            // reason names paths and the command is typed on the box, and a
+            // sentence that could not be copied had to be retyped from a phone.
+            h.updateIncomplete?.let { SelectionContainer { Hint(it, color = Design.Palette.attention.now) } }
             if (administers) {
                 // ONLY WHERE IT WOULD WORK. Null is cannot tell (an older host) and
                 // keeps the button; the box's own refusal explains. Not on a

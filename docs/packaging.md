@@ -152,10 +152,32 @@ Whatever the helper does next is written down, not only logged. The reply
 that promised the repair has left by the time sudo runs it, so the heal
 records how it went (`src/core/update-outcome.js`): ran with `--repair`; a
 helper older than the release that exited 0 without running the installer,
-with the one command that refreshes it; or sudo refusing it, with
-`sudo /usr/local/sbin/fleetwright-migrate` as the command that finishes it by
-hand. `/updates` says it on the machine's page until an update finishes the
-step, beside the restart that happened regardless.
+with the one command that refreshes it; or a run that stopped, with why.
+`/updates` says it on the machine's page until an update finishes the step,
+beside the restart that happened regardless.
+
+**Why it stopped is the box's own sentence, not an exit code.** A Debian 13
+box's phone said `sudo exited 1 running the helper` and named
+`sudo /usr/local/sbin/fleetwright-migrate`; run by hand, that printed the
+installer's refusal (every node 24+ on the box was one the service user can
+replace, and this heal runs node as root) and stopped at the same place. The
+heal had read that line and kept it only for the journal. The helper and the
+installer both stop with a `FAIL` line, so the heal now records the last one
+in their words (`src/core/migrate.js`, `healStopped`), with a code beside it
+in `last-update.json` for anything that reads the record rather than the
+sentence:
+
+| `reason` | when | what the sentence says to do |
+|---|---|---|
+| `system-node` | install.sh refused a node the service user can replace | install a system node 24 or newer; then `fleetwright-migrate` finishes it, and before that it stops at the same place |
+| `stated` | any other `FAIL` | the reason, in its words; once that is fixed, `fleetwright-migrate` finishes it |
+| `sudo` | sudo would not run the helper for the service | run it on the box, where sudo can ask for a password |
+| `unknown` | nothing printed says why | says so, and that running it on the box shows the reason |
+
+The command is named for what it does at that moment. A reason the heal could
+not read is said to be unknown rather than guessed. Both phones let the
+sentence be selected, because it names paths and the command is typed on the
+box.
 
 So `/update --apply` on a packaged box ends by calling the one root grant it
 has, `fleetwright-migrate`, which on a box already on the manifest's version
