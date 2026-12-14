@@ -130,24 +130,27 @@ test('the shim is six lines and no installer, so the source still lives in the r
   }
 });
 
-test('/prereq redirects to the prerequisite script beside the installer', async () => {
-  // A redirect rather than a shim, and the difference is whether there is
-  // anything to inject. /install generates six lines because it carries the
-  // address somebody typed; a prerequisite is the same on every box, so the
-  // old reasoning applies in full — served by the place that has the source,
-  // so it cannot go stale here and cannot be edited here.
-  const res = await get('/prereq', {
-    FLEETWRIGHT_INSTALL_URL: 'https://raw.githubusercontent.com/someone/theirs/main/install/bootstrap.sh',
-  });
-  assert.equal(res.status, 302);
-  assert.equal(
-    String(res.headers.get('location')),
-    'https://raw.githubusercontent.com/someone/theirs/main/install/prereq.sh',
-  );
+test('/prereq carries this fleet\'s address into the prerequisite step, which comes from beside the installer', async () => {
+  // It was a 302, on the argument that a prerequisite is the same on every
+  // box. The Node is; the words are not. prereq.sh tells the person what to
+  // type next, and with no address to hand it printed the legacy fleet's: a
+  // box handed /prereq by a second fleet was sent to the first one's
+  // installer. So it is a shim, as /install is, and exports the address.
+  const beside = 'https://raw.githubusercontent.com/someone/theirs/main/install/prereq.sh';
+  for (const path of ['/prereq', '/prereq.sh']) {
+    const res = await get(path, {
+      FLEETWRIGHT_INSTALL_URL: 'https://raw.githubusercontent.com/someone/theirs/main/install/bootstrap.sh',
+    });
+    assert.equal(res.status, 200, path);
+    const body = await res.text();
+    assert.match(body, /FLEETWRIGHT_COORDINATOR_URL='https:\/\/fleet\.example'/, path);
+    // DERIVED FROM THE INSTALL URL, so both come from one repository at one
+    // ref. Running one fork's prerequisites and another's installer is not a
+    // state anybody should be able to reach by configuration.
+    assert.ok(body.includes(`curl -fsSL '${beside}' | sh`), `${path} does not fetch prereq.sh beside the installer:\n${body}`);
+    assert.equal(String(res.headers.get('cache-control')), 'no-store', path);
+  }
 
-  // DERIVED FROM THE INSTALL URL, so both come from one repository at one ref.
-  // Running one fork's prerequisites and another's installer is not a state
-  // anybody should be able to reach by configuration.
   const unset = await get('/prereq');
   assert.equal(unset.status, 404);
   assert.match(await unset.text(), /FLEETWRIGHT_INSTALL_URL/);

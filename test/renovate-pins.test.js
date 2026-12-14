@@ -9,7 +9,8 @@
 // ASKED FOR: "Ensure anything we download is in renovate following our
 // renovate policies". The images and the installer have tests of their own:
 // test/pin-images.test.js, pin-xo-installer.test.js, pin-guest-agent.test.js,
-// pin-homebrew-install.test.js.
+// pin-homebrew-install.test.js, and the Gradle wrapper's checksum
+// pin-gradle-wrapper.test.js.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -149,6 +150,9 @@ test('the iOS app’s Swift packages and the sandbox’s Node line are read wher
   assert.equal(rule.allowedVersions, '/^\\d*[02468]$/', 'LTS lines only');
 });
 
-test('the Gradle wrapper is checked against Gradle’s published digest, which Renovate moves with it', () => {
+test('the Gradle wrapper is checked against Gradle’s published digest, which the pin workflow moves with it', () => {
+  // Not Renovate: the hosted app moves distributionUrl and leaves this line
+  // (#2087), and scripts/pin-gradle-wrapper.mjs writes it
+  // (test/pin-gradle-wrapper.test.js).
   assert.match(read('apps/android/gradle/wrapper/gradle-wrapper.properties'), /^distributionSha256Sum=[0-9a-f]{64}$/m);
 });

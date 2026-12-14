@@ -127,83 +127,59 @@ test('nothing is destroyed before the install is known to be possible', async ()
   assert.ok(prerequisites < clean, 'the prerequisites run after the clean');
 });
 
-test('the prerequisite step installs the floor, and nothing else', () => {
-  // Its whole justification is being narrow: it exists because install.sh will
-  // not add a third-party apt repository on somebody's behalf. A prereq script
-  // that also installed podman, or wrote config, would be the installer again
-  // with the argument removed.
-  const sh = readFileSync(new URL('../install/prereq.sh', import.meta.url), 'utf8');
+test('the prerequisite step installs a Node root owns, the deb\'s version, and nothing else', () => {
+  // Its whole justification is being narrow: it installs Node, now from the
+  // installer as well as on its own line. A prereq script that also installed
+  // podman, or wrote config, would be the installer again in another file.
+  const sh = read('install/prereq.sh');
   const wanted = floorOf(JSON.parse(read('package.json')).engines?.node);
-
   assert.match(sh, new RegExp(`^FLOOR=${wanted}$`, 'm'), 'prereq.sh wants a different node than package.json');
-  assert.match(sh, /nvm install \$FLOOR/, 'the installed version is not built from the floor');
 
-  // NVM RATHER THAN NODESOURCE, which is the same argument that made this a
-  // separate command: NodeSource permanently adds a third-party apt repository
-  // and signing key and can replace the distribution's nodejs. nvm is one
-  // directory in one home, removed with `rm -rf`.
-  // The code, not the comment that explains why NodeSource was rejected.
-  assert.equal(/nodesource/i.test(sh.replace(/^\s*#.*$/gm, '')), false,
-    'prereq.sh is back to adding an apt repository');
-  assert.match(sh, /nvm-sh\/nvm\/\$NVM_RELEASE/, 'the nvm version is not pinned');
-  assert.match(sh, /^NVM_RELEASE=v\d+\.\d+\.\d+$/m, 'nvm is fetched from a moving ref');
+  // THE SAME NODE THE DEB CARRIES. A box from the one-liner and a box from apt
+  // run one version, and Renovate moves both; checked against the same file
+  // nodejs.org publishes beside it.
+  const deb = /^NODE_VERSION=(\S+)$/m.exec(read('install/deb/node.env'));
+  const mine = /^NODE_VERSION=(\S+)$/m.exec(sh);
+  assert.ok(deb && mine, 'a NODE_VERSION is gone');
+  assert.equal(mine[1], deb[1], 'prereq.sh installs a different Node from the one the deb ships');
+  assert.ok(floorOf(mine[1]) >= wanted, `prereq.sh installs Node ${mine[1]}, under the floor of ${wanted}`);
+  assert.match(sh, /SHASUMS256\.txt/);
 
+  // ROOT'S, NOT THE SERVICE USER'S. nvm put node in their home, which the heal
+  // after an update refuses to run as root: every box set up that way got an
+  // update that stopped.
   const body = sh.replace(/^\s*#.*$/gm, '');
+  assert.equal(/nvm/.test(body), false, 'prereq.sh is back to nvm, in the service user\'s home');
+  assert.equal(/nodesource/i.test(body), false, 'prereq.sh is back to adding an apt repository');
   for (const other of ['podman', 'tmux', 'systemctl', 'useradd', '/etc/']) {
     assert.equal(body.includes(other), false, `prereq.sh is doing installer work: ${other}`);
   }
-
-  // AS THE RUN USER, NOT ROOT. nvm is per-user and root's home is 0700, so a
-  // node in /root/.nvm is unreadable by the service, which runs as somebody
-  // else. This is the whole reason the script has to know who that is.
-  assert.match(sh, /RUN_USER="\$\{FLEETWRIGHT_USER:-\$\{SUDO_USER:-\}\}"/);
-  assert.match(sh, /su - "\$RUN_USER"/);
-  assert.match(sh, /= root \]/, 'installing as root would put node where the service cannot read it');
-
-  // AND IT DOES NOT EDIT ANYBODY'S SHELL. The units use an absolute path, so
-  // shell integration buys nothing, and rewriting a login profile somebody else
-  // uses is a side effect nobody asked for.
-  assert.match(sh, /PROFILE=\/dev\/null/);
-
-  // ALREADY FINE IS A NO-OP. A box with node 26 from nvm must not get a system
-  // node landing on top of it — this is run by people following instructions
-  // who will not check first.
-  assert.match(sh, /is already new enough — nothing to do/);
-  // And it says what it is about to do to the machine BEFORE doing it, which is
-  // the entire reason the step is separate — including how to undo it and that
-  // nothing will patch it afterwards.
-  assert.match(sh, /Nothing system-wide changes/);
-  assert.match(sh, /rm -rf/, 'it does not say how to undo itself');
-  assert.match(sh, /Nothing patches it afterwards/, 'the cost of nvm is not stated');
+  // ALREADY FINE IS A NO-OP, and it says how to undo what it does.
+  assert.match(sh, /is root's and new enough — nothing to do/);
+  assert.match(sh, /Undo it with: rm -rf/);
 });
 
-test('Renovate can see the nvm pin, and would see a change to it', async () => {
+test('Renovate moves the prerequisite step\'s Node with the deb\'s', () => {
   // A version in a shell script is invisible to every manager Renovate has, so
   // it is annotated in place and matched by a custom manager. The failure mode
-  // is silent in both directions: the regex stops matching and the pin quietly
-  // stops being maintained, or the annotation is edited and nothing says so.
-  //
-  // This matters more than an ordinary pin. prereq.sh runs as root and pipes
-  // nvm's installer into bash — an unpinned ref would be arbitrary code from a
-  // moving target, and a pinned one nobody bumps is a known-old one. Renovate
-  // is what makes "pinned" and "current" the same thing.
+  // is silent: the regex stops matching and the pin quietly stops moving.
   const config = JSON.parse(read('renovate.json'));
   const manager = (config.customManagers || []).find((m) =>
     (m.managerFilePatterns || []).some((f) => f.includes('prereq')),
   );
   assert.ok(manager, 'renovate.json has no custom manager for install/prereq.sh');
+  assert.ok(manager.managerFilePatterns.some((f) => f.includes('node')), 'the deb\'s node.env and prereq.sh are moved apart');
 
   const sh = read('install/prereq.sh');
   const matched = new RegExp(manager.matchStrings[0]).exec(sh);
   assert.ok(matched, 'the custom manager matches nothing in install/prereq.sh');
-  assert.equal(matched.groups.depName, 'nvm-sh/nvm');
-  assert.equal(matched.groups.datasource, 'github-releases');
-  assert.match(matched.groups.currentValue, /^v\d+\.\d+\.\d+$/, 'the pin is not an exact release');
-
-  // And what it matched is what the script actually uses — an annotation above
-  // a variable nobody reads would be maintained for nothing.
-  assert.match(sh, new RegExp(`NVM_RELEASE=${matched.groups.currentValue}\\b`));
-  assert.match(sh, /nvm-sh\/nvm\/\$NVM_RELEASE\/install\.sh/);
+  assert.equal(matched.groups.depName, 'node');
+  assert.equal(matched.groups.datasource, 'node-version');
+  assert.match(matched.groups.currentValue, /^\d+\.\d+\.\d+$/, 'the pin is not an exact release');
+  // And it is the version the script fetches.
+  assert.match(sh, /nodejs\.org\/dist\/v\$NODE_VERSION/);
+  // nvm is not pinned for nothing.
+  assert.equal(JSON.stringify(config).includes('NVM_RELEASE'), false, 'renovate.json still maintains an nvm pin nothing reads');
 });
 
 test('the installer picks a node that WORKS, not the first one it finds', () => {
@@ -234,18 +210,11 @@ test('the installer picks a node that WORKS, not the first one it finds', () => 
   // box that plainly has one.
   assert.match(fn[0], /\[ -n "\$first" \]/);
 
-  // The nvm and fnm roots are still searched — that is where prereq.sh puts it.
+  // The nvm and fnm roots are still searched: a person's own node, found and
+  // then passed over for root's (root_may_run), on a box an older prereq.sh
+  // set up.
   assert.match(sh, /\.nvm\/versions\/node/);
   assert.match(sh, /sort -V/, 'v9.9.9 would beat v24.10.0');
-});
-
-test('prereq says so when the new node is not the one on PATH', () => {
-  // `node -v` in a shell can print something older, which reads as the script
-  // having lied. The installer uses an absolute path and does not care what is
-  // on PATH; a person comparing the two very much does.
-  const sh = readFileSync(new URL('../install/prereq.sh', import.meta.url), 'utf8');
-  assert.match(sh, /your shell's/);
-  assert.match(sh, /that is expected, and the services use the one above/);
 });
 
 test('an update soaks before it is proposed, and a security fix does not', () => {

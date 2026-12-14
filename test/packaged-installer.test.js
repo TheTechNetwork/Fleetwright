@@ -750,7 +750,9 @@ test('an existing box keeps its own service user, whoever is running the install
   // — a drill that cannot be the wrong user cannot find a permissions bug.
   const sh = readFileSync(new URL('../install/install.sh', import.meta.url), 'utf8');
 
-  assert.match(sh, /RUN_USER="\$\{FLEETWRIGHT_USER:-\$\(unit_user \|\| printf/);
+  // ROOT_SHELL_ACCOUNT sits between the two and is only ever set when there
+  // is no unit to read (test/install-root-shell.test.js runs both cases).
+  assert.match(sh, /RUN_USER="\$\{FLEETWRIGHT_USER:-\$\{ROOT_SHELL_ACCOUNT:-\$\(unit_user \|\| printf/);
   // Read from the unit's own User= line, which is what systemd actually starts
   // it as — the same rule fleetwright-migrate states about what a box RUNS.
   assert.match(sh, /sed -n 's\/\^User=\[\[:space:\]\]\*\/\/p'/);
@@ -760,7 +762,7 @@ test('an existing box keeps its own service user, whoever is running the install
   // An explicit FLEETWRIGHT_USER still wins: setting it is deliberately changing
   // the answer, and this is an upgrade path, not a lock.
   assert.ok(
-    sh.indexOf('FLEETWRIGHT_USER:-$(unit_user') < sh.indexOf('SUDO_USER:-$(id -un)'),
+    sh.indexOf('FLEETWRIGHT_USER:-${ROOT_SHELL_ACCOUNT:-$(unit_user') < sh.indexOf('SUDO_USER:-$(id -un)'),
     'the environment no longer overrides the unit',
   );
 });

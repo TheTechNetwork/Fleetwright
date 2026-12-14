@@ -161,7 +161,8 @@ test('it refuses somewhere it cannot write, and names both ways out', (t) => {
 
   let r;
   try {
-    r = pipeIntoSh(where, [], { FLEETWRIGHT_DIR: path.join(readonly, 'fleet') });
+    // As /install's shim runs it: with the address of the fleet it came from.
+    r = pipeIntoSh(where, [], { FLEETWRIGHT_DIR: path.join(readonly, 'fleet'), FLEETWRIGHT_COORDINATOR_URL: 'https://bbb-test.fltwrt.com' });
   } finally {
     // Restored HERE rather than in a t.after: the hook that removes the whole
     // scratch tree was registered first and runs first, so an after() would
@@ -177,6 +178,11 @@ test('it refuses somewhere it cannot write, and names both ways out', (t) => {
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /sudo \/bin\/sh/);
   assert.match(r.stderr, /FLEETWRIGHT_DIR/, 'and the answer for somebody who does not want sudo');
+  // Both ways out are the line of the fleet it was fetched from. They named
+  // the legacy fleet's address, so a box installing from a second fleet was
+  // told to re-run the first one's.
+  assert.match(r.stderr, /curl -fsSL https:\/\/bbb-test\.fltwrt\.com\/install \| sudo \/bin\/sh/);
+  assert.equal(r.stderr.includes('fleet.thetech.network'), false, r.stderr);
 });
 
 // --- a release, not a checkout ------------------------------------------------

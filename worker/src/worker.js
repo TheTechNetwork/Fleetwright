@@ -211,7 +211,7 @@ const NOT_A_RELAY_SENDER = () =>
  * so; this makes it true of every one, an object's 404 and a provider's
  * callback page included.
  */
-const NEVER_CACHED = /^\/(?:api\/|oauth\/|host\/|mcp$|install(?:\.sh)?$)/;
+const NEVER_CACHED = /^\/(?:api\/|oauth\/|host\/|mcp$|install(?:\.sh)?$|prereq(?:\.sh)?$)/;
 
 /** @param {string} path @param {Response} res */
 function neverCached(path, res) {
@@ -470,37 +470,27 @@ const handler = {
       return Response.redirect(String(env.FLEETWRIGHT_DOCS_URL), 302);
     }
 
-    // The third, and the reason it is a redirect rather than a copy: the thing
-    // people paste into a root shell should be served by the place that has the
-    // source, so it cannot go stale here and cannot be edited here either. This
-    // Worker answers with a Location and holds no shell script of its own.
+    // THE INSTALL ONE-LINER AND ITS PREREQUISITE STEP.
     //
     // Above the credential gate on purpose. A box being installed has no credential
     // — acquiring one is what the install is for.
-    // THE PREREQUISITE STEP, WHICH IS A REDIRECT AND NOT A SHIM.
     //
-    // /install serves six generated lines because it has something to inject:
-    // the address somebody typed, which is the answer to "which fleet". This
-    // has nothing to inject — a prerequisite is the same on every box — so it
-    // stays a redirect, and the old reasoning applies in full: the thing people
-    // paste into a root shell is served by the place that has the source, so it
-    // cannot go stale here and cannot be edited here.
+    // THE PREREQUISITE STEP, A SHIM LIKE /install AND FOR THE SAME REASON.
+    //
+    // It was a redirect, on the argument that a prerequisite is the same on
+    // every box and so has nothing to inject. That was true of the Node and
+    // false of the WORDS: prereq.sh tells the person what to type next, and
+    // with no address to hand it printed the legacy fleet's, which it had
+    // written into its source. A box handed /prereq by a second tenant fleet
+    // was told to run `curl https://fleet.thetech.network/install`, which
+    // enrols it into a different fleet from the one it was fetched from. So it
+    // carries the address somebody typed, exactly as /install does, and every
+    // line prereq.sh prints names the fleet that served it.
     //
     // DERIVED FROM THE INSTALL URL rather than configured separately. Both come
     // from one repository at one ref, which is a property worth having: you
     // cannot end up running one fork's prerequisites and another's installer.
-    if (url.pathname === '/prereq' || url.pathname === '/prereq.sh') {
-      const installer = String(env.FLEETWRIGHT_INSTALL_URL || '').trim();
-      if (!installer) {
-        return new Response(
-          'This coordinator does not publish an installer, so it has no prerequisites either.\n' +
-            'Set FLEETWRIGHT_INSTALL_URL in wrangler.toml.\n',
-          { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } },
-        );
-      }
-      return Response.redirect(installer.replace(/\/[^/]*$/, '/prereq.sh'), 302);
-    }
-
+    //
     // WHOSE INSTALLER, and it is not a constant any more.
     //
     // This hardcoded upstream's raw URL, and `bootstrap.sh` then installs
@@ -516,17 +506,23 @@ const handler = {
     // Redirecting to upstream by default would keep the bug as the default,
     // and a fork that has not thought about this should get an error rather
     // than a working command that does the wrong thing.
-    if (url.pathname === '/install' || url.pathname === '/install.sh') {
-      const target = String(env.FLEETWRIGHT_INSTALL_URL || '').trim();
-      if (!target) {
+    const shim = url.pathname === '/prereq' || url.pathname === '/prereq.sh' ? 'prereq'
+      : url.pathname === '/install' || url.pathname === '/install.sh' ? 'install' : '';
+    if (shim) {
+      const installer = String(env.FLEETWRIGHT_INSTALL_URL || '').trim();
+      if (!installer) {
         return new Response(
-          'This coordinator does not publish an installer.\n\n' +
-            'Set FLEETWRIGHT_INSTALL_URL in wrangler.toml to the raw URL of YOUR install/bootstrap.sh —\n' +
-            'the script installs the releases of the repository it is served from, so pointing it at\n' +
-            "somebody else's would install their code on your machines.\n",
+          shim === 'prereq'
+            ? 'This coordinator does not publish an installer, so it has no prerequisites either.\n' +
+                'Set FLEETWRIGHT_INSTALL_URL in wrangler.toml.\n'
+            : 'This coordinator does not publish an installer.\n\n' +
+                'Set FLEETWRIGHT_INSTALL_URL in wrangler.toml to the raw URL of YOUR install/bootstrap.sh —\n' +
+                'the script installs the releases of the repository it is served from, so pointing it at\n' +
+                "somebody else's would install their code on your machines.\n",
           { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } },
         );
       }
+      const target = shim === 'prereq' ? installer.replace(/\/[^/]*$/, '/prereq.sh') : installer;
       // NOT A REDIRECT ANY MORE, and the six lines it became are the whole of
       // the one-liner working.
       //
@@ -569,10 +565,10 @@ const handler = {
       }
       return new Response(
         `#!/bin/sh
-# Fleetwright — joining ${origin}
+# Fleetwright — ${shim === 'prereq' ? 'prerequisites for' : 'joining'} ${origin}
 #
-# Six lines, so that the address you typed survives into the installer. The
-# installer itself is fetched from the repository, below, and is not held here.
+# Six lines, so that the address you typed survives into the ${shim === 'prereq' ? 'prerequisite step' : 'installer'}. The
+# script itself is fetched from the repository, below, and is not held here.
 set -eu
 FLEETWRIGHT_COORDINATOR_URL='${origin}'
 export FLEETWRIGHT_COORDINATOR_URL

@@ -13,6 +13,15 @@ name: Renovate pin
 # digest would download the old image, or refuse the new one, and nobody
 # would be told why.
 #
+# AND THE GRADLE WRAPPER'S CHECKSUM, a sixth, for a built-in manager rather
+# than a custom one. Renovate moves distributionUrl and writes
+# distributionSha256Sum beside it only where its host lets it run the wrapper
+# task, which the hosted app does not and renovate.json cannot change; #2087
+# arrived with 9.9.4's address and 9.9.3's checksum.
+# scripts/pin-gradle-wrapper.mjs writes it from Gradle's own .sha256. There
+# the red is the Android build itself, whose wrapper refuses a download that
+# does not match.
+#
 # The pull request used to tell a person to run the script and commit what it
 # wrote, and the person was the slowest part of every one of those updates:
 # #1098 sat red for four days, was rebased three times as main moved, and lost
@@ -129,12 +138,13 @@ jobs:
       # neighbours in src/; the same install CI's test job does.
       - run: npm install --no-audit --no-fund
 
-      # ALL FIVE, EVERY TIME. One pull request moves one name, and the
+      # ALL SIX, EVERY TIME. One pull request moves one name, and the
       # scripts whose name has not moved say "already pinned" and touch
       # nothing, so there is nothing to decide here about which to run. Each
       # runs to its own end: a refusal (a build inside its soak, a guest agent
-      # that will not run on an image here) fails this job with the script's
-      # own sentence, and what another script did pin is still committed.
+      # that will not run on an image here, a Gradle checksum that cannot be
+      # fetched) fails this job with the script's own sentence, and what
+      # another script did pin is still committed.
       - name: Pin what Renovate moved
         id: pin
         env:
@@ -144,7 +154,7 @@ jobs:
         run: |
           set -u
           failed=0
-          for script in pin-images pin-edge-image pin-guest-agent pin-xo-installer pin-homebrew-install; do
+          for script in pin-images pin-edge-image pin-guest-agent pin-xo-installer pin-homebrew-install pin-gradle-wrapper; do
             echo "::group::node scripts/$script.mjs"
             node "scripts/$script.mjs" || failed=1
             echo "::endgroup::"
@@ -169,7 +179,9 @@ jobs:
       # request red with the script still on the build before.
       #
       # AND install/install.sh, where pin-homebrew-install writes the digest
-      # of Homebrew's installer beside the commit Renovate moved.
+      # of Homebrew's installer beside the commit Renovate moved, and the
+      # Gradle wrapper's properties, where pin-gradle-wrapper writes the
+      # distribution's checksum beside its address.
       #
       # A push that is refused is a branch Renovate moved while this ran; the
       # push that moved it has already started this again on the new commit.
@@ -185,7 +197,7 @@ jobs:
           git diff --stat
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -A src install/fleetwright-pve-setup install/install.sh apps/ios/Fleetwright/vnc.html apps/android/app/src/main/assets/vnc.html
+          git add -A src install/fleetwright-pve-setup install/install.sh apps/ios/Fleetwright/vnc.html apps/android/app/src/main/assets/vnc.html apps/android/gradle/wrapper/gradle-wrapper.properties
           git commit -q -F - <<'MSG'
           Pin the rest of what Renovate moved
 
