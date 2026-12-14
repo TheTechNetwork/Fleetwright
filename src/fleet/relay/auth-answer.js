@@ -58,6 +58,13 @@ const AUTH_CODE_RE = /^[A-Za-z0-9._-]{8,256}$/;
 const NO_FLEET = 'This sign-in does not say which fleet it is for, so it was not passed on. Start again from the app.';
 
 /**
+ * The refusal for a code that is not one, said as that: the state may name
+ * a fleet perfectly well, and telling the person it did not sent them
+ * looking for the wrong fault.
+ */
+const BAD_CODE = 'This sign-in came back with a code that does not look like one GitHub or Cloudflare issues, so it was not passed on. Start again from the app.';
+
+/**
  * Whether a fleet of this name is one to send a person to, and where:
  * `true` for its address under the tenant domain, a string for the one
  * canonical origin its own directory row names (the legacy fleet's, until it
@@ -100,7 +107,7 @@ export async function answerAuthHost(request, env, { known = ANY_FLEET, here = '
   // A person who pressed Deny comes back with no code: they are still sent
   // to their fleet, which says nothing was connected, in its own words.
   const code = url.searchParams.get('code');
-  if (code !== null && !AUTH_CODE_RE.test(code)) return page(400, NO_FLEET);
+  if (code !== null && !AUTH_CODE_RE.test(code)) return page(400, BAD_CODE);
   if (!fleetCallback({ path: url.pathname, state, code, domain })) return page(400, NO_FLEET);
   // A NAME THE DIRECTORY HOLDS, where there is one: a well-formed slug of no
   // fleet, or of one suspended or deleted, is the same refusal, and the

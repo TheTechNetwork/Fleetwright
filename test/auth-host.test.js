@@ -564,3 +564,24 @@ test('a directory row naming an origin no fleet can have is refused, not followe
   assert.equal(ok.status, 302);
   assert.equal(new URL(String(ok.headers.get('location'))).origin, `https://evil.${DOMAIN}`);
 });
+
+test('a malformed code is refused as a code, not as a sign-in that names no fleet', async () => {
+  // What a probe sends: a state that names a live fleet and a code no
+  // provider issues. The fleet was named; the code was what was refused.
+  const d = await deployment();
+  const state = 'd.bbb.0123456789abcdefghijklmnopqrstuv';
+  for (const code of ['probe', 'x&state=evil', 'a b c d e f']) {
+    const q = `/oauth/github/callback?code=${encodeURIComponent(code)}&state=${state}`;
+    for (const [who, res] of [['coordinator', await d.call(AUTH, q)], ['relay', await atAuth(q)]]) {
+      assert.equal(res.status, 400, `${who}: ${code}`);
+      assert.equal(res.headers.get('location'), null, `${who}: ${code}`);
+      const said = await res.text();
+      assert.match(said, /came back with a code that does not look like one GitHub or Cloudflare issues/, `${who}: ${code}`);
+      assert.doesNotMatch(said, /does not say which fleet/, `${who}: ${code}`);
+    }
+  }
+  // An unknown fleet keeps its own words, with a code that is one.
+  const unknown = await d.call(AUTH, `/oauth/github/callback?code=c0de1234&state=d.nobody.0123456789abcdefghijklmnopqrstuv`);
+  assert.equal(unknown.status, 400);
+  assert.match(await unknown.text(), /does not say which fleet it is for/);
+});
