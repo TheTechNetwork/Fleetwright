@@ -28,6 +28,11 @@ enum Seal {
     static let githubRequestAAD = "fleetwright-github-request/v1"
     /// The GitHub token the minter got for this phone, on its way back.
     static let githubReplyAAD = "fleetwright-github-reply/v1"
+    /// An admin's proof that a GitHub organization is theirs to add to this
+    /// fleet: a fresh sign-in's code and verifier, and this fleet's id,
+    /// sealed so the fleet that carries it to the minter cannot use the code
+    /// (ORG_PROOF_AAD in src/fleet/seal.js; src/fleet/minter/org-proof.js).
+    static let orgProofAAD = "fleetwright-org-proof/v1"
     /// A request to the person's vault (PhoneVault), on its way to the minter.
     static let vaultRequestAAD = "fleetwright-vault-request/v1"
     /// The vault's answer, on its way back to the key this phone made for it.

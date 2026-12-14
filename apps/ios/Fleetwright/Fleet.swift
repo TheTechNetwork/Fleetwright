@@ -2485,11 +2485,9 @@ struct Fleet {
     /// answer, and then nothing is signed for a fleet (C-5).
     func signingFleet(for boxes: [String]) async -> String? {
         let here = settings.coordinatorURL
-        if !SigningFleet.knowsFleet(at: here) {
-            do { _ = try await me() } catch {
-                if !SigningFleet.knowsFleet(at: here) { SigningFleet.heard(fleet: nil, at: here) }
-            }
-        }
+        // A FAILED READ IS NOT "NO FLEET": nothing is recorded, nothing is
+        // signed for a fleet this once (C-5), and the next ask tries again.
+        if !SigningFleet.knowsFleet(at: here) { _ = try? await me() }
         guard let fleet = SigningFleet.fleet(at: here) else { return nil }
         if !SigningFleet.knowsBoxes(at: here) { _ = try? await fleetHosts() }
         return SigningFleet.choose(fleet: fleet, boxes: SigningFleet.speaks(boxes, at: here))
@@ -2501,11 +2499,9 @@ struct Fleet {
     func signingFleets(for boxes: [String]) async -> [String?] {
         guard boxes.contains("*") else { return [await signingFleet(for: boxes)] }
         let here = settings.coordinatorURL
-        if !SigningFleet.knowsFleet(at: here) {
-            do { _ = try await me() } catch {
-                if !SigningFleet.knowsFleet(at: here) { SigningFleet.heard(fleet: nil, at: here) }
-            }
-        }
+        // A FAILED READ IS NOT "NO FLEET": nothing is recorded, nothing is
+        // signed for a fleet this once (C-5), and the next ask tries again.
+        if !SigningFleet.knowsFleet(at: here) { _ = try? await me() }
         guard let fleet = SigningFleet.fleet(at: here) else { return [nil] }
         if !SigningFleet.knowsBoxes(at: here) { _ = try? await fleetHosts() }
         return SigningFleet.forms(fleet: fleet, boxes: SigningFleet.speaks(boxes, at: here))
@@ -2753,9 +2749,16 @@ struct Fleet {
         // for what this phone signs (SigningFleet). Read on its own, so a
         // malformed one costs the admin answer nothing, and kept as none
         // when absent: a coordinator with one fleet, or an older one.
-        struct Named: Codable { let id: String? }
-        struct FleetReply: Codable { let fleet: Named? }
-        SigningFleet.heard(fleet: (try? JSONDecoder().decode(FleetReply.self, from: data))?.fleet?.id, at: settings.coordinatorURL)
+        //
+        // ONLY FROM AN ANSWER THAT IS JSON: a 200 that is not (a captive
+        // portal's sign-in page, a proxy's) is no answer, and recording "no
+        // fleet" from it signed every intent for no fleet. It throws, as a
+        // failure does, and nothing is recorded; Android reads it the same.
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw FleetError.message("This fleet’s answer about who you are could not be read.")
+        }
+        let id = ((object["fleet"] as? [String: Any])?["id"] as? String).flatMap { $0.isEmpty || $0 == "null" ? nil : $0 }
+        SigningFleet.heard(fleet: id, at: settings.coordinatorURL)
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         // A reply without the field is an older coordinator's "no such route",
         // which is not an answer about this person.
@@ -2843,6 +2846,200 @@ struct Fleet {
     /// person, not a failure to reach anybody. FleetExport reads them.
     func tenantExport() async throws -> (data: Data, status: Int) {
         try await exchange("GET", "/api/tenant/export", body: nil)
+    }
+
+    // MARK: - a fleet of its own, as its admins look after it (protocol 29)
+    //
+    // Each with the status beside the body, as `moving` and `tenantExport`
+    // are: a coordinator from before the route answers 404, and a refusal
+    // carries its own sentence, and neither is the answer itself. What each
+    // reply means is OperatorAccess's to say (OperatorAccess.swift).
+
+    /// WHETHER THE OPERATOR MAY LOOK AT THIS FLEET (`GET /api/operator`),
+    /// for any member: `applies` false where there is no operator at all.
+    func operatorAccess() async throws -> (data: Data, status: Int) {
+        try await exchange("GET", "/api/operator", body: nil)
+    }
+
+    /// Turn operator access on with a grant this phone signed
+    /// (OperatorAccess.signed): `grant`, `sig`, `kid` and `key`.
+    func grantOperator(_ signed: [String: Any]) async throws -> (data: Data, status: Int) {
+        try await exchange("POST", "/api/operator", body: signed)
+    }
+
+    /// Turn operator access off now.
+    func revokeOperator() async throws -> (data: Data, status: Int) {
+        try await exchange("DELETE", "/api/operator", body: nil)
+    }
+
+    /// What the operator did here, newest first, for an admin: fifty rows, or
+    /// the fifty before row `before`.
+    func operatorAudit(before: Int? = nil) async throws -> (data: Data, status: Int) {
+        try await exchange("GET", "/api/operator/audit?limit=50" + (before.map { "&before=\($0)" } ?? ""), body: nil)
+    }
+
+    /// WHETHER THIS FLEET IS BEING DELETED (`GET /api/tenant/deletion`), for
+    /// any member; an admin confirms with POST and cancels with DELETE.
+    func deletion() async throws -> (data: Data, status: Int) {
+        try await exchange("GET", "/api/tenant/deletion", body: nil)
+    }
+
+    func confirmDeletion() async throws -> (data: Data, status: Int) {
+        try await exchange("POST", "/api/tenant/deletion", body: [:])
+    }
+
+    func cancelDeletion() async throws -> (data: Data, status: Int) {
+        try await exchange("DELETE", "/api/tenant/deletion", body: nil)
+    }
+
+    /// An admin asking the operator to delete this fleet, and withdrawing it.
+    func askDeletion() async throws -> (data: Data, status: Int) {
+        try await exchange("POST", "/api/tenant/delete-request", body: [:])
+    }
+
+    func withdrawDeletionAsk() async throws -> (data: Data, status: Int) {
+        try await exchange("DELETE", "/api/tenant/delete-request", body: nil)
+    }
+
+    /// THE GITHUB ORGANIZATIONS THIS FLEET'S RUNNERS ARE GIVEN TOKENS FOR
+    /// (`GET /api/github/orgs`), for an admin.
+    func githubOrgs() async throws -> (data: Data, status: Int) {
+        try await exchange("GET", "/api/github/orgs", body: nil)
+    }
+
+    /// Add one, with a GitHub sign-in made for this add alone, sealed to the
+    /// minter's key with this fleet's id inside (Seal.orgProofAAD): the
+    /// coordinator relays it unopened, and the minter exchanges the code,
+    /// checks the account is an owner of the organization and that the app
+    /// is installed there, revokes the token and keeps the organization.
+    func addGitHubOrg(sealed: [String: String]) async throws -> (data: Data, status: Int) {
+        try await exchange("POST", "/api/github/orgs", body: ["sealed": sealed])
+    }
+
+    func removeGitHubOrg(_ org: String) async throws -> (data: Data, status: Int) {
+        let name = org.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? org
+        return try await exchange("DELETE", "/api/github/orgs/\(name)", body: nil)
+    }
+
+    /// THE FLEET'S ID as `/api/me` says it, asked when it has not said in the
+    /// last ten minutes (SigningFleet). Nil from a fleet that names none,
+    /// and from a read that failed: nothing is made for a fleet then (C-5).
+    ///
+    /// A FAILED READ IS NOT "NO FLEET". It records nothing, and a fleet not
+    /// known, or known as none, is asked again: a vault request sealed with
+    /// no fleet is refused by a fleet of its own as if the app were old.
+    func fleetId() async -> String? {
+        let here = settings.coordinatorURL
+        if !SigningFleet.knowsFleet(at: here) || SigningFleet.fleet(at: here) == nil { _ = try? await me() }
+        return SigningFleet.fleet(at: here)
+    }
+
+    /// The fleet's id, or why it could not be read: the network's own words
+    /// when /api/me did not come back, and nil for both when it said no fleet.
+    func fleetIdOrWhy() async -> (id: String?, why: String?) {
+        let here = settings.coordinatorURL
+        if SigningFleet.knowsFleet(at: here), let id = SigningFleet.fleet(at: here) { return (id, nil) }
+        // A reply that named the fleet and then failed a later check still
+        // named it: what was heard wins over the failure.
+        do { _ = try await me() } catch {
+            if !SigningFleet.knowsFleet(at: here) { return (nil, error.localizedDescription) }
+        }
+        return (SigningFleet.fleet(at: here), nil)
+    }
+
+    /// Whether this coordinator said, in /api/me, that it names no fleet: a
+    /// coordinator that holds one fleet, or one from before fleets. A read
+    /// that failed is not that.
+    func saysNoFleet() async -> Bool {
+        let here = settings.coordinatorURL
+        if !SigningFleet.knowsFleet(at: here) { _ = try? await me() }
+        return SigningFleet.knowsFleet(at: here) && SigningFleet.fleet(at: here) == nil
+    }
+
+    /// What `GET /api/operator` answers.
+    struct OperatorAccessReply: Codable, Equatable {
+        let ok: Bool?
+        /// False where this fleet has no operator: hidden.
+        let applies: Bool?
+        let on: Bool?
+        /// `look` or `fix`.
+        let level: String?
+        let from: Double?
+        let until: Double?
+        let grantedBy: String?
+        let text: String?
+    }
+
+    /// What `GET /api/operator/audit` answers.
+    struct OperatorAuditReply: Codable {
+        let ok: Bool?
+        let rows: [OperatorAuditRow]?
+        let more: Bool?
+    }
+
+    /// One thing done: by the operator under a grant, or an admin's grant,
+    /// revoke or an expiry, which name nobody as the operator.
+    struct OperatorAuditRow: Codable, Equatable, Identifiable {
+        let seq: Int
+        let at: Double
+        /// The operator's address; nil on an admin's row.
+        let by: String?
+        let level: String?
+        let route: String
+        let target: String?
+        let result: String
+        /// The same read or refusal again within a minute is this one row:
+        /// how many times, and when the last was.
+        let count: Int?
+        let lastAt: Double?
+        var id: Int { seq }
+
+        enum CodingKeys: String, CodingKey {
+            case seq, at, level, route, target, result, count, lastAt
+            case by = "operator"
+        }
+    }
+
+    /// What the deletion routes answer.
+    struct DeletionReply: Codable, Equatable {
+        let ok: Bool?
+        /// False for a fleet the coordinator was made for, and in single mode.
+        let applies: Bool?
+        let requested: DeletionAsk?
+        let deleting: Deleting?
+        let text: String?
+    }
+
+    /// An admin asked the operator to delete this fleet.
+    struct DeletionAsk: Codable, Equatable {
+        let at: Double?
+        let by: String?
+    }
+
+    /// A deletion the operator scheduled: on `purgeAt`, unless an admin cancels.
+    struct Deleting: Codable, Equatable {
+        let at: Double?
+        let purgeAt: Double
+        let by: String?
+        let confirmedBy: [String]?
+        /// True from the moment the purge has begun: it can no longer be cancelled.
+        let purging: Bool?
+    }
+
+    /// What the organization routes answer.
+    struct GitHubOrgsReply: Codable, Equatable {
+        let ok: Bool?
+        /// False for the fleet the coordinator was made for, whose list is a setting.
+        let applies: Bool?
+        let orgs: [GitHubOrg]?
+        let text: String?
+    }
+
+    struct GitHubOrg: Codable, Equatable, Identifiable {
+        let org: String
+        let addedBy: String?
+        let addedAt: Double?
+        var id: String { org }
     }
 
     /// Whether this fleet can start a temporary machine, and where from.
