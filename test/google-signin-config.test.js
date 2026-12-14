@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { androidSources } from './helpers/android-sources.js';
 
 const JSON_PATH = new URL('../apps/android/app/google-services.json', import.meta.url);
 const SIGNIN_SRC = readFileSync(new URL('../apps/android/app/src/main/java/network/thetech/fleetwright/SignIn.kt', import.meta.url), 'utf8');
@@ -107,4 +108,26 @@ test('the null a fork gets is still handled, whatever the compiler believes', ()
   // And the refusal it produces names the build, because this screen has been
   // reported three times about three different causes.
   assert.match(SIGNIN, /Build \$\{BuildConfig\.VERSION_CODE\}/);
+});
+
+test('tapping Sign in with Google asks which account, every time', () => {
+  // THE REPORT, from a Pixel with more than one Google account: "it's not
+  // asking me to choose account, only offering one account." The request was a
+  // GetGoogleIdOption, Credential Manager's bottom sheet, which offers an
+  // account rather than asking. It also hides accounts that need signing in
+  // again, and never appears on a phone with no Google account, so there was no
+  // way to add one either.
+  //
+  // Google's guide gives an explicit button GetSignInWithGoogleOption: the full
+  // chooser, every account on the device, and "Add another account". The option
+  // type is what decides which of the two a person sees, so that is what this
+  // pins, in code and not in the comment that explains it.
+  const code = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const button = /suspend fun googleIdToken\([\s\S]*?\n {4}\}\n/.exec(SIGNIN)?.[0] ?? '';
+  assert.match(button, /addCredentialOption\(\s*GetSignInWithGoogleOption\.Builder\(/,
+    'the sign-in button no longer asks for the full Google account chooser');
+  // Anywhere in the app, so the sheet cannot come back as a second option on
+  // the same request or as a quiet sign-in somewhere else and win the race.
+  assert.equal(/GetGoogleIdOption/.test(code(androidSources())), false,
+    'the One Tap bottom sheet is back; it offers one account instead of asking');
 });
