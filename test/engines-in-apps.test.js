@@ -597,8 +597,13 @@ test('every sentence of the sign-in block is the same on both phones, word for w
   // one place, and every sentence there is held to the other phone's, with
   // each moving part as `{}`. A sentence added, dropped or reworded on one
   // phone alone fails here, without this file knowing what it says.
-  const ios = signinSentences(IOS, 'iOS');
-  const android = signinSentences(ANDROID, 'Android');
+  // ONE IS HELD APART: where a person lists this phone's key, which each
+  // phone's own test holds to test/helpers/key-listing-words.js
+  // (test/you-github-*-in-apps.test.js), so each phone changes it in a pull
+  // request of its own.
+  const apart = (/** @type {string} */ words) => !words.startsWith('{} takes this only when this phone signed it,');
+  const ios = signinSentences(IOS, 'iOS').filter(apart);
+  const android = signinSentences(ANDROID, 'Android').filter(apart);
   assert.ok(ios.length >= 50, 'the sign-in block lost its words');
   assert.deepEqual(android, ios);
   // And the ones a person meets on the way, by name, so that none is lost

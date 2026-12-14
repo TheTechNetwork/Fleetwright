@@ -4692,7 +4692,7 @@ class Fleet(
             DeviceSigning(settings, it).delegation(MCP_DELEGATED_VERBS, listOf("*"), emptyMap(), days * 24L * 3600 * 1000, members)
         }
         val d = made.firstOrNull()
-            ?: return@withContext Reply(false, "This phone signs once its key is listed, which happens after you sign in to GitHub under Runners.", emptyList())
+            ?: return@withContext Reply(false, SessionTreesWords.NOT_LISTED, emptyList())
         runCatching {
             // The one asked for first, and the other way beside it after.
             val json = keepAskedFirst(listOf(d), made.drop(1)) { keepGrant(it) } ?: JSONObject()

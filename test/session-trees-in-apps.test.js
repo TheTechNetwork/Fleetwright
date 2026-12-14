@@ -119,13 +119,13 @@ const WORDS = [
   'On {}, only those its admins also allow.',
   // Cannot tell, in place of the toggle.
   'What sessions it starts would run on could not be read, so it cannot start sessions now.',
-  // U8a-U8e, U9.
+  // U8a-U8e. U9 says where a key is listed, which each phone's own test holds
+  // to test/helpers/key-listing-words.js (test/you-github-*-in-apps.test.js).
   '{} runs sessions without a container, so they cannot start others.',
   '{} is too old for its sessions to start others. Update fleetwright on it.',
   '{} has not said whether its sessions can start others.',
   'Only a Claude Code session can start other sessions.',
   'No machine this could land on lets its sessions start others.',
-  'This phone signs once its key is listed, which happens after you sign in to GitHub under Runners.',
   // U10, U11: a grant's row.
   'A session starting sessions',
   '{} a day, {} deep',

@@ -200,8 +200,13 @@ object SessionTreesWords {
     fun notSaid(machine: String): String = "$machine has not said whether its sessions can start others."
     const val CLAUDE_CODE_ONLY = "Only a Claude Code session can start other sessions."
     const val NO_MACHINE = "No machine this could land on lets its sessions start others."
-    /** U9: the sentence every grant this phone makes uses before its key is listed ([Fleet.allowMcp]). */
-    const val NOT_LISTED = "This phone signs once its key is listed, which happens after you sign in to GitHub under Runners."
+    /**
+     * U9: the sentence every grant this phone makes uses before its key is
+     * listed ([Fleet.allowMcp]). Where to list it is You › GitHub, which lists
+     * it on signing in and has a button that asks again: this said "under
+     * Runners", a heading that is gone (test/helpers/key-listing-words.js).
+     */
+    const val NOT_LISTED = "This phone signs once its key is listed. Signing in to GitHub under You › GitHub lists it, and if this phone is signed in already, List this phone’s key there asks again and says why when it cannot."
 
     /** U10 and U11: a grant's row under You › Delegations. */
     const val DELEGATION_NAME = "A session starting sessions"
