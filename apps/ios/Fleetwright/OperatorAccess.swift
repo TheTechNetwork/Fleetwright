@@ -1097,10 +1097,6 @@ struct AddGitHubOrgSheet: View {
             let got = try await fleet.addGitHubOrg(sealed: try Seal.seal(to: pin, aad: Seal.orgProofAAD, payload: proof))
             let reply = try? JSONDecoder().decode(Fleet.GitHubOrgsReply.self, from: got.data)
             guard got.status == 200, let reply, reply.ok == true else {
-                // THE MINTER DOES NOT HOLD THE KEY this phone marked listed:
-                // the mark is stale, and goes, so the next tap lists it again
-                // rather than trusting it.
-                if OperatorAccess.code(got.data) == "not_listed" { signing.forgetListed() }
                 failed = reply?.text ?? OperatorAccess.answered(got.status)
                 return
             }
