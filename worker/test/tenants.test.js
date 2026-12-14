@@ -284,7 +284,7 @@ test('isolation 5: an object told it is a fleet it is not refuses with a 500, an
   assert.equal((await call(B, '/api/me', { token: fleet.bToken })).status, 200, 'b stopped answering as b');
 });
 
-test('isolation 11: nothing under /api, /mcp, /oauth, /host or /install may be cached, refusals included', async () => {
+test('isolation 11: nothing under /api, /mcp, /oauth, /host, /install or /prereq may be cached, refusals included', async () => {
   const cases = [
     [A, '/api/me', fleet.aToken],
     [B, '/api/me', fleet.bToken],
@@ -297,6 +297,8 @@ test('isolation 11: nothing under /api, /mcp, /oauth, /host or /install may be c
     [B, '/host/connect?hostId=nobody', ''],
     [B, '/install', ''],
     [A, '/install.sh', ''],
+    [B, '/prereq', ''],
+    [A, '/prereq.sh', ''],
   ];
   for (const [host, path, token] of cases) {
     const res = await call(host, path, { token: token || undefined });
@@ -311,6 +313,13 @@ test('every address a fleet hands out is its own, and a header from outside nami
   assert.deepEqual([me.email, me.admin], [A_ADMIN, true]);
   const install = await (await call(A, '/install', { headers: forged })).text();
   assert.ok(install.includes(`FLEETWRIGHT_COORDINATOR_URL='https://${LEGACY}'`), install);
+  // The prerequisite step too: it tells the person what to type next, and a
+  // box at b sent to the legacy fleet's installer would enrol in a.
+  for (const path of ['/prereq', '/prereq.sh', '/install']) {
+    const atB = await (await call(B, path)).text();
+    assert.ok(atB.includes(`FLEETWRIGHT_COORDINATOR_URL='https://${B}'`), `${path} at b:\n${atB}`);
+    assert.ok(!atB.includes(LEGACY), `${path} at b names the legacy fleet:\n${atB}`);
+  }
   // A pin's install line names the fleet it was minted in, whichever of its
   // names the admin's phone used.
   const pin = await (await call(`bbb.${DOMAIN}`, '/api/enroll', { method: 'POST', token: fleet.aToken, headers: forged })).json();
