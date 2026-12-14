@@ -1580,7 +1580,9 @@ export class Fleet {
       // and saying "try again" would send the admin round in a circle.
       if (held?.error?.code === 'not_found') return no(503, 'minter_old', 'minter_old', OPERATOR_TEXT.minterOld);
       if (!held?.ok) return no(502, 'minter_unreachable', 'minter', OPERATOR_TEXT.minterUnreachable);
-      if (held.held !== true) return no(400, 'bad_grant', 'not_listed', OPERATOR_TEXT.notListed);
+      // ITS OWN CODE, so a phone can tell this from a grant it made wrong:
+      // its record of having listed the key is stale, and it lists again.
+      if (held.held !== true) return no(400, 'not_listed', 'not_listed', OPERATOR_TEXT.notListed);
       // ONCE: a grant's nonce is remembered until the grant would have ended,
       // so one revoked is not turned on again by sending it a second time.
       const used = /** @type {Record<string, number>} */ ((await this.state.storage.get('grantNonces')) ?? {});

@@ -446,10 +446,17 @@ export const OPERATOR_TEXT = Object.freeze({
   verb: 'At Look and fix the operator may stop a session, or check, update, upgrade or reboot a machine, and nothing else.',
   tooMany: 'The operator has asked this fleet more than it answers in a minute. Wait a minute.',
   recordFull: 'This fleet\'s record of operator changes is full of changes made in the last thirty days, so it takes no more until the oldest is thirty days old.',
-  // NOT LISTED YET, which is what it nearly always is: a phone's key is
-  // listed when that phone signs in to GitHub under Runners, and the app's
-  // own sentence for that is the one said here (second server review, item 8).
-  notListed: 'This phone’s key is not listed yet, so operator access stays off. Sign in to GitHub under Runners on this phone, then turn it on again.',
+  // NOT LISTED, and the one step that lists it. This used to say "Sign in to
+  // GitHub under Runners on this phone", which listed nothing: a phone listed
+  // its key only on its way to sending a machine a command, at most once in
+  // ten minutes, and said nothing when that was refused, so an admin already
+  // signed in to GitHub was sent round in a circle under a heading that was
+  // gone. A phone now lists its key when it signs in to GitHub and before it
+  // signs a grant, and You › GitHub says whether it is listed and the
+  // vault's reason when it is not, with a button that asks again
+  // (test/helpers/key-listing-words.js). The last sentence is for an app
+  // from before that line, which still lists only on its way to a machine.
+  notListed: 'This phone’s key is not listed, so operator access stays off. Under You › GitHub, tap List this phone’s key: this phone says there whether its key is listed and, if not, why. Once it is, turn operator access on again. An app without that button lists its key the next time it sends one of your machines a command while signed in to GitHub.',
   minterOld: 'This fleet’s minter is too old to check a phone’s key, so operator access stays off until the minter is updated.',
   replayed: 'That grant was already used. Turn operator access on again to make a new one.',
   noMinter: 'This fleet has nowhere to check your devices’ signing keys, so operator access stays off.',

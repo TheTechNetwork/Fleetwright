@@ -21,6 +21,8 @@ import { keyId } from '../src/fleet/protocol/intent-signature.js';
 import { OPERATOR_ROUTES, OPERATOR_VERBS, OPERATOR_SESSION_MS, OPERATOR_PER_MINUTE, MAX_OPAUDIT_KEPT, MAX_OPAUDIT_ADMIN, UNROUTED, auditKey, auditResult, operatorRoute, operatorView } from '../src/fleet/coordinator/operator.js';
 import { FLEET_HEADER } from '../src/fleet/coordinator/tenants.js';
 import { startIssuer } from './helpers/stub-issuer.js';
+import { KEY_LISTING_WORDS } from './helpers/key-listing-words.js';
+import { newDepositKey, newSealKey, seal, open, VAULT_REQUEST_AAD, VAULT_REPLY_AAD, GITHUB_REQUEST_AAD, GITHUB_REPLY_AAD } from '../src/fleet/seal.js';
 import { deployment as deploymentOf, state, settle, AUDIENCE, LEGACY, OPS, DOMAIN } from './helpers/tenant-deployment.js';
 
 /** @type {Awaited<ReturnType<typeof startIssuer>>} */
@@ -134,9 +136,14 @@ test('isolation 9: at Look the operator reads and changes nothing; at Look and f
   // but is no device's yumi listed: an admin's session alone lets nobody in.
   const stranger = await device();
   const spot = await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await stranger.grant({ fleet: d.yumi.id, by: 'yumi@b.test' }) });
-  assert.deepEqual([spot.status, spot.body.error.code], [400, 'bad_grant'], JSON.stringify(spot.body));
-  // Said as what it nearly always is, a phone not yet listed, with the step that lists it.
-  assert.equal(spot.body.text, 'This phone’s key is not listed yet, so operator access stays off. Sign in to GitHub under Runners on this phone, then turn it on again.');
+  // ITS OWN CODE, so the phone can tell it from a grant made wrong.
+  assert.deepEqual([spot.status, spot.body.error.code], [400, 'not_listed'], JSON.stringify(spot.body));
+  // Said as what it nearly always is, a phone not yet listed, with the step
+  // that lists it: the button both phones draw under You › GitHub, and what
+  // an app from before that button does instead. It said "Sign in to GitHub
+  // under Runners", which listed nothing, under a heading that was gone.
+  assert.equal(spot.body.text, 'This phone’s key is not listed, so operator access stays off. Under You › GitHub, tap List this phone’s key: this phone says there whether its key is listed and, if not, why. Once it is, turn operator access on again. An app without that button lists its key the next time it sends one of your machines a command while signed in to GitHub.');
+  assert.ok(spot.body.text.replace(/’/g, "'").includes(KEY_LISTING_WORDS.listKey), 'the refusal no longer names the button the phones draw');
   assert.equal((await asOp('/api/hosts')).body.error?.code, 'operator_access_off');
 
   const on = await turnOn('look');
@@ -564,4 +571,77 @@ test('the table: every route the operator reaches is a real one, and none of wha
   // A session keeps only its name and state.
   const view = operatorView({ hosts: [{ hostId: 'pi', health: { browse: { web: true }, sessions: [{ name: 'a', status: 'running', title: 't', prompt: 'p', rcUrl: 'u', somethingNew: 1 }] } }] });
   assert.deepEqual(view.hosts[0].health, { sessions: [{ name: 'a', status: 'running' }] });
+});
+
+/**
+ * The minting Worker with its own deposit key and storage, and GitHub stood
+ * in for one account, so a phone's key is listed the way a phone lists it and
+ * not written into the minter's rows by the test (as `minter()` above does).
+ */
+async function vaultMinter() {
+  const deposit = await newDepositKey();
+  /** @type {Map<string, any>} */
+  const rows = new Map();
+  const storage = {
+    get: async (/** @type {string} */ k) => structuredClone(rows.get(k)),
+    put: async (/** @type {string} */ k, /** @type {any} */ v) => void rows.set(k, structuredClone(v)),
+    list: async (/** @type {{ prefix: string }} */ o) => new Map([...rows.entries()].filter(([k]) => k.startsWith(o.prefix)).sort(([a], [b]) => (a < b ? -1 : 1))),
+    delete: async (/** @type {string} */ k) => rows.delete(k),
+  };
+  /** @type {Record<string, any>} */
+  const env = { FLEETWRIGHT_MINTER_DEPOSIT_KEY: deposit.secret, FLEETWRIGHT_GITHUB_CLIENT_ID: 'Iv23liTEST', FLEETWRIGHT_GITHUB_CLIENT_SECRET: 'gh-secret', FLEETWRIGHT_LEGACY_TENANT: 'bbb' };
+  const logins = new ClaudeLogins(/** @type {any} */ ({ storage }), env);
+  env.LOGINS = { idFromName: () => 'logins', get: () => ({ fetch: (/** @type {string} */ u, /** @type {any} */ i) => logins.fetch(new Request(u, i)) }) };
+  const reply = (/** @type {number} */ status, /** @type {any} */ body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+  const real = globalThis.fetch;
+  globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url, /** @type {any} */ init = {}) => {
+    const u = String(url);
+    if (u === 'https://api.github.com/user') return String(init.headers?.authorization) === 'Bearer ghu_admin_phone' ? reply(200, { id: 42, login: 'admin' }) : reply(401, {});
+    if (u === 'https://github.com/login/oauth/access_token') return reply(200, { access_token: 'ghu_admin_phone', expires_in: 28800, refresh_token: `ghr_${'a'.repeat(60)}` });
+    return real(url, init);
+  });
+  return { rows, binding: { fetch: (/** @type {string} */ u, /** @type {any} */ i) => minterWorker.fetch(new Request(u, i), env) }, restore: () => { globalThis.fetch = real; } };
+}
+
+test('a key a phone lists through its fleet is a key the grant check takes, in the legacy fleet and in a fleet of its own', async (t) => {
+  // WHAT THE TESTS ABOVE DO NOT RUN: listing and checking through the real
+  // routes. Above, the key is written straight into the minter's rows, so the
+  // row the vault files a key under (devicekey, through /api/vault with the
+  // fleet the coordinator names) and the row key-held reads (with the same
+  // fleet) were never shown to be the same one. They are a person's, in every
+  // fleet; scoped by fleet on one side and not the other, every grant from a
+  // listed phone in the legacy fleet would be refused not_listed.
+  const m = await vaultMinter();
+  t.after(m.restore);
+  const d = await deploymentOf(issuer, { MINTER: m.binding });
+  for (const [host, email] of [[LEGACY, 'eli@a.test'], [d.YUMI, 'yumi@b.test']]) {
+    const me = await d.signIn(host, email);
+    const fleetId = (await d.call(host, '/api/me', { token: me.token })).body.fleet.id;
+    // THE MINTER'S KEY, as a phone finds it at the fleet's own address,
+    // where the minting Worker answers for itself.
+    const to = (await (await m.binding.fetch(`https://${host}/.well-known/fleetwright-minter`)).json()).key;
+    assert.ok(to, `${host} gave no minter key`);
+    // A GITHUB SIGN-IN, finished through the minter as PhoneGitHub finishes one.
+    const gh = await newSealKey();
+    const signedIn = await d.call(host, '/api/github/device', {
+      method: 'POST',
+      token: me.token,
+      body: { sealed: await seal({ to, aad: GITHUB_REQUEST_AAD, payload: { v: 1, grant: 'code', code: 'phonecode12', verifier: 'p'.repeat(64), redirectUri: `https://${host}/oauth/github/callback`, at: Date.now(), reply: gh.publicKey } }) },
+    });
+    assert.equal(signedIn.status, 200, JSON.stringify(signedIn.body));
+    const github = String((await open({ privateKey: gh.privateKey, publicKey: gh.publicKey, aad: GITHUB_REPLY_AAD, sealed: signedIn.body.sealed })).accessToken);
+    // THE PHONE'S KEY, LISTED as PhoneVault.listDeviceKey lists it.
+    const phone = await device();
+    const back = await newSealKey();
+    const listed = await d.call(host, '/api/vault', {
+      method: 'POST',
+      token: me.token,
+      body: { sealed: await seal({ to, aad: VAULT_REQUEST_AAD, payload: { v: 1, github, email, op: 'devicekey', key: phone.key, label: 'a phone', fleet: fleetId, at: Date.now(), reply: back.publicKey } }) },
+    });
+    assert.equal(listed.status, 200, `${host}: ${JSON.stringify(listed.body)}`);
+    assert.equal((await open({ privateKey: back.privateKey, publicKey: back.publicKey, aad: VAULT_REPLY_AAD, sealed: listed.body.sealed })).kid, phone.kid);
+    // AND THE GRANT IT SIGNS IS TAKEN.
+    const on = await d.call(host, '/api/operator', { method: 'POST', token: me.token, body: await phone.grant({ fleet: fleetId, by: email }) });
+    assert.deepEqual([on.status, on.body.on], [200, true], `${host}: ${JSON.stringify(on.body)}`);
+  }
 });
