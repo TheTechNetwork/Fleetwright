@@ -142,8 +142,19 @@ fi
 # the Workers runtime and nowhere else. Wrangler resolves them; esbuild here is
 # checking that everything ELSE resolves, and treating a runtime built-in as a
 # missing dependency would make this check fail on correct code.
+#
+# `--conditions=workerd,worker,browser` because those are the export
+# conditions wrangler resolves with, and without them esbuild's neutral
+# platform picks a package's "default" export, which is a different file. It
+# was the same file until @sentry/server-utils 11.26 pointed "default" at a
+# Node build importing node:diagnostics_channel, node:net and four more: the
+# wrangler deploy was clean, while this bundle, the container's and the
+# runtime-imports test all named modules nodejs_als does not provide, and the
+# container's coordinator did not start. The same flags in
+# worker/Containerfile, scripts/check-worker-filter.mjs and the two tests that
+# bundle the Worker, so all of them describe the graph the deploy ships.
 printf 'worker     ... '
-if out=$(cd worker && ./node_modules/.bin/esbuild src/worker.js --bundle --format=esm --platform=neutral --outfile=/dev/null --external:node:* --external:cloudflare:* 2>&1); then
+if out=$(cd worker && ./node_modules/.bin/esbuild src/worker.js --bundle --format=esm --platform=neutral --conditions=workerd,worker,browser --outfile=/dev/null --external:node:* --external:cloudflare:* 2>&1); then
   printf 'bundles\n'
 else
   printf 'FAILED\n%s\n' "$out"; fail=1

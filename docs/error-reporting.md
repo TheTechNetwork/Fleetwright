@@ -211,6 +211,17 @@ give, workerd refused the module, and the coordinator container never answered
 `test/worker-runtime-imports.test.js` asks esbuild which ones the output still
 imports and holds them to the flags each config names.
 
+It holds only while every bundle resolves the SDK the way the deploy does.
+`@sentry/server-utils` 11.26 gave its entry point export conditions: the
+`workerd`, `worker` and `browser` conditions get the build that suits a Worker,
+while `default` gets a Node build that imports `node:diagnostics_channel`,
+`node:net` and four more at the top. Wrangler bundles with
+`workerd,worker,browser`, so the deploy was clean. esbuild's neutral platform
+names no conditions, so it took `default`. That broke the bundle `verify.sh`
+checks, the one `worker/Containerfile` ships and the test above, and the
+container's coordinator stopped on the same "No such module". Every esbuild
+call that bundles the coordinator now passes wrangler's conditions.
+
 ## The versions, and a warning
 
 Every version in the first attempt at this was **invented**, and all three were

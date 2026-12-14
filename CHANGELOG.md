@@ -24,6 +24,12 @@ when that version is cut.
   made, as *Build stopped*. A failed setup no longer says *Takes a few
   minutes. You can close this screen.* above its reason, and a node that is
   not x86-64 is refused before anything is made.
+- **When an update's repair on a machine stops, the machine's page says
+  why.** Under Software it used to say only that sudo exited 1, and the
+  reason was on the box. It now gives the reason the box's installer gave,
+  for example that the only Node 24 there is one the fleetwright account can
+  replace, and names the command to run only for what it will do then. You
+  can select the sentence and copy it on both phones.
 - **If your fleet is one we host, you decide whether we can look in.**
   Under You › Operator access an admin turns it on for an hour, a day or a
   week, to look or to look and fix, signed on your phone; it is off until
