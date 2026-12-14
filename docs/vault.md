@@ -215,7 +215,8 @@ there and signs in again, once, and every phone did so once more when G11 was
 closed (below): a sign-in recorded before then could not be told from one a box
 had forged, so a record now carries a version (`SIGNIN_VERSION`), one without
 it is no device's and renews into none, and the `not_a_device` sentence says to
-sign out of GitHub under Runners from this phone and sign in again. Vault items
+sign out of GitHub under You › GitHub on this phone and sign in again, which
+both phones now show there, beside whether their key is listed. Vault items
 and approvals were not touched. A Claude deposit is held to the same rule,
 except for the tokens a person's own command line has (`gho_`, `ghp_`,
 `github_pat_`), which `fleetwright-claude-login` sends.
