@@ -41,11 +41,18 @@
 //                         fleet's own address under FLEETWRIGHT_TENANT_DOMAIN,
 //                         signed with the same key, which every box pinned
 //                         (src/fleet/protocol/relocate.js)
-//   POST /owners/add      a fleet of its own mints into one more organization,
-//   POST /owners/remove   or one fewer, or exactly these (`set`), as its own
-//   POST /owners/set      admins decided and the coordinator checked with
-//                         GitHub (src/fleet/minter/answer.js, changeOwners);
-//                         never the legacy fleet, whose list is the setting
+//   POST /owners/prove    a fleet of its own mints into one more organization,
+//                         proven here: an admin's fresh GitHub sign-in, sealed
+//                         to the deposit key by their phone and relayed by the
+//                         coordinator unopened (src/fleet/minter/org-proof.js)
+//   POST /owners/remove   or one fewer, as its admins decided
+//   POST /owners/set      made empty, when the operator makes the fleet, and
+//                         only for a fleet with no list yet (one with a list
+//                         keeps it); a list with anything in it is refused,
+//                         as is /owners/add:
+//                         an organization is added only with its proof
+//                         (src/fleet/minter/answer.js, changeOwners); never
+//                         the legacy fleet, whose list is the setting
 //   POST /fleet/forget    a fleet of its own that was deleted: its list, its
 //                         organization's tree and its agents' vaults
 //
@@ -93,9 +100,11 @@ import { answerMintRequest, fleetOwners, fleetStanding, changeOwners, mismatchTe
 import { ORG_ADMINS_ROW, ORG_MEMBER_PREFIX, orgAdminsRow } from '../../src/fleet/minter/org.js';
 import { answerDeposit, answerLogin, depositKeyAnswer } from '../../src/fleet/minter/claude.js';
 import { answerGithubToken, SIGNIN_PREFIX } from '../../src/fleet/minter/github.js';
+import { answerOrgProof, ORG_TEXT } from '../../src/fleet/minter/org-proof.js';
 import { answerVaultDevice, answerVaultBox, answerVaultKeys, answerClaudeFresh, answerClaudeCheck, forgetFleetTree } from '../../src/fleet/minter/vault.js';
 import { generateKeyPair, sign } from '../../src/fleet/crypto.js';
 import { moveFields, moveInput, MOVE_ORIGIN_RE, MOVE_WINDOW_MAX_MS } from '../../src/fleet/protocol/relocate.js';
+import { forgetInput } from '../../src/fleet/protocol/forget-fleet.js';
 import { importAppKey, checkRunnerRepoForApp, checkLinkedRepoForApp } from '../../src/core/repo-tokens.js';
 import { importDepositKey, newDepositKey } from '../../src/fleet/seal.js';
 import { storedSecret, snapshot, latestCopy, exportKeys, BACKUP_AFTER_MS, BACKUP_WARN_BYTES } from '../../src/fleet/minter/backup.js';
@@ -107,13 +116,13 @@ import { FLEET_HEADER, readFleetHeader } from '../../src/fleet/coordinator/tenan
 const MAX_BODY = 16 * 1024;
 
 /** Everything this Worker answers. */
-const ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/github/token', '/claude/key', '/claude/deposit', '/claude/login', '/claude/check', '/vault/device', '/vault/box', '/vault/keys', '/relocate', '/owners/add', '/owners/remove', '/owners/set', '/fleet/forget'];
+const ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/github/token', '/claude/key', '/claude/deposit', '/claude/login', '/claude/check', '/vault/device', '/vault/box', '/vault/keys', '/relocate', '/owners/prove', '/owners/add', '/owners/remove', '/owners/set', '/fleet/forget'];
 
 /** The calls that change whose repositories a fleet of its own mints into. */
-const OWNER_WRITES = ['/owners/add', '/owners/remove', '/owners/set'];
+const OWNER_WRITES = ['/owners/prove', '/owners/add', '/owners/remove', '/owners/set'];
 
 /** The status a refusal of a fleet's list or tree goes back with; anything else is 200. */
-const REFUSAL_STATUS = /** @type {Record<string, number>} */ ({ bad_fleet: 400, bad_org: 400, legacy_fleet: 409, too_many: 409, fleet_mismatch: 409, no_legacy: 503, no_store: 503 });
+const REFUSAL_STATUS = /** @type {Record<string, number>} */ ({ bad_fleet: 400, bad_org: 400, legacy_fleet: 409, too_many: 409, unproven: 403, fleet_mismatch: 409, no_legacy: 503, no_store: 503 });
 
 /** The calls that decide by whose repositories a fleet mints into. */
 const OWNED_ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/claude/login'];
@@ -599,10 +608,46 @@ export class ClaudeLogins {
       if (!fleet) return json(400, { ok: false });
       return json(200, { ok: true, ...(await fleetOwners(this.storage, fleet, { seed: settingOwners(this.env), legacySlug: legacySlug(this.env) })) });
     }
+    // AN ORGANIZATION ADDED, only with its owner's proof, which is opened
+    // and checked here and never by the coordinator (org-proof.js).
+    if (op === 'owners/prove') {
+      if (!named) return refusal('legacy_fleet', ORG_TEXT.legacy);
+      const config = vaultConfig(this.env, this.storage, () => this.depositSecret());
+      const client = config.clients?.github;
+      const done = await answerOrgProof(body, { depositKey: config.depositKey, clientId: client?.clientId, clientSecret: client?.secret, store: this.storage, fleet: named, legacySlug: legacySlug(this.env) });
+      if (!done.ok) return json(done.status, { ok: false, error: done.error, text: done.text });
+      return json(200, done);
+    }
     // A FLEET OF ITS OWN'S LIST, CHANGED by its admins, and never the legacy
-    // fleet's, which is the setting (answer.js, changeOwners).
+    // fleet's, which is the setting (answer.js, changeOwners). Taking one
+    // away needs no proof; adding one does, so an add the coordinator says
+    // it checked is refused: on a coordinator the operator runs, that would
+    // be the operator's word for whose repositories a fleet mints into.
     if (op === 'owners/add' || op === 'owners/remove' || op === 'owners/set') {
-      if (!named) return refusal('legacy_fleet', 'This fleet’s organizations are FLEETWRIGHT_GITHUB_MINT_OWNERS, set where the coordinator is deployed, and a deploy is what changes them.');
+      if (!named) return refusal('legacy_fleet', ORG_TEXT.legacy);
+      const adds = op === 'owners/add' || (op === 'owners/set' && !(Array.isArray(body?.owners) && body.owners.length === 0));
+      if (adds) {
+        const standing = await fleetStanding(this.storage, named, { legacySlug: legacySlug(this.env) });
+        if (standing.mismatch) return refusal('fleet_mismatch', mismatchText(named.slug));
+        if (standing.legacy) return refusal('legacy_fleet', ORG_TEXT.legacy);
+        return refusal('unproven', 'An organization is added to a fleet only with a fresh GitHub sign-in by one of its owners, sealed to this minter, so nothing was added.');
+      }
+      // THE EMPTY LIST IS A FLEET'S FIRST, and only its first: made when the
+      // operator makes the fleet, and asked again when making it is
+      // retried. A fleet that has a list already keeps it, so a retried
+      // making never wipes organizations its admins have since proven
+      // (second server review, items 3 and 4).
+      if (op === 'owners/set') {
+        const standing = await fleetStanding(this.storage, named, { legacySlug: legacySlug(this.env) });
+        if (standing.mismatch) return refusal('fleet_mismatch', mismatchText(named.slug));
+        if (standing.legacy) return refusal('legacy_fleet', ORG_TEXT.legacy);
+        /** @type {any} */
+        const kept = await this.storage.get(OWNERS_PREFIX + named.id);
+        if (kept !== undefined && kept !== null) {
+          const owners = Array.isArray(kept.owners) ? kept.owners : [];
+          return json(200, { ok: true, owners, changed: false, text: 'This fleet’s list of organizations was made already, so it is kept as it is.' });
+        }
+      }
       const done = await changeOwners(this.storage, named, { op: /** @type {'add'|'remove'|'set'} */ (op.slice('owners/'.length)), ask: body }, { legacySlug: legacySlug(this.env) });
       return done.ok ? json(200, done) : refusal(done.error.code, done.text);
     }
@@ -617,7 +662,13 @@ export class ClaudeLogins {
       if (!done.ok) return refusal(done.error.code, done.text);
       const owners = (await this.storage.get(OWNERS_PREFIX + named.id)) !== undefined;
       if (owners) await /** @type {any} */ (this.storage).delete(OWNERS_PREFIX + named.id);
-      return json(200, { ...done, owners, text: `${done.text}${owners ? ' Its list of organizations went with it.' : ''}` });
+      // AND ITS WORD THAT THE FLEET IS GONE, signed with the key every box
+      // pinned, which the coordinator carries to them as `farewell`: a box
+      // that pins its admins takes `forgetfleet` only with it (forget-fleet.js).
+      const forget = { v: /** @type {1} */ (1), fleet: named.id, at: Date.now() };
+      const { privateJwk } = await this.signingKey();
+      const farewell = { forget, signature: await sign(privateJwk, forgetInput(forget)) };
+      return json(200, { ...done, owners, farewell, text: `${done.text}${owners ? ' Its list of organizations went with it.' : ''}` });
     }
     const id = String(body?.id || '');
     if (!/^[0-9]{1,20}$/.test(id)) return json(400, { ok: false });

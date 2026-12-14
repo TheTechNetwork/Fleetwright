@@ -139,6 +139,12 @@ const BOUNDED = {
   // MAX_SEEN_HOSTS machines and MAX_SEEN_CLIENTS credentials, the least
   // recently seen dropped first (test/moving.test.js measures it full).
   legacySeen: 'src/fleet/coordinator/moving.js',
+  // A fleet's standing: two words, three times, a request and a deletion
+  // with at most MAX_CONFIRMED admins' consent (lifecycle.js).
+  lifecycle: 'src/fleet/coordinator/lifecycle.js',
+  // The organizations a fleet mints into: at most MAX_MIRRORED_ORGS names,
+  // as the minter keeps at most that many (mint-owners.js).
+  mintOwners: 'src/fleet/coordinator/mint-owners.js',
 };
 
 /** Every `storage.put('name', …)` in the Durable Object. */

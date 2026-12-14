@@ -106,7 +106,13 @@ deploy_tenant_zone() {
 #
 #   coordinator  every fleet, *.<domain>/*, and the operator's ops.<domain>/*,
 #                named as well so a route added later under the wildcard
-#                cannot take it
+#                cannot take it. The wildcard also reaches auth.<domain>,
+#                which the coordinator answers itself, Apple's notification
+#                address included (src/fleet/coordinator/apple-notify.js).
+#                IF THE RELAY IS EVER DEPLOYED, its auth.<domain>/* route
+#                takes that host, and auth.<domain>/apple/* then needs a
+#                coordinator route of its own, more specific than the relay's,
+#                or a person who withdraws at Apple is signed out of no fleet
 #   minter       the deposit key's one public path on every fleet's address,
 #                more specific than the coordinator's wildcard, so it wins
 #   demo         demo.<domain>/*, a route and not a Custom Domain, because a

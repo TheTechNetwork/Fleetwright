@@ -156,15 +156,24 @@ test('tenant mode: a new fleet reaches its own object, never the legacy one, and
 test('an address that names no fleet reaches no object, and is told the same 404 whatever the reason', async () => {
   const { FLEET, reached } = fleets();
   const { tenants, TENANTS, asked } = await directoryOf(TENANT_MODE);
+  // A DELETED fleet is not on this list either: it is told so, 410, for good
+  // and not only in the minute its object still answers, and reaches no
+  // object. A SUSPENDED one reaches its object, which says so
+  // (test/lifecycle.test.js).
   await tenants.create('gone', 'owner@example.com');
-  await tenants.setStatus('gone', 'suspended');
+  await tenants.setStatus('gone', 'deleted');
   const env = { ...SIGNIN, ...TENANT_MODE, FLEET, TENANTS };
+  const gone = await send('gone.fltwrt.com', '/api/hosts', env, { 'cf-connecting-ip': '192.0.2.200' });
+  assert.equal(gone.status, 410);
+  assert.deepEqual(await gone.json(), { ok: false, error: { code: 'deleted' }, text: 'This fleet was deleted.' });
+  assert.equal(gone.headers.get('cache-control'), 'no-store');
   let n = 0;
   /** @type {Set<string>} */
   const bodies = new Set();
   // Not `auth.`: that is the auth host, answered without a fleet in words of
-  // its own (worker/src/auth-host.js, test/auth-host.test.js).
-  for (const host of ['nobody.fltwrt.com', 'gone.fltwrt.com', 'a.b.fltwrt.com', 'fltwrt.com', 'x.workers.dev', 'yumi.fltwrt.com:8443']) {
+  // its own (worker/src/auth-host.js, test/auth-host.test.js). Nor `gone.`,
+  // a deleted fleet, which says so above.
+  for (const host of ['nobody.fltwrt.com', 'a.b.fltwrt.com', 'fltwrt.com', 'x.workers.dev', 'yumi.fltwrt.com:8443']) {
     const res = await send(host, '/healthz', env, { 'cf-connecting-ip': `192.0.2.${++n}` });
     assert.equal(res.status, 404, host);
     assert.equal(res.headers.get('cache-control'), 'no-store', host);
@@ -172,7 +181,7 @@ test('an address that names no fleet reaches no object, and is told the same 404
   }
   assert.equal(bodies.size, 1, 'a 404 said why');
   assert.deepEqual(reached, [], 'an address that names no fleet reached an object');
-  // Only the two names that could be a fleet were looked up.
+  // Only the names that could be a fleet were looked up: the deleted one, and nobody.
   assert.equal(asked.n, 2);
 });
 
@@ -256,8 +265,14 @@ test('a fleet is made only with a name it may have, a name nobody had, and a fir
   };
   for (const [slug, code] of Object.entries(refusals)) assert.equal(/** @type {any} */ (await tenants.create(slug, 'a@example.com')).code, code, slug);
   assert.equal(/** @type {any} */ (await tenants.create('yumi', 'not an address')).code, 'bad_admin');
-  assert.equal((await tenants.create('yumi', 'y@example.com')).ok, true);
-  assert.equal(/** @type {any} */ (await tenants.create('yumi', 'y@example.com')).code, 'taken');
+  const first = await tenants.create('yumi', 'y@example.com');
+  assert.equal(first.ok, true);
+  // ASKED AGAIN for the same fleet, as the operator finishing one whose
+  // making left a step undone: the same row, no second fleet. Anybody else
+  // naming it is told it is taken.
+  const again = /** @type {any} */ (await tenants.create('yumi', 'Y@example.com'));
+  assert.deepEqual([again.ok, again.again, again.row?.id], [true, true, /** @type {any} */ (first).row.id]);
+  assert.equal(/** @type {any} */ (await tenants.create('yumi', 'z@example.com')).code, 'taken');
   // A deleted fleet's name stays taken, and the fleet stays deleted.
   assert.equal((await tenants.setStatus('yumi', 'deleted')).ok, true);
   assert.equal(/** @type {any} */ (await tenants.setStatus('yumi', 'active')).code, 'deleted');

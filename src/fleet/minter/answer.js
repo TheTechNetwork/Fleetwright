@@ -331,7 +331,10 @@ export async function changeOwners(store, fleet, { op, ask }, { legacySlug, now 
       : before.filter((o) => o !== org);
   if (after.length > MAX_FLEET_OWNERS) return refuse('too_many', `A fleet mints into at most ${MAX_FLEET_OWNERS} organizations. Remove one first.`);
   const changed = after.length !== before.length || after.some((o, i) => o !== before[i]);
-  if (changed) await store.put(key, { owners: after, at: now() });
+  // AND A FLEET'S FIRST LIST, even an empty one: the coordinator sets one
+  // when the operator makes the fleet, so this minter knows it and asks
+  // after its people's Claude sign-ins (worker/src/minter.js keepsFleet).
+  if (changed || kept === undefined || kept === null) await store.put(key, { owners: after, at: now() });
   const text = op === 'set'
     ? (after.length ? `This fleet mints into ${after.join(', ')}.` : 'This fleet mints into no organization now.')
     : op === 'add'

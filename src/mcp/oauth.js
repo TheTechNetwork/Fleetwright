@@ -122,7 +122,7 @@ export class Authorizations {
   /** @param {{ now?: () => number }} [opts] */
   constructor({ now = () => Date.now() } = {}) {
     this.now = now;
-    /** @type {Map<string, { email: string, name: string|null, clientId: string, redirectUri: string, challenge: string, expiresAt: number }>} */
+    /** @type {Map<string, { email: string, name: string|null, appleSub?: string|null, clientId: string, redirectUri: string, challenge: string, expiresAt: number }>} */
     this.codes = new Map();
     /** @type {Map<string, { redirectUris: string[], name: string, usedAt?: number|null }>} */
     this.clients = new Map();
@@ -205,10 +205,10 @@ export class Authorizations {
   /**
    * Start an authorization: the person has signed in and been allowed.
    *
-   * @param {{ email: string, name?: string|null, clientId: string, redirectUri: string, challenge: string }} spec
+   * @param {{ email: string, name?: string|null, appleSub?: string|null, clientId: string, redirectUri: string, challenge: string }} spec
    * @returns {{ ok: true, code: string } | { ok: false, error: string }}
    */
-  issueCode({ email, name = null, clientId, redirectUri, challenge }) {
+  issueCode({ email, name = null, appleSub = null, clientId, redirectUri, challenge }) {
     const client = this.clients.get(clientId);
     // THE REDIRECT IS CHECKED AGAINST WHAT WAS REGISTERED, not merely for
     // being a URL. Without this, anybody who knows a client_id can send the
@@ -218,7 +218,7 @@ export class Authorizations {
     // Somebody signed in for this client: it is in use, and register() keeps it.
     client.usedAt = this.now();
     const code = randomHex(24);
-    this.codes.set(code, { email, name, clientId, redirectUri, challenge, expiresAt: this.now() + CODE_TTL_MS });
+    this.codes.set(code, { email, name, ...(appleSub ? { appleSub } : {}), clientId, redirectUri, challenge, expiresAt: this.now() + CODE_TTL_MS });
     return { ok: true, code };
   }
 
@@ -229,7 +229,7 @@ export class Authorizations {
    * survives a failed exchange is one somebody can retry.
    *
    * @param {{ code: string, clientId: string, redirectUri: string, verifier: string }} spec
-   * @returns {Promise<{ ok: true, email: string, name: string|null } | { ok: false, error: string }>}
+   * @returns {Promise<{ ok: true, email: string, name: string|null, appleSub: string|null } | { ok: false, error: string }>}
    */
   async redeem({ code, clientId, redirectUri, verifier }) {
     const entry = this.codes.get(code);
@@ -245,7 +245,7 @@ export class Authorizations {
     // leaks how much of a guess was right.
     const expected = await s256(verifier);
     if (!constantTimeEqual(expected, entry.challenge)) return { ok: false, error: 'invalid_grant' };
-    return { ok: true, email: entry.email, name: entry.name };
+    return { ok: true, email: entry.email, name: entry.name, appleSub: entry.appleSub ?? null };
   }
 
   /** Is this a client we have seen register? @param {string} clientId */

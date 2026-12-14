@@ -37,7 +37,10 @@ const EXPORTED = {
   // design: a host's private key never leaves it.
   hostIds: true,
   // Who holds a device credential, and who is admin. The hash each was
-  // issued against is the credential, and stays behind.
+  // issued against is the credential, and stays behind. The Apple user id a
+  // credential was bought with goes along, so a fleet restored from this
+  // still finds the person when Apple says they withdrew (core.js
+  // withdrawnAtApple).
   clients: (rows) => (Array.isArray(rows) ? rows.map(({ secretHash, ...client }) => client) : rows),
   firstAdminUsed: true,
   runnerRepos: true,
@@ -73,6 +76,12 @@ const EXPORTED = {
   // How many things the operator has done to this fleet; each is a row of its
   // own under `opaudit:`, exported for the admins to keep (CONTRACT-T §4.4).
   opauditSeq: true,
+  // Suspended or not, a deletion asked for or scheduled and who confirmed it,
+  // and when the operator made the fleet (lifecycle.js): times and addresses.
+  lifecycle: true,
+  // The GitHub organizations the fleet mints into, who added each and when
+  // (mint-owners.js): names, never the token that proved it, which is not kept.
+  mintOwners: true,
 };
 
 /** Row kinds kept one key each, under a prefix. */

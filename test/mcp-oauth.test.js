@@ -88,13 +88,14 @@ test('a code is bound to the client, the redirect and the verifier', async () =>
   const verifier = 'a'.repeat(64);
   const challenge = await s256(verifier);
 
-  const issued = auth.issueCode({ email: 'eli@example.com', clientId, redirectUri: 'http://127.0.0.1:9000/cb', challenge });
+  const issued = auth.issueCode({ email: 'eli@example.com', appleSub: '001234.eli', clientId, redirectUri: 'http://127.0.0.1:9000/cb', challenge });
   assert.equal(issued.ok, true);
 
-  // The happy path.
+  // The happy path, carrying the Apple user id the credential will keep, so
+  // a withdrawal at Apple finds an MCP client's credential too.
   const good = await auth.redeem({ code: issued.code, clientId, redirectUri: 'http://127.0.0.1:9000/cb', verifier });
   assert.equal(good.ok, true);
-  assert.equal(good.email, 'eli@example.com');
+  assert.deepEqual([good.email, /** @type {any} */ (good).appleSub], ['eli@example.com', '001234.eli']);
 });
 
 test('a code cannot be spent twice', async () => {

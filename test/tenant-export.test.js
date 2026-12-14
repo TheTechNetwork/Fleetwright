@@ -21,6 +21,7 @@ const MAY_CONTAIN = [
   'tenant:self', 'hostIds', 'clients', 'firstAdminUsed', 'runnerRepos', 'linkedRepos', 'runnerStarts', 'routing',
   'spawning', 'budgetSettings', 'approvalSeq', 'taskSeq', 'custodyAt', 'vmStandby', 'pushLimits', 'xoWatchdogs',
   'removals', 'delegations', 'decide', 'invites', 'mcpClients', 'events', 'settings', 'recoveryAdmin', 'opauditSeq',
+  'lifecycle', 'mintOwners',
 ];
 /** And the prefixes of the kinds kept one row a key: members, tasks, spend, approvals, custodians, what the operator did. */
 const MAY_CONTAIN_PREFIXED = /^(members:|tasks:|spend:|approvals:|custody:|opaudit:)/;

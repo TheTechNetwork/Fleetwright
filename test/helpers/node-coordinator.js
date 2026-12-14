@@ -959,8 +959,8 @@ export class Coordinator {
       if (!audiences.length) return json(res, 503, { ok: false, text: 'no audience configured' });
       try {
         const note = await verifyAppleNotification(String(body?.payload || ''), { audiences });
-        if (isWithdrawal(note.type) && note.email) {
-          const r = this.core.revokePerson(note.email, `withdrew consent at Apple (${note.type})`);
+        if (isWithdrawal(note.type) && (note.sub || note.email)) {
+          const r = this.core.withdrawnAtApple(note, note.type);
           if (r.revoked) this.saveState();
           for (const hostId of r.hosts) this.connections.get(hostId)?.close(1008, 'revoked');
         }
@@ -1222,6 +1222,21 @@ export class Coordinator {
     if (p === '/api/moving' && req.method === 'GET') {
       if (!isAdmin) return json(res, 403, { ok: false, error: { code: 'not_admin' }, text: "What still uses this fleet's old address is for its admins to see." });
       return json(res, 200, { ok: true, moved: false });
+    }
+
+    // A fleet's deletion and the GitHub organizations it mints into belong to
+    // a fleet of its own on a coordinator that holds several (fleet-do.js,
+    // lifecycle.js, mint-owners.js). One fleet here, which has no operator
+    // and whose list is the setting: the Worker's single-mode answers.
+    if (p === '/api/tenant/deletion' && req.method === 'GET') return json(res, 200, { ok: true, applies: false });
+    if ((p === '/api/tenant/deletion' || p === '/api/tenant/delete-request') && (req.method === 'POST' || req.method === 'DELETE')) {
+      if (!isAdmin) return json(res, 403, { ok: false, error: { code: 'not_admin' }, text: 'Deleting this fleet is for its admins to ask for, confirm or cancel.' });
+      return json(res, 409, { ok: false, error: { code: 'no_operator' }, text: 'This fleet runs on a coordinator of its own, so it has no operator.' });
+    }
+    if ((p === '/api/github/orgs' && (req.method === 'GET' || req.method === 'POST')) || (p.startsWith('/api/github/orgs/') && req.method === 'DELETE')) {
+      if (!isAdmin) return json(res, 403, { ok: false, error: { code: 'not_admin' }, text: 'The organizations this fleet mints into are for its admins to change.' });
+      if (req.method === 'GET') return json(res, 200, { ok: true, applies: false });
+      return json(res, 409, { ok: false, error: { code: 'legacy_fleet' }, text: 'This fleet’s organizations are FLEETWRIGHT_GITHUB_MINT_OWNERS, set where the coordinator is deployed, and a deploy is what changes them.' });
     }
 
     // Finishing a provider sign-in, for the person who started it: the

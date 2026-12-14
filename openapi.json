@@ -2293,6 +2293,179 @@
         }
       }
     },
+    "/api/tenant/deletion": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Whether this fleet is to be deleted, and when",
+        "description": "Any member. On a coordinator that holds several fleets, for a fleet of its own: `applies: true`, whether an admin asked the operator to delete it (`requested: { at, by }`) and a deletion the operator scheduled (`deleting: { at, purgeAt, by, confirmedBy }`), seven days after it was scheduled unless an admin cancels. The fleet works as before until `purgeAt`. On a coordinator with one fleet, and for the legacy fleet: `{ ok: true, applies: false }` (docs/tenancy.md, \"A fleet's life\").",
+        "responses": {
+          "200": {
+            "description": "`{ ok, applies, requested, deleting }`, or `{ ok, applies: false }`"
+          },
+          "401": {
+            "description": "no credential"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Confirm a scheduled deletion",
+        "description": "A fleet admin, `{ confirm: true }`. Records the admin's consent, which the operator's list shows; the date does not move, and any admin may still cancel. 409 `not_scheduled` when nothing is scheduled, `no_operator` on a coordinator with one fleet, `legacy_fleet` for the legacy fleet.",
+        "responses": {
+          "200": {
+            "description": "the deletion, with this admin among `confirmedBy`"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "nothing scheduled, or no operator"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Cancel a scheduled deletion",
+        "description": "Any fleet admin, at any time until it happens. The other admins are told, and the operator's list shows it. `cancelled: false` when nothing was scheduled.",
+        "responses": {
+          "200": {
+            "description": "`{ ok, cancelled }`"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "no operator"
+          }
+        }
+      }
+    },
+    "/api/tenant/delete-request": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Ask the operator to delete this fleet",
+        "description": "A fleet admin. Records a request the operator's list shows. The operator may then schedule the deletion, seven days ahead, and every admin is told each day until then. 409 `no_operator` on a coordinator with one fleet, `legacy_fleet` for the legacy fleet.",
+        "responses": {
+          "200": {
+            "description": "`{ ok, applies, requested, deleting }`"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "no operator, or the legacy fleet"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Withdraw a request to delete this fleet",
+        "description": "A fleet admin.",
+        "responses": {
+          "200": {
+            "description": "`{ ok, applies, requested: null, deleting }`"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "no operator, or the legacy fleet"
+          }
+        }
+      }
+    },
+    "/api/github/orgs": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "The GitHub organizations this fleet's runners may be minted tokens for",
+        "description": "A fleet admin. For a fleet of its own on a coordinator that holds several: `{ ok, applies: true, orgs: [{ org, addedBy, addedAt }] }`. On a coordinator with one fleet, and for the legacy fleet, the list is `FLEETWRIGHT_GITHUB_MINT_OWNERS`, set where the coordinator is deployed: `{ ok, applies: false }`.",
+        "responses": {
+          "200": {
+            "description": "the list, or `applies: false`"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Add an organization, proven to the minter by a GitHub sign-in made now",
+        "description": "A fleet admin, `{ sealed }`: the phone's proof, sealed to the minting Worker's deposit key under `fleetwright-org-proof/v1` (`GET /.well-known/fleetwright-minter`), holding `{ v: 1, org, code, verifier, redirectUri, fleet, at }`: the code GitHub's sign-in page handed back moments ago, the PKCE verifier the phone made for it, the callback it went to (the client id and callback from `GET /api/github/device`), this fleet's id and when it was sealed. The coordinator cannot open it and relays it to the minter, which exchanges the code, asks GitHub with that admin's own token whether they are an owner of `org` (`role: admin`, `state: active`) and whether the shared GitHub App is installed on it, revokes the token, and adds the organization to this fleet's list itself. The coordinator hears back only the organization and the GitHub login. Refusals: 400 `stale_signin` (\"Sign in with GitHub again to add an organization.\"), 400 `unsealed`, 403 `wrong_fleet` (sealed for another fleet), 403 `not_owner`, 403 `members_permission` (GitHub would not say: the App has no Members permission there yet), 409 `app_not_installed`, 409 `legacy_fleet`, 400 `bad_org`, 502 `github_unreachable`. Each add and refusal is in the fleet's events.",
+        "responses": {
+          "200": {
+            "description": "`{ ok, applies, orgs, text }`"
+          },
+          "400": {
+            "description": "no fresh sign-in, a proof that does not open, or not an organization's name"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin, not an owner of the organization, GitHub not saying, or a proof made for another fleet"
+          },
+          "409": {
+            "description": "the App is not installed there, or the list is the setting"
+          }
+        }
+      }
+    },
+    "/api/github/orgs/{org}": {
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Stop minting tokens for an organization",
+        "description": "Any fleet admin, with no sign-in: removing takes away. 409 `legacy_fleet` where the list is the setting.",
+        "responses": {
+          "200": {
+            "description": "`{ ok, applies, orgs, changed, text }`"
+          },
+          "400": {
+            "description": "not an organization's name"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "the list is the setting"
+          }
+        }
+      }
+    },
     "/api/clients": {
       "get": {
         "tags": [
@@ -2993,7 +3166,7 @@
         ],
         "security": [],
         "summary": "Apple's server-to-server notification",
-        "description": "Apple POSTs a signed JWT here when a user changes mail forwarding, REVOKES this app from their Apple ID settings, or deletes their Apple Account. The last two mean a person has withdrawn consent, and every credential issued to that address is revoked \u2014 along with the push registrations that went with them.\n\nPublic by necessity: Apple holds no credential of ours, so the signature on the JWT is the entire authentication. Anyone may POST here; only a message signed by Apple, for this app's audience, does anything.\n\nAnswers 200 to anything it can verify, including notifications it deliberately ignores, because Apple retries on failure and there is nothing to gain from making it retry a message we understood.",
+        "description": "Apple POSTs a signed JWT here when a user changes mail forwarding, REVOKES this app from their Apple ID settings, or deletes their Apple Account. The last two mean a person has withdrawn consent, and every credential that person signed in with is revoked, found by the Apple user id their sign-in with Apple kept, since a withdrawal carries that and no address \u2014 along with the push registrations that went with them. A person who has not signed in with Apple since ids were kept is not found.\n\nPublic by necessity: Apple holds no credential of ours, so the signature on the JWT is the entire authentication. Anyone may POST here; only a message signed by Apple, for this app's audience, does anything.\n\nAnswers 200 to anything it can verify, including notifications it deliberately ignores, because Apple retries on failure and there is nothing to gain from making it retry a message we understood.\n\nOn a coordinator that holds several fleets, Apple's one endpoint for the App ID is `https://auth.<domain>/apple/notifications`: it verifies once and tells every fleet that is not deleted to revoke the address, and asks a fleet up to three times; one that still did not take it is named in the log, and the answer is 502. Apple documents no retry for these notifications, so none is counted on. Each fleet's own address still answers for that fleet alone.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3019,6 +3192,9 @@
           },
           "401": {
             "description": "the notification did not verify"
+          },
+          "502": {
+            "description": "on the auth host: a fleet did not take the withdrawal after three tries, and the person is still signed in there"
           },
           "503": {
             "description": "this coordinator has no audience configured, so it cannot check one"

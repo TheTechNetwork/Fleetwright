@@ -18,8 +18,8 @@
 //
 // NO ROUTE REACHES THIS OBJECT. The Worker never forwards a request here; it
 // asks over the stub, on paths that exist only between the two. Making a fleet
-// is the operator's, from a control plane that is not built yet (Round D);
-// until then `create` is called by tests. The operator's list of fleets
+// is the operator's, from `ops.<domain>` (worker/src/ops.js, POST
+// /ops/tenants), which asks `create` here. The operator's list of fleets
 // (worker/src/ops.js) is read from here, and only from here: counts and
 // times each fleet's object reports, never anything from inside a fleet.
 // And the decision model's spend for every fleet together is summed here, so
@@ -58,12 +58,50 @@ const DECIDE = 'decide';
  * token itself would have expired (spendOperatorToken).
  */
 const OPSPENT = 'opspent';
+/** The Apple notifications already acted on, by the hash of their `jti` (apple-notify.js). */
+const APPLESPENT = 'appleSpent';
 
 /** 'YYYY-MM-DD' in UTC, the day Cloudflare's free allowance resets on. */
 const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 10);
 
 /** A count a fleet reports, or null for anything that is not one. @param {unknown} n */
 const count = (n) => (Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0 ? /** @type {number} */ (n) : null);
+
+/** The most addresses, or organizations, one fleet's report is kept with. */
+const MAX_REPORTED = 64;
+
+/** Addresses a fleet reports, lower case, at most MAX_REPORTED. @param {unknown} list */
+const addresses = (list) => (Array.isArray(list) ? list : [])
+  .map((e) => String(e ?? '').trim().toLowerCase())
+  .filter((e) => /^[^@\s]{1,64}@[^@\s]{1,255}$/.test(e))
+  .slice(0, MAX_REPORTED);
+
+/**
+ * What a fleet says of its standing, for the operator's list (CONTRACT-T
+ * §4.1, decisions 3 and 4): a deletion scheduled and the admins who confirmed
+ * it, an admin asking for one, and the GitHub organizations it mints into.
+ * Each checked as if a stranger wrote it; anything else is dropped.
+ *
+ * @param {any} seen
+ */
+function standing(seen) {
+  const purgeAt = count(seen?.deleting?.purgeAt);
+  const asked = count(seen?.deletionRequested?.at);
+  return {
+    deleting: purgeAt ? { purgeAt, confirmedBy: addresses(seen.deleting.confirmedBy) } : null,
+    deletionRequested: asked ? { at: asked } : null,
+    // A DELETED FLEET THE MINTER HAS NOT FORGOTTEN: how many times it
+    // refused, since when, and when it is asked again (fleet-do.js
+    // #finishPurge). `false` once its tombstone said the minter confirmed;
+    // null where nothing was said, which is every other fleet and a deleted
+    // one whose tombstone has not reported yet: not known, never "done".
+    minterOwed: seen?.minterOwed === false ? false
+      : count(seen?.minterOwed?.since) ? { tries: count(seen.minterOwed.tries) ?? 0, since: count(seen.minterOwed.since), next: count(seen.minterOwed.next) } : null,
+    owners: Array.isArray(seen?.owners)
+      ? seen.owners.map(String).filter((/** @type {string} */ o) => /^[a-z0-9](?:-?[a-z0-9]){0,38}$/.test(o)).slice(0, MAX_REPORTED)
+      : null,
+  };
+}
 
 export class Tenants {
   /**
@@ -115,7 +153,7 @@ export class Tenants {
    * (CONTRACT-T §3.9, §6).
    *
    * @param {string} slug @param {string} firstAdmin
-   * @returns {Promise<{ ok: true, row: TenantRow } | { ok: false, code: string, text: string }>}
+   * @returns {Promise<{ ok: true, row: TenantRow, again?: boolean } | { ok: false, code: string, text: string }>}
    */
   async create(slug, firstAdmin) {
     const mode = tenantMode(this.env);
@@ -126,7 +164,19 @@ export class Tenants {
     if (!/^[^@\s]+@[^@\s]+$/.test(admin)) return { ok: false, code: 'bad_admin', text: 'Name the first admin by the address they will sign in with.' };
     // A slug once used is never reused, deleted or not: a box or a phone
     // that still knows the old fleet's address must not reach a new one.
-    if (await this.get(slug)) return { ok: false, code: 'taken', text: `"${slug}" is taken.` };
+    // EXCEPT BY ASKING AGAIN FOR THE SAME FLEET: the same name, the same
+    // first admin, still active. That is the operator finishing a fleet whose
+    // making left a step undone (fleet-do.js #opsInit), and it changes no row.
+    const had = /** @type {TenantRow|null} */ (await this.get(slug));
+    if (had) {
+      if (had.status === 'active' && had.firstAdmin === admin) return { ok: true, row: had, again: true };
+      // THE SAME FLEET, SUSPENDED: not somebody else's name, but this one,
+      // which is finished once it is resumed.
+      if (had.status === 'suspended' && had.firstAdmin === admin) {
+        return { ok: false, code: 'suspended', text: `"${slug}" is this fleet, and it is suspended. Lift the suspension first, then make it again to finish it.` };
+      }
+      return { ok: false, code: 'taken', text: `"${slug}" is taken.` };
+    }
     const id = newFleetId();
     /** @type {TenantRow} */
     const row = {
@@ -164,7 +214,13 @@ export class Tenants {
    * its first admin) and nothing from inside the fleet: what is not here is
    * what the operator may not know without the fleet's say.
    *
-   * @returns {Promise<Array<{ slug: string, status: string, createdAt: number, lastActivity: number|null, hosts: number|null, devices: number|null }>>}
+   * And what each fleet said of its standing (`standing`): a deletion
+   * scheduled and who confirmed it, an admin asking for one, and the GitHub
+   * organizations it mints into, which the operator may see and not set.
+   * Null for each until the fleet has said, which is unknown and never none.
+   *
+   * @returns {Promise<Array<{ slug: string, status: string, createdAt: number, lastActivity: number|null, hosts: number|null, devices: number|null,
+   *   deleting: { purgeAt: number, confirmedBy: string[] }|null, deletionRequested: { at: number }|null, owners: string[]|null }>>}
    */
   async list() {
     const rows = /** @type {Map<string, TenantRow>} */ (await this.state.storage.list({ prefix: ROW }));
@@ -182,20 +238,25 @@ export class Tenants {
         lastActivity: count(s?.at),
         hosts: count(s?.hosts),
         devices: count(s?.devices),
+        ...standing(s),
       });
     }
     return out.sort((a, b) => a.slug.localeCompare(b.slug));
   }
 
   /**
-   * A fleet's object saying how many machines and phones it has. Only counts
-   * are kept, whatever else arrives; a slug with no row is nobody's.
+   * A fleet's object saying how many machines and phones it has, and its
+   * standing (`standing`). Only those are kept, whatever else arrives; a slug
+   * with no row is nobody's.
    *
    * @param {string} slug @param {{ hosts?: unknown, devices?: unknown }} seen
    */
   async seen(slug, seen) {
     if (!(await this.get(slug))) return { ok: false, code: 'unknown', text: `There is no fleet "${slug}".` };
-    await this.state.storage.put(SEEN + slug, { at: Date.now(), hosts: count(seen?.hosts), devices: count(seen?.devices) });
+    // A TOMBSTONE'S REPORT is not activity: the time it was last heard from
+    // stays the time it last answered anybody.
+    const at = /** @type {any} */ (seen)?.tomb === true ? count((/** @type {any} */ (await this.state.storage.get(SEEN + slug)))?.at) : Date.now();
+    await this.state.storage.put(SEEN + slug, { at, hosts: count(seen?.hosts), devices: count(seen?.devices), ...standing(seen) });
     return { ok: true };
   }
 
@@ -256,6 +317,30 @@ export class Tenants {
   }
 
   /**
+   * AN APPLE NOTIFICATION ONCE (apple-notify.js): whether its `jti` was acted
+   * on already, and, with `spend`, written down as acted on until it is too
+   * old to verify. Spent only once every fleet took it, so a notification a
+   * fleet did not take can be acted on when it comes again. Bounded as the
+   * operator's spent tokens are (spent-tokens.js): at most 5,000 hashes, each
+   * 64 hex characters and a time, about 450 KB in one value. This object is
+   * SQLite-backed (`new_sqlite_classes = ["Tenants"]` in both Wrangler
+   * files), where a key and its value may together reach 2 MB; on the
+   * key-value backend, 128 KiB, it would not fit.
+   *
+   * @param {unknown} hash @param {unknown} expiresAt @param {unknown} spend
+   * @returns {Promise<{ ok: true, seen: boolean } | { ok: false, code: string, text: string }>}
+   */
+  async appleNotice(hash, expiresAt, spend) {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return { ok: false, code: 'bad_params', text: 'A notification is spent by its hash.' };
+    const table = new SpentTokens();
+    table.restore(/** @type {any} */ (await this.state.storage.get(APPLESPENT)) ?? []);
+    if (spend !== true) return { ok: true, seen: table.has(hash) };
+    const first = table.spendDigest(hash, Number(expiresAt));
+    if (first) await this.state.storage.put(APPLESPENT, table.serialise());
+    return { ok: true, seen: !first };
+  }
+
+  /**
    * The calls, over the stub. Never reached from outside: no route in the
    * Worker forwards here.
    *
@@ -273,6 +358,7 @@ export class Tenants {
               : pathname === '/seen' ? await this.seen(String(ask.slug), ask)
                 : pathname === '/decide' ? await this.decide(ask.neurons, ask.day)
                   : pathname === '/spend' ? await this.spendOperatorToken(ask.hash, ask.expiresAt)
+                    : pathname === '/apple' ? await this.appleNotice(ask.hash, ask.expiresAt, ask.spend)
                     : null;
     if (!answer) return new Response('{"ok":false}', { status: 404, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } });
@@ -291,7 +377,7 @@ export function directory(env) {
 /**
  * Ask the directory something, over its stub.
  *
- * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'} what @param {Record<string, unknown>} ask
+ * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'|'apple'} what @param {Record<string, unknown>} ask
  */
 export async function askDirectory(env, what, ask) {
   const res = await directory(env).fetch(`https://directory.internal/${what}`, {

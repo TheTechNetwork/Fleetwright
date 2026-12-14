@@ -113,6 +113,13 @@ function timingSafeEqual(a, b) {
  * @property {number|null} lastSeenAt
  * @property {number|null} revokedAt
  * @property {string} [email]     the verified address this was issued to
+ * @property {string} [appleSub]  the Apple user id it was signed in with,
+ *                                which is all Apple names a person by when they
+ *                                withdraw (identity.js appleSubOf). Not in
+ *                                list(), so no device list shows it; it is in
+ *                                the admin-only export (tenant-export.js), on
+ *                                purpose, so a fleet restored from one still
+ *                                finds a person who withdraws
  * @property {boolean} [admin]    may this credential remove machines and other
  *                                people's devices
  */
@@ -135,11 +142,11 @@ export class ClientRegistry {
    * can be made to.
    *
    * @param {string} name
-   * @param {{ admin?: boolean, email?: string|null }} [opts]  `email`: whose it is, counted against MAX_LIVE_PER_EMAIL
+   * @param {{ admin?: boolean, email?: string|null, appleSub?: string|null }} [opts]  `email`: whose it is, counted against MAX_LIVE_PER_EMAIL
    * @returns {Promise<{ ok: true, client: Client, token: string }
    *   | { ok: false, code: string, error: string }>}
    */
-  async issue(name, { admin = false, email = null } = {}) {
+  async issue(name, { admin = false, email = null, appleSub = null } = {}) {
     // Swept on the way in, which is the only moment this store grows. A timer
     // would be a second thing to get wrong on two coordinators.
     this.#sweep();
@@ -175,6 +182,7 @@ export class ClientRegistry {
       revokedAt: null,
       admin,
       ...(who ? { email: who } : {}),
+      ...(appleSub ? { appleSub: String(appleSub) } : {}),
     };
     this.clients.set(id, client);
     return { ok: true, client, token: `${this.prefix}_${id}_${secret}` };
@@ -288,7 +296,7 @@ export class ClientRegistry {
   /** Without secrets, obviously — this is what an app renders. */
   list() {
     return [...this.clients.values()]
-      .map(({ secretHash, ...rest }) => rest)
+      .map(({ secretHash, appleSub, ...rest }) => rest)
       .sort((a, b) => b.createdAt - a.createdAt);
   }
 
@@ -302,6 +310,22 @@ export class ClientRegistry {
 
     for (const c of clients || []) if (c?.id) this.clients.set(c.id, c);
     this.#sweep();
+  }
+
+  /**
+   * Whose credentials were bought with this Apple user id, revoked ones
+   * included: the addresses to sign out when Apple says that person
+   * withdrew. A revoked row is kept thirty days, so a person signed out on
+   * every device is still found for that long.
+   *
+   * @param {string} sub @returns {string[]}
+   */
+  emailsForAppleSub(sub) {
+    const wanted = String(sub || '');
+    if (!wanted) return [];
+    const out = new Set();
+    for (const c of this.clients.values()) if (c.appleSub === wanted && c.email) out.add(String(c.email).toLowerCase());
+    return [...out];
   }
 
   /** For persistence. Includes the hashes, which is what makes them worth hashing. */

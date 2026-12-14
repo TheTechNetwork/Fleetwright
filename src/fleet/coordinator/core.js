@@ -3282,7 +3282,9 @@ export class CoordinatorCore {
    * client token, so revoking a phone is a local act and no request needs the
    * identity provider to be reachable.
    *
-   * @param {{ email: string, name?: string|null }} who
+   * @param {{ email: string, name?: string|null, appleSub?: string|null }} who
+   *   `appleSub`, from a sign-in Apple signed, is kept on the credential so a
+   *   withdrawal at Apple, which names the person by it alone, finds them
    * @param {string} [deviceName]
    */
   async issueClient(who, deviceName) {
@@ -3343,7 +3345,7 @@ export class CoordinatorCore {
     const rescue = this.recoveryAdmin !== null && email === this.recoveryAdmin;
     const restored = rescue && !already && !founding && this.clients.everHadAdmin();
     const admin = already || founding || recovering || restored;
-    const issued = await this.clients.issue(`${label} (${who.email})`, { admin, email: who.email });
+    const issued = await this.clients.issue(`${label} (${who.email})`, { admin, email: who.email, appleSub: who.appleSub ?? null });
     // A FULL STORE REFUSES THE SIGN-IN RATHER THAN HALF-COMPLETING IT. The
     // caller already spent their ID token to get here, so this is the one
     // place the refusal has to be legible: minting a credential the save
@@ -3714,12 +3716,43 @@ export class CoordinatorCore {
   }
 
   /**
+   * A person who withdrew consent at Apple, or deleted their Apple account:
+   * everybody whose credentials that Apple user id bought, signed out
+   * (revokePerson). `matched` is how many addresses that was, which is none
+   * for a person this fleet has never seen sign in with Apple.
+   *
+   * @param {{ sub?: string|null, email?: string|null }} who @param {string} type
+   * @returns {{ matched: number, revoked: number, devices: number, hosts: string[] }}
+   */
+  withdrawnAtApple({ sub = null, email = null }, type) {
+    // BY APPLE'S USER ID FIRST: a withdrawal carries `sub` and no email
+    // (Apple, "Processing changes for Sign in with Apple accounts"), and the
+    // credentials a person bought by signing in with Apple remember it. The
+    // address only where Apple sent one and no credential here has the id,
+    // which is a person who signed in before ids were kept.
+    const emails = sub ? this.clients.emailsForAppleSub(sub) : [];
+    if (!emails.length && email) emails.push(String(email).toLowerCase());
+    let revoked = 0;
+    let devices = 0;
+    /** @type {string[]} */
+    const hosts = [];
+    for (const address of emails) {
+      const r = this.revokePerson(address, `withdrew consent at Apple (${type})`);
+      revoked += r.revoked;
+      devices += r.devices;
+      hosts.push(...r.hosts);
+    }
+    return { matched: emails.length, revoked, devices, hosts };
+  }
+
+  /**
    * Revoke everything belonging to one person.
    *
    * For when the person themselves withdraws consent — revoking this app from
    * their Apple ID settings, or deleting their Apple Account. An admin removing
    * a lost phone revokes one credential; this revokes all of them, because the
-   * subject is the person rather than the device.
+   * subject is the person rather than the device: every credential of the
+   * address, whichever provider's sign-in bought it.
    *
    * @param {string} email
    * @param {string} why
