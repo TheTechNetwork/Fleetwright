@@ -28,7 +28,8 @@ import { Sidecar } from '../src/fleet/host/sidecar.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
 import { XoPools } from '../src/fleet/host/xo-pools.js';
 import { VM_IMAGE } from '../src/fleet/host/vm-image.js';
-import { enrolVmOnce, vmLogin, forgetJoin } from '../src/fleet/host/vm-join.js';
+import { enrolVmOnce, keepEnrolling, vmLogin, forgetJoin } from '../src/fleet/host/vm-join.js';
+import { readAssignedName } from '../src/fleet/host/identity.js';
 import { HttpAdapter } from '../src/adapters/http.js';
 import { ensureApiToken } from '../src/core/api-token.js';
 import { runnerTokenFile } from '../src/core/runner-login.js';
@@ -270,18 +271,81 @@ test('a machine whose enrolment never reached the coordinator keeps its ticket w
 // put its owner's Claude login in the file, which the hub is handed as it
 // is. When the ticket in the same file was never spent, the file is kept for
 // it, and the login is taken out: in plain text beside a ticket it is a
-// second secret for no reason, and the hub has it now.
+// second secret for no reason, and the hub has it now, which the file says.
 test('a join file kept for a ticket nobody spent loses the Claude login an older box put in it, and one whose ticket was spent goes', (t) => {
   const unspent = onTheMachine(t, { v: 1, coordinator: 'https://fleet.test', ticket: TICKET, owner: ELI, claude: CLAUDE, minutes: 60 });
   assert.equal(forgetJoin(unspent.file), false);
   assert.ok(!readFileSync(unspent.file, 'utf8').includes(CLAUDE), 'the login is still on the disk');
-  assert.deepEqual(JSON.parse(readFileSync(unspent.file, 'utf8')), { v: 1, coordinator: 'https://fleet.test', ticket: TICKET, owner: ELI, minutes: 60 });
+  assert.deepEqual(JSON.parse(readFileSync(unspent.file, 'utf8')), { v: 1, coordinator: 'https://fleet.test', ticket: TICKET, owner: ELI, minutes: 60, handed: true });
   assert.equal(statSync(unspent.file).mode & 0o777, 0o600, 'rewritten readable by others');
   assert.equal(existsSync(`${unspent.file}.new`), false);
 
   const spent = onTheMachine(t, { v: 1, coordinator: 'https://fleet.test', ticket: null, owner: ELI, claude: CLAUDE, minutes: 60 });
   assert.equal(forgetJoin(spent.file), true);
   assert.equal(existsSync(spent.file), false);
+});
+
+// AND THE LOGIN STAYS THE HUB'S ACROSS A RESTART. The file kept for its
+// ticket has no login in it any more, so a restart that again got no answer
+// to its ticket used to find none, ask a box too old to hand one over, and
+// tell the hub "none", which deleted the one it held.
+test('a machine restarted with its ticket still unspent keeps the login an older box’s file handed its hub', async (t) => {
+  const { file, hostKeyFile } = onTheMachine(t, { v: 1, coordinator: 'https://fleet.test', ticket: TICKET, owner: ELI, claude: CLAUDE, minutes: 60 });
+  const key = await generateKeyPair();
+  const unanswered = { file, origin: 'https://fleet.test', hostKeyFile, publicJwk: key.publicJwk, fetchImpl: /** @type {any} */ (async () => { throw new TypeError('fetch failed'); }) };
+  const { hub, handed } = await machineHub(t, 'vm-111111111111');
+
+  await assert.rejects(enrolVmOnce(unanswered), /fetch failed/);
+  await machineSidecar(t, { hub, name: 'vm-111111111111', file, link: { open: false } });
+  assert.equal(handed().token, CLAUDE);
+  assert.ok(!readFileSync(file, 'utf8').includes(CLAUDE));
+
+  // RESTARTED, and its ticket again gets no answer.
+  await assert.rejects(enrolVmOnce(unanswered), /fetch failed/);
+  /** @type {any[]} */
+  const wire = [];
+  await machineSidecar(t, { hub, name: 'vm-111111111111', file, link: { open: true }, wire, mintTimeoutMs: 40 });
+  assert.equal(handed().token, CLAUDE, 'the restart lost the login the hub held');
+  assert.equal(wire.filter((f) => f?.kind === 'claude-login').length, 0, 'it asked for a login the hub holds');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).ticket, TICKET, 'the ticket went with nothing having spent it');
+});
+
+// THE TICKET TRIED AGAIN, while nothing has answered it. Tried once as the
+// sidecar started and never again, a machine whose request got no answer
+// sat unenrolled until a restart that nothing gives a machine, and its
+// socket never opened to ask for its login either.
+test('a machine whose ticket got no answer tries it again, less often each time, until an answer: a name, or a refusal that spends it', async (t) => {
+  const { file, hostKeyFile } = onTheMachine(t, { v: 1, coordinator: 'https://fleet.test', ticket: TICKET, owner: ELI, minutes: 60 });
+  const key = await generateKeyPair();
+  /** @type {number[]} */
+  const waits = [];
+  const sleep = async (/** @type {number} */ ms) => { waits.push(ms); };
+  let tries = 0;
+  const name = await keepEnrolling({
+    file, origin: 'https://fleet.test', hostKeyFile, publicJwk: key.publicJwk, sleep,
+    fetchImpl: /** @type {any} */ (async () => {
+      tries += 1;
+      if (tries < 3) throw new TypeError('fetch failed');
+      return new Response(JSON.stringify({ ok: true, hostId: 'vm-111111111111' }), { status: 200 });
+    }),
+  });
+  assert.equal(name, 'vm-111111111111');
+  assert.deepEqual(waits, [5_000, 10_000, 20_000]);
+  assert.equal(readAssignedName(hostKeyFile), 'vm-111111111111', 'enrolled, and not recorded under the name it was given');
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).ticket, null);
+  // NOTHING LEFT TO TRY: the ticket is spent, and it neither waits nor asks.
+  assert.equal(await keepEnrolling({ file, origin: 'https://fleet.test', hostKeyFile, publicJwk: key.publicJwk, sleep, fetchImpl: /** @type {any} */ (async () => assert.fail('asked again')) }), null);
+  assert.equal(waits.length, 3);
+
+  // A REFUSAL IS AN ANSWER, and spends the ticket: it stops there.
+  const refused = onTheMachine(t, { v: 1, coordinator: 'https://fleet.test', ticket: TICKET, owner: ELI, minutes: 60 });
+  let asked = 0;
+  assert.equal(await keepEnrolling({
+    file: refused.file, origin: 'https://fleet.test', hostKeyFile: refused.hostKeyFile, publicJwk: key.publicJwk, sleep: async () => {},
+    fetchImpl: /** @type {any} */ (async () => { asked += 1; return new Response(JSON.stringify({ ok: false, text: 'spent' }), { status: 403 }); }),
+  }), null);
+  assert.equal(asked, 1);
+  assert.equal(JSON.parse(readFileSync(refused.file, 'utf8')).ticket, null);
 });
 
 // AN ASK THAT CAME BACK EMPTY, here because the socket was not open yet.
