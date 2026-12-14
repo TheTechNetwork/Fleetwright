@@ -24,6 +24,15 @@
 // the only thing written to the socket is the login Proxmox asks for and the
 // keepalive. A machine nobody can run a command on stays one.
 //
+// AND A MACHINE IMAGE'S BUILD THAT STOPPED, on a cluster this box was setting
+// up (pve-setup.js, consoleOf): not read here, because the node's setup reads
+// that console itself, but handed over finished, the last of what it printed,
+// with the node's own sentence on why it stopped. Asked for after two builds
+// in a row failed and their VMs were removed with one line of console said:
+// what explains a failure is kept, whatever becomes of the VM. It is listed
+// with the rest, as a build that stopped, so `logs boot` names it on a box
+// that holds no cluster yet, which is exactly the box whose setup failed.
+//
 // HOW LONG, AND HOW MUCH. A machine has 15 minutes to join (the coordinator's
 // ticket, vm-standby.js PENDING_MS), so reading stops at that, at the
 // `joined` line, or when the console closes, whichever is first. Each keeps
@@ -69,7 +78,7 @@ export function plainOf(text) {
 
 /**
  * @typedef {{ onMessage: (text: string) => void, onClose: (reason: string) => void, send: (text: string) => void, close: () => void }} Link
- * @typedef {{ name: string, address: string, owner: string, at: number, ended: number|null, why: string|null, text: string, joined: boolean }} Kept
+ * @typedef {{ name: string, address: string, owner: string, at: number, ended: number|null, why: string|null, text: string, joined: boolean, build: boolean }} Kept
  */
 
 /**
@@ -117,15 +126,8 @@ export class BootConsoles {
   async record(name, { api, node, vmid, address, owner }) {
     this.#forget();
     /** @type {Kept} */
-    const kept = { name, address, owner: String(owner || '').toLowerCase(), at: this.now(), ended: null, why: null, text: '', joined: false };
-    this.kept.delete(name);
-    this.kept.set(name, kept);
-    while (this.kept.size > MAX_MACHINES) {
-      const oldest = this.kept.keys().next().value;
-      if (oldest === undefined) break;
-      this.reading.get(oldest)?.();
-      this.kept.delete(oldest);
-    }
+    const kept = { name, address, owner: String(owner || '').toLowerCase(), at: this.now(), ended: null, why: null, text: '', joined: false, build: false };
+    this.#add(kept);
     /** @type {Link} */
     let link;
     try {
@@ -181,6 +183,40 @@ export class BootConsoles {
     };
   }
 
+  /**
+   * Keep what a machine image's build printed, finished: it is not read
+   * here, so it is ended as it arrives, with `why` the node's own sentence
+   * on how the build stopped.
+   *
+   * @param {string} name @param {{ address: string, owner: string, lines: string[], why: string }} build
+   */
+  keepBuild(name, { address, owner, lines, why }) {
+    this.#forget();
+    /** @type {Kept} */
+    const kept = { name, address, owner: String(owner || '').toLowerCase(), at: this.now(), ended: this.now(), why: String(why || '').slice(0, 600) || null, text: '', joined: false, build: true };
+    this.#add(kept);
+    this.#append(kept, lines.join('\n') + '\n');
+  }
+
+  /** The newest kept last, and no more than MAX_MACHINES. @param {Kept} kept */
+  #add(kept) {
+    this.reading.get(kept.name)?.();
+    this.kept.delete(kept.name);
+    this.kept.set(kept.name, kept);
+    while (this.kept.size > MAX_MACHINES) {
+      const oldest = this.kept.keys().next().value;
+      if (oldest === undefined) break;
+      this.reading.get(oldest)?.();
+      this.kept.delete(oldest);
+    }
+  }
+
+  /** Whether anything is kept, for the box to list `boot` among its logs. */
+  get size() {
+    this.#forget();
+    return this.kept.size;
+  }
+
   /** @param {Kept} kept @param {string} raw */
   #append(kept, raw) {
     kept.text += plainOf(raw);
@@ -205,13 +241,13 @@ export class BootConsoles {
    * The machines kept, newest first, as one line each: for `logs boot` with
    * no machine named.
    *
-   * @returns {Array<{ name: string, address: string, owner: string, at: number, reading: boolean, joined: boolean, lines: number }>}
+   * @returns {Array<{ name: string, address: string, owner: string, at: number, reading: boolean, joined: boolean, build: boolean, lines: number }>}
    */
   list() {
     this.#forget();
     return [...this.kept.values()]
       .reverse()
-      .map((k) => ({ name: k.name, address: k.address, owner: k.owner, at: k.at, reading: k.ended === null, joined: k.joined, lines: k.text ? k.text.split('\n').filter(Boolean).length : 0 }));
+      .map((k) => ({ name: k.name, address: k.address, owner: k.owner, at: k.at, reading: k.ended === null, joined: k.joined, build: k.build, lines: k.text ? k.text.split('\n').filter(Boolean).length : 0 }));
   }
 
   /**
@@ -226,7 +262,7 @@ export class BootConsoles {
     if (!k) return null;
     const all = k.text.split('\n');
     if (all.at(-1) === '') all.pop();
-    return { name: k.name, address: k.address, owner: k.owner, at: k.at, reading: k.ended === null, joined: k.joined, why: k.why, lines: all.slice(-Math.max(1, lines)) };
+    return { name: k.name, address: k.address, owner: k.owner, at: k.at, reading: k.ended === null, joined: k.joined, build: k.build, why: k.why, lines: all.slice(-Math.max(1, lines)) };
   }
 }
 
@@ -249,12 +285,14 @@ export function bootLogAnswer(consoles, { machine = null, lines = null, now = Da
       ok: true,
       text:
         'Machines this box made, newest first. Name one to read what it printed while it booted:\n' +
-        all.map((m) => `  ${m.name}  on ${m.address}, made ${ago(m.at)}, ${m.joined ? 'joined' : m.reading ? 'still reading' : 'did not say it joined'}, ${m.lines} lines`).join('\n'),
+        all.map((m) => `  ${m.name}  on ${m.address}, made ${ago(m.at)}, ${m.build ? 'an image build that stopped' : m.joined ? 'joined' : m.reading ? 'still reading' : 'did not say it joined'}, ${m.lines} ${m.lines === 1 ? 'line' : 'lines'}`).join('\n'),
       boot: { machines: all },
     };
   }
   const r = consoles.read(machine, lines ?? 200);
   if (!r) return { ok: false, text: `This box did not make ${machine}, or made it more than a day ago, or has restarted since.` };
-  const head = `${r.name} on ${r.address}, made ${ago(r.at)}. ${r.joined ? 'It joined.' : r.reading ? 'Still reading its console.' : 'It did not say it joined.'}${r.why ? ` ${r.why}` : ''}`;
+  const head = r.build
+    ? `${r.name} on ${r.address}, ${ago(r.at)}: an image build that stopped.${r.why ? ` ${r.why}` : ''}`
+    : `${r.name} on ${r.address}, made ${ago(r.at)}. ${r.joined ? 'It joined.' : r.reading ? 'Still reading its console.' : 'It did not say it joined.'}${r.why ? ` ${r.why}` : ''}`;
   return { ok: true, text: `${head}\n\n${r.lines.length ? r.lines.join('\n') : '(nothing printed)'}`, boot: r };
 }

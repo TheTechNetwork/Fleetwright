@@ -523,9 +523,17 @@ export class XoSetups {
    *   onEnd?: ((ended: { job: string, purpose: string, state: string }) => void)|null,
    *   waitXo?: typeof waitForXo,
    *   resolveXo?: (host: string) => Promise<string[]>,
+   *   consoles?: import('./pve-console.js').BootConsoles|null,
+   *   boxName?: string|null,
    * }} opts
    */
-  constructor({ signer, emit, stateDir, connect = connectXo, connectPlain = connectXoPlain, fingerprint, now = () => Date.now(), log, policyWaitMs = POLICY_WAIT_MS, coordinatorUrl = null, buildImage = ensureImage, dropImage = removeImage, holderPin = null, imageReporter = null, installer = INSTALLER, fetch = globalThis.fetch, xoRetryMs = 5_000, relay = null, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onEnd = null, waitXo = waitForXo, resolveXo = resolveAddresses }) {
+  constructor({ signer, emit, stateDir, connect = connectXo, connectPlain = connectXoPlain, fingerprint, now = () => Date.now(), log, policyWaitMs = POLICY_WAIT_MS, coordinatorUrl = null, buildImage = ensureImage, dropImage = removeImage, holderPin = null, imageReporter = null, installer = INSTALLER, fetch = globalThis.fetch, xoRetryMs = 5_000, relay = null, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), onEnd = null, waitXo = waitForXo, resolveXo = resolveAddresses, consoles = null, boxName = null }) {
+    // WHERE A FAILED IMAGE BUILD'S CONSOLE IS KEPT on this box, beside what
+    // the machines it made printed as they booted (pve-console.js), and the
+    // name this box goes by, to say so. Without them a failed build says
+    // why and keeps nothing here; the node keeps its own copy either way.
+    this.consoles = consoles;
+    this.boxName = boxName;
     // HOW ADDING THE WATCHDOG FINDS XEN ORCHESTRA'S VM AND WAITS FOR IT TO
     // ANSWER AGAIN: the addresses its name resolves to, and a connection.
     this.waitXo = waitXo;
@@ -1334,6 +1342,10 @@ export class XoSetups {
     const reconnect = rec.purpose === 'reconnect';
     const watchdog = rec.purpose === 'watchdog';
     const pve = rec.purpose === 'pve';
+    // THE JOURNAL NAMES THE HYPERVISOR: a Proxmox VE setup runs through
+    // this same class, and its lines read "xosetup:" though nothing in them
+    // was Xen Orchestra's. One prefix was never meant; the verb is shared.
+    const tag = pve ? 'pvesetup' : 'xosetup';
     const steps = policy ? this.#policySteps() : deploy ? this.#deploySteps() : watchdog ? this.#watchdogSteps() : pve ? this.#pveSteps() : reconnect ? this.#reconnectSteps() : this.#steps();
     const keys = policy ? XOPOLICY_STEPS : deploy ? XODEPLOY_STEPS : watchdog ? XOWATCHDOG_STEPS : pve ? PVESETUP_STEPS : reconnect ? XORECONNECT_STEPS : XOSETUP_STEPS;
     // TEN MINUTES SIGNED IN AS AN ADMIN, and no more, for a reconnect: read
@@ -1420,7 +1432,7 @@ export class XoSetups {
         rec.state = 'done';
       }
       this.#report(rec);
-      this.log.info(`xosetup: ${rec.job} finished for ${rec.address}`);
+      this.log.info(`${tag}: ${rec.job} finished for ${rec.address}`);
     } catch (e) {
       // WHAT A RECONNECT DID BEFORE IT STOPPED is the phone's to see however
       // it stopped: a server turned off and not on again is exactly what the
@@ -1441,9 +1453,14 @@ export class XoSetups {
         // too: the script finds what it made first when it is run again.
         // THE WORDS FIRST, then the state: a status read between the two
         // would otherwise show the job ended with the last step's words.
+        // ROOM FOR A BUILD'S REASON: the node's sentence now says what the
+        // build was doing, its exit status and the line of its output that
+        // says why, and this box's says where its console is kept, so the
+        // whole is held to the seven hundred the coordinator keeps
+        // (SETUP_TEXT_MAX) rather than scrub's three hundred, which cut it.
         const said = rec.cancelled
           ? await pveCancelled(ctx)
-          : `${PVE_STEP_WORDS[rec.phase] ?? 'Setting up Proxmox VE'} stopped: ${scrub(/** @type {Error} */ (e).message, secrets).replace(/the pool master/g, 'the node')}${(await stopOnNode(ctx)) ? ' The setup on the node was stopped; running it again finds what it made.' : ''}`.slice(0, 600);
+          : `${PVE_STEP_WORDS[rec.phase] ?? 'Setting up Proxmox VE'} stopped: ${scrub(/** @type {Error} */ (e).message, secrets, 600).replace(/the pool master/g, 'the node')}${(await stopOnNode(ctx)) ? ' The setup on the node was stopped; running it again finds what it made.' : ''}`.slice(0, 700);
         rec.text = said;
         rec.state = rec.cancelled ? 'cancelled' : 'failed';
       } else if (reconnect && rec.cancelled) {
@@ -1522,7 +1539,7 @@ export class XoSetups {
       // AND WHY, in the journal too: the phone's copy goes when the job does,
       // and an image build that failed on a pool nobody else can see was
       // otherwise "stopped at apply" and nothing more. Scrubbed above.
-      this.log.warn(`xosetup: ${rec.job} stopped at ${rec.phase}${rec.state === 'failed' ? `: ${rec.text}` : ''}`);
+      this.log.warn(`${tag}: ${rec.job} stopped at ${rec.phase}${rec.state === 'failed' ? `: ${rec.text}` : ''}`);
     } finally {
       if (ctx.cap) clearTimeout(ctx.cap);
       // A policy job's key, its waiter and what it showed the phone go with
@@ -1576,7 +1593,7 @@ export class XoSetups {
       try {
         this.onEnd?.({ job: rec.job, purpose: rec.purpose ?? 'setup', state: rec.state });
       } catch (e) {
-        this.log.warn(`xosetup: ${rec.job} ended, and telling the sidecar failed: ${/** @type {Error} */ (e).message}`);
+        this.log.warn(`${tag}: ${rec.job} ended, and telling the sidecar failed: ${/** @type {Error} */ (e).message}`);
       }
     }
   }
@@ -2145,6 +2162,17 @@ export class XoSetups {
       // fleet, which retires the host it was.
       holderPin: this.holderPin && this.coordinatorUrl ? (ctx, address) => /** @type {(job: string, address: string) => Promise<any>} */ (this.holderPin)(ctx.rec.job, address) : null,
       removed: (ctx, hostId) => this.emit({ event: 'xosetup.holder-removed', job: ctx.rec.job, hostId }),
+      // A FAILED BUILD'S CONSOLE, kept with what the machines this box made
+      // printed as they booted, under the build VM's name and with the
+      // node's sentence on why, for a day or until this process restarts;
+      // and the sentence that says where, for the phone.
+      keepConsole: this.consoles
+        ? (ctx, c) => {
+          const why = String(ctx.last?.error ?? '');
+          /** @type {import('./pve-console.js').BootConsoles} */ (this.consoles).keepBuild(c.name, { address: ctx.rec.address, owner: ctx.rec.actor ?? '', lines: c.lines, why: why ? why[0].toUpperCase() + why.slice(1) : '' });
+          return `VM ${c.vmid}'s last ${c.lines.length} console lines are kept on ${this.boxName || 'the machine that ran this'} for a day, or until it restarts: its logs, Machines it made, ${c.name}.`;
+        }
+        : null,
     });
   }
 

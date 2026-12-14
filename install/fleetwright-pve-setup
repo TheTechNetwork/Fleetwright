@@ -146,6 +146,10 @@ EDGE_AGAIN=0
 # TWO OF THEM, sharing the gateway address by CARP, the same pair a Xen
 # Orchestra pool can have: when one restarts, the other carries the machines.
 EDGE_PAIR=0
+# WHERE A FAILED BUILD'S CONSOLE IS KEPT on the node (keep_console), and
+# what in it reads as an error (console_said).
+BUILD_LOG=/var/log/fleetwright-pve-build.log
+BUILD_ERR='FAIL |E: |[Ee]rror|[Ff]ailed|[Cc]ould not|[Cc]annot|[Uu]nable to|[Tt]emporary failure|[Nn]ot found|[Nn]o such|[Dd]enied'
 # THE NUMBERS THE FLEET'S MACHINES TAKE: empty for whatever is next free,
 # FROM-TO to keep them apart from the cluster's own. The image is built in
 # it, and the line carries it, so every machine a box clones takes one too.
@@ -273,6 +277,19 @@ PVE_MAJOR="${PVE_VER%%.*}"
 case "$PVE_MAJOR" in '' | *[!0-9]*) die "this is not a Proxmox VE node (pveversion said nothing it could read)" ;; esac
 [ "$PVE_MAJOR" -ge 9 ] || die "this needs Proxmox VE 9 or newer, and this is $PVE_VER. Upgrade the node first."
 NODE="$(hostname)"
+# THE NODE RUNS WHAT IT BUILDS, so it must be x86-64: every image here is an
+# amd64 cloud image (`pinned`), and the edge router and the machine of its
+# own are made from amd64 images too. The box that drives a setup only signs
+# in and reads, so its own kind of processor never matters (one setup was
+# driven from a Raspberry Pi); the node's does, and nothing used to check it.
+# Asked only when something will be built, before anything is made.
+if [ "$IMAGE" = 1 ] || [ "$EDGE" = 1 ] || [ -n "$HOLDER_JOIN" ]; then
+  NODE_ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
+  case "$NODE_ARCH" in
+    amd64 | x86_64) ;;
+    *) die "this node is $NODE_ARCH, and every machine this setup builds is amd64 (x86-64): its images, its edge router and its machine of its own. Run it on an x86-64 node. Nothing was changed." ;;
+  esac
+fi
 
 # The expression is always one written in this file, never anything read.
 json() { perl -MJSON::PP -e 'my $d = decode_json(join("", <STDIN>)); print eval($ARGV[0]) // "", "\n"' "$1"; }
@@ -577,19 +594,27 @@ packages: [curl, ca-certificates, openssh-server, qemu-guest-agent, avahi-daemon
 runcmd:
   - |
     set -eu
-    trap 'rc=$?; [ "$rc" = 0 ] || echo "fleetwright-build: failed $rc" >/dev/ttyS0' EXIT
+    doing="starting its script"
+    trap 'rc=$?; set +e; if [ "$rc" != 0 ]; then echo "fleetwright-build-stopped: $rc $doing" >/dev/ttyS0; sleep 1; tail -n 60 /var/log/cloud-init-output.log 2>/dev/null | sed "s/^/fleetwright-build-output: /" >/dev/ttyS0; echo "fleetwright-build: failed $rc" >/dev/ttyS0; fi' EXIT
     echo fleetwright-build: fleetwright >/dev/ttyS0 || true
+    doing="fetching the fleet's signing key from fleet-apt.thetech.network"
     curl -fsSL https://fleet-apt.thetech.network/fleetwright.gpg -o /usr/share/keyrings/fleetwright.gpg
+    doing="adding the fleet's apt source"
     echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/fleetwright.gpg] https://fleet-apt.thetech.network @CHANNEL@ main" >/etc/apt/sources.list.d/fleetwright.list
     echo 'fleetwright fleetwright/user string fleetwright' | debconf-set-selections
+    doing="reading the package lists (apt-get update)"
     apt-get update
+    doing="installing Fleetwright from apt (apt-get install fleetwright)"
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends fleetwright
+    doing="checking the install left fleetwright-vm-join, which each clone joins with"
     test -x /opt/fleetwright/current/install/fleetwright-vm-join
+    doing="leaving the image unjoined"
     systemctl enable qemu-guest-agent || true
     systemctl disable --now fleetwright-sidecar fleetwright 2>/dev/null || true
     rm -f /var/lib/fleetwright-sidecar/host-key.json /var/lib/fleetwright-sidecar/host-key.json.*
     truncate -s 0 /etc/machine-id
     rm -f /var/lib/dbus/machine-id /etc/ssh/ssh_host_*
+    doing="clearing cloud-init's state (cloud-init clean)"
     cloud-init clean --logs
     echo fleetwright-build: off >/dev/ttyS0 || true
     poweroff
@@ -774,29 +799,71 @@ build_image() {
   say "image: template $ID, $name"
 }
 
-# WHY A BUILD FAILED, from its console: the last line that reads as an
-# error, or else its last line, for the person to act on. Not systemd's
-# "[FAILED] Failed to start cloud-final.service", which only says a stage
-# failed and came after the line that said why (the installer's own
-# "FAIL could not read a version ..." on the first real build).
-console_said() {
-  local why
-  why="$(grep -v 'fleetwright-build:' "$console" 2>/dev/null | grep -v '^[[:space:]]*\[' | grep -E 'FAIL |E: |[Ee]rror|[Ff]ailed|[Cc]ould not|[Uu]nable to|[Tt]emporary failure' | tail -n 1 | sed 's/^[[:space:]]*//' | cut -c1-240 || true)"
-  [ -n "$why" ] || why="$(grep -v 'fleetwright-build:' "$console" 2>/dev/null | grep -E 'FAIL |E: |[Ee]rror|[Ff]ailed|[Cc]ould not|[Uu]nable to|[Tt]emporary failure' | tail -n 1 | cut -c1-240 || true)"
-  [ -n "$why" ] || why="$(grep -v 'fleetwright-build:' "$console" 2>/dev/null | tail -n 1 | cut -c1-240 || true)"
-  printf '%s' "$why"
+# The console's lines without journald's stamp and the name of who printed
+# each (`cloud-init[812]: `), and without the ones that
+# only say a stage failed: systemd's status and cloud-init's own summary.
+console_lines() {
+  sed -E 's/^\[ *[0-9]+\.[0-9]+\] ([A-Za-z0-9_.@-]+\[[0-9]+\]: )?//' "$console" 2>/dev/null | grep -v 'fleetwright-build' |
+    grep -Ev '^[[:space:]]*\[[[:space:]]*(OK|FAILED|DEPEND|TIME|INFO|WARN|\*+)[[:space:]]*\]' |
+    grep -Ev 'Failed to run module|scripts_user|cloud-(init|config|final)\.service' || true
 }
-# A FAILED BUILD IS REMOVED once its console has been read: it says why,
-# and a VM that cannot be used would hold its number and its memory.
+# WHY A BUILD FAILED, from its console, as a sentence the person can act on.
+# FIRST THE BUILD'S OWN WORD (pve-pools.js, pveBuildConfig): what it was
+# doing when it stopped and its exit status, and then the last line of
+# cloud-init's output that reads as an error, or its last line.
+# A BUILD THAT SAID NOTHING OF ITS OWN (it never reached its script, or it
+# ran out the clock) is read from the rest of the console, with journald's
+# "[   54.123456] " stamp taken off first. That stamp begins every line
+# cloud-init prints on the console wherever the kernel stamps its own, as
+# Debian's and Ubuntu's do, and the reader used to skip any line
+# that began with a bracket, to skip systemd's "[FAILED] Failed to start
+# cloud-final.service": so it skipped the line that said why, and two builds
+# in a row reported only systemd's, which says a stage failed and nothing
+# more. Systemd's status lines and cloud-init's summary of its own modules are
+# still set aside, for the same reason. Nothing found is said as that, never
+# as a guess (C-5).
+console_said() {
+  local stopped line
+  stopped="$(sed -n 's/^.*fleetwright-build-stopped: //p' "$console" 2>/dev/null | tail -n 1 || true)"
+  if [ -n "$stopped" ]; then
+    line="$(sed -n 's/^.*fleetwright-build-output: //p' "$console" 2>/dev/null | grep -E "$BUILD_ERR" | tail -n 1 || true)"
+    [ -n "$line" ] || line="$(sed -n 's/^.*fleetwright-build-output: //p' "$console" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 1 || true)"
+    line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//; s/[[:space:].]*$//' | cut -c1-160)"
+    printf 'It stopped while %s, exit %s%s.' "${stopped#* }" "${stopped%% *}" "${line:+; its output ended: $line}"
+    return 0
+  fi
+  line="$(console_lines | grep -E "$BUILD_ERR" | tail -n 1 | sed 's/^[[:space:]]*//; s/[[:space:].]*$//' | cut -c1-200 || true)"
+  if [ -n "$line" ]; then printf 'Its console said: %s.' "$line"; else printf 'Its console did not say why.'; fi
+}
+# WHAT THE BUILD'S CONSOLE PRINTED IS KEPT, whatever becomes of its VM. On
+# the node, in $BUILD_LOG: the last failed build's, whole. And in this run's
+# journal, its last hundred lines as `fleetwright-console:`, under one
+# `fleetwright-console-of: VMID NAME`: the box that ran the setup through a
+# machine reads them and keeps them beside what the machines it made printed
+# as they booted (pve-setup.js, consoleOf; `logs` with `service: boot`).
+# Asked for after a failed build's VM was removed and one line of its console
+# was all anybody had. KEPT is the sentence that says where, set only when
+# the copy on the node was made.
+keep_console() {
+  KEPT=""
+  printf 'fleetwright-console-of: %s %s\n' "$ID" "$name-build"
+  sed 's/^/fleetwright-console: /' "$console" 2>/dev/null | tail -n 100 | cut -c1-300 || true
+  if cp "$console" "$BUILD_LOG" 2>/dev/null && chmod 600 "$BUILD_LOG" 2>/dev/null; then
+    KEPT=" Its console is kept on the node in $BUILD_LOG."
+  fi
+}
+# A FAILED BUILD IS REMOVED once its console has been read and kept: it can
+# be used for nothing, and it would hold its number and its memory.
 build_failed() {
   local why
   why="$(console_said)"
+  keep_console
   qm stop "$ID" --skiplock 1 >/dev/null 2>&1 || true
   qm destroy "$ID" --purge 1 >/dev/null 2>&1 || true
   BUILDING=""
   kill "$reader" 2>/dev/null || true
   rm -f "$console"
-  die "$1${why:+ Its console said: $why} VM $ID was removed; running this again builds it afresh."
+  die "$1 $why VM $ID was removed; running this again builds it afresh.$KEPT"
 }
 # A BUILD THAT STOPPED BEFORE IT SAID DONE IS KEPT: stopped, named for what
 # happened, and never a template, so what is on its disk can be looked at;
@@ -807,11 +874,12 @@ build_failed() {
 build_unfinished() {
   local why
   why="$(console_said)"
+  keep_console
   kill "$reader" 2>/dev/null || true
   rm -f "$console"
   qm set "$ID" --name "$name-build-stopped-before-done" >/dev/null 2>&1 || true
   BUILDING=""
-  die "$1${why:+ Its console said: $why} It was not made the template; the pool keeps the image it had${existing:+ (template $existing)}. VM $ID is kept, stopped, as $name-build-stopped-before-done; running this again removes it and builds afresh."
+  die "$1 $why It was not made the template; the pool keeps the image it had${existing:+ (template $existing)}. VM $ID is kept, stopped, as $name-build-stopped-before-done; running this again removes it and builds afresh.$KEPT"
 }
 
 if [ "$IMAGE" = 0 ]; then

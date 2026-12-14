@@ -118,22 +118,25 @@ test('every way the script stops says why, even one that skips the ERR trap', { 
   assert.match(said[0], /stopped unexpectedly \(exit \d+\)/);
 });
 
-// A GREP THAT FINDS NOTHING IS NOT AN ERROR. Every "$(grep ...)" the script
+// A GREP THAT FINDS NOTHING IS NOT AN ERROR. Every "$(grep ...)" and "$(sed ...)" the script
 // reads a file with, run as the script runs it (set -Eeuo pipefail, its ERR
 // trap) against files with nothing in them yet: the image step's console
 // before the build's first marker. Each printed "fleetwright-error: tail -n
 // 1 failed" on a real run that then succeeded; the route through a machine
 // ends the setup on any error line, so that run would have failed there.
 test('the script reading a file that does not say anything yet is not an error', () => {
-  const lines = readFileSync(SCRIPT, 'utf8').split('\n').filter((l) => !/^\s*#/.test(l) && l.includes('"$(grep'));
+  const script = readFileSync(SCRIPT, 'utf8');
+  const lines = script.split('\n').filter((l) => !/^\s*#/.test(l) && (l.includes('"$(grep') || l.includes('"$(sed')));
   assert.ok(lines.length >= 5, `found ${lines.length} of the script's greps`);
+  const errorish = /^BUILD_ERR=.*$/m.exec(script)?.[0];
+  assert.ok(errorish, 'the script no longer says what reads as an error');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fw-pve-grep-'));
   const empty = path.join(dir, 'empty');
   writeFileSync(empty, '');
   for (const line of lines) {
-    const from = line.indexOf('"$(grep') + 1;
+    const from = (line.includes('"$(grep') ? line.indexOf('"$(grep') : line.indexOf('"$(sed')) + 1;
     const sub = line.slice(from, line.lastIndexOf(')"') + 1);
-    const r = spawnSync('bash', ['-c', `set -Eeuo pipefail; trap 'echo "ERR at $BASH_COMMAND"' ERR; console=${empty}; LAST_ERR=${empty}; v="${sub}"; echo "ok[$v]"`], { encoding: 'utf8' });
+    const r = spawnSync('bash', ['-c', `set -Eeuo pipefail; trap 'echo "ERR at $BASH_COMMAND"' ERR; ${errorish}; console=${empty}; LAST_ERR=${empty}; v="${sub}"; echo "ok[$v]"`], { encoding: 'utf8' });
     assert.equal(r.stdout, 'ok[]\n', `${sub}\n${r.stdout}${r.stderr}`);
   }
 });
@@ -241,67 +244,128 @@ test('the script names the host a public certificate is checked as, from the cer
   assert.equal(pick('DNS:pve01.example.test', '[fd00::10]:8006'), 'NAME=pve01.example.test');
 });
 
+// THE IMAGE STEP'S FUNCTIONS, run as the script runs them, against stand-ins
+// that keep what they are told and a perl that plays the console's reader,
+// writing what the build VM printed. `running` is what qm says of the VM
+// while the setup waits on it.
+/**
+ * @param {string[]} console  the lines the build VM's console printed
+ * @param {{ running?: boolean }} [opts]
+ */
+function buildImage(console, { running = false } = {}) {
+  const text = readFileSync(SCRIPT, 'utf8');
+  const names = ['say', 'step', 'die', 'part', 'json', 'pinned', 'free_vmid', 'tagged', 'templates_of', 'build_image', 'console_lines', 'console_said', 'keep_console', 'build_failed', 'build_unfinished'];
+  // A one-line function first (`say() { ...; }`), then a block to its own
+  // closing brace; the other way round, the lazy block swallowed the script
+  // after a one-liner.
+  const fns = names.map((n) => new RegExp(`^${n}\\(\\) \\{[^\\n]*\\}\\n|^${n}\\(\\) \\{\\n[\\s\\S]*?^\\}\\n`, 'm').exec(text)?.[0]);
+  assert.ok(fns.every(Boolean), `the script is missing one of ${names.join(', ')}`);
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'fw-pve-image-'));
+  const bin = path.join(dir, 'bin');
+  spawnSync('mkdir', ['-p', bin]);
+  const log = path.join(dir, 'qm.log');
+  const said = path.join(dir, 'console.txt');
+  writeFileSync(said, console.map((l) => `${l}\n`).join(''));
+  const tools = {
+    qm: `echo "$*" >> '${log}'\ncase "$1" in status) echo "status ${running ? 'running' : 'stopped'}" ;; esac\nexit 0`,
+    pvesh: `case "$1 $2" in "get /cluster/nextid") echo 9100 ;; "get /cluster/resources") echo '[]' ;; *) echo "no pvesh $*" >&2; exit 255 ;; esac`,
+    // The image is "already downloaded and checked": the sum stand-in agrees with any file.
+    sha512sum: 'exit 0',
+    sha256sum: 'exit 0',
+    // THE CONSOLE'S READER is perl on a socket; everything else the script
+    // asks perl (JSON::PP) is the real one.
+    perl: `case "$1" in -MIO::Socket::UNIX) cat '${said}' >> "\${@: -1}"; exit 0 ;; *) exec /usr/bin/perl "$@" ;; esac`,
+    sleep: 'exit 0',
+  };
+  for (const [name, body] of Object.entries(tools)) {
+    writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`);
+    chmodSync(path.join(bin, name), 0o755);
+  }
+  const kept = path.join(dir, 'fleetwright-pve-build.log');
+  const harness = [
+    'set -Eeuo pipefail',
+    'POOL=fleetwright STORAGE=local-lvm BRIDGE=vmbr0 SNIPPETS=local CHANNEL=stable REBUILD=0 VMIDS="" SAID="" BUILDING=""',
+    `LAST_ERR=${path.join(dir, 'last-err')} BUILD_LOG=${kept}`,
+    /^BUILD_ERR=.*$/m.exec(text)?.[0] ?? '',
+    ...fns,
+    'build_image debian-13 1 1',
+  ].join('\n');
+  const r = spawnSync('bash', ['-c', harness], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, timeout: 60_000 });
+  const out = `${r.stdout}${r.stderr}`;
+  assert.ok(existsSync(log), `qm was never asked anything:\n${out}`);
+  return { code: r.status, out, stdout: r.stdout, qm: readFileSync(log, 'utf8'), kept: existsSync(kept) ? readFileSync(kept, 'utf8') : null, keptAt: kept };
+}
+
 // STOPPED IS NOT DONE, on Proxmox as on Xen Orchestra. The build's
 // cloud-config says `fleetwright-build: off` on the console before it powers
 // off, and the script used to take any stopped VM for an installed one: a VM
 // stopped from the web interface, a node rebooted for maintenance, an install
 // cut off mid-step, each ran `qm template` and became the image every later
 // machine was cloned from. Reproduced by a review that ran this function
-// against a stand-in qm with no marker on the console. The image step's
-// functions, run as the script runs them, against stand-ins that keep what
-// they are told and a perl that plays the console's reader.
+// against a stand-in qm with no marker on the console.
 test('the image build becomes a template only once its console said off; a halt without the word keeps the VM and the old image', { skip }, () => {
-  const text = readFileSync(SCRIPT, 'utf8');
-  const names = ['say', 'step', 'die', 'part', 'json', 'pinned', 'free_vmid', 'tagged', 'templates_of', 'build_image', 'console_said', 'build_failed', 'build_unfinished'];
-  // A one-line function first (`say() { ...; }`), then a block to its own
-  // closing brace; the other way round, the lazy block swallowed the script
-  // after a one-liner.
-  const fns = names.map((n) => new RegExp(`^${n}\\(\\) \\{[^\\n]*\\}\\n|^${n}\\(\\) \\{\\n[\\s\\S]*?^\\}\\n`, 'm').exec(text)?.[0]);
-  assert.ok(fns.every(Boolean), `the script is missing one of ${names.join(', ')}`);
-  for (const marker of [true, false]) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'fw-pve-image-'));
-    const bin = path.join(dir, 'bin');
-    spawnSync('mkdir', ['-p', bin]);
-    const log = path.join(dir, 'qm.log');
-    const tools = {
-      qm: `echo "$*" >> '${log}'\ncase "$1" in status) echo "status stopped" ;; esac\nexit 0`,
-      pvesh: `case "$1 $2" in "get /cluster/nextid") echo 9100 ;; "get /cluster/resources") echo '[]' ;; *) echo "no pvesh $*" >&2; exit 255 ;; esac`,
-      // The image is "already downloaded and checked": the sum stand-in agrees with any file.
-      sha512sum: 'exit 0',
-      sha256sum: 'exit 0',
-      // THE CONSOLE'S READER is perl on a socket; everything else the script
-      // asks perl (JSON::PP) is the real one. The stand-in writes what the
-      // build VM would have said, or nothing.
-      perl: `case "$1" in -MIO::Socket::UNIX) ${marker ? `printf 'fleetwright-build: up\\nfleetwright-build: fleetwright\\nfleetwright-build: off\\n' >> "\${@: -1}"` : ':'}; exit 0 ;; *) exec /usr/bin/perl "$@" ;; esac`,
-      sleep: 'exit 0',
-    };
-    for (const [name, body] of Object.entries(tools)) {
-      writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`);
-      chmodSync(path.join(bin, name), 0o755);
-    }
-    const harness = [
-      'set -Eeuo pipefail',
-      'POOL=fleetwright STORAGE=local-lvm BRIDGE=vmbr0 SNIPPETS=local CHANNEL=stable REBUILD=0 VMIDS="" SAID="" BUILDING=""',
-      `LAST_ERR=${path.join(dir, 'last-err')}`,
-      ...fns,
-      'build_image debian-13 1 1',
-    ].join('\n');
-    const r = spawnSync('bash', ['-c', harness], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, timeout: 60_000 });
-    const out = `${r.stdout}${r.stderr}`;
-    assert.ok(existsSync(log), `qm was never asked anything:\n${out}`);
-    const qm = readFileSync(log, 'utf8');
-    if (marker) {
-      assert.equal(r.status, 0, out);
-      assert.match(out, /^fleetwright: image: template 9100, fleetwright-debian-13$/m);
-      assert.match(qm, /^template 9100$/m, 'the build that said off is the template');
-    } else {
-      assert.equal(r.status, 1, out);
-      assert.match(out, /^fleetwright-error: VM 9100 powered off before it said the install was done\. It was not made the template; the pool keeps the image it had\. VM 9100 is kept, stopped, as fleetwright-debian-13-build-stopped-before-done; running this again removes it and builds afresh\.$/m);
-      assert.doesNotMatch(qm, /^template /m, 'a halt without the word became the template');
-      assert.doesNotMatch(qm, /^destroy 9100/m, 'the VM is kept for looking at, not removed');
-      assert.match(qm, /^set 9100 --name fleetwright-debian-13-build-stopped-before-done$/m);
-    }
-  }
+  const done = buildImage(['fleetwright-build: up', 'fleetwright-build: fleetwright', 'fleetwright-build: off']);
+  assert.equal(done.code, 0, done.out);
+  assert.match(done.out, /^fleetwright: image: template 9100, fleetwright-debian-13$/m);
+  assert.match(done.qm, /^template 9100$/m, 'the build that said off is the template');
+
+  // A console that said nothing at all is said as that, never as a guess.
+  const halted = buildImage([]);
+  assert.equal(halted.code, 1, halted.out);
+  // The error line whole, compared as text: the kept path is a temporary
+  // directory's, and a path made into a pattern is a pattern of whatever
+  // characters it happens to hold.
+  assert.deepEqual(halted.out.split('\n').filter((l) => l.startsWith('fleetwright-error: ')), [
+    'fleetwright-error: VM 9100 powered off before it said the install was done. Its console did not say why. It was not made the template; the pool keeps the image it had. ' +
+      `VM 9100 is kept, stopped, as fleetwright-debian-13-build-stopped-before-done; running this again removes it and builds afresh. Its console is kept on the node in ${halted.keptAt}.`,
+  ]);
+  assert.doesNotMatch(halted.qm, /^template /m, 'a halt without the word became the template');
+  assert.doesNotMatch(halted.qm, /^destroy 9100/m, 'the VM is kept for looking at, not removed');
+  assert.match(halted.qm, /^set 9100 --name fleetwright-debian-13-build-stopped-before-done$/m);
+});
+
+// A BUILD THAT FAILED SAYS WHY, AND WHAT IT PRINTED OUTLIVES ITS VM. Two
+// builds in a row on a real cluster reported only "Its console said: [FAILED]
+// Failed to start cloud-final.service", and the VM was removed with the rest.
+// Every line cloud-init prints reaches the console behind journald's
+// "[  61.234567] cloud-init[812]: " stamp, and the reader skipped lines that
+// began with a bracket so as to skip systemd's: the line that said why was
+// never a candidate. Now the build names what it was doing and prints its
+// output's tail itself; a console without those is read with the stamp off.
+test('a failed build says what it was doing and why, and its console is kept on the node and in the journal', { skip }, () => {
+  const stamped = [
+    '[   12.104433] cloud-init[812]: Hit:1 http://deb.debian.org/debian trixie InRelease',
+    'fleetwright-build: up',
+    'fleetwright-build: fleetwright',
+    '[   61.234567] cloud-init[812]: curl: (6) Could not resolve host: fleet-apt.thetech.network',
+  ];
+  const tail = ['[   62.871002] cloud-init[812]: 2026-12-14 04:03:40,123 - cc_scripts_user.py[WARNING]: Failed to run module scripts_user (scripts in /var/lib/cloud/instance/scripts)', '[FAILED] Failed to start cloud-final.service - Cloud-init: Final Stage.'];
+  const failed = buildImage([
+    ...stamped,
+    "fleetwright-build-stopped: 6 fetching the fleet's signing key from fleet-apt.thetech.network",
+    'fleetwright-build-output: Reading package lists...',
+    'fleetwright-build-output: curl: (6) Could not resolve host: fleet-apt.thetech.network',
+    'fleetwright-build: failed 6',
+    ...tail,
+  ], { running: true });
+  assert.equal(failed.code, 1, failed.out);
+  const error = failed.out.split('\n').filter((l) => l.startsWith('fleetwright-error: '));
+  assert.deepEqual(error, [
+    "fleetwright-error: the image's build stopped inside VM 9100. It stopped while fetching the fleet's signing key from fleet-apt.thetech.network, exit 6; its output ended: curl: (6) Could not resolve host: fleet-apt.thetech.network. " +
+      `VM 9100 was removed; running this again builds it afresh. Its console is kept on the node in ${failed.keptAt}.`,
+  ]);
+  assert.match(failed.qm, /^destroy 9100 --purge 1$/m, 'the failed build is removed, as before');
+  // KEPT: whole on the node, and its lines in the journal under the VM's name.
+  assert.match(String(failed.kept), /Could not resolve host/);
+  assert.match(failed.stdout, /^fleetwright-console-of: 9100 fleetwright-debian-13-build$/m);
+  assert.match(failed.stdout, /^fleetwright-console: \[FAILED\] Failed to start cloud-final\.service - Cloud-init: Final Stage\.$/m);
+  assert.match(failed.stdout, /^fleetwright-console: \[   61\.234567\] cloud-init\[812\]: curl: \(6\) Could not resolve host/m);
+
+  // A BUILD THAT SAID NOTHING OF ITS OWN (one that ran out the clock, or a
+  // stage before its script failed) is read from the console's own lines,
+  // stamp and all, past systemd's status and cloud-init's summary.
+  const quiet = buildImage([...stamped, 'fleetwright-build: failed 1', ...tail], { running: true });
+  assert.match(quiet.out, /^fleetwright-error: the image's build stopped inside VM 9100\. Its console said: curl: \(6\) Could not resolve host: fleet-apt\.thetech\.network\. VM 9100 was removed/m);
 });
 
 // WHAT A CLUSTER'S MACHINES MAY DO FROM CHAT, as a Xen Orchestra pool's

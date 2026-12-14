@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { XoSetups } from '../src/fleet/host/xo-setup.js';
 import { CONNECTION_PREFIX } from '../src/fleet/host/pve-pools.js';
 import { progressOf, partOf, setupCommand } from '../src/fleet/host/pve-setup.js';
+import { BootConsoles, bootLogAnswer } from '../src/fleet/host/pve-console.js';
 import { PVESETUP_STEPS } from '../src/fleet/protocol/intents.js';
 import { open, seal, newSealKey, pvesetupAad, pvesetupHandoffAad, xowatchdogAad } from '../src/fleet/seal.js';
 import { generateKeyPair, sign, verify, signingInput, fingerprint } from '../src/fleet/crypto.js';
@@ -42,7 +43,7 @@ function hostKeyBlob() {
  * A node over SSH, with a run of the setup the scenario describes: the steps
  * it says, then an error, the line, or nothing yet (`hangs`).
  *
- * @param {{ steps?: string[], parts?: string[], error?: string, hangs?: boolean, resources?: any[], removed?: string[] }} scenario
+ * @param {{ steps?: string[], parts?: string[], console?: string[], error?: string, hangs?: boolean, resources?: any[], removed?: string[] }} scenario
  */
 function node(scenario) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fw-pve-node-'));
@@ -56,12 +57,12 @@ function node(scenario) {
   const state = path.join(dir, 'state');
   const asked = path.join(dir, 'asked');
   const steps = (scenario.steps ?? ['pool', 'user', 'token', 'fence', 'networks', 'image', 'line', 'done']).map((s) => `fleetwright-step: ${s}`);
-  const end = [...(scenario.removed ?? []).map((n) => `fleetwright-holder-removed: ${n}`), ...(scenario.parts ?? []).map((l) => `fleetwright-part: ${l}`), ...(scenario.error ? [`fleetwright-error: ${scenario.error}`] : [])];
+  const end = [...(scenario.removed ?? []).map((n) => `fleetwright-holder-removed: ${n}`), ...(scenario.parts ?? []).map((l) => `fleetwright-part: ${l}`), ...(scenario.console ?? []), ...(scenario.error ? [`fleetwright-error: ${scenario.error}`] : [])];
   const lineFile = `${root}/.fleetwright-pve-line`;
   const config = path.join(dir, 'config.json');
   writeFileSync(config, JSON.stringify({ keys: [{ type: 'ssh-ed25519', blob }], password: ROOT_PASSWORD, log: logPath, poolPath: bin, root }));
   const tools = {
-    'systemd-run': `echo "systemd-run $*" >> '${asked}'\nprintf '%s\\n' ${[...steps, ...end].map((l) => `'${l}'`).join(' ')} > '${journal}'\n` +
+    'systemd-run': `echo "systemd-run $*" >> '${asked}'\nprintf '%s\\n' ${[...steps, ...end].map((l) => `'${l.replace(/'/g, "'\\''")}'`).join(' ')} > '${journal}'\n` +
       (scenario.hangs ? `echo active > '${state}'\n` : scenario.error ? `echo failed > '${state}'\n` : `echo inactive > '${state}'\nprintf '%s\\n' '${LINE}' > '${lineFile}'\n`),
     systemctl: `echo "systemctl $*" >> '${asked}'\ncase "$1" in is-active) cat '${state}' 2>/dev/null || echo inactive;; stop) echo inactive > '${state}';; esac\n`,
     journalctl: `cat '${journal}' 2>/dev/null\n`,
@@ -89,12 +90,17 @@ function node(scenario) {
   };
 }
 
-async function machine({ coordinatorUrl = /** @type {string|null} */ (FLEET), holderPin = /** @type {any} */ (undefined) } = {}) {
+async function machine({ coordinatorUrl = /** @type {string|null} */ (FLEET), holderPin = /** @type {any} */ (undefined), consoles = /** @type {BootConsoles|null} */ (null) } = {}) {
   const keys = await generateKeyPair();
   /** @type {any[]} */
   const events = [];
+  /** @type {string[]} */
+  const journal = [];
   const setups = new XoSetups({
     holderPin,
+    consoles,
+    boxName: 'box-1',
+    log: { info: (m) => journal.push(m), warn: (m) => journal.push(m) },
     signer: { publicJwk: keys.publicJwk, sign: (m) => sign(keys.privateJwk, m) },
     emit: (e) => events.push(e),
     stateDir: mkdtempSync(path.join(os.tmpdir(), 'pve-state-')),
@@ -102,7 +108,7 @@ async function machine({ coordinatorUrl = /** @type {string|null} */ (FLEET), ho
     coordinatorUrl,
     sleep: () => new Promise((r) => setTimeout(r, 5)),
   });
-  return { setups, events };
+  return { setups, events, journal };
 }
 
 /** The phone's half: check the key is this machine's for this node, and seal the root password with a key to hand the line back to. */
@@ -225,6 +231,42 @@ test('a setup the node stops is said in the node’s words, at the step it stopp
   assert.equal(end.state, 'failed');
   assert.match(end.text, /^Making its token stopped: the node said: pvesm has no storage called local-lvm/);
   assert.equal(end.handoff, undefined);
+});
+
+// A FAILED IMAGE BUILD'S CONSOLE OUTLIVES ITS VM. Two builds driven from a
+// box stopped in cloud-init's final stage; the node removed each VM, the box
+// kept one line, and `logs boot` on it said it had made no machine. Now the
+// script leaves the console's last lines in its journal (keep_console), and
+// the box reads them once the node says it stopped, keeps them where `logs
+// boot` reads, and says where in the sentence the phone shows.
+test('a failed image build: the node’s reason reaches the phone whole, and its console is kept on this box', async () => {
+  const why = "the image's build stopped inside VM 9001. It stopped while installing Fleetwright from apt (apt-get install fleetwright), exit 100; its output ended: E: Package 'fleetwright' has no installation candidate. VM 9001 was removed; running this again builds it afresh. Its console is kept on the node in /var/log/fleetwright-pve-build.log.";
+  const n = node({
+    steps: ['pool', 'user', 'token', 'fence', 'networks', 'image'],
+    console: [
+      'fleetwright-console-of: 9001 fleetwright-debian-13-build',
+      'fleetwright-console: [   61.234567] cloud-init[812]: Reading package lists...',
+      "fleetwright-console: fleetwright-build-output: E: Package 'fleetwright' has no installation candidate",
+      'fleetwright-console: [FAILED] Failed to start cloud-final.service - Cloud-init: Final Stage.',
+    ],
+    error: why,
+  });
+  const consoles = new BootConsoles();
+  const m = await machine({ consoles });
+  const { job } = await setUp(m, n.pin);
+  const end = await settled(m.setups, job);
+  assert.equal(end.state, 'failed');
+  assert.equal(end.text, `Building the machine image stopped: the node said: ${why} VM 9001's last 3 console lines are kept on box-1 for a day, or until it restarts: its logs, Machines it made, fleetwright-debian-13-build. The setup on the node was stopped; running it again finds what it made.`);
+  // WHERE `logs boot` READS, as a build that stopped, with the node's reason.
+  const list = bootLogAnswer(consoles, {});
+  assert.deepEqual(list.boot.machines.map((/** @type {any} */ b) => [b.name, b.build, b.owner]), [['fleetwright-debian-13-build', true, ACTOR]]);
+  assert.match(list.text, /fleetwright-debian-13-build {2}on pve1\.test, made just now, an image build that stopped, 3 lines/);
+  const read = bootLogAnswer(consoles, { machine: 'fleetwright-debian-13-build' });
+  assert.match(read.text, /^fleetwright-debian-13-build on pve1\.test, just now: an image build that stopped\. The image's build stopped inside VM 9001\./);
+  assert.match(read.text, /\nfleetwright-build-output: E: Package 'fleetwright' has no installation candidate\n/);
+  // AND THE JOURNAL NAMES THE HYPERVISOR, with the same reason.
+  assert.ok(m.journal.some((l) => l.startsWith(`pvesetup: ${job} stopped at image: Building the machine image stopped`)), m.journal.join('\n'));
+  assert.ok(!m.journal.some((l) => l.startsWith('xosetup:')), m.journal.join('\n'));
 });
 
 test('a cancel stops the run on the node, which the script is written to be run again after', async () => {

@@ -781,6 +781,20 @@ test('health says which service logs this box can read, and asks the box once', 
   // that cannot change underneath it.
   await sidecar.handle(intent({ verb: 'health', id: 'idem-logs-0002' }));
   assert.equal(readFileSync(calls, 'utf8').trim().split('\n').length, 2, 'systemctl was asked again');
+
+  // A PROXMOX VE IMAGE BUILD THAT STOPPED, on a box that holds no cluster
+  // yet because that very setup failed: what it printed is kept here, and
+  // `boot` is listed so a phone offers the page that shows it. Before, the
+  // page was offered only to a box holding a cluster, and `logs boot` here
+  // said this box had made no machine.
+  const { BootConsoles } = await import('../src/fleet/host/pve-console.js');
+  const any = /** @type {any} */ (sidecar);
+  const consoles = any.pools?.pve?.consoles ?? (any.spareConsoles = new BootConsoles());
+  consoles.keepBuild('fleetwright-debian-13-build', { address: '10.0.0.5', owner: 'eli@example.com', lines: ['E: Unable to locate package fleetwright'], why: 'The image’s build stopped inside VM 9001.' });
+  const kept = await sidecar.handle(intent({ verb: 'health', id: 'idem-logs-0003' }));
+  assert.deepEqual(kept.health.logs, ['hub', 'sidecar', 'boot']);
+  const boot = await sidecar.handle(intent({ verb: 'logs', id: 'idem-logs-0004', params: { service: 'boot' } }));
+  assert.match(boot.text, /fleetwright-debian-13-build {2}on 10\.0\.0\.5, made just now, an image build that stopped, 1 line/);
 });
 
 test('a host with no hub config does not guess which logs it has', async (t) => {

@@ -1570,7 +1570,8 @@ export const VERBS = Object.freeze({
     summary:
       'Read output. With `name`, a session\'s own console output — this survives after the session ends, ' +
       'unlike its pane. With `service`, a service journal on one host. With `service` boot, what a ' +
-      'Proxmox VE machine this host made printed while it booted, for one that never joined: name it with `machine`.',
+      'Proxmox VE machine this host made printed while it booted, for one that never joined, or what an image build it ran ' +
+      'printed before it stopped: name it with `machine`.',
   },
   // --- the workspace ------------------------------------------------------
   //
