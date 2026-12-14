@@ -646,7 +646,9 @@ repair on a packaged box — is recorded by the host as it is known
 (`src/core/update-outcome.js`, `<state dir>/last-update.json`), and `updates`
 reads it back: `waiting.incomplete` is one sentence naming what did not
 finish and why, or `null` when the last update finished what it recorded or
-there is no record. The reply's text leads with the same sentence. The
+there is no record. For the root repair, why is the helper's or the
+installer's own `FAIL` line, or a plain statement that nothing it printed
+says why (`docs/packaging.md`, "Why it stopped is the box's own sentence"). The reply's text leads with the same sentence. The
 sidecar carries it into the health frame as `updates.incomplete`, and both
 phones say *last update incomplete* on the machine's row where they would
 otherwise say *up to date*, with the sentence on its page. It stays until an
