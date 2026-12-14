@@ -22,6 +22,7 @@ import { checkMember, toMarkdown, fromMarkdown } from '../src/fleet/protocol/mem
 import { checkParams } from '../src/fleet/protocol/intents.js';
 import { Registry } from '../src/core/registry.js';
 import { SessionManager } from '../src/core/sessions.js';
+import { idleMachine } from './helpers/idle-machine.js';
 
 const three = [{ engine: 'claude-code' }, { engine: 'codex', model: 'gpt-5.1-codex' }, { engine: 'opencode', model: 'github-copilot/gpt-5' }];
 
@@ -410,7 +411,7 @@ function manager(/** @type {import('node:test').TestContext} */ t, /** @type {an
   // real load and memory: under the whole suite at once the load passed 1.5
   // a core, and "Too busy for another session" answered before the engine
   // check these tests are about was reached.
-  sm.machine = { freeMemBytes: () => 64 * 2 ** 30, load1: () => 0, cpus: () => 8 };
+  sm.machine = idleMachine();
   registry.upsert('job', { status: 'running', cwd: '/w', engines: [{ engine: 'claude-code' }, { engine: 'codex' }], engineAt: 0, ...session });
   /** @type {any[]} */
   const handed = [];

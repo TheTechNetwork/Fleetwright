@@ -21,6 +21,7 @@ import path from 'node:path';
 import { loadConfig } from '../src/config.js';
 import { Registry } from '../src/core/registry.js';
 import { SessionManager } from '../src/core/sessions.js';
+import { idleMachine } from './helpers/idle-machine.js';
 import { pickSecretsFile } from '../src/core/podman.js';
 import { Connections } from '../src/core/connectors.js';
 
@@ -67,12 +68,15 @@ function box(t) {
   const tokens = new Connections(dir);
   tokens.save('member@example.com', 'github', 'ghp_MEMBER_dummy');
   tokens.save('admin@example.com', 'github', 'ghp_ADMIN_dummy');
-  return { cfg, registry, sessions: new SessionManager(cfg, registry, null) };
+  const sessions = new SessionManager(cfg, registry, null);
+  sessions.machine = idleMachine();
+  return { cfg, registry, sessions };
 }
 
 test('a colleague resuming somebody\'s session does not make it theirs, nor lend it their GitHub', async (t) => {
   const { cfg, registry, sessions } = box(t);
-  await sessions.resume({ name: 'shared1', actor: 'fleet:admin@example.com', choice: 'full' });
+  const resumed = await sessions.resume({ name: 'shared1', actor: 'fleet:admin@example.com', choice: 'full' });
+  assert.equal(resumed.ok, true, resumed.message);
 
   assert.equal(registry.get('shared1')?.createdBy, 'fleet:member@example.com', 'still the member\'s session');
   const row = readFileSync(pickSecretsFile(cfg, registry.get('shared1')?.createdBy), 'utf8');
