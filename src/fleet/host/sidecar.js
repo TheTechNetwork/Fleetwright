@@ -491,7 +491,7 @@ export class Sidecar {
    *   edgeWatch?: EdgeWatch|null,
    *   holderFor?: string,
    *   sandboxProviders?: string[],
-   *   vmLogin?: { email: string, token: string|null }|null,
+   *   vmLogin?: { email: string, token: string|null, held?: true }|null,
    *   onVmLoginHanded?: (() => void)|null,
    *   browse?: { hosts?: string[], web?: boolean }|null,
    *   fleet?: string|null,
@@ -3038,7 +3038,21 @@ export class Sidecar {
 
   /** One ask and one hand-over, for #handVmLogin. */
   async #handVmLoginOnce() {
-    const given = /** @type {{ email: string, token: string|null }} */ (this.vmLogin);
+    const given = /** @type {{ email: string, token: string|null, held?: true }} */ (this.vmLogin);
+    // HANDED BEFORE THIS START: the hub holds the login, and the file was
+    // kept only for a ticket nobody had spent (vm-join.js, forgetJoin).
+    // Asking again could only end in telling the hub "none", which deletes
+    // what it holds, when the box that made this machine is too old to hand
+    // a login over. So nothing is asked or handed, and the file is let go.
+    if (given.held) {
+      this.vmLogin = null;
+      this.vmLoginAgain = false;
+      try {
+        this.onVmLoginHanded?.();
+      } catch { /* the file is gone or going; nothing reads it again */ }
+      this.log.info(`sidecar: sessions ${given.email} starts on this machine run on the Claude login the hub was handed before this start`);
+      return;
+    }
     let token = given.token;
     /** @type {string|null} */
     let why = null;

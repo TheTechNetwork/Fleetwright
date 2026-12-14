@@ -20,7 +20,7 @@
 # it at once and blanks it in the file on any answer from the coordinator,
 # taken or refused (src/fleet/host/vm-join.js). Only a request that got no
 # answer at all (no network, a dropped connection) leaves it in the file,
-# unspent. The file is removed once the hub has its owner's Claude login and
+# unspent, and the sidecar tries it again until one comes. The file is removed once the hub has its owner's Claude login and
 # the ticket is spent. A ticket that came in the environment stays readable
 # in the environment this container's first process was started with, to
 # root in here; by then it is spent, as a VM's is in its boot data, unless
