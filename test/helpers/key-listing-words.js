@@ -23,4 +23,6 @@ export const KEY_LISTING_WORDS = Object.freeze({
   listKey: 'List this phone\'s key',
   /** When turning operator access on stops: before the vault's own sentence. */
   grantLead: 'This phone\'s key could not be listed, so operator access is still off.',
+  /** In place of the vault's sentence when nothing came back to say why. */
+  noAnswer: 'The vault did not answer.',
 });
