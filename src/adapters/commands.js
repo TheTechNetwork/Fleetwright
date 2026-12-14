@@ -2542,14 +2542,48 @@ export const COMMANDS = {
         // started before it landed (the sidecar, most often) is still running
         // the one before. Seen as a hypervisor setup that handed no token back
         // because the sidecar running it predated the hand-off, on a box that
-        // reported itself up to date. The marker restartSelf writes is what
-        // brings the sidecar over.
+        // reported itself up to date.
+        //
+        // AND IT IS THE HEAL, NOT THE BARE RESTART. The marker a restart
+        // writes brings the sidecar's process over, but on a packaged Linux
+        // box that process does not run this tree: it runs root's copy of a
+        // release (install.sh, refresh_sidecar_store), and launch.mjs picks
+        // the copy of `current` only when root has made one. Nothing this
+        // process can do makes one; the release's installer, run by the
+        // helper, is what does. So this answered "the sidecar follows" and the
+        // sidecar came back on the copy it had: seen on a box whose root copy
+        // was v0.4.16 while `current` was main-1507.
+        //
+        // EVERY TIME, NOT ONLY WHEN ROOT'S COPY IS BEHIND. The store is
+        // world-readable, so this could ask launch.mjs's question itself (is
+        // there <store>/releases/<current>/lib/fleetwright-sidecar.mjs?). It
+        // does not, because that is a second copy of launch.mjs's choice and
+        // of a path that is the installer's to pick (FLEETWRIGHT_SIDECAR_BASE),
+        // and either one drifting is a reply that says the sidecar follows
+        // when it does not. The heal costs one verified download on a restart
+        // somebody asked for, and on a box already on the manifest's release
+        // it changes nothing that is right: the helper runs that release's
+        // installer with --repair (its HEAL=yes branch), which re-copies the
+        // live version into root's store and removes nothing. Drift in the
+        // units, hook and sudoers is put back on the way, the same staleness.
+        //
+        // Without the helper it is still a restart, and the reply is
+        // healAfterRelease's: root's copy stays on the release it has.
         if (flags.has('restart') && r.ok && !r.changed && r.reason === 'current') {
-          const restarted = restartSelf({ head: currentVersion(ctx.cfg.installDir), actor: ctx.actor ?? null, stateDir: ctx.cfg.stateDir ?? null });
-          return {
-            ok: restarted.ok,
-            text: `${r.message}\n\nNothing new to fetch, so this restarts onto the release already here, and the sidecar follows: a service that started before it landed is still running the one before.\n\n${restarted.message}`,
-          };
+          const head = currentVersion(ctx.cfg.installDir);
+          const lead = `${r.message}\n\nNothing new to fetch, so this restarts onto the release already here`;
+          // Undecided until the heal has run, as on the apply below: /updates
+          // must not show the last heal's verdict as this one's.
+          recordUpdateOutcome(ctx.cfg.stateDir, { repair: null });
+          const heal = healAfterRelease({ logger: log, head, actor: ctx.actor ?? null, stateDir: ctx.cfg.stateDir ?? null });
+          if (heal.scheduled) {
+            return {
+              ok: true,
+              text: `${lead}, by way of its installer: where the sidecar runs root’s copy of a release, that is the only thing that brings the copy up to ${head ?? 'this one'}.\n\n${heal.text}`,
+            };
+          }
+          const restarted = restartSelf({ head, actor: ctx.actor ?? null, stateDir: ctx.cfg.stateDir ?? null });
+          return { ok: restarted.ok, text: `${lead}.\n\n${heal.text}\n\n${restarted.message}` };
         }
         // The same two-step as the git path: the code lands, then somebody
         // decides when to restart. A release that restarted the box the moment

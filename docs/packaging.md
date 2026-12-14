@@ -270,8 +270,14 @@ that cannot help the person asking: the release is on disk, and a service that
 started before it landed (most often the sidecar) is still running the one
 before. A hypervisor setup run on such a box went to the old sidecar and kept
 the pool's token on the machine. An explicit restart now restarts onto the
-release already there and writes the marker the sidecar follows, as the git
-path always has.
+release already there, as the git path always has, and it does so through the
+heal an update runs: `fleetwright-migrate` runs the release's installer with
+`--repair`, then the services restart. A bare restart is not enough on Linux,
+where the sidecar runs root's copy of a release and only that installer
+refreshes it; it once brought a sidecar back on v0.4.16 under a hub on
+main-1507. On a box already on the release the repair changes nothing that is
+right. Without the helper the restart still happens, and the reply says that
+root's copy stays where it is.
 
 **And the version a box reports is the one each process runs.** The reason
 nobody could see that sidecar was that every version read went through
