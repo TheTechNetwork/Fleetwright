@@ -39,7 +39,7 @@ export const KEY_LISTING_WORDS = Object.freeze({
 // to these (test/you-github-android-in-apps.test.js,
 // test/you-github-ios-in-apps.test.js), and test/signed-carry.test.js the
 // coordinator's remedy.
-const LIST_KEY = KEY_LISTING_WORDS.listKey.replace('\'', '’');
+const LIST_KEY = KEY_LISTING_WORDS.listKey.replaceAll('\'', '’');
 const LISTS_IT = `Signing in to GitHub under You › GitHub lists it, and if this phone is signed in already, ${LIST_KEY} there asks again and says why when it cannot.`;
 
 export const YOU_GITHUB_WORDS = Object.freeze({
