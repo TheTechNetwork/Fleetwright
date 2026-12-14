@@ -71,6 +71,12 @@ enum OperatorAccess {
     /// The same read or refusal again within a minute is one row, with how many and the last.
     static func auditRepeated(_ rest: String, _ count: Int, _ last: String) -> String { "\(rest) ×\(count), last at \(last)" }
     static func answered(_ status: Int) -> String { "The request came back with status \(status)." }
+    /// A refusal's code, `error.code`, or nil from a reply that carried none.
+    static func code(_ data: Data) -> String? {
+        ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])
+            .flatMap { $0["error"] as? [String: Any] }
+            .flatMap { $0["code"] as? String }
+    }
 
     /// A level as a person reads it.
     static func levelName(_ level: String?) -> String { level == "fix" ? fix : look }
@@ -965,6 +971,19 @@ struct OperatorGrantSheet: View {
             failed = named.why ?? OperatorAccess.noFleetId
             return
         }
+        // THIS PHONE'S KEY, LISTED FIRST. The fleet takes a grant only from a
+        // key its admin listed, and this signed and sent whatever the minter
+        // held, so a phone signed in to GitHub whose key had never been
+        // listed was refused with nothing here saying why. Listed now,
+        // whatever the ten minutes say; when that is refused and this phone
+        // has never had it listed, the vault's own reason is the line and
+        // nothing is sent.
+        let signing = DeviceSigning(settings: settings)
+        let listed = await signing.listNow(fleet)
+        if !listed && !signing.signs {
+            failed = KeyListing.grantStopped(KeyListing.refusal)
+            return
+        }
         let grant = OperatorAccess.grant(fleet: id, level: level, ms: ms, by: settings.signedInAs, now: Date(), nonce: OperatorAccess.nonce())
         guard let key = try? DeviceKey.load(), let signed = try? OperatorAccess.signed(grant, with: key) else {
             failed = OperatorAccess.notSigned
@@ -974,6 +993,10 @@ struct OperatorGrantSheet: View {
             let got = try await fleet.grantOperator(signed)
             let reply = try? JSONDecoder().decode(Fleet.OperatorAccessReply.self, from: got.data)
             guard got.status == 200, let reply, reply.ok == true else {
+                // THE MINTER DOES NOT HOLD THE KEY this phone marked listed:
+                // the mark is stale, and goes, so the next tap lists it again
+                // rather than trusting it.
+                if OperatorAccess.code(got.data) == "not_listed" { signing.forgetListed() }
                 failed = reply?.text ?? OperatorAccess.answered(got.status)
                 return
             }
