@@ -12,7 +12,7 @@ const IOS = read('apps/ios/Fleetwright/BootLogsView.swift');
 const ANDROID = read(`${A}/BootLogs.kt`);
 
 test('both phones word the page the same, within a line', () => {
-  for (const [s, k] of [['title', 'TITLE'], ['none', 'NONE'], ['reading', 'READING'], ['couldNot', 'COULD_NOT'], ['footer', 'FOOTER'], ['joined', 'JOINED'], ['stillReading', 'STILL_READING'], ['notJoined', 'NOT_JOINED']]) {
+  for (const [s, k] of [['title', 'TITLE'], ['none', 'NONE'], ['reading', 'READING'], ['couldNot', 'COULD_NOT'], ['footer', 'FOOTER'], ['joined', 'JOINED'], ['stillReading', 'STILL_READING'], ['notJoined', 'NOT_JOINED'], ['buildStopped', 'BUILD_STOPPED']]) {
     const ios = new RegExp(`static let ${s} = "([^"]*)"`).exec(IOS)?.[1];
     assert.ok(ios, `iOS has no ${s}`);
     assert.equal(new RegExp(`const val ${k} = "([^"]*)"`).exec(ANDROID)?.[1], ios, `${s} differs`);
@@ -31,12 +31,15 @@ test('both ask the box for boot, then for the one machine, and read the list fro
 });
 
 // AN IMAGE BUILD THAT STOPPED is kept beside the machines (pve-console.js,
-// keepBuild) and is never a machine that "Didn’t join": the phone reads
-// `build` and says it in its own word, in the colour that wants a look.
-test('a kept image build is said as one that stopped, not as a machine that did not join', () => {
+// keepBuild) and is never a machine that "Didn’t join": both phones read
+// `build` and say it in its own word, in the colour that wants a look.
+test('both phones say a kept image build as one that stopped, not as a machine that did not join', () => {
   assert.match(read('apps/ios/Fleetwright/Fleet.swift'), /struct BootMachine: Codable, Hashable \{[\s\S]*?let build: Bool\?/);
   assert.match(IOS, /BootWords\.state\(joined: m\.joined, reading: m\.reading, build: m\.build\)/);
   assert.match(IOS, /if build == true \{ return \(buildStopped, true\) \}\n\s*if joined == true/);
+  assert.match(read(`${A}/Fleet.kt`), /build = m\.optBoolean\("build", false\)/);
+  assert.match(ANDROID, /BootWords\.state\(m\.joined, m\.reading, m\.build\)/);
+  assert.match(ANDROID, /build -> BUILD_STOPPED to true\n\s*joined -> JOINED to false/);
 });
 
 test('the page is offered where the box lists boot among its logs, and not as a journal button', () => {

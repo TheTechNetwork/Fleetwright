@@ -113,9 +113,10 @@ test('both phones keep the line’s key past the screen, collect it when back in
 // "Takes a few minutes. You can close this screen." and then the reason and
 // Try again: the hint was shown whenever the line was not kept, which a
 // failed or cancelled setup never keeps.
-test('the card says it may be closed only while the setup is live', () => {
+test('the card says it may be closed only while the setup is live, on both phones', () => {
   assert.match(IOS, /if running, !lineKept \{\s*Text\(ProxmoxThroughWords\.mayClose\)/);
   assert.match(IOS_WORDS, /static func isLive\(_ state: String\) -> Bool \{ state == "running" \|\| state == "waiting" \}/);
+  assert.match(ANDROID, /if \(!lineKept && \(setup == null \|\| setup\.state == "running" \|\| setup\.state == "waiting"\)\) Hint\(ProxmoxThrough\.MAY_CLOSE\)/);
 });
 
 // ONE WAY IN, asked for: "the route through a machine and main direct route

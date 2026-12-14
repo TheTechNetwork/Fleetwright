@@ -95,7 +95,7 @@ internal object ProxmoxThrough {
     /** Said when this phone tried the node and could not reach it. Opened by hand there is no intro: the node field says what the screen is for. */
     fun unreachable(node: String): String = "Couldn’t reach $node from this phone. Pick a machine to set it up."
 
-    /** The screen may be closed, said while it runs; how the line comes back is ProxmoxThroughHandoff's business, and docs/proxmox.md's. */
+    /** The screen may be closed, said while it runs and never once it has ended; how the line comes back is ProxmoxThroughHandoff's business, and docs/proxmox.md's. */
     const val MAY_CLOSE = "Takes a few minutes. You can close this screen."
 
     /** The footer says the result; the custody is behind the disclosure. */
@@ -366,8 +366,9 @@ internal fun ProxmoxThroughSheet(
                 SectionHead("Setting it up")
                 if (runningOn.isNotBlank()) Hint("On $runningOn, for the node at $jobAddress", color = Design.Palette.ink.now)
                 // THE SCREEN MAY BE CLOSED: said while it runs, so nobody
-                // waits on it for minutes thinking they must.
-                if (!lineKept) Hint(ProxmoxThrough.MAY_CLOSE)
+                // waits on it for minutes thinking they must, and only then:
+                // a failed card said "Takes a few minutes" above its reason.
+                if (!lineKept && (setup == null || setup.state == "running" || setup.state == "waiting")) Hint(ProxmoxThrough.MAY_CLOSE)
                 if (setup == null) {
                     Hint("Asking where it has got to…")
                 } else {
