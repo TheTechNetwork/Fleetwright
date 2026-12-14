@@ -23,7 +23,8 @@
 // enrol with and dials under the name it was given, like any other host.
 // Any answer spends it, taken or refused; only a request that got no answer
 // at all (no network yet, a dropped connection) leaves it in the file,
-// unspent, for the next start (forgetJoin).
+// unspent, and it is tried again in the background until one comes
+// (keepEnrolling), and kept for the next start besides (forgetJoin).
 //
 // THE POOL'S OWN MACHINE asks to join instead, when the person's phone gave
 // the policy job a secret for it (src/fleet/protocol/holder-join.js): under
@@ -46,8 +47,14 @@ const PIN_RE = /^\d{6}$/;
 const CLAUDE_RE = /^[A-Za-z0-9._~+/=-]{20,2048}$/;
 
 /**
- * @typedef {{ v?: number, coordinator?: string, ticket?: string|null, owner?: string, claude?: string|null, minutes?: number, pin?: string|null, hostId?: string, holder?: string, secret?: string|null }} JoinFile
+ * @typedef {{ v?: number, coordinator?: string, ticket?: string|null, owner?: string, claude?: string|null, minutes?: number, pin?: string|null, hostId?: string, holder?: string, secret?: string|null, handed?: boolean }} JoinFile
  */
+
+/**
+ * How long a machine whose enrolment got no answer waits before trying again, doubling up to the most.
+ * @type {Readonly<{ firstMs: number, mostMs: number }>}
+ */
+export const ENROL_RETRY = Object.freeze({ firstMs: 5_000, mostMs: 60_000 });
 
 /** How often a machine waiting to be let in checks, and asks again. */
 export const HOLDER_WAIT = Object.freeze({ checkMs: 60_000, askMs: 10 * 60_000, forMs: 24 * 60 * 60_000 });
@@ -60,6 +67,11 @@ export function readJoin(file) {
   } catch {
     return null;
   }
+}
+
+/** Whether the file still holds a ticket nobody has spent. @param {JoinFile|null} join */
+function ticketUnspent(join) {
+  return typeof join?.ticket === 'string' && TICKET_RE.test(join.ticket);
 }
 
 /**
@@ -111,6 +123,41 @@ export async function enrolVmOnce({ file, origin, hostKeyFile, publicJwk, fetchI
   }
   recordAssignedName(hostKeyFile, { hostId: body.hostId, origin });
   return body.hostId;
+}
+
+/**
+ * TRY THE TICKET AGAIN, in the background, while nothing has answered it.
+ * enrolVmOnce is tried once as the sidecar starts, and a request that got
+ * no answer (no network yet, a dropped connection) left the machine
+ * unenrolled until a restart, which nothing does to a machine: its socket
+ * could never open, so nothing asked for its login either. Every few
+ * seconds at first, then every minute, until an answer: a name, which the
+ * transport's next dial uses (the coordinator names the machine after its
+ * ticket, as its hostname is), or a refusal, which spends the ticket as
+ * any answer does. Gives up when the machine's minutes are up. Resolves
+ * the name, or null.
+ *
+ * @param {{ file: string, origin: string, hostKeyFile: string, publicJwk: any, fetchImpl?: typeof fetch, log?: { info: (s: string) => void, warn: (s: string) => void }, retry?: Partial<typeof ENROL_RETRY>, sleep?: (ms: number) => Promise<void>, now?: () => number }} opts
+ * @returns {Promise<string|null>}
+ */
+export async function keepEnrolling({ file, origin, hostKeyFile, publicJwk, fetchImpl = globalThis.fetch, log = { info() {}, warn() {} }, retry = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
+  if (!ticketUnspent(readJoin(file))) return null;
+  const { firstMs, mostMs } = { ...ENROL_RETRY, ...retry };
+  const until = now() + Math.max(1, Number(readJoin(file)?.minutes) || 60) * 60_000;
+  for (let wait = firstMs; now() < until; wait = Math.min(wait * 2, mostMs)) {
+    await sleep(wait);
+    if (!ticketUnspent(readJoin(file))) return null;
+    try {
+      return await enrolVmOnce({ file, origin, hostKeyFile, publicJwk, fetchImpl });
+    } catch (e) {
+      if (!ticketUnspent(readJoin(file))) {
+        log.warn(`this machine could not enrol itself: ${/** @type {Error} */ (e).message}`);
+        return null;
+      }
+    }
+  }
+  log.warn('this machine never reached its fleet to enrol, and its minutes are up');
+  return null;
 }
 
 /** Whether the file says to ask to join, with a secret and the pool it holds. @param {JoinFile|null} join */
@@ -180,14 +227,17 @@ export async function waitToBeLetIn({ file, origin, hostId, publicJwk, privateJw
  * Whose machine this is, for the hub, and the Claude login when the file
  * came from a box that still put one on the drive (null otherwise: it is
  * asked for), or null when the file has been handed over already.
+ * `held` when the hub was handed the login before this start, and the file
+ * was kept for its ticket (forgetJoin): nothing to ask for, or to hand.
  *
  * @param {string} file
- * @returns {{ email: string, token: string|null }|null}
+ * @returns {{ email: string, token: string|null, held?: true }|null}
  */
 export function vmLogin(file) {
   const join = readJoin(file);
   const email = typeof join?.owner === 'string' ? join.owner.toLowerCase() : '';
   if (!email) return null;
+  if (join?.handed === true) return { email, token: null, held: true };
   const token = typeof join?.claude === 'string' && CLAUDE_RE.test(join.claude) ? join.claude : null;
   return { email, token };
 }
@@ -200,18 +250,21 @@ export function vmLogin(file) {
  * a dropped connection) leaves the ticket in the file, and it is the only
  * thing a restart can enrol with. So the file is kept, WITHOUT THE CLAUDE
  * LOGIN an older box put in it: the hub has that now, and a file kept for
- * its ticket is no reason to keep a login in plain text beside it. Written
- * whole and renamed over, so the file is never half one and half the other.
- * Answers whether the file is gone.
+ * its ticket is no reason to keep a login in plain text beside it. And
+ * SAYING THE HUB HAS IT (`handed`), or a restart would find no login, ask
+ * for one from a box too old to hand it, and tell the hub "none", which
+ * deletes the one it holds. Written whole and renamed over, so the file is
+ * never half one and half the other. Answers whether the file is gone.
  *
  * @param {string} file
  * @returns {boolean}
  */
 export function forgetJoin(file) {
   const join = readJoin(file);
-  if (typeof join?.ticket === 'string' && TICKET_RE.test(join.ticket)) {
-    if ('claude' in join) {
-      const kept = { ...join };
+  if (join && ticketUnspent(join)) {
+    if ('claude' in join || join.handed !== true) {
+      /** @type {JoinFile} */
+      const kept = { ...join, handed: true };
       delete kept.claude;
       const next = `${file}.new`;
       rmSync(next, { force: true });
