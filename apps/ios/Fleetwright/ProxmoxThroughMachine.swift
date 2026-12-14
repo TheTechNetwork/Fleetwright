@@ -310,7 +310,10 @@ struct ProxmoxThroughMachineView: View {
                         .foregroundStyle(Design.Palette.inkDim)
                         .contentTransition(.opacity)
                 }
-                if !lineKept {
+                // WHILE IT RUNS, AND ONLY THEN: a setup that has ended takes
+                // no minutes and leaves nothing to close the screen on, and a
+                // failed card said "Takes a few minutes" above its reason.
+                if running, !lineKept {
                     Text(ProxmoxThroughWords.mayClose)
                         .fleetType(.label)
                         .foregroundStyle(Design.Palette.inkDim)
@@ -615,8 +618,9 @@ enum ProxmoxThroughWords {
     /// hand there is no intro: the node field says what the screen is for.
     static func unreachable(_ node: String) -> String { "Couldn’t reach \(node) from this phone. Pick a machine to set it up." }
 
-    /// The screen may be closed, said while it runs; how the line comes
-    /// back is ProxmoxThroughHandoff's business, and docs/proxmox.md's.
+    /// The screen may be closed, said while it runs and never once it has
+    /// ended; how the line comes back is ProxmoxThroughHandoff's business,
+    /// and docs/proxmox.md's.
     static let mayClose = "Takes a few minutes. You can close this screen."
 
     /// The footer says the result; the custody is behind the disclosure.

@@ -1735,6 +1735,10 @@ struct Fleet {
         let reading: Bool?
         /// It said it joined.
         let joined: Bool?
+        /// A machine image's build that stopped, kept with its console
+        /// (pve-console.js, keepBuild): not a machine that boots, so never
+        /// "Didn’t join". Absent from a box older than it.
+        let build: Bool?
         let lines: Int?
     }
 
