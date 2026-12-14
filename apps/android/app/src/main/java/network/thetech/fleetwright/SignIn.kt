@@ -1,13 +1,16 @@
 package network.thetech.fleetwright
 
 import android.content.Context
+import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.ClearCredentialException
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 
 /**
  * Signing in, and what the app gets for it.
@@ -96,11 +99,29 @@ object SignIn {
     }
 
     /**
-     * Ask Google who this is, and return the raw ID token.
+     * Ask Google who this is, and return the raw ID token. Called when the
+     * person taps "Sign in with Google", and from nowhere else.
      *
-     * @param filterByAuthorizedAccounts false: on a fresh install nobody has
-     *   authorised this app yet, and filtering to authorised accounts shows an
-     *   empty sheet — the classic "the button does nothing" report.
+     * THE BUTTON FLOW, NOT THE BOTTOM SHEET. This used to build a
+     * `GetGoogleIdOption`, which is Credential Manager's bottom sheet ("One
+     * Tap"): a sheet that offers an account rather than asking which one. It
+     * was reported from a Pixel with two Google accounts on it as "it's not
+     * asking me to choose account, only offering one account", and that is
+     * the sheet doing what it is for. It also leaves out accounts that need
+     * signing in again, and does not appear at all on a device with no Google
+     * account, so there is no way from it to add one.
+     *
+     * `GetSignInWithGoogleOption` is what Google's guide prescribes behind an
+     * explicit Sign in with Google button: Google's own account chooser,
+     * which reaches the accounts the sheet leaves out and lets a person add
+     * an account to the device. See developer.android.com/identity/sign-in/
+     * credential-manager-siwg, "User interface guidelines", and
+     * credential-manager-siwg-implementation, "Create the button flow".
+     * Its builder takes the server client id and has no account filter or
+     * auto-select to set.
+     *
+     * It returns the same thing the sheet did, a `CustomCredential` of type
+     * TYPE_GOOGLE_ID_TOKEN_CREDENTIAL, read with GoogleIdTokenCredential.
      */
     suspend fun googleIdToken(context: Context): String {
         val clientId = serverClientId()
@@ -117,13 +138,7 @@ object SignIn {
             )
 
         val request = GetCredentialRequest.Builder()
-            .addCredentialOption(
-                GetGoogleIdOption.Builder()
-                    .setServerClientId(clientId)
-                    .setFilterByAuthorizedAccounts(false)
-                    .setAutoSelectEnabled(false)
-                    .build(),
-            )
+            .addCredentialOption(GetSignInWithGoogleOption.Builder(clientId).build())
             .build()
 
         val response = try {
@@ -134,9 +149,9 @@ object SignIn {
             // "No credentials available", which is Google's entire explanation
             // and was this app's too — it rethrew e.message verbatim.
             //
-            // IT ALMOST NEVER MEANS WHAT IT SAYS. With
-            // setFilterByAuthorizedAccounts(false) just above, a device with a
-            // Google account on it has a credential to offer. What is actually
+            // IT ALMOST NEVER MEANS WHAT IT SAYS. The button flow offers the
+            // accounts on the device, and a way to add one where there is none,
+            // so a missing account is rarely the reason. What is actually
             // missing is the MATCH: Google will not mint an ID token for an app
             // whose signing certificate it cannot tie to an OAuth client.
             //
@@ -170,6 +185,37 @@ object SignIn {
         if (credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
             throw Failure("Google returned a credential of an unexpected type")
         }
-        return GoogleIdTokenCredential.createFrom(credential.data).idToken
+        return try {
+            GoogleIdTokenCredential.createFrom(credential.data).idToken
+        } catch (e: GoogleIdTokenParsingException) {
+            // Google's guide names this one: a token this version of the
+            // googleid library cannot read, which means the library is older
+            // than what Play services sent.
+            throw Failure(
+                "Build ${BuildConfig.VERSION_CODE} got a Google sign-in it could not read " +
+                    "(${e.message ?: "no reason given"}). Updating the app usually fixes this.",
+            )
+        }
+    }
+
+    /**
+     * Tell Credential Manager this app signed out.
+     *
+     * A credential provider may remember the account last used here and lean
+     * on it next time, which is the opposite of what somebody signing out to
+     * switch accounts wants. Google's guide says to clear it on sign-out for
+     * exactly that case (credential-manager-siwg-implementation, "Handle
+     * sign-out"). It does not revoke anything Google granted.
+     *
+     * Best effort. Signing out has already happened in this app by the time
+     * this runs, and a provider that cannot be reached is no reason to say
+     * otherwise.
+     */
+    suspend fun forgetAccount(context: Context) {
+        try {
+            CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+        } catch (e: ClearCredentialException) {
+            // Nothing to tell the person: they are signed out of the fleet.
+        }
     }
 }
