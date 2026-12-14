@@ -438,6 +438,26 @@ test('the data-collection switches are off, and the sample rate is not 1.0', () 
   assert.equal(sentryOptions({ SENTRY_TRACES_SAMPLE_RATE: '0.5' }).tracesSampleRate, 0.5);
 });
 
+test('iOS sends no session, whose install id no beforeSend could take out, and scrubs the replay\'s event in beforeSend', () => {
+  // sentry-cocoa 9.36.1: SentryHub.m startSession gives a session the
+  // SentryInstallation id as its distinctId, sent as `did` through
+  // captureSession, which never reaches beforeSend; auto session tracking is
+  // on by default. A replay's event goes through prepareEvent and beforeSend
+  // (SentryClient+ReplayAndFeedback.m, SentryClient.m), so the user is
+  // dropped there with everything else's.
+  const app = iosApp();
+  assert.match(app, /options\.enableAutoSessionTracking = false/, 'sessions leave with the install id');
+  assert.match(app, /options\.beforeSend = \{ event in\s*event\.user = nil/);
+  // AND WITH SESSIONS OFF, NOTHING STARTS REPLAY BUT THIS: in 9.36.1 it
+  // starts on its own only from a session (SentrySessionReplayIntegration
+  // .swift, sentrySessionStarted), so an on-error rate with no start is a
+  // replay that never records.
+  if (/onErrorSampleRate = (?!0\.0\b)[0-9.]+/.test(app)) {
+    assert.match(app, /SentrySDK\.replay\.startBuffering\(\)/, 'replay is configured and nothing starts it');
+    assert.ok(app.indexOf('SentrySDK.replay.startBuffering()') > app.indexOf('SentrySDK.start {'), 'the buffer is started before the SDK');
+  }
+});
+
 test('the hooks are wired, not merely defined', () => {
   // scrubEvent could be perfect and never called. beforeSend and
   // beforeSendTransaction are the only two places it runs; streamed spans

@@ -124,11 +124,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ///   `?token=` so a Shortcut's "Get Contents of URL" can reach it, which is
     ///   why `beforeSend` below strips query strings anyway — the backstop is
     ///   for a URL this app did not build.
-    /// - `sendDefaultPii` stays OFF, so no IP address and no identifiers.
+    /// - `sendDefaultPii` stays OFF, so the SDK adds no identifiers, and
+    ///   `beforeSend` drops the user anyway. The address a report arrives
+    ///   from is Sentry's to keep or not: the project's "Prevent Storing of
+    ///   IP Addresses" setting, an owner step (docs/tenancy.md, step 7),
+    ///   not something this app can enforce.
     /// - Tracing is off entirely: the spans would be those same requests.
     /// - Session replay is ON, and is the one thing here that is not a refusal.
     ///   It records only when something broke — `sessionSampleRate` is 0, not
-    ///   the quickstart's 0.1 — and every text run and image in the frame is a
+    ///   the quickstart's 0.1, and the buffer is started by hand because
+    ///   sessions are off — and every text run and image in the frame is a
     ///   rectangle before it is encoded. What it sends is the order the screens
     ///   came in, which is the part the stack trace is missing. The paragraph
     ///   at the call site is the long version, including why this and
@@ -167,6 +172,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             options.enableCaptureFailedRequests = false
             options.enableUserInteractionTracing = false
             options.tracesSampleRate = 0.0
+            // NO SESSIONS. A session carries this install's id: SentryHub.m
+            // (startSession, line 130 in sentry-cocoa 9.36.1) gives it
+            // `distinctId` from SentryInstallation, SentrySession.swift
+            // (line 259) sends it as `did`, and it goes out through
+            // captureSession, which never reaches `beforeSend`. On by default
+            // (Options.swift line 302), so it is turned off here rather than
+            // scrubbed. A replay's event, by contrast, does pass `beforeSend`:
+            // captureReplayEvent (SentryClient+ReplayAndFeedback.m line 66)
+            // calls prepareEvent, which sets the installation id as the user
+            // (SentryClient.m line 442) and then calls `beforeSend` for every
+            // event but a transaction or user feedback (line 491), so the
+            // scrub below covers it. Crash-free rates are what is lost.
+            options.enableAutoSessionTracking = false
             // SESSION REPLAY, WHICH IS A RECORDING OF THIS APP'S SCREENS
             // AND THEREFORE NEEDS A PARAGRAPH RATHER THAN A LINE.
             //
@@ -187,7 +205,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // line is not, and these two are the entire reason the feature is
             // defensible in an app holding a fleet credential, a coordinator
             // address and a signed-in email. Nothing downstream catches them if
-            // they go — a frame never passes through `beforeSend`. Turning
+            // they go — a frame never passes through `beforeSend` (the
+            // replay's event does, and loses its user there). Turning
             // either off is not a tuning change; it is the credentials sheet,
             // legible, on somebody else's server.
             options.sessionReplay.maskAllText = true
@@ -221,6 +240,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // No `if #available(iOS 16.0, *)`: replay needs 16 and the
             // deployment target is 26, so the guard would be unreachable.
             // docs/error-reporting.md carries the rest of the argument.
+            //
+            // BUT NOTHING ABOVE STARTS IT, with sessions off. In sentry-cocoa
+            // 9.36.1 replay starts on its own only when a session does:
+            // sentrySessionStarted calls startSession, which samples and
+            // starts recording (SentrySessionReplayIntegration.swift lines
+            // 242 to 264), and the only thing that starts a session is the
+            // auto session tracker turned off above. So it is started by
+            // hand, below, once the SDK is up.
             options.beforeSend = { event in
                 event.user = nil
                 event.request?.headers = nil
@@ -255,6 +282,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 return event
             }
         }
+        // THE ON-ERROR REPLAY, WITHOUT A SESSION. `startBuffering` is public
+        // (SentryReplayApi.h, line 77): it starts replay in buffer mode,
+        // keeping the last seconds of frames and sending them only when an
+        // error is captured and picked by `onErrorSampleRate`
+        // (SentrySessionReplay.swift lines 383 to 408), and for a crash, on
+        // the next launch, from the frames left on disk
+        // (SentrySessionReplayIntegration.swift line 204,
+        // SessionReplayRecovery.swift line 243). It starts no session, so
+        // no install id leaves with a `did`, and the replay's event still
+        // passes `beforeSend`, which drops its user.
+        SentrySDK.replay.startBuffering()
     }
 
     /// A URL with nothing secret left in it.
