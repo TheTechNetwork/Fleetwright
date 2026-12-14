@@ -286,6 +286,90 @@ export function describeHelper(state, cfg) {
 }
 
 /**
+ * The last thing the helper or the installer said before it stopped, as one
+ * line, or null when neither said anything this can read.
+ *
+ * BOTH STOP THE SAME WAY: `die` prints FAIL and the reason and exits 1 —
+ * `FAIL …` in the helper, an indented `  FAIL …` in install.sh, whose reasons
+ * run on over indented lines. A die is the last thing either prints, so the
+ * last FAIL is the one that stopped the run. Read from stderr first, where die
+ * writes; on a Mac the helper copies the installer's log to stdout
+ * (run_installer), so stdout is read when stderr has none.
+ *
+ * @param {string} text
+ * @returns {string|null}
+ */
+function lastFailure(text) {
+  const lines = String(text || '').replace(/\x1b\[[0-9;]*m/g, '').split('\n');
+  let at = lines.length - 1;
+  while (at >= 0 && !/^\s*FAIL\s/.test(lines[at])) at--;
+  if (at < 0) return null;
+  const said = [lines[at].replace(/^\s*FAIL\s+/, '')];
+  // The paragraph the FAIL opens, and no further: a reason's first paragraph
+  // is the reason, and what follows a blank line is how-to (install.sh's node
+  // floor names a curl line there), which a phone does not need twice.
+  for (let i = at + 1; i < lines.length && lines[i].trim(); i++) said.push(lines[i]);
+  let line = said.join(' ').replace(/\s+/g, ' ').trim();
+  if (!line) return null;
+  if (line.length > 600) line = `${line.slice(0, 599)}…`;
+  return /[.!?…]$/.test(line) ? line : `${line}.`;
+}
+
+/**
+ * WHY THE HEAL STOPPED, as a reason the record keeps and a sentence a phone
+ * shows. A box showed "sudo exited 1 running the helper … Finish it on the
+ * box: sudo fleetwright-migrate", and running that printed the installer's own
+ * reason (every node 24+ on the box was the service user's to replace) and
+ * stopped at the same place: the person opened a shell to learn what the box
+ * already knew, and the command the phone named could not have helped yet.
+ *
+ * So the reason is read from what the run printed, and the command is named
+ * for what it does then:
+ *
+ *   system-node  install.sh's refusal to run a node the service user can
+ *                replace. The command finishes it once a system node is
+ *                there, and stops at the same place before.
+ *   stated       any other FAIL, said in its own words. The command finishes
+ *                it once that is dealt with.
+ *   sudo         sudo would not run the helper for this account. Run by a
+ *                person, sudo can ask for a password, so the command helps.
+ *   unknown      nothing printed says why, and this says so rather than
+ *                guess (C-5). Running the command shows the reason.
+ *
+ * @param {{ status: number|null, signal?: string|null, stdout?: string|null, stderr?: string|null }} r
+ * @returns {{ reason: 'system-node'|'stated'|'sudo'|'unknown', text: string }}
+ */
+function healStopped(r) {
+  const notRefreshed = 'the units, hook and sudoers rules were not refreshed';
+  const said = lastFailure(r.stderr ?? '') ?? lastFailure(r.stdout ?? '');
+  if (said && /every node \d+\+ on this box is one .+ can replace/.test(said)) {
+    return {
+      reason: 'system-node',
+      text:
+        `${notRefreshed}, because the installer stopped: ${said} Once a system node is installed, ` +
+        `sudo ${MIGRATE_BIN} finishes it without waiting for an update; until then it stops at the same place`,
+    };
+  }
+  if (said) {
+    return { reason: 'stated', text: `${notRefreshed}, because the heal stopped and said: ${said} Once that is fixed, sudo ${MIGRATE_BIN} finishes it` };
+  }
+  const refusal = String(r.stderr ?? '')
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => /^sudo: |is not allowed to execute|is not in the sudoers file/.test(l));
+  if (refusal) {
+    return {
+      reason: 'sudo',
+      text: `${notRefreshed}, because sudo would not run the helper for this account (${refusal}). Finish it on the box, where sudo can ask for a password: sudo ${MIGRATE_BIN}`,
+    };
+  }
+  const ended = r.status === null || r.status === undefined
+    ? `the helper was stopped before it finished${r.signal ? ` (${r.signal})` : ''}`
+    : `sudo exited ${r.status} running the helper`;
+  return { reason: 'unknown', text: `${ended}, and nothing it printed says why, so ${notRefreshed}. Run it on the box to see the reason: sudo ${MIGRATE_BIN}` };
+}
+
+/**
  * After a release has been applied unprivileged, have root refresh its half.
  *
  * applyRelease fetches, verifies, unpacks and swaps `current` as the service
@@ -394,13 +478,11 @@ export function healAfterRelease({
         },
       });
     } else {
-      logger.warn(`update: could not refresh what the installer generates (sudo exited ${r.status}) — restarting anyway\n${tail}`);
-      record(stateDir, {
-        repair: {
-          ok: false,
-          text: `sudo exited ${r.status} running the helper, so the units, hook and sudoers rules were not refreshed. Finish it on the box: sudo ${MIGRATE_BIN}`,
-        },
-      });
+      // WITH THE REASON, not only the exit code: healStopped reads it from
+      // what the run printed, and names the command for what it does now.
+      const why = healStopped(r);
+      logger.warn(`update: could not refresh what the installer generates (sudo exited ${r.status}, ${why.reason}) — restarting anyway\n${tail}`);
+      record(stateDir, { repair: { ok: false, text: why.text, reason: why.reason } });
     }
     restart();
   });

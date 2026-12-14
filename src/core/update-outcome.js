@@ -26,7 +26,13 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 
 /** @typedef {'image'|'credentials'|'repair'} UpdateStep */
-/** @typedef {{ ok: boolean, text: string }} StepOutcome */
+/**
+ * `reason` is a short code for why a step stopped, where the step knows one:
+ * the root repair's are healStopped's in migrate.js (system-node, stated, sudo,
+ * unknown). `text` is still what a person reads; the code is for whatever
+ * reads the record without parsing a sentence.
+ * @typedef {{ ok: boolean, text: string, reason?: string }} StepOutcome
+ */
 /** @typedef {{ at: number, steps: Partial<Record<UpdateStep, StepOutcome|null>> }} UpdateOutcome */
 
 /** What each step is called when it is named to a person. */

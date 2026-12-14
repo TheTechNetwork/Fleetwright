@@ -111,9 +111,71 @@ test('the heal records the repair the reply already promised', () => {
 
   healAfterRelease({ ...common, run: () => ({ status: 1, stdout: '', stderr: 'sudo: a password is required' }) });
   assert.equal(recorded.at(-1).steps.repair.ok, false);
-  assert.match(recorded.at(-1).steps.repair.text, /sudo exited 1/);
   assert.ok(recorded.at(-1).steps.repair.text.includes(`sudo ${MIGRATE_BIN}`), 'the one command that finishes it, on the phone');
   assert.ok(recorded.every((r) => r.dir === '/var/lib/fw'));
+});
+
+/** What install.sh prints when it refuses a node the service user can replace: its own die, run. */
+function installerNodeRefusal() {
+  const sh = readFileSync(path.join(ROOT, 'install/install.sh'), 'utf8');
+  const die = sh.match(/^die\(\) .*$/m)?.[0];
+  const start = sh.indexOf('die "every node $NODE_FLOOR+');
+  const end = sh.indexOf('heals."', start) + 'heals."'.length;
+  assert.ok(die && start > 0 && end > start, 'install.sh no longer refuses a node the service user can replace in these words');
+  const vars = 'NODE_FLOOR=24 RUN_USER=fleetwright NODE_BIN=/home/fleetwright/.nvm/versions/node/v24.21.0/bin/node';
+  return spawnSync('bash', ['-c', `${die}\n${vars}\n${sh.slice(start, end)}`], { encoding: 'utf8' });
+}
+
+test('the heal says why it stopped, and names the command for what it would do', () => {
+  // THE BOX THIS IS FOR, a Debian 13 LXC: the phone said "sudo exited 1 running
+  // the helper … Finish it on the box: sudo fleetwright-migrate", and running
+  // that printed the installer's own reason and stopped at the same place. The
+  // reason was on the box the whole time, in what the heal had just read.
+  const refusal = installerNodeRefusal();
+  assert.equal(refusal.status, 1);
+  /** @type {any[]} */
+  const recorded = [];
+  const record = (/** @type {any} */ _dir, /** @type {any} */ steps) => { recorded.push(steps.repair); return null; };
+  const heal = (/** @type {any} */ r) => {
+    healAfterRelease({ exists: () => true, after: (fn) => fn(), restart() {}, mark: () => true, logger: { info() {}, warn() {} }, record, run: () => r });
+    return recorded.at(-1);
+  };
+
+  const node = heal({ status: 1, stdout: 'running the installer from the verified release, with --repair\n', stderr: refusal.stderr });
+  assert.equal(node.reason, 'system-node');
+  assert.ok(
+    node.text.includes('every node 24+ on this box is one fleetwright can replace (/home/fleetwright/.nvm/versions/node/v24.21.0/bin/node), and this installer runs node as root, so this heal stops here. Install a system node 24 or newer'),
+    `the installer's own words, on one line: ${node.text}`,
+  );
+  assert.doesNotMatch(node.text, /sudo exited/, 'an exit code is not a reason');
+  // The command is named for what it does: it finishes the repair once there
+  // is a system node, and stops at the same place before.
+  assert.match(node.text, new RegExp(`Once a system node is installed, sudo ${MIGRATE_BIN} finishes it .*until then it stops at the same place$`));
+  assert.equal(
+    describeUnfinished({ at: Date.UTC(2026, 11, 11, 20, 59), steps: { repair: node } })?.startsWith(
+      'The last update (2026-12-11 20:59 UTC) did not finish everything: the root repair \u2014 the units, hook and sudoers rules were not refreshed, because the installer stopped: every node 24+',
+    ),
+    true,
+  );
+
+  // Any other FAIL, in the words it was given: the helper's own die.
+  const stated = heal({ status: 1, stdout: '', stderr: 'FAIL could not fetch the release manifest\n' });
+  assert.equal(stated.reason, 'stated');
+  assert.match(stated.text, new RegExp(`said: could not fetch the release manifest\\. Once that is fixed, sudo ${MIGRATE_BIN} finishes it$`));
+
+  // Sudo refusing the service: a person at the box can give it a password.
+  const sudo = heal({ status: 1, stdout: '', stderr: 'sudo: a password is required\n' });
+  assert.equal(sudo.reason, 'sudo');
+  assert.match(sudo.text, new RegExp(`\\(sudo: a password is required\\)\\. Finish it on the box, where sudo can ask for a password: sudo ${MIGRATE_BIN}$`));
+
+  // Nothing that says why: said to be unknown, never guessed (C-5).
+  const unknown = heal({ status: 1, stdout: 'fetching https://example/manifest.json\n', stderr: '' });
+  assert.equal(unknown.reason, 'unknown');
+  assert.match(unknown.text, new RegExp(`^sudo exited 1 running the helper, and nothing it printed says why, .* Run it on the box to see the reason: sudo ${MIGRATE_BIN}$`));
+  // The twenty minutes ran out: no exit code to quote, and still no reason.
+  const stopped = heal({ status: null, signal: 'SIGTERM', stdout: '', stderr: '' });
+  assert.equal(stopped.reason, 'unknown');
+  assert.match(stopped.text, /^the helper was stopped before it finished \(SIGTERM\), and nothing it printed says why/);
 });
 
 /** A box laid out the way a release install leaves one. */
