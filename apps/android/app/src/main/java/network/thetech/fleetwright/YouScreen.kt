@@ -245,6 +245,9 @@ fun YouScreen(
         settings.forgetHypervisors()
         signedIn = false
         identity = ""
+        // And Google's memory of which account signed in here, so the next
+        // sign-in asks afresh (SignIn.forgetAccount).
+        scope.launch { SignIn.forgetAccount(context) }
         onSignedOut()
     }
 
