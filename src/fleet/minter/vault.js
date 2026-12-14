@@ -473,7 +473,7 @@ async function withLock(key, fn) {
 /** Said to a vault request carrying a GitHub token no device signed in for here. */
 const notADevice = refuse(
   'not_a_device',
-  'That GitHub token is not one this phone signed in for through the fleet, so it opens no vault. If this phone signed in to GitHub before the fleet checked for that, sign out of GitHub under Runners from this phone and sign in again.',
+  'That GitHub token is not one this phone signed in for through the fleet, so it opens no vault. If this phone signed in to GitHub before the fleet checked for that, sign out of GitHub under You › GitHub on this phone and sign in again.',
 );
 
 /**
