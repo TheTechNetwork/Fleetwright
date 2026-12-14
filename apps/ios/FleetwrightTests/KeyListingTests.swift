@@ -13,7 +13,7 @@ import XCTest
 /// holds the two phones to the same words.
 final class KeyListingTests: XCTestCase {
 
-    private let notADevice = "That GitHub token is not one this phone signed in for through the fleet, so it opens no vault. If this phone signed in to GitHub before the fleet checked for that, sign out of GitHub under Runners from this phone and sign in again."
+    private let notADevice = "That GitHub token is not one this phone signed in for through the fleet, so it opens no vault. If this phone signed in to GitHub before the fleet checked for that, sign out of GitHub under You › GitHub on this phone and sign in again."
 
     func testTheLineIsListedRefusedWithTheVaultsReasonOrNotYet() {
         XCTAssertEqual(KeyListing.line(listed: true, refusal: nil), KeyListing.listed)

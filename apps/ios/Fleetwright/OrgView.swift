@@ -1399,7 +1399,7 @@ func removalHalfDone(_ name: String, kind: String, fleetSaid: String) -> String 
 /// Why Remove member did nothing on a phone with no GitHub sign-in, where
 /// the fleet keeps a vault: what to do, then why it is asked. The same
 /// sentence as Android.
-let removalNeedsGitHub = "Sign in to GitHub under Runners first. Removing a member also tells the vault, which keeps who may use its credentials."
+let removalNeedsGitHub = "Sign in to GitHub under You › GitHub first. Removing a member also tells the vault, which keeps who may use its credentials."
 
 /// What giving up custody of a person costs, asked before it is done. The
 /// same sentence as Android and the signing page.

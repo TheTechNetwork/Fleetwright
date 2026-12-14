@@ -3753,7 +3753,7 @@ struct Fleet {
             )
         }
         guard let d = made.first else {
-            return Reply(ok: false, text: "This phone signs once its key is listed, which happens after you sign in to GitHub under Runners.", sessions: nil)
+            return Reply(ok: false, text: SessionTrees.notListed, sessions: nil)
         }
         // The one asked for first, and the other way beside it after.
         return try await Self.keepAskedFirst([d], beside: Array(made.dropFirst()), keep: keepGrant)
