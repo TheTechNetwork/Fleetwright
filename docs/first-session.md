@@ -11,8 +11,7 @@ If a step here stops being true, this page is the bug.
 
 ```sh
 curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh -s -- --check   # changes nothing; prints what it would do
-curl -fsSL https://fleet.thetech.network/prereq  | sudo /bin/sh                # only if --check said node is too old
-curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh                # installs tmux, podman, the CLI, the services
+curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh                # installs node, tmux, podman, the CLI, the services
 ```
 
 The URL is the fleet the box will join; yours goes in its place if you run
@@ -28,12 +27,11 @@ sudo bash install/install.sh
 ```
 
 **Use `bash`, not `sh`, for the installer run by hand.** It says so if you get
-it wrong. The prerequisite line is separate on purpose: the installer installs
-the distribution's own node when there is none, but a node that is there and
-too old is one it will not replace for you — adding a third-party repository
-is not a thing an installer does on your behalf — and it refuses *before*
-changing anything, naming the prerequisite script at the coordinator you gave
-it.
+it wrong. The installer installs a Node 24 that only root can change when
+there is none: the distribution's when it is new enough, and Node's own
+checked build in `/usr/local` otherwise. `/prereq` is that step on its own. On
+a box with only root, it makes an account called `fleetwright` and runs the box
+as it ([A box with only root](./deployment.md#a-box-with-only-root)).
 
 **On a Mac**, install the Command Line Tools first (`xcode-select --install`);
 the line offers to install Homebrew when the Mac has none. Read

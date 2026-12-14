@@ -49,19 +49,46 @@ and checked against its SHA-256 first ([Before the line](#before-the-line)).
 `FLEETWRIGHT_NO_INSTALL_DEPS=1` turns all of that off for a box where package
 management is somebody else's job, and then it tells you what to install instead.
 
-**Node (>= 24, which `package.json` requires) is the one thing it refuses to
-install**, before changing anything else, because Debian ships an older one and
-closing that gap means changing how the machine gets software. The refusal
-prints the command; it is a no-op on a box that already has Node 24:
+**Node (>= 24, which `package.json` requires) it installs too, where only root
+can change it.** This used to be the one thing the installer refused: Debian 13
+ships node 20, and closing that gap meant changing how the machine gets
+software, which the installer left to a separate command. On the first box
+installed into a second fleet, a fresh Debian 13 LXC, that rule cost three
+commands and a dead end. The installer put Debian's node 20 on the box, then
+refused it as too old. The separate command then asked which account the fleet
+would run as, on a box that had only root. The owner changed the rule. When no
+Node 24 or newer that root may run is on the box, the installer installs one,
+in this order:
+
+- the distribution's own `nodejs`, only when the version its package manager
+  *would* install is 24 or newer. The installer asks the package manager
+  before installing anything, and installs nothing when it cannot get an
+  answer;
+- otherwise Node's own build, at the version the deb carries
+  (`install/deb/node.env`), checked against the `SHASUMS256.txt` nodejs.org
+  publishes beside it, into `/usr/local/lib/nodejs`, linked from
+  `/usr/local/bin/node`. Only root can change any of it, so root may run it on
+  every update. The units name `/usr/local/bin/node`, which does not move from
+  one version to the next. Renovate moves the version together with the deb's.
+  `rm -rf /usr/local/lib/nodejs /usr/local/bin/node /usr/local/bin/npm /usr/local/bin/npx`
+  undoes it.
+
+The same step is a command of its own. It is a no-op on a box that already has
+a root-owned Node 24:
 
 ```sh
-curl -fsSL https://fleet.thetech.network/prereq | sudo /bin/sh
+curl -fsSL https://<your-fleet>/prereq | sudo /bin/sh
 # or, from a clone: sudo /bin/sh install/prereq.sh
 ```
 
-It uses nvm, into the run user's home — nothing system-wide, `rm -rf ~/.nvm`
-undoes it, and re-running it is how a box moves to a newer Node. The header of
-[`install/prereq.sh`](../install/prereq.sh) is the full argument.
+`/prereq` and `/install` are each served by your fleet with its own address in
+them, so every command either one prints names the fleet you fetched it from.
+nvm is no longer used. It put node in the service user's home, which root must
+not run, so the repair after every update stopped on a box set up that way.
+NodeSource is still not used, because it adds a third-party apt repository and
+signing key for good. The header of [`install/prereq.sh`](../install/prereq.sh)
+is the full argument. `FLEETWRIGHT_NO_INSTALL_DEPS=1` turns this off along with
+the rest, and `FLEETWRIGHT_NODE_BIN` names a node instead.
 
 **claude** — the Claude Code CLI — is the one thing it will not install for you.
 Log in during the install, or later from chat with `/login`.
@@ -506,6 +533,42 @@ the install line run again on the Mac, with `-s -- --repair` after `/bin/sh`,
 and each of those runs warns that root is running a node the account can
 replace. Homebrew installed by another administrator avoids both.
 
+### A box with only root
+
+A fresh LXC container or VM often has root and no other account. Run there, the
+line used to print `user   : root` and carry on: the hub, every session and
+every member's credential as root, and a box that reports itself unsandboxed
+and turns members away. On Linux, the line run from root's own shell (no
+`SUDO_USER`, or `sudo` from root) on a box whose units name no account now
+makes one and runs the box as it:
+
+```
+  ok   made the account fleetwright to run this box as
+```
+
+From root's shell the line needs no `sudo`, which a fresh container may not
+have. The pin goes in front of the shell instead:
+
+```sh
+curl -fsSL https://<your-fleet>/install | FLEETWRIGHT_ENROL_PIN=123456 /bin/sh
+```
+
+The account is `fleetwright` unless `FLEETWRIGHT_USER` names another. It gets a
+home, a shell and its own group, and is never uid 0. Its password is locked,
+so nothing logs into it with one. `FLEETWRIGHT_USER` is the name of a Linux
+account on this machine. It is not a fleet address and not an email. The
+account is made after the name has been checked and before anything else is
+changed. `--check` makes nothing and says what it would make. Later runs read
+the account back from the unit. `userdel -r fleetwright` removes it after an
+uninstall.
+
+This is the owner's decision, made for the same reason as the Node one above:
+a person who typed one line should not have to make an account by hand and type
+the line again. On a box that already runs, as root or as anybody, nothing
+changes. A Mac still refuses a root shell (below). An account there is a
+login-window user whose secure token needs an administrator's password, and a
+Mac always has an administrator who can run the line from their own Terminal.
+
 ### Which account runs the line
 
 Run it from an administrator account, in that account's own Terminal: on a
@@ -557,8 +620,10 @@ is text a person pastes and anybody can edit. Each of these stops it before
 anything is laid out, with a sentence that names the account and the fix:
 
 - a name outside that alphabet, or longer than 32;
-- **an account that does not exist on the machine.** The installer does not
-  make one; make it first, with its home directory;
+- **an account that does not exist on the machine**, when the line is run
+  with `sudo` from a person's account. The installer does not make one then;
+  make it first, with its home directory. Run from root's own shell, it makes
+  the account instead ([A box with only root](#a-box-with-only-root));
 - an account with uid 0, `root` or any other, on Linux and on a Mac;
 - on Linux, the sidecar's own account, which is kept apart from sessions so
   they cannot reach the box's key;
@@ -849,11 +914,11 @@ root in a session is root on the machine: the box reports `false` with the
 reason `userns_root`, says on every start that members are refused, and a
 refused member is told to run fleetwright as its own user. `install.sh` runs
 the service as `FLEETWRIGHT_USER`, the user its unit already names, or the
-user who ran it through `sudo`; from a root shell with none of those, that is
-root, so give it a user (`FLEETWRIGHT_USER=fleetwright`, created first, or the
-same name in Add a machine's "Account on the machine") or run it with `sudo`
-from the account that should own the sessions. `FLEETWRIGHT_USER=root` is
-refused outright. docker
+user who ran it through `sudo`. From root's own shell on Linux, with none of
+those, it makes an account and runs the box as that account
+([A box with only root](#a-box-with-only-root)). A box installed as root
+before that keeps running as root until it is moved, and this paragraph is
+why it should be. `FLEETWRIGHT_USER=root` is refused outright. docker
 (`FLEETWRIGHT_PODMAN_BIN=docker`) and `FLEETWRIGHT_SANDBOX_USERNS=host` are
 refused the same way, each with its own reason. A box with more than one
 reason, root with the sandbox off for instance, gives every one, and the

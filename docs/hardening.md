@@ -156,7 +156,9 @@ box's account to root: the helper's first command, `uname`, came off that
   only when it is an absolute path in the plist's character set. Root runs
   what it finds only as that account.
 - **Never as root.** The installer will not make root the box's account,
-  which is what the line pasted into a root shell would otherwise do. A
+  which is what the line pasted into a root shell would otherwise do. On
+  Linux it makes an account instead, `fleetwright`
+  ([deployment.md](./deployment.md#a-box-with-only-root)); on a Mac it stops. A
   named account with uid 0, `root` or another, is refused on Linux too, as
   are a name outside letters, digits and `._-`, and an account that does
   not exist or has no home. It is run from an

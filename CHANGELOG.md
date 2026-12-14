@@ -16,6 +16,23 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **A box installed from a second fleet is sent to that fleet's own line.**
+  `/prereq` and the installer's refusals named the first fleet's address, so a
+  box installing from any other fleet was told to run the first one's
+  installer. They now name the fleet the line came from.
+- **The install line installs Node itself, where only root can change it.** On
+  Debian 13 it used to install the distribution's node 20, refuse it as too
+  old, and send you to a second command. Now it installs the distribution's
+  `nodejs` only when that is 24 or newer. Otherwise it installs Node's own
+  build, checked against nodejs.org, into `/usr/local`, at the version the deb
+  carries. A box that the old `/prereq` set up with nvm gets this Node on its
+  next update, and that update's repair no longer stops.
+- **On a box with only root, the line makes an account and runs as it.** A
+  fresh LXC container used to run every session as root. On Linux, the line
+  run from root's own shell now prints *made the account fleetwright to run
+  this box as* and runs the box as `fleetwright`. A box already installed as
+  root keeps root.
+
 - **A Proxmox VE image build that fails says what it stopped at, and keeps
   what it printed.** The reason names the step and the line of output that
   says why, where it used to show only *Failed to start cloud-final.service*.
