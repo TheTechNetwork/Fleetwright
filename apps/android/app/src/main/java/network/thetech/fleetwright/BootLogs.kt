@@ -60,7 +60,7 @@ internal fun BootLogsPage(settings: Settings, hostId: String, onDismiss: () -> U
 
 @Composable
 private fun BootRow(m: Fleet.BootMachine, onClick: () -> Unit) {
-    val (word, trouble) = BootWords.state(m.joined, m.reading)
+    val (word, trouble) = BootWords.state(m.joined, m.reading, m.build)
     // The console's glyphs: `!` wants a look, `>` still at work, `+` joined.
     val (mark, tone) = when {
         trouble -> "!" to Design.Palette.attention.now
@@ -105,9 +105,11 @@ object BootWords {
     const val JOINED = "Joined"
     const val STILL_READING = "Booting"
     const val NOT_JOINED = "Didn’t join"
+    const val BUILD_STOPPED = "Build stopped"
 
-    /** One word for how its join went. Not joined is the one that wants something, and it is said as that. */
-    fun state(joined: Boolean, reading: Boolean): Pair<String, Boolean> = when {
+    /** One word for how its join went. Not joined is the one that wants something, and it is said as that; an image build that stopped never joins anything, and wants a look as much. */
+    fun state(joined: Boolean, reading: Boolean, build: Boolean = false): Pair<String, Boolean> = when {
+        build -> BUILD_STOPPED to true
         joined -> JOINED to false
         reading -> STILL_READING to false
         else -> NOT_JOINED to true

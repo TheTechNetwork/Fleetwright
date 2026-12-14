@@ -1265,7 +1265,8 @@ class Fleet(
     data class HeldStep(val name: String, val from: String?, val to: String?)
 
     /** One Proxmox VE machine a box made, and how its join went, as the box kept it. */
-    data class BootMachine(val name: String, val address: String?, val at: Long?, val reading: Boolean, val joined: Boolean)
+    /** `build`: a machine image's build that stopped, kept with its console (pve-console.js, keepBuild); false from a box older than it. */
+    data class BootMachine(val name: String, val address: String?, val at: Long?, val reading: Boolean, val joined: Boolean, val build: Boolean = false)
 
     data class Reply(
         val ok: Boolean,
@@ -4983,6 +4984,7 @@ class Fleet(
                                 at = if (m.has("at") && !m.isNull("at")) m.optLong("at") else null,
                                 reading = m.optBoolean("reading", false),
                                 joined = m.optBoolean("joined", false),
+                                build = m.optBoolean("build", false),
                             )
                         }
                     },
