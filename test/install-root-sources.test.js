@@ -948,3 +948,35 @@ ${block}`, { X_SC: sc });
     rmSync(t, { recursive: true, force: true });
   }
 });
+
+test('a command run as another account starts where that account can be, not in root’s directory', { skip: !canBeNobody && 'needs root, sudo and a nobody account' }, () => {
+  // sudo and runuser keep the caller's working directory, and the caller is
+  // root, often in /root. podman refuses there before doing anything: on a
+  // real box `fleetwright-migrate` run from /root printed "could not pull …
+  // cannot chdir to /root: Permission denied", then a failed build. Going back
+  // into the directory it started in is what podman does, so that is the
+  // probe, through each of the three ways the installer runs something as
+  // somebody else.
+  const t = tmp('cwd');
+  try {
+    const rootHome = path.join(t, 'root');
+    mkdirSync(rootHome);
+    chmodSync(rootHome, 0o700);
+    const r = bash(`${fns(['run_as', 'as_user', 'as_sidecar'])}
+RUN_USER=nobody SIDECAR_USER=nobody
+cd "$X_ROOT"
+probe='cd "$(pwd -P)" 2>/dev/null && echo entered || echo "cannot enter $(pwd -P)"'
+printf 'run_as: ';     run_as nobody sh -c "$probe"
+printf 'as_user: ';    as_user "$probe"
+printf 'as_sidecar: '; as_sidecar "$probe"
+echo "root is still in $(pwd -P)"`, { X_ROOT: rootHome });
+    const out = r.stdout + r.stderr;
+    for (const how of ['run_as', 'as_user', 'as_sidecar']) {
+      assert.match(out, new RegExp(`^${how}: entered$`, 'm'), `${how} started nobody in root's directory:\n${out}`);
+    }
+    // And the installer itself has not moved.
+    assert.match(out, new RegExp(`^root is still in ${rootHome}$`, 'm'), out);
+  } finally {
+    rmSync(t, { recursive: true, force: true });
+  }
+});
