@@ -1,6 +1,6 @@
 {
   "name": "fleetwright",
-  "version": "0.4.16",
+  "version": "0.4.17",
   "description": "Self-hosted Claude Code session manager, and the multi-host control plane around it — sandboxes, scheduling, and a phone that can reach any of it.",
   "type": "module",
   "private": true,
