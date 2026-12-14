@@ -26,6 +26,11 @@ struct PhoneGitHubSignIn: View {
     @State private var busy = false
     @State private var result = ""
     @State private var failed = false
+    /// Whether this phone's key is listed (DeviceSigning.listNow): nil while
+    /// the key is asked for, which CANNOT TELL yet and draws nothing.
+    @State private var keyListed: Bool?
+    @State private var keyRefusal: String? = KeyListing.refusal
+    @State private var listing = false
 
     private var phone: PhoneGitHub { PhoneGitHub(settings: settings) }
 
@@ -41,6 +46,24 @@ struct PhoneGitHubSignIn: View {
             Text(signedInLine)
                 .fleetType(.body)
                 .foregroundStyle(Design.Palette.ink)
+                .task { keyListed = DeviceSigning(settings: settings).signs }
+            // WHETHER WHAT THIS PHONE SIGNS IS CHECKED, said where the
+            // sign-in that lists its key is, with the vault's own reason when
+            // it refused, and a button that asks again now. It was said
+            // nowhere: a refused listing was dropped, and an admin was turned
+            // away from operator access with no way to tell why.
+            if let listed = keyListed {
+                Text(listing ? KeyListing.listing : KeyListing.line(listed: listed, refusal: keyRefusal))
+                    .fleetType(.label)
+                    .foregroundStyle(!listing && !listed && keyRefusal != nil ? Design.Palette.bad : Design.Palette.inkDim)
+                    .textSelection(.enabled)
+                    .contentTransition(.opacity)
+                    .animation(Design.Motion.change, value: listing)
+                if !listed {
+                    Button(KeyListing.listKey) { Task { await listKey() } }
+                        .disabled(busy || listing)
+                }
+            }
             Button("Sign out of GitHub", role: .destructive) {
                 phone.signOut()
                 result = "Signed out of GitHub."
@@ -79,7 +102,14 @@ struct PhoneGitHubSignIn: View {
 
             if haveKey {
                 Button("Sign in to GitHub") {
-                    act { try await phone.signInWith(Fleet(settings: settings)) }
+                    act {
+                        let said = try await phone.signInWith(Fleet(settings: settings))
+                        // THE SIGN-IN IS WHAT LISTS THIS PHONE'S KEY, as every
+                        // sentence that sends a person here says. It listed
+                        // nothing until a command went to a machine.
+                        await listKey()
+                        return said
+                    }
                 }
                 .disabled(busy)
             }
@@ -91,6 +121,17 @@ struct PhoneGitHubSignIn: View {
                 .foregroundStyle(failed ? Design.Palette.bad : Design.Palette.ink)
                 .textSelection(.enabled)
         }
+    }
+
+    /// List this phone's key now, and say how it went.
+    @MainActor
+    private func listKey() async {
+        listing = true
+        let signing = DeviceSigning(settings: settings)
+        await signing.listNow(Fleet(settings: settings))
+        keyListed = signing.signs
+        keyRefusal = KeyListing.refusal
+        listing = false
     }
 
     /// Run one action, showing its sentence either way. A cancelled sign-in

@@ -465,16 +465,85 @@ struct DeviceSigning {
     /// List this phone's key with the minter for the account it is signed in
     /// as, when it has a GitHub sign-in to do that with and has not already.
     /// At most once in ten minutes, so a minter that is down is not asked on
-    /// every tap. Never throws: until it is listed, nothing is signed.
+    /// every tap. Never throws: until it is listed, nothing is signed, and
+    /// what the vault said when it refused is kept for You › GitHub (listNow).
     func listIfNeeded(_ fleet: Fleet) async {
         let defaults = UserDefaults.standard
         defaults.removeObject(forKey: Self.legacyListedKey)
         guard !email.isEmpty, PhoneGitHub(settings: settings).signedIn, let key = try? DeviceKey.load(), !isListed(key) else { return }
-        let now = Date().timeIntervalSince1970
-        guard now - defaults.double(forKey: Self.triedKey) > 600 else { return }
-        defaults.set(now, forKey: Self.triedKey)
-        if (try? await PhoneVault(settings: settings).listDeviceKey(fleet, key: key)) != nil {
+        guard Date().timeIntervalSince1970 - defaults.double(forKey: Self.triedKey) > 600 else { return }
+        await listNow(fleet)
+    }
+
+    /// List this phone's key NOW, whatever the ten minutes say: when this
+    /// phone signs in to GitHub, before it signs an operator grant, and when
+    /// a person taps `KeyListing.listKey` under You › GitHub.
+    ///
+    /// WHY THERE IS A NOW. Listing happened only on the way to a machine, at
+    /// most once in ten minutes, and a refusal was dropped where it fell: an
+    /// admin signed in to GitHub whose key had never been listed was refused
+    /// operator access with a sentence telling them to sign in to GitHub,
+    /// which listed nothing, and nothing on the phone said why. A key listed
+    /// already is listed again, which changes nothing at the minter and
+    /// proves the mark this phone keeps is still true.
+    ///
+    /// A REFUSAL IS KEPT, in the vault's own words (`KeyListing.refusal`),
+    /// and a listing that lands clears it. True when it landed. Never throws.
+    @discardableResult
+    func listNow(_ fleet: Fleet) async -> Bool {
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: Self.legacyListedKey)
+        defaults.set(Date().timeIntervalSince1970, forKey: Self.triedKey)
+        do {
+            let key = try DeviceKey.load()
+            _ = try await PhoneVault(settings: settings).listDeviceKey(fleet, key: key)
             defaults.set(Self.listedDigest(kid: key.kid, email: email), forKey: Self.listedKey)
+            KeyListing.refusal = nil
+            return true
+        } catch {
+            let said = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            KeyListing.refusal = said.isEmpty ? KeyListing.noAnswer : said
+            return false
         }
+    }
+
+    /// Forget that this phone's key is listed: the fleet said the minter does
+    /// not hold it (`not_listed`), so the mark kept here is stale, and nothing
+    /// is signed until it is listed again.
+    func forgetListed() {
+        UserDefaults.standard.removeObject(forKey: Self.listedKey)
+    }
+}
+
+/// WHETHER THIS PHONE'S KEY IS LISTED, as You › GitHub says it beside the
+/// GitHub sign-in, and why turning operator access on stopped when it is not.
+/// The same sentences as Android (DeviceSigning.kt, `KeyListing`), which
+/// test/helpers/key-listing-words.js holds both to.
+enum KeyListing {
+    static let listed = "This phone's key is listed, so your machines can check what it signs."
+    static let notYet = "This phone's key is not listed yet, so it signs nothing."
+    static let refusedLead = "This phone's key is not listed, so it signs nothing."
+    static let listing = "Listing this phone's key…"
+    static let listKey = "List this phone's key"
+    static let grantLead = "This phone's key could not be listed, so operator access is still off."
+    static let noAnswer = "The vault did not answer."
+
+    /// What the last listing was refused with, in the vault's own words, or
+    /// nil after one that landed. IN MEMORY ONLY: a refusal can name the
+    /// address (`address_taken`), which UserDefaults already holds once as
+    /// `signedInAs` and is kept out of a second time (CodeQL).
+    static var refusal: String?
+
+    /// The line: listed, refused and why, or not yet.
+    static func line(listed: Bool, refusal: String?) -> String {
+        if listed { return Self.listed }
+        if let refusal, !refusal.trimmingCharacters(in: .whitespaces).isEmpty { return "\(refusedLead) \(refusal)" }
+        return notYet
+    }
+
+    /// Why turning operator access on stopped before anything was signed.
+    static func grantStopped(_ refusal: String?) -> String {
+        let said = refusal?.trimmingCharacters(in: .whitespaces) ?? ""
+        return "\(grantLead) \(said.isEmpty ? noAnswer : said)"
     }
 }
