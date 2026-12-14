@@ -867,7 +867,7 @@ testing, where people install from a link and never see a store page. Plus the
 
 | | |
 |---|---|
-| Privacy policy | `https://fleet.thetech.network/privacy` |
+| Privacy policy | `https://fltwrt.com/privacy`, which answers once the owner turns on the bare domain ([`tenancy.md`](./tenancy.md#what-the-owner-does-in-order), steps 7 and 18) |
 | Ads | none |
 | Data safety | changed when sign-in and push landed — the email address is collected and linked to the user, for app functionality. [`store-listing.md`](../apps/store-listing.md)'s "Data safety" section is the one source for these answers; do not fill the form from here |
 | Content rating | utility, no user-generated content, no communication → Everyone |

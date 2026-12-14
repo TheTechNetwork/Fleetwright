@@ -21,6 +21,7 @@
 
 import { storeListing } from './store-listing.mjs';
 import { uploadScreenshots } from './appstore-screenshots.mjs';
+import { privacyPageAnswers } from './privacy-page.mjs';
 
 const KEY_ID = env('ASC_KEY_ID');
 const ISSUER_ID = env('ASC_ISSUER_ID');
@@ -246,34 +247,43 @@ async function writeVersionFacts(appId, versionId) {
       console.log(`::warning::copyright not set: ${reason(e)}`);
     }
 
-    try {
-      // The privacy policy URL lives on the app INFO's localisation, which is
-      // per app rather than per version; there can be two infos (the one on
-      // the store and the one in preparation), and the URL is written to
-      // every en-US localisation that will take it.
-      const infos = await api(`/v1/apps/${appId}/appInfos?limit=2`);
-      let written = 0;
-      for (const info of infos.data || []) {
-        const locs = await api(`/v1/appInfos/${info.id}/appInfoLocalizations?limit=50`);
-        const en = (locs.data || []).find((/** @type {any} */ l) => l.attributes?.locale === 'en-US');
-        if (!en || en.attributes?.privacyPolicyUrl === listing.privacyPolicyUrl) continue;
-        try {
-          await api(`/v1/appInfoLocalizations/${en.id}`, {
-            method: 'PATCH',
-            body: JSON.stringify({
-              data: { type: 'appInfoLocalizations', id: en.id, attributes: { privacyPolicyUrl: listing.privacyPolicyUrl } },
-            }),
-          });
-          written++;
-        } catch (e) {
-          // The info already on the store is read-only; the one in
-          // preparation is the one that matters.
-          console.log(`::debug::privacy policy URL not written on app info ${info.id}: ${reason(e)}`);
+    // ONLY A URL THAT ANSWERS WITH THE PAGE is written: until the new address
+    // does, the App Store's privacy URL is left as it is, none included, and
+    // the log says so
+    // (privacy-page.mjs). App Review opens it, and a dead link holds a version.
+    const ready = await privacyPageAnswers(listing.privacyPolicyUrl);
+    if (!ready.ok) {
+      console.log(`::warning::privacy policy URL not written: ${ready.why}. The App Store's privacy URL is left as it is, which is none if none was ever set, until it answers`);
+    } else {
+      try {
+        // The privacy policy URL lives on the app INFO's localisation, which is
+        // per app rather than per version; there can be two infos (the one on
+        // the store and the one in preparation), and the URL is written to
+        // every en-US localisation that will take it.
+        const infos = await api(`/v1/apps/${appId}/appInfos?limit=2`);
+        let written = 0;
+        for (const info of infos.data || []) {
+          const locs = await api(`/v1/appInfos/${info.id}/appInfoLocalizations?limit=50`);
+          const en = (locs.data || []).find((/** @type {any} */ l) => l.attributes?.locale === 'en-US');
+          if (!en || en.attributes?.privacyPolicyUrl === listing.privacyPolicyUrl) continue;
+          try {
+            await api(`/v1/appInfoLocalizations/${en.id}`, {
+              method: 'PATCH',
+              body: JSON.stringify({
+                data: { type: 'appInfoLocalizations', id: en.id, attributes: { privacyPolicyUrl: listing.privacyPolicyUrl } },
+              }),
+            });
+            written++;
+          } catch (e) {
+            // The info already on the store is read-only; the one in
+            // preparation is the one that matters.
+            console.log(`::debug::privacy policy URL not written on app info ${info.id}: ${reason(e)}`);
+          }
         }
+        if (written) console.log(`privacy policy URL: ${listing.privacyPolicyUrl}`);
+      } catch (e) {
+        console.log(`::warning::privacy policy URL not set: ${reason(e)}`);
       }
-      if (written) console.log(`privacy policy URL: ${listing.privacyPolicyUrl}`);
-    } catch (e) {
-      console.log(`::warning::privacy policy URL not set: ${reason(e)}`);
     }
   }
 

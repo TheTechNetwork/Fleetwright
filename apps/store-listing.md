@@ -118,7 +118,7 @@ Every session state is shown as a word, never as a colour alone; colour only rei
 
 DELIBERATELY SMALL
 
-No analytics, no advertising and no tracking. If the app crashes or hangs, a report goes to the developer's error tracker, with no identifiers, no IP address and every word on the screen masked. Everything else the app sends goes to the coordinator you typed in, or to a service you connect it to yourself.
+No analytics, no advertising and no tracking. If the app crashes or hangs, a report goes to the developer's error tracker, with no identifiers and every word on the screen masked. Everything else the app sends goes to the coordinator you typed in, or to a service you connect it to yourself.
 
 Requires iOS 26 or iPadOS 26 or later.
 ```
@@ -133,10 +133,11 @@ functionality is restricted*), otherwise expect a rejection for
 "app not functional":
 
 ```
-Fleetwright is a client for a self-hosted agent fleet coordinator. It has no
-built-in backend and no sign-up of its own: it signs you in with Google, and
-your coordinator decides which addresses it allows. A reviewer's address will
-not be on anybody's list, so use the demo fleet instead.
+Fleetwright is a client for an agent fleet coordinator: one its users run
+themselves, or a fleet we host for an invited team at an address on
+fltwrt.com. It has no sign-up of its own: it signs you in with Google, and
+the fleet decides which addresses it allows. A reviewer's address will not be
+on anybody's list, so use the demo fleet instead.
 
   1. Open the app.
   2. Tap "Look around the demo fleet" — one tap, nothing to type.
@@ -176,10 +177,22 @@ https://github.com/TheTechNetwork/Fleetwright/issues
 
 ## Privacy policy URL
 
-The same page both stores are given.
+The same page both stores are given. It covers a coordinator a person runs
+and the fleets we host, and it is the product page's at the bare domain, so it
+does not depend on any one fleet's address. It answers once the deploy gives
+the demo Worker `fltwrt.com` as a Custom Domain (`docs/tenancy.md`, the owner's
+steps 7 and 18).
+
+**Written only once it answers.** The App Store release
+(`tools/appstore-release.mjs`) checks that this address answers 200 with the
+privacy page, at this address after any redirect, before it writes it, and
+until it does leaves the App Store's privacy URL as it is, none if none was set,
+and says so in its log (`tools/privacy-page.mjs`). Play's
+privacy URL is not written by any tool: set it in Play Console, under App
+content, once the address answers.
 
 ```
-https://fleet.thetech.network/privacy
+https://fltwrt.com/privacy
 ```
 
 ## Copyright
@@ -230,9 +243,32 @@ Account creation: *No*, the app has no accounts of its own.
 the user, used for App Functionality. Tracking: **No**.
 
 **And on the App Store, crash reports.** The iOS app sends crashes and hangs
-to Sentry, with no identifiers, no IP address and every word on the screen
-masked (`FleetwrightApp.swift`, `startErrorReporting`). The App Store
+to Sentry, and a replay with every word on the screen masked
+(`FleetwrightApp.swift`, `startErrorReporting`). Its `beforeSend` removes the
+user, which the SDK fills with a per-installation id, from every report and
+from every replay's event, which passes the same callback (sentry-cocoa
+9.36.1, `SentryClient.m`); sessions, which carry that id and pass no callback,
+are turned off. The address a report comes from is not stored because the
+Sentry project is set not to store it (owner step 7 in `docs/tenancy.md`), not
+because of anything in the app. The App Store
 description says so, and the App Privacy answers have to agree with it:
 Diagnostics → Crash Data → **not** linked to the user, used for App
 Functionality. Checking the form against this is a step in App Store
 Connect, because nothing in this repository can write those answers.
+
+**And on Play, the same.** The Android app sends crashes to the same Sentry
+project, and a replay whose every word and image is masked
+(`AndroidManifest.xml`, `io.sentry.*`). The SDK fills each with a
+per-installation id in `user.id`, a device id and the device's name; the app
+removes all three, from a report in `beforeSend` and from a replay in
+`beforeSendReplay`, the separate callback replays go through (`Reporting.kt`,
+started by `FleetwrightApp.kt`). Sessions, which carry the same id as their
+`distinctId` and pass neither callback, are turned off in the manifest
+(`io.sentry.auto-session-tracking.enable`). Play's Data safety has to say so:
+App info and performance → Crash logs → *Collected*, not shared, **not**
+linked to the user, purpose *App functionality*. And Device or other IDs →
+*not collected*: rechecked for this release, it is true only because of
+those two callbacks and the sessions being off, which `ReportingTest.kt` and
+`test/sentry-scrub.test.js` hold. The privacy page at
+`https://fltwrt.com/privacy` names Sentry and GitHub, and both forms have to
+agree with it.

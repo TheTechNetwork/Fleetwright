@@ -4,9 +4,11 @@ On 9 December 2026 the owner decided that the coordinator we run will hold
 more than one fleet: one deployment on `fltwrt.com`, a fleet for each invited
 tenant, each at an address of its own (`yumi.fltwrt.com`), and none able to
 see another. Round B built the parts that make that possible, and the deploy
-that carries them switches the one fleet that exists, Eli's, onto them. There
-is still one tenant. Nobody else's fleet is on it, and there is no way yet to
-make one.
+that carries them switches the one fleet that exists, Eli's, onto them. Round
+D (protocol 29) gives the operator a page to make, suspend and delete fleets,
+and each fleet's admins a way to let the operator look in for a while, to
+cancel a deletion, and to choose the GitHub organizations its runners work
+in. Until the operator makes a second fleet, Eli's is the only one.
 
 This page is for people who use a fleet, run one, or review the trust it asks
 for. It says what a tenant is, what keeps two apart, where that stops, and
@@ -33,7 +35,7 @@ out of it. That is still true of a coordinator, ours included. What changed is
 everything around it:
 
 1. **Tenants are invited, not strangers.** Only the operator makes a tenant,
-   and Round B gives even the operator no way to make one yet. The coordinator
+   from its own page ([below](#making-suspending-and-deleting-a-fleet)). The coordinator
    still holds the power `trust.md` describes over every box in every fleet on
    it, and this page says so rather than leaving it to be inferred.
 2. **The box, not the coordinator, now has the last word on what matters.**
@@ -47,9 +49,12 @@ everything around it:
    (`FLEETWRIGHT_FLEET_SIGNATURES=required`, [below](#how-each-client-finds-its-fleet)).
 3. **A fleet is a Durable Object of its own**, not rows in a shared one
    filtered by a key. The code inside it has no tenant parameter to forget.
-4. **The operator has no way into a fleet's contents.** Round B gives the
-   operator a list of fleets and one recovery action, both
-   [below](#the-operator), and nothing that opens a fleet's object.
+4. **The operator has no way into a fleet's contents unless the fleet lets
+   it in.** The operator makes, suspends and deletes fleets from a list that
+   never opens one, and reaches inside a fleet only while that fleet's admin
+   has turned [operator access](#operator-access) on, for an hour, a day or
+   a week, along a fixed table, with every request written down where the
+   fleet's admins read it.
 5. **What does not change**: the operator deploys the code and runs the
    minter, so everything above is enforced by code the operator controls, not
    by cryptography the tenant holds. [Where it stops](#where-it-stops) says
@@ -212,7 +217,7 @@ On the old address:
 From R the coordinator answers 410 to everything on the old address, a
 socket included: "This fleet moved to https://bbb.fltwrt.com, and this address
 no longer answers." That includes `/apple/notifications`, so Sign in with
-Apple's server-to-server notifications must be registered at the new address
+Apple's server-to-server notifications must be registered at the auth host
 before R (runbook step 3), and any link to the old host stops working; the
 apps here register no Universal or App Links on it, and come back from a
 provider through `fleetwright://`. Two paths on the old hostname are other
@@ -246,7 +251,7 @@ CONTRACT-T §7, as built. Each step marked go-ahead is the owner's.
 | 0 | As an admin, read what the fleet has: machines and what they speak (`GET /api/hosts`), phones, members, MCP clients. Keep it off Cloudflare | — | the list is saved |
 | 1 | Take `GET /api/tenant/export`, or You › Export a copy of this fleet, and keep it off Cloudflare | — | its rows match step 0 |
 | 2 | Round B's addresses in place ([What the owner does](#what-the-owner-does-in-order), 5 to 11) | removing them | `bbb.fltwrt.com/api/me` answers an existing phone's credential; `fleet.thetech.network` is unchanged; `/.well-known/fleetwright-minter` is the same on both |
-| 3 | Before T0, the new callbacks are registered (owner step 10), which `FLEETWRIGHT_AUTH_HOST` already needs; and Sign in with Apple's server-to-server notification endpoint is changed to `https://bbb.fltwrt.com/apple/notifications`, because the old address answers it 410 from R | removing them | one GitHub link and one Cloudflare link end to end from the new address; Apple's console names the new endpoint |
+| 3 | Before T0, the new callbacks are registered (owner step 10), which `FLEETWRIGHT_AUTH_HOST` already needs; and register `https://auth.fltwrt.com/apple/notifications` on the App ID (Certificates, IDs & Profiles → Identifiers → network.thetech.fleetwright → Sign in with Apple → Server-to-Server Notification Endpoint), because the old address answers it 410 from R, and because Apple takes one endpoint for the App ID however many fleets there are: the auth host's tells every fleet (security.md, SEC-ID-9) | putting back the old endpoint, which every fleet's own address still answers for that fleet alone | one GitHub link and one Cloudflare link end to end from the new address; Apple's console names the new endpoint |
 | 4 | **Go-ahead.** Set `FLEETWRIGHT_LEGACY_MOVED`, and `FLEETWRIGHT_LEGACY_RETIRES` if ninety days is wrong, and deploy. This is T0 | removing the line and deploying | the install line on either address names `bbb.fltwrt.com`; the old address sends `fleetwright-moved`; `GET /api/moving` says `moved: true` |
 | 5 | **Go-ahead.** Before Move, any machine behind an egress allowlist, or in a lab whose edge router resolves only the old hostname, has `bbb.fltwrt.com` allowed: otherwise it cannot connect, and goes back as unreachable after ten minutes (and at R it loses the fleet). Then move the machine that matters least, with Move | `relocate --back`, or ten minutes unconnected | `fleetwright-sidecar relocate` on it says "This machine uses https://bbb.fltwrt.com, moved from https://fleet.thetech.network on <date>."; a session starts and stops from a phone |
 | 6 | **Go-ahead.** The rest in batches; those below 28 by hand | the same | no machines under Still on the old address |
@@ -367,7 +372,10 @@ the signing page's. The auth host sends the person on to that fleet's own
 callback, only for a fleet the directory holds and is active, and only at
 the canonical origin on that fleet's own row: `https://<slug>.fltwrt.com`,
 or for the legacy fleet `https://fleet.thetech.network`, where its people's
-browser credentials are, until it moves. Any other state is a 400 that names
+browser credentials are, until it moves, and from `FLEETWRIGHT_LEGACY_MOVED`
+on its new address, `https://<slug>.fltwrt.com`: the old address does not
+pass `/oauth/` paths on, so a callback sent there would finish away from the
+credential a browser now holds, and on a 410 once it retired. Any other state is a 400 that names
 no host. The auth host is `auth.<domain>` or nothing: a
 `FLEETWRIGHT_AUTH_HOST` naming anything else is refused, logged, and every
 fleet signs in at its own address. The fleet's object then checks the state is one it
@@ -405,6 +413,10 @@ key; the numbers are CONTRACT-T's isolation tests.
 | A runner bound to one fleet is not minted into another fleet's owners (7) | `test/minter-fleets.test.js` |
 | A signature made for box `pi` in one fleet does not hold at a `pi` in another (12) | `test/intent-signing-fleet.test.js`, `test/host-fleet.test.js` |
 | The old admin token, still set on the Worker, opens nothing (9, in part) | `test/no-admin-token.test.js` |
+| One fleet that uses up its notifications for the hour leaves another's untouched (6) | `test/tenant-settings.test.js` |
+| The operator reads nothing in a fleet with operator access off, reads at Look and stops nothing, and nothing once the grant has ended; an old operator token opens nothing, at a fleet's address or on the ops host (9) | `test/operator-access.test.js` |
+| A suspended fleet answers 503 to its people, its machines and its MCP clients while another answers; a deleted one is never made again from its old header | `test/lifecycle.test.js`, `worker/test/tenants.test.js` |
+| An organization is added only with a GitHub sign-in made for the add, by an owner of it, where the App is installed | `test/mint-owners.test.js` |
 
 ## Where it stops
 
@@ -432,16 +444,19 @@ What would make it stronger, none of it built:
 
 **Shared between fleets, by design or not yet split:**
 
-- **The minter's organization tree is still one tree.** The minter keeps
-  members' vault custody (who manages whose sign-ins, and its own list of org
-  admins) once, not per fleet. With one fleet that is the same thing; before
-  a second fleet is made it has to be split, or that fleet's admins and
-  managers file into Eli's tree. A known gap.
-- **Fleets other than Eli's mint into nobody.** The minter keeps an owner
-  list per fleet; Eli's is `FLEETWRIGHT_GITHUB_MINT_OWNERS`, as before, and
-  any other fleet has no row until the operator's control plane can write
-  one, which Round B does not build. Its runners reach public code, or its
-  own boxes if one holds the key.
+- **Each fleet has its own organization tree.** The minter keeps who
+  administers a fleet's organization, and who manages whose sign-ins, under
+  that fleet's id (`org:<fleet>:admins`, `orgm:<fleet>:…`, `orgl:<fleet>:…`);
+  Eli's fleet keeps the rows it always had, under no id. Both phones and the
+  signing page say inside every vault request they seal which fleet it was
+  made in, and the minter takes a change to a fleet of its own's tree only
+  from a request that says so: one that names no fleet is refused
+  `fleet_unsealed`, and one naming another fleet `wrong_fleet`. Eli's fleet
+  still takes requests that name none, which is every phone from before. A
+  machine's own vault requests name the fleet it pinned, from protocol 29.
+- **A fleet mints into the organizations its own admins add**
+  ([GitHub organizations](#github-organizations)); Eli's is still
+  `FLEETWRIGHT_GITHUB_MINT_OWNERS`.
 - **A box that mints cannot tell which fleet a runner was told.** A runner
   at protocol 27 binds its fleet's id into its job token's audience, and a
   box that holds the GitHub App key checks that binding against the fleet it
@@ -474,15 +489,51 @@ What would make it stronger, none of it built:
 
 Whoever deploys the Workers and holds the Cloudflare account. Inside a fleet,
 admin is still the ceiling and there is no super-admin
-([`security.md`](./security.md) §1 has the row).
+([`security.md`](./security.md) §1 has the row). Everything here is on
+`ops.fltwrt.com` only, in tenant mode only, and reachable once that name has
+DNS. None of it is in `openapi.json`, whose every route is run against a
+fleet's address, and the same paths at a fleet's address are not found.
 
-In Round B the operator has two routes, on `ops.fltwrt.com` only, in tenant
-mode only, and unreachable until that name has DNS:
+### Signing in
+
+The operator's page is `https://ops.fltwrt.com/`. Signing in there with
+Google is one ID token, verified as a fleet's sign-in is, for an address on
+`FLEETWRIGHT_OPERATORS`, and it buys a session of thirty minutes: a cookie,
+`fw_ops`, `HttpOnly; Secure; SameSite=Strict`, for that host alone, whose
+hash the directory keeps (Eli's decision 1). The token is spent as any
+sign-in's is: a second presentation is a 401, `token_reused`. The list is
+read again on every request, so an address taken off it is refused at its
+next click; **Sign out** ends the session at once, from the page or from a
+command line, which sends no `Origin`. Any other request that changes
+something and comes from another origin, or names none, is refused. No other route takes an
+ID token, and none takes a token of any other kind.
 
 | | |
 |---|---|
-| `GET /ops/tenants` | each fleet's slug, status, when it was made and last asked anything, and how many machines and phones it has, read from the directory. It never opens a fleet |
-| `POST /ops/tenants/<slug>/recovery-admin` | on a fleet's own request, names the person whose next verified sign-in makes them its admin. The fleet's object writes it to its own operator audit (`opaudit:` rows) and tells its admins' phones. It grants the operator nothing |
+| `GET /` | the page: every fleet, its standing, and what can be done to it |
+| `POST /ops/session`, `GET /ops/session`, `POST /ops/logout` | the session |
+| `GET /ops/tenants` | each fleet's slug, status, when it was made and last asked anything, how many machines and phones it has, whether operator access is on and until when, a scheduled deletion and who confirmed it, whether an admin asked for one, its GitHub organizations, and for a deleted fleet what the minter still holds (`minterOwed`): how often it refused and when it is asked again while it holds the fleet's GitHub access, `false` once the fleet's tombstone said the minter forgot it, and `null` while the tombstone has said nothing, which the page shows as not confirmed yet, never as removed. Read from the directory, and it opens no fleet that is not deleted: a deleted one the list has heard nothing from, up to eight a listing, is asked once to say, since the front door answers a deleted fleet's address itself and nothing else would reach it |
+| `POST /ops/tenants` | makes a fleet, `{ slug, firstAdmin }` |
+| `POST /ops/tenants/<slug>/suspend`, `POST /ops/tenants/<slug>/unsuspend` | below |
+| `POST /ops/tenants/<slug>/delete`, `DELETE /ops/tenants/<slug>/delete` | schedules a deletion, and cancels it |
+| `POST /ops/tenants/<slug>/recovery-admin` | below |
+| `GET`, `POST`, `DELETE /ops/tenants/<slug>/api/…` | into a fleet, only while it has [operator access](#operator-access) on, and only along its table |
+
+Each writes a row to that fleet's own record of what the operator did,
+which its admins read in the app, and all of them together, into a fleet
+and on it, are held to 120 a minute for that fleet. Reads and refusals are
+`opaudit:` rows, the same one within a minute counted on one row, and go
+past 5,000 rows or 400 days. A change the operator made that took effect,
+judged by what the answer's body says and not only its status, is an
+`opauditk:` row, kept for 400 days, with the verb and the machine that acted
+for an intent, the same change within a minute counted on one row. None goes
+before it is 30 days old: with 2,000 younger, the operator's next change is
+refused 429, "This fleet's record of operator changes is full of changes
+made in the last thirty days, so it takes no more until the oldest is
+thirty days old." A grant, a
+revoke and an expiry are `opauditg:` rows, under a cap of 1,000 of their
+own that nothing the operator does adds to, so no run of operator actions
+pushes out the row that says who let the operator in.
 
 **A recovery admin is for a fleet that has lost its admins.** For a fleet that
 has never had one, the fleet refuses with a 409, `never_had_admin`: "This
@@ -492,31 +543,255 @@ Otherwise the person named may sign in beside the fleet's founder, never in
 the founder's place. Their first verified sign-in makes them admin, recorded
 as `admin.recovered`; the name is then cleared, and their address goes onto
 the fleet's own allowlist, where its admins can see it and take it off. Naming
-somebody who is already an admin changes nothing and says so.
+somebody who is already an admin changes nothing and says so. A fleet asks
+for one however it reaches the operator; what it has afterwards is the row
+in its record and the notice to its admins.
 
-**"On a fleet's own request" is the operator's word for now.** Nothing in the
-product lets a tenant ask, or grant the operator anything; that is Round D.
-Until then the request reaches the operator some other way, and what the
-fleet has is the audit row and the notice to its admins.
+### Making, suspending and deleting a fleet
 
-**Signing in is the only way in.** The operator presents an Apple or Google ID
-token on every request, verified as a fleet's sign-in is, for an address on
-`FLEETWRIGHT_OPERATORS`; nothing is issued for it, for the reason there is no
-admin token. **Each ID token is good for one request.** The directory keeps
-a hash of every one used until verification would stop taking it, a minute
-past its `exp` (`CLOCK_TOLERANCE_S` in `oidc.js`), and takes no token that
-would still verify after the day it keeps a hash for, so a token seen once
-cannot be the operator for the rest of its hour; a reused one is a 401,
-`token_reused`, "That sign-in token has already been used. Sign in again.",
-and every request needs a fresh sign-in. The same paths at a fleet's address
-are not found, whoever asks, and the rest of the ops host answers what an address naming no fleet does.
-These routes are not in `openapi.json`, whose every route is run against a
-fleet's address.
+**Making one** names its slug and its first admin. The directory takes the
+row, the fleet's object is made that fleet, and the first admin is sent an
+invitation naming the fleet's own address, `https://<slug>.fltwrt.com`, with
+"You are this fleet’s first admin." The minter is told the fleet exists, with
+no organizations, so the people in it are told when their Claude sign-ins end
+like anybody else's. **Asking again** for the same name and the same first
+admin finishes a fleet whose making left a step undone, and does nothing
+twice: the invitation is not sent again once it went, and the minter is not
+told twice, nor asked to empty a list of organizations the fleet already
+has. The same name and first admin of a fleet that is suspended is told so,
+409 `suspended`, and is finished once the suspension is lifted. Anybody else
+naming the slug is told it is taken. Eli's fleet is the only one with the decision model and
+the router (`FLEETWRIGHT_DECIDE` is the deployment's); a fleet made here runs
+without them.
 
-**Not built in Round B**: making, suspending or deleting a fleet from the ops
-host; a tenant granting the operator access to look or fix for a while, its
-expiry, and the audit screen on both phones. Until those exist the operator
-has no access to a fleet's contents through any route.
+**Suspending one** stops it and keeps everything. Every request at its
+address, its machines' and its MCP clients' too, is answered 503 with
+`retry-after: 3600` and "This fleet is suspended.", and its machines are hung
+up on with 1013; they keep dialling, and come back when the suspension is
+lifted. Its admins are told both times.
+
+**Deleting one is seven days' notice** (Eli's decision 3). The operator
+schedules it, whether or not the fleet asked. From then every admin is pushed
+each day, "This fleet will be deleted on Thu 14 Jan 2027 at 00:00 UTC. Cancel
+it, or agree to it, under You.", with the time in UTC because one push reaches
+every zone, and the fleet keeps working. The phones show the same moment in
+their own time, at the top of You, with what goes and where Export is. Any
+admin cancels it, any time, and the other admins are told; the phones ask
+first, saying that the operator would have to schedule it again for another
+seven days. An admin's **Agree to the deletion** records that they agree and
+changes nothing else: the date never moves, earlier or later. A suspended
+fleet still shows its deletion to its admins and still takes a cancel. An
+admin may also ask for a deletion from the same place, which the operator's
+list shows; asking does not schedule anything.
+
+On the day the fleet marks itself **purging**, and from then a cancel, an
+admin's or the operator's, is refused 409, "This fleet is being deleted now,
+so the deletion can no longer be cancelled." It asks the minter to forget its
+organization tree and owners first, and the minter answers with its signed
+word that it was asked to forget the fleet (`src/fleet/protocol/forget-fleet.js`):
+not an independent record that the fleet was deleted, but the word of the one
+party every machine already trusts, given only to a purge that can no longer be
+cancelled. It sends `forgetfleet` with that word to every machine that is
+connected at that moment and speaks protocol 29 or above; a machine that is
+offline then, or older, is not told, and finds out by being refused. It
+writes one row saying it was deleted, and what it still owes: then deletes
+everything else it stored, and nothing a machine says on its way out is
+written back. The directory is told the fleet is deleted. Each of the three,
+the emptying, the minter and the directory, is written down in that row when
+it is done, and an alarm finishes whichever is not, so an object that stops
+in the middle finishes when it wakes.
+
+**A minter that did not answer at the purge** is asked again from the alarm
+until it confirms, and its list and tree are then forgotten: after a minute,
+then two, four and so on up to six hours between tries, never given up on.
+Until it confirms, the operator's list shows the deleted fleet asking for a
+look, "Deleted, GitHub access not yet removed", with how often the minter
+refused and when it is asked next. Its farewell is
+not carried to any machine afterwards: every socket closed at the purge, and a
+deleted fleet answers no machine's dial. So a machine that guards itself
+(below) and was not told at the purge keeps its pin, and goes on dialling an
+address that answers 410, until somebody enrols it in another fleet.
+From then its address answers **410**, "This fleet was deleted.", for good:
+the Worker answers it from the directory's row, not only within the minute a
+Worker holds a row.
+
+**What is left after a deletion**: the directory's row (the slug, the first
+admin's address and the last standing it reported), so the name is never
+given to another fleet; the one row in the fleet's object that says it was
+deleted; and each person's own vault in the minter, which is theirs and not
+the fleet's. The fleet's list of machines, its people, settings, events,
+tasks, records and its organization list are gone. The machines themselves,
+their sessions and their files are not touched.
+
+**A machine told `forgetfleet`** for the fleet it pinned writes `left.json`
+beside its keys, hangs up, and from then dials no more than once a day,
+restarts included. A machine that pins its admins, enforces signatures or
+keeps its minter's key takes it only with the minter's signed word, checked
+with the key it pinned, and otherwise answers "This machine takes its fleet
+being deleted only on the word of the minter it pinned, and this came without
+it, so it carries on." One of those that keeps no key of the minter's, after
+asking for it as it does to check a signature, answers "This machine takes
+its fleet being deleted only on the word of its minter, and it holds no key of
+the minter’s to check that word with, so it carries on." A machine that guards
+none of those takes the verb as it takes any other, and a word beside it is
+not checked. A configuration from its own fleet in the half second before it
+hangs up keeps it, and it does not hang up. Told it for any other fleet, it answers "This machine is
+in another fleet than the one that was deleted, so it carries on." Its sessions
+and files are left alone. Its health, its log and `fleetwright-sidecar status`
+say "This machine's fleet was deleted on 2027-01-14. To join another, set
+FLEETWRIGHT_COORDINATOR_URL in its env file to that fleet's address and run
+fleetwright-sidecar enrol with a pin from it." Enrolling at another address
+than the one it uses, which for a moved machine is the address it was moved
+to, or after a deletion, forgets the fleet it pinned and any move, and says to
+start the running sidecar again, which still holds the old fleet; a
+`FLEETWRIGHT_FLEET_ID` line in the env file is the owner's, and the command
+says to delete it. If its own fleet ever names itself to it again, it was not
+deleted after all: the note goes and the machine dials as usual.
+
+**Eli's fleet is not deleted from here**: "This is the fleet the coordinator
+was made for, and it is not deleted from here." It can be suspended like any
+other, and its deletion section in the app does not appear.
+
+### Operator access
+
+**Off by default.** While it is off, the operator's routes into a fleet answer
+403, `operator_access_off`, "This fleet has not turned operator access on.",
+and the attempt is written to the fleet's record.
+
+An admin turns it on from the app, under You › Operator access: a level, Look
+or Look and fix, for 1 hour, 24 hours or 7 days, never until further notice.
+The phone signs the grant, `{ v, fleet, level, from, until, by, nonce }` under
+`agent-fleet/v1/operator-grant` (`src/fleet/protocol/operator-grant.js`), with
+its own device key. The fleet takes it only if it names this fleet and this
+admin, starts within five minutes of now, and lasts one of the three lengths,
+and only if the signature holds under the key sent with it and that key is one
+the admin listed from their own devices, which the minter says (a key made on
+the spot signs as well as any, and an admin's session alone lets nobody in:
+"This phone’s key is not listed yet, so operator access stays off. Sign in to
+GitHub under Runners on this phone, then turn it on again.", which is what
+lists a phone's key; and a minter from before that check, 503 `minter_old`,
+"This fleet’s minter is too old to check a phone’s key, so operator access
+stays off until the minter is updated."). Each grant is taken once, and one sent
+again after it was turned off turns nothing on. It keeps the signature as
+evidence of who allowed it, and the grant is nothing before its `from`: one
+whose `from` is still ahead, a phone's clock running a few minutes fast, is
+answered `on: false` with its `from`, and the admins are told it is on from
+that minute. A new grant replaces the old one, and
+**Turn off now** ends it. The end is compared with the clock on every request
+the operator makes, inside the fleet's own object, so the end is the end; the
+alarm only writes it down and tells the admins. The phones say:
+
+| What the fleet answered | The phone shows |
+|---|---|
+| off | "Off. The operator cannot see or change this fleet." and, for an admin, **Turn on…** |
+| on | "On: Look, until Thu 14 Jan 18:00, turned on by eli@example.com." and, for an admin, **Turn off now** |
+| nothing it could read: a failure, a timeout, an older coordinator | "Whether operator access is on is unknown." and **Try again**, never Off |
+| a fleet with no operator: Eli's in single mode, every fork, and an older self-hosted coordinator that answers 404 where /api/me names no fleet | nothing |
+
+| Level | The operator may | Routes (`OPERATOR_ROUTES`, `src/fleet/coordinator/operator.js`) |
+|---|---|---|
+| **Look** | see the fleet's machines and their health, the sessions on them and their states, its events, people, budgets and tasks, whether approvals wait, and this record, each by its own list of what may be shown (`operator.js`) | `GET /api/hosts`, `GET /api/hosts/enrolled`, `GET /api/events`, `GET /api/members`, `GET /api/budgets`, `GET /api/approvals`, `GET /api/tasks`, `GET /api/operator/audit` |
+| **Look and fix** | everything Look shows, and stop a session; check, update, upgrade or reboot a machine; remove a machine; cancel a pin; send an invitation again | `POST /api/intent` for `stop`, `updates`, `update`, `upgrade` and `reboot`; `DELETE /api/hosts/{hostId}`; `GET /api/enroll`, `DELETE /api/enroll/{id}`; `GET /api/invites`, and `POST /api/invites` to send one again |
+
+**Never, at either level**: what any session says or holds (its log, its
+screen, its files, a browse), anybody's sign-ins, a vault or its secrets,
+starting or resuming a session, people or roles, settings, an export, or
+operator access itself. What the operator is shown of a session is its name,
+state, machine and times, never its prompt or its output. A route outside the
+table is refused "Operator access never reaches that."; a Look and fix route
+at Look, "That needs Look and fix, and this fleet allowed Look."
+`test/operator-access.test.js` holds every entry to a real route in
+`openapi.json`, and none of those to it.
+
+**The operator's requests are its own**, made as `operator:<address>`, an
+admin of the fleet for the routes above and nothing else, never as nobody.
+A machine that pins its own admins refuses the operator's `update`,
+`upgrade` and `reboot`, which change the whole machine, and still takes its
+`stop` and `updates`. Only a machine set to `FLEETWRIGHT_REQUIRE_SIGNED=all`
+takes nothing it did not see a person sign, and refuses all of them.
+
+**What Look shows of an event** is what happened, where and by whom: never
+its text, which quotes what a session asked, nor its link. The recycle bin
+on a machine shows names and times, never titles. **Of a task**, whose it
+is, its state, where it ran and how it ended: never its title, its brief, what
+a session reported as its result, or a note on a handoff. **Of a member**,
+who it is and where it sits: never an agent's instructions or description.
+**Of an approval**, who asked, for whom, why it waits and how it ended: never
+what the session was to be told. **Of an invitation**, at Look and fix, to
+whom and by whom: never the admin's note to the person. The operator is
+answered at most 120 requests a minute per fleet, refused ones included,
+and then 429.
+
+**Every grant, revoke and expiry, and every operator request, is a row** in
+the fleet's record: when, which operator, at which level, the route, what it
+was about and how it ended. Grants, revokes, expiries and every change that
+took effect are kept 400 days whatever else is written, up to the last 2,000;
+reads, refusals and refused changes are kept 400 days or the last 5,000, and
+the same read or refusal again within a minute is one row with a count. A
+request for a path no route names is written as `unknown`, so a flood of
+made-up paths is one row. Reading, or asking for what is refused, cannot push
+a grant out of the record.
+Admins read it under You › What the operator did; the operator reads it only
+at Look. The admins' phones are told on a grant, on the first request under
+it, on a revoke, and when it ends.
+
+**This is enforced by the coordinator, not by cryptography.** The operator
+deploys the coordinator and the minter and holds the Cloudflare account, so
+the operator can deploy code that ignores the grant, edits the audit, or lists
+keys of its choosing from the minter (the trust root of signed intents,
+`docs/signed-intents.md:27-68`). What the tenant gets is: off by default, a
+visible and expiring grant, and a record written by the same code that
+enforces it. No document may say more.
+
+**So what a fleet can do about it is on its machines.** Pin your own admins
+([pinned admins](./signed-intents.md#pinned-admins)) and set
+`FLEETWRIGHT_REQUIRE_SIGNED=all`: a machine then does what a person's own
+phone signed, and nothing the coordinator says on its own, the operator's
+requests included. Both phones say the same under the switch: "The operator
+runs this coordinator and could change the code that keeps this promise.
+Machines that pin their own admins and set FLEETWRIGHT_REQUIRE_SIGNED=all take
+nothing from the operator either way."
+
+### GitHub organizations
+
+**Which organizations a fleet's runners may be given GitHub App tokens for is
+set by that fleet's own admins** (Eli's decision 4), under You › GitHub
+organizations. Adding one asks GitHub for a sign-in made for that add alone,
+and **the proof goes to the minter, sealed**, never to the coordinator in the
+clear (`src/fleet/minter/org-proof.js`): the phone opens GitHub's page with the
+App's client id, seals the code, its PKCE verifier, the redirect, the
+organization, this fleet's id and the time to the minter's key under
+`fleetwright-org-proof/v1`, and the fleet relays the blob it cannot open. The
+minter opens it, checks it was made for the fleet that sent it and within ten
+minutes, exchanges the code with the App's client secret, checks with that
+token that the account is an active admin of the organization and that the
+App is installed on it, revokes the token, and writes the organization to the
+fleet's list itself, answering only the organization and the GitHub login.
+Nothing of the sign-in is kept, and a sign-in made earlier proves nothing. The
+coordinator's own route for adding one without a proof is refused for a fleet
+of its own, `unproven`. An organization may belong to several fleets, each
+proven on its own. Any admin removes one. Each add, refusal and removal is in
+the fleet's events. A refusal says why: "Your GitHub account is not an owner
+of acme, so this fleet cannot mint for it.", "Fleetwright's GitHub App is not
+installed on acme." (asked first, through every page of the App's
+installations the person can see, since GitHub answers the membership
+question 403 on an organization without the App), "Sign in with GitHub again
+to add an organization.", or, with the App installed,
+when GitHub answers 403 because the App has no Members permission on the
+organization yet, "GitHub would not say whether you are an owner of acme.
+Fleetwright's GitHub App may not have the Members permission there yet: an
+owner of acme accepts it on GitHub, under the organization's installed
+apps."
+
+Eli's fleet's list is still `FLEETWRIGHT_GITHUB_MINT_OWNERS`, and a change to
+it from the app is refused. The operator's list shows each fleet's
+organizations and cannot change them.
+
+The check needs the App's client secret on the minter
+(`FLEETWRIGHT_GITHUB_CLIENT_SECRET`, which CI syncs, as it already does for
+phones' GitHub sign-ins) and the App's organization permission Members, read.
+Without the secret a fleet is told "This minter has no GitHub App configured,
+so it cannot check who owns an organization."
 
 ## The admin token, which is gone
 
@@ -543,13 +818,19 @@ does it. Each step that touches production is a go-ahead of its own.
 | 4 | After the release: delete the old admin token's secret from the coordinator Worker and from the repository's Actions secrets | go-ahead |
 | 5 | Put `fltwrt.com` on Cloudflare, full setup, in the same account, nameservers at the registrar. The deploy adds no route until Cloudflare says the zone is **active** | |
 | 6 | DNS on `fltwrt.com`: a proxied `AAAA` record for `*` pointing at `100::`, which the tenant route answers on. CI's token cannot make DNS records | **done 10 December 2026** |
-| 7 | Widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: Workers Routes edit, zone read. The next deploy then adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys; without it the coordinator's wildcard answers `auth.fltwrt.com`, as the auth host. The apex and `www` are not routed | |
+| 7 | **Before the deploy that follows**: in Sentry, on the project both apps report to, Settings › Security & Privacy › **Prevent Storing of IP Addresses**, on: the privacy page this step puts live says it is, and the apps cannot enforce it themselves. Check that nothing you keep is on the bare `fltwrt.com`, no DNS record and no Worker. Then widen the repository's `CLOUDFLARE_API_TOKEN` to zone `fltwrt.com`: **Zone › Workers Routes › Edit** and **Zone › Zone › Read**, both scoped to `fltwrt.com`, beside the account's **Workers Scripts › Edit** it already holds. That is what `wrangler deploy` needs to add, change or remove a route or a Custom Domain on a zone (Cloudflare's "Routes and Custom Domains", developers.cloudflare.com/workers/authorization/workers/, which names the permission Workers Routes Write); a Custom Domain's DNS record and certificate are made by Cloudflare itself and need no DNS permission on the token. The next deploy adds `*.fltwrt.com/*` and `ops.fltwrt.com/*` for the coordinator, the minter's key path on every fleet's address, `demo.fltwrt.com/*`, and `auth.fltwrt.com/*` when the relay's Worker deploys; without it the coordinator's wildcard answers `auth.fltwrt.com`, as the auth host, Apple's notification address included. The bare `fltwrt.com`, for the product page and `https://fltwrt.com/privacy`, is added only when the repository variable `FLEETWRIGHT_APEX_DEMO=1` is set: as a Custom Domain on the demo Worker, which **takes the name over**, replacing any DNS record or Worker already on it without asking. It answers `/`, `/docs` and `/privacy` there and nothing else. `www` is not routed | go-ahead for the apex |
 | 8 | Optionally, the repository variable `FLEETWRIGHT_SIGNING_HOST=sign.fltwrt.com`: the minter gets it as a Custom Domain, with a `sign.fltwrt.com/*` route beside it so the wildcard cannot take it, once the zone is active | |
 | 9 | `npx wrangler secret put FLEETWRIGHT_OPERATORS` on the coordinator, your own address. CI does not sync it | |
-| 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`; with Apple's web sign-in on, the Services ID would gain the return URL `https://auth.fltwrt.com/signin`. Keep every old entry | **done 13 December 2026**, with `https://ops.fltwrt.com` as a Google origin too. There is no Apple Services ID, because web Sign in with Apple is not on, so nothing to add there |
+| 10 | The GitHub App's callback URLs gain `https://auth.fltwrt.com/oauth/github/callback` and `https://auth.fltwrt.com/relay/v1/github/callback`; the Cloudflare OAuth client gains `https://auth.fltwrt.com/oauth/cloudflare/callback`; the Google web client gains the JavaScript origin `https://auth.fltwrt.com`. There is no Apple Services ID, since web Sign in with Apple is not on, so nothing changes at Apple for sign-in; and register `https://auth.fltwrt.com/apple/notifications` on the App ID (Certificates, IDs & Profiles → Identifiers → network.thetech.fleetwright → Sign in with Apple → Server-to-Server Notification Endpoint), which the coordinator answers there from its next deploy whether or not step 11 is done (security.md, SEC-ID-9). Keep every old entry | the callbacks and origins **done 13 December 2026**, with `https://ops.fltwrt.com` as a Google origin too; the Apple notification endpoint is still to register |
 | 11 | Set `FLEETWRIGHT_AUTH_HOST = "auth.fltwrt.com"` in `worker/wrangler.production.toml` and deploy | go-ahead; set in the config, live from the deploy that carries it. Rolled back by deleting the line and deploying |
 | 12 | Ship both apps (TestFlight and the App Store, Play) with the Round B changes | |
 | 13 | When the fleet is to move to `bbb.fltwrt.com`: the runbook in [Moving to fltwrt.com](#the-runbook), from its step 0 | go-ahead at steps 4, 5, 6 and 10 |
+| 14 | Before Round D deploys: run `node scripts/minter-tenancy-check.mjs`, which only reads, and confirm the legacy fleet's pin and that no fleet of its own has organization rows yet | |
+| 15 | Deploy the Workers carrying Round D before any machine updates to protocol 29: a machine at 29 names its fleet in its vault requests, which a minter from before refuses, and the machine keeps what it holds and asks again until the minter is new | go-ahead |
+| 16 | The Google web client gains the JavaScript origin `https://ops.fltwrt.com`, so the operator's page can sign in | |
+| 17 | For a fleet's admins to add GitHub organizations: the GitHub App's organization permission Members, read, which each organization's owner then accepts. **Until an organization's owner accepts it, GitHub answers 403 for that organization, and its owners are told GitHub would not say, not that they are not owners.** The App's client secret is already the minter's, synced by CI from the Actions secret `FLEETWRIGHT_GITHUB_CLIENT_SECRET`; a minter without it answers every add 503 | |
+| 18 | Check that Sentry's **Prevent Storing of IP Addresses** is still on (step 7); the address a report arrives from is Sentry's to keep or not, and the privacy page says it is not kept. Then ship both apps with the Round D changes. The App Store release (`tools/appstore-release.mjs`) writes the privacy URL `https://fltwrt.com/privacy` only once that address itself answers 200 with the privacy page's own heading, which step 7 makes it do, and until then leaves the App Store's privacy URL as it is, none if none was set, and says so in its log; Play's privacy URL is set by hand in Play Console, under App content, once it answers. Check the App Store's App Privacy answers and Play's Data safety against the page, which names Sentry and GitHub | |
+| 19 | Make a second fleet from `https://ops.fltwrt.com/`, naming its first admin | go-ahead |
 
 `FLEETWRIGHT_GITHUB_MINT_OWNERS` needs nothing: it stays Eli's fleet's owner
 list. `FLEETWRIGHT_INVITE_FROM` is unchanged; moving invitations to

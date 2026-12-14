@@ -33,7 +33,7 @@ normative.
 | **Member** | A verified email on the allowlist | Drive their own sessions, see their own sessions, mint enrolment pins; administer a box that acts for them alone. | See or act on another member's sessions; link a Claude account for anyone but themselves; change the release channel, image or labels of, update, upgrade or reboot a box that does not act for them alone, since each reaches everybody's work on it and a reboot names and ends every session there (`place`, `scheduler.js`); and on a box that pins its admins, update, upgrade, reboot, change its release channel or image, or restore somebody else's work unless pinned there (`pinned-admins.js`), which binds the admin as well. |
 | **Guest** | A member who brings their own Claude/GitHub/Cloudflare and has no shell on any box | Same as a member. Never inherits shared GitHub/Cloudflare credentials. | Inherit anyone's provider tokens; get OS-level isolation from other members on the same host. |
 | **Admin** | The person named as a fleet's first admin, once they sign in (`FLEETWRIGHT_FIRST_ADMIN` on a fresh deployment, the address given when a fleet is made on one that holds several), and whoever an admin makes one; the `admin` bit | Remove hosts and other people's devices; see every session; administer any box. | Update, upgrade, reboot, change the release channel or image of, or restore somebody else's work on a box that pins its admins and not them (`pinned-admins.js`): the box's operator, not the fleet, decides who is pinned. Otherwise admin is the ceiling inside a fleet; there is no super-admin, and no admin token (removed 10 December 2026) |
-| **Operator** | Whoever deploys the coordinator's Workers and holds the Cloudflare account; on ours, the people on `FLEETWRIGHT_OPERATORS`, signed in with an Apple or Google ID token presented on every request at `ops.fltwrt.com`, each token good for one request (`token_reused` after), in tenant mode only ([`tenancy.md`](./tenancy.md#the-operator)) | List the fleets on a coordinator that holds several: slug, status, when made and last asked anything, how many machines and phones, from the directory only. Name a recovery admin for a fleet that has had an admin (`never_had_admin` otherwise), on that fleet's own request, which until Round D reaches the operator outside the product; the fleet records it in its operator audit and tells its admins, and the named person becomes admin only by signing in, beside the founder, once. | Open a fleet's object through any route: read its hosts, sessions, events, members, settings, tasks or budgets, mint a pin, or start, stop or see a session. Be any fleet's admin. **This is enforced by the coordinator the operator deploys, not by cryptography**: the operator can deploy code that ignores it, and runs the minter, the trust root of signed intents. What bounds the operator on a box is the box: signed intents with the fleet in the signature, and pinned admins (§4.1). |
+| **Operator** | Whoever deploys the coordinator's Workers and holds the Cloudflare account; on ours, the people on `FLEETWRIGHT_OPERATORS`, signed in at `ops.fltwrt.com` with one Apple or Google ID token that buys a thirty-minute session cookie for that host alone (`__Host-fw_ops`, which no other host under the domain can set; a request that changes something with it and no `Origin` of the ops page is refused), the list read again on every request, in tenant mode only ([`tenancy.md`](./tenancy.md#the-operator)) | Make a fleet naming its first admin; suspend it and lift that; schedule its deletion, seven days out, which any of its admins can cancel, and cancel it; list the fleets from the directory: slug, status, when made and last asked anything, machine and phone counts, operator access, a scheduled or requested deletion, its GitHub organizations. Name a recovery admin for a fleet that has had an admin (`never_had_admin` otherwise). Inside a fleet only while one of its admins has turned operator access on, signed on a phone with a key that admin listed in the minter, for an hour, a day or a week, each grant taken once: at Look, read its machines, session states, events (what happened, never their text), people, budgets, tasks, approvals and the record of what the operator did, at most 120 requests a minute; at Look and fix, also stop a session, check, update, upgrade or reboot a machine, remove one, cancel a pin and send an invitation again. Every one of these is written to the fleet's own record, which its admins read. | Reach inside a fleet with operator access off, or outside the table at either level: what a session says or holds, anybody's sign-ins, a vault or its secrets, starting or resuming a session, people or roles, settings, export, operator access itself, a fleet's GitHub organizations. Be any fleet's admin. Delete the fleet the coordinator was made for. **This is enforced by the coordinator the operator deploys, not by cryptography**: the operator can deploy code that ignores the grant or edits the record, and runs the minter, the trust root of signed intents. What bounds the operator on a box is the box: signed intents with the fleet in the signature; pinned admins, which refuse its `update`, `upgrade` and `reboot` and still take its `stop`; and `FLEETWRIGHT_REQUIRE_SIGNED=all`, under which every operator request is refused like anything else no person signed (§4.1). A box that pins its admins, enforces signatures or keeps its minter's key takes `forgetfleet` only with the minter's signed word that the fleet is gone. |
 | **Platform parties** | Cloudflare, Apple, Google, GitHub, Anthropic | Nobody chose them; everybody depends on them. Compromise or coercion of any is out of scope (§10). | — |
 
 **SEC-ACTOR-1** — Every component MUST be designed so that its own compromise
@@ -827,6 +827,26 @@ permanent box"), so two more routes carry something through the coordinator.
   message) or, holding the secret already, run a sign-in of its own through a
   page it serves, which is no more than it could do before this route existed.
   It cannot read a token a phone was given.
+- **`POST /api/github/orgs`**, an admin adding a GitHub organization to a
+  fleet of its own, carries a fresh GitHub sign-in **sealed to the minter**
+  (`fleetwright-org-proof/v1`, `src/fleet/minter/org-proof.js`): the code, its
+  PKCE verifier, the redirect, the organization, the fleet's id and the time.
+  The coordinator relays the blob and cannot open it. The minter checks the
+  fleet named inside is the one the coordinator named and the proof is at most
+  ten minutes old, exchanges the code with the App's client secret, asks
+  GitHub with that user-to-server token whether the account is an active
+  admin of the organization and whether the App is installed there, revokes
+  the token at once, and writes the organization to the fleet's list itself,
+  answering the coordinator only the organization and the GitHub login. So
+  the coordinator, and on our coordinator the operator, never holds the
+  admin's token, which carries the App's write permissions on everything the
+  person can reach for eight hours, and cannot add an organization nobody
+  proved: the minter's own add route refuses an unproven add for a fleet of
+  its own (`unproven`). A refresh token, where the App issues expiring tokens,
+  is dropped unsent: GitHub revokes one only with the person's whole
+  authorization, which would sign their phone out of GitHub too. What a
+  dishonest coordinator can do is deny (drop the request), or relay one
+  fleet's proof to another, which the fleet id inside the seal refuses.
 - **On the phone** the token is in the Keychain or under the Keystore key that
   already guards the fleet credential, and starts that person's runners from
   their repository. It is the person's own user token, so it reaches what they
@@ -1476,8 +1496,8 @@ parsing bug that degrades a verified member into the box row is the failure
 until verification would stop taking it, its `exp` plus the 60 seconds every
 verification allows for a clock that is out (`CLOCK_TOLERANCE_S`, `oidc.js`),
 on both coordinators and across a restart or an eviction, and a second
-presentation is refused as `token_reused`. An operator's token at the ops host
-is kept the same way. A hash is kept for a day at most
+presentation is refused as `token_reused`. An operator's token at the ops host,
+which buys one thirty-minute session there, is kept the same way. A hash is kept for a day at most
 (`SPENT_TOKEN_MEMORY_MS`, `oidc.js`), so a token whose `exp`, with those 60
 seconds, is more than a day away MUST be refused at verification: kept, a
 token from an issuer whose tokens live thirty hours could be spent again
@@ -1512,6 +1532,71 @@ connects cannot evict a sign-in somebody is in the middle of.
 mismatch; `githubCallback`, `relayedGithubCallback` and `cloudflareCallback`
 in `core.js` dispatch nothing; `test/fleet-do.test.js` forwards a link through
 the routes and asserts nothing is stored until the starter finishes.
+
+**SEC-ID-9** — A withdrawal at Apple (`consent-revoked`, `account-delete`,
+and `account-deleted`, the spelling Apple's developer support says is sent)
+MUST sign the person out of every fleet on the coordinator, and a fleet MUST
+revoke on nothing but Apple's verified word. Apple takes one server-to-server
+endpoint per App ID, so on a coordinator that holds several fleets it is the
+auth host's, `https://auth.<domain>/apple/notifications`, answered by the
+front door in tenant mode on `auth.<domain>` and on no other name, so a
+`FLEETWRIGHT_AUTH_HOST` mistyped as a fleet's own address never makes that
+fleet's path the fan-out. It checks the JWT once, against Apple's keys, the
+same audiences and the same `isWithdrawal` rule a fleet uses. These carry
+`iat` and `jti` and no `exp`, so `iat` is required and one older than a day
+is refused, and each `jti` is written down in the directory once every fleet
+took it, until it would stop verifying: the same notification sent again
+acts on nobody. A payload that does not verify spends the no-fleet
+rate-limit bucket, as the auth host's other refusals do. Then it tells each
+fleet in the directory
+that is not deleted, suspended ones included, who withdrew. BY APPLE'S USER
+ID: a withdrawal carries `type`, `sub` and `event_time` and no email (Apple,
+"Processing changes for Sign in with Apple accounts"), so a sign-in Apple
+signed keeps that `sub` on the credential it buys, an MCP client's included,
+and a fleet revokes every address whose credentials that id bought, and an
+email only where Apple sent one. It signs out the address, not only what
+Apple's sign-in bought: where that person also holds credentials bought by
+a Google sign-in to the same address, those are revoked too, as the subject
+is the person. WHAT A WITHDRAWAL CANNOT REACH: a person
+whose credentials in a fleet were all bought before ids were kept, or through
+Google, is not found there, and stays signed in until they sign in with Apple
+again, which records the id, or an admin removes them; and a person whose
+every credential there was revoked more than thirty days ago, when the
+revoked row is cleared, which leaves nothing to sign out. A fleet that knows
+nobody by the id answers 200, so Apple is never shown an error for a person
+it has no reason to think we lack, and the `jti` is spent: sent again it would
+match nobody either. What a
+fleet is told is the verified result, in `x-fleetwright-apple-withdrawal` on
+an internal path; the front door deletes that header from every request that
+arrives from outside, as it does the fleet and operator headers, so the body
+Apple sent never reaches a fleet and nobody outside can ask one to revoke. A
+fleet that does not take it is asked again, up to three times; revoking is the
+same the second time. Nothing counts on Apple sending the notification again:
+Apple documents retries for App Store Server Notifications and promises none
+for these. WHAT IS LOST when a fleet still does not take it: in that fleet,
+and only there, the person stays signed in until an admin removes them or
+another notification arrives. The fleet is named in the coordinator's log at
+error level, and the answer is 502. No row holds a person's address waiting
+for a retry. WHAT IT COSTS, in one request: the directory's list, then a
+row and a telling for each fleet, and the directory asked twice about the
+`jti`, 2N+3 subrequests, 2N+4 when Apple's keys are not already held and
+are fetched to verify it, and more for a fleet asked again. Cloudflare counts each against the Worker's subrequest limit,
+1,000 to its own services on the free plan, about 500 fleets, and 10,000 by
+default on a paid one, about 5,000, raised with `[limits] subrequests` in
+the Wrangler file. Past it the fan-out stops part way, and the fleets it did
+not reach keep the person signed in as above. Each fleet's own `/apple/notifications`
+still verifies and revokes for that fleet alone, so nothing breaks while the
+endpoint is moved. Single mode is unchanged.
+*Falsify:* `worker/src/apple.js`, `src/fleet/coordinator/apple-notify.js`,
+`worker.js` `toObject`; `test/apple-notifications.test.js` signs a person out of
+two fleets with one notification, signs nobody out on a forged one or on the
+internal path from outside with a credential, never asks a deleted fleet,
+asks a failing fleet again, answers 502 when one fails three times, acts on
+the same notification once, refuses one a day old, takes `account-deleted`,
+does not answer a fleet's own path as the fan-out, and finds the person by
+Apple's user id from a notification that carries no email, as Apple's do,
+through the fan-out and a fleet's own path, while one signed in before ids
+were kept is not reached.
 
 ---
 

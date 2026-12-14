@@ -447,6 +447,10 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           WRANGLER_CONFIG: ${{ vars.WRANGLER_CONFIG }}
+          # THE BARE TENANT DOMAIN on the demo Worker, only when the owner
+          # says so (worker/deploy-hosts.sh, docs/tenancy.md step 7): it takes
+          # the name over.
+          FLEETWRIGHT_APEX_DEMO: ${{ vars.FLEETWRIGHT_APEX_DEMO }}
           # Both public: the App's client id, and whose repositories the
           # minting Worker may mint into: every one for a coordinator with one
           # fleet, and the legacy fleet's, whose row in the minter it seeds,
@@ -753,7 +757,22 @@ jobs:
             deploy_add_routes wrangler.demo.toml .wrangler.demo.routed.toml "$demo_routes"
             demo_config=.wrangler.demo.routed.toml
           fi
-          npx wrangler deploy --config "$demo_config"
+          # A DEMO THAT DOES NOT DEPLOY, the bare domain's attach included,
+          # does not stop the coordinator's secrets being synced in the next
+          # step: it is said here, by name, and the job fails at its end.
+          # On the bare domain it answers its pages and nothing else.
+          # The apex is on only for FLEETWRIGHT_APEX_DEMO=1, here and in the
+          # error below alike: "0", or anything else, is off.
+          demo_vars=()
+          apex=""
+          if [ "${FLEETWRIGHT_APEX_DEMO:-}" = 1 ] && [ -n "$tenant_zone" ]; then
+            demo_vars=(--var "FLEETWRIGHT_PAGES_HOST:$tenant_zone")
+            apex=", with the bare $tenant_zone as its Custom Domain"
+          fi
+          if ! npx wrangler deploy --config "$demo_config" ${demo_vars[@]+"${demo_vars[@]}"}; then
+            echo "::error::The demo Worker did not deploy${apex}. The coordinator did, and its secrets are synced next; this job fails at its end so it is not missed."
+            echo "DEMO_DEPLOY_FAILED=1" >> "$GITHUB_ENV"
+          fi
           rm -f .wrangler.demo.routed.toml
 
       # The Worker's RUNTIME secrets are a different thing from the credentials
@@ -1017,6 +1036,15 @@ jobs:
       - name: Where it landed
         if: steps.creds.outputs.have == 'true'
         run: echo "::notice::Deployed. Point a host at it with FLEETWRIGHT_COORDINATOR_URL — see docs/coordinator-deploy.md."
+
+      # THE DEMO THAT DID NOT DEPLOY, failed here, the job's last step, and not
+      # where it happened: the coordinator's secrets, the relays and the
+      # minter's key check above all ran first.
+      - name: Fail when the demo Worker did not deploy
+        if: env.DEMO_DEPLOY_FAILED == '1'
+        run: |
+          echo "::error::The demo Worker did not deploy; see the Deploy step."
+          exit 1
 
   # THE ONE-TIME IMPORT of the fleets registered with our relay into
   # push-apn-relay, so a self-hoster keeps FLEETWRIGHT_RELAY_FLEET and _SECRET

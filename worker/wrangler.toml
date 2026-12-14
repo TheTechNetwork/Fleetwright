@@ -196,6 +196,10 @@ compatibility_flags = ["nodejs_als"]
 #   FLEETWRIGHT_SIGNING_HOST      NOT READ HERE: the minting Worker's, the
 #   FLEETWRIGHT_FLEET_ORIGIN      hostname it serves the browser's signing
 #                                 page on and the origin it serves it for
+#   FLEETWRIGHT_PAGES_HOST        NOT READ HERE: the demo Worker's, the bare
+#                                 tenant domain it answers its pages on and
+#                                 nothing else; the deploy sets it only with
+#                                 the repository variable FLEETWRIGHT_APEX_DEMO=1
 #   FLEETWRIGHT_NAME              unset → invitations are not sent, and the
 #   FLEETWRIGHT_INVITE_FROM       reply says which happened
 #   FLEETWRIGHT_APP_IOS/_ANDROID  unset → an invitation with no app links

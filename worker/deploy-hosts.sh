@@ -117,7 +117,15 @@ deploy_tenant_zone() {
 #                more specific than the coordinator's wildcard, so it wins
 #   demo         demo.<domain>/*, a route and not a Custom Domain, because a
 #                route beats a Custom Domain on the same name and the
-#                wildcard would otherwise swallow it
+#                wildcard would otherwise swallow it; and, only when the
+#                repository variable FLEETWRIGHT_APEX_DEMO is 1, the bare
+#                <domain> as a Custom Domain, which no wildcard covers, so the
+#                product page and its /privacy answer at https://<domain>, the
+#                address the store listings give for a hosted fleet. OPT-IN
+#                BECAUSE IT TAKES THE NAME OVER: wrangler, run by CI, replaces
+#                any DNS record or Worker already on the bare name without
+#                asking, so the owner turns it on after checking there is
+#                none (docs/tenancy.md, the owner's step 7)
 #   auth         auth.<domain>/*, the sign-in relay's script (CONTRACT-T §3.6)
 deploy_tenant_routes() {
   [ -n "$tenant_zone" ] || return 0
@@ -125,7 +133,12 @@ deploy_tenant_routes() {
   case $1 in
     coordinator) printf '{ pattern = "*.%s/*", %s }, { pattern = "ops.%s/*", %s }' "$tenant_zone" "$z" "$tenant_zone" "$z" ;;
     minter) printf '{ pattern = "*.%s/.well-known/fleetwright-minter", %s }' "$tenant_zone" "$z" ;;
-    demo) printf '{ pattern = "demo.%s/*", %s }' "$tenant_zone" "$z" ;;
+    demo)
+      printf '{ pattern = "demo.%s/*", %s }' "$tenant_zone" "$z"
+      if [ "${FLEETWRIGHT_APEX_DEMO:-}" = 1 ]; then
+        printf ', { pattern = "%s", custom_domain = true }' "$tenant_zone"
+      fi
+      ;;
     auth) printf '{ pattern = "auth.%s/*", %s }' "$tenant_zone" "$z" ;;
   esac
 }

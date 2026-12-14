@@ -216,3 +216,40 @@ test('App Review is told there is no login, on every submission', () => {
   assert.ok(notes.includes(`"${button}"`), `the notes do not name the button "${button}"`);
   assert.ok(notes.length < 4000);
 });
+
+test('the privacy URL is written only once it answers with the privacy page, and otherwise the one set stays', async () => {
+  const { privacyPageAnswers, PRIVACY_HEADING } = await import('../tools/privacy-page.mjs');
+  const { PRIVACY } = await import('../worker/src/pages.js');
+  const URL_ = 'https://fltwrt.com/privacy';
+  /** A Response as fetch gives one, with the address it ended at. */
+  const answering = (/** @type {number} */ status, /** @type {string} */ body, landed = URL_) => /** @type {any} */ (async () => {
+    const res = new Response(body, { status });
+    Object.defineProperty(res, 'url', { value: landed });
+    return res;
+  });
+  assert.deepEqual(await privacyPageAnswers(URL_, { fetchImpl: answering(200, PRIVACY) }), { ok: true });
+  // THE HEADING, not only the title: a page that names itself the same in
+  // <title> and is something else is not the page.
+  const titleOnly = await privacyPageAnswers(URL_, { fetchImpl: answering(200, `<title>${PRIVACY_HEADING}</title><h1>Parked</h1>`) });
+  assert.equal(titleOnly.ok, false);
+  // AND WHERE IT LANDED: our page, served after a redirect to another host, is not this address answering.
+  const elsewhere = await privacyPageAnswers(URL_, { fetchImpl: answering(200, PRIVACY, 'https://parked.example/privacy') });
+  assert.deepEqual([elsewhere.ok, /parked\.example/.test(String(/** @type {any} */ (elsewhere).why))], [false, true]);
+  // A NEW ADDRESS NOT YET ANSWERING, a parked domain, and no network: each
+  // is not ready, with why, which the release prints and then moves on.
+  const no = [
+    await privacyPageAnswers(URL_, { fetchImpl: answering(404, 'Not found') }),
+    await privacyPageAnswers(URL_, { fetchImpl: answering(200, '<html><title>This domain is parked</title></html>') }),
+    await privacyPageAnswers(URL_, { fetchImpl: /** @type {any} */ (async () => { throw new Error('getaddrinfo ENOTFOUND fltwrt.com'); }) }),
+  ];
+  assert.deepEqual(no.map((r) => r.ok), [false, false, false]);
+  assert.match(String(/** @type {any} */ (no[0]).why), /HTTP 404/);
+  assert.match(String(/** @type {any} */ (no[1]).why), new RegExp(`<h1>${PRIVACY_HEADING}</h1>`));
+  assert.match(String(/** @type {any} */ (no[2]).why), /ENOTFOUND/);
+  // AND THE RELEASE ASKS BEFORE IT WRITES: the check comes before the
+  // PATCH, and a URL that does not answer is a warning that leaves it.
+  const asked = SRC.indexOf('privacyPageAnswers(listing.privacyPolicyUrl)');
+  assert.ok(asked > 0, 'the release writes the privacy URL without asking whether it answers');
+  assert.ok(asked < SRC.indexOf('attributes: { privacyPolicyUrl: listing.privacyPolicyUrl }'), 'the URL is written before it is checked');
+  assert.match(SRC, /::warning::privacy policy URL not written: .*which is none if none was ever set/);
+});

@@ -29,6 +29,14 @@
 // will see, and its hand-edit line is pasted onto machines, so both are held
 // to the code that produces them; its table of tests names files and test
 // names that must still exist, or the table is a claim nothing backs.
+//
+// AND THE OPERATOR (tenancy Round D), where the risk is the other way: saying
+// more than the code does. What the operator may reach is a table in
+// operator.js, and the page a tenant reads names every entry of it; the
+// limit of all of it (CONTRACT-T §4.6) is one paragraph, word for word, on
+// that page and on the privacy page a hosted fleet's people are sent to; and
+// the sentences a person is shown when a fleet is suspended, deleted or
+// asked about are quoted as the code says them.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,6 +46,12 @@ import { fileURLToPath } from 'node:url';
 
 import { handEdit, mcpNotice, movedAwayText, reminderText } from '../src/fleet/coordinator/moving.js';
 import { MOVING_WORDS } from './helpers/moving-words.js';
+import { DELETED_TEXT, PURGING_TEXT, SUSPENDED_TEXT, deletionNotice } from '../src/fleet/coordinator/lifecycle.js';
+import { OPERATOR_ROUTES, OPERATOR_TEXT, OPERATOR_VERBS } from '../src/fleet/coordinator/operator.js';
+import { ORG_TEXT } from '../src/fleet/coordinator/mint-owners.js';
+import { UNSIGNED_FAREWELL_TEXT, WRONG_FLEET_TEXT, leftText } from '../src/fleet/host/left-fleet.js';
+import { OPERATOR_WORDS } from './helpers/operator-access-words.js';
+import { PRIVACY } from '../worker/src/pages.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -161,4 +175,79 @@ test('every test the moving table names still exists under that name', () => {
     const named = files.some((f) => readFileSync(path.join(ROOT, f), 'utf8').includes(`test('${id}:`));
     assert.ok(named, `${id}: none of ${files.join(', ')} has a test named ${id}`);
   }
+});
+
+/** The "The operator" section of docs/tenancy.md, with each line break read as a space. */
+function operatorSection() {
+  const body = readFileSync(path.join(ROOT, 'docs/tenancy.md'), 'utf8');
+  const section = body.split(/^## /m).find((s) => s.startsWith('The operator'));
+  assert.ok(section, 'docs/tenancy.md has no "The operator" section');
+  return section.replace(/\s+/g, ' ');
+}
+
+/** CONTRACT-T §4.6's first paragraph, which no document may go beyond. */
+const HONEST_LIMIT =
+  'This is enforced by the coordinator, not by cryptography. The operator deploys the coordinator and the minter and holds the Cloudflare account, so the operator can deploy code that ignores the grant, edits the audit, or lists keys of its choosing from the minter';
+const HONEST_GETS = 'What the tenant gets is: off by default, a visible and expiring grant, and a record written by the same code that enforces it.';
+
+test('the operator section names every route operator access reaches, and every verb', () => {
+  const section = operatorSection();
+  for (const route of [...OPERATOR_ROUTES.look, ...OPERATOR_ROUTES.fix]) {
+    const [method, at] = route.split(' ');
+    // Named in the table with its method, alone or beside others of the same path.
+    assert.ok(section.includes(`\`${route}\``) || (section.includes(`\`${at}\``) && section.includes(method)), `docs/tenancy.md does not name ${route}`);
+  }
+  for (const verb of OPERATOR_VERBS) assert.ok(section.includes(`\`${verb}\``), `docs/tenancy.md does not name the verb ${verb}`);
+});
+
+test('the operator section quotes what the fleet, the machines and the phones say', () => {
+  const section = operatorSection();
+  for (const said of [
+    OPERATOR_TEXT.off,
+    OPERATOR_TEXT.level,
+    OPERATOR_TEXT.never,
+    SUSPENDED_TEXT,
+    DELETED_TEXT,
+    deletionNotice(Date.UTC(2027, 0, 14)),
+    PURGING_TEXT,
+    leftText(Date.UTC(2027, 0, 14)),
+    WRONG_FLEET_TEXT,
+    UNSIGNED_FAREWELL_TEXT,
+    OPERATOR_TEXT.notListed,
+    ORG_TEXT.noMembersPermission('acme'),
+    ORG_TEXT.notOwner('acme'),
+    ORG_TEXT.appNotInstalled('acme'),
+    ORG_TEXT.staleSignin,
+    OPERATOR_WORDS.off,
+    OPERATOR_WORDS.unknown,
+    OPERATOR_WORDS.footnote,
+  ]) {
+    assert.ok(section.includes(said), `docs/tenancy.md no longer says what the code says:\n${said}`);
+  }
+});
+
+test('the honest limit is said word for word where a tenant reads about the operator, and on the privacy page', () => {
+  // THE PRIVACY PAGE'S ONE ITEM THAT SAYS IT, read as written: the bold
+  // first sentence, then the rest of that list item up to its end. Nothing
+  // is stripped from the page; the item holds no other markup.
+  const bold = `<strong>${HONEST_LIMIT.slice(0, HONEST_LIMIT.indexOf('.') + 1)}</strong>`;
+  const at = PRIVACY.indexOf(bold);
+  assert.ok(at >= 0, `the privacy page no longer says, in bold: ${bold}`);
+  const item = PRIVACY.slice(at, PRIVACY.indexOf('</li>', at)).replace(bold, HONEST_LIMIT.slice(0, HONEST_LIMIT.indexOf('.') + 1)).replace(/\s+/g, ' ');
+  for (const [where, text] of [['docs/tenancy.md, The operator', operatorSection().replace(/\*\*/g, '')], ['the privacy page', item]]) {
+    assert.ok(text.includes(HONEST_LIMIT), `${where} no longer says the limit as CONTRACT-T §4.6 does`);
+    assert.ok(text.includes(HONEST_GETS), `${where} no longer says what the tenant gets, and only that`);
+  }
+  assert.ok(!PRIVACY.includes('There is no Fleetwright service'), 'the privacy page still says there is no service, and there is one on fltwrt.com');
+});
+
+test('no document still says the operator has no way to make a fleet or be let in', () => {
+  const stale = [/Not built in Round B/, /that is Round D/, /until Round D reaches the operator/, /each token good for one request/, /no way yet to make one/];
+  const offenders = [];
+  for (const { file, body } of documents()) {
+    for (const p of paragraphs(body)) {
+      if (stale.some((re) => re.test(p))) offenders.push(`${file}: ${p.slice(0, 120)}…`);
+    }
+  }
+  assert.deepEqual(offenders, [], `these still describe the operator before Round D:\n${offenders.join('\n')}`);
 });

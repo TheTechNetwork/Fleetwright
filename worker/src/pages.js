@@ -39,9 +39,10 @@ export const PRIVACY = `<!doctype html>
   code { font-size: 0.9em; }
 </style></head><body>
 <h1>Fleetwright — Privacy</h1>
-<p><strong>There is no Fleetwright service.</strong> It is a client for a
-coordinator you run yourself, there is no account to create here, and there is
-no analytics, advertising or tracking of any kind.</p>
+<p>Fleetwright is an app and a coordinator for running Claude Code sessions on
+machines you choose. The coordinator is either one you run yourself, or one we
+run for you at an address on <code>fltwrt.com</code>. There is no analytics,
+advertising or tracking of any kind, in the app or in either coordinator.</p>
 
 <p>Signing in uses <strong>your own Apple or Google account</strong>. Fleetwright
 does not create one, does not store a password, and never sees one.</p>
@@ -49,12 +50,12 @@ does not create one, does not store a password, and never sees one.</p>
 <h2>Your email address</h2>
 <p>When you sign in, Apple or Google confirms your email address to your
 coordinator, which decides whether that address is allowed in and issues this
-device a credential of its own. The address is shown in Settings so you can see
-who the app is signed in as, and it is attached to the commands you send so your
-coordinator's records say who did what.</p>
+device a credential of its own. The address is shown in the app so you can see
+who it is signed in as, and it is attached to the commands you send so your
+fleet's records say who did what.</p>
 <p>It goes to your coordinator and nowhere else. Choose <em>Share My Email</em>
 on iOS: a hidden relay address cannot be matched against the list of people your
-coordinator allows, and signing in will be refused.</p>
+fleet allows, and signing in will be refused.</p>
 
 <h2>What stays on your device</h2>
 <p>The coordinator's address, the credential issued to this device, and the email
@@ -69,21 +70,73 @@ coordinator, as an <code>Authorization</code> header over HTTPS.</p>
   <li>Your push notification token, if you enable notifications, so the
       coordinator can tell you when a session needs an answer.</li>
 </ul>
+
+<h2>If you run the coordinator</h2>
 <p>That coordinator is infrastructure you operate. Its logs and its data are
-yours, and this app has no other destination.</p>
+yours, and the app has no other destination.</p>
+
+<h2>If we run it for you, on fltwrt.com</h2>
+<p>Your fleet is kept in a store of its own on Cloudflare, under the account we
+run the coordinator on. We are its operator: we make your fleet, and we can
+suspend it or schedule it for deletion.</p>
+<ul>
+  <li><strong>The coordinator lets us into your fleet only while one of its
+      admins allows it.</strong> An admin turns operator access on from the app,
+      to look or to look and fix, for an hour, a day or a week. Even then the
+      coordinator does not show us what a session says or holds, what a task
+      asks or what a session reported back, an agent's instructions, anybody's
+      sign-ins, or the secrets in a vault. Everything we do under it is written
+      to a record your admins read in the app.</li>
+  <li><strong>Deleting your fleet</strong> is seven days' notice: every admin is
+      told each day and any of them can cancel. On the day, the fleet's list
+      of machines, its people, settings, events, tasks and records are
+      deleted; machines that are connected then and up to date are told the
+      fleet is gone. The machines themselves, and what is on them, are
+      yours and are not touched. What
+      stays: one row in our list of fleets with its name, its first admin's
+      address and the last state it reported, so the name is never given to
+      another fleet; one row in the fleet's own store saying it was deleted;
+      and each person's own vault, which is theirs and not the fleet's. An
+      admin can take a copy of the fleet first, from the app.</li>
+  <li><strong>This is enforced by the coordinator, not by cryptography.</strong>
+      The operator deploys the coordinator and the minter and holds the
+      Cloudflare account, so the operator can deploy code that ignores the
+      grant, edits the audit, or lists keys of its choosing from the minter (the
+      trust root of signed intents). What the tenant gets is: off by default, a
+      visible and expiring grant, and a record written by the same code that
+      enforces it. If that is not enough, run the coordinator yourself; it is the
+      same code.</li>
+</ul>
 
 <h2>Third parties</h2>
-<p>Two, and only for the two things that cannot be done without them: Apple or
-Google confirm who you are when you sign in, and Apple or Google deliver a push
-notification to your device. No advertising, no tracking, no analytics, and no
-third-party SDKs beyond the sign-in components each platform provides.</p>
-<p>Your coordinator is not a third party — it is infrastructure you operate.</p>
+<p>Apple or Google confirm who you are when you sign in, and Apple or Google
+deliver a push notification to your device. On fltwrt.com, Cloudflare runs the
+coordinator, as it does for anybody who deploys one there.</p>
+<p><strong>Sentry, for crash diagnostics.</strong> If the app crashes or hangs,
+on iPhone or Android, a report goes to the developer's error tracker at
+Sentry: what failed and where in the app's code, the device model and system
+version, and a short recording of the screens before it with every word and
+image masked. Before a report or a recording is sent, the app removes the
+user the error tracker would attach to it, which is an id it makes for each
+installation of the app, and on Android the device's id and name too. It sends
+no usage sessions, which would carry that installation id. Sentry sees the
+internet address a report comes from, as any server does, and our Sentry
+project is set not to store it: that is a setting at Sentry, not something the
+app can enforce. It is not linked to you, and it is used for nothing but
+fixing the app.</p>
+<p><strong>GitHub</strong>, when you sign in to GitHub in the app, or when a
+fleet's admin adds a GitHub organization. GitHub confirms who you are and, for
+an organization, whether you own it. That sign-in goes to the minting Worker
+sealed, the coordinator cannot read it, and nothing of it is kept after the
+check.</p>
+<p>No advertising, no tracking and no analytics.</p>
 
 <h2>Deleting your data</h2>
 <p>Deleting the app removes the credential, the coordinator address and the email
-address from the device. Revoking the device from your coordinator — from another
-signed-in device, or with the admin credential — stops it reaching the fleet at
-all and takes its push registration with it.</p>
+address from the device. Revoking the device from your fleet, from another
+signed-in device, stops it reaching the fleet at all and takes its push
+registration with it. On fltwrt.com, a fleet's admin can ask us to delete the
+whole fleet from the app.</p>
 
 <h2>Source</h2>
 <p>The app and the coordinator are open source:

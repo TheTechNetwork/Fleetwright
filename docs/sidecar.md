@@ -460,6 +460,76 @@ and also takes one bound to no fleet, which it cannot tell apart from a
 runner of the legacy fleet or one never told a fleet
 ([`tenancy.md`](./tenancy.md#where-it-stops) has the gap and what still holds).
 
+### When its fleet is deleted
+
+A fleet on a coordinator that holds several can be deleted, seven days after
+the operator schedules it ([`tenancy.md`](./tenancy.md#making-suspending-and-deleting-a-fleet)).
+On that day the coordinator sends `forgetfleet` (protocol 29) to every box
+connected at that moment, with the minter's signed word that it was asked to
+forget the fleet (`src/fleet/protocol/forget-fleet.js`), which it is asked only
+by a purge that can no longer be cancelled. A box that is offline then is not
+told, and finds out by being refused. A box takes it only for the fleet it
+pinned; one pinned to another fleet, or to none, refuses it with
+`wrong_fleet`, "This machine is in another fleet than the one that was
+deleted, so it carries on." A box that pins its admins, enforces signatures
+or keeps its minter's key takes it only with the minter's word, checked with
+the key it pinned, and otherwise refuses it with `farewell_unsigned`, "This
+machine takes its fleet being deleted only on the word of the minter it
+pinned, and this came without it, so it carries on.": a coordinator cannot
+send such a box away for a day on its own say. One of those that holds no key
+of the minter's, after asking for it as it does to check a signature, refuses
+with `farewell_no_key`, "This machine takes its fleet being deleted only on
+the word of its minter, and it holds no key of the minter’s to check that word
+with, so it carries on." A box that guards none of those takes the verb as it
+takes any other, and does not check a word beside it.
+
+A config frame from the fleet it pinned that arrives in the half second
+before it hangs up means its fleet is answering: it stays, and does not hang
+up for the day.
+
+Taken, the box writes `left.json` in its state directory, the fleet and the
+time, answers, and hangs up. From then it dials its coordinator no more than
+once a day, restarts included, because the address answers 410, "This fleet
+was deleted.", for good, and asking every few seconds would only fill both
+logs. If the fleet it pinned ever names itself to it again, in the config
+frame a coordinator sends on every connect, it was not deleted after all:
+`left.json` goes and the box dials as any box does. **Its sessions and files are
+left alone**: a deleted fleet is no reason to touch a person's work on a box
+they own. Health gains `left: { fleet, at, text }`, the log says it once, and
+
+```
+fleetwright-sidecar status
+```
+
+says, with the date,
+
+```
+This machine's fleet was deleted on 2027-01-14. To join another, set FLEETWRIGHT_COORDINATOR_URL in its env file to that fleet's address and run fleetwright-sidecar enrol with a pin from it.
+```
+
+and otherwise where the box is and whether it is moving.
+
+**To join another fleet**: set `FLEETWRIGHT_COORDINATOR_URL` in
+`/etc/fleetwright-sidecar.env` to the new fleet's address, get a pin from
+that fleet's app, and run `fleetwright-sidecar enrol <pin>`. Enrolling where
+the box's fleet was deleted, or at an address it did not enrol at last,
+forgets `left.json`, the fleet it pinned (`fleet-id`) and any move, so the
+new fleet's id is pinned when it names itself instead of being refused as
+another's. A `FLEETWRIGHT_FLEET_ID` line in the env file is yours and is not
+touched; the command says to delete it. The running sidecar still holds the
+old fleet, so the command then says to restart it, the one time it says
+restart rather than start. An enrolment that fails keeps everything as it
+was.
+
+A box at protocol 29 also names the fleet it pinned inside every vault request
+it signs (`vault-box`, `vault-keys`), so the minter answers it only for that
+fleet, where the minter says it takes one: its well-known answer carries
+`fleets: true`. A minter from before says nothing of fleets and would refuse
+the signature, so a box names nothing to it and is answered as before. On a
+coordinator that holds one fleet, where `FLEETWRIGHT_FLEET_ID` is set and the
+coordinator names no fleet to the minter, a minter that never recorded a
+legacy fleet answers the box from the one tree it has.
+
 ## Which address it uses
 
 A box dials one address, its coordinator's: `FLEETWRIGHT_COORDINATOR_URL` in

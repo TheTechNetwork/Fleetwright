@@ -451,9 +451,10 @@ them.** Google takes no wildcard, so with `FLEETWRIGHT_AUTH_HOST` set, the
 sign-in page on a fleet under `fltwrt.com` opens `/signin` on
 `https://auth.fltwrt.com`, the one JavaScript origin the web client lists, and
 that page hands the ID token back by `postMessage` only to a window on the
-fleet's own address, which checks it as before. Apple's web sign-in there
-needs the Services ID's return URL `https://auth.fltwrt.com/signin` as well;
-ours has no web Sign in with Apple, so no Services ID to change.
+fleet's own address, which checks it as before. Apple's web sign-in there,
+on a deployment that turns it on, needs the Services ID's return URL
+`https://auth.fltwrt.com/signin` as well; ours has no Services ID, since web
+Sign in with Apple is not on, so this does not apply to it.
 `fleet.thetech.network` is already a registered origin and keeps its own
 buttons; only its browser sign-in stays there, and its GitHub and Cloudflare
 sign-ins come back through the auth host with every other fleet's. Without
