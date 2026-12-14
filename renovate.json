@@ -94,6 +94,15 @@
       ]
     },
     {
+      "description": "Renovate moves the wrapper's distributionUrl and writes distributionSha256Sum beside it only where its host allows the wrapper task (allowedUnsafeExecutions, a host option renovate.json cannot set), which the hosted app does not: #2087 arrived with 9.9.4's address and 9.9.3's checksum, and the wrapper refused the download.",
+      "matchManagers": [
+        "gradle-wrapper"
+      ],
+      "prBodyNotes": [
+        "**The checksum is pinned on this branch by the Renovate pin workflow**, which runs `node scripts/pin-gradle-wrapper.mjs` and commits what it writes: `distributionSha256Sum` in `apps/android/gradle/wrapper/gradle-wrapper.properties`, from Gradle's own `.sha256` for the distribution Renovate moved to. The Android build is red until that commit is here, because the wrapper refuses a download whose checksum does not match."
+      ]
+    },
+    {
       "description": "BouncyCastle moves classes between bcprov, bcpkix and bcutil from one release to the next, so two of them at different versions hold the same class twice and the Android build stops on checkDebugDuplicateClasses. bcprov 1.86 on its own beside sshj's bcutil 1.84 did exactly that (#1563). They move as one.",
       "groupName": "bouncycastle",
       "matchPackageNames": [

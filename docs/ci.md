@@ -1392,9 +1392,13 @@ The floor is `contents: read`. The jobs that raise their own:
 Renovate moves a name and cannot write what follows from it: a cloud image's
 address, digest and sizes, the edge router image's pin from its release's
 manifest, the guest agent's file, the Xen Orchestra installer's `base` and
-file digests, the SHA-256 of Homebrew's installer script
+file digests, the SHA-256 of Homebrew's installer script, the Gradle
+wrapper's `distributionSha256Sum`
 ([dependencies.md](dependencies.md), *Everything else that is downloaded*).
-`renovate-pin.yml` runs the five `scripts/pin-*.mjs` on
+The last is a built-in manager's: Renovate writes that checksum only where
+its host allows `gradleWrapper` in `allowedUnsafeExecutions`, an option
+`renovate.json` cannot set, and the hosted app does not.
+`renovate-pin.yml` runs the six `scripts/pin-*.mjs` on
 Renovate's branch when its pull request opens or moves, and once a day over
 every open one, and pushes what they write as `github-actions[bot]`.
 `renovate.json` names that address in `gitIgnoredAuthors`, so Renovate still
