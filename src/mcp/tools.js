@@ -39,9 +39,10 @@ import { VERBS } from '../fleet/protocol/intents.js';
  * Verbs only the coordinator sends. See the filter in toolsFor. `forgetperson`
  * is sent when somebody is removed from the fleet (core.js #forgetOnBoxes),
  * and `vmlogin` when a machine from a pool asks for its owner's Claude login
- * (core.js #vmClaude).
+ * (core.js #vmClaude), and `forgetfleet` when the fleet itself is deleted
+ * (fleet-do.js #purge).
  */
-export const COORDINATOR_ONLY = Object.freeze(['mint', 'forgetperson', 'vmlogin']);
+export const COORDINATOR_ONLY = Object.freeze(['mint', 'forgetperson', 'vmlogin', 'forgetfleet']);
 
 /**
  * Verbs a person asks from the app and no tool offers. `relocate` moves a

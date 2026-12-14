@@ -3433,6 +3433,7 @@ const OPENAPI = JSON.stringify({
                       "files",
                       "forget",
                       "forgetperson",
+                      "forgetfleet",
                       "health",
                       "labels",
                       "link",

@@ -70,7 +70,7 @@ enum IntentSigning {
     /// Verbs a box answers whoever asks, or takes from the fleet with nobody's
     /// signature (`UNSIGNED_VERBS` and `COORDINATOR_UNSIGNED_VERBS` in
     /// intent-signature.js): nothing to sign or delegate for these.
-    static let unsignedVerbs: Set<String> = ["list", "status", "health", "updates", "profiles", "forgetperson", "vmlogin", "mint"]
+    static let unsignedVerbs: Set<String> = ["list", "status", "health", "updates", "profiles", "forgetperson", "vmlogin", "mint", "forgetfleet"]
 
     /// `agent-fleet/v1/<context>\n<canonical JSON>`, as src/fleet/crypto.js `signingInput`.
     static func signingInput(_ context: String, _ payload: Any) -> String {

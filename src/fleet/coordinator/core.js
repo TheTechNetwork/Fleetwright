@@ -4827,6 +4827,17 @@ export class CoordinatorCore {
         text: 'forgetperson is sent by the coordinator when somebody is removed from the fleet. It cannot be called.',
       };
     }
+    // NOR TELLING A MACHINE ITS FLEET WAS DELETED: sent by the fleet's object
+    // to its own boxes just before it forgets everything (fleet-do.js
+    // #purge), and never through here. From a caller it would tell a box its
+    // fleet was gone while it was not.
+    if (spec.verb === 'forgetfleet') {
+      return {
+        ok: false,
+        error: { code: 'coordinator_only' },
+        text: 'forgetfleet is sent by the coordinator when this fleet is deleted. It cannot be called.',
+      };
+    }
     // NOR A MACHINE'S CLAUDE LOGIN: asked for by the machine over its own
     // socket (#vmClaude), and sent straight to the box that made it. From a
     // caller it would be a login sealed to a key of the caller's choosing.

@@ -656,14 +656,31 @@ export const PVESETUP_STEPS = Object.freeze([
 // minutes it comes back. A new verb with a required parameter, so a box under
 // 28 is never sent it (buildIntent refuses) and the coordinator says, by
 // name, what to change on the machine instead.
+//
+// v29, 12 Dec 2026: A FLEET MAY BE DELETED, AND ITS MACHINES TOLD (CONTRACT-T
+// §6, docs/tenancy.md "When a fleet is deleted"). A fleet of its own on a
+// coordinator that holds several is deleted seven days after its operator
+// schedules it, unless an admin cancels. Before its object forgets everything,
+// it sends `forgetfleet` to every machine still connected, naming the fleet's
+// id in `fleet`. A box takes it only for the fleet it pinned, writes down that
+// its fleet was deleted, and stops dialling more than once a day; its sessions
+// and files stay. Sent by the coordinator and nobody else, like
+// `forgetperson`. A new verb with a required parameter, so a box under 29 is
+// never sent it (buildIntent refuses) and simply finds its fleet gone.
+// Also at 29, and not a verb: the grant an admin signs to let the operator
+// look at, or fix, this fleet for a while (operator-grant.js). The phone
+// signs it and the coordinator keeps it; no box ever sees one.
 /** @type {number} */
-export const PROTOCOL_VERSION = 28;
+export const PROTOCOL_VERSION = 29;
 
 /** The first protocol whose boxes check a signature or a grant made for their fleet, and are told it. */
 export const FLEET_PROTOCOL = 27;
 
 /** The first protocol whose boxes take `relocate`, a move to their fleet's new address (relocate.js). */
 export const RELOCATE_PROTOCOL = 28;
+
+/** The first protocol whose boxes take `forgetfleet`, told their fleet was deleted. */
+export const FORGET_FLEET_PROTOCOL = 29;
 
 /**
  * The GitHub images each runner platform may run on, newest first, and the
@@ -1883,6 +1900,50 @@ export const VERBS = Object.freeze({
     summary:
       'Sent by the coordinator when somebody is removed from the fleet: stop and bin every session of theirs on this box, ' +
       'and delete the sign-ins, renewal material and vault copies kept here for them. Refused from anybody else.',
+  },
+
+  // THE WHOLE FLEET WAS DELETED (v29, CONTRACT-T §6, docs/tenancy.md "When a
+  // fleet is deleted"). Sent by the fleet's object to every machine still
+  // connected, once, just before it forgets everything: seven days after the
+  // operator scheduled the deletion, and only if no admin cancelled it.
+  //
+  // `fleet` is the id of the fleet that was deleted, and a box takes it only
+  // when it is the fleet the box pinned (fleet-pin.js), so the coordinator of
+  // one fleet cannot tell a machine of another that its fleet is gone. What a
+  // box does is write that down and stop dialling more than once a day: its
+  // sessions, its files and every sign-in it keeps stay where they are, for
+  // its own admin to enrol it elsewhere or take apart.
+  //
+  // THE BOUND IS UNCHANGED. A coordinator that stopped answering a box does
+  // the same to it, and it removes nothing. Sent by the coordinator and by
+  // nobody else: dispatch refuses it (coordinator_only), no tool offers it
+  // (src/mcp/tools.js COORDINATOR_ONLY), and an enforcing box takes it
+  // unsigned (intent-signature.js COORDINATOR_UNSIGNED_VERBS).
+  forgetfleet: {
+    params: {
+      fleet: {
+        type: 'text',
+        required: true,
+        max: 20,
+        pattern: FLEET_ID_RE,
+        shapeName: 'a fleet id',
+        since: 29,
+        describe: 'The id of the fleet that was deleted. A box takes this only for the fleet it is in.',
+      },
+      farewell: {
+        type: 'raw',
+        required: false,
+        max: 1024,
+        since: 29,
+        describe:
+          "Written by the coordinator, which alone sends this verb. The minter's signed word that the fleet was deleted, as JSON: " +
+          '{ forget: { v, fleet, at }, signature } (forget-fleet.js). A box that pins its admins or keeps its minter\'s key takes the verb only with it.',
+      },
+    },
+    mutating: true,
+    summary:
+      'Sent by the coordinator when this fleet is deleted: remember that it was, and stop dialling it more than once a day. ' +
+      'Sessions and files stay. Refused from anybody else.',
   },
 
   // FINISH AN APP-FLOW AUTHORIZATION HERE, NOT AT THE COORDINATOR.

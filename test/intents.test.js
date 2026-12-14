@@ -77,6 +77,10 @@ test('the verb set is exactly what is documented', () => {
     // Sent by the coordinator to the fleet's own boxes when somebody is
     // removed, and refused from any caller. A new verb, so an older host
     // answers `unknown_verb`, which the coordinator keeps as owed.
+    // v29: sent by the coordinator to a deleted fleet's own boxes, and
+    // refused from any caller. Its one parameter is required and new, so a
+    // box under 29 is never sent it.
+    'forgetfleet',
     'forgetperson',
     'health',
     'labels',
@@ -317,8 +321,10 @@ test('only state-changing verbs are marked mutating', () => {
     // session on the box may run, and with no params it reads.
     // relocate moves the box to another address; a retry must not answer
     // "already there" for the move it just made.
+    // forgetfleet writes down that the box's fleet was deleted; a retry must
+    // not answer "already forgotten" for what it just did.
     // files/readfile are reads and are deliberately absent.
-    ['answer', 'boxengines', 'channel', 'connect', 'copyfile', 'deletefile', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'relocate', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
+    ['answer', 'boxengines', 'channel', 'connect', 'copyfile', 'deletefile', 'endrunner', 'enginesignin', 'exchange', 'forget', 'forgetfleet', 'forgetperson', 'labels', 'link', 'pinadmin', 'provision', 'purge', 'reboot', 'relocate', 'renew', 'restore', 'resume', 'sandbox', 'setuptoken', 'start', 'stop', 'unlink', 'update', 'upgrade', 'vmctl', 'writefile', 'xoact', 'xosetup'],
   );
   for (const readOnly of ['list', 'status', 'peek', 'health', 'files', 'readfile']) {
     assert.equal(isMutating(readOnly), false, `${readOnly} must not be mutating`);
