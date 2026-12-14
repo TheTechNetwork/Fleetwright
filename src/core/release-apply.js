@@ -201,7 +201,9 @@ export function versionDrift(installDir, runningRoot = INSTALL_ROOT) {
  * @param {boolean} [opts.dryRun]     decide and report, download nothing
  * @param {typeof fetch} [opts.fetch]
  * @param {(m: string) => void} [opts.log]
- * @returns {Promise<{ ok: boolean, changed: boolean, version?: string, reason?: string, message: string }>}
+ * @returns {Promise<{ ok: boolean, changed: boolean, version?: string, reason?: string, was?: string, message: string }>}
+ *   `reason: 'on-disk'` is a release `current` already holds that this process
+ *   does not run; `was` is the release this process runs, when one landed
  */
 export async function applyRelease({ installDir, manifestUrl, protocol, channel = 'stable', hostKey = '', dryRun = false, fetch: doFetch = fetch, log = () => {} }) {
   const layout = releaseLayout(installDir);
@@ -229,6 +231,26 @@ export async function applyRelease({ installDir, manifestUrl, protocol, channel 
     return { ok: decision.reason === 'current', reason: decision.reason, changed: false, message: decision.message };
   }
   if (dryRun) return { ok: true, changed: false, version: decision.manifest.version, message: `${decision.message} (available)` };
+
+  // ALREADY ON DISK, AND NOT RUNNING. `installed` is what this process runs
+  // (installedVersion, above), and the hub's own install dir is the tree it
+  // loaded, not `current` (its unit sets no FLEETWRIGHT_INSTALL_DIR). So after
+  // one /update with no restart, every /update after it compared the manifest
+  // with the release the hub started on, decided to act, and downloaded,
+  // unpacked and swapped the same release again: a box answered "Installed
+  // main-1507 (was v0.4.16)" three times running, and rmSync'd a release tree
+  // that anything already restarted onto was running from. The download
+  // proves nothing the first one did not, so what is on disk is the answer.
+  if (currentVersion(installDir) === decision.manifest.version) {
+    return {
+      ok: true,
+      changed: false,
+      reason: 'on-disk',
+      version: decision.manifest.version,
+      was: installed,
+      message: `${decision.manifest.version} is already on disk, and this process still runs ${installed}.`,
+    };
+  }
 
   const { dir, link, staging } = releasePaths(layout.base, decision.manifest.version);
   const url = fileUrl(manifestUrl, decision.manifest.file);
@@ -311,9 +333,14 @@ export async function applyRelease({ installDir, manifestUrl, protocol, channel 
     ok: true,
     changed: true,
     version: decision.manifest.version,
-    message:
-      `Installed ${decision.manifest.version} (was ${installed}).\n` +
-      'The new code is on disk and this process is still the old one — restart to apply it.',
+    was: installed,
+    // WHAT HAPPENED, AND NOTHING ABOUT WHAT TO DO NEXT. That depends on who
+    // asked and how, which this function does not know: the same sentence
+    // ended an update that was about to restart itself ("restart to apply
+    // it", then "the services restart on the new code") and one run from a
+    // shell, where "restart" named no service and no command. The caller says
+    // it (notRunningYet in update.js).
+    message: `Installed ${decision.manifest.version} (was ${installed}).`,
   };
 }
 

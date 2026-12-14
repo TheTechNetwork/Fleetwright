@@ -469,3 +469,61 @@ test('root’s doctor asks the owner whether they can write the hub’s release 
   assert.equal(statSync(path.join(b.base, 'releases')).uid, nobody, `${repaired.stdout}${repaired.stderr}`);
   assert.match(repaired.stdout, new RegExp(`ok\\s+make ${b.base} writable by nobody`));
 });
+
+test('root’s doctor asks about updates for the hub’s tree, not for root’s own copy', rootOnly, async (t) => {
+  // Measured on a box: the hub had just installed main-1507, and root's
+  // doctor said "an update is waiting: main-1507 / to take it: fleetwright
+  // update", because it asked about root's copy of the release (the code root
+  // runs), which only the release's installer moves. The service user's
+  // doctor, the same minute, said nothing waited. The layout lines already
+  // describe the hub's tree; the update line now does too.
+  for (const [offered, waiting] of /** @type {const} */ ([['v1.0.0', null], ['v2.0.0', 'v2.0.0']])) {
+    const b = await box({ available: offered });
+    t.after(() => b.close());
+    chmodSync(b.work, 0o755);
+    // Root's copy, a release behind the hub's, as root's wrapper runs it.
+    const roots = path.join(b.work, 'roots', 'releases', 'v0.9.0');
+    mkdirSync(path.join(roots, 'lib'), { recursive: true });
+    writeFileSync(path.join(roots, 'package.json'), JSON.stringify({ version: 'v0.9.0' }));
+    writeFileSync(path.join(roots, 'lib', 'fleetwright.mjs'), '');
+    symlinkSync(roots, path.join(b.work, 'roots', 'current'));
+    const file = theirConfig(b, []);
+    const env = {
+      ...envFor(b),
+      FLEETWRIGHT_ENV_FILE: file,
+      FLEETWRIGHT_USER: 'nobody',
+      FLEETWRIGHT_PAYLOAD: b.current,
+      FLEETWRIGHT_INSTALL_DIR: path.join(b.work, 'roots', 'current'),
+    };
+    const run = spawn(process.execPath, ['bin/fleetwright', 'doctor'], { cwd: ROOT, env });
+    let out = '';
+    run.stdout.on('data', (d) => { out += d; });
+    run.stderr.on('data', (d) => { out += d; });
+    await new Promise((r) => run.on('close', r));
+    if (waiting) {
+      assert.match(out, new RegExp(`an update is waiting: ${waiting}\\s+to take it:  fleetwright update --restart$`, 'm'), out);
+    } else {
+      assert.doesNotMatch(out, /an update is waiting/, out);
+    }
+  }
+});
+
+test('root’s doctor reports the service’s workdir, under the service user’s home', rootOnly, async (t) => {
+  // Measured on a box: root's doctor printed `workdir /root/fleetwright-runs`
+  // about a service whose sessions run in /home/fleet/fleetwright-runs. The
+  // file named no directory, so the default was worked out from root's home.
+  const b = await box();
+  t.after(() => b.close());
+  const home = spawnSync('getent', ['passwd', 'nobody'], { encoding: 'utf8' }).stdout.split(':')[5];
+  const file = theirConfig(b, []);
+  const env = { ...envFor(b), FLEETWRIGHT_ENV_FILE: file, FLEETWRIGHT_USER: 'nobody', HOME: '/root' };
+  delete env.FLEETWRIGHT_WORKDIR;
+  const child = spawnSync(process.execPath, ['bin/fleetwright', 'doctor'], { cwd: ROOT, encoding: 'utf8', env, timeout: 30_000 });
+  const out = `${child.stdout}${child.stderr}`;
+  assert.match(out, new RegExp(`^ ok \\s+workdir ${path.join(home, 'fleetwright-runs')}$`, 'm'), out);
+
+  // AND A DIRECTORY THEIR FILE NAMES IS STILL THEIRS TO NAME.
+  const named = theirConfig(b, [`FLEETWRIGHT_WORKDIR=${b.state}`]);
+  const again = spawnSync(process.execPath, ['bin/fleetwright', 'doctor'], { cwd: ROOT, encoding: 'utf8', env: { ...env, FLEETWRIGHT_ENV_FILE: named }, timeout: 30_000 });
+  assert.match(`${again.stdout}`, new RegExp(`^ ok \\s+workdir ${b.state}$`, 'm'), `${again.stdout}${again.stderr}`);
+});

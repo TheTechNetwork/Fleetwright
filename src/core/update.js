@@ -646,6 +646,37 @@ export function canSelfRestart() {
 }
 
 /**
+ * What an update that landed and did not restart says next, on either kind of
+ * box: one sentence, so the git path and the release path cannot drift apart.
+ *
+ * IT NAMES THE COMMAND AND WHAT THE COMMAND MOVES. It used to end "restart to
+ * apply it", and somebody who ran `fleetwright update` as root on a real box
+ * had no way to tell which service that meant or how. The honest answer is not
+ * a `systemctl restart` line: that brings the hub up on the new code without
+ * putting it on trial (commit-confirm), and on a packaged Linux box brings the
+ * sidecar straight back onto root's copy of the release before, which only
+ * the release's own installer refreshes. `/update --restart` does all of it
+ * (healAfterRelease), so that is what is named. bin/fleetwright prints a
+ * command the hub offers in its own spelling, `fleetwright update --restart`.
+ *
+ * `refreshesRoot` only where it is true: a packaged box with the helper that
+ * runs the release's installer. A checkout's update refreshes nothing root
+ * owns (its reply says so), and without the helper neither does a release's.
+ *
+ * @param {{ was?: string|null, refreshesRoot?: boolean, selfRestart?: boolean }} [opts]
+ */
+export function notRunningYet({ was = null, refreshesRoot = false, selfRestart = canSelfRestart() } = {}) {
+  const stays = was ? `this box runs ${was}` : 'this box runs the code it started with';
+  if (!selfRestart) {
+    return `The new code is on disk and nothing runs it yet: ${stays} until the service restarts. It is not under systemd or launchd, so restart it however you started it.`;
+  }
+  const does = refreshesRoot
+    ? 'which runs this release\u2019s installer for what root owns and restarts the services onto it'
+    : 'which restarts the services onto it';
+  return `The new code is on disk and nothing runs it yet: ${stays} until /update --restart, ${does}. Sessions are left running.`;
+}
+
+/**
  * Restart this process so the code on disk becomes the code running.
  *
  * EXIT RATHER THAN `systemctl restart`, for the reason the git path already
@@ -739,11 +770,7 @@ export async function runUpdate(cfg, { restart = false, actor = null, exit } = {
 
   if (!restart) {
     if (!changed) return { ok: true, changed: false, incomplete, message: parts.join('\n\n'), restarting: false };
-    parts.push(
-      canSelfRestart()
-        ? 'The new code is on disk but this process is still the old one. /update --restart to apply it.'
-        : 'The new code is on disk. Restart the service to apply it.',
-    );
+    parts.push(notRunningYet());
     return { ok: true, changed: true, incomplete, message: parts.join('\n\n'), restarting: false };
   }
 
