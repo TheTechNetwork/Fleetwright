@@ -836,7 +836,11 @@ async function publicKey(env) {
     return new Response(JSON.stringify({ ok: false, error: { code: 'no_deposit_key' }, text: 'This minting Worker has no storage bound, so it keeps no key.' }), { status: 503, headers });
   }
   try {
-    return new Response(JSON.stringify({ ok: true, v: 1, key: (await key()).publicKey, ...(await signingPublic(env)) }), { status: 200, headers });
+    // `fleets`: this minter answers a box that names the fleet it pinned, in
+    // what it signs (protocol 29, minter/vault.js boxFleet), so a box names
+    // it only where that is so: a minter from before it would refuse the
+    // signature over a field it does not know.
+    return new Response(JSON.stringify({ ok: true, v: 1, key: (await key()).publicKey, ...(await signingPublic(env)), fleets: true }), { status: 200, headers });
   } catch (e) {
     return new Response(JSON.stringify({ ok: false, error: { code: 'bad_deposit_key' }, text: `The deposit key does not load: ${/** @type {Error} */ (e).message}.` }), { status: 503, headers });
   }

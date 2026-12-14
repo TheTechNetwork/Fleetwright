@@ -74,6 +74,8 @@ import { IntentKeys, MINTER_KEY_FILE } from './intent-keys.js';
 import { FleetPin } from './fleet-pin.js';
 import { readRelocation, writeRelocation, forgetRelocation, readKeptMinterKey, movingText, RELOCATE_CONFIRM_MS, RELOCATE_DIAL_AFTER_MS, RELOCATE_KEY_WAIT_MS } from './relocation.js';
 import { checkMove, moveShape } from '../protocol/relocate.js';
+import { readLeft, writeLeft, forgetLeft, leftText, LEFT_REDIAL_MS, WRONG_FLEET_TEXT, UNSIGNED_FAREWELL_TEXT, NO_MINTER_KEY_FAREWELL_TEXT } from './left-fleet.js';
+import { checkFarewell } from '../protocol/forget-fleet.js';
 import { MINTER_KEY_PATH } from './intent-keys.js';
 import { decideBoxWide, decidePin, forgetPinned, isBoxWide, ownerOf, pinReport, readPins, updatePins } from './pinned-admins.js';
 import { actorEmail, needsSignature, keyId, signinAnswerInput, delegationShape, takenOnlySigned, SESSION_VERBS } from '../protocol/intent-signature.js';
@@ -401,6 +403,8 @@ const CAPABILITY_VERBS = new Set([
  * @property {() => Promise<unknown>} start
  * @property {() => Promise<unknown>} stop
  * @property {(origin: string) => void} [retarget]  dial another address from now on (relocation.js)
+ * @property {(ms: number) => void} [slow]  dial no more often than every `ms` (left-fleet.js)
+ * @property {(ms: number) => void} [leave]  hang up, and dial again no sooner than `ms` (left-fleet.js)
  */
 
 /**
@@ -659,6 +663,12 @@ export class Sidecar {
     this.relocationDialled = false;
     /** @type {any} */
     this.relocationTimer = null;
+    /**
+     * THIS BOX'S FLEET WAS DELETED (protocol 29, left-fleet.js): which fleet,
+     * and when it was told. Null while it is in one.
+     * @type {{ fleet: string, at: number }|null}
+     */
+    this.left = null;
     const sandboxNames = sandboxProviders.map((p) => String(p).trim().toLowerCase());
     // A BOX SET UP FOR E2B, which this release does not include (machines
     // rented from a sandbox provider; the work is kept on the branch
@@ -775,7 +785,7 @@ export class Sidecar {
      * @type {IntentKeys|null}
      */
     this.intentKeys = vaultKey && transport?.origin
-      ? new IntentKeys({ origin: transport.origin, dir: xoStateDir, hostKey: vaultKey, ask: (request, signature) => this.#askKeys(request, signature), onList: () => void this.#tellHubWhoIsListed(), log: this.log })
+      ? new IntentKeys({ origin: transport.origin, dir: xoStateDir, hostKey: vaultKey, ask: (request, signature) => this.#askKeys(request, signature), onList: () => void this.#tellHubWhoIsListed(), fleet: () => this.fleet.id, fetchImpl: (...a) => this.fetchImpl(...a), log: this.log })
       : null;
     /** The member ids the hub was last told the vault lists, and took (#tellHubWhoIsListed). Null until it has taken one. @type {string|null} */
     this.listedToHub = null;
@@ -869,6 +879,9 @@ export class Sidecar {
     // transport is dialling its new address (config.js), and it has what is
     // left of its ten minutes to be confirmed there.
     this.#resumeRelocation();
+    // A FLEET DELETED BEFORE THIS START: dialled once now, and once a day after.
+    this.left = readLeft(this.xoStateDir);
+    if (this.left) this.transport.slow?.(LEFT_REDIAL_MS);
     // BEFORE THE FIRST HEALTH FRAME, because that frame is what tells the
     // coordinator to start a session it was holding for this runner.
     if (this.jobToken) this.claudeLoginReady = this.#takeClaudeLogin();
@@ -2309,6 +2322,10 @@ export class Sidecar {
       // becomes a command line: the address is this process's.
       if (intent.verb === 'relocate') return reply(await this.#relocate(intent));
 
+      // THIS BOX'S FLEET WAS DELETED (protocol 29): written down, and the
+      // address dialled once a day from now on. Sessions and files stay.
+      if (intent.verb === 'forgetfleet') return reply(await this.#forgetFleet(intent));
+
       // Two verbs never reach the command registry, because they read host
       // state rather than acting on a session.
       if (intent.verb === 'health') return reply({ ok: true, text: 'ok', health: await this.health() });
@@ -3459,7 +3476,14 @@ export class Sidecar {
     const accepts = [
       ...(this.apiProviders.length ? ['apikeys'] : []), ...(this.engines.length ? ['engines', ...this.engines] : []), 'members',
     ].sort();
-    const request = { v: 1, hostKey: { kty: 'EC', crv: 'P-256', x: key.publicJwk.x, y: key.publicJwk.y }, at: Date.now(), reply: publicKey, accepts };
+    // AND THE FLEET IT PINNED (protocol 29), signed with the rest, so the
+    // minter answers it only for that fleet (minter/vault.js boxFleet):
+    // where the minter says it takes one, which its well-known answer does
+    // (intent-keys.js `fleets`). A minter from before refuses a signature
+    // over a field it does not know, and a box on one was handed nothing.
+    if (this.intentKeys && this.fleet.id) await this.intentKeys.minterKey();
+    const names = Boolean(this.fleet.id && this.intentKeys?.fleets);
+    const request = { v: 1, hostKey: { kty: 'EC', crv: 'P-256', x: key.publicJwk.x, y: key.publicJwk.y }, at: Date.now(), reply: publicKey, accepts, ...(names ? { fleet: this.fleet.id } : {}) };
     let signature;
     try {
       signature = await key.sign(signingInput('vault-box', request));
@@ -3884,6 +3908,9 @@ export class Sidecar {
       // `moving` until the new address confirms it, `moved`, or `reverted`
       // with why. Null when this box was never moved.
       relocation: this.relocation,
+      // ITS FLEET WAS DELETED (protocol 29, left-fleet.js): which, when, and
+      // the sentence that says what to do. Null while it is in one.
+      left: this.left ? { ...this.left, text: leftText(this.left.at) } : null,
       // WHICH SERVICE LOGS THIS BOX CAN READ, so a screen offers a button for
       // exactly those. The chat surface already checks — logButtons in
       // commands.js filters on unitInstalled, because "no log entries for
@@ -4450,6 +4477,81 @@ export class Sidecar {
   }
 
   /**
+   * `forgetfleet`: the coordinator saying this box's fleet was deleted. Taken
+   * only for the fleet this box pinned, and a box that pinned none takes it
+   * for nobody (C-5: it does not guess). Then it is written down, the reply
+   * sent, and the socket closed, to be dialled again no sooner than a day.
+   *
+   * ON THE MINTER'S WORD WHERE THIS BOX GUARDS ITSELF: a box that pins its
+   * admins, enforces signatures, or keeps its minter's key takes it only
+   * with the farewell the minter signed when it was asked to forget the
+   * fleet (forget-fleet.js), checked with the key this box pinned. A
+   * coordinator cannot make one, so it cannot send such a box away for a
+   * day by saying its fleet is gone. A box that guards none of those takes
+   * the verb as it takes every other, and a farewell beside it is not
+   * checked.
+   *
+   * @param {import('../protocol/intents.js').Intent} intent
+   */
+  async #forgetFleet(intent) {
+    const named = String(intent.params?.fleet ?? '');
+    if (!this.fleet.id || named !== this.fleet.id) return { ok: false, error: { code: 'wrong_fleet' }, text: WRONG_FLEET_TEXT };
+    const pins = readPins(this.xoStateDir);
+    const pinnedKey = await this.#keptMinterKey();
+    const guarded = pins.admins.length > 0 || pins.unreadable || this.requireSigned !== 'off' || Boolean(pinnedKey);
+    // A BOX THAT GUARDS NOTHING takes the verb on the coordinator's word, as
+    // it takes everything else, so a farewell beside it changes nothing and
+    // is not checked: with no minter's key kept there is nothing to check it
+    // with, and refusing a genuine one while taking the bare verb was
+    // backwards (second server review, item 10).
+    if (guarded) {
+      // GUARDED, WITH NO KEY KEPT: asked for as an intent's check asks for
+      // it (#keptMinterKey fetches when it can), and when it cannot be had,
+      // said as that, not as a farewell that failed to hold.
+      if (!pinnedKey) {
+        const why = this.intentKeys?.problem ? ` (${this.intentKeys.problem})` : '';
+        this.log.warn(`sidecar: refused forgetfleet ${intent.id}: ${NO_MINTER_KEY_FAREWELL_TEXT}${why}`);
+        return { ok: false, error: { code: 'farewell_no_key' }, text: NO_MINTER_KEY_FAREWELL_TEXT };
+      }
+      const held = await checkFarewell({ raw: intent.params?.farewell, pinnedKey, fleetId: this.fleet.id, now: Date.now() });
+      if (!held) {
+        this.log.warn(`sidecar: refused forgetfleet ${intent.id}: ${UNSIGNED_FAREWELL_TEXT}`);
+        return { ok: false, error: { code: 'farewell_unsigned' }, text: UNSIGNED_FAREWELL_TEXT };
+      }
+    }
+    const at = Date.now();
+    this.left = { fleet: named, at };
+    if (this.xoStateDir) {
+      try {
+        writeLeft(this.xoStateDir, this.left);
+      } catch (e) {
+        this.log.warn(`sidecar: could not keep that this machine's fleet was deleted: ${/** @type {Error} */ (e).message}`);
+      }
+    }
+    this.log.warn(`sidecar: ${leftText(at)}`);
+    // AFTER THE REPLY IS SENT, on the socket it was asked on, and only if
+    // nothing reclaimed the box meanwhile: a config frame naming its fleet in
+    // that half second is a fleet that is not deleted (#rejoined), and
+    // hanging up for a day after it would undo that (second server review,
+    // item 11).
+    const left = this.left;
+    const go = setTimeout(() => {
+      if (this.left === left) this.transport.leave?.(LEFT_REDIAL_MS);
+    }, RELOCATE_DIAL_AFTER_MS);
+    go.unref?.();
+    return { ok: true, text: leftText(at) };
+  }
+
+  /** The fleet it pinned answered again: no longer left, and dialled as usual. */
+  #rejoined() {
+    this.left = null;
+    forgetLeft(this.xoStateDir);
+    this.transport.slow?.(0);
+    this.log.info('sidecar: this machine\'s fleet answered again by name, so it is not deleted: dialling as usual');
+    setImmediate(() => void this.#pushHealth());
+  }
+
+  /**
    * The minter's signing key this box keeps: the one its key list is
    * checked with (intent-keys.js), or, on a box that asks for no list, the
    * file it would be kept in. Null when it keeps none.
@@ -4585,7 +4687,13 @@ export class Sidecar {
       }
     }
     if (read.values.fleet !== undefined) {
-      if (this.fleet.told(read.values.fleet) === 'pinned') setImmediate(() => void this.#pushHealth());
+      const told = this.fleet.told(read.values.fleet);
+      if (told === 'pinned') setImmediate(() => void this.#pushHealth());
+      // ITS FLEET ANSWERING AGAIN, by name, is a fleet that is not deleted:
+      // whatever was said, the note goes and the box dials as any box does.
+      // Only the fleet it pinned: another coordinator naming another fleet
+      // says nothing about this one.
+      if (this.left && told === 'same') this.#rejoined();
       delete read.values.fleet;
     }
     // ONLY WHAT CHANGED IS NEWS. The coordinator sends the frame on every

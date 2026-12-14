@@ -9,6 +9,8 @@
 //                                  (pin-admin, unpin-admin, reset-admins change it)
 //   fleetwright-sidecar relocate   which address this box uses, and whether its
 //                                  fleet moved it there (--back undoes a move)
+//   fleetwright-sidecar status     which address this box uses, and whether its
+//                                  fleet was deleted
 //
 // Config comes from the environment — see src/fleet/host/config.js. This process
 // does not touch the session manager's state directly: it is an HTTP client of it.
@@ -19,7 +21,7 @@ import { loadConfig } from '../src/config.js';
 import { runningVersion } from '../src/fleet/host/running-version.js';
 import { Sidecar } from '../src/fleet/host/sidecar.js';
 import { recordCoordinatorReached } from '../src/fleet/host/evidence.js';
-import { loadOrCreateKey, enrol, proveIdentity, checkEnrolled, keyFingerprint, recordAssignedName } from '../src/fleet/host/identity.js';
+import { loadOrCreateKey, enrol, proveIdentity, checkEnrolled, keyFingerprint, recordAssignedName, readAssignedName } from '../src/fleet/host/identity.js';
 import { StdioTransport } from '../src/fleet/host/transports/stdio.js';
 import { WebSocketTransport, MAX_BACKOFF_MS } from '../src/fleet/host/transports/websocket.js';
 import { spawnSync } from 'node:child_process';
@@ -36,7 +38,8 @@ import { sign } from '../src/fleet/crypto.js';
 import { actionsJobToken, serveRunnerBroker } from '../src/fleet/host/runner-broker.js';
 import { enrolVmOnce, vmLogin, forgetJoin, waitToBeLetIn } from '../src/fleet/host/vm-join.js';
 import { adminCommand, seedPins } from '../src/fleet/host/pinned-admins.js';
-import { relocateCommand } from '../src/fleet/host/relocation.js';
+import { relocateCommand, readRelocation, relocationStatus } from '../src/fleet/host/relocation.js';
+import { readLeft, forgetLeft, leftText, joiningAnother } from '../src/fleet/host/left-fleet.js';
 
 // Before loadSidecarConfig, so the CLI sees exactly what the service sees.
 // systemd supplies this file with EnvironmentFile=; a shell does not, which is
@@ -60,6 +63,7 @@ else if (sub === 'enrol-actions' || sub === 'enroll-actions') await doEnrolActio
 else if (sub === 'identity') await identity();
 else if (['admins', 'pin-admin', 'unpin-admin', 'reset-admins'].includes(sub)) await admins(sub, process.argv.slice(3));
 else if (sub === 'relocate') relocate(process.argv.slice(3));
+else if (sub === 'status') status();
 else if (sub === 'help' || sub === '--help' || sub === '-h') usage();
 else await run();
 
@@ -90,6 +94,8 @@ function usage() {
   fleetwright-sidecar relocate --back
                                  forget a move and use the env file's address again,
                                  after a restart. As that account too
+  fleetwright-sidecar status     which address this box uses, and whether its fleet
+                                 was deleted (docs/sidecar.md, "When its fleet is deleted")
 
 Environment:
   FLEETWRIGHT_COORDINATOR_URL    required — the origin this sidecar pins
@@ -608,6 +614,7 @@ async function doEnrolActions(claim) {
     console.log(`enrolled ${body.hostId} at ${cfg.coordinatorUrl}`);
     console.log(`  fingerprint ${fp}`);
     console.log('  ephemeral: retired and its key revoked when this job ends');
+    forgetLeft(path.dirname(cfg.hostKeyFile));
     // THE HOST ID CAME FROM THE COORDINATOR, derived from the run. The sidecar
     // must run under that name or it will connect as somebody else — or as
     // nobody. And the sidecar is ANOTHER PROCESS: the workflow starts it on
@@ -636,15 +643,27 @@ async function doEnrol(pin) {
   try {
     const key = await loadOrCreateKey(cfg.hostKeyFile);
     const fp = await keyFingerprint(key.publicJwk);
+    const stateDir = path.dirname(cfg.hostKeyFile);
+    // ANOTHER FLEET: this box's was deleted, or it enrols at an address it
+    // did not enrol at last (left-fleet.js joiningAnother).
+    const joining = joiningAnother({ dir: stateDir, origin: cfg.coordinatorUrl, assignedBy: readAssignedName(cfg.hostKeyFile)?.assignedBy ?? null });
     const res = await enrol({
       origin: cfg.coordinatorUrl,
       code: pin,
       hostId: cfg.hostId,
       publicJwk: key.publicJwk,
+      // Enrolled again: a note that its last fleet was deleted goes, and in
+      // another fleet the last one's pin and any move go too (left-fleet.js).
+      stateDir,
+      joining,
     });
     console.log(`enrolled ${cfg.hostId} at ${cfg.coordinatorUrl}`);
     console.log(`  fingerprint ${fp}`);
     if (res.replaced) console.log('  (replaced the key this host had registered before)');
+    if (joining) {
+      console.log('  this machine joined another fleet: the fleet it was pinned to, and any move, are forgotten');
+      if (cfg.fleetId) console.log(`  FLEETWRIGHT_FLEET_ID in its env file still names ${cfg.fleetId}: delete that line, or this machine refuses the new fleet`);
+    }
     // RECORDED BESIDE THE KEY, as the Actions path does. The name this box
     // enrolled under is the name the coordinator will accept its key for, and
     // the default is the hostname — which cloud images rewrite on first boot
@@ -652,19 +671,19 @@ async function doEnrol(pin) {
     // `web-1` dialled as web-1 and was refused for ever, with the key that
     // would have let it in sitting right there.
     recordAssignedName(cfg.hostKeyFile, { hostId: cfg.hostId, origin: cfg.coordinatorUrl });
-    await afterEnrol();
+    await afterEnrol(joining);
   } catch (e) {
     console.error(`enrolment failed: ${/** @type {Error} */ (e).message}`);
     process.exit(1);
   }
 }
 
-/** Print what actually needs doing, and do it if asked. See enrol-next.js. */
-async function afterEnrol() {
+/** Print what actually needs doing, and do it if asked. See enrol-next.js. @param {boolean} [joined] */
+async function afterEnrol(joined = false) {
   // A MAC'S SERVICE IS A LaunchDaemon, asked of launchd: its plist, and
   // `launchctl print`'s state line for whether it runs. Linux's question is
   // unchanged. See enrol-next.js, startCommand.
-  if (process.platform === 'darwin') return afterEnrolOnMac();
+  if (process.platform === 'darwin') return afterEnrolOnMac(joined);
   const unit = unitName('fleetwright-sidecar');
   const unitInstalled = ['/etc/systemd/system', '/lib/systemd/system', '/usr/lib/systemd/system']
     .some((d) => existsSync(`${d}/${unit}.service`));
@@ -675,6 +694,7 @@ async function afterEnrol() {
     tty: Boolean(process.stdin.isTTY),
     quiet: process.env.FLEETWRIGHT_ENROL_QUIET === '1',
     maxBackoffMs: MAX_BACKOFF_MS,
+    joined,
   });
 
   console.log(`\n${step.text}`);
@@ -701,8 +721,8 @@ async function afterEnrol() {
   console.log(started.status === 0 ? `started — journalctl -u ${unit} -f` : `could not start it.  sudo systemctl start ${unit}`);
 }
 
-/** afterEnrol on a Mac: the same answers, from launchd. */
-async function afterEnrolOnMac() {
+/** afterEnrol on a Mac: the same answers, from launchd. @param {boolean} joined */
+async function afterEnrolOnMac(joined) {
   const label = 'network.thetech.fleetwright-sidecar';
   const plist = `/Library/LaunchDaemons/${label}.plist`;
   // Apple's tools by their paths: nothing this runs, as root or through sudo,
@@ -716,6 +736,7 @@ async function afterEnrolOnMac() {
     quiet: process.env.FLEETWRIGHT_ENROL_QUIET === '1',
     maxBackoffMs: MAX_BACKOFF_MS,
     platform: 'darwin',
+    joined,
   });
   console.log(`\n${step.text}`);
   if (step.kind === 'connects-itself') console.log(`Watch it:  tail -f /var/log/fleetwright-sidecar.log`);
@@ -782,6 +803,15 @@ function relocate(args) {
     console.error(`relocate: ${/** @type {Error} */ (e).message}`);
     process.exitCode = 1;
   }
+}
+
+// WHERE THIS BOX STANDS: the address it uses, and, when its fleet was
+// deleted, that and what to do (left-fleet.js). Read-only.
+function status() {
+  const dir = path.dirname(cfg.hostKeyFile);
+  console.log(relocationStatus(cfg.coordinatorEnvUrl, readRelocation(dir)));
+  const left = readLeft(dir);
+  if (left) console.log(leftText(left.at));
 }
 
 async function doctor() {

@@ -117,6 +117,12 @@ export class WebSocketTransport {
     /** Pongs received, over the life of the transport. Read by tests and the container smoke. */
     this.heartbeats = 0;
     /**
+     * The least time between one dial and the next, whatever the backoff
+     * says: a day for a box whose fleet was deleted (left-fleet.js), and
+     * nothing otherwise.
+     */
+    this.floorMs = 0;
+    /**
      * WHICH ADDRESS'S DIALS STILL COUNT. Bumped by retarget(): a dial begun
      * before it, to the old address, may still finish, and if it were taken
      * the box would be connected to the coordinator it just left while the
@@ -317,7 +323,7 @@ export class WebSocketTransport {
     if (this.stopped || this.retryTimer) return;
     // Jittered, so a coordinator coming back up is not hit by every host in the
     // fleet in the same millisecond.
-    const wait = Math.round(this.backoff * (0.5 + Math.random()));
+    const wait = Math.max(this.floorMs, Math.round(this.backoff * (0.5 + Math.random())));
     this.backoff = Math.min(this.backoff * 2, this.maxBackoffMs);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
@@ -428,6 +434,35 @@ export class WebSocketTransport {
       try { ws.close(1000, 'moving'); } catch { /* already closing */ }
     }
     if (!this.stopped) void this.#dial();
+  }
+
+  /**
+   * Dial no more often than every `ms` from now on: the box's fleet was
+   * deleted (sidecar.js, left-fleet.js). The next dial is still made, once.
+   *
+   * @param {number} ms
+   */
+  slow(ms) {
+    this.floorMs = Math.max(0, ms);
+  }
+
+  /**
+   * Hang up now, and dial again no sooner than `ms` from now: the
+   * coordinator said this box's fleet was deleted.
+   *
+   * @param {number} ms
+   */
+  leave(ms) {
+    this.slow(ms);
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    const ws = this.ws;
+    this.#stopHeartbeat();
+    this.ws = null;
+    if (ws) {
+      try { ws.close(1000, 'fleet deleted'); } catch { /* already closing */ }
+    }
+    if (!this.stopped) this.#scheduleRetry();
   }
 
   async stop() {

@@ -15,6 +15,7 @@ import path from 'node:path';
 
 import { generateKeyPair, sign, fingerprint, signingInput } from '../crypto.js';
 import { log } from '../../log.js';
+import { forgetLeft, forgetFleetPin } from './left-fleet.js';
 
 /**
  * Load this host's key, creating one the first time.
@@ -71,9 +72,16 @@ export async function loadOrCreateKey(file) {
 /**
  * Present the public half to a coordinator, spending an enrolment code.
  *
- * @param {{ origin: string, code: string, hostId: string, publicJwk: any, fetchImpl?: typeof fetch }} spec
+ * ENROLLED IS IN A FLEET AGAIN: a note that this box's last fleet was
+ * deleted (left-fleet.js) is deleted with it, from `stateDir`, the sidecar's
+ * state directory, so the box dials as often as any other from its next start.
+ * And when it is another fleet (`joining`, left-fleet.js joiningAnother), the
+ * fleet it pinned and any move go too, so the new fleet's id is pinned when
+ * that fleet names it instead of refused as another's.
+ *
+ * @param {{ origin: string, code: string, hostId: string, publicJwk: any, fetchImpl?: typeof fetch, stateDir?: string|null, joining?: boolean }} spec
  */
-export async function enrol({ origin, code, hostId, publicJwk, fetchImpl }) {
+export async function enrol({ origin, code, hostId, publicJwk, fetchImpl, stateDir = null, joining = false }) {
   const doFetch = fetchImpl || globalThis.fetch;
   const res = await doFetch(`${origin.replace(/\/$/, '')}/api/enroll/host`, {
     method: 'POST',
@@ -84,6 +92,10 @@ export async function enrol({ origin, code, hostId, publicJwk, fetchImpl }) {
   if (!res.ok || !body?.ok) {
     throw new Error(body?.text || `enrolment failed: ${res.status}`);
   }
+  if (joining) {
+    forgetFleetPin(stateDir);
+    log.info('this machine joined another fleet: the fleet it pinned, and any move, are forgotten');
+  } else if (forgetLeft(stateDir)) log.info('the note that this machine\'s last fleet was deleted is gone: it is enrolled again');
   return body;
 }
 

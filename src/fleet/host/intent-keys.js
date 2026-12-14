@@ -136,18 +136,32 @@ export async function keyListFrom({ payload, signature, pinned, host, now }) {
   return { ok: true, directory, at: payload.at, revoked, cleared, members };
 }
 
+/** How long a minter's address that did not answer is left before it is asked again for what it takes. */
+export const MINTER_ASK_AGAIN_MS = 5 * 60_000;
+
 /**
  * What a box keeps and reports about signed intents.
  */
 export class IntentKeys {
   /**
    * @param {{ origin: string, dir: string|null, hostKey: { publicJwk: { x: string, y: string }, sign: (message: string) => Promise<string> },
-   *   ask: (request: any, signature: string) => Promise<any>, onList?: (() => void)|null, fetchImpl?: typeof fetch, now?: () => number, log?: { info: (s: string) => void, warn: (s: string) => void } }} opts
+   *   ask: (request: any, signature: string) => Promise<any>, onList?: (() => void)|null, fleet?: () => string|null, fetchImpl?: typeof fetch, now?: () => number, log?: { info: (s: string) => void, warn: (s: string) => void } }} opts
    *   `ask` sends the box's request to the coordinator and resolves with what came back;
-   *   `onList` is called each time a list is taken
+   *   `onList` is called each time a list is taken; `fleet` the fleet this box pinned
    */
-  constructor({ origin, dir, hostKey, ask, onList = null, fetchImpl = (...a) => fetch(...a), now = () => Date.now(), log = { info() {}, warn() {} } }) {
+  constructor({ origin, dir, hostKey, ask, onList = null, fleet = () => null, fetchImpl = (...a) => fetch(...a), now = () => Date.now(), log = { info() {}, warn() {} } }) {
     this.origin = new URL(origin).origin;
+    /** The fleet this box pinned, named in what it signs (protocol 29), or null for none. @type {() => string|null} */
+    this.fleet = fleet;
+    /**
+     * Whether the minter says it takes a box naming its fleet (`fleets` in
+     * its well-known answer), or null before it has been read. Named only
+     * where it does: a minter from before refuses a signature over a field
+     * it does not put back. @type {boolean|null}
+     */
+    this.fleets = null;
+    /** When the minter's address was last asked and gave no answer to read `fleets` from: asked again only MINTER_ASK_AGAIN_MS later. @type {number|null} */
+    this.unansweredAt = null;
     /** Told each time a list is taken, after it is in place: whoever holds this may act on who it names now (sidecar.js, #tellHubWhoIsListed). @type {(() => void)|null} */
     this.onList = onList;
     this.file = dir ? path.join(dir, MINTER_KEY_FILE) : null;
@@ -267,6 +281,9 @@ export class IntentKeys {
       }
     }
     const served = p256(answer?.signing);
+    // WHETHER THIS MINTER TAKES A BOX NAMING ITS FLEET, as its answer says
+    // each time it is read: a minter that does not say is one from before.
+    if (answer && typeof answer === 'object') this.fleets = answer.fleets === true;
     if (!this.pinned) {
       if (!served) {
         this.unrouted = Boolean(gave);
@@ -302,15 +319,23 @@ export class IntentKeys {
    * vault answer can arrive before its first key list. Null when there is
    * none to be had, and `problem` then says why. Never throws.
    *
+   * AND ONCE, whether the minter takes a box naming its fleet (`fleets`),
+   * which a box asks before it names one.
+   *
    * @returns {Promise<{ kty: string, crv: string, x: string, y: string }|null>}
    */
   async minterKey() {
-    if (this.pinned) return this.pinned;
+    if (this.pinned && this.fleets !== null) return this.pinned;
+    // A KEY KEPT AND AN ADDRESS THAT DID NOT ANSWER a moment ago: the kept
+    // key, without asking again on every vault answer and every intent
+    // until it does (second server review, item 12).
+    if (this.pinned && this.unansweredAt !== null && this.now() - this.unansweredAt < MINTER_ASK_AGAIN_MS) return this.pinned;
     try {
       await this.#pin();
     } catch (e) {
       this.problem = `the minter’s signing key could not be kept: ${/** @type {Error} */ (e).message}`;
     }
+    this.unansweredAt = this.fleets === null ? this.now() : null;
     return this.pinned;
   }
 
@@ -324,7 +349,11 @@ export class IntentKeys {
       const pinned = await this.#pin();
       if (!pinned) return false;
       const hostKey = { kty: 'EC', crv: 'P-256', x: this.hostKey.publicJwk.x, y: this.hostKey.publicJwk.y };
-      const request = { v: 1, hostKey, at: this.now() };
+      // THE FLEET IT PINNED, signed with the rest (protocol 29), so the
+      // minter lists keys for this box only in that fleet: where the minter
+      // says it takes one.
+      const fleetId = this.fleets ? this.fleet() : null;
+      const request = { v: 1, hostKey, at: this.now(), ...(fleetId ? { fleet: fleetId } : {}) };
       const signature = await this.hostKey.sign(signingInput('vault-keys', request));
       const answer = await this.ask(request, signature);
       if (answer?.ok !== true) {
