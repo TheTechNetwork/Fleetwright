@@ -270,14 +270,50 @@ draws a bar only for a measured `FILL` (C-5):
 25 minutes on a build VM that never powered off, and said only that. Now
 the reader keeps every line the build machine's console prints, the build's
 own script writes `fleetwright-build: failed` when any command in it stops,
-and the setup stops waiting the moment it hears that. Its error is the
-console's last line that reads as one ("E: …", "error", "could not…"), or
-its last line, and the build VM is then destroyed, since it can be used for
-nothing and holds its number and memory. **Leftovers go too**: the image
-step begins by removing any VM in the pool tagged `fleetwright-build` that
-is not a template, which only this script makes, so a run that was stopped
-or failed before this change is cleaned up by the next. A cancel removes
-the build it interrupted.
+and the setup stops waiting the moment it hears that. The build VM is then
+destroyed, since it can be used for nothing and holds its number and memory.
+**Leftovers go too**: the image step begins by removing any VM in the pool
+tagged `fleetwright-build` that is not a template, which only this script
+makes, so a run that was stopped or failed before this change is cleaned up
+by the next. A cancel removes the build it interrupted.
+
+**What it stopped at, and what it printed, outlive the VM.** Two builds in a
+row, driven from a box, failed with only *"Its console said: [FAILED] Failed
+to start cloud-final.service"*, and the VM went with everything else it had
+said. Every line cloud-init prints reaches the serial console behind
+journald's `[  61.234567] cloud-init[812]:` stamp, and the reader skipped
+lines that began with a bracket so as to skip systemd's status lines: the
+line that said why was never a candidate. Now:
+
+- **The build names its own failure.** Each command in its script says what
+  it is doing first, and when one stops the build writes
+  `fleetwright-build-stopped: STATUS WHAT` and the last 60 lines of
+  `/var/log/cloud-init-output.log` as `fleetwright-build-output:` lines,
+  straight to the console, before `failed`. The error reads *"It stopped while
+  installing Fleetwright from apt (apt-get install fleetwright), exit 100; its
+  output ended: E: …"*.
+- **A console without those** (a build that never reached its script, or ran
+  out the clock) is read with the stamp taken off, past systemd's status
+  lines and cloud-init's summary of its modules, for the last line that reads
+  as an error. **Nothing found is said as that**: *"Its console did not say
+  why."*, never systemd's line in its place.
+- **Kept on the node** in `/var/log/fleetwright-pve-build.log`, the last
+  failed build's whole console, root's only, and the error says so.
+- **Kept on the box that ran it**, through a machine: the script puts the
+  console's last 100 lines in its journal under `fleetwright-console-of: VMID
+  NAME`, and the box reads them once the node says it stopped and keeps them
+  with the machines it made (below), under the build VM's name, with the
+  node's sentence on why. The phone's sentence ends with where: *"VM 9001's
+  last 100 console lines are kept on rpi-7550 for a day, or until it restarts:
+  its logs, Machines it made, fleetwright-debian-13-build."* The box's own
+  journal names the hypervisor, `pvesetup:`, not `xosetup:`, which a
+  Proxmox VE run printed only because the two share a verb.
+
+**The node must be x86-64.** Every image here is an amd64 cloud image, and the
+edge router and the machine of its own are made from amd64 images too, so a
+run that will build any of them refuses an arm64 node before it changes
+anything. The box that drives a setup only signs in and reads, so a Raspberry
+Pi drives one as well as anything.
 
 Through a machine, the words go after the step's ("Building the machine
 image: downloading…") and the bar is the job's `fill`, which the Lock Screen
@@ -701,6 +737,12 @@ Without `machine` it lists the machines it made, newest first, and whether each
 joined; with `machine: vm-…` it is that machine's console. It is read as a
 journal is: by the fleet's admin, or by the one person a box acts for. On the
 phones, a box's page lists it under Logs as **Machines it made**.
+
+**An image build that stopped is listed there too**, as *Build stopped*, under
+its VM's name (`fleetwright-debian-13-build`), with the node's sentence on why
+and the last 100 lines its console printed (*"A build that fails says
+why"*, above). A box that holds no cluster yet lists **Machines it made**
+when it keeps one: that is the box whose setup failed.
 
 What it usually says, and what it means:
 
