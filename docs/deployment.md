@@ -67,7 +67,12 @@ undoes it, and re-running it is how a box moves to a newer Node. The header of
 Log in during the install, or later from chat with `/login`.
 
 **podman** is needed only for sandboxed sessions. Without it everything else
-works and sessions run directly on the box.
+works and sessions run directly on the box. It runs rootless, as the service
+user, so that user needs a subordinate ID range in `/etc/subuid` and
+`/etc/subgid` (the installer allocates 100000-165535 when there is none) and
+`newuidmap` (Debian's `uidmap`). The range has to be IDs the box actually has:
+an unprivileged LXC container has only 65536, and the installer says so and
+names the fix on its host ([Proxmox, A box in an LXC container](proxmox.md#a-box-in-an-lxc-container)).
 
 ## 1. Install the session manager
 
