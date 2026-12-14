@@ -22,6 +22,7 @@ import { HttpAdapter } from '../src/adapters/http.js';
 import { ensureApiToken } from '../src/core/api-token.js';
 import { Registry } from '../src/core/registry.js';
 import { SessionManager } from '../src/core/sessions.js';
+import { idleMachine } from './helpers/idle-machine.js';
 import { killSession } from '../src/core/tmux.js';
 import { toCommandLine, commandMeta } from '../src/fleet/host/sidecar.js';
 
@@ -97,6 +98,7 @@ test('a task reaches the session as its first message, newlines and all', { skip
 
   const registry = new Registry({ stateFile: cfg.stateFile, spoolFile: cfg.spoolFile });
   const sessions = new SessionManager(cfg, registry, null);
+  sessions.machine = idleMachine();
   const login = /** @type {any} */ ({ status: () => ({ loggedIn: false }), isPending: () => false, pending: null });
   const token = ensureApiToken(cfg);
   const adapter = new HttpAdapter(cfg, { sessions, login, token });

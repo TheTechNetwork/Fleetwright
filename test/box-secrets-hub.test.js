@@ -19,6 +19,7 @@ import path from 'node:path';
 import { loadConfig } from '../src/config.js';
 import { Registry } from '../src/core/registry.js';
 import { SessionManager } from '../src/core/sessions.js';
+import { idleMachine } from './helpers/idle-machine.js';
 import { dispatch } from '../src/adapters/commands.js';
 import { applyVault } from '../src/core/vault-store.js';
 import { sessionSecret } from '../src/core/secret-store.js';
@@ -80,7 +81,7 @@ function box(t, env = {}) {
   // every start here was refused, "Too busy for another session", so each
   // session's secret then read as not granted. Which store answers is the
   // question here, not whether there is room.
-  sessions.machine = { freeMemBytes: () => 64 * 1024 ** 3, load1: () => 0, cpus: () => 4 };
+  sessions.machine = idleMachine();
   /** @param {string} actor @param {string} line */
   const run = (actor, line) => dispatch(/** @type {any} */ ({ cfg, sessions, actor, login: {} }), line);
   /** @param {string} name @param {string} asked */

@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Registry } from '../src/core/registry.js';
 import { SessionManager } from '../src/core/sessions.js';
+import { idleMachine } from './helpers/idle-machine.js';
 import { saveRunnerLogin } from '../src/core/runner-login.js';
 import { killSession } from '../src/core/tmux.js';
 
@@ -72,6 +73,7 @@ test('a runner session says at once that it has no Remote Control, on the key or
   };
 
   const sm = new SessionManager(cfg, new Registry({ stateFile: cfg.stateFile, spoolFile: cfg.spoolFile }), null);
+  sm.machine = idleMachine();
   const began = Date.now();
   const reply = await sm.start({ name, actor: 'fleet:owner@example.com' });
   const took = Date.now() - began;

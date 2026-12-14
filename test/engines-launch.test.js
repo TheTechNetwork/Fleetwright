@@ -24,6 +24,7 @@ import path from 'node:path';
 
 import { Registry } from '../src/core/registry.js';
 import { SessionManager } from '../src/core/sessions.js';
+import { idleMachine } from './helpers/idle-machine.js';
 import { HookSocketServer } from '../src/core/hook-socket.js';
 import { answerEngineCredential } from '../src/core/engine-box.js';
 import { applyVault } from '../src/core/vault-store.js';
@@ -148,7 +149,7 @@ exit 127
     engineCredential: (name, kind, value) => answerEngineCredential(cfg, registry.get(name), kind, value),
   });
   sm = new SessionManager(cfg, registry, hooks);
-  sm.machine = { freeMemBytes: () => 64 * 2 ** 30, load1: () => 0, cpus: () => 8 };
+  sm.machine = idleMachine();
   const name = `cc-engines-${process.pid}`;
   t.after(async () => {
     killSession(name);
