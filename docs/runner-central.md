@@ -93,7 +93,7 @@ the dispatch is now **the device they are using**, when it can:
 
 | who dispatches | with what token | how it got it |
 |---|---|---|
-| **a phone** signed in under *Runners from this phone* | its own GitHub App user token, in the Keychain or the Keystore | the sign-in below |
+| **a phone** signed in under *You › GitHub* | its own GitHub App user token, in the Keychain or the Keystore | the sign-in below |
 | **`fleetwright-mcp`** on the person's computer | `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token` | they are already signed in to `gh` |
 | a permanent box, as before | the person's connection on that box | `connect github` |
 

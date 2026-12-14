@@ -197,7 +197,7 @@ None of it is the coordinator's word. The coordinator relays ciphertext both
 ways and adds one fact the minter checks against something else, and one it
 can only take away with: who is still in the fleet ([below](#when-somebody-leaves-the-fleet)).
 
-**A person**, from their phone, under *Runners from this phone*, *Your vault*,
+**A person**, from their phone, under *You › Credentials*, *Your vault*,
 or from a browser on the signing page (below, "From a browser"), which asks
 exactly as a phone does.
 Every request is sealed on the phone to the minter's key, which the phone asks
@@ -205,7 +205,7 @@ the minter for itself (see [The minter's key](#the-minters-key) below), with
 the phone's own GitHub token inside. The
 minter asks GitHub whose that token is, and that GitHub account is whose vault
 it is. It must also be a token the phone signed in for through the minter
-(Runners from this phone, *Sign in to GitHub*): the minter records each such
+(You › GitHub, *Sign in to GitHub*): the minter records each such
 sign-in by the token's hash, and its renewals, and refuses any other token
 with `not_a_device`. That is what keeps out the GitHub token the vault itself
 hands every box you approve, which GitHub would also call yours, so a box you
