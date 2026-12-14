@@ -13208,11 +13208,16 @@ const DELEGATION_REMEDY =
 /**
  * The same, for a request that came from one of the phones, which no
  * delegation would have helped: the phone signs once its key is listed, and
- * lists it itself once it has a GitHub sign-in to do that with (the phones'
- * DeviceSigning). The fact in the phone's own words for it, so the two agree.
+ * lists it itself when it signs in to GitHub, and again when a person taps
+ * List this phone's key beside that sign-in (the phones' DeviceSigning). Both
+ * are under You › GitHub. This said "under Runners", a heading neither phone
+ * has any more, and "Sign in there if you have not", which a person already
+ * signed in could do nothing with. The fact in the phone's own words for it,
+ * so the two agree (test/helpers/key-listing-words.js).
  */
 const APP_REMEDY =
-  'Your phone signs what it sends once you have signed in to GitHub under Runners. Sign in there if you have not, then ask again.';
+  'Your phone signs what it sends once its key is listed. Signing in to GitHub under You › GitHub lists it, and if your phone is signed in already, ' +
+  'List this phone’s key there asks again and says why when it cannot. Then ask again.';
 
 /**
  * What to do about a refusal, by where the request came from and what it

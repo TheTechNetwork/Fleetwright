@@ -60,7 +60,7 @@
 // device's: not signed in, and nothing renewed out of it is either. THE COST,
 // said plainly: every member's phone is refused once after this deploys, with
 // the not_a_device sentence that already tells them to sign out of GitHub
-// under Runners from this phone and sign in again, and is a device again from
+// under You › GitHub on that phone and sign in again, and is a device again from
 // that sign-in. Vault items and approvals are not touched; only who counts as
 // a device is. An epoch rather than a wipe, so nothing is deleted that a
 // person could not get back by signing in.

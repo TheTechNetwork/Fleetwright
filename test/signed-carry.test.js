@@ -18,6 +18,7 @@ import { generateKeyPair, sign } from '../src/fleet/crypto.js';
 import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
 import { delegationSigningInput, intentSigningInput, keyId } from '../src/fleet/protocol/intent-signature.js';
 import { validateIntent } from '../src/fleet/protocol/intents.js';
+import { YOU_GITHUB_WORDS } from './helpers/key-listing-words.js';
 
 const NINA = 'nina@example.test';
 const QUIET = { info() {}, warn() {}, error() {}, debug() {} };
@@ -230,16 +231,17 @@ test('a refusal for want of a signature says what would have carried it, from wh
   // from the box's refusal and from the coordinator's own alike.
   const { ask, core } = await fleet();
   const steps = /open the Fleetwright app on your phone, go to You → Delegations/;
-  // The result and the one action, with the custody detail (the key listed
-  // with the minter) left to the code: docs/design-system.md, "Words".
-  const listing = /Your phone signs what it sends once you have signed in to GitHub under Runners\. Sign in there if you have not, then ask again\./;
+  // How a phone comes to sign, under You › GitHub where both phones draw the
+  // sign-in and the button that lists the key: it said "under Runners", a
+  // heading that is gone (test/helpers/key-listing-words.js).
+  const listing = YOU_GITHUB_WORDS.appRemedy;
   const notDelegated = /An MCP client is never delegated update, which restarts a machine somebody may be working on\. Apply it from the Fleetwright app, on the machine’s page, or run fleetwright-sidecar update on the box\./;
 
   // FROM A PHONE before its key is listed, refused by the box: how a phone
   // comes to sign, and not the steps.
   const phone = await ask('start', { name: 'from-phone' }, 'box-signers', { unsigned: true, fromApp: true });
   assert.equal(phone.r.error?.code, 'signature_required');
-  assert.match(phone.r.text, listing);
+  assert.ok(phone.r.text.includes(listing), phone.r.text);
   assert.doesNotMatch(phone.r.text, steps);
   // FROM AN MCP CLIENT, for the one verb no delegation to it covers: where to
   // do it instead.
@@ -260,7 +262,7 @@ test('a refusal for want of a signature says what would have carried it, from wh
   // by the same rule, with nothing sent.
   const own = await ask('start', { name: 'strict-phone' }, 'box-strict', { unsigned: true, fromApp: true });
   assert.equal(own.frames.length, 0);
-  assert.match(own.r.text, listing);
+  assert.ok(own.r.text.includes(listing), own.r.text);
   assert.doesNotMatch(own.r.text, steps);
   const ownUpdate = await ask('update', { restart: 'yes' }, 'box-strict', { unsigned: true });
   assert.equal(ownUpdate.frames.length, 0);
