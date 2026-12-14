@@ -139,7 +139,7 @@ export const OPNSENSE_IMAGE = Object.freeze({
  */
 export const EDGE_IMAGE = Object.freeze({
   // renovate: datasource=github-releases depName=edge-image packageName=TheTechNetwork/Fleetwright
-  build: '26.7.9_1-20261113-23',
+  build: '26.7.11-20261210-38',
   /** The build everything below was copied from. */
   checked: '26.7.9_1-20261113-23',
   /** The OPNsense release it is, and the version of its core package it was updated to. */
