@@ -184,8 +184,8 @@ test('Remove asks first, says what it costs by kind, and tells the vault before 
   for (const words of [
     ' from the organization. The vault forgets what it kept and the machines approved for it, and that cannot be undone.',
     ' from the organization. What they keep in the vault is their own and stays theirs.',
-    // A phone that cannot ask the vault removes nothing, and says why.
-    'Sign in to GitHub under Runners first. Removing a member also tells the vault, which keeps who may use its credentials.',
+    // A phone that cannot ask the vault removes nothing, and says why: held
+    // with where it sends a person by test/you-github-*-in-apps.test.js.
   ]) {
     assert.ok(IOS.includes(words), `iOS lost: ${words}`);
     assert.ok(ANDROID.includes(words), `Android lost: ${words}`);

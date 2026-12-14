@@ -1356,7 +1356,7 @@ fun removalHalfDone(name: String, kind: String, fleetSaid: String): String {
     return "$done File it, under Custody, puts the member back in the vault. Your fleet said: $fleetSaid"
 }
 
-const val REMOVAL_NEEDS_GITHUB = "Sign in to GitHub under Runners first. Removing a member also tells the vault, which keeps who may use its credentials."
+const val REMOVAL_NEEDS_GITHUB = "Sign in to GitHub under You › GitHub first. Removing a member also tells the vault, which keeps who may use its credentials."
 
 /**
  * What giving up custody of a person costs, asked before it is done. The
