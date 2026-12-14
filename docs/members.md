@@ -526,8 +526,8 @@ that *File it* under Custody puts the member back in the vault, and the
 coordinator's sentence after *Your fleet said:*. Filing puts the place back
 and nothing an agent's vault kept. A phone
 with no GitHub sign-in cannot ask the minter: on a fleet that has one it
-removes nothing and says to sign in under Runners, and on a fleet with no
-minter the coordinator is asked alone.
+removes nothing and says to sign in to GitHub under You › GitHub, and on a
+fleet with no minter the coordinator is asked alone.
 
 ## What it does not stop
 
