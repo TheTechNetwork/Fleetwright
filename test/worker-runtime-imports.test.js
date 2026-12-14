@@ -46,7 +46,17 @@ test('the Worker bundle imports no node: module that a runtime it ships under do
   const meta = path.join(work, 'meta.json');
   const run = spawnSync(
     path.resolve('worker/node_modules/.bin/esbuild'),
-    ['src/worker.js', '--bundle', '--format=esm', '--platform=neutral', '--outfile=/dev/null', '--external:node:*', '--external:cloudflare:*', `--metafile=${meta}`],
+    [
+      'src/worker.js',
+      '--bundle',
+      '--format=esm',
+      '--platform=neutral',
+      '--conditions=workerd,worker,browser',
+      '--outfile=/dev/null',
+      '--external:node:*',
+      '--external:cloudflare:*',
+      `--metafile=${meta}`,
+    ],
     { cwd: 'worker', stdio: 'pipe', encoding: 'utf8' },
   );
   assert.equal(run.status, 0, run.stderr || run.stdout);

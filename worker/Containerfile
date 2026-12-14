@@ -62,8 +62,11 @@ COPY worker/src ./worker/src
 COPY worker/workerd.capnp ./worker/
 # The same flags scripts/verify.sh bundles with, so it is the same graph the
 # deploy ships. `node:async_hooks` stays external: workerd provides it under
-# the nodejs_als compatibility flag the config names.
+# the nodejs_als compatibility flag the config names. The conditions are
+# wrangler's, so a package's workerd build is chosen over its Node one
+# (verify.sh says what choosing the other cost).
 RUN cd worker && ./node_modules/.bin/esbuild src/worker.js --bundle --format=esm --platform=neutral \
+      --conditions=workerd,worker,browser \
       --external:node:* --external:cloudflare:* --outfile=dist/worker.mjs
 
 # --- run: workerd, the bundle, a volume ---------------------------------------

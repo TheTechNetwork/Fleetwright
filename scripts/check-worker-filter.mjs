@@ -40,6 +40,7 @@ const run = spawnSync(
     '--bundle',
     '--format=esm',
     '--platform=neutral',
+    '--conditions=workerd,worker,browser',
     '--outfile=/dev/null',
     '--external:node:*',
     '--external:cloudflare:*',

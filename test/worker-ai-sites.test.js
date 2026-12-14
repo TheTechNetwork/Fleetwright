@@ -17,7 +17,7 @@ const WORKER = fileURLToPath(new URL('../worker/', import.meta.url));
 const ESBUILD = `${WORKER}node_modules/.bin/esbuild`;
 
 test('exactly one call reaches the AI binding in the Worker bundle', { skip: !existsSync(ESBUILD) && 'worker/node_modules is not installed' }, () => {
-  const run = spawnSync(ESBUILD, ['src/worker.js', '--bundle', '--format=esm', '--platform=neutral', '--external:node:*', '--external:cloudflare:*'], {
+  const run = spawnSync(ESBUILD, ['src/worker.js', '--bundle', '--format=esm', '--platform=neutral', '--conditions=workerd,worker,browser', '--external:node:*', '--external:cloudflare:*'], {
     cwd: WORKER,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
