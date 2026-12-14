@@ -245,17 +245,31 @@ owner_of() { stat -c %U "$1" 2>/dev/null || stat -f %Su "$1" 2>/dev/null || true
 # with an argv and no login shell, and lands only where that account could
 # land anyway. sudo first and runuser second, because a minimal image may have
 # either; neither, and the step fails rather than falling back to root.
+#
+# FROM /, NOT FROM WHEREVER ROOT WAS. sudo and `runuser -u` keep the caller's
+# working directory, and the caller is usually root in /root, which the other
+# account cannot enter. Most tools never notice; podman does, and refuses
+# before doing anything: `fleetwright-migrate` run from /root printed "could
+# not pull … cannot chdir to /root: Permission denied" and then a failed build,
+# on a box with nothing else wrong. Every command these three run names its
+# paths in full, so / is somewhere everybody can be that changes nothing else.
+# Only the other account's branch moves; a command run as ourselves stays put.
 run_as() { # run_as WHO CMD [ARG...]
   local who="$1"
   shift
   if [ "$(id -un)" = "$who" ]; then
     "$@"
-  elif command -v sudo >/dev/null; then
-    sudo -u "$who" -H -- "$@"
-  elif command -v runuser >/dev/null; then
-    runuser -u "$who" -- "$@"
   else
-    return 1
+    (
+      cd /
+      if command -v sudo >/dev/null; then
+        exec sudo -u "$who" -H -- "$@"
+      elif command -v runuser >/dev/null; then
+        exec runuser -u "$who" -- "$@"
+      else
+        exit 1
+      fi
+    )
   fi
 }
 
@@ -1781,15 +1795,21 @@ launchd_reload() { # launchd_reload NAME [loaded]
 # Run something as the target user. `sudo` is not guaranteed to exist — a
 # minimal Debian image has none, and neither does a container you are already
 # root in — so fall back to running it directly when we are already that user.
+# From /, like run_as and for the same reason (see run_as, near the top).
 as_user() {
   if [ "$(id -un)" = "$RUN_USER" ]; then
     bash -lc "$1"
-  elif command -v sudo >/dev/null; then
-    sudo -u "$RUN_USER" -H bash -lc "$1"
-  elif command -v runuser >/dev/null; then
-    runuser -l "$RUN_USER" -c "$1"
   else
-    return 1
+    (
+      cd /
+      if command -v sudo >/dev/null; then
+        exec sudo -u "$RUN_USER" -H bash -lc "$1"
+      elif command -v runuser >/dev/null; then
+        exec runuser -l "$RUN_USER" -c "$1"
+      else
+        exit 1
+      fi
+    )
   fi
 }
 
@@ -1809,14 +1829,19 @@ run_as_user() { # run_as_user CMD [ARG...]
 as_sidecar() {
   if [ "$(id -un)" = "$SIDECAR_USER" ]; then
     bash -lc "$1"
-  elif command -v sudo >/dev/null; then
-    sudo -u "$SIDECAR_USER" -H bash -lc "$1"
-  elif command -v runuser >/dev/null; then
-    runuser -u "$SIDECAR_USER" -- bash -lc "$1"
-  elif command -v su >/dev/null; then
-    su -s /bin/bash "$SIDECAR_USER" -c "$1"
   else
-    return 1
+    (
+      cd /
+      if command -v sudo >/dev/null; then
+        exec sudo -u "$SIDECAR_USER" -H bash -lc "$1"
+      elif command -v runuser >/dev/null; then
+        exec runuser -u "$SIDECAR_USER" -- bash -lc "$1"
+      elif command -v su >/dev/null; then
+        exec su -s /bin/bash "$SIDECAR_USER" -c "$1"
+      else
+        exit 1
+      fi
+    )
   fi
 }
 
@@ -4131,28 +4156,143 @@ NODE
 # here by sudo is one the service can never see. It fails later, at the first
 # sandboxed session, with "the sandbox image is not built" pointing at an image
 # that very obviously IS built if you go and look as root.
+
+# Rootless containers need a subordinate uid/gid range and the setuid helpers
+# that map it. Debian's useradd normally allocates the range, but a user made
+# some other way (adduser --system, cloud-init, an old account) may have none,
+# and podman then fails with a message about newuidmap that explains nothing.
+#
+# A RANGE THE BOX DOES NOT HAVE IS NO RANGE. An unprivileged LXC container is
+# itself a user namespace, and Proxmox gives it 65536 IDs: /proc/self/uid_map
+# reads `0 100000 65536`, so inside it only IDs 0-65535 exist. Debian's useradd
+# still writes `fleetwright:100000:65536` into /etc/subuid, which names IDs the
+# container has never had. This said "ok subuid/subgid range allocated" about
+# exactly that, on a real box, and the next lines were a failed pull, a failed
+# build, and "cannot set up namespace using /usr/bin/newuidmap: exit status 1".
+# So the range is checked against the map, and a range outside it is reported
+# as what it is, with the fix, which is on the container's host.
+#
+# NO SMALLER RANGE IS PICKED INSTEAD. One that fits inside 65536 IDs has to
+# share them with the box's own accounts, 0 to about 1000 and the service user
+# itself, and an ID a container can be is an ID it can act as: the sidecar's
+# account and root's helpers are in there. Even all of them is too few. The
+# launcher runs sessions with --userns=nomap, so container uid N is the
+# (N+1)th subordinate ID, and the session image is Debian, whose `nobody` is
+# 65534: that needs 65535 IDs that belong to nobody else, which a 65536-ID
+# namespace cannot have after its own root. A range that pulls the image and
+# fails the first time something runs as nobody is worse than a warning.
+
+# The IDs this namespace holds, as `0-65535`, from a uid_map or gid_map.
+idmap_ids() { # idmap_ids MAP
+  awk '{ printf "%s%d-%d", s, $1, $1 + $3 - 1; s = ", " }' "$1" 2>/dev/null
+}
+
+# The first ID of START..START+COUNT-1 that MAP does not hold; nothing when
+# every one is there. Status 2 when MAP cannot be read, which is "cannot tell"
+# and never "fits".
+idmap_first_missing() { # idmap_first_missing MAP START COUNT
+  [ -r "$1" ] || return 2
+  awk -v s="$2" -v c="$3" '
+    { lo[NR] = $1; hi[NR] = $1 + $3; n = NR }
+    END {
+      p = s; e = s + c
+      while (p < e) {
+        moved = 0
+        for (i = 1; i <= n; i++) if (p >= lo[i] && p < hi[i]) { p = hi[i]; moved = 1; break }
+        if (!moved) { print p; exit }
+      }
+    }' "$1"
+}
+
+# RUN_USER's ranges in /etc/subuid or /etc/subgid, one `START COUNT` a line.
+# By name or by uid, as shadow-utils reads them.
+subid_ranges() { # subid_ranges FILE
+  local uid
+  uid="$(id -u "$RUN_USER" 2>/dev/null || true)"
+  awk -F: -v u="$RUN_USER" -v n="$uid" \
+    '($1 == u || (n != "" && $1 == n)) && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ { print $2, $3 }' "$1" 2>/dev/null
+}
+
+# Whether START COUNT fits in the uid map, the gid map, or both. Sets
+# IDMAP_SHORT to the first that does not, in words ("uid range 100000-165535,
+# and this box has only uids 0-65535"), IDMAP_NEED to the IDs the namespace
+# would need, and IDMAP_BASE to where its ID 0 sits on the host. Status 0
+# fits, 1 does not, 2 cannot tell.
+subids_fit() { # subids_fit START COUNT [uid|gid]
+  local kind map miss rc=0 base
+  for kind in ${3:-uid gid}; do
+    map="/proc/self/${kind}_map"
+    miss="$(idmap_first_missing "$map" "$1" "$2")" || { rc=2; continue; }
+    [ -z "$miss" ] && continue
+    [ -n "$IDMAP_SHORT" ] || IDMAP_SHORT="$kind range $1-$(($1 + $2 - 1)), and this box has only ${kind}s $(idmap_ids "$map")"
+    [ $(($1 + $2)) -gt "${IDMAP_NEED:-0}" ] && IDMAP_NEED=$(($1 + $2))
+    base="$(awk '$1 == 0 { print $2; exit }' "$map" 2>/dev/null || true)"
+    [ -n "$base" ] && IDMAP_BASE="$base"
+    [ "$rc" = 2 ] || rc=1
+  done
+  # One map unreadable and the other short is still short: a range that does
+  # not fit one of them does not work.
+  [ -n "$IDMAP_SHORT" ] && return 1
+  return "$rc"
+}
+
+# What fixes it, said where it is fixed: on the container's host, which is the
+# only place a user namespace can be given more IDs. Keeping the host base
+# keeps every file's owner inside the container exactly as it is.
+idmap_fix() {
+  local need="${IDMAP_NEED:-165536}" base="${IDMAP_BASE:-100000}"
+  warn "  This box runs inside a user namespace too small for rootless podman. An unprivileged"
+  warn "  LXC container is the usual reason, and the fix is on its Proxmox host:"
+  warn "    pct set <id> --features nesting=1,keyctl=1"
+  warn "    root:$base:$need in the host's /etc/subuid and /etc/subgid"
+  warn "    lxc.idmap: u 0 $base $need  and  lxc.idmap: g 0 $base $need  in /etc/pve/lxc/<id>.conf"
+  warn "  then restart the container and run this again. See docs/proxmox.md, \"A box in an LXC container\"."
+}
+
+# SUBIDS_FIT is 1 when the range is known to work, 0 when it is known not to,
+# and empty when this cannot tell. The image fetch below reads it: a pull with
+# a range that cannot be mapped fails with the newuidmap line, and then a build
+# fails with the same one, and neither says why.
+check_subids() {
+  SUBIDS_FIT="" IDMAP_SHORT="" IDMAP_NEED="" IDMAP_BASE=""
+  command -v newuidmap >/dev/null || pkg_install uidmap || true
+  command -v newuidmap >/dev/null && ok "uidmap helpers present" \
+    || warn "newuidmap is missing ($(pkg_why)) — rootless podman will not work"
+
+  local kind start count rc
+  if grep -q "^$RUN_USER:" /etc/subuid 2>/dev/null && grep -q "^$RUN_USER:" /etc/subgid 2>/dev/null; then
+    rc=0
+    # Every range, both files: a later one outside the map fails as surely as
+    # the first.
+    while read -r kind start count; do
+      if subids_fit "$start" "$count" "$kind"; then :; elif [ $? = 1 ]; then rc=1; elif [ "$rc" != 1 ]; then rc=2; fi
+    done < <(subid_ranges /etc/subuid | sed 's/^/uid /'; subid_ranges /etc/subgid | sed 's/^/gid /')
+    if [ "$rc" = 1 ]; then
+      SUBIDS_FIT=0
+      warn "$RUN_USER has a subordinate $IDMAP_SHORT — rootless podman cannot map it, so the sandbox will not start"
+      idmap_fix
+    else
+      [ "$rc" = 0 ] && SUBIDS_FIT=1
+      ok "subuid/subgid range allocated for $RUN_USER"
+    fi
+  elif ! subids_fit 100000 65536 && [ -n "$IDMAP_SHORT" ]; then
+    SUBIDS_FIT=0
+    warn "no subuid/subgid range for $RUN_USER, and none allocated: the usual one is a $IDMAP_SHORT"
+    warn "  Rootless podman cannot use a range outside the box's own IDs, so the sandbox will not start."
+    idmap_fix
+  elif command -v usermod >/dev/null \
+       && usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$RUN_USER" 2>/dev/null; then
+    ok "allocated a subuid/subgid range for $RUN_USER"
+  else
+    warn "no subuid/subgid range for $RUN_USER — rootless podman will not work."
+    warn "  Add one:  usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $RUN_USER"
+  fi
+}
+
 if [ "$HAVE_PODMAN" = "1" ] && [ "${FLEETWRIGHT_BUILD_IMAGE:-1}" != "0" ]; then
   say "Preparing rootless podman for $RUN_USER"
 
-  # Rootless containers need a subordinate uid/gid range and the setuid helpers
-  # that map it. Debian's useradd normally allocates the range, but a user made
-  # some other way (adduser --system, cloud-init, an old account) may have none,
-  # and podman then fails with a message about newuidmap that explains nothing.
-  if [ "$RUN_USER" != root ]; then
-    command -v newuidmap >/dev/null || pkg_install uidmap || true
-    command -v newuidmap >/dev/null && ok "uidmap helpers present" \
-      || warn "newuidmap is missing ($(pkg_why)) — rootless podman will not work"
-
-    if grep -q "^$RUN_USER:" /etc/subuid 2>/dev/null && grep -q "^$RUN_USER:" /etc/subgid 2>/dev/null; then
-      ok "subuid/subgid range allocated for $RUN_USER"
-    elif command -v usermod >/dev/null \
-         && usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$RUN_USER" 2>/dev/null; then
-      ok "allocated a subuid/subgid range for $RUN_USER"
-    else
-      warn "no subuid/subgid range for $RUN_USER — rootless podman will not work."
-      warn "  Add one:  usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $RUN_USER"
-    fi
-  fi
+  [ "$RUN_USER" != root ] && check_subids
 
   # PULLED, not built. CI builds this image once and publishes it, so every
   # host runs the same bytes — a local build meant the image a box got depended
@@ -4170,7 +4310,14 @@ if [ "$HAVE_PODMAN" = "1" ] && [ "${FLEETWRIGHT_BUILD_IMAGE:-1}" != "0" ]; then
   say "Fetching the sandbox image"
   PULL_LOG="$(mktemp "${TMPDIR:-/tmp}/fleetwright-session-pull.XXXXXX")"
   BUILD_LOG="$(mktemp "${TMPDIR:-/tmp}/fleetwright-session-build.XXXXXX")"
-  if as_user "podman image exists '$IMAGE'" 2>/dev/null \
+  if [ "${SUBIDS_FIT:-}" = 0 ]; then
+    # Said once, here, instead of a pull and then a build that both fail with
+    # "cannot set up namespace using /usr/bin/newuidmap" and send somebody to
+    # read a build log for a problem that is on another machine.
+    warn "not fetching the sandbox image: $RUN_USER's subordinate IDs are outside this box's (above)."
+    warn "  Sandboxed sessions will not start until that is fixed; everything else works."
+    IMAGE=""
+  elif as_user "podman image exists '$IMAGE'" 2>/dev/null \
      && [ "${FLEETWRIGHT_REBUILD_IMAGE:-0}" != "1" ]; then
     ok "$IMAGE already present for $RUN_USER"
     # Cleared, like the pulled case, or the build below runs on every re-run

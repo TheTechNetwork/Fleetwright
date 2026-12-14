@@ -1009,13 +1009,28 @@ export class EngineSignins {
 
       // NO CODE IN TIME is a start that is stopped and refused, not one that
       // is left to answer later with nobody asking.
-      attempt.timers.push(setTimeout(() => {
-        if (attempt.code || attempt.over) return;
-        end('failed', { detail: `it gave no sign-in code within ${Math.round(this.codeMs / 1000)} seconds` });
+      /** Ended for want of a code by now, and the start told so; false when a code is out or it is over already. @param {number} ms */
+      const noCode = (ms) => {
+        if (attempt.code || attempt.over) return false;
+        end('failed', { detail: `it gave no sign-in code within ${Math.round(ms / 1000)} seconds` });
         answer(refused('no_code', this.#view(a.key, a.box), ' Nothing is waiting; start again.'));
-      }, this.codeMs));
+        return true;
+      };
+      attempt.timers.push(setTimeout(() => noCode(this.codeMs), this.codeMs));
       // THE CODE'S LIFE, and a little more for the runner to say so itself.
-      attempt.timers.push(setTimeout(() => end('expired'), this.capMs + this.graceMs));
+      //
+      // BEFORE ANY CODE, IT IS NO CODE. This ended every attempt as expired,
+      // so one whose life ran out before its runner gave a code was written
+      // down as a code that had run out, which there never was, and its
+      // start was answered by nothing at all: the asker, and any status
+      // asked meanwhile (#status waits on the start), waited for ever. It is
+      // the want of a code, said and answered as the wait above says it. Not
+      // reached with this box's own lengths, where the code's wait is far
+      // the shorter; reached by any shorter life, and by a runner that did
+      // not answer within it.
+      attempt.timers.push(setTimeout(() => {
+        if (!noCode(this.capMs + this.graceMs)) end('expired');
+      }, this.capMs + this.graceMs));
 
       let held = '';
       child.stdout.setEncoding('utf8');

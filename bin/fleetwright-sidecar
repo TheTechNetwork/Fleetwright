@@ -36,7 +36,7 @@ import { preferExisting, unitName } from '../src/fleet/legacy-paths.js';
 import { loadMinter } from '../src/fleet/host/minter-config.js';
 import { sign } from '../src/fleet/crypto.js';
 import { actionsJobToken, serveRunnerBroker } from '../src/fleet/host/runner-broker.js';
-import { enrolVmOnce, vmLogin, forgetJoin, waitToBeLetIn } from '../src/fleet/host/vm-join.js';
+import { enrolVmOnce, keepEnrolling, vmLogin, forgetJoin, waitToBeLetIn } from '../src/fleet/host/vm-join.js';
 import { adminCommand, seedPins } from '../src/fleet/host/pinned-admins.js';
 import { relocateCommand, readRelocation, relocationStatus } from '../src/fleet/host/relocation.js';
 import { readLeft, forgetLeft, leftText, joiningAnother } from '../src/fleet/host/left-fleet.js';
@@ -508,6 +508,23 @@ const sidecar = new Sidecar({
   setInterval(() => void refreshUpdates(), UPDATE_EVERY_MS).unref?.();
 
   await sidecar.start();
+
+  // A MACHINE WHOSE ENROLMENT GOT NO ANSWER tries its ticket again in the
+  // background (src/fleet/host/vm-join.js, keepEnrolling), rather than
+  // sitting unenrolled until a restart nothing gives it. The transport keeps
+  // dialling under the name the coordinator gives a machine, its hostname,
+  // and gets in on the next dial; the socket opening asks for the login
+  // (Sidecar#coordinatorConnected). Nothing to try, and nothing happens.
+  if (cfg.vmJoin && key) {
+    void keepEnrolling({ file: cfg.vmJoin, origin: cfg.coordinatorUrl, hostKeyFile: cfg.hostKeyFile, publicJwk: key.publicJwk, log }).then((name) => {
+      if (!name) return;
+      log.info(`this machine enrolled itself as ${name}, a temporary host, on a later try`);
+      if (name !== hostId) log.warn(`it dials as ${hostId}, not the ${name} it was given; from its next start it dials as ${name}`);
+      // ITS LOGIN HANDED ALREADY, from a file an older box put it in: with
+      // the ticket spent now, nothing in the file is needed again.
+      if (!sidecar.vmLogin) forgetJoin(cfg.vmJoin);
+    });
+  }
 
   // THE RUNNER'S BROKER, when its workflow asked for one. After start(), so a
   // clone that asks the moment the socket appears has a coordinator to ask.
