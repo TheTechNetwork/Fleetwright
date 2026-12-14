@@ -667,9 +667,14 @@ admin, starts within five minutes of now, and lasts one of the three lengths,
 and only if the signature holds under the key sent with it and that key is one
 the admin listed from their own devices, which the minter says (a key made on
 the spot signs as well as any, and an admin's session alone lets nobody in:
-"This phone’s key is not listed yet, so operator access stays off. Sign in to
-GitHub under Runners on this phone, then turn it on again.", which is what
-lists a phone's key; and a minter from before that check, 503 `minter_old`,
+400 `not_listed`, "This phone’s key is not listed, so operator access stays
+off. Under You › GitHub, tap List this phone’s key: this phone says there
+whether its key is listed and, if not, why. Once it is, turn operator access
+on again. An app without that button lists its key the next time it sends one
+of your machines a command while signed in to GitHub.",
+because a phone lists its key when it signs in to GitHub, before it signs a
+grant, and from that button, and an older app only on its way to a machine;
+and a minter from before that check, 503 `minter_old`,
 "This fleet’s minter is too old to check a phone’s key, so operator access
 stays off until the minter is updated."). Each grant is taken once, and one sent
 again after it was turned off turns nothing on. It keeps the signature as
