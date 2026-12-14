@@ -248,12 +248,20 @@ fun YouScreen(
         onSignedOut()
     }
 
+    // A FLEET OF ITS OWN (protocol 29), asked once for the deletion drawn at
+    // the top and the sections below (OperatorAccess.kt).
+    val fleetOfItsOwn = rememberFleetOfItsOwn(settings, admin = admin == true && !viewAsMember, shown = signedIn && !inDemo)
+
     Column(
         modifier
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Design.Space.page, vertical = Design.Space.groupTight),
         verticalArrangement = Arrangement.spacedBy(Design.Space.inside),
     ) {
+        // A SCHEDULED DELETION FIRST: trouble comes forward
+        // (docs/design-system.md), and nothing else under You matters as much
+        // while it stands.
+        if (signedIn && !inDemo) ScheduledDeletionSection(settings, admin = admin == true && !viewAsMember, model = fleetOfItsOwn)
         if (!signedIn) {
             SectionHead("Your fleet")
             OutlinedTextField(
@@ -510,6 +518,10 @@ fun YouScreen(
                 Moving.Loaded.Hidden -> {}
             }
         }
+        // A FLEET OF ITS OWN (protocol 29): operator access, its deletion and
+        // its GitHub organizations, each drawn only once the fleet says it
+        // applies (OperatorAccess.kt).
+        if (signedIn && !inDemo) FleetOfItsOwnSections(settings, admin = admin == true && !viewAsMember, model = fleetOfItsOwn)
         // WHICH BUILD THIS IS. versionName is the same across every build of a
         // release; versionCode is the number that differs.
         // Eggs.kt. A tap detector rather than clickable, so TalkBack does not

@@ -55,6 +55,14 @@ internal object Seal {
     /** The GitHub token the minter got for this phone, on its way back. */
     const val GITHUB_REPLY_AAD = "fleetwright-github-reply/v1"
 
+    /**
+     * An admin's proof that a GitHub organization is theirs to add to this
+     * fleet: a fresh sign-in's code and verifier, and this fleet's id, sealed
+     * so the fleet that carries it to the minter cannot use the code
+     * (ORG_PROOF_AAD in src/fleet/seal.js; src/fleet/minter/org-proof.js).
+     */
+    const val ORG_PROOF_AAD = "fleetwright-org-proof/v1"
+
     /** A request to the person's vault (PhoneVault), on its way to the minter. */
     const val VAULT_REQUEST_AAD = "fleetwright-vault-request/v1"
 
