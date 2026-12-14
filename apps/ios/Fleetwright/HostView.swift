@@ -261,12 +261,16 @@ struct HostView: View {
                     }
                 }
                 // WHAT THE LAST UPDATE DID NOT FINISH, in the host's words:
-                // the session image it could not pull, the root repair sudo
-                // refused, each with the command that finishes it. This used
-                // to be a sentence in a reply that had already scrolled away
-                // under a flag that said ok; now it stays until an update
-                // finishes the step. Attention, not error: the box works, and
-                // part of what was asked for is still waiting.
+                // the session image it could not pull, the root repair and
+                // why it stopped, in the installer's own words where it gave
+                // them (src/core/migrate.js, healStopped), with a command only
+                // where running it would help. This used to be a sentence in a
+                // reply that had already scrolled away under a flag that said
+                // ok; now it stays until an update finishes the step.
+                // Attention, not error: the box works, and part of what was
+                // asked for is still waiting. Selectable, because the reason
+                // names paths and the command is typed on the box. Same rule
+                // as Android.
                 if let incomplete = health?.updates?.incomplete {
                     Text(incomplete)
                         .fleetType(.label)
