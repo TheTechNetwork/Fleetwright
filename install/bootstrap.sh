@@ -1,12 +1,12 @@
 #!/bin/sh
 # The one-liner. Takes a bare box to a working install.
 #
-#   curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh
+#   curl -fsSL https://<your-fleet>/install | sudo /bin/sh
 #
 # ...and with arguments, which need the `-s --` that tells sh the rest is for
 # the script rather than for sh:
 #
-#   curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh -s -- --check
+#   curl -fsSL https://<your-fleet>/install | sudo /bin/sh -s -- --check
 #
 # ALL THIS DOES IS FETCH. It gets a release — the manifest, then the tarball
 # the manifest names, checked against the sha256 the manifest carries — unpacks
@@ -89,6 +89,20 @@ MANIFEST="${FLEETWRIGHT_MANIFEST:-}"
 say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok()   { printf '  ok   %s\n' "$*"; }
 die()  { printf '\n  FAIL %s\n\n' "$*" >&2; exit 1; }
+
+# THE FLEET THIS WAS FETCHED FROM, for the commands a refusal prints. The
+# fleet's /install shim exports it; these lines used to name the legacy
+# fleet's address instead, so a box installing from any other fleet was told to
+# re-run somebody else's line. Printed only, and held to an origin's
+# characters because a person pastes it into a root shell. prereq.sh does the
+# same.
+FLEET="${FLEETWRIGHT_COORDINATOR_URL:-}"
+FLEET="${FLEET%/}"
+case "$FLEET" in
+  https://*|http://*) case "${FLEET#*://}" in ''|*[!A-Za-z0-9.:-]*) FLEET="" ;; esac ;;
+  *) FLEET="" ;;
+esac
+[ -n "$FLEET" ] || FLEET='https://<your-fleet>'
 
 say "Fleetwright"
 
@@ -231,9 +245,9 @@ if [ "$SOURCE" = 0 ]; then
   [ -e "$TARGET" ] || TARGET="$(dirname "$BASE")"
   [ -w "$TARGET" ] || die "cannot write $TARGET.
        For the default location that means:
-           curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh
+           curl -fsSL $FLEET/install | sudo /bin/sh
        Or keep a checkout somewhere you own instead:
-           curl -fsSL https://fleet.thetech.network/install | FLEETWRIGHT_DIR=~/fleetwright sh -s -- --from-source"
+           curl -fsSL $FLEET/install | FLEETWRIGHT_DIR=~/fleetwright sh -s -- --from-source"
 
   for tool in curl tar; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed, and a release cannot be fetched without it."
@@ -333,9 +347,9 @@ TARGET="$DIR"
 [ -e "$TARGET" ] || TARGET="$(dirname "$DIR")"
 [ -w "$TARGET" ] || die "cannot write $TARGET.
        For the default location that means:
-           curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh
+           curl -fsSL $FLEET/install | sudo /bin/sh
        Or choose somewhere you own:
-           curl -fsSL https://fleet.thetech.network/install | FLEETWRIGHT_DIR=~/fleetwright sh"
+           curl -fsSL $FLEET/install | FLEETWRIGHT_DIR=~/fleetwright sh"
 
 # git, if the box has none. Same rule as the installer's: a script that reports
 # a missing dependency instead of installing it has made the operator do the

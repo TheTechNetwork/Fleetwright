@@ -1,7 +1,11 @@
 #!/bin/sh
 # The one thing install.sh refuses to do: a new-enough Node.
 #
-#   curl -fsSL https://fleet.thetech.network/prereq | sudo /bin/sh
+#   curl -fsSL https://<your-fleet>/prereq | sudo /bin/sh
+#
+# Fetched through a fleet's /prereq, which exports that fleet's address as
+# FLEETWRIGHT_COORDINATOR_URL before it pipes this in; every line printed below
+# names that address (FLEET, further down).
 #
 # WHY THIS IS A SEPARATE COMMAND. install.sh installs git, tmux and podman
 # itself, on the argument that reporting a missing dependency makes the operator
@@ -52,6 +56,22 @@ die()  { printf '\n  FAIL %s\n\n' "$*" >&2; exit 1; }
 
 say "Fleetwright prerequisites"
 
+# WHICH FLEET THIS CAME FROM, so every command printed below is that fleet's.
+# This used to print the legacy fleet's address, written into the source: a box
+# that fetched /prereq from a second fleet was told to run the FIRST fleet's
+# installer, and would have enrolled there. The address arrives the way
+# /install's does, from the fleet's own six-line shim. Only ever printed, never
+# fetched from here, and held to the characters an origin has, because a person
+# copies it into a root shell. Run without one (from a clone), it says so in
+# the placeholder instead of guessing a fleet.
+FLEET="${FLEETWRIGHT_COORDINATOR_URL:-${AGENT_FLEET_COORDINATOR_URL:-}}"
+FLEET="${FLEET%/}"
+case "$FLEET" in
+  https://*|http://*) case "${FLEET#*://}" in ''|*[!A-Za-z0-9.:-]*) FLEET="" ;; esac ;;
+  *) FLEET="" ;;
+esac
+[ -n "$FLEET" ] || FLEET='https://<your-fleet>'
+
 # WHO THE SERVICES WILL RUN AS. install.sh derives this the same way; here it is
 # SUDO_USER, because `curl … | sudo sh` is the documented way to arrive and that
 # is the one variable which survives it.
@@ -59,7 +79,7 @@ RUN_USER="${FLEETWRIGHT_USER:-${SUDO_USER:-}}"
 if [ -z "$RUN_USER" ] || [ "$RUN_USER" = root ]; then
   die "cannot tell which user the fleet will run as.
        Run this with sudo from that user's shell, or name them:
-           curl -fsSL https://fleet.thetech.network/prereq | sudo FLEETWRIGHT_USER=someone sh"
+           curl -fsSL $FLEET/prereq | sudo FLEETWRIGHT_USER=someone sh"
 fi
 USER_HOME="$(getent passwd "$RUN_USER" 2>/dev/null | cut -d: -f6)"
 [ -n "$USER_HOME" ] && [ -d "$USER_HOME" ] || die "$RUN_USER has no home directory to install into."
@@ -87,12 +107,12 @@ if [ -n "$existing" ]; then
   if [ -n "$onpath" ] && [ "$onpath" != "$existing" ]; then
     warn "your shell's \`node\` is still $onpath ($("$onpath" -v 2>/dev/null || echo unknown)) — that is expected, and the services use the one above"
   fi
-  printf '\n  Next:\n      curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh\n\n'
+  printf '\n  Next:\n      curl -fsSL %s/install | sudo /bin/sh\n\n' "$FLEET"
   exit 0
 fi
 
 [ "$(id -u)" = 0 ] || die "run this with sudo — it installs into $RUN_USER's home:
-       curl -fsSL https://fleet.thetech.network/prereq | sudo /bin/sh"
+       curl -fsSL $FLEET/prereq | sudo /bin/sh"
 command -v curl >/dev/null 2>&1 || die "curl is needed to fetch nvm, and is not installed."
 
 # SAID OUT LOUD, BEFORE IT HAPPENS. This is the entire reason the step is
@@ -124,4 +144,4 @@ now="$("$installed" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo
 ok "node $("$installed" -v) at $installed"
 
 printf '\n  install.sh finds this on its own — the units use an absolute path.\n'
-printf '\n  Next:\n      curl -fsSL https://fleet.thetech.network/install | sudo /bin/sh\n\n'
+printf '\n  Next:\n      curl -fsSL %s/install | sudo /bin/sh\n\n' "$FLEET"

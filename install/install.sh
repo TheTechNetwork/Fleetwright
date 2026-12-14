@@ -33,7 +33,7 @@ fi
 
 # fleetwright installer — the whole thing, in one script.
 #
-#   curl -fsSL https://fleet.thetech.network/install | sudo sh
+#   curl -fsSL https://<your-fleet>/install | sudo sh
 #
 # ...which is install/bootstrap.sh fetching a verified release and running the
 # copy of this inside it, so a fresh box is packaged from its first minute and
