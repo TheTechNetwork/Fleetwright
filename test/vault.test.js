@@ -2298,6 +2298,9 @@ test('the first org admin files themselves, only with the fleet’s word and a k
   // No signing key filed: the address is nobody's here yet, whatever the coordinator says.
   const unbound = await m.phone({ op: 'orgadmin', address: ELI }, { admin: true });
   assert.equal(unbound.error?.code, 'not_bound');
+  // Where a key is listed from, as both phones draw it: this said "under
+  // Runners from this phone", a heading that is gone.
+  assert.match(unbound.text, /On a phone, signing in to GitHub under You › GitHub lists its key, and if it is signed in already, List this phone’s key there asks again; in a browser, list this browser\. Then ask again\.$/);
   assert.equal((await m.phone({ op: 'devicekey', key: (await generateKeyPair()).publicJwk, label: 'iPhone' })).ok, true);
   // Bound, and the coordinator does not say they administer the fleet.
   assert.equal((await m.phone({ op: 'orgadmin', address: ELI }, { admin: false })).error?.code, 'not_admin');

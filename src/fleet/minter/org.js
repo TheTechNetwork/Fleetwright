@@ -460,7 +460,7 @@ export async function resolveFor(store, forId, email, who) {
     return refuse('custody_not_here', `In this fleet nobody manages another person’s credentials: what ${lower(node.email)} keeps is theirs, in every fleet they are in.`);
   }
   if (!(await isBound(store, email, who.userId))) {
-    return refuse('not_bound', `No signing key for ${email} is filed by ${who.login}, so the vault cannot tell you are who manages ${id}. Sign in to GitHub under Runners from this phone, or list this browser, and ask again.`);
+    return refuse('not_bound', `No signing key for ${email} is filed by ${who.login}, so the vault cannot tell you are who manages ${id}. On a phone, signing in to GitHub under You › GitHub lists its key, and if it is signed in already, List this phone’s key there asks again; in a browser, list this browser. Then ask again.`);
   }
   const may = await mayActFor(store, tree, id);
   if (node.kind === 'agent') {
@@ -576,7 +576,7 @@ export async function runOrgOp(inside, ctx) {
   }
 
   if (!bound) {
-    return refuse('not_bound', `No signing key for ${email} is filed by ${who.login}, so the vault cannot take a change to the organization from you. Sign in to GitHub under Runners from this phone, or list this browser, and ask again.`);
+    return refuse('not_bound', `No signing key for ${email} is filed by ${who.login}, so the vault cannot take a change to the organization from you. On a phone, signing in to GitHub under You › GitHub lists its key, and if it is signed in already, List this phone’s key there asks again; in a browser, list this browser. Then ask again.`);
   }
 
   if (inside.op === 'orgadmin') {
