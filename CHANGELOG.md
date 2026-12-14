@@ -16,6 +16,14 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **A Proxmox VE image build that fails says what it stopped at, and keeps
+  what it printed.** The reason names the step and the line of output that
+  says why, where it used to show only *Failed to start cloud-final.service*.
+  The node keeps the console in `/var/log/fleetwright-pve-build.log`, and a
+  machine that ran the setup keeps its last 100 lines under Logs, Machines it
+  made, as *Build stopped*. A failed setup no longer says *Takes a few
+  minutes. You can close this screen.* above its reason, and a node that is
+  not x86-64 is refused before anything is made.
 - **When an update's repair on a machine stops, the machine's page says
   why.** Under Software it used to say only that sudo exited 1, and the
   reason was on the box. It now gives the reason the box's installer gave,
