@@ -33,6 +33,16 @@ when that version is cut.
   this box as* and runs the box as `fleetwright`. A box already installed as
   root keeps root.
 
+- **`fleetwright update` names the command that applies it.** An update
+  that did not restart ended *restart to apply it*, and named no service and
+  no command. It now says which release the box runs until
+  `fleetwright update --restart` (`/update --restart` in chat), which runs
+  the release's installer for what root owns and restarts the services,
+  with sessions left running. Running `fleetwright update` again no longer
+  downloads and installs the same release a second time. Run as root,
+  `fleetwright doctor` asks about the release the hub has rather than root's
+  own copy, names `fleetwright update --restart` to take one, and shows the
+  service's working directory rather than root's.
 - **A Proxmox VE image build that fails says what it stopped at, and keeps
   what it printed.** The reason names the step and the line of output that
   says why, where it used to show only *Failed to start cloud-final.service*.
