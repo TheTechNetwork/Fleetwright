@@ -1512,6 +1512,20 @@ export function pveVendorConfig() {
  * Each stage writes `fleetwright-build: <stage>` to the serial console (up,
  * fleetwright, off, or `failed` when the install stops), which the script
  * reads to say how far the build is, and to stop waiting on one that failed.
+ *
+ * A BUILD THAT STOPS SAYS WHERE, AND WHAT IT PRINTED. Before `failed` it
+ * writes `fleetwright-build-stopped: <exit status> <what it was doing>`, and
+ * the last of cloud-init's output (/var/log/cloud-init-output.log) as
+ * `fleetwright-build-output:` lines, straight to the console and not through
+ * journald, so they arrive without its "[  54.123456] cloud-init[812]:"
+ * stamp. Asked for after two builds failed in a row on a cluster set up
+ * from a phone and said only "[FAILED] Failed to start cloud-final.service":
+ * every line cloud-init printed came to the console behind that stamp, and
+ * the script's reader skipped lines that began with a bracket to skip
+ * systemd's, so the one that said why was never a candidate. Run by `sh`,
+ * which is dash on both systems: no ERR trap, so each step names itself in
+ * `doing` before it runs. The second's pause lets tee finish writing the
+ * output log before it is read.
  */
 export function pveBuildConfig() {
   return [
@@ -1532,19 +1546,27 @@ export function pveBuildConfig() {
     'runcmd:',
     '  - |',
     '    set -eu',
-    `    trap 'rc=$?; [ "$rc" = 0 ] || echo "fleetwright-build: failed $rc" >/dev/ttyS0' EXIT`,
+    '    doing="starting its script"',
+    `    trap 'rc=$?; set +e; if [ "$rc" != 0 ]; then echo "fleetwright-build-stopped: $rc $doing" >/dev/ttyS0; sleep 1; tail -n 60 /var/log/cloud-init-output.log 2>/dev/null | sed "s/^/fleetwright-build-output: /" >/dev/ttyS0; echo "fleetwright-build: failed $rc" >/dev/ttyS0; fi' EXIT`,
     '    echo fleetwright-build: fleetwright >/dev/ttyS0 || true',
+    '    doing="fetching the fleet\'s signing key from fleet-apt.thetech.network"',
     '    curl -fsSL https://fleet-apt.thetech.network/fleetwright.gpg -o /usr/share/keyrings/fleetwright.gpg',
+    '    doing="adding the fleet\'s apt source"',
     '    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/fleetwright.gpg] https://fleet-apt.thetech.network @CHANNEL@ main" >/etc/apt/sources.list.d/fleetwright.list',
     "    echo 'fleetwright fleetwright/user string fleetwright' | debconf-set-selections",
+    '    doing="reading the package lists (apt-get update)"',
     '    apt-get update',
+    '    doing="installing Fleetwright from apt (apt-get install fleetwright)"',
     '    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends fleetwright',
+    '    doing="checking the install left fleetwright-vm-join, which each clone joins with"',
     '    test -x /opt/fleetwright/current/install/fleetwright-vm-join',
+    '    doing="leaving the image unjoined"',
     '    systemctl enable qemu-guest-agent || true',
     '    systemctl disable --now fleetwright-sidecar fleetwright 2>/dev/null || true',
     '    rm -f /var/lib/fleetwright-sidecar/host-key.json /var/lib/fleetwright-sidecar/host-key.json.*',
     '    truncate -s 0 /etc/machine-id',
     '    rm -f /var/lib/dbus/machine-id /etc/ssh/ssh_host_*',
+    '    doing="clearing cloud-init\'s state (cloud-init clean)"',
     '    cloud-init clean --logs',
     '    echo fleetwright-build: off >/dev/ttyS0 || true',
     '    poweroff',

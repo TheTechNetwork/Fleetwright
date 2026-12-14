@@ -809,6 +809,8 @@ export class Sidecar {
     this.vmLoginOpened = false;
     /** @type {XoSetups|null} made on first use */
     this.xoSetups = null;
+    /** The machines' boot consoles where no Proxmox VE pools keep them (#bootConsoles). @type {BootConsoles|null} */
+    this.spareConsoles = null;
     // CONNECTIONS THROUGH SOMEBODY'S PHONE, for a pool no machine reaches
     // (xo-relay.js): bytes of TLS this process opened, as frames on its own
     // socket to the coordinator, which joins them to the phone's.
@@ -1036,6 +1038,11 @@ export class Sidecar {
         imageReporter: (/** @type {string} */ job) => this.#askForJob('image-reporter', job),
         // And how it reaches a pool through the phone adding it.
         relay: { open: (relay) => this.relays.open(relay), done: (relay) => this.relays.done(relay) },
+        // AND WHERE A PROXMOX VE IMAGE BUILD THAT STOPPED IS KEPT: with what
+        // the machines this box made printed as they booted, so `logs boot`
+        // shows it, under this box's name in the sentence that says so.
+        consoles: this.#bootConsoles(),
+        boxName: this.hostId || null,
         // AFTER A RECONNECT, however it ended, a look with the fleet's own
         // token and a health frame saying what it saw: the pools coming back
         // is reported by the eyes that reported them gone, so the
@@ -2454,9 +2461,8 @@ export class Sidecar {
       // (pve-console.js), for the machine that never joined. The hub has no
       // part in it, so it is answered here, past the same check a journal is.
       if (intent.verb === 'logs' && intent.params?.service === 'boot' && !intent.params?.name) {
-        const pve = /** @type {any} */ (this.pools)?.pve;
         const p = intent.params;
-        return reply(bootLogAnswer(pve?.consoles ?? new BootConsoles(), { machine: p.machine ? String(p.machine) : null, lines: p.lines ? Number(p.lines) : null }));
+        return reply(bootLogAnswer(this.#bootConsoles(), { machine: p.machine ? String(p.machine) : null, lines: p.lines ? Number(p.lines) : null }));
       }
       // A MACHINE THIS BOX MADE ASKING FOR ITS OWNER'S CLAUDE LOGIN, which is
       // in this process's memory from their vault and goes out sealed to the
@@ -4730,8 +4736,23 @@ export class Sidecar {
    */
   /** @param {string[]|null} sources */
   #withBoot(sources) {
-    if (!sources || !(/** @type {any} */ (this.pools)?.pve?.held?.size)) return sources;
+    // A BOX THAT HOLDS NO CLUSTER YET lists it too when it keeps something:
+    // the box whose setup of a cluster stopped while building its image, and
+    // kept what the build printed, is exactly the one that holds none.
+    if (!sources || !(/** @type {any} */ (this.pools)?.pve?.held?.size || this.#bootConsoles().size)) return sources;
     return [...sources, 'boot'];
+  }
+
+  /**
+   * WHAT THE MACHINES THIS BOX MADE PRINTED, and the image builds that
+   * stopped (pve-console.js): the Proxmox VE pools' own, or one of this
+   * process's where there are none, so a setup run through this box keeps
+   * a failed build's console all the same.
+   *
+   * @returns {BootConsoles}
+   */
+  #bootConsoles() {
+    return /** @type {any} */ (this.pools)?.pve?.consoles ?? (this.spareConsoles ??= new BootConsoles({ log: this.log }));
   }
 
   #logSources() {

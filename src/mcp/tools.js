@@ -511,7 +511,8 @@ const OVERRIDE = {
     description:
       'Read a service journal on one host — the hub, the coordinator or the sidecar. ' +
       'Or `service: boot`: what a Proxmox VE machine this host made printed on its console while it booted, ' +
-      'for one that never joined and cannot be reached; without `machine` it lists them. ' +
+      'for one that never joined and cannot be reached, and the console of a Proxmox VE image build this host ran that stopped; ' +
+      'without `machine` it lists them. ' +
       "For what a SESSION printed, use fleet_read_log instead.",
     omit: ['name'],
   },

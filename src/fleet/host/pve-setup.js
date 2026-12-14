@@ -348,6 +348,46 @@ export function removedCommand(since) {
   return `journalctl -u ${UNIT} --since @${since} -o cat --no-pager | grep '^fleetwright-holder-removed: ' || true`;
 }
 
+/**
+ * WHAT A FAILED IMAGE BUILD'S CONSOLE PRINTED, as the script put it in this
+ * run's journal (install/fleetwright-pve-setup, keep_console): one
+ * `fleetwright-console-of: VMID NAME` line and the console's last lines
+ * after it. Read once the script has said it stopped, apart from
+ * pollCommand, which both phones send word for word.
+ *
+ * @param {number} since
+ */
+export function consoleCommand(since) {
+  return `journalctl -u ${UNIT} --since @${since} -o cat --no-pager | grep -E '^fleetwright-console(-of)?: ' | tail -n 200 || true`;
+}
+
+/** The most lines of a build's console kept, as the script prints them. */
+export const CONSOLE_LINES = 100;
+
+/**
+ * The console in consoleCommand's answer: the build VM's number and name,
+ * and the lines after the last `-of` line, each with no control character
+ * and no longer than the script cut it. Null when the script kept none.
+ *
+ * @param {string} out
+ * @returns {{ vmid: number, name: string, lines: string[] }|null}
+ */
+export function consoleOf(out) {
+  const all = String(out || '').split('\n');
+  let at = -1;
+  all.forEach((l, i) => {
+    if (l.startsWith('fleetwright-console-of: ')) at = i;
+  });
+  if (at < 0) return null;
+  const m = /^fleetwright-console-of: (\d{3,9}) ([A-Za-z0-9][A-Za-z0-9_-]{0,39})$/.exec(all[at].trim());
+  if (!m) return null;
+  const lines = all.slice(at + 1)
+    .filter((l) => l.startsWith('fleetwright-console: '))
+    .map((l) => l.slice('fleetwright-console: '.length).replace(/[\u0000-\u0008\u000b-\u001f\u007f]+/g, ' ').slice(0, 300))
+    .slice(-CONSOLE_LINES);
+  return { vmid: Number(m[1]), name: m[2], lines };
+}
+
 /** The line, read once and removed. */
 export const TAKE_LINE = `cat ${LINE_FILE} && rm -f ${LINE_FILE}`;
 
@@ -414,6 +454,7 @@ const SCRIPT_STEPS = PVESETUP_STEPS.slice(1);
  *   holderPin?: ((ctx: any, address: string) => Promise<{ ok: boolean, pin?: string, hostId?: string, text?: string }|null>)|null,
  *   removed?: (ctx: any, hostId: string) => void,
  *   say?: (ctx: any, part: { fill: number|null, text: string }) => void,
+ *   keepConsole?: ((ctx: any, console: { vmid: number, name: string, lines: string[] }) => string|null)|null,
  *   sleep: (ms: number) => Promise<void>,
  *   now: () => number,
  *   pollMs?: number,
@@ -421,7 +462,28 @@ const SCRIPT_STEPS = PVESETUP_STEPS.slice(1);
  * }} deps
  * @returns {Array<(ctx: any) => Promise<any>>}
  */
-export function pveSteps({ open, coordinatorUrl, sealLine, holderPin = null, removed = () => {}, say = () => {}, sleep, now, pollMs = 5_000, limitMs = 45 * 60_000 }) {
+export function pveSteps({ open, coordinatorUrl, sealLine, holderPin = null, removed = () => {}, say = () => {}, keepConsole = null, sleep, now, pollMs = 5_000, limitMs = 45 * 60_000 }) {
+  /**
+   * A FAILED BUILD'S CONSOLE, read from the node once the script has said
+   * it stopped, and handed to whoever keeps it on this machine (`logs
+   * boot`), which says where it is: the sentence to go after the node's
+   * own, or nothing when there was no console or it could not be read.
+   * Never throws: why the setup stopped is said either way.
+   *
+   * @param {any} ctx
+   */
+  const kept = async (ctx) => {
+    if (!keepConsole) return '';
+    try {
+      const r = await ctx.pool.remote(consoleCommand(ctx.since), { timeoutMs: 60_000 });
+      const c = r.code === 0 ? consoleOf(r.stdout) : null;
+      if (!c || !c.lines.length) return '';
+      const said = keepConsole(ctx, c);
+      return said ? ` ${said}` : '';
+    } catch {
+      return '';
+    }
+  };
   /**
    * Wait until the script has said a step after `key`, or ended.
    *
@@ -441,7 +503,7 @@ export function pveSteps({ open, coordinatorUrl, sealLine, holderPin = null, rem
       // HOW FAR INTO THIS STEP, said while it is still this step's: the
       // image's download and build are most of the wait.
       if (ctx.last.part && ctx.last.steps.at(-1) === key) say(ctx, ctx.last.part);
-      if (ctx.last.error) throw new Error(`the node said: ${ctx.last.error}`);
+      if (ctx.last.error) throw new Error(`the node said: ${ctx.last.error}${await kept(ctx)}`);
       if (!ctx.last.running) throw new Error(`the setup on the node stopped without saying why. journalctl -u ${UNIT} on the node has its output.`);
       await sleep(pollMs);
     }
