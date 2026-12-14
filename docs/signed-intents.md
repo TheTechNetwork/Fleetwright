@@ -526,6 +526,39 @@ for the listing, at most once in ten minutes, and goes signed if it landed; a
 verb that goes unsigned anyway (`list`, `status`) still only starts it, so the
 key is usually listed before the first tap that needs it.
 
+**And when it signs in to GitHub, before it signs an operator grant, and when
+asked.** Listing on the way to a machine was the only listing there was, and
+its refusal was dropped where it fell, so an admin signed in to GitHub whose
+key had never been listed was refused operator access with "Sign in to GitHub
+under Runners on this phone", which listed nothing, under a heading that was
+gone ([tenancy.md](./tenancy.md#operator-access)). Each phone now lists its
+key (`DeviceSigning.listNow`) the moment it signs in to GitHub, again before
+it signs a grant, and when a person taps *List this phone's key*, whatever
+the ten minutes say; a key listed already is listed again, which changes
+nothing at the minter and proves the phone's own mark of it still true. Under
+You › GitHub, below *Signed in to GitHub as …*, both phones say which it is,
+in the same words (`test/helpers/key-listing-words.js`):
+
+| The phone knows | You › GitHub says |
+|---|---|
+| its key was listed for the address it is signed in as | *This phone's key is listed, so your machines can check what it signs.* |
+| the last listing was refused | *This phone's key is not listed, so it signs nothing.* and the vault's own sentence after it, in the error colour, and *List this phone's key* |
+| nothing yet | *This phone's key is not listed yet, so it signs nothing.* and *List this phone's key* |
+
+The vault's sentence is the one to act on. A GitHub sign-in from before the
+minter recorded which sign-ins are a device's (`SIGNIN_VERSION`,
+[vault.md](./vault.md)) is refused `not_a_device`, whose sentence says to
+sign out of GitHub on this phone and sign in again, and an address another
+GitHub account listed a key under first is refused `address_taken`, which
+says who releases it. The refusal is kept in memory and not in the phone's
+preferences, because one can name the address, which they hold once already.
+
+Turning operator access on lists first. When that is refused and the phone
+has never had its key listed, nothing is signed and the sheet says *This
+phone's key could not be listed, so operator access is still off.* and the
+vault's sentence. When the fleet answers `not_listed` anyway, the phone's
+mark that its key is listed is dropped, so the next tap lists it again.
+
 **A key the list does not have is asked about again, once.** A box takes the
 list every ten minutes, and a phone signs as soon as the minter lists its key,
 so a phone added in between was refused on its first request: signed by a key
