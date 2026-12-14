@@ -2692,8 +2692,8 @@ if [ -n "$NODE_BIN" ]; then
     elif [ -n "${FLEETWRIGHT_PAYLOAD:-}" ]; then
       # THE ROUTE NOBODY IS WATCHING, which the service user can start: refused.
       die "every node $NODE_FLOOR+ on this box is one $RUN_USER can replace ($NODE_BIN), and this installer
-       runs node as root, so this heal stops here ($(node_why)). Install a system node $NODE_FLOOR or newer
-       (curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-fleet>}/prereq | sudo /bin/sh does) and the next update heals."
+       runs node as root, so this heal stops here. Install a system node $NODE_FLOOR or newer
+       (curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-fleet>}/prereq | sudo /bin/sh installs one) and the next update heals."
     else
       # A PERSON RAN THIS, as root, on a box whose only node is the service
       # user's. Said, so it is a decision rather than a surprise.

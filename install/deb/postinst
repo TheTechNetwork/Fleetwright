@@ -87,7 +87,8 @@ export FLEETWRIGHT_NO_INSTALL_DEPS=1
 export FLEETWRIGHT_ASK_NONE=1
 export FLEETWRIGHT_RELEASE_SOURCE=apt
 # Blank is the installer's own rule: the user the units already name, else the
-# person who ran sudo. Worth preseeding under Ansible or cloud-init, where the
+# person who ran sudo, else (root's own shell on a box with no unit) an
+# account it makes, fleetwright. Worth preseeding under Ansible or cloud-init, where the
 # person who ran sudo is a deploy account rather than whoever will own the
 # sessions.
 [ -n "$RUN_AS" ] && export FLEETWRIGHT_USER="$RUN_AS"
