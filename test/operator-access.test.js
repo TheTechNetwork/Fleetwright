@@ -475,7 +475,17 @@ test('an admin turns it off early and it is off on the next request; the legacy 
   // The operator's list shows a fleet's access while it is on, and nothing of whose.
   await turnOn('fix');
   const listed = (await d.call(OPS, '/ops/tenants', { headers: await d.asOperator() })).body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi');
-  assert.deepEqual([listed.access.level, typeof listed.access.until], ['fix', 'number']);
+  assert.deepEqual([listed.access.on, listed.access.level, typeof listed.access.until], [true, 'fix', 'number']);
+  // OFF IS SAID BY THE FLEET; a fleet that has said nothing of it, as one
+  // from before this was reported, is not known, never off (C-5).
+  await d.call(d.YUMI, '/api/operator', { method: 'DELETE', token: yumi.token });
+  const shut = (await d.call(OPS, '/ops/tenants', { headers: await d.asOperator() })).body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi');
+  assert.deepEqual(shut.access, { on: false });
+  await d.directory.seen('yumi', { hosts: 0, devices: 0 });
+  const unsaid = (await d.directory.list()).find((/** @type {any} */ t) => t.slug === 'yumi');
+  assert.equal(unsaid?.access, null);
+  // AND THE LEGACY FLEET IS SAID AS SUCH, which is offered no deletion.
+  assert.deepEqual((await d.directory.list()).map((/** @type {any} */ t) => [t.slug, t.legacy]), [['bbb', true], ['yumi', false]]);
 
   // Single mode: no operator, and it says so rather than "off".
   const s = state();

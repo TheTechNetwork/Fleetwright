@@ -802,7 +802,7 @@ export class Fleet {
       devices: this.core.devices.size,
       ...this.lifecycle.seen(),
       owners: this.#legacy() ? null : Object.keys(this.mintOwners).sort(),
-      access: this.#liveGrant(now) ? { level: /** @type {any} */ (this.operatorGrant).level, until: /** @type {any} */ (this.operatorGrant).until } : null,
+      access: this.#liveGrant(now) ? { on: true, level: /** @type {any} */ (this.operatorGrant).level, until: /** @type {any} */ (this.operatorGrant).until } : { on: false },
     })
       .catch((/** @type {any} */ e) => console.warn(`fleet: could not tell the directory this fleet's counts: ${e?.message || e}`));
     this.state.waitUntil?.(report);

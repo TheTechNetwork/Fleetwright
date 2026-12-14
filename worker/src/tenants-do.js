@@ -99,8 +99,10 @@ function standing(seen) {
   const level = seen?.access?.level;
   return {
     // Operator access while it is on: the level and until when, and nothing
-    // of who turned it on, which is the fleet's own record's to say.
-    access: until && (level === 'look' || level === 'fix') ? { level, until } : null,
+    // of who turned it on, which is the fleet's own record's to say. Off is
+    // `{ on: false }`, said by the fleet; null is a fleet that has not said,
+    // which the list shows as not known rather than as off.
+    access: until && (level === 'look' || level === 'fix') ? { on: true, level, until } : seen?.access?.on === false ? { on: false } : null,
     deleting: purgeAt ? { purgeAt, confirmedBy: addresses(seen.deleting.confirmedBy) } : null,
     deletionRequested: asked ? { at: asked } : null,
     // A DELETED FLEET THE MINTER HAS NOT FORGOTTEN: how many times it
@@ -233,18 +235,22 @@ export class Tenants {
    * Null for each until the fleet has said, which is unknown and never none.
    *
    * @returns {Promise<Array<{ slug: string, status: string, createdAt: number, lastActivity: number|null, hosts: number|null, devices: number|null,
-   *   access: { level: string, until: number }|null, deleting: { purgeAt: number, confirmedBy: string[] }|null, deletionRequested: { at: number }|null, owners: string[]|null }>>}
+   *   legacy: boolean, access: { on: true, level: string, until: number }|{ on: false }|null, deleting: { purgeAt: number, confirmedBy: string[] }|null, deletionRequested: { at: number }|null, owners: string[]|null }>>}
    */
   async list() {
     const rows = /** @type {Map<string, TenantRow>} */ (await this.state.storage.list({ prefix: ROW }));
     const seen = /** @type {Map<string, any>} */ (await this.state.storage.list({ prefix: SEEN }));
     const out = [];
+    // THE LEGACY FLEET, said as such, so the operator's page offers it
+    // nothing that is refused for it (a deletion, its organizations).
+    const legacySlug = tenantMode(this.env)?.legacy?.slug ?? null;
     for (const [key, row] of rows) {
       if (!key.startsWith(ROW)) continue;
       const s = seen.get(SEEN + row.slug);
       out.push({
         slug: row.slug,
         status: row.status,
+        legacy: row.slug === legacySlug,
         createdAt: row.createdAt,
         // Null is cannot tell (a fleet that has not reported since this was
         // built), never none.
