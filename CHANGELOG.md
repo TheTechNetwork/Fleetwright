@@ -26,6 +26,14 @@ when that version is cut.
   `fleetwright doctor` asks about the release the hub has rather than root's
   own copy, names `fleetwright update --restart` to take one, and shows the
   service's working directory rather than root's.
+- **`fleetwright update --restart` on a box already up to date brings the
+  sidecar level too.** It restarted the services and said the sidecar
+  followed, but on Linux the sidecar runs root's own copy of a release, and
+  a restart left that copy where it was: one box's sidecar stayed on v0.4.16
+  under a hub on main-1507. The restart now runs the release's installer
+  first, as an update does, which is what moves root's copy. A box without
+  the update helper still restarts, and says that its sidecar stays on the
+  copy it has.
 
 ## 0.4.17 — 2026-12-14
 
