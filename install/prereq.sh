@@ -158,12 +158,14 @@ done
 #
 # ASKED, NOT TRIED. The version the package manager would install, read before
 # it installs anything; empty when it cannot say, which is treated as no.
+# STDIN IS THIS SCRIPT when it arrives through `curl | sh`, so nothing it runs
+# is given it: a package manager that read a line would eat the rest.
 REFRESHED=0
 refresh() {
   [ "$REFRESHED" = 0 ] || return 0
   REFRESHED=1
-  if   command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
-  elif command -v pacman  >/dev/null 2>&1; then pacman -Sy --noconfirm >/dev/null 2>&1 || true
+  if   command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get update -qq </dev/null >/dev/null 2>&1 || true
+  elif command -v pacman  >/dev/null 2>&1; then pacman -Sy --noconfirm </dev/null >/dev/null 2>&1 || true
   fi
 }
 distro_candidate() { # → the version the distribution would install as nodejs, or nothing
@@ -178,11 +180,11 @@ distro_candidate() { # → the version the distribution would install as nodejs,
   case "$v" in [0-9]*) printf '%s' "$v" ;; esac
 }
 pkg_add() { # pkg_add PACKAGE...
-  if   command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null 2>&1
-  elif command -v dnf     >/dev/null 2>&1; then dnf install -y -q "$@" >/dev/null 2>&1
-  elif command -v pacman  >/dev/null 2>&1; then pacman -S --noconfirm --quiet "$@" >/dev/null 2>&1
-  elif command -v zypper  >/dev/null 2>&1; then zypper -nq install "$@" >/dev/null 2>&1
-  elif command -v apk     >/dev/null 2>&1; then apk add --quiet "$@" >/dev/null 2>&1
+  if   command -v apt-get >/dev/null 2>&1; then DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" </dev/null >/dev/null 2>&1
+  elif command -v dnf     >/dev/null 2>&1; then dnf install -y -q "$@" </dev/null >/dev/null 2>&1
+  elif command -v pacman  >/dev/null 2>&1; then pacman -S --noconfirm --quiet "$@" </dev/null >/dev/null 2>&1
+  elif command -v zypper  >/dev/null 2>&1; then zypper -nq install "$@" </dev/null >/dev/null 2>&1
+  elif command -v apk     >/dev/null 2>&1; then apk add --quiet "$@" </dev/null >/dev/null 2>&1
   else return 1
   fi
 }

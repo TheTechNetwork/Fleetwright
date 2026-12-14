@@ -2578,9 +2578,14 @@ if [ -z "${FLEETWRIGHT_NODE_BIN:-}" ] && [ "$PLATFORM" = linux ]; then
       warn "no node $NODE_FLOOR or newer that root may run — the installer would install one (install/prereq.sh)"
     elif [ "${FLEETWRIGHT_NO_INSTALL_DEPS:-0}" != 1 ] && [ "$(id -u)" = 0 ] && [ -n "$PREREQ_SH" ]; then
       say "Installing a node $NODE_FLOOR or newer that only root can change"
-      if printf '%s\n' "$PREREQ_SH" | FLEETWRIGHT_PREREQ_FROM=installer sh -s; then
+      # From a file of root's, not a pipe, so stdin is nothing it can eat.
+      PREREQ_FILE="$(mktemp "${TMPDIR:-/tmp}/fleetwright-prereq.XXXXXX")"
+      printf '%s\n' "$PREREQ_SH" > "$PREREQ_FILE"
+      if FLEETWRIGHT_PREREQ_FROM=installer sh "$PREREQ_FILE" </dev/null; then
+        rm -f "$PREREQ_FILE"
         ROOT_NODE="$(root_node || true)"
       else
+        rm -f "$PREREQ_FILE"
         NODE_INSTALL_STOPPED=1
       fi
     fi
