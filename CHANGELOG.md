@@ -16,37 +16,85 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
-- **A box installed from a second fleet is sent to that fleet's own line.**
-  `/prereq` and the installer's refusals named the first fleet's address, so a
-  box installing from any other fleet was told to run the first one's
-  installer. They now name the fleet the line came from.
-- **The install line installs Node itself, where only root can change it.** On
-  Debian 13 it used to install the distribution's node 20, refuse it as too
-  old, and send you to a second command. Now it installs the distribution's
-  `nodejs` only when that is 24 or newer. Otherwise it installs Node's own
-  build, checked against nodejs.org, into `/usr/local`, at the version the deb
-  carries. A box that the old `/prereq` set up with nvm gets this Node on its
-  next update, and that update's repair no longer stops.
-- **On a box with only root, the line makes an account and runs as it.** A
-  fresh LXC container used to run every session as root. On Linux, the line
-  run from root's own shell now prints *made the account fleetwright to run
-  this box as* and runs the box as `fleetwright`. A box already installed as
-  root keeps root.
+## 0.4.17 — 2026-12-14
 
-- **A Proxmox VE image build that fails says what it stopped at, and keeps
-  what it printed.** The reason names the step and the line of output that
-  says why, where it used to show only *Failed to start cloud-final.service*.
-  The node keeps the console in `/var/log/fleetwright-pve-build.log`, and a
-  machine that ran the setup keeps its last 100 lines under Logs, Machines it
-  made, as *Build stopped*. A failed setup no longer says *Takes a few
-  minutes. You can close this screen.* above its reason, and a node that is
-  not x86-64 is refused before anything is made.
-- **When an update's repair on a machine stops, the machine's page says
-  why.** Under Software it used to say only that sudo exited 1, and the
-  reason was on the box. It now gives the reason the box's installer gave,
-  for example that the only Node 24 there is one the fleetwright account can
-  replace, and names the command to run only for what it will do then. You
-  can select the sentence and copy it on both phones.
+**Proxmox VE can be set up and used from the phone, every screen is on one
+design, everyone can run Codex and OpenCode, and a fleet can have an
+organization of people and agents with tasks of their own. The install line
+now puts Node on a box itself, and gives a box with only root an account to
+run as.**
+
+- **The install line sets up Node itself, and a box with only root gets an
+  account to run as.** On Debian 13 the line used to install the
+  distribution's node 20, refuse it as too old and send you to a second
+  command. It now installs the distribution's `nodejs` only when that is 24
+  or newer, and otherwise Node's own build, checked against nodejs.org, into
+  `/usr/local`, where only root can change it. Run from root's own shell on
+  Linux, as in a fresh LXC container, it prints *made the account
+  fleetwright to run this box as* and runs the box as `fleetwright`, where
+  every session used to run as root; a box already installed as root keeps
+  root. A box the old `/prereq` set up with nvm gets this Node on its next
+  update, and that update's repair no longer stops. And a box installing
+  from a second fleet is sent to that fleet's own line, not the first one's.
+
+- **Both phones and the console are on one design, and only what is asking
+  you is a card.** A session with a question up, a machine that needs a look
+  or has stopped reporting, an approval waiting on you: those are cards.
+  Every calm session and machine is a row with its name and its state in
+  words. Every other screen is built from the same rows, headings and
+  buttons, and the console now lists what needs you first and an asking
+  session once. Where something is wrong, its row says so in a word, with
+  the fleet's own sentence under Details.
+- **Stop and Resume are on the session's page now, not in the list.** The
+  list's only buttons are the answers to a question, so stopping a session
+  is two taps where it was one. On its page the session's screen fills the
+  page, and the bottom edge holds the way to reply: the answers when it is
+  asking, Remote Control while it runs, Resume once it has stopped.
+- **You › GitHub says whether this phone's key is listed.** Your machines
+  check what a phone signs against the keys listed for you. A phone used to
+  list its own only on its way to sending a machine a command, and said
+  nothing when that failed, so turning operator access on could be refused
+  with a step that did not work. A phone now lists its key when you sign in
+  to GitHub and before it turns operator access on, and You › GitHub says in
+  one line whether it is listed. While it is not, the line gives the vault's
+  reason and *List this phone's key* asks again. Every sentence that sent
+  you to Runners for this now sends you to You › GitHub, where the sign-in
+  is.
+- **Proxmox VE from the phone, still in alpha.** Add a hypervisor recognises
+  a Proxmox VE node by itself, and one Hypervisors page holds both kinds.
+  Set a node up from the phone, which signs in to it as root over SSH with
+  the password going to the node and nowhere else; through one of your
+  machines, when the phone cannot reach the node; or by running the command
+  shown on the node and pasting the line it prints. Setup lets you choose
+  the storage, the bridge, the systems to build images of and the numbers
+  its machines take. A cluster then has what a Xen Orchestra pool has: labs
+  and groups, one or two edge routers, a machine of its own with Make it
+  again, machines that may update and reboot from the app, and their
+  consoles in the app. A machine that never joins keeps what its screen
+  showed, under Logs, Machines it made. It has been run on a real node as
+  far as building the image; no machine has yet been made on a real cluster.
+
+- **A terminal, a console and a web page, through your own machines.** A
+  running machine whose address is known has Open a terminal: a terminal in
+  the app, signed in as `fleetwright` with a key this phone makes, at home
+  or, through one of your machines, away. Add the key from the terminal or
+  under You › SSH keys › This phone; machines made after that take it. A
+  machine's console opens away from its pool's network too, through one of
+  your machines. A running session's page has Open a port, for a page the
+  session serves, and a machine's admins have Browse on its page, for the
+  addresses its operator lists and, where they turn it on, the public web.
+- **Everyone can run Codex and OpenCode, on their own sign-in or key.**
+  Under You › Credentials › Engines, sign Codex or GitHub Copilot in on a
+  machine, or keep an OpenRouter or Vercel AI Gateway API key. New session
+  has an Engine row under Yourself. What you sign in or keep runs your own
+  sessions and nobody else's, and a start on your own key is not sent for
+  approval. No admin has to turn an engine on, and you no longer need a
+  member record. Machines need the new release.
+
+- **On Android, Sign in with Google lets you choose the account.** It
+  offered one account without asking which, and left out an account that
+  needed signing in again. It now shows Google's own chooser, where you can
+  also add an account, and after you sign out it asks again.
 - **If your fleet is one we host, you decide whether we can look in.**
   Under You › Operator access an admin turns it on for an hour, a day or a
   week, to look or to look and fix, signed on your phone; it is off until
@@ -110,7 +158,6 @@ when that version is cut.
   machine's health shows `signatures.v1` staying at 0,
   `FLEETWRIGHT_FLEET_SIGNATURES=required` in the same file makes it take only
   what names its fleet.
-
 - **A fleet's admins can read who may sign in to it.** `GET /api/settings`
   answers the allowlist and the fleet's name, and says they come from the
   coordinator's configuration. Nothing changes for a coordinator that holds
@@ -143,7 +190,6 @@ when that version is cut.
   being named. A sign-in token that would still be good in a day is refused,
   because a used one is remembered for a day; Apple's and Google's last an
   hour at most, so this touches only an issuer you added yourself.
-
 - **Notifications come through a relay of their own.** push-apn-relay, at
   push.consultinc.group, now holds the keys Apple and Google deliver with,
   and the fleet sends it each notification already written and, where your
@@ -165,65 +211,6 @@ when that version is cut.
   what changed on 10 December 2026, is written down in
   `docs/relay-terms.md`.
 
-- **A session's port opened from a phone no longer runs anything inside the
-  session.** The machine reaches it from a container of its own, made from the
-  session image and joined only to the session's network, instead of running a
-  program in the session's container. Nothing changes on a phone.
-
-- **Both phones and the console are on one design, and only what is asking
-  you is a card.** A session with a question up, a machine that needs a look
-  or has stopped reporting, an approval waiting on you: those are cards.
-  Every calm session and machine is a row with its name and its state in
-  words. Every other screen is built from the same rows, headings and
-  buttons, and the console now lists what needs you first and an asking
-  session once.
-- **Stop and Resume are on the session's page now, not in the list.** The
-  list's only buttons are the answers to a question, so stopping a session
-  is two taps where it was one. On its page the session's screen fills the
-  page, and the bottom edge holds the way to reply: the answers when it is
-  asking, Remote Control while it runs, Resume once it has stopped. On
-  Android this page was a dialog.
-
-- **A Mac can be a permanent machine in your fleet.** After Homebrew and
-  the Command Line Tools, run the command Add a machine shows from an
-  administrator account, not a root shell. It runs sessions without a
-  sandbox, so only its admins start them there, and the app never restarts
-  or upgrades it, though updates from the app work and one that cannot
-  start is put back on its own. Machines need the new release to say any
-  of this.
-- **Add a machine can name the account the machine runs as.** "Account on
-  the machine" is optional, and blank is whoever runs the command, as
-  before. Name an account that already exists there and its sessions run as
-  it instead of as you: the command carries it after `sudo`, and the
-  installer refuses root, an account the machine does not have, and a
-  command whose account differs from the one an installed machine already
-  runs as. Uninstalling finds the account by itself. The fleet and the
-  install both need the new release; a fleet that has not updated says so
-  and shows the code without the command.
-- **A Mac with no Homebrew can have it installed by the command.** Run from
-  an administrator's Terminal, it asks first, then runs Homebrew's own
-  installer as that administrator, never as root. That installer is fetched
-  from one fixed version and checked before it runs; brew itself then comes
-  from Homebrew, as it does from brew.sh. Install the Command Line Tools
-  first.
-- **A setting added to the end of `/etc/fleetwright.env` takes effect.**
-  Whenever the installer added a setting to the file, on Linux and macOS
-  alike, it left the last line without a newline, so the next line added
-  with `>>` or `tee -a` was joined onto it. That setting was never read,
-  and the one it joined was spoiled: in the case found, the recorded path
-  to Claude, so the machine looked for Claude where there is nothing. A
-  machine joining from a VM image adds to its sidecar's file the same way.
-  A box installed or repaired before this keeps the unterminated file
-  until the installer next runs on it, as `--repair` does. A line already
-  joined stays joined, so split it in two by hand.
-
-- **Everyone can run Codex and OpenCode, on their own sign-in or key.**
-  Under You › Credentials › Engines, sign Codex or GitHub Copilot in on a
-  machine, or keep an OpenRouter or Vercel AI Gateway API key. New session
-  has an Engine row under Yourself. What you sign in or keep runs your own
-  sessions and nobody else's, and a start on your own key is not sent for
-  approval. No admin has to turn an engine on, and you no longer need a
-  member record. Machines need the new release.
 - **A machine runs the engines its session image carries.** The machine's
   page has Session image with four choices, No browser, Browser, Engines,
   and Browser and engines, and an Engines section that says what runs
@@ -285,16 +272,15 @@ when that version is cut.
   out.** A person's proxy that stops right after it starts now refuses the
   session, in the proxy's own words; before, the session started and could
   reach nothing. On Ubuntu 26.04 the proxy stopped at every start, because
-  the system's AppArmor profile for tinyproxy confined it (found on GitHub's
-  Ubuntu 26.04 runners); it now runs from a path that profile does not
-  cover, and a machine builds its proxy image again when the image's
-  Containerfile changes and replaces a proxy still running the old
-  one. A rebuild that fails keeps the old image and is tried again an hour
-  later, not before every start. The proxy itself now runs as `nobody`,
-  with no capability but the two it needs to become `nobody`, a read-only
-  filesystem and no way to gain privileges; before, under rootless podman,
-  it ran as the service account. `fleetwright doctor --egress` tries a
-  route out over IPv6 as well as IPv4, and warns when a session has a
+  the system's AppArmor profile for tinyproxy confined it; it now runs from
+  a path that profile does not cover, and a machine builds its proxy image
+  again when the image's Containerfile changes and replaces a proxy still
+  running the old one. A rebuild that fails keeps the old image and is tried
+  again an hour later, not before every start. The proxy itself now runs as
+  `nobody`, with no capability but the two it needs to become `nobody`, a
+  read-only filesystem and no way to gain privileges; before, under rootless
+  podman, it ran as the service account. `fleetwright doctor --egress` tries
+  a route out over IPv6 as well as IPv4, and warns when a session has a
   link-local IPv6 address, since reaching the other end of its network over
   it is not tried.
 - **A Codex sign-in that has ended sends you to sign in again**, and the
@@ -328,7 +314,8 @@ when that version is cut.
   before you confirm: an agent's kept sign-ins and approved machines are
   forgotten and cannot be brought back, and a person keeps their own. The
   vault is asked first, and if it refuses nothing is removed. A phone not
-  signed in to GitHub removes nothing and says to sign in under Runners.
+  signed in to GitHub removes nothing and says to sign in under You ›
+  GitHub.
 - **Tasks.** A task is a piece of work with a short brief and one member it
   belongs to. Start it and that member's session opens on the brief, on a
   branch named for the task; when the session stops, what it wrote in
@@ -411,6 +398,55 @@ when that version is cut.
   that member gets the question on their phone, with the numbers; once they
   approve, the same start goes through. Off until an admin turns it on.
 
+- **A Mac can be a permanent machine in your fleet.** After Homebrew and
+  the Command Line Tools, run the command Add a machine shows from an
+  administrator account, not a root shell. It runs sessions without a
+  sandbox, so only its admins start them there, and the app never restarts
+  or upgrades it, though updates from the app work and one that cannot
+  start is put back on its own. Machines need the new release to say any
+  of this.
+- **Add a machine can name the account the machine runs as.** "Account on
+  the machine" is optional, and blank is whoever runs the command, as
+  before. Name an account that already exists there and its sessions run as
+  it instead of as you: the command carries it after `sudo`, and the
+  installer refuses root, an account the machine does not have, and a
+  command whose account differs from the one an installed machine already
+  runs as. Uninstalling finds the account by itself. The fleet and the
+  install both need the new release; a fleet that has not updated says so
+  and shows the code without the command.
+- **A Mac with no Homebrew can have it installed by the command.** Run from
+  an administrator's Terminal, it asks first, then runs Homebrew's own
+  installer as that administrator, never as root. That installer is fetched
+  from one fixed version and checked before it runs; brew itself then comes
+  from Homebrew, as it does from brew.sh. Install the Command Line Tools
+  first.
+- **A setting added to the end of `/etc/fleetwright.env` takes effect.**
+  Whenever the installer added a setting to the file, on Linux and macOS
+  alike, it left the last line without a newline, so the next line added
+  with `>>` or `tee -a` was joined onto it. That setting was never read,
+  and the one it joined was spoiled: in the case found, the recorded path
+  to Claude, so the machine looked for Claude where there is nothing. A
+  machine joining from a VM image adds to its sidecar's file the same way.
+  A box installed or repaired before this keeps the unterminated file
+  until the installer next runs on it, as `--repair` does. A line already
+  joined stays joined, so split it in two by hand.
+- **A machine takes as many sessions as its memory and load allow, not a
+  fixed five.** A machine with memory to spare and little load takes more,
+  and a small one takes what fits. `FLEETWRIGHT_MAX_SESSIONS` is now only a
+  ceiling, 16 when unset, so a machine that sets it to 5 still stops at 5.
+- **A session's archive keeps more, and keeps it while the session works.**
+  Where you have linked an archive repository, a session is saved each time
+  it comes back to its prompt, at most once a minute, with its transcript, a
+  sandboxed session's included, the commit it started from, and a line in an
+  `INDEX.md` once it ends. A long transcript or a large patch is saved in
+  pieces, up to 64 MB and 50 MB, where anything over 6 MB used to be left
+  out. Linking a repository offers Create one from the starter, which opens
+  GitHub's new-repository page already filled in.
+- **A session's port opened from a phone no longer runs anything inside the
+  session.** The machine reaches it from a container of its own, made from the
+  session image and joined only to the session's network, instead of running a
+  program in the session's container. Nothing changes on a phone.
+
 - **End your own runner before its minutes run out.** A GitHub runner's
   page has End it now, on both phones, for the person who started it. It
   asks GitHub to cancel the runner's run with your own GitHub sign-in, and
@@ -423,6 +459,16 @@ when that version is cut.
   so a fresh Mac offered no session at all. The file cache now counts as
   memory a session can have, as it already did on Linux.
 
+- **When an update's repair on a machine stops, the machine's page says
+  why.** Under Software it used to say only that sudo exited 1, and the
+  reason was on the box. It now gives the reason the box's installer gave,
+  for example that the only Node 24 there is one the fleetwright account can
+  replace, and names the command to run only for what it will do then. You
+  can select the sentence and copy it on both phones.
+- **The installer says when an unprivileged container has too few user IDs
+  for the sandbox.** It names the range the sandbox needs and the IDs the
+  container has, and gives the fix for the container's host, where the
+  session image's pull used to fail with nothing but newuidmap's error.
 - **Updates say what apt keeps back, and can upgrade it on your yes.** Apply
   system upgrade leaves a package whose new version adds or removes other
   packages. After Check, a machine's page names any it kept back, and where
@@ -444,6 +490,30 @@ when that version is cut.
   machine whose hostname differs from its fleet name refused with "This box
   is …, not …". Machines need updating first.
 
+- **A Proxmox VE image build that fails says what it stopped at, and keeps
+  what it printed.** The reason names the step and the line of output that
+  says why, where it used to show only *Failed to start cloud-final.service*.
+  The node keeps the console in `/var/log/fleetwright-pve-build.log`, and a
+  machine that ran the setup keeps its last 100 lines under Logs, Machines it
+  made, as *Build stopped*. A failed setup no longer says *Takes a few
+  minutes. You can close this screen.* above its reason, and a node that is
+  not x86-64 is refused before anything is made.
+- **Proxmox VE setup remembers what you chose.** Opening it from a cluster's
+  page, to turn on the firewall or make the edge router or the pool's own
+  machine again, put storage, the bridge and every other option back to
+  defaults. It now keeps your last choices and the node's address. The root
+  password is never kept. A node that lists no storage or bridges says why,
+  in its own words.
+- **A machine that could not reach a pool master over SSH says why.** On
+  Add the reconnect watchdog, Install Xen Orchestra and Proxmox VE through a
+  machine, its line reads "Unreachable:" and then ssh's own words, or that
+  nothing answered in 5 seconds. Machines need updating first; an older one
+  reads "Unreachable".
+- **Each machine signs in to a Xen Orchestra pool as a user of its own.**
+  Every machine approved for a pool used to share one, which could reach the
+  machines any of the others made. Apply on the pool's policy now gives each
+  machine its own, and withdraws the shared one once every machine has its
+  token. Machines need updating first.
 - **The edge router is built with 4 GiB, and a pool's page says when one
   has less.** A router with less crashes. A pool's or cluster's page names a
   short router, and where a rebuild can work from that phone it has one
@@ -485,17 +555,6 @@ when that version is cut.
   `holder-<id>`. One with the old name is renamed in place the next time an
   updated machine runs its pool's setup; the fleet still knows it as
   `holder-<id>`.
-- **Proxmox VE setup remembers what you chose.** Opening it from a cluster's
-  page, to turn on the firewall or make the edge router or the pool's own
-  machine again, put storage, the bridge and every other option back to
-  defaults. It now keeps your last choices and the node's address. The root
-  password is never kept. A node that lists no storage or bridges says why,
-  in its own words.
-- **A machine that could not reach a pool master over SSH says why.** On
-  Add the reconnect watchdog, Install Xen Orchestra and Proxmox VE through a
-  machine, its line reads "Unreachable:" and then ssh's own words, or that
-  nothing answered in 5 seconds. Machines need updating first; an older one
-  reads "Unreachable".
 
 - **`fleet_status` lists the VM images an agent can make a machine from**,
   with the template id `fleet_provision` takes. An agent asked for a
