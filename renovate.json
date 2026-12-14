@@ -94,6 +94,15 @@
       ]
     },
     {
+      "description": "Renovate moves the wrapper's distributionUrl and writes distributionSha256Sum beside it only where its host allows the wrapper task (allowedUnsafeExecutions, a host option renovate.json cannot set), which the hosted app does not: #2087 arrived with 9.9.4's address and 9.9.3's checksum, and the wrapper refused the download.",
+      "matchManagers": [
+        "gradle-wrapper"
+      ],
+      "prBodyNotes": [
+        "**The checksum is pinned on this branch by the Renovate pin workflow**, which runs `node scripts/pin-gradle-wrapper.mjs` and commits what it writes: `distributionSha256Sum` in `apps/android/gradle/wrapper/gradle-wrapper.properties`, from Gradle's own `.sha256` for the distribution Renovate moved to. The Android build is red until that commit is here, because the wrapper refuses a download whose checksum does not match."
+      ]
+    },
+    {
       "description": "BouncyCastle moves classes between bcprov, bcpkix and bcutil from one release to the next, so two of them at different versions hold the same class twice and the Android build stops on checkDebugDuplicateClasses. bcprov 1.86 on its own beside sshj's bcutil 1.84 did exactly that (#1563). They move as one.",
       "groupName": "bouncycastle",
       "matchPackageNames": [
@@ -384,25 +393,6 @@
   "customManagers": [
     {
       "description": [
-        "The nvm release install/prereq.sh fetches. It is a URL in a shell script,",
-        "which no manager knows how to read \u2014 so the version is annotated in place",
-        "and matched here.",
-        "",
-        "It matters more than an ordinary pin: that script runs as root and pipes",
-        "nvm's installer into bash. An unpinned ref would be arbitrary code from a",
-        "moving target, and a pinned one nobody bumps is a known-old one. Renovate",
-        "is what makes 'pinned' and 'current' the same thing."
-      ],
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^install/prereq\\.sh$/"
-      ],
-      "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+NVM_RELEASE=(?<currentValue>\\S+)"
-      ]
-    },
-    {
-      "description": [
         "The Claude Code version the sandbox image bakes in and the fleet hosts",
         "install. It was already annotated in the Containerfile, but nothing read",
         "that comment: the only customManager here is scoped to install/prereq.sh,",
@@ -473,7 +463,8 @@
     },
     {
       "description": [
-        "The Node the deb carries in /usr/lib/fleetwright/node. Shipping a runtime",
+        "The Node the deb carries in /usr/lib/fleetwright/node, and the one install/prereq.sh",
+        "installs into /usr/local for the one-liner: the same version, moved together. Shipping a runtime",
         "is only better than nvm or NodeSource if it moves, and this is what moves",
         "it: a Node security release arrives as a PR like any other dependency,",
         "and vulnerabilityAlerts above means it does not wait out the soak.",
@@ -484,7 +475,8 @@
       ],
       "customType": "regex",
       "managerFilePatterns": [
-        "/^install/deb/node\\.env$/"
+        "/^install/deb/node\\.env$/",
+        "/^install/prereq\\.sh$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+) versioning=(?<versioning>\\S+)\\s+NODE_VERSION=(?<currentValue>\\S+)"

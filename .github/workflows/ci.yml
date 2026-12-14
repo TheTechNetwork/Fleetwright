@@ -271,6 +271,43 @@ jobs:
             echo "--- installer --check exited 0 ---"
           ' | tail -20
 
+      # A ROOT-ONLY BOX, THROUGH THE ONE LINE, as far as CI can take it.
+      #
+      # The first box installed into a second fleet was a fresh Debian 13 LXC
+      # with root and nobody else. The line installed Debian's node 20, refused
+      # it as too old, sent the person to /prereq, which asked which user the
+      # fleet would run as, and would have run the box as root had it got that
+      # far. Now the line makes an account, installs a Node only root can
+      # change, and enrols. This is that box: the release this commit builds,
+      # fetched and checked by bootstrap.sh as the one-liner does, in a
+      # container with no account but root. No systemd and no fleet, so the
+      # units are written and not started, and the pin is spent against an
+      # address that does not resolve. No sandbox, so podman is not pulled in.
+      - name: A root-only box installs itself, as its own account, on a Node root owns
+        run: |
+          RELEASE_VERSION=v-smoke RELEASE_OUT_DIR=/tmp/smoke-dist node tools/build-host-package.mjs > /dev/null
+          docker run --rm -v "$PWD:/src:ro" -v /tmp/smoke-dist:/dist:ro debian:13-slim bash -euo pipefail -c '
+            apt-get update -qq > /dev/null 2>&1
+            apt-get install -y -qq --no-install-recommends curl ca-certificates > /dev/null 2>&1
+            fail() { echo "::error::$1"; cat /tmp/install.log; exit 1; }
+            [ -z "$(awk -F: "\$3 >= 1000 && \$3 < 65534" /etc/passwd)" ] || fail "the image already has an ordinary account"
+            FLEETWRIGHT_COORDINATOR_URL=https://nowhere.invalid FLEETWRIGHT_ENROL_PIN=123456 \
+              FLEETWRIGHT_MANIFEST=file:///dist/manifest.json FLEETWRIGHT_NO_SANDBOX=1 \
+              sh /src/install/bootstrap.sh < /dev/null > /tmp/install.log 2>&1 || fail "the line failed"
+            grep -qx "  ok   made the account fleetwright to run this box as" /tmp/install.log || fail "no account was made"
+            [ "$(id -u fleetwright)" != 0 ] || fail "fleetwright is uid 0"
+            passwd -S fleetwright | grep -q " L " || fail "fleetwright can log in with a password"
+            grep -qx "User=fleetwright" /etc/systemd/system/fleetwright.service || fail "the hub does not run as fleetwright"
+            grep -q "^ExecStart=/usr/local/bin/node " /etc/systemd/system/fleetwright.service || fail "the hub does not run /usr/local/bin/node"
+            want="v$(sed -n "s/^NODE_VERSION=//p" /src/install/deb/node.env)"
+            [ "$(/usr/local/bin/node -v)" = "$want" ] || fail "node is $(/usr/local/bin/node -v), and the deb carries $want"
+            [ "$(stat -c %U "$(readlink -f /usr/local/bin/node)")" = root ] || fail "the node is not root'"'"'s"
+            ! dpkg -s nodejs > /dev/null 2>&1 || fail "Debian'"'"'s nodejs was installed"
+            grep -q "enrolment failed" /tmp/install.log || fail "the pin was not spent"
+            ! grep -q "fleet.thetech.network" /tmp/install.log || fail "the install named the legacy fleet"
+            echo "--- a root-only box: its own account, a root-owned node, the pin spent ---"
+          '
+
       # And the bootstrap is checked as SH, not bash. It is the one file here
       # that strangers execute out of a pipe under whatever /bin/sh is, and a
       # bashism in it fails on their box with "Bad substitution" and nothing

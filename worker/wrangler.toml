@@ -128,10 +128,11 @@ compatibility_flags = ["nodejs_als"]
 #                                 build your own apps. See
 #                                 docs/coordinator-deploy.md.
 #   FLEETWRIGHT_DOCS_URL          /docs. Unset → 404
-#   FLEETWRIGHT_INSTALL_URL       /install. Unset → 404 naming this variable.
-#                                 bootstrap.sh clones the repository it is
-#                                 served from, so pointing this at somebody
-#                                 else's installs THEIR code on your machines
+#   FLEETWRIGHT_INSTALL_URL       /install, and /prereq beside it. Unset → 404
+#                                 naming this variable. bootstrap.sh clones the
+#                                 repository it is served from, so pointing
+#                                 this at somebody else's installs THEIR code
+#                                 on your machines
 #   FLEETWRIGHT_PUSH              unset → notifications are logged, not sent,
 #                                 and the coordinator says so at startup
 #   FLEETWRIGHT_PUSH_RELAY_INVITE  with push on and no credentials of its
