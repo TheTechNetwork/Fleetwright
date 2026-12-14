@@ -51,10 +51,16 @@ preview_urls = false
 #                                     fleets it is the LEGACY fleet's list,
 #                                     kept as that fleet's row
 #                                     (owners:<fleet id>) and rewritten from
-#                                     here when it changes; every other
-#                                     fleet's row is the operator's to write,
-#                                     and a fleet with none mints for nobody
-#                                     (src/fleet/minter/answer.js, fleetOwners)
+#                                     here when it changes. Every other
+#                                     fleet's row is written by the
+#                                     coordinator (POST /owners/add, /remove,
+#                                     /set) once it has checked, on a GitHub
+#                                     sign-in the fleet's admin made just then,
+#                                     that the admin owns the organization; a
+#                                     fleet with none mints for nobody, and a
+#                                     mint stays bounded by the runner's job
+#                                     token and its starter's own access
+#                                     (src/fleet/minter/answer.js, changeOwners)
 #   FLEETWRIGHT_LEGACY_TENANT         which fleet that is: the legacy fleet's
 #                                     name, as the coordinator's config says
 #                                     it. The deploy passes it with --var. Its

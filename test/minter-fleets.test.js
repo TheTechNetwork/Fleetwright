@@ -90,15 +90,24 @@ async function minter(env = {}) {
   const storage = {
     get: async (/** @type {string} */ k) => structuredClone(rows.get(k)),
     put: async (/** @type {string} */ k, /** @type {any} */ v) => void rows.set(k, structuredClone(v)),
+    list: async (/** @type {{ prefix: string }} */ o) => new Map([...rows.entries()].filter(([k]) => k.startsWith(o.prefix)).sort(([a], [b]) => (a < b ? -1 : 1))),
+    delete: async (/** @type {string} */ k) => rows.delete(k),
   };
   const objectFor = () => new ClaudeLogins({ storage }, workerEnv);
   let logins = objectFor();
   workerEnv.LOGINS = { idFromName: () => 'logins', get: () => ({ fetch: (/** @type {string} */ u, /** @type {any} */ i) => logins.fetch(new Request(u, i)) }) };
 
   /** @param {string} path @param {any} body @param {object|null} named */
-  const ask = async (path, body, named) => {
+  const answer = async (path, body, named) => {
     const headers = named ? { [FLEET_HEADER]: JSON.stringify(named) } : {};
-    return /** @type {any} */ (await (await minterWorker.fetch(new Request(`https://minter.internal${path}`, { method: 'POST', headers, body: JSON.stringify(body) }), workerEnv)).json());
+    return minterWorker.fetch(new Request(`https://minter.internal${path}`, { method: 'POST', headers, body: JSON.stringify(body) }), workerEnv);
+  };
+  /** @param {string} path @param {any} body @param {object|null} named */
+  const ask = async (path, body, named) => /** @type {any} */ (await (await answer(path, body, named)).json());
+  /** The answer with its status beside it. @param {string} path @param {any} body @param {object|null} named */
+  const said = async (path, body, named) => {
+    const res = await answer(path, body, named);
+    return { status: res.status, .../** @type {any} */ (await res.json()) };
   };
   /**
    * A runner's ask for acme/app: its job token bound to `bound` (a fleet's
@@ -113,6 +122,7 @@ async function minter(env = {}) {
   };
   return {
     ask,
+    said,
     mint,
     asked,
     rows,
@@ -270,4 +280,77 @@ test('a minter told no tenant domain signs no move', async (t) => {
   const notBefore = Date.parse('2027-01-04T00:00:00Z');
   const r = await m.ask('/relocate', { from: 'https://fleet.thetech.network', to: 'https://bbb.fltwrt.com', notBefore, notAfter: notBefore + 1 }, BBB);
   assert.equal(r.error?.code, 'bad_to');
+});
+
+/** A third fleet, which nobody has named an organization for. */
+const KOJI = { id: 'a1b2c3d4e5f6g7h8i9j0', slug: 'koji', origin: 'https://koji.fltwrt.com' };
+
+test('a fleet of its own mints into the organizations its admins add, for its own runners and nobody else’s (isolation 7)', async (t) => {
+  // The legacy fleet's list is globex here, so acme is only ever yumi's.
+  const m = await minter({ FLEETWRIGHT_GITHUB_MINT_OWNERS: 'globex' });
+  t.after(m.restore);
+  const added = await m.said('/owners/add', { org: 'acme' }, YUMI);
+  assert.deepEqual([added.status, added.ok, added.owners], [200, true, ['acme']], added.text);
+  assert.deepEqual(m.rows.get(`owners:${YUMI.id}`)?.owners, ['acme']);
+
+  /** @type {[string, string|null, object|null, string|null][]} */
+  const cases = [
+    ['a runner of yumi', YUMI.id, YUMI, null],
+    ['a runner of bbb, whose list is the setting', BBB.id, BBB, 'owner_not_allowed'],
+    ['a runner of yumi, relayed naming bbb', YUMI.id, BBB, 'bad_job'],
+    ['a runner of koji, relayed naming yumi for yumi’s list', KOJI.id, YUMI, 'bad_job'],
+    ['a runner of koji, which has no list', KOJI.id, KOJI, 'not_a_minter'],
+  ];
+  for (const [what, bound, named, refused] of cases) {
+    const r = await m.mint(bound, named);
+    if (refused === null) assert.equal(r.ok, true, `${what}: ${r.text}`);
+    else assert.equal(r.error?.code, refused, `${what}: ${r.text}`);
+  }
+  // TAKEN OFF, and yumi's runners are minted into nothing again.
+  const removed = await m.said('/owners/remove', { org: 'ACME' }, YUMI);
+  assert.deepEqual([removed.ok, removed.owners, removed.changed], [true, [], true], removed.text);
+  assert.equal((await m.mint(YUMI.id, YUMI)).error?.code, 'not_a_minter');
+});
+
+test('the legacy fleet’s list is the setting and takes no writes, and a fleet’s own list takes organizations’ names, each once', async (t) => {
+  const m = await minter();
+  t.after(m.restore);
+  assert.equal((await m.mint(BBB.id, BBB)).ok, true);
+  const bbbRow = JSON.stringify(m.rows.get(`owners:${BBB.id}`));
+  // THE LEGACY FLEET, named or as no header: refused, and its row as it was.
+  for (const [path, body, named] of /** @type {Array<[string, any, object|null]>} */ ([
+    ['/owners/add', { org: 'globex' }, BBB],
+    ['/owners/add', { org: 'globex' }, null],
+    ['/owners/remove', { org: 'acme' }, BBB],
+    ['/owners/set', { owners: ['globex'] }, BBB],
+  ])) {
+    const r = await m.said(path, body, named);
+    assert.deepEqual([r.status, r.error?.code], [409, 'legacy_fleet'], `${path} ${named ? 'bbb' : 'no header'}: ${r.text}`);
+  }
+  assert.equal(JSON.stringify(m.rows.get(`owners:${BBB.id}`)), bbbRow);
+  assert.equal((await m.mint(BBB.id, BBB)).ok, true);
+
+  // ONCE EACH, whatever the case it is written in.
+  assert.equal((await m.said('/owners/add', { org: 'Acme' }, YUMI)).changed, true);
+  const again = await m.said('/owners/add', { org: 'acme' }, YUMI);
+  assert.deepEqual([again.ok, again.changed, again.owners], [true, false, ['acme']], again.text);
+  assert.deepEqual([(await m.said('/owners/remove', { org: 'initech' }, YUMI)).changed, m.rows.get(`owners:${YUMI.id}`)?.owners], [false, ['acme']]);
+  const set = await m.said('/owners/set', { owners: ['Globex', 'acme', 'globex'] }, YUMI);
+  assert.deepEqual(set.owners, ['globex', 'acme'], set.text);
+
+  // A NAME GITHUB WOULD NOT GIVE an organization is refused, and nothing changes.
+  for (const org of ['-acme', 'acme-', 'ac--me', 'x'.repeat(40), '', 'acme/app', 42, undefined]) {
+    const r = await m.said('/owners/add', { org }, YUMI);
+    assert.deepEqual([r.status, r.error?.code], [400, 'bad_org'], `${JSON.stringify(org)}: ${r.text}`);
+  }
+  assert.equal((await m.said('/owners/set', { owners: 'acme' }, YUMI)).error?.code, 'bad_org');
+  const many = await m.said('/owners/set', { owners: Array.from({ length: 33 }, (_, i) => `org${i}`) }, YUMI);
+  assert.deepEqual([many.status, many.error?.code], [409, 'too_many']);
+  assert.deepEqual(m.rows.get(`owners:${YUMI.id}`)?.owners, ['globex', 'acme']);
+
+  // FORGOTTEN WITH ITS FLEET, and the legacy fleet's list stays.
+  const gone = await m.said('/fleet/forget', {}, YUMI);
+  assert.deepEqual([gone.status, gone.owners], [200, true], gone.text);
+  assert.equal(m.rows.has(`owners:${YUMI.id}`), false);
+  assert.equal(JSON.stringify(m.rows.get(`owners:${BBB.id}`)), bbbRow);
 });

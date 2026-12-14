@@ -596,8 +596,14 @@ const SIGN_MAIN = String.raw`
     var from = email || device.email;
     var reply = await S.newSealKey();
     var payload = { v: 1, github: token, email: from, op: op, at: Date.now(), reply: reply.publicKey };
-    Object.keys(extra || {}).forEach(function (k) { if (k !== 'for') payload[k] = extra[k]; });
+    Object.keys(extra || {}).forEach(function (k) { if (k !== 'for' && k !== 'fleet') payload[k] = extra[k]; });
     if (whose) payload['for'] = whose;
+    // WHICH FLEET IT WAS MADE FOR, inside the seal, so the vault takes a
+    // change to the organization only from the fleet it was made in
+    // (vault.js, fleetSealProblem). None where /me names none: a fleet that
+    // is the only one, whose organization takes requests that name none.
+    var fleet = await fleetOf();
+    if (fleet) payload.fleet = fleet;
     var r = await relay('POST', '/api/vault', { sealed: await S.seal(await minterKey(), S.VAULT_REQUEST_AAD, payload) });
     var b = r.body || {};
     if (!b.ok) {
