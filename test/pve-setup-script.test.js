@@ -312,7 +312,13 @@ test('the image build becomes a template only once its console said off; a halt 
   // A console that said nothing at all is said as that, never as a guess.
   const halted = buildImage([]);
   assert.equal(halted.code, 1, halted.out);
-  assert.match(halted.out, new RegExp(`^fleetwright-error: VM 9100 powered off before it said the install was done\\. Its console did not say why\\. It was not made the template; the pool keeps the image it had\\. VM 9100 is kept, stopped, as fleetwright-debian-13-build-stopped-before-done; running this again removes it and builds afresh\\. Its console is kept on the node in ${halted.keptAt.replace(/[.]/g, '\\.')}\\.$`, 'm'));
+  // The error line whole, compared as text: the kept path is a temporary
+  // directory's, and a path made into a pattern is a pattern of whatever
+  // characters it happens to hold.
+  assert.deepEqual(halted.out.split('\n').filter((l) => l.startsWith('fleetwright-error: ')), [
+    'fleetwright-error: VM 9100 powered off before it said the install was done. Its console did not say why. It was not made the template; the pool keeps the image it had. ' +
+      `VM 9100 is kept, stopped, as fleetwright-debian-13-build-stopped-before-done; running this again removes it and builds afresh. Its console is kept on the node in ${halted.keptAt}.`,
+  ]);
   assert.doesNotMatch(halted.qm, /^template /m, 'a halt without the word became the template');
   assert.doesNotMatch(halted.qm, /^destroy 9100/m, 'the VM is kept for looking at, not removed');
   assert.match(halted.qm, /^set 9100 --name fleetwright-debian-13-build-stopped-before-done$/m);

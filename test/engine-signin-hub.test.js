@@ -227,18 +227,55 @@ test('an attempt nobody approves expires on this box’s own clock, one the engi
 // THE BOX'S OWN TIMER, with nobody asking. An ask ends a code that is over
 // by the clock (#overdue, above and in the test of a suspended machine), so
 // this one asks nothing until the end and watches what the box reports,
-// which ends nothing. Nor is the start's answer waited for or looked at: on a
-// loaded machine the timer can come before the runner has given a code, and
-// that start is then never answered. Slower is only later; no order of
-// events here is a different ending.
-test('an attempt nobody approves or asks about is ended as expired by this box’s own timer', async (t) => {
-  const b = box(t, {}, { capMs: 300, graceMs: 100 });
-  void b.ask('start');
-  await until(() => b.signins.report()?.[0]?.state === 'expired', 'the attempt ended as expired with nobody asking', 60_000);
+// which ends nothing.
+//
+// ITS TIMERS AND ITS CLOCK ARE THE TEST'S until the code is out. On the real
+// clock a life short enough to wait out could end before the runner gave its
+// code, which is no code, not a code that ran out (the test after this one),
+// or be over by the clock when the code came in (#overdue, as the start is
+// answered). Under load this test was then about another ending. Held,
+// nothing can run out first; the code comes in on its own, and the life is
+// then run out by hand, on the timer alone. Bounded, and the real timers
+// given back first thing after it however it ends: the teardown's stop
+// waits on one, and held it would wait for ever.
+test('an attempt nobody approves or asks about is ended as expired by this box’s own timer', { timeout: 60_000 }, async (t) => {
+  t.after(() => t.mock.timers.reset());
+  const clock = Date.now();
+  const b = box(t, {}, { now: () => clock, capMs: 300, graceMs: 100 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.equal((await b.ask('start')).state, 'waiting', 'the code came out');
+  t.mock.timers.tick(300 + 100);
+  assert.equal(b.signins.report()?.[0]?.state, 'expired', 'the attempt ended as expired with nobody asking');
+  t.mock.timers.reset();
   await until(() => !b.running('fw-signin-codex-debbie'), 'the expired attempt’s container ended', 60_000);
   const expired = await b.ask('status');
   assert.deepEqual([expired.state, expired.signedIn], ['expired', null]);
   assert.equal(expired.text, 'The code ran out before anybody approved it, so Codex was not signed in for debbie on ops-box. Start again for a new code.');
+});
+
+// A LIFE THAT RUNS OUT BEFORE ANY CODE is the want of a code, and its start
+// is answered as that. The box's timer ended every attempt as expired: one
+// whose runner had given no code yet was written down as a code that had run
+// out, which there never was, and its start was answered by nothing at all.
+// The engine here never answers, so nothing but that timer ends it (the
+// runner's own wait, and the box's for a code, are far longer). The box's
+// clock stands still, so the time it reports is that ending's own.
+test('an attempt whose life runs out before its runner gives a code is refused as no code, and its start is answered', async (t) => {
+  const clock = Date.now();
+  const b = box(t, {}, { now: () => clock, capMs: 1500, graceMs: 500 });
+  b.set('codex-silent');
+  /** @type {NodeJS.Timeout|undefined} */
+  let bound;
+  const unanswered = new Promise((resolve) => { bound = setTimeout(() => resolve(null), 20_000); });
+  const r = /** @type {any} */ (await Promise.race([b.ask('start'), unanswered]));
+  clearTimeout(bound);
+  assert.ok(r, 'the start was never answered');
+  assert.deepEqual([r.ok, r.error?.code, r.state, r.url, r.code], [false, 'no_code', 'failed', undefined, undefined]);
+  assert.equal(r.text, 'Codex was not signed in for debbie on ops-box: it gave no sign-in code within 2 seconds. Nothing is waiting; start again.');
+  // Reported as what happened, when it happened: no code ran out, because none was given.
+  assert.deepEqual(b.signins.report(), [{ member: 'debbie', engine: 'codex', state: 'failed', at: clock, since: null }]);
+  assert.equal((await b.ask('status')).state, 'failed');
+  await until(() => !b.running('fw-signin-codex-debbie'), 'the container of an attempt with no code, ended');
 });
 
 test('an account with device code turned off is refused as that at the start, in Codex’s words, with nothing left waiting', async (t) => {

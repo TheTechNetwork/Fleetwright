@@ -754,6 +754,72 @@ What it usually says, and what it means:
 | a name, and the fleet answers `000` | the name resolves and nothing gets there: a firewall, the router's threat rules, or no way out |
 | the fleet answers `200` and the sidecar says it was refused | the ticket: spent, or older than 15 minutes |
 
+## A box in an LXC container
+
+A Fleetwright box can be a Proxmox LXC container rather than a VM. Everything
+but the sandbox works in one as it is. Sandboxed sessions run under rootless
+podman, and an unprivileged container is a user namespace too small for it,
+so they need two changes on the Proxmox host first.
+
+**Why.** Proxmox gives an unprivileged container 65536 IDs: inside it,
+`/proc/self/uid_map` reads `0 100000 65536`, so IDs 0-65535 exist and no
+others do. Rootless podman maps a container's users onto the service user's
+subordinate IDs, which Debian's `useradd` puts at `fleetwright:100000:65536`
+in `/etc/subuid` and `/etc/subgid`: IDs 100000-165535, none of which the
+container has. The pull, and then the build, fail with
+`cannot set up namespace using "/usr/bin/newuidmap": exit status 1`.
+
+**What the installer says.** It reads the two maps before it trusts the
+range, and on a container like this it prints, instead of "ok subuid/subgid
+range allocated":
+
+```
+  warn fleetwright has a subordinate uid range 100000-165535, and this box has only uids 0-65535 — rootless podman cannot map it, so the sandbox will not start
+  warn   This box runs inside a user namespace too small for rootless podman. An unprivileged
+  warn   LXC container is the usual reason, and the fix is on its Proxmox host:
+  warn     pct set <id> --features nesting=1,keyctl=1
+  warn     root:100000:165536 in the host's /etc/subuid and /etc/subgid
+  warn     lxc.idmap: u 0 100000 165536  and  lxc.idmap: g 0 100000 165536  in /etc/pve/lxc/<id>.conf
+  warn   then restart the container and run this again. See docs/proxmox.md, "A box in an LXC container".
+```
+
+and does not try the pull or the build, which could only fail the same way.
+Where the service user has no range yet it does not write one the container
+cannot use; it says the same thing and leaves `/etc/subuid` alone. The numbers
+in the fix are worked out from the box: the base is where the container's ID 0
+already sits on the host, and the count is the end of the range it has to hold.
+
+**The fix, on the Proxmox host,** with the container's ID for `<id>`:
+
+1. `pct set <id> --features nesting=1,keyctl=1`. Nesting lets podman make
+   the namespaces and mounts a container needs inside this one.
+2. In the host's `/etc/subuid` and `/etc/subgid`, give root a range that
+   holds the larger map: `root:100000:165536`.
+3. In `/etc/pve/lxc/<id>.conf`, the larger map itself:
+
+   ```
+   lxc.idmap: u 0 100000 165536
+   lxc.idmap: g 0 100000 165536
+   ```
+
+4. Restart the container, then run the installer again inside it
+   (`sudo fleetwright-migrate`, or the install line with `--repair`).
+
+Keeping the base at 100000 keeps every file in the container owned by the
+same IDs it was owned by before, so nothing has to be chowned. Inside, the map
+then reads `0 100000 165536`, IDs 0-165535 exist, and the service user's
+100000-165535 is inside them.
+
+**Why the installer does not pick a smaller range itself.** One that fits in
+65536 IDs has to share them with the container's own accounts, root's and the
+sidecar's among them, and an ID a session can be is an ID it can act as on the
+box. Even every free ID is too few: sessions run with `--userns=nomap`, so a
+session's uid N is the service user's (N+1)th subordinate ID, and the session
+image is Debian, whose `nobody` is 65534. That is 65535 IDs that belong to
+nobody else, which a namespace of 65536 cannot have once its own root has one.
+A range that pulled the image and failed the first time something ran as
+`nobody` would be worse than the warning.
+
 ## Not built
 
 - The direct path's steps on the Lock Screen and in Android's ongoing
