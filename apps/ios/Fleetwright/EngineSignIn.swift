@@ -304,7 +304,7 @@ enum EngineSigninWords {
         case "not_signed_in": return "Signing an engine in needs you signed in to this fleet. Sign in again under You."
         case "no_member": return "The vault does not hold this member yet. File it from Organization, under Custody, then try again."
         case "member_unchecked": return "\(box) has no list from the vault of who may act for a member, so it signs no engine in. Try again in a few minutes."
-        case "signature_required": return "\(box) takes this only when this phone signed it, and this phone’s key is not listed yet. Sign in to GitHub under Runners, then try again."
+        case "signature_required": return "\(box) takes this only when this phone signed it, and this phone’s key is not listed yet. Signing in to GitHub under You › GitHub lists it, and if this phone is signed in already, List this phone’s key there asks again and says why when it cannot. Then try again."
         case "host_outdated", "hub_outdated", "unknown_verb": return "\(box) is too old to sign an engine in. Update fleetwright on \(box)."
         case "no_engine": return "\(box) does not run \(engine). Sign it in on a machine that does."
         case "host_unavailable": return "\(box) is not connected, or does not act for you. Try again when it is back, or use another machine."
