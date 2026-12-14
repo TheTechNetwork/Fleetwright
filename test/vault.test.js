@@ -536,8 +536,14 @@ test('a sign-in recorded before G11 was closed is no device’s, nor is its rene
   // The record as it was written before the epoch: the same, unmarked.
   const { v: _epoch, ...before } = m.rows.get('signin:42');
   m.rows.set('signin:42', before);
-  assert.equal((await m.phone({ op: 'list' }, { github: phoneToken })).error?.code, 'not_a_device');
-  assert.equal((await m.deposit(phoneToken, `sk-ant-oat01-${'m'.repeat(40)}`)).error?.code, 'not_a_device');
+  const refused = await m.phone({ op: 'list' }, { github: phoneToken });
+  assert.equal(refused.error?.code, 'not_a_device');
+  const deposit = await m.deposit(phoneToken, `sk-ant-oat01-${'m'.repeat(40)}`);
+  assert.equal(deposit.error?.code, 'not_a_device');
+  // SAYING WHAT TO DO, AND WHERE. Both phones show this sentence under
+  // You › GitHub when listing their key is refused, so it names the place
+  // the sign-out is: it said "under Runners", a heading that is gone.
+  for (const r of [refused, deposit]) assert.match(r.text, /sign out of GitHub under You › GitHub on this phone and sign in again\.$/);
   // Renewing its refresh token still renews, into no device's token.
   assert.equal((await m.phone({ op: 'list' }, { github: await m.renew(PHONE_REFRESH) })).error?.code, 'not_a_device');
 

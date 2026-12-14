@@ -233,7 +233,7 @@ export async function answerDeposit(ask, config) {
   if (!CLI_TOKEN_RE.test(github) && !(await deviceSignedIn(await config.signIns?.(who.userId), github, now()))) {
     return refuse(
       'not_a_device',
-      'That GitHub token is not one a phone signed in for through the fleet, so it changes no Claude login. If this phone signed in to GitHub before the fleet checked for that, sign out of GitHub under Runners from this phone and sign in again.',
+      'That GitHub token is not one a phone signed in for through the fleet, so it changes no Claude login. If this phone signed in to GitHub before the fleet checked for that, sign out of GitHub under You › GitHub on this phone and sign in again.',
     );
   }
 
