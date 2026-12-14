@@ -15,7 +15,7 @@
 //   fleetwright <command...>     any chat command, e.g. `fleetwright list`
 
 import { spawnSync } from 'node:child_process';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, defaultWorkdir } from '../src/config.js';
 import { loadEnvFile } from '../src/core/env-file.js';
 import { Registry } from '../src/core/registry.js';
 import { titleFromTranscript } from '../src/core/titles.js';
@@ -104,11 +104,20 @@ if (owner !== null) {
   // root podman beside it would measure a box nobody's sessions are on.
   if (!['doctor', 'grant', 'help', '--help', '-h'].includes(sub) || (sub === 'doctor' && argv.includes('--egress'))) asOwner(owner);
   const theirs = cfg;
+  // THEIR WORKDIR IS UNDER THEIR HOME, NOT ROOT'S. Read from their file, it
+  // is right only when the file names one; otherwise loadConfig put it under
+  // this process's home, and root's doctor on a real box printed
+  // `workdir /root/fleetwright-runs` about a service whose sessions run in
+  // /home/fleet/fleetwright-runs. systemd gives the service its account's
+  // home, so that account's home is where the default lands.
+  const named = Boolean(process.env.FLEETWRIGHT_WORKDIR);
+  const theirHome = named ? null : homeOf(owner);
   // Also puts root's environment back as process.env, for every child below.
   const roots = loadConfig({ ...givenEnv });
   cfg = Object.freeze({
     ...roots,
     ...Object.fromEntries(FROM_THEIR_FILE.map((k) => [k, /** @type {any} */ (theirs)[k]])),
+    ...(theirHome ? { workdir: defaultWorkdir(theirHome) } : {}),
     runUser: owner,
   });
 }
@@ -213,8 +222,34 @@ async function command(line) {
     );
     process.exit(1);
   });
-  console.log(res.text);
+  console.log(inShellWords(res.text, res.buttons));
   process.exit(res.ok === false ? 1 : 0);
+}
+
+/**
+ * A reply written for chat, in the words somebody at this shell would type.
+ *
+ * The hub writes one reply for every surface, and names what to do next as a
+ * chat command beside a button that runs it: "/update --restart", and a
+ * Restart to apply. This prints the text and has no buttons, so the root who
+ * ran `fleetwright update` on a real box read "restart to apply it" and had no
+ * command at all. A command the reply OFFERS (it is a button's) is the one
+ * the person can run, so where the text names it, it is said the way this CLI
+ * takes it: `fleetwright update --restart`. Only those, and only as a whole
+ * word: a path such as /opt/fleetwright/update is not a command.
+ *
+ * @param {unknown} text
+ * @param {unknown} buttons
+ */
+function inShellWords(text, buttons) {
+  let out = String(text ?? '');
+  for (const b of Array.isArray(buttons) ? buttons : []) {
+    const cmd = typeof b?.command === 'string' ? b.command.trim() : '';
+    if (!/^\/[a-z]/.test(cmd)) continue;
+    const escaped = cmd.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`(?<![\\w/.-])${escaped}(?![\\w-])`, 'g'), () => `fleetwright ${cmd.slice(1)}`);
+  }
+  return out;
 }
 
 /**
@@ -471,10 +506,21 @@ async function doctor({ repair = false } = {}) {
   // is also the one remedy that is genuinely a decision: a box mid-session has
   // a reason to wait.
   if (cfg.releaseManifest || cfg.releaseSource === 'apt') {
-    const rel = await checkRelease(cfg);
+    // AGAINST THE HUB'S TREE, the one the layout lines above describe. As root
+    // cfg.installDir is root's own copy of a release, which only the release's
+    // installer moves: on a real box root's doctor said "an update is
+    // waiting: main-1507" straight after the hub had installed main-1507,
+    // and kept saying it until a restart's heal refreshed root's copy, while
+    // the service user's doctor, asked the same minute, said nothing waited.
+    const rel = await checkRelease({ ...cfg, installDir });
     if (rel.available) {
       console.log(`note  an update is waiting: ${rel.available}`);
-      console.log(cfg.releaseSource === 'apt' ? '      to take it:  apt upgrade' : '      to take it:  fleetwright update');
+      // --restart, because without it the release lands and nothing runs it:
+      // the hub, the sidecar and what root owns move only on the restart, and
+      // the command that does all three is this one (docs/deployment.md,
+      // Updating). Plain `fleetwright update` is the half that left a box
+      // telling its person to run it again.
+      console.log(cfg.releaseSource === 'apt' ? '      to take it:  apt upgrade' : '      to take it:  fleetwright update --restart');
       console.log('      not applied by --repair, on purpose — this changes what the box runs');
     } else if (rel.configured === false) {
       ok('this box knows where its releases come from', false, rel.message);
@@ -630,6 +676,38 @@ function foreignOwner(file) {
   } catch { /* no unit: a box run by hand */ }
   const r = spawnSync('id', ['-nu', String(uid)], { encoding: 'utf8', env: givenEnv });
   return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : `#${uid}`;
+}
+
+/**
+ * The home directory the account database gives `who` (a name, or `#<uid>`
+ * when only the uid is known), or null when it cannot be told. /etc/passwd
+ * first, which needs no program; then getent, for an account from a
+ * directory service; then dscl, which is where a Mac keeps it.
+ *
+ * @param {string} who
+ * @returns {string|null}
+ */
+function homeOf(who) {
+  const name = who.startsWith('#') ? who.slice(1) : who;
+  const field = (/** @type {string} */ line) => {
+    const f = line.split(':');
+    return (f[0] === name || (who.startsWith('#') && f[2] === name)) && f[5]?.startsWith('/') ? f[5] : null;
+  };
+  try {
+    for (const line of readFileSync('/etc/passwd', 'utf8').split('\n')) {
+      const home = field(line);
+      if (home) return home;
+    }
+  } catch { /* no file: ask the system */ }
+  const ent = spawnSync('getent', ['passwd', name], { encoding: 'utf8', env: givenEnv });
+  const viaEnt = ent.status === 0 ? field((ent.stdout || '').split('\n')[0]) : null;
+  if (viaEnt) return viaEnt;
+  if (process.platform === 'darwin' && !who.startsWith('#')) {
+    const ds = spawnSync('/usr/bin/dscl', ['.', '-read', `/Users/${name}`, 'NFSHomeDirectory'], { encoding: 'utf8', env: givenEnv });
+    const home = /NFSHomeDirectory:\s*(\/\S*)/.exec(ds.stdout || '')?.[1];
+    if (ds.status === 0 && home) return home;
+  }
+  return null;
 }
 
 /**

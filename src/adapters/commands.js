@@ -121,6 +121,7 @@
  *   `/upgrade --held` refused because it changed, so a phone can ask again
  */
 
+import { existsSync } from 'node:fs';
 import { DEFAULT_ENGINE, ENGINES, API_PROVIDERS, decodeEngines, enginesWords } from '../fleet/protocol/engines.js';
 import { engineReport, writeOffLists, spawnEnginesSetting, writeSpawnEngines } from '../core/engine-box.js';
 import { roomOf } from '../core/capacity.js';
@@ -129,7 +130,7 @@ import { seal, SEAL_KEY_RE, SETUP_TOKEN_AAD } from '../fleet/seal.js';
 import { Connections, catalogue, isProvider, verifyToken, PROVIDERS } from '../core/connectors.js';
 import { readCredentialState, describeCredential } from '../core/claude-credential.js';
 import { pickCredentialSource, sandboxImageStatus } from '../core/podman.js';
-import { runUpdate, updateStatus, updateAvailable, canSelfRestart, restartSelf, refreshSandboxImageStep } from '../core/update.js';
+import { runUpdate, updateStatus, updateAvailable, canSelfRestart, restartSelf, refreshSandboxImageStep, notRunningYet } from '../core/update.js';
 import { applyRelease, currentVersion, versionDrift } from '../core/release-apply.js';
 import { armConfirmation, revertClaim } from '../core/update-confirm.js';
 import { PROTOCOL_VERSION, LINK_ROLES, REPO_RE, RUNNER_HOST_RE, HELD_PLAN_RE, runnerImageProblem } from '../fleet/protocol/intents.js';
@@ -141,7 +142,7 @@ import { readLabels, addLabel, removeLabel, describeLabels } from '../core/label
 import { autoLabels } from '../fleet/host/auto-labels.js';
 import { manifestUrlFor } from '../core/release.js';
 import { checkRelease } from '../core/release-check.js';
-import { migrationReply, migrationState, healAfterRelease, helperState, describeHelper } from '../core/migrate.js';
+import { migrationReply, migrationState, healAfterRelease, helperState, describeHelper, MIGRATE_BIN } from '../core/migrate.js';
 import { recordUpdateOutcome, readUpdateOutcome, describeUnfinished } from '../core/update-outcome.js';
 import { log } from '../log.js';
 import { Accounts, normaliseEmail, emailFromActor, rowForActor, HOST_ROW, operatorAccount } from '../core/accounts.js';
@@ -2553,14 +2554,22 @@ export const COMMANDS = {
         // The same two-step as the git path: the code lands, then somebody
         // decides when to restart. A release that restarted the box the moment
         // it downloaded would apply itself while sessions were mid-answer.
-        const applied = r.ok && r.changed && (flags.has('restart') || flags.has('apply'));
+        //
+        // LANDED covers a release an earlier /update put on disk and nothing
+        // restarted onto (applyRelease's `on-disk`): the restart that follows
+        // is the same apply, trial and heal included, and not the bare
+        // restart of a box already current below it.
+        const landed = r.ok && (r.changed || r.reason === 'on-disk');
+        const applied = landed && (flags.has('restart') || flags.has('apply'));
         if (applied) {
           // PUT IT ON TRIAL before restarting onto it. The box now has this long
           // to reach its coordinator or it puts `before` back on its own — the
           // answer to "updating would disconnect it, and it could not tell you
           // afterwards": it does not need to tell you, it reverts. A no-op when
           // commit-confirm is off or there is nothing to fall back to.
-          const trial = armConfirmation(ctx.cfg, { from: before, to: r.version ?? '' });
+          // For a release already on disk, `current` already names it, so the
+          // one to fall back to is the one this process runs.
+          const trial = armConfirmation(ctx.cfg, { from: r.reason === 'on-disk' ? (r.was ?? before) : before, to: r.version ?? '' });
           // SAID ONLY WHERE THE WATCHDOG IS. Arming writes a record; what
           // reverts is install/fleetwright-confirm on its clock, and a box
           // without it (a Mac before it had one, an install that could not
@@ -2593,10 +2602,15 @@ export const COMMANDS = {
         // box, and a pull is a change.
         const image = flags.has('check') ? null : await refreshSandboxImageStep(ctx.cfg);
         const imageNote = noteImage(ctx.cfg, image);
+        // WHAT TO RUN, AND WHAT IT MOVES, said where it is true: the helper
+        // that runs the release's installer is what refreshes root's half.
+        const pending = landed
+          ? `\n\n${notRunningYet({ was: r.was ?? null, refreshesRoot: existsSync(MIGRATE_BIN) })}`
+          : '';
         return {
           ok: r.ok,
-          text: `${r.message}${imageNote}`,
-          buttons: r.ok && r.changed && canSelfRestart() ? [{ label: 'Restart to apply', command: '/update --restart' }] : undefined,
+          text: `${r.message}${pending}${imageNote}`,
+          buttons: landed && canSelfRestart() ? [{ label: 'Restart to apply', command: '/update --restart' }] : undefined,
         };
       }
 

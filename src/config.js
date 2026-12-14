@@ -218,6 +218,18 @@ function list(name) {
     .filter(Boolean);
 }
 
+/**
+ * Where sessions start when nothing names a directory: in the home of whoever
+ * runs the service. A function of the home rather than of this process,
+ * because root's `fleetwright doctor` reports the SERVICE's directory, and
+ * root's home is not where the service user's sessions run (bin/fleetwright).
+ *
+ * @param {string} home
+ */
+export function defaultWorkdir(home) {
+  return path.resolve(preferExisting(path.join(home, 'fleetwright-runs'), path.join(home, 'agent-runs')));
+}
+
 export function loadConfig(env = process.env) {
   // Settings written before the rename (AGENT_HUB_*) read as FLEETWRIGHT_*.
   adoptLegacyEnv(env);
@@ -308,7 +320,7 @@ export function loadConfig(env = process.env) {
     // Sessions start here. It MUST be a trusted folder in ~/.claude.json or
     // claude blocks on the interactive "trust this folder?" prompt forever;
     // core/trust.js guarantees that at startup.
-    workdir: path.resolve(str('FLEETWRIGHT_WORKDIR', preferExisting(path.join(home, 'fleetwright-runs'), path.join(home, 'agent-runs')))),
+    workdir: path.resolve(str('FLEETWRIGHT_WORKDIR', defaultWorkdir(home))),
     // Resolved to an absolute path so sessions do not depend on how a login
     // shell happens to build PATH — see core/which.js for the specific trap
     // this avoids on a stock Debian box.

@@ -56,9 +56,45 @@ test('a newer release is fetched, verified, unpacked and pointed at', async () =
   assert.equal(r.changed, true);
   assert.equal(path.basename(readlinkSync(box.current)), 'new-2');
   assert.equal(installedVersion(box.current), 'new-2');
-  // It says the running process is still the old one. A message that implied
-  // otherwise would be the "Restart to apply" bug in a new place.
-  assert.match(r.message, /still the old one/);
+  // What it did, and what was there before. What to do next is the caller's
+  // to say (update.js, notRunningYet), because it depends on who asked.
+  assert.equal(r.message, 'Installed new-2 (was old-1).');
+  assert.equal(r.was, 'old-1');
+  rmSync(box.base, { recursive: true, force: true });
+});
+
+test('a release already on disk that this process does not run is not fetched again', async () => {
+  // THE HUB ASKS FROM THE TREE IT LOADED. Its install dir resolves through
+  // `current` to releases/<the one it started on>, so after an /update that
+  // did not restart, the next /update compared the manifest with that, and
+  // downloaded, unpacked and swapped the same release again: a real box said
+  // "Installed main-1507 (was v0.4.16)" three times running, and rmSync'd the
+  // release directory each time.
+  const box = makeBox('old-1');
+  const running = path.join(box.base, 'releases', 'old-1');
+  const rel = makeRelease('new-2');
+  const manifest = { version: 'new-2', file: 'r.tar.gz', sha256: rel.sha256, protocol: 2 };
+  let downloads = 0;
+  const counting = async (/** @type {string} */ url) => {
+    if (!String(url).endsWith('manifest.json')) downloads++;
+    return serve(rel, manifest)(url);
+  };
+  const first = await applyRelease({ installDir: running, manifestUrl: URL_, protocol: 2, fetch: counting });
+  assert.equal(first.changed, true);
+  // Something only the first unpack laid down, which a second unpack removes.
+  const landed = path.join(box.base, 'releases', 'new-2', 'landed-once');
+  writeFileSync(landed, '');
+
+  const again = await applyRelease({ installDir: running, manifestUrl: URL_, protocol: 2, fetch: counting });
+  assert.equal(downloads, 1, 'the same release was downloaded twice');
+  assert.equal(existsSync(landed), true, 'the release on disk was unpacked over');
+  assert.equal(again.ok, true);
+  assert.equal(again.changed, false);
+  assert.equal(again.reason, 'on-disk');
+  assert.equal(again.version, 'new-2');
+  assert.equal(again.was, 'old-1');
+  assert.equal(again.message, 'new-2 is already on disk, and this process still runs old-1.');
+  assert.equal(path.basename(readlinkSync(box.current)), 'new-2');
   rmSync(box.base, { recursive: true, force: true });
 });
 

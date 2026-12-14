@@ -470,15 +470,31 @@ test('without systemd it says so instead of exiting into nothing', async (t) => 
   assert.match(r.message, /cannot restart itself/);
 });
 
-test('an update without --restart says the running process is still the old one', async (t) => {
-  const { cfg, pushUpstream } = deployment(t);
-  pushUpstream('a change');
+test('an update without --restart says nothing runs the new code yet, and what does', async (t) => {
+  // "Restart to apply it" named no service and no command, and somebody at a
+  // shell had nothing to type. Under a supervisor the reply names the verb
+  // that restarts (bin/fleetwright spells it `fleetwright update --restart`);
+  // without one, that it cannot.
+  const previous = process.env.INVOCATION_ID;
+  t.after(() => {
+    if (previous === undefined) delete process.env.INVOCATION_ID;
+    else process.env.INVOCATION_ID = previous;
+  });
+  for (const [supervised, says] of /** @type {const} */ ([
+    [true, /nothing runs it yet: this box runs the code it started with until \/update --restart, which restarts the services onto it\. Sessions are left running\./],
+    [false, /nothing runs it yet: .* until the service restarts\. It is not under systemd or launchd, so restart it however you started it\./],
+  ])) {
+    if (supervised) process.env.INVOCATION_ID = 'test';
+    else delete process.env.INVOCATION_ID;
+    const { cfg, pushUpstream } = deployment(t);
+    pushUpstream('a change');
 
-  const r = await runUpdate(cfg);
+    const r = await runUpdate(cfg);
 
-  assert.equal(r.changed, true);
-  assert.equal(r.restarting, false);
-  assert.match(r.message, /still the old one|Restart the service/);
+    assert.equal(r.changed, true);
+    assert.equal(r.restarting, false);
+    assert.match(r.message, says);
+  }
 });
 
 // --- dependencies -----------------------------------------------------------
