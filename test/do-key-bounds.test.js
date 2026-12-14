@@ -130,8 +130,14 @@ const BOUNDED = {
   recoveryAdmin: 'src/fleet/coordinator/operator.js',
   // The number the operator's last action was given. One integer; the rows
   // it numbers are one key each under `opaudit:`, MAX_OPAUDIT_ROWS of them,
-  // none older than OPAUDIT_RETENTION_MS.
+  // or under `opauditk:` for a change the operator made that took effect,
+  // MAX_OPAUDIT_KEPT of them, or `opauditg:` for a grant, a revoke or an
+  // expiry, MAX_OPAUDIT_ADMIN of them, and none older than OPAUDIT_RETENTION_MS.
   opauditSeq: 'src/fleet/coordinator/operator.js',
+  // How many `opauditk:` rows there are: one integer, the count that caps them.
+  opauditKeptN: 'src/fleet/coordinator/operator.js',
+  // How many `opauditg:` rows there are: one integer, the count that caps them.
+  opauditAdminN: 'src/fleet/coordinator/operator.js',
   // This coordinator as a push relay sender: one row of fixed fields, a key,
   // an id and a challenge, and the last refusal's text cut to MAX_ERROR_TEXT.
   pushRelay: 'src/fleet/relay/registrar.js',
@@ -145,6 +151,12 @@ const BOUNDED = {
   // The organizations a fleet mints into: at most MAX_MIRRORED_ORGS names,
   // as the minter keeps at most that many (mint-owners.js).
   mintOwners: 'src/fleet/coordinator/mint-owners.js',
+  // Operator access while it is on: one grant of fixed fields, its
+  // signature and a public key (operator.js, operator-grant.js).
+  operatorGrant: 'src/fleet/coordinator/operator.js',
+  // The nonces of grants already used, each until its grant would have
+  // ended, MAX_GRANT_NONCES of them.
+  grantNonces: 'src/fleet/coordinator/operator.js',
 };
 
 /** Every `storage.put('name', …)` in the Durable Object. */

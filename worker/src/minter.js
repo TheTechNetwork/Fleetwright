@@ -37,6 +37,8 @@
 //                         check the intents it is sent against; the answer is
 //                         signed with this Worker's signing key
 //                         (docs/signed-intents.md)
+//   POST /vault/key-held  whether a signing key is one a person listed, for
+//                         the coordinator checking an operator grant
 //   POST /relocate        a move of the fleet the coordinator names to that
 //                         fleet's own address under FLEETWRIGHT_TENANT_DOMAIN,
 //                         signed with the same key, which every box pinned
@@ -101,7 +103,7 @@ import { ORG_ADMINS_ROW, ORG_MEMBER_PREFIX, orgAdminsRow } from '../../src/fleet
 import { answerDeposit, answerLogin, depositKeyAnswer } from '../../src/fleet/minter/claude.js';
 import { answerGithubToken, SIGNIN_PREFIX } from '../../src/fleet/minter/github.js';
 import { answerOrgProof, ORG_TEXT } from '../../src/fleet/minter/org-proof.js';
-import { answerVaultDevice, answerVaultBox, answerVaultKeys, answerClaudeFresh, answerClaudeCheck, forgetFleetTree } from '../../src/fleet/minter/vault.js';
+import { answerVaultDevice, answerVaultBox, answerVaultKeys, answerKeyHeld, answerClaudeFresh, answerClaudeCheck, forgetFleetTree } from '../../src/fleet/minter/vault.js';
 import { generateKeyPair, sign } from '../../src/fleet/crypto.js';
 import { moveFields, moveInput, MOVE_ORIGIN_RE, MOVE_WINDOW_MAX_MS } from '../../src/fleet/protocol/relocate.js';
 import { forgetInput } from '../../src/fleet/protocol/forget-fleet.js';
@@ -116,7 +118,7 @@ import { FLEET_HEADER, readFleetHeader } from '../../src/fleet/coordinator/tenan
 const MAX_BODY = 16 * 1024;
 
 /** Everything this Worker answers. */
-const ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/github/token', '/claude/key', '/claude/deposit', '/claude/login', '/claude/check', '/vault/device', '/vault/box', '/vault/keys', '/relocate', '/owners/prove', '/owners/add', '/owners/remove', '/owners/set', '/fleet/forget'];
+const ROUTES = ['/mint', '/runner-repo', '/linked-repo', '/github/token', '/claude/key', '/claude/deposit', '/claude/login', '/claude/check', '/vault/device', '/vault/box', '/vault/keys', '/vault/key-held', '/relocate', '/owners/prove', '/owners/add', '/owners/remove', '/owners/set', '/fleet/forget'];
 
 /** The calls that change whose repositories a fleet of its own mints into. */
 const OWNER_WRITES = ['/owners/prove', '/owners/add', '/owners/remove', '/owners/set'];
@@ -576,6 +578,11 @@ export class ClaudeLogins {
     if (op === 'claude/fresh') {
       return json(200, await answerClaudeFresh(body, vaultConfig(this.env, this.storage, () => this.depositSecret())));
     }
+    // WHETHER A KEY IS ONE A PERSON LISTED, for an operator grant: a
+    // person's keys are theirs in every fleet, so no fleet is asked after.
+    if (op === 'vault/key-held') {
+      return json(200, await answerKeyHeld(body, vaultConfig(this.env, this.storage, () => this.depositSecret())));
+    }
     const named = request.headers.has(FLEET_HEADER) ? readFleetHeader(request.headers.get(FLEET_HEADER)) : null;
     if (request.headers.has(FLEET_HEADER) && !named) return refusal('bad_fleet', 'The coordinator named its fleet in a shape it does not write, so nothing was asked.');
     if (op === 'claude/check' || op === 'vault/device' || op === 'vault/box' || op === 'vault/keys') {
@@ -1013,7 +1020,7 @@ export default {
     // THE VAULT, AND A DEVICE'S SIGN-IN when there is storage to record it
     // in. Without, a sign-in still finishes here and opens no vault, which a
     // minter with no storage does not keep anyway.
-    if (url.pathname === '/vault/device' || url.pathname === '/vault/box' || url.pathname === '/vault/keys' || url.pathname === '/claude/check' || (url.pathname === '/github/token' && env.LOGINS)) {
+    if (url.pathname === '/vault/device' || url.pathname === '/vault/box' || url.pathname === '/vault/keys' || url.pathname === '/vault/key-held' || url.pathname === '/claude/check' || (url.pathname === '/github/token' && env.LOGINS)) {
       if (!env.LOGINS) return json(200, { ok: false, error: { code: 'no_store' }, text: 'The minting Worker has no storage bound, so it keeps no vault.' });
       const stub = env.LOGINS.get(env.LOGINS.idFromName('logins'));
       // THE FLEET, PASSED ON, so the object reads that fleet's organization.

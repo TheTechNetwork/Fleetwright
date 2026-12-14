@@ -63,9 +63,6 @@ function minter() {
 /** @param {Record<string, unknown>} [more] */
 const deployment = (more = {}) => deploymentOf(issuer, more);
 
-/** A fresh operator sign-in: one is good for one request (ops.js). */
-const op = () => issuer.token('op@ops.test', AUDIENCE);
-
 /** The push bodies sent so far, as the admins' phones read them. @param {any[]} pushed */
 const bodies = (pushed) => pushed.flatMap((p) => p.items.map((/** @type {any} */ i) => i.apns?.payload?.aps?.alert?.body ?? i.fcm?.message?.notification?.body ?? ''));
 
@@ -75,7 +72,7 @@ const phone = (d, host, token) => d.call(host, '/api/devices', { method: 'POST',
 test('the operator makes a fleet: its first admin is invited at its own address, the minter keeps it, and nobody else may make one', async () => {
   const m = minter();
   const d = await deployment({ MINTER: m.binding });
-  const made = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'Koji@C.test' } });
+  const made = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'koji', firstAdmin: 'Koji@C.test' } });
   assert.equal(made.status, 201, JSON.stringify(made.body));
   assert.deepEqual({ ...made.body.tenant, createdAt: 0 }, { slug: 'koji', origin: `https://koji.${DOMAIN}`, status: 'active', createdAt: 0 });
   assert.deepEqual(made.body.invite, { sent: true });
@@ -101,7 +98,7 @@ test('the operator makes a fleet: its first admin is invited at its own address,
   assert.equal(koji.body.client.admin, true);
   // The fleet's own record says the operator made it.
   const kojiObject = (await d.object(/** @type {string} */ (row?.doName))).s;
-  const audit = [...kojiObject.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => [v.operator, v.route, v.target, v.result]);
+  const audit = [...kojiObject.rows].filter(([k]) => /^opauditk?:/.test(k)).map(([, v]) => [v.operator, v.route, v.target, v.result]);
   assert.deepEqual(audit, [['op@ops.test', 'init', 'koji@c.test', 'invited']]);
   // Asked again (a retried request), nobody is invited twice and the list
   // the minter keeps is not set again.
@@ -121,13 +118,14 @@ test('the operator makes a fleet: its first admin is invited at its own address,
     [{ slug: 'koji', firstAdmin: 'a@c.test' }, 409, 'taken'],
     [{ slug: 'yumi', firstAdmin: 'a@c.test' }, 409, 'taken'],
   ])) {
-    const r = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body });
+    const r = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body });
     assert.deepEqual([r.status, r.body.error?.code], [status, code], JSON.stringify(body));
   }
   // Nobody but an operator, and nowhere but `ops.`.
-  const notOp = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await issuer.token('koji@c.test', AUDIENCE), body: { slug: 'nori', firstAdmin: 'n@c.test' } });
+  const notOp = await d.call(OPS, '/ops/session', { method: 'POST', body: { idToken: await issuer.token('koji@c.test', AUDIENCE) } });
   assert.equal(notOp.status, 403);
-  assert.equal((await d.call(`yumi.${DOMAIN}`, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'nori', firstAdmin: 'n@c.test' } })).status, 404);
+  assert.equal((await d.call(OPS, '/ops/tenants', { method: 'POST', headers: { origin: `https://${OPS}` }, body: { slug: 'nori', firstAdmin: 'n@c.test' } })).status, 401);
+  assert.equal((await d.call(`yumi.${DOMAIN}`, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'nori', firstAdmin: 'n@c.test' } })).status, 404);
   assert.equal(await d.directory.get('nori'), null);
 });
 
@@ -141,7 +139,7 @@ test('a suspended fleet answers everything 503 in one sentence and closes its ma
   const closed = [];
   s.sockets.push({ close: (/** @type {number} */ code, /** @type {string} */ why) => void closed.push([code, why]) });
 
-  const suspended = await d.call(OPS, '/ops/tenants/yumi/suspend', { method: 'POST', token: await op(), body: { reason: 'unpaid' } });
+  const suspended = await d.call(OPS, '/ops/tenants/yumi/suspend', { method: 'POST', headers: await d.asOperator(), body: { reason: 'unpaid' } });
   assert.equal(suspended.status, 200, JSON.stringify(suspended.body));
   assert.deepEqual([suspended.body.status, suspended.body.listed], ['suspended', true]);
   assert.deepEqual(closed, [[1013, 'this fleet is suspended']]);
@@ -156,16 +154,16 @@ test('a suspended fleet answers everything 503 in one sentence and closes its ma
   // The fleet next to it answers as it did.
   assert.equal((await d.call(LEGACY, '/api/hosts', { token: eli.token })).status, 200);
   // The operator's list says so, and nothing in the fleet was deleted.
-  const listed = await d.call(OPS, '/ops/tenants', { token: await op() });
+  const listed = await d.call(OPS, '/ops/tenants', { headers: await d.asOperator() });
   assert.equal(listed.body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi').status, 'suspended');
   assert.ok(s.rows.get('clients').length > 0);
 
   // Lifted: answered again, with the same credential.
-  const lifted = await d.call(OPS, '/ops/tenants/yumi/unsuspend', { method: 'POST', token: await op() });
+  const lifted = await d.call(OPS, '/ops/tenants/yumi/unsuspend', { method: 'POST', headers: await d.asOperator() });
   assert.equal(lifted.body.status, 'active');
   assert.equal((await d.call(d.YUMI, '/api/hosts', { token: yumi.token })).status, 200);
   assert.match(bodies(d.pushed).join('\n'), /lifted this fleet's suspension/);
-  const audit = [...s.rows].filter(([k]) => k.startsWith('opaudit:')).map(([, v]) => [v.route, v.result]);
+  const audit = [...s.rows].filter(([k]) => /^opauditk?:/.test(k)).map(([, v]) => [v.route, v.result]);
   assert.deepEqual(audit, [['suspend', 'done'], ['unsuspend', 'done']]);
 });
 
@@ -187,7 +185,7 @@ test('the operator schedules a deletion unasked; every admin is told each day, a
 
   // Nothing asked for, nothing scheduled.
   assert.deepEqual((await d.call(d.YUMI, '/api/tenant/deletion', { token: mo.token })).body, { ok: true, applies: true, requested: null, deleting: null });
-  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
   assert.equal(scheduled.status, 200, JSON.stringify(scheduled.body));
   const purgeAt = now + DELETION_GRACE_MS;
   assert.equal(scheduled.body.purgeAt, purgeAt);
@@ -198,7 +196,7 @@ test('the operator schedules a deletion unasked; every admin is told each day, a
   assert.equal(bodies(d.pushed).filter((b) => b === notice).length, 1, 'the admins were not told when it was scheduled');
   // Scheduled again, the date does not move.
   now += 3600_000;
-  assert.equal((await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() })).body.purgeAt, purgeAt);
+  assert.equal((await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() })).body.purgeAt, purgeAt);
 
   // Every member sees it; the fleet keeps working.
   const seen = await d.call(d.YUMI, '/api/tenant/deletion', { token: mo.token });
@@ -217,7 +215,7 @@ test('the operator schedules a deletion unasked; every admin is told each day, a
   assert.equal((await d.call(d.YUMI, '/api/tenant/deletion', { method: 'POST', token: mo.token, body: { confirm: true } })).status, 403);
   const confirmed = await d.call(d.YUMI, '/api/tenant/deletion', { method: 'POST', token: yumi.token, body: { confirm: true } });
   assert.deepEqual([confirmed.body.deleting.confirmedBy, confirmed.body.deleting.purgeAt], [['yumi@b.test'], purgeAt]);
-  const listed = await d.call(OPS, '/ops/tenants', { token: await op() });
+  const listed = await d.call(OPS, '/ops/tenants', { headers: await d.asOperator() });
   assert.deepEqual(listed.body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi').deleting, { purgeAt, confirmedBy: ['yumi@b.test'] });
 
   // ANY ADMIN CANCELS, the one who confirmed or another, at any time.
@@ -225,7 +223,7 @@ test('the operator schedules a deletion unasked; every admin is told each day, a
   const cancelled = await d.call(d.YUMI, '/api/tenant/deletion', { method: 'DELETE', token: ada.token });
   assert.deepEqual([cancelled.status, cancelled.body.cancelled, cancelled.body.deleting], [200, true, null]);
   assert.match(bodies(d.pushed).join('\n'), /ada@b\.test cancelled this fleet's deletion\./);
-  assert.equal((await d.call(OPS, '/ops/tenants', { token: await op() })).body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi').deleting, null);
+  assert.equal((await d.call(OPS, '/ops/tenants', { headers: await d.asOperator() })).body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi').deleting, null);
   // And the day it would have happened passes with the fleet still here.
   now = purgeAt + DAY;
   await f.alarm();
@@ -238,14 +236,14 @@ test('an admin asks the operator to delete the fleet, the operator sees it, and 
   const eli = await d.signIn(LEGACY, 'eli@a.test');
   const asked = await d.call(d.YUMI, '/api/tenant/delete-request', { method: 'POST', token: yumi.token });
   assert.deepEqual([asked.status, asked.body.requested?.by], [200, 'yumi@b.test']);
-  const row = (await d.call(OPS, '/ops/tenants', { token: await op() })).body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi');
+  const row = (await d.call(OPS, '/ops/tenants', { headers: await d.asOperator() })).body.tenants.find((/** @type {any} */ t) => t.slug === 'yumi');
   assert.equal(typeof row.deletionRequested?.at, 'number');
   assert.equal((await d.call(d.YUMI, '/api/tenant/delete-request', { method: 'DELETE', token: yumi.token })).body.requested, null);
 
   // The legacy fleet: nothing applies, and the operator is refused.
   assert.deepEqual((await d.call(LEGACY, '/api/tenant/deletion', { token: eli.token })).body, { ok: true, applies: false });
   assert.equal((await d.call(LEGACY, '/api/tenant/delete-request', { method: 'POST', token: eli.token })).body.error.code, 'legacy_fleet');
-  const refused = await d.call(OPS, '/ops/tenants/bbb/delete', { method: 'POST', token: await op() });
+  const refused = await d.call(OPS, '/ops/tenants/bbb/delete', { method: 'POST', headers: await d.asOperator() });
   assert.deepEqual([refused.status, refused.body.error.code], [409, 'legacy_fleet']);
 });
 
@@ -273,7 +271,7 @@ test('on its day the fleet is deleted: its machines told, the minter told, every
   let now = real();
   Date.now = () => now;
   t.after(() => { Date.now = real; });
-  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
   assert.equal(scheduled.status, 200);
   assert.ok(s.alarm.at !== null && s.alarm.at <= now + 15 * 60_000, 'no alarm is armed to delete a fleet with no machine connected');
 
@@ -329,7 +327,7 @@ test('a cancel that arrives while the fleet is being deleted is refused in words
   let now = real();
   Date.now = () => now;
   t.after(() => { Date.now = real; });
-  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
   now = scheduled.body.purgeAt;
   const purging = f.alarm();
   for (let i = 0; i < 50 && !told.length; i += 1) await new Promise((r) => setImmediate(r));
@@ -337,7 +335,7 @@ test('a cancel that arrives while the fleet is being deleted is refused in words
   // The admin's cancel, and the operator's, while the machines are being told.
   const cancel = await d.call(d.YUMI, '/api/tenant/deletion', { method: 'DELETE', token: yumi.token });
   assert.deepEqual([cancel.status, cancel.body.error?.code, cancel.body.text], [409, 'purging', PURGING_TEXT]);
-  const opCancel = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'DELETE', token: await op() });
+  const opCancel = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'DELETE', headers: await d.asOperator() });
   assert.equal(opCancel.status, 409);
   release();
   await purging;
@@ -348,8 +346,8 @@ test('a cancel that arrives while the fleet is being deleted is refused in words
 test('a suspended fleet can still be read and cancelled by its admins, and nothing else answers', async () => {
   const d = await deployment();
   const yumi = await d.signIn(d.YUMI, 'yumi@b.test');
-  assert.equal((await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() })).status, 200);
-  assert.equal((await d.call(OPS, '/ops/tenants/yumi/suspend', { method: 'POST', token: await op() })).status, 200);
+  assert.equal((await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() })).status, 200);
+  assert.equal((await d.call(OPS, '/ops/tenants/yumi/suspend', { method: 'POST', headers: await d.asOperator() })).status, 200);
   const seen = await d.call(d.YUMI, '/api/tenant/deletion', { token: yumi.token });
   assert.equal(seen.status, 200);
   assert.ok(seen.body.deleting, 'the scheduled deletion is not shown while suspended');
@@ -368,7 +366,7 @@ test('a deleted fleet tells the directory until the directory takes it', async (
   let now = real();
   Date.now = () => now;
   t.after(() => { Date.now = real; });
-  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
   now = scheduled.body.purgeAt;
   const directory = d.env.TENANTS;
   d.env.TENANTS = { idFromName: directory.idFromName, get: () => ({ fetch: async () => { throw new Error('directory away'); } }) };
@@ -393,7 +391,7 @@ test('a purge cut short finishes from its tombstone: the rows beside it emptied,
   let now = real();
   Date.now = () => now;
   t.after(() => { Date.now = real; });
-  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
   now = scheduled.body.purgeAt;
   // THE MINTER AWAY, and the object dying in the middle of the emptying:
   // the first page's delete throws, as an eviction would cut it.
@@ -447,7 +445,7 @@ test('what the minter owes reaches the operator\'s list even when the first repo
   Date.now = () => now;
   t.after(() => { Date.now = real; });
   const owed = async () => (await d.directory.list()).find((r) => r.slug === 'yumi')?.minterOwed;
-  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
   now = scheduled.body.purgeAt;
   // THE DIRECTORY REFUSES THE REPORT ONCE: the alarm stays armed for it.
   const seen = d.directory.seen.bind(d.directory);
@@ -467,7 +465,7 @@ test('what the minter owes reaches the operator\'s list even when the first repo
   delete kept.owedSaid;
   await d.directory.state.storage.delete('seen:yumi');
   assert.equal(await owed(), null);
-  const listed = await d.call(OPS, '/ops/tenants', { token: await op() });
+  const listed = await d.call(OPS, '/ops/tenants', { headers: await d.asOperator() });
   assert.equal(listed.status, 200, JSON.stringify(listed.body));
   assert.equal(listed.body.tenants.find((/** @type {any} */ r) => r.slug === 'yumi')?.minterOwed, false, 'a tombstone that never reported stays "not confirmed" for good');
 });
@@ -480,7 +478,7 @@ test('rows that will not go leave the emptying owed, and the alarm tries again',
   let now = real();
   Date.now = () => now;
   t.after(() => { Date.now = real; });
-  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', token: await op() });
+  const scheduled = await d.call(OPS, '/ops/tenants/yumi/delete', { method: 'POST', headers: await d.asOperator() });
   now = scheduled.body.purgeAt;
   // A DELETE THAT SAYS NOTHING AND REMOVES NOTHING: the rows stay.
   const del = s.storage.delete;
@@ -501,23 +499,23 @@ test('making a fleet that left a step undone is finished by asking again, and no
   const d = await deployment({ MINTER: m.binding });
   const send = d.env.EMAIL.send;
   d.env.EMAIL.send = async () => { throw new Error('mail away'); };
-  const first = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
+  const first = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
   assert.equal(first.status, 201);
   assert.deepEqual([first.body.invite.sent, first.body.finished], [false, false]);
   d.env.EMAIL.send = send;
-  const again = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
+  const again = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
   assert.equal(again.status, 200, JSON.stringify(again.body));
   assert.deepEqual([again.body.invite, again.body.finished], [{ sent: true }, true]);
   assert.equal(d.mail.length, 1);
   assert.equal(m.asked.filter((a) => a.path === '/owners/set').length, 1, 'the minter was asked twice');
   // Finished, asking again changes nothing; another first admin is refused.
-  const third = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
+  const third = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
   assert.deepEqual([third.status, third.body.finished, d.mail.length], [200, true, 1]);
-  const other = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'mo@c.test' } });
+  const other = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'koji', firstAdmin: 'mo@c.test' } });
   assert.deepEqual([other.status, other.body.error.code], [409, 'taken']);
   // SUSPENDED, the same fleet asked for again is said to be that, not taken.
-  assert.equal((await d.call(OPS, '/ops/tenants/koji/suspend', { method: 'POST', token: await op(), body: { reason: 'unpaid' } })).status, 200);
-  const paused = await d.call(OPS, '/ops/tenants', { method: 'POST', token: await op(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
+  assert.equal((await d.call(OPS, '/ops/tenants/koji/suspend', { method: 'POST', headers: await d.asOperator(), body: { reason: 'unpaid' } })).status, 200);
+  const paused = await d.call(OPS, '/ops/tenants', { method: 'POST', headers: await d.asOperator(), body: { slug: 'koji', firstAdmin: 'koji@c.test' } });
   assert.deepEqual([paused.status, paused.body.error.code, paused.body.text], [409, 'suspended', '"koji" is this fleet, and it is suspended. Lift the suspension first, then make it again to finish it.']);
 });
 

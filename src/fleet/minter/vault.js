@@ -1778,6 +1778,28 @@ function liveKeys(row) {
 }
 
 /**
+ * WHETHER A KEY IS A PERSON'S, for the coordinator checking an operator grant
+ * (worker/src/fleet-do.js, operator-grant.js): `kid` is one of the signing
+ * keys `email` has listed here and not removed. A grant carries its key, and
+ * a key made on the spot signs as well as any; this is what ties the grant to
+ * a phone its admin actually listed. Public keys, so the answer is a yes or a
+ * no and nothing more.
+ *
+ * @param {unknown} ask  `{ email, kid }`
+ * @param {VaultConfig} config
+ */
+export async function answerKeyHeld(ask, config) {
+  if (!config.store) return refuse('no_store', 'The minting Worker has no storage bound, so it keeps no signing keys.');
+  const a = /** @type {any} */ (ask) ?? {};
+  const email = normaliseEmail(typeof a.email === 'string' ? a.email : '');
+  const kid = typeof a.kid === 'string' ? a.kid : '';
+  if (!email || !KEY_HASH_RE.test(kid)) return refuse('bad_params', 'That is not a person’s address and a key’s id.');
+  const row = await /** @type {VaultStore} */ (config.store).get(`${DEVICE_KEYS_PREFIX}${email}`);
+  const held = liveKeys(row).some((k) => k.kid === kid);
+  return { ok: true, held, text: held ? 'That key is one this person listed.' : 'That key is not one this person listed.' };
+}
+
+/**
  * The signing keys a box checks intents with, for the people in the fleet,
  * signed with this minter's signing key so a box can tell this answer from
  * one the coordinator that carried it made up (docs/signed-intents.md). The

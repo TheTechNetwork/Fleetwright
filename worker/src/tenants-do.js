@@ -28,6 +28,7 @@
 import { tenantMode, slugRefusal, newFleetId } from '../../src/fleet/coordinator/tenants.js';
 import { SpentTokens } from '../../src/fleet/coordinator/spent-tokens.js';
 import { decideBudget } from '../../src/fleet/coordinator/decide.js';
+import { MAX_OPERATOR_SESSIONS } from '../../src/fleet/coordinator/operator.js';
 
 /** @typedef {import('../../src/fleet/coordinator/tenants.js').TenantRow} TenantRow */
 
@@ -61,6 +62,13 @@ const OPSPENT = 'opspent';
 /** The Apple notifications already acted on, by the hash of their `jti` (apple-notify.js). */
 const APPLESPENT = 'appleSpent';
 
+/**
+ * An operator's session on `ops.<domain>` (Eli's decision 1): one row each,
+ * under the SHA-256 of the cookie that carries it, never the cookie, with the
+ * operator's address and when it ends (operatorSession).
+ */
+const OPSESSION = 'opsession:';
+
 /** 'YYYY-MM-DD' in UTC, the day Cloudflare's free allowance resets on. */
 const utcDay = (/** @type {number} */ t) => new Date(t).toISOString().slice(0, 10);
 
@@ -87,7 +95,12 @@ const addresses = (list) => (Array.isArray(list) ? list : [])
 function standing(seen) {
   const purgeAt = count(seen?.deleting?.purgeAt);
   const asked = count(seen?.deletionRequested?.at);
+  const until = count(seen?.access?.until);
+  const level = seen?.access?.level;
   return {
+    // Operator access while it is on: the level and until when, and nothing
+    // of who turned it on, which is the fleet's own record's to say.
+    access: until && (level === 'look' || level === 'fix') ? { level, until } : null,
     deleting: purgeAt ? { purgeAt, confirmedBy: addresses(seen.deleting.confirmedBy) } : null,
     deletionRequested: asked ? { at: asked } : null,
     // A DELETED FLEET THE MINTER HAS NOT FORGOTTEN: how many times it
@@ -220,7 +233,7 @@ export class Tenants {
    * Null for each until the fleet has said, which is unknown and never none.
    *
    * @returns {Promise<Array<{ slug: string, status: string, createdAt: number, lastActivity: number|null, hosts: number|null, devices: number|null,
-   *   deleting: { purgeAt: number, confirmedBy: string[] }|null, deletionRequested: { at: number }|null, owners: string[]|null }>>}
+   *   access: { level: string, until: number }|null, deleting: { purgeAt: number, confirmedBy: string[] }|null, deletionRequested: { at: number }|null, owners: string[]|null }>>}
    */
   async list() {
     const rows = /** @type {Map<string, TenantRow>} */ (await this.state.storage.list({ prefix: ROW }));
@@ -317,6 +330,41 @@ export class Tenants {
   }
 
   /**
+   * AN OPERATOR'S SESSION (Eli's decision 1), kept here by the hash of the
+   * cookie that carries it: made when an operator signs in on `ops.`, read on
+   * each request, ended by logging out or by its time. Making one sweeps the
+   * ones that ended, and keeps at most MAX_OPERATOR_SESSIONS, the oldest out
+   * first. Whether the address is still an operator is not this object's to
+   * say: the Worker asks FLEETWRIGHT_OPERATORS on every request (ops.js).
+   *
+   * @param {'make'|'read'|'end'} op @param {unknown} hash @param {{ email?: unknown, expiresAt?: unknown }} [row]
+   */
+  async operatorSession(op, hash, row = {}) {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return { ok: false, code: 'bad_params', text: 'A session is kept by its hash.' };
+    const key = OPSESSION + hash;
+    if (op === 'end') {
+      await this.state.storage.delete(key);
+      return { ok: true };
+    }
+    if (op === 'read') {
+      /** @type {any} */
+      const kept = await this.state.storage.get(key);
+      if (!kept || !(Number(kept.expiresAt) > Date.now())) return { ok: true, session: null };
+      return { ok: true, session: { email: String(kept.email), expiresAt: Number(kept.expiresAt) } };
+    }
+    const email = String(row.email ?? '').trim().toLowerCase();
+    const expiresAt = Number(row.expiresAt);
+    if (!/^[^@\s]+@[^@\s]+$/.test(email) || !Number.isSafeInteger(expiresAt)) return { ok: false, code: 'bad_params', text: 'A session names its operator and when it ends.' };
+    const now = Date.now();
+    const live = [...(/** @type {Map<string, any>} */ (await this.state.storage.list({ prefix: OPSESSION })))];
+    for (const [k, v] of live) if (!(Number(v?.expiresAt) > now)) await this.state.storage.delete(k);
+    const kept = live.filter(([, v]) => Number(v?.expiresAt) > now).sort(([, a], [, b]) => Number(a.at) - Number(b.at));
+    for (const [k] of kept.slice(0, Math.max(0, kept.length - MAX_OPERATOR_SESSIONS + 1))) await this.state.storage.delete(k);
+    await this.state.storage.put(key, { email, expiresAt, at: now });
+    return { ok: true };
+  }
+
+  /**
    * AN APPLE NOTIFICATION ONCE (apple-notify.js): whether its `jti` was acted
    * on already, and, with `spend`, written down as acted on until it is too
    * old to verify. Spent only once every fleet took it, so a notification a
@@ -358,8 +406,9 @@ export class Tenants {
               : pathname === '/seen' ? await this.seen(String(ask.slug), ask)
                 : pathname === '/decide' ? await this.decide(ask.neurons, ask.day)
                   : pathname === '/spend' ? await this.spendOperatorToken(ask.hash, ask.expiresAt)
-                    : pathname === '/apple' ? await this.appleNotice(ask.hash, ask.expiresAt, ask.spend)
-                    : null;
+                    : pathname === '/opsession' ? await this.operatorSession(ask.op, ask.hash, ask)
+                      : pathname === '/apple' ? await this.appleNotice(ask.hash, ask.expiresAt, ask.spend)
+                        : null;
     if (!answer) return new Response('{"ok":false}', { status: 404, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify(answer), { headers: { 'content-type': 'application/json' } });
   }
@@ -377,7 +426,7 @@ export function directory(env) {
 /**
  * Ask the directory something, over its stub.
  *
- * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'|'apple'} what @param {Record<string, unknown>} ask
+ * @param {any} env @param {'get'|'create'|'status'|'list'|'seen'|'decide'|'spend'|'opsession'|'apple'} what @param {Record<string, unknown>} ask
  */
 export async function askDirectory(env, what, ask) {
   const res = await directory(env).fetch(`https://directory.internal/${what}`, {

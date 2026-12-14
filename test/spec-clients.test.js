@@ -107,6 +107,10 @@ const NOT_A_CLIENT_ROUTE = {
     'the GitHub organizations a fleet of its own mints into, for its admins. Both phones show and add them under You, in the layers stacked on this one, and the docs layer takes this entry out.',
   '/api/github/orgs/{org}':
     'an admin removing one of those organizations. Both phones offer it under You, in the layers stacked on this one, and the docs layer takes this entry out.',
+  '/api/operator':
+    'whether the operator may look at or fix this fleet, and its admins turning that on and off. Both phones show it under You, in the layers stacked on this one, and the docs layer takes this entry out.',
+  '/api/operator/audit':
+    'what the operator did to this fleet, for its admins. Both phones list it under You, in the layers stacked on this one, and the docs layer takes this entry out.',
 };
 
 /**

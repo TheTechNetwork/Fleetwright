@@ -1239,6 +1239,19 @@ export class Coordinator {
       return json(res, 409, { ok: false, error: { code: 'legacy_fleet' }, text: 'This fleet’s organizations are FLEETWRIGHT_GITHUB_MINT_OWNERS, set where the coordinator is deployed, and a deploy is what changes them.' });
     }
 
+    // Operator access belongs to a coordinator that holds several fleets
+    // (fleet-do.js, operator.js): one fleet here, which has no operator, and
+    // says so rather than "off".
+    if (p === '/api/operator' && req.method === 'GET') return json(res, 200, { ok: true, applies: false });
+    if (p === '/api/operator' && (req.method === 'POST' || req.method === 'DELETE')) {
+      if (!isAdmin) return json(res, 403, { ok: false, error: { code: 'not_admin' }, text: 'Turning operator access on or off is for this fleet’s admins.' });
+      return json(res, 409, { ok: false, error: { code: 'no_operator' }, text: 'This fleet runs on a coordinator of its own, so it has no operator.' });
+    }
+    if (p === '/api/operator/audit' && req.method === 'GET') {
+      if (!isAdmin) return json(res, 403, { ok: false, error: { code: 'not_admin' }, text: 'What the operator did is for this fleet’s admins to read.' });
+      return json(res, 200, { ok: true, rows: [], more: false });
+    }
+
     // Finishing a provider sign-in, for the person who started it: the
     // Worker's route, from the same core method.
     if (p === '/api/oauth/finish' && req.method === 'POST') {

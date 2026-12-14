@@ -46,7 +46,8 @@ import { moveShape } from '../../src/fleet/protocol/relocate.js';
 import { authRoute, pageAuthHost } from '../../src/fleet/coordinator/auth-host.js';
 import { APPLE_WITHDRAWAL_HEADER, APPLE_WITHDRAWAL_PATH, readWithdrawal } from '../../src/fleet/coordinator/apple-notify.js';
 import { settingsRoute } from '../../src/fleet/coordinator/fleet-settings.js';
-import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_SWEEP, auditKey, auditSweep, readOperatorHeader } from '../../src/fleet/coordinator/operator.js';
+import { OPERATOR_HEADER, OPAUDIT_PREFIX, OPAUDIT_KEPT_PREFIX, OPAUDIT_ADMIN_PREFIX, AUDIT_PREFIXES, OPAUDIT_SWEEP, OPAUDIT_COLLAPSE_MS, OPAUDIT_RETENTION_MS, OPERATOR_PER_MINUTE, MAX_GRANT_NONCES, MAX_OPAUDIT_KEPT, MAX_OPAUDIT_ADMIN, OPAUDIT_KEPT_MIN_AGE_MS, UNROUTED, auditKey, auditKind, auditResult, auditSweep, readOperatorHeader, operatorRoute, operatorRequester, operatorActor, operatorView, operatorEvents, operatorTasks, operatorApprovals, operatorMembers, operatorInvites, OPERATOR_VERBS, OPERATOR_TEXT } from '../../src/fleet/coordinator/operator.js';
+import { checkGrant } from '../../src/fleet/protocol/operator-grant.js';
 import { askDirectory } from './tenants-do.js';
 import { exportRows, TENANT_SELF } from '../../src/fleet/coordinator/tenant-export.js';
 import { Lifecycle, deletionNotice, SUSPENDED_TEXT, SUSPENDED_RETRY_AFTER_S, DELETED_TEXT, PURGING_TEXT } from '../../src/fleet/coordinator/lifecycle.js';
@@ -57,6 +58,15 @@ import { tagFleet } from './sentry.js';
 
 /** How often to ask hosts for health if they have gone quiet. */
 const ALARM_MS = 30_000;
+/** The name each operator action on a fleet is written under in its record. */
+const OPS_ACTIONS = Object.freeze(/** @type {Record<string, string>} */ ({
+  'POST /ops/init': 'init',
+  'POST /ops/status': 'status',
+  'POST /ops/delete': 'delete',
+  'DELETE /ops/delete': 'cancel-delete',
+  'POST /ops/recovery-admin': 'recovery-admin',
+}));
+
 /** How soon a deleted fleet asks the directory again to mark it deleted. */
 const DIRECTORY_RETRY_MS = 60_000;
 /**
@@ -209,6 +219,18 @@ export class Fleet {
     // that decides. One row, `mintOwners`.
     /** @type {Record<string, { by: string, at: number }>} */
     this.mintOwners = {};
+    // OPERATOR ACCESS, as an admin last granted it (CONTRACT-T §4.3): the
+    // grant their phone signed, kept as evidence, and the level and `until`
+    // that every operator request is compared with. Null when off. One row,
+    // `operatorGrant`.
+    /** @type {{ grant: any, sig: string, kid: string, key: any, level: 'look'|'fix', from: number, until: number, grantedBy: string, usedAt: number|null }|null} */
+    this.operatorGrant = null;
+    /** The last row each read or refusal wrote, to count the same one again in it (#audit). @type {Map<string, { key: string, at: number }>} */
+    this.auditLast = new Map();
+    /** Changes the operator is making now, each holding a place in the record (#inKeptSlot). */
+    this.keptReserved = 0;
+    /** Operator requests answered this minute (#operatorApi). */
+    this.operatorRate = { minute: 0, n: 0 };
     // Whether it has said its FLEETWRIGHT_AUTH_HOST is refused (#adopt).
     this.saidWhichAuthHost = false;
     const logger = {
@@ -515,6 +537,7 @@ export class Fleet {
         return;
       }
       this.lifecycle.restore(await this.state.storage.get('lifecycle'));
+      this.#restoreGrant(await this.state.storage.get('operatorGrant'));
       this.#restoreMintOwners(await this.state.storage.get('mintOwners'));
       this.core.hostIds.restore(/** @type {any[]} */ ((await this.state.storage.get('hostIds')) || []));
       this.core.clients.restore(/** @type {any[]} */ ((await this.state.storage.get('clients')) || []));
@@ -779,6 +802,7 @@ export class Fleet {
       devices: this.core.devices.size,
       ...this.lifecycle.seen(),
       owners: this.#legacy() ? null : Object.keys(this.mintOwners).sort(),
+      access: this.#liveGrant(now) ? { level: /** @type {any} */ (this.operatorGrant).level, until: /** @type {any} */ (this.operatorGrant).until } : null,
     })
       .catch((/** @type {any} */ e) => console.warn(`fleet: could not tell the directory this fleet's counts: ${e?.message || e}`));
     this.state.waitUntil?.(report);
@@ -1266,6 +1290,345 @@ export class Fleet {
     }
   }
 
+  /** @param {unknown} kept */
+  #restoreGrant(kept) {
+    const k = /** @type {any} */ (kept);
+    this.operatorGrant = k && (k.level === 'look' || k.level === 'fix') && Number.isSafeInteger(k.from) && Number.isSafeInteger(k.until) && typeof k.grantedBy === 'string'
+      ? { grant: k.grant, sig: String(k.sig), kid: String(k.kid), key: k.key, level: k.level, from: k.from, until: k.until, grantedBy: k.grantedBy, usedAt: Number.isSafeInteger(k.usedAt) ? k.usedAt : null }
+      : null;
+  }
+
+  /**
+   * The grant, while it runs: from its `from` to its `until`, compared with
+   * the clock every time, never cached. A grant whose `from` is still ahead,
+   * which the skew a phone's clock is allowed can make, is not yet one.
+   *
+   * @param {number} now
+   */
+  #liveGrant(now) {
+    const g = this.operatorGrant;
+    return g && g.from <= now && g.until > now ? g : null;
+  }
+
+  /** @param {number} ms */
+  #when(ms) {
+    return new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+  }
+
+  /**
+   * THE OPERATOR, INSIDE THE FLEET, while an admin has let them in (CONTRACT-T
+   * §4.2): every request checked here, against the stored grant, on every
+   * call. Off, a route outside OPERATOR_ROUTES, or a fix at Look are refused
+   * with a sentence each, and every request, refused or answered, is a row
+   * in this fleet's record with the grant's level. What answers is a handler
+   * of its own per route, made as the operator (operatorRequester), never as
+   * nobody.
+   *
+   * @param {Request} request @param {URL} url @param {string} email
+   */
+  async #operatorApi(request, url, email) {
+    const now = Date.now();
+    const grant = this.#liveGrant(now);
+    const routed = operatorRoute(request.method, url.pathname);
+    // A PATH NO ROUTE NAMES is written as one name, so three hundred made-up
+    // paths are one row, counted, not three hundred.
+    const name = routed?.route ?? UNROUTED;
+    /** @param {number} status @param {string} code @param {string} text */
+    const refuse = async (status, code, text) => {
+      await this.#audit({ operator: email, route: name, target: null, result: code, level: grant?.level ?? null });
+      return json({ ok: false, error: { code }, text }, status);
+    };
+    if (this.#operatorOver(now)) return refuse(429, 'too_many', OPERATOR_TEXT.tooMany);
+    if (!grant) return refuse(403, 'operator_access_off', OPERATOR_TEXT.off);
+    if (!routed) return refuse(403, 'not_for_operator', OPERATOR_TEXT.never);
+    if (routed.level === 'fix' && grant.level !== 'fix') return refuse(403, 'operator_access_level', OPERATOR_TEXT.level);
+    // A CHANGE NEEDS ROOM IN THE RECORD, never made by pushing out an earlier
+    // one (#keptRecordFull).
+    const changing = routed.level === 'fix' && request.method !== 'GET';
+    if (changing && (await this.#keptRecordFull(now))) return refuse(429, 'record_full', OPERATOR_TEXT.recordFull);
+    // THE FIRST REQUEST IN A GRANT is told to the admins, as the grant was.
+    if (grant.usedAt === null) {
+      grant.usedAt = now;
+      await this.state.storage.put('operatorGrant', grant);
+      await this.#tellStanding('operator.used', 'The operator is looking', `The operator (${email}) used operator access for the first time since it was turned on.`, email);
+    }
+    const as = operatorRequester(email);
+    // The place a change holds lasts until its row is written.
+    const answer = async () => {
+      const res = await this.#operatorAnswer(request, url, routed, as, email);
+      /** @type {any} */
+      const said = await res.clone().json().catch(() => null);
+      const target = routed.params.hostId ?? routed.params.id ?? (typeof said?.target === 'string' ? said.target : null);
+      await this.#audit({ operator: email, route: routed.route, target, result: auditResult(res.status, said), level: grant.level, verb: typeof said?.verb === 'string' ? said.verb : null });
+      return res;
+    };
+    return changing ? this.#inKeptSlot(answer) : answer();
+  }
+
+  /**
+   * AT MOST OPERATOR_PER_MINUTE OPERATOR REQUESTS A MINUTE, for this fleet,
+   * into the fleet and on it (`/ops/*`) together, refusals included:
+   * whatever the operator asks, on or off, the fleet's own people are
+   * answered first, and no loop of suspends and lifts writes faster than
+   * this. True when this one is over.
+   *
+   * @param {number} now
+   */
+  #operatorOver(now) {
+    const minute = Math.floor(now / 60_000);
+    if (this.operatorRate.minute !== minute) this.operatorRate = { minute, n: 0 };
+    this.operatorRate.n += 1;
+    return this.operatorRate.n > OPERATOR_PER_MINUTE;
+  }
+
+  /**
+   * One operator request, by the handler its table entry names.
+   *
+   * @param {Request} request @param {URL} url
+   * @param {{ route: string, params: Record<string, string> }} routed
+   * @param {{ email: string, admin: boolean }} as @param {string} email
+   */
+  async #operatorAnswer(request, url, routed, as, email) {
+    /** @param {{ status: number, body: any }|null} a */
+    const from = (a) => (a ? json(a.body, a.status) : json({ ok: false, error: { code: 'not_found' } }, 404));
+    switch (routed.route) {
+      case 'GET /api/hosts':
+        return json({ ok: true, ...operatorView(this.core.snapshot(as)) });
+      case 'GET /api/hosts/enrolled':
+        return json({ ok: true, hosts: this.core.enrolledHostsFor(as) });
+      case 'GET /api/events':
+        return json({ ok: true, events: operatorEvents(this.core.recentEvents(as)) });
+      // EVERY ANSWER BY ITS OWN LIST of what Look shows (operator.js): no
+      // task's brief, title, summary or notes, no agent's instructions, no
+      // start's prompt, no admin's note to an invitee.
+      case 'GET /api/members':
+        return json({ ok: true, members: operatorMembers(this.core.membersFor(as).members) });
+      case 'GET /api/budgets':
+        return from(await budgetsRoute(this.core, 'GET', url.pathname, as, async () => null));
+      case 'GET /api/approvals':
+        return json({ ok: true, approvals: operatorApprovals([...this.core.budgets.all()].reverse()) });
+      case 'GET /api/tasks': {
+        const got = this.core.tasksFor(as, { state: url.searchParams.get('state') });
+        return got.ok ? json({ ok: true, tasks: operatorTasks(got.tasks) }) : json(got, 400);
+      }
+      case 'GET /api/operator/audit':
+        return json(await this.#auditRows(url));
+      case 'POST /api/intent': {
+        const body = await readJson(request);
+        const verb = String(body?.verb ?? '');
+        if (!OPERATOR_VERBS.includes(verb)) return json({ ok: false, error: { code: 'not_for_operator' }, text: OPERATOR_TEXT.verb, target: verb || null }, 403);
+        if (body?.params !== undefined && body.params !== null && (typeof body.params !== 'object' || Array.isArray(body.params))) {
+          return json({ ok: false, error: { code: 'bad_params' }, text: 'params must be a JSON object' }, 400);
+        }
+        const reply = await this.core.dispatch({
+          verb,
+          params: body?.params ?? {},
+          // `operator:<address>`, which no person is: a box that pins its
+          // admins, or takes only what is signed, takes nothing from it.
+          actor: operatorActor(email),
+          requester: as,
+          preferHost: typeof body?.host === 'string' ? body.host : undefined,
+          reportHost: true,
+        });
+        // THE HOST THAT ACTED, from the reply, never the one asked for: a
+        // session's verbs go to wherever it runs whatever host was named
+        // (scheduler.js, PINNED), and a row naming a host nothing touched is
+        // a record of something that did not happen. With the verb, so a
+        // reboot and an update are two rows, never one counted twice.
+        const acted = typeof reply?.hostId === 'string' ? reply.hostId
+          : Array.isArray(reply?.hosts) ? reply.hosts.map((/** @type {any} */ h) => String(h?.hostId ?? '')).filter(Boolean).join(', ').slice(0, 200) || null
+            : null;
+        return json({ ...reply, verb, target: acted });
+      }
+      case 'DELETE /api/hosts/{hostId}': {
+        const hostId = routed.params.hostId;
+        const gone = await this.#revokeHost(hostId);
+        return json({ ok: gone, text: gone ? `${hostId} is out of the fleet.` : 'No such host, or already revoked.' }, gone ? 200 : 404);
+      }
+      case 'GET /api/enroll':
+        return json({ ok: true, codes: this.core.pinsFor(as) });
+      case 'DELETE /api/enroll/{id}': {
+        const gone = this.core.cancelPin(routed.params.id, as);
+        if (gone) await this.#saveEnrollment();
+        return json({ ok: gone, text: gone ? 'Cancelled. That pin no longer works.' : 'No such pin waiting.' }, gone ? 200 : 404);
+      }
+      case 'GET /api/invites':
+        return json({ ok: true, invites: operatorInvites(this.core.invites.list()) });
+      case 'POST /api/invites': {
+        // AGAIN, NEVER NEW: the operator sends an invitation that is already
+        // waiting a second time, for somebody who lost the first. Who is
+        // invited is the fleet's admins' to say.
+        const body = await readJson(request);
+        const address = String(body?.email ?? '').trim().toLowerCase();
+        const waiting = this.core.invites.list().find((/** @type {any} */ i) => i.email === address);
+        if (!waiting) return json({ ok: false, error: { code: 'not_for_operator' }, text: 'The operator may send an invitation again, and never a new one.', target: address || null }, 403);
+        const posted = await sendInvite(this.#mailer(), {
+          email: waiting.email,
+          fleet: this.core.settings.name(),
+          invitedBy: waiting.invitedBy,
+          note: waiting.note ?? null,
+          apps: { ios: this.env.FLEETWRIGHT_APP_IOS || null, android: this.env.FLEETWRIGHT_APP_ANDROID || null },
+          origin: this.tenant?.origin || this.env.FLEETWRIGHT_PUBLIC_ORIGIN || null,
+        });
+        return json({ ok: posted.sent, target: waiting.email, ...(posted.sent ? {} : { error: { code: 'not_sent' } }), text: posted.sent ? `The invitation to ${waiting.email} was sent again.` : `No email was sent: ${posted.why}.` }, posted.sent ? 200 : 502);
+      }
+      default:
+        return json({ ok: false, error: { code: 'not_for_operator' }, text: OPERATOR_TEXT.never }, 403);
+    }
+  }
+
+  /**
+   * This fleet's record of what the operator did to it, newest first
+   * (CONTRACT-T §4.4): `before` a row's number, at most `limit` (100) rows.
+   *
+   * @param {URL} url
+   */
+  async #auditRows(url) {
+    const limit = Math.min(Math.max(Number.parseInt(url.searchParams.get('limit') ?? '50', 10) || 50, 1), 100);
+    const before = Number.parseInt(url.searchParams.get('before') ?? '', 10);
+    const below = Number.isSafeInteger(before) && before > 0 ? before : null;
+    // A PAGE, NOT THE RECORD: newest first under each prefix, from `before`
+    // down, one more than asked for to say whether there is more. Never
+    // every row, which is thousands.
+    /** @param {string} prefix */
+    const page = async (prefix) => (this.state.storage.list
+      ? [...(await this.state.storage.list({ prefix, reverse: true, limit: limit + 1, ...(below === null ? {} : { end: `${prefix}${String(below).padStart(10, '0')}` }) }))]
+      : []);
+    const rows = [...(await page(OPAUDIT_PREFIX)), ...(await page(OPAUDIT_KEPT_PREFIX)), ...(await page(OPAUDIT_ADMIN_PREFIX))]
+      .map(([, v]) => /** @type {any} */ (v))
+      .filter((v) => v && Number.isSafeInteger(v.seq) && (below === null || v.seq < below))
+      .sort((a, b) => b.seq - a.seq);
+    return {
+      ok: true,
+      rows: rows.slice(0, limit).map((r) => ({
+        seq: r.seq, at: r.at, operator: r.operator ?? null, level: r.level ?? null, route: r.route, ...(r.verb ? { verb: r.verb } : {}), target: r.target ?? null, result: r.result,
+        ...(Number(r.count) > 1 ? { count: Number(r.count), lastAt: r.lastAt ?? null } : {}),
+      })),
+      more: rows.length > limit,
+    };
+  }
+
+  /**
+   * A machine out of the fleet, and its socket closed: the same for an admin
+   * and for the operator at Look and fix. True when it was enrolled and is
+   * now revoked.
+   *
+   * @param {string} hostId
+   */
+  async #revokeHost(hostId) {
+    const gone = this.core.revokeHost(hostId);
+    if (!gone) return false;
+    await this.#saveHosts();
+    for (const socket of this.state.getWebSockets()) {
+      if (this.#hostIdOf(socket) === hostId) {
+        try {
+          socket.close(1008, 'revoked');
+        } catch { /* already gone */ }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * OPERATOR ACCESS, as a fleet's people see it and its admins turn it on and
+   * off (CONTRACT-T §4.3, §4.5): GET for any member, POST a signed grant and
+   * DELETE for its admins, and the record for its admins. In single mode
+   * there is no operator, and the answer says so rather than "off" (C-5).
+   *
+   * @param {Request} request @param {URL} url @param {{ email?: string|null, admin?: boolean }|null} client @param {boolean} isAdmin
+   * @returns {Promise<Response|null>}
+   */
+  async #operatorRoute(request, url, client, isAdmin) {
+    if (url.pathname === '/api/operator/audit' && request.method === 'GET') {
+      if (!client?.admin) return json({ ok: false, error: { code: 'not_admin' }, text: 'What the operator did is for this fleet’s admins to read.' }, 403);
+      return json(await this.#auditRows(url));
+    }
+    if (url.pathname !== '/api/operator') return null;
+    const now = Date.now();
+    if (request.method === 'GET') {
+      if (!tenantMode(this.env) || !this.tenant) return json({ ok: true, applies: false });
+      const g = this.#liveGrant(now);
+      return json(g
+        ? { ok: true, applies: true, on: true, level: g.level, from: g.from, until: g.until, grantedBy: g.grantedBy, admin: isAdmin }
+        : { ok: true, applies: true, on: false, admin: isAdmin });
+    }
+    if (request.method !== 'POST' && request.method !== 'DELETE') return null;
+    if (!client?.admin) return json({ ok: false, error: { code: 'not_admin' }, text: OPERATOR_TEXT.notAdmin }, 403);
+    if (!tenantMode(this.env) || !this.tenant) return json({ ok: false, error: { code: 'no_operator' }, text: OPERATOR_TEXT.noOperator }, 409);
+    const who = String(client.email || '').toLowerCase();
+    if (request.method === 'POST') {
+      const body = await readJson(request);
+      const checked = await checkGrant({ grant: body?.grant, sig: body?.sig, kid: body?.kid, key: body?.key, fleetId: this.tenant.id, by: who, now });
+      if (checked.ok === false) {
+        await this.#audit({ operator: null, route: 'grant', target: who, result: `bad_grant:${checked.why}` });
+        return json({ ok: false, error: { code: checked.code }, text: checked.text }, 400);
+      }
+      const g = checked.grant;
+      /** @param {number} status @param {string} code @param {string} why @param {string} text */
+      const no = async (status, code, why, text) => {
+        await this.#audit({ operator: null, route: 'grant', target: who, result: `bad_grant:${why}` });
+        return json({ ok: false, error: { code }, text }, status);
+      };
+      // SIGNED WITH A KEY THIS ADMIN LISTED, as the minter keeps them (vault.js
+      // answerKeyHeld). A grant carries its key, and a key made on the spot
+      // signs as well as any: without this, anybody holding an admin's
+      // session, and no phone of theirs, could let the operator in.
+      if (!this.env.MINTER) return no(503, 'no_minter', 'no_minter', OPERATOR_TEXT.noMinter);
+      /** @type {any} */
+      const held = await minterCall(/** @type {any} */ (this.env.MINTER), '/vault/key-held', { email: who, kid: String(body.kid) }, this.#minterFleet()).catch(() => null);
+      // A MINTER FROM BEFORE THE ROUTE answers it not_found: no retry helps,
+      // and saying "try again" would send the admin round in a circle.
+      if (held?.error?.code === 'not_found') return no(503, 'minter_old', 'minter_old', OPERATOR_TEXT.minterOld);
+      if (!held?.ok) return no(502, 'minter_unreachable', 'minter', OPERATOR_TEXT.minterUnreachable);
+      if (held.held !== true) return no(400, 'bad_grant', 'not_listed', OPERATOR_TEXT.notListed);
+      // ONCE: a grant's nonce is remembered until the grant would have ended,
+      // so one revoked is not turned on again by sending it a second time.
+      const used = /** @type {Record<string, number>} */ ((await this.state.storage.get('grantNonces')) ?? {});
+      for (const [n, until] of Object.entries(used)) if (!(until > now)) delete used[n];
+      if (Object.hasOwn(used, g.nonce)) return no(400, 'bad_grant', 'replayed', OPERATOR_TEXT.replayed);
+      used[g.nonce] = g.until;
+      const kept = Object.entries(used).sort(([, a], [, b]) => b - a).slice(0, MAX_GRANT_NONCES);
+      await this.state.storage.put('grantNonces', Object.fromEntries(kept));
+      // A NEW GRANT REPLACES THE OLD ONE, and says so: extending is a new
+      // grant, never a quiet one (§4.3).
+      this.operatorGrant = { grant: g, sig: String(body.sig), kid: String(body.kid), key: { kty: 'EC', crv: 'P-256', x: body.key.x, y: body.key.y }, level: g.level, from: g.from, until: g.until, grantedBy: who, usedAt: null };
+      await this.state.storage.put('operatorGrant', this.operatorGrant);
+      await this.#audit({ operator: null, route: 'grant', target: who, result: `${g.level} until ${new Date(g.until).toISOString()}`, level: g.level });
+      // A `from` STILL AHEAD (a phone's clock a few minutes fast) is a grant
+      // kept and not yet on: the answer and the push say so, as GET does,
+      // rather than "on" while every operator request is still refused.
+      const started = g.from <= now;
+      await this.#tellStanding('operator.granted', started ? 'Operator access is on' : `Operator access from ${this.#when(g.from)}`, `${who} turned operator access on${started ? '' : ` from ${this.#when(g.from)}`}: ${g.level === 'fix' ? 'Look and fix' : 'Look'}, until ${this.#when(g.until)}.`, who);
+      await this.#armSoon();
+      this.#reportSeen(true);
+      return json({ ok: true, applies: true, on: started, level: g.level, from: g.from, until: g.until, grantedBy: who, admin: true });
+    }
+    const was = this.#liveGrant(now);
+    this.operatorGrant = null;
+    await this.state.storage.delete?.('operatorGrant');
+    if (was) {
+      await this.#audit({ operator: null, route: 'revoke', target: who, result: 'off', level: was.level });
+      await this.#tellStanding('operator.revoked', 'Operator access is off', `${who} turned operator access off.`, who);
+    }
+    this.#reportSeen(true);
+    return json({ ok: true, applies: true, on: false, admin: true });
+  }
+
+  /**
+   * A grant that ran out, found by the alarm: written to the record and told
+   * to the admins. Nothing else needs it: every operator request already
+   * compares `until` with the clock.
+   */
+  async #operatorExpiry() {
+    const g = this.operatorGrant;
+    if (!g || g.until > Date.now()) return;
+    this.operatorGrant = null;
+    await this.state.storage.delete?.('operatorGrant');
+    await this.#audit({ operator: null, route: 'expired', target: g.grantedBy, result: 'off', level: g.level });
+    await this.#tellStanding('operator.expired', 'Operator access ended', `Operator access ended: the ${g.level === 'fix' ? 'Look and fix' : 'Look'} access ${g.grantedBy} turned on ran out.`);
+    this.#reportSeen(true);
+  }
+
   /**
    * WHO THE WORKER SAYS THIS IS, checked against who this object already is.
    *
@@ -1341,12 +1704,56 @@ export class Fleet {
     const operator = readOperatorHeader(request.headers.get(OPERATOR_HEADER));
     if (!operator || !this.tenant) return json({ ok: false, error: { code: 'not_found' } }, 404);
     const route = `${request.method} ${url.pathname}`;
+    // THE FLEET ITSELF, while an admin has let the operator in (§4.2).
+    if (url.pathname.startsWith('/api/')) return this.#operatorApi(request, url, operator.email);
+    if (this.#operatorOver(Date.now())) {
+      await this.#audit({ operator: operator.email, route: OPS_ACTIONS[route] ?? UNROUTED, target: null, result: 'too_many' });
+      return json({ ok: false, error: { code: 'too_many' }, text: OPERATOR_TEXT.tooMany }, 429);
+    }
+    // UNDOING IS NEVER REFUSED FOR A FULL RECORD: lifting a suspension and
+    // cancelling a deletion only follow a change that was checked, so they
+    // take the record over its cap by one at most, and refusing them could
+    // leave a fleet suspended for a month.
+    const undoing = route === 'DELETE /ops/delete'
+      || (route === 'POST /ops/status' && /** @type {any} */ (await readJson(request.clone()))?.status === 'active');
+    if (!OPS_ACTIONS[route] || undoing) return this.#opsAction(request, route, operator.email);
+    if (await this.#keptRecordFull(Date.now())) {
+      await this.#audit({ operator: operator.email, route: OPS_ACTIONS[route], target: null, result: 'record_full' });
+      return json({ ok: false, error: { code: 'record_full' }, text: OPERATOR_TEXT.recordFull }, 429);
+    }
+    return this.#inKeptSlot(() => this.#opsAction(request, route, operator.email));
+  }
+
+  /**
+   * A CHANGE HOLDS ITS PLACE IN THE RECORD while it runs. Two changes
+   * awaiting their answers together each passed the count at one below
+   * the cap; counted as reserved from the check to the row, the second is
+   * refused instead (#keptRecordFull).
+   *
+   * @template T @param {() => Promise<T>} fn @returns {Promise<T>}
+   */
+  async #inKeptSlot(fn) {
+    this.keptReserved += 1;
+    try {
+      return await fn();
+    } finally {
+      this.keptReserved -= 1;
+    }
+  }
+
+  /**
+   * One of the operator's actions on this fleet, once it may be taken.
+   *
+   * @param {Request} request @param {string} route @param {string} by  the operator's address
+   */
+  async #opsAction(request, route, by) {
+    const operator = { email: by };
     if (route === 'POST /ops/init') return this.#opsInit(operator.email);
     if (route === 'POST /ops/status') return this.#opsStatus(operator.email, await readJson(request));
     if (route === 'POST /ops/delete') return this.#opsDelete(operator.email);
     if (route === 'DELETE /ops/delete') return this.#opsCancel(operator.email);
     if (route !== 'POST /ops/recovery-admin') {
-      await this.#audit({ operator: operator.email, route, target: null, result: 'not_found' });
+      await this.#audit({ operator: operator.email, route: UNROUTED, target: null, result: 'not_found' });
       return json({ ok: false, error: { code: 'not_found' } }, 404);
     }
     const body = await readJson(request);
@@ -1646,24 +2053,85 @@ export class Fleet {
   }
 
   /**
+   * IS THERE NO ROOM FOR ANOTHER CHANGE? At MAX_OPAUDIT_KEPT of the
+   * operator's kept rows, with the oldest younger than
+   * OPAUDIT_KEPT_MIN_AGE_MS, the next change would have to push out the
+   * record of an earlier one, so it is refused instead.
+   *
+   * @param {number} now
+   */
+  async #keptRecordFull(now) {
+    if (!this.state.storage.list) return false;
+    if ((Number(await this.state.storage.get('opauditKeptN')) || 0) + this.keptReserved < MAX_OPAUDIT_KEPT) return false;
+    const [first] = [...(await this.state.storage.list({ prefix: OPAUDIT_KEPT_PREFIX, limit: 1 }))];
+    return Boolean(first) && Number(/** @type {any} */ (first[1])?.at) > now - OPAUDIT_KEPT_MIN_AGE_MS;
+  }
+
+  /**
    * One row of this fleet's record of what the operator did to it
    * (CONTRACT-T §4.4): when, who, the route, what it was about and how it
    * ended. Append-only: nothing here rewrites a row, and the oldest go only
    * past 5,000 rows or 400 days (operator.js).
    *
-   * @param {{ operator: string, route: string, target: string|null, result: string }} row
+   * `operator` is null on the rows an admin's act writes (a grant, a
+   * revoke) and on an expiry, and `level` is the grant's on every operator
+   * request made under one.
+   *
+   * @param {{ operator: string|null, route: string, target: string|null, result: string, level?: 'look'|'fix'|null, verb?: string|null }} row
    */
-  async #audit({ operator, route, target, result }) {
-    const seq = (Number(await this.state.storage.get('opauditSeq')) || 0) + 1;
+  async #audit({ operator, route, target, result, level = null, verb = null }) {
     const now = Date.now();
-    await this.state.storage.put(auditKey(seq), { seq, at: now, operator, level: null, route, target, result });
+    const kind = auditKind({ route, result });
+    // THE SAME THING AGAIN within a minute is the row already written,
+    // counted: an operator reading as fast as the fleet answers writes a row
+    // a minute per route, not one per request, and so does an operator
+    // making the same change over and over. What an admin or the clock did
+    // is never folded into another.
+    const same = `${operator}\n${route}\n${verb}\n${target}\n${result}\n${level}`;
+    const last = this.auditLast.get(same);
+    if (kind !== 'admin' && last && now - last.at < OPAUDIT_COLLAPSE_MS) {
+      /** @type {any} */
+      const row = await this.state.storage.get(last.key);
+      if (row) {
+        await this.state.storage.put(last.key, { ...row, count: (Number(row.count) || 1) + 1, lastAt: now });
+        return;
+      }
+    }
+    const seq = (Number(await this.state.storage.get('opauditSeq')) || 0) + 1;
+    const key = auditKey(seq, kind);
+    await this.state.storage.put(key, { seq, at: now, operator, level, route, ...(verb ? { verb } : {}), target, result });
     await this.state.storage.put('opauditSeq', seq);
+    if (kind !== 'admin') {
+      this.auditLast.set(same, { key, at: now });
+      if (this.auditLast.size > 64) this.auditLast.delete(/** @type {string} */ (this.auditLast.keys().next().value));
+    }
     if (!this.state.storage.list || !this.state.storage.delete) return;
-    const oldest = [...(await this.state.storage.list({ prefix: OPAUDIT_PREFIX, limit: OPAUDIT_SWEEP }))]
-      .filter(([key]) => key.startsWith(OPAUDIT_PREFIX))
+    // THE OLDEST GO, each kind under its own prefix: reads and refusals by
+    // count or age, the operator's kept rows by age or past MAX_OPAUDIT_KEPT,
+    // and what an admin or the clock did by age or past MAX_OPAUDIT_ADMIN,
+    // which nothing the operator does adds to.
+    const prefix = AUDIT_PREFIXES[kind];
+    const oldest = [...(await this.state.storage.list({ prefix, limit: OPAUDIT_SWEEP }))]
+      .filter(([k]) => k.startsWith(prefix))
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .slice(0, OPAUDIT_SWEEP);
-    for (const key of auditSweep(oldest, seq, now)) await this.state.storage.delete(key);
+    if (kind === 'plain') {
+      for (const k of auditSweep(oldest, seq, now)) await this.state.storage.delete(k);
+      return;
+    }
+    // Counted as they are written, so the cap needs no listing.
+    const counter = kind === 'admin' ? 'opauditAdminN' : 'opauditKeptN';
+    let count = (Number(await this.state.storage.get(counter)) || 0) + 1;
+    const over = Math.max(0, count - (kind === 'admin' ? MAX_OPAUDIT_ADMIN : MAX_OPAUDIT_KEPT));
+    // THE OPERATOR'S OWN go past the count only once they are a month old
+    // (OPAUDIT_KEPT_MIN_AGE_MS): before that the operator is refused a
+    // change instead (#keptRecordFull), so no change pushes out another.
+    const old = (/** @type {any} */ row) => kind !== 'kept' || !(Number(row?.at) > now - OPAUDIT_KEPT_MIN_AGE_MS);
+    const gone = oldest.filter(([, row], i) => (i < over && old(row)) || !(Number(/** @type {any} */ (row)?.at) > now - OPAUDIT_RETENTION_MS)).map(([k]) => k);
+    for (const k of gone) await this.state.storage.delete(k);
+    count -= gone.length;
+    if (kind === 'admin') await this.state.storage.put('opauditAdminN', count);
+    else await this.state.storage.put('opauditKeptN', count);
   }
 
   /**
@@ -2247,6 +2715,10 @@ export class Fleet {
     const orgs = await this.#orgsRoute(request, url, client);
     if (orgs) return orgs;
 
+    // OPERATOR ACCESS: whether it is on, and its admins turning it on and off.
+    const access = await this.#operatorRoute(request, url, client, isAdmin);
+    if (access) return access;
+
     // The destructive routes, checked BEFORE any of them run.
     //
     // This sat ninety lines further down, after the /api/hosts/ DELETE it was
@@ -2336,20 +2808,10 @@ export class Fleet {
       if (existing?.revokedAt) {
         return json({ ok: true, text: `${hostId} was already revoked.` });
       }
-      const gone = this.core.revokeHost(hostId);
-      if (gone) {
-        await this.#saveHosts();
-        // Disconnected as well as revoked: a revoked host with a live socket is
-        // still in the fleet until something closes it, and "revoked" that
-        // leaves the machine working is not revoked.
-        for (const socket of this.state.getWebSockets()) {
-          if (this.#hostIdOf(socket) === hostId) {
-            try {
-              socket.close(1008, 'revoked');
-            } catch { /* already gone */ }
-          }
-        }
-      }
+      // Disconnected as well as revoked: a revoked host with a live socket is
+      // still in the fleet until something closes it, and "revoked" that
+      // leaves the machine working is not revoked (#revokeHost).
+      const gone = await this.#revokeHost(hostId);
       return json({ ok: gone, text: gone ? `${hostId} is out of the fleet.` : 'No such host, or already revoked.' }, gone ? 200 : 404);
     }
 
@@ -3401,6 +3863,7 @@ export class Fleet {
       await this.#checkClaude();
       await this.registrar?.attempt('alarm');
       await this.#remindMoving();
+      await this.#operatorExpiry();
       await this.#deletionDue();
       return;
     }
@@ -3425,7 +3888,9 @@ export class Fleet {
     // armed, so it cannot hold up the health pings.
     await this.#remindMoving();
     // A DELETION SCHEDULED: the admins told once a day, and the fleet
-    // deleted when its day comes (#deletionDue). Last, after everything else.
+    // deleted when its day comes (#deletionDue). Last, after everything else,
+    // and after a grant that ran out is written down and told.
+    await this.#operatorExpiry();
     await this.#deletionDue();
   }
 

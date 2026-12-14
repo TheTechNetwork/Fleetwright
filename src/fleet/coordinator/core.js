@@ -4479,7 +4479,7 @@ export class CoordinatorCore {
   /**
    * @param {any} host
    * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null,
-   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, fromApp?: boolean, spawnGrant?: string }} spec
+   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, fromApp?: boolean, spawnGrant?: string, reportHost?: boolean }} spec
    *   `spawnGrant`, a request in a session's tree (#onSessionAsk): carried under that grant alone
    *   `fromApp`, when the request came from one of the phones (the Worker reads
    *   it off the `app:` actor the apps send and nothing else claims): it
@@ -4749,7 +4749,7 @@ export class CoordinatorCore {
   /**
    * Route one intent and return the reply.
    * @param {{ verb: string, params?: Record<string, any>, actor?: string, id?: string, preferHost?: string, preferLabels?: string[]|string|null, requester?: { email?: string|null, admin?: boolean }|null, startAfter?: Record<string, any>|null, memberEngines?: Array<{ engine: string, model?: string }>|null, ownEngines?: Array<{ engine: string, model?: string }>, memberSays?: string, approvalId?: string, internal?: boolean, setupRouted?: boolean, device?: string|null,
-   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, signedFleet?: string, delegation?: unknown, fromApp?: boolean, spawnGrant?: string }} spec
+   *   sig?: string, kid?: string, issuedAt?: number, signedOver?: { id?: string, actor: string, host: string, params: Record<string, unknown>, fleet?: string }, signedFleet?: string, delegation?: unknown, fromApp?: boolean, spawnGrant?: string, reportHost?: boolean }} spec
    *   `signedFleet`, the fleet a device says it signed for (`fleet` beside `sig`, protocol 27)
    *   `delegation`, what the asking person signed for a request that will reach
    *   a box unsigned (a placed one, or a start held for a runner): kept, and
@@ -5644,8 +5644,11 @@ export class CoordinatorCore {
       // SAID, when an engine the member names was left out on this machine:
       // the session started, on fewer engines than the record promises.
       const said = enginesNote && answer?.ok !== false ? { ...answer, text: `${answer?.text ? `${answer.text}\n` : ''}${enginesNote}` } : answer;
-      // AND WHICH MACHINE A CHILD WENT TO, for the session that asked (#onSessionAsk).
-      return withArchiveNote(spec.spawnGrant && said && typeof said === 'object' ? { ...said, hostId: lockedOn } : said, spec, placement.host);
+      // AND WHICH MACHINE A CHILD WENT TO, for the session that asked
+      // (#onSessionAsk), and which one acted, for the operator's record,
+      // which names the machine a verb reached and not the one asked for
+      // (fleet-do.js #operatorAnswer, `reportHost`).
+      return withArchiveNote((spec.spawnGrant || spec.reportHost) && said && typeof said === 'object' ? { ...said, hostId: lockedOn } : said, spec, placement.host);
     } catch (e) {
       // NOT GIVEN BACK, where the start may have left: a box that did not
       // answer may have started the session all the same, and an approval

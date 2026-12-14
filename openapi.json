@@ -2466,6 +2466,94 @@
         }
       }
     },
+    "/api/operator": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Whether the operator may look at, or fix, this fleet now",
+        "description": "Any member. On a coordinator that holds several fleets: `{ ok, applies: true, on: false }`, or `{ ok, applies: true, on: true, level, from, until, grantedBy }` while an admin's grant runs (`level` is `look` or `fix`). On a coordinator with one fleet there is no operator: `{ ok, applies: false }`. A phone that cannot reach this, or gets an error, says it cannot tell and never \"off\" (docs/tenancy.md, \"Operator access\"). `admin` says whether the caller may turn it on or off.",
+        "responses": {
+          "200": {
+            "description": "the state"
+          },
+          "401": {
+            "description": "no credential"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Turn operator access on, with a grant the admin's phone signed",
+        "description": "A fleet admin, `{ grant, sig, kid, key }`: `grant` is `{ v: 1, fleet, level, from, until, by, nonce }`, signed under `agent-fleet/v1/operator-grant` with the phone's device signing key (`key`, a public P-256 JWK, whose id is `kid`). `fleet` is this fleet's id, `by` the admin, `from` within five minutes of now, and `until - from` one hour, one day or one week. `key` must be one of the signing keys the admin listed from their own devices, which the minting Worker keeps, and each grant's `nonce` is taken once. The grant and its signature are kept as evidence; what lets the operator in is `from` and `until`, compared on every operator request. A new grant replaces the old one, and the answer's `on` is false, with `from`, while `from` is still ahead. 400 `bad_grant` (\"That grant is not one this fleet can keep.\", or a key not yet listed from the admin's devices, or a nonce already used), 502 `minter_unreachable` and 503 `no_minter` when the keys cannot be checked, 503 `minter_old` from a minting Worker too old to check them, 403 `not_admin`, 409 `no_operator` on a coordinator with one fleet.",
+        "responses": {
+          "200": {
+            "description": "the state, on"
+          },
+          "400": {
+            "description": "not a grant this fleet can keep"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "no operator"
+          },
+          "502": {
+            "description": "the admin's signing keys could not be checked"
+          },
+          "503": {
+            "description": "nowhere to check the admin's signing keys"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Turn operator access off now",
+        "description": "Any fleet admin, at any time; it is off on the operator's next request. The admins are told.",
+        "responses": {
+          "200": {
+            "description": "the state, off"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          },
+          "409": {
+            "description": "no operator"
+          }
+        }
+      }
+    },
+    "/api/operator/audit": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "What the operator did to this fleet",
+        "description": "A fleet admin, or the operator while access is on at Look or above. Newest first: `?before=<seq>&limit=<1-100>`. Each row is `{ seq, at, operator, level, route, target, result }`, and `verb` on an intent, whose `target` is the machine that acted: every operator request, allowed or refused, with the level of the grant it was made under, and the grants, revokes and expiries (`operator` null). The same read or refusal again within a minute is the same row, with `count` and `lastAt`. Grants, revokes and expiries are kept 400 days or the last 1,000; the operator's changes 400 days or the last 2,000, and none goes before it is 30 days old: with 2,000 younger, a change is refused 429 `record_full`, except lifting a suspension or cancelling a deletion, which are never refused for it. Reads and refusals are kept 400 days or the last 5,000 rows. The operator is answered at most 120 requests a minute per fleet, and 429 `too_many` after.",
+        "responses": {
+          "200": {
+            "description": "`{ ok, rows, more }`"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "403": {
+            "description": "not a fleet admin"
+          }
+        }
+      }
+    },
     "/api/clients": {
       "get": {
         "tags": [
