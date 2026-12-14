@@ -53,6 +53,8 @@ createInterface({ input: process.stdin }).on('line', (text) => {
   if (m.method === 'initialize') send({ id: m.id, result: { userAgent: 'codex/0.171.0', codexHome: process.env.CODEX_HOME, platformFamily: 'unix', platformOs: 'linux' } });
   else if (m.method === 'account/login/start') {
     if (said('codex-off') !== null) return send({ id: m.id, error: { code: -32600, message: 'device code login is not enabled for this Codex server. Use the browser login or verify the server URL.' } });
+    // An engine that never answers: no code, no refusal, until something ends it.
+    if (said('codex-silent') !== null) return undefined;
     send({ id: m.id, result: { type: 'chatgptDeviceCode', loginId: LOGIN, verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'ABCD-EFGH' } });
     // Asking OpenAI, until it says something.
     waiting = setInterval(() => {
