@@ -499,9 +499,13 @@ jobs:
             # THE HOOK RUNS WITH THE SESSION'"'"'S PATH, which on this box has no node.
             # The first apt box opened every session with "env: node: No such
             # file or directory" from exactly this command.
-            hook="$(/usr/lib/fleetwright/node/bin/node -e "const s=require(\"/root/.claude/settings.json\");for(const g of s.hooks.SessionStart)for(const h of g.hooks)if(h.command.includes(\"fleetwright hook\"))console.log(h.command)")"
+            # A ROOT-ONLY CONTAINER, so the install made the account it runs
+            # as (fleetwright) rather than running as root; the hook is in its home.
+            grep -qx "User=fleetwright" /etc/systemd/system/fleetwright.service \
+              || { echo "::error::the box on a root-only container does not run as the account it made"; exit 1; }
+            hook="$(/usr/lib/fleetwright/node/bin/node -e "const s=require(\"/home/fleetwright/.claude/settings.json\");for(const g of s.hooks.SessionStart)for(const h of g.hooks)if(h.command.includes(\"fleetwright hook\"))console.log(h.command)")"
             [ -n "$hook" ] || { echo "::error::no SessionStart hook was installed"; exit 1; }
-            env -i PATH=/usr/bin:/bin HOME=/root sh -c "$hook" </dev/null > /tmp/hook.log 2>&1 || true
+            env -i PATH=/usr/bin:/bin HOME=/home/fleetwright sh -c "$hook" </dev/null > /tmp/hook.log 2>&1 || true
             if grep -q "No such file" /tmp/hook.log; then echo "::error::the hook cannot find node: $hook"; cat /tmp/hook.log; exit 1; fi
             # A BARE ADDRESS AND A PIN, the way debconf hands them over, on a box
             # without systemd: the address becomes https and the pin is SPENT

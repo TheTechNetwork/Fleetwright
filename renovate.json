@@ -384,25 +384,6 @@
   "customManagers": [
     {
       "description": [
-        "The nvm release install/prereq.sh fetches. It is a URL in a shell script,",
-        "which no manager knows how to read \u2014 so the version is annotated in place",
-        "and matched here.",
-        "",
-        "It matters more than an ordinary pin: that script runs as root and pipes",
-        "nvm's installer into bash. An unpinned ref would be arbitrary code from a",
-        "moving target, and a pinned one nobody bumps is a known-old one. Renovate",
-        "is what makes 'pinned' and 'current' the same thing."
-      ],
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^install/prereq\\.sh$/"
-      ],
-      "matchStrings": [
-        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+NVM_RELEASE=(?<currentValue>\\S+)"
-      ]
-    },
-    {
-      "description": [
         "The Claude Code version the sandbox image bakes in and the fleet hosts",
         "install. It was already annotated in the Containerfile, but nothing read",
         "that comment: the only customManager here is scoped to install/prereq.sh,",
@@ -473,7 +454,8 @@
     },
     {
       "description": [
-        "The Node the deb carries in /usr/lib/fleetwright/node. Shipping a runtime",
+        "The Node the deb carries in /usr/lib/fleetwright/node, and the one install/prereq.sh",
+        "installs into /usr/local for the one-liner: the same version, moved together. Shipping a runtime",
         "is only better than nvm or NodeSource if it moves, and this is what moves",
         "it: a Node security release arrives as a PR like any other dependency,",
         "and vulnerabilityAlerts above means it does not wait out the soak.",
@@ -484,7 +466,8 @@
       ],
       "customType": "regex",
       "managerFilePatterns": [
-        "/^install/deb/node\\.env$/"
+        "/^install/deb/node\\.env$/",
+        "/^install/prereq\\.sh$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+) versioning=(?<versioning>\\S+)\\s+NODE_VERSION=(?<currentValue>\\S+)"

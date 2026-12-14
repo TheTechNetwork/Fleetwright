@@ -122,6 +122,15 @@ unset __legacy __new
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="${FLEETWRIGHT_PAYLOAD:-$SELF_DIR}"
 
+# THE PREREQUISITE STEP, READ NOW, FROM BESIDE THIS SCRIPT. When this box has
+# no Node 24 that root may run, section 1 runs install/prereq.sh, the same
+# script /prereq serves, so both routes leave a box the same. Read as this
+# script starts, from the directory root is already running this installer
+# out of: the same trust as the installer itself, and before $DIR is pointed
+# at a release tree the service user owns.
+PREREQ_SH=""
+[ -f "$SELF_DIR/install/prereq.sh" ] && PREREQ_SH="$(cat "$SELF_DIR/install/prereq.sh")"
+
 # A RELEASE, OR A CHECKOUT. The two differ in exactly one way that matters here:
 # a release carries its dependencies already bundled into lib/, so there is no
 # npm step, no lockfile, and no git remote to pull from. Everything else — the
@@ -736,9 +745,43 @@ check_named_user() {
      && /usr/sbin/dseditgroup -o checkmember -m "$v" admin >/dev/null 2>&1; then
     warn "$v is an administrator on this Mac. A Mac other members use is better run as a standard account made for it."
   fi
-  ok "runs as $v, as the install command names (FLEETWRIGHT_USER)"
+  if [ -n "${NAMED_BY_LINE-1}" ]; then
+    ok "runs as $v, as the install command names (FLEETWRIGHT_USER)"
+  else
+    ok "runs as $v, because the line was run from root's own shell and the box does not run as root"
+  fi
 }
-RUN_USER="${FLEETWRIGHT_USER:-$(unit_user || printf '%s' "${SUDO_USER:-$(id -un)}")}"
+# A BOX WITH NO ORDINARY ACCOUNT GETS ONE, on Linux. This is the owner's
+# decision, and it overrides this installer's old rule for this one case.
+#
+# The line run from root's own shell — a fresh LXC or VM, where root is the
+# only account there is, so no SUDO_USER (or `sudo` from root, which sets it to
+# root) — with nothing named and no unit to read used to resolve to root, and
+# carried on: the hub, every session and every member's credential as root,
+# sessions with root's user namespace, and a box that reported itself
+# unsandboxed and refused members. The two other answers were refusing, which
+# leaves a person who typed one line to make an account by hand and type it
+# again, and running as root, which is the thing being avoided. So the
+# installer makes the account: `fleetwright`, or the name FLEETWRIGHT_USER
+# gives. A normal home and shell, its own group, never uid 0, and no password,
+# so nothing logs into it with one. Said once, in the output.
+#
+# NOT ON A MAC, where the refusal below stays. An account there is a login
+# window user that needs an administrator's password for its secure token and
+# FileVault, made through sysadminctl; that is not as safe or as quiet as
+# useradd on a container, and a Mac always has an administrator who can run
+# the line from their own Terminal instead.
+#
+# NOT ON A BOX THAT ALREADY RUNS: unit_user is the answer there, root
+# included, so a box installed as root before this keeps running as it was
+# installed (docs/deployment.md says how to move one).
+ROOT_SHELL_ACCOUNT=""
+if [ "$PLATFORM" = linux ] && [ "$(id -u)" = 0 ] && ! unit_user >/dev/null \
+   && { [ -z "${SUDO_USER:-}" ] || [ "$(id -u "$SUDO_USER" 2>/dev/null || echo 0)" = 0 ]; }; then
+  ROOT_SHELL_ACCOUNT="${FLEETWRIGHT_USER:-fleetwright}"
+fi
+NAMED_BY_LINE="${FLEETWRIGHT_USER:+1}"
+RUN_USER="${FLEETWRIGHT_USER:-${ROOT_SHELL_ACCOUNT:-$(unit_user || printf '%s' "${SUDO_USER:-$(id -un)}")}}"
 
 # WHO THE SIDECAR RUNS AS — ITS OWN ACCOUNT. The sidecar holds this box's
 # private key and the coordinator socket; $RUN_USER holds every member's Claude
@@ -815,6 +858,48 @@ user_home() {
 # HERE, ONCE: user_home exists, and nothing has acted on the named account
 # yet. The first thing that does is the move of agent-runs just below, a mv
 # in its home.
+#
+# THE ACCOUNT, MADE HERE: user_home exists, the name is known, and nothing has
+# been changed yet. --check makes nothing and says what it would make; it then
+# reports as the root shell it was run from.
+MADE_ACCOUNT=""
+if [ -n "$ROOT_SHELL_ACCOUNT" ] && ! id "$ROOT_SHELL_ACCOUNT" >/dev/null 2>&1; then
+  case " $* " in
+    *" --check "*|*" -n "*|*" --help "*|*" -h "*)
+      ok "would make the account $ROOT_SHELL_ACCOUNT to run this box as (the line was run from root's own shell)"
+      ROOT_SHELL_ACCOUNT=""
+      RUN_USER="$(id -un)" ;;
+    *)
+      # The name first, as check_named_user holds a named one: it goes into
+      # useradd, a unit's User= and every message below.
+      (FLEETWRIGHT_USER="$ROOT_SHELL_ACCOUNT"; LC_ALL=C
+       case "$FLEETWRIGHT_USER" in -*|.*|[0-9]*|*[!A-Za-z0-9._-]*) exit 1 ;; esac
+       [ "${#FLEETWRIGHT_USER}" -le 32 ] && [ "$FLEETWRIGHT_USER" != "${FLEETWRIGHT_SIDECAR_USER:-fleetwright-sidecar}" ]) \
+        || die "FLEETWRIGHT_USER=\"$ROOT_SHELL_ACCOUNT\" is not an account name this installer makes: letters, digits, . - and _, starting with a letter or _, at most 32, and not the sidecar's. Nothing was installed."
+      account_shell=/bin/bash
+      [ -x "$account_shell" ] || account_shell=/bin/sh
+      if command -v useradd >/dev/null 2>&1 \
+         && useradd --create-home --user-group --shell "$account_shell" "$ROOT_SHELL_ACCOUNT" >/dev/null 2>&1; then
+        :
+      elif command -v adduser >/dev/null 2>&1 \
+           && adduser -D -s "$account_shell" "$ROOT_SHELL_ACCOUNT" >/dev/null 2>&1; then
+        :
+      else
+        die "this box has no account to run as but root, and making one ($ROOT_SHELL_ACCOUNT) did not work. Nothing was installed.
+       Make one, then run the line again naming it:
+           useradd --create-home --shell /bin/bash $ROOT_SHELL_ACCOUNT
+           curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-fleet>}/install | FLEETWRIGHT_USER=$ROOT_SHELL_ACCOUNT /bin/sh"
+      fi
+      # NO PASSWORD LOGIN. useradd leaves the password locked already; this
+      # says so outright, for a useradd or an adduser that does not.
+      passwd -l "$ROOT_SHELL_ACCOUNT" >/dev/null 2>&1 || usermod -L "$ROOT_SHELL_ACCOUNT" >/dev/null 2>&1 || true
+      MADE_ACCOUNT="$ROOT_SHELL_ACCOUNT"
+      ok "made the account $MADE_ACCOUNT to run this box as" ;;
+  esac
+fi
+# A made or found account is checked as a named one is: not uid 0, a home,
+# not the sidecar's.
+if [ -n "$ROOT_SHELL_ACCOUNT" ]; then FLEETWRIGHT_USER="$ROOT_SHELL_ACCOUNT"; fi
 check_named_user
 USER_HOME="$(user_home "$RUN_USER")"
 
@@ -1144,6 +1229,11 @@ if [ "$PLATFORM" = macos ] && [ "$GRANT_ONLY" != 1 ]; then
   # is written, with the account to use. FLEETWRIGHT_USER=root no longer
   # reaches here: check_named_user refuses a named account with uid 0 on both
   # platforms, earlier. This is for the case with no name at all.
+  #
+  # STILL A REFUSAL ON A MAC, where Linux now makes an account (see
+  # ROOT_SHELL_ACCOUNT): a Mac account is a login-window user whose secure
+  # token wants an administrator's password, and a Mac always has an
+  # administrator who can run the line from their own Terminal.
   #
   # AN ADMINISTRATOR'S, because only an administrator can sudo on a Mac: a
   # standard account cannot run the line at all. A box meant to run as a
@@ -2439,11 +2529,84 @@ node_major() {
 # somebody named, and it still has to be a node that is new enough.
 NODE_BIN="${FLEETWRIGHT_NODE_BIN:-$(find_node || true)}"
 
-# Missing entirely: install it, the same way tmux and podman are installed.
+# A NODE ROOT MAY RUN, NEWEST-ENOUGH FIRST IN THE ORDER ROOT LOOKS: the deb's,
+# root's PATH, then the two system places. None of them can be a node the
+# service user replaces, which is the question root_may_run asks.
+root_node() {
+  local candidate candidate_major
+  for candidate in /usr/lib/fleetwright/node/bin/node "$(command -v node 2>/dev/null || true)" /usr/local/bin/node /usr/bin/node /snap/bin/node; do
+    [ -n "$candidate" ] && [ -x "$candidate" ] && root_may_run "$candidate" || continue
+    candidate_major="$(node_major "$candidate")" || continue
+    [ "$candidate_major" -ge "$NODE_FLOOR" ] || continue
+    printf '%s\n' "$candidate"
+    return 0
+  done
+  return 1
+}
+
+# NO NODE 24 THAT ROOT MAY RUN, SO THE INSTALLER INSTALLS ONE. The owner's
+# decision, and it overrides this file's old rule that "changing how this
+# machine gets software is not a thing an installer does on your behalf"
+# for this case. The rule's cost was every fresh Debian box: the line
+# installed Debian's node 20, refused it as too old, and sent the person to a
+# second command; and a box that took that command got a node in the service
+# user's ~/.nvm, which the heal after every update then refused to run as
+# root. A step every box needs is not a decision to hand back.
+#
+# BY RUNNING install/prereq.sh, read from beside this script when it started
+# (PREREQ_SH), so the line and /prereq leave a box exactly the same: the
+# distribution's nodejs only when the version it WOULD install meets the floor,
+# asked before anything is installed; otherwise Node's own build at the
+# version the deb carries, checked against nodejs.org's SHASUMS256.txt, into
+# /usr/local, root's alone. Its header has the whole argument.
+#
+# Not on a Mac, whose Node is Homebrew's or nodejs.org's package (the Mac's
+# own section); not with FLEETWRIGHT_NODE_BIN, which names one; not with
+# FLEETWRIGHT_NO_INSTALL_DEPS=1; and only as root, since it writes /usr/local.
+NODE_INSTALL_STOPPED=0
+node_why() { # why this run did not install a node, phrased for whoever fixes it
+  if [ "${FLEETWRIGHT_NO_INSTALL_DEPS:-0}" = 1 ]; then printf 'FLEETWRIGHT_NO_INSTALL_DEPS=1 is set'
+  elif [ "$(id -u)" != 0 ]; then printf 'not running as root, and it goes in /usr/local — re-run with sudo'
+  elif [ -z "$PREREQ_SH" ]; then printf 'there is no install/prereq.sh beside this installer'
+  else printf 'the prerequisite step stopped'
+  fi
+}
+if [ -z "${FLEETWRIGHT_NODE_BIN:-}" ] && [ "$PLATFORM" = linux ]; then
+  ROOT_NODE="$(root_node || true)"
+  if [ -z "$ROOT_NODE" ]; then
+    if [ "$CHECK_ONLY" = 1 ]; then
+      warn "no node $NODE_FLOOR or newer that root may run — the installer would install one (install/prereq.sh)"
+    elif [ "${FLEETWRIGHT_NO_INSTALL_DEPS:-0}" != 1 ] && [ "$(id -u)" = 0 ] && [ -n "$PREREQ_SH" ]; then
+      say "Installing a node $NODE_FLOOR or newer that only root can change"
+      if printf '%s\n' "$PREREQ_SH" | FLEETWRIGHT_PREREQ_FROM=installer sh -s; then
+        ROOT_NODE="$(root_node || true)"
+      else
+        NODE_INSTALL_STOPPED=1
+      fi
+    fi
+  fi
+  if [ "$NODE_INSTALL_STOPPED" = 1 ]; then
+    # prereq.sh has said why, in its own FAIL line. What it cannot know is
+    # what this run did before it.
+    [ -n "$MADE_ACCOUNT" ] && warn "the account $MADE_ACCOUNT was made before this stopped; nothing else of Fleetwright's was changed"
+    exit 1
+  fi
+  if [ -n "$ROOT_NODE" ]; then
+    if [ -n "$NODE_BIN" ] && [ "$NODE_BIN" != "$ROOT_NODE" ] && ! root_may_run "$NODE_BIN"; then
+      ok "$NODE_BIN is $RUN_USER's to replace, so this installer runs $ROOT_NODE instead"
+    fi
+    NODE_BIN="$ROOT_NODE"
+  fi
+fi
+
+# Missing entirely: install it, on a Mac, the same way tmux is installed. On
+# Linux the step above is the installer's only way to a node — never the
+# distribution's package unless it is new enough — so reaching here there
+# means it could not run.
 if [ -z "$NODE_BIN" ]; then
   if [ "$CHECK_ONLY" = 1 ]; then
     warn "node is not installed — the installer would install it"
-  else
+  elif [ "$PLATFORM" = macos ]; then
     say "Installing node"
     if pkg_install nodejs && NODE_BIN="$(find_node || true)" && [ -n "$NODE_BIN" ]; then
       ok "installed node $(node_ask "$NODE_BIN" -v)"
@@ -2453,6 +2616,12 @@ if [ -z "$NODE_BIN" ]; then
        that is sudo's secure_path hiding it — point at it directly:
            sudo FLEETWRIGHT_NODE_BIN=\$(command -v node) $0"
     fi
+  else
+    die "node is not installed, and this run cannot install one ($(node_why)).
+       Install Node $NODE_FLOOR or newer and re-run, or let the prerequisite step do it:
+           curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-fleet>}/prereq | sudo /bin/sh
+       If \`node -v\` already works for you, that is sudo's secure_path hiding it — point at it directly:
+           sudo FLEETWRIGHT_NODE_BIN=\$(command -v node) $0"
   fi
 fi
 
@@ -2474,28 +2643,33 @@ if [ -n "$NODE_BIN" ]; then
   # Pinned to the manifest by test/install-node-floor.test.js, because the way
   # this drifted is that the two live in different files and only one of them is
   # read when the requirement changes.
-  # REFUSED, AND NOT HEALED. Piping a third-party installer into root bash to
-  # add an apt repository and a signing key is a different kind of act from
-  # `apt-get install nodejs`, and it is not one this script gets to make on
-  # somebody's behalf. What it owes them is to refuse BEFORE anything is
-  # destroyed — which is what moving section 1b below buys — and to name the
-  # command rather than the problem.
+  # REFUSED, AND NOT HEALED, HERE. Piping a third-party installer into root
+  # bash to add an apt repository and a signing key is a different kind of
+  # act from installing Node's own checked build, and it is still not one this
+  # script makes. The checked build is installed above, as root, when nothing
+  # root may run is new enough; reaching here means a node was named
+  # (FLEETWRIGHT_NODE_BIN), or this run could not install one. What it owes
+  # them is to refuse BEFORE anything is destroyed — which is what moving
+  # section 1b below buys — and to name the command rather than the problem.
+  NOTHING_CHANGED="Nothing has been changed on this box."
+  [ -n "$MADE_ACCOUNT" ] && NOTHING_CHANGED="Nothing has been changed on this box but the account $MADE_ACCOUNT, made above."
   [ "$NODE_MAJOR" -ge "$NODE_FLOOR" ] || die "node $NODE_MAJOR at $NODE_BIN is too old — this needs $NODE_FLOOR or newer (package.json says >=$NODE_FLOOR).
-       Nothing has been changed on this box.
+       $NOTHING_CHANGED
 
-       The prerequisite step installs it into your user's home with nvm, and is
-       separate because changing how this machine gets software is not a thing
-       an installer does on your behalf. Your coordinator serves it:
-           curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-coordinator>}/prereq | sudo /bin/sh
+       Run as root, this installer puts in Node's own build, checked against
+       nodejs.org's SHASUMS256.txt, where only root can change it; this run did
+       not ($(node_why)). The same step on its own:
+           curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-fleet>}/prereq | sudo /bin/sh
 
-       Or install node any other way — nvm, fnm, a backport — and re-run. If
-       you already have one that sudo cannot see:
+       If you already have a node $NODE_FLOOR that sudo cannot see:
            sudo FLEETWRIGHT_NODE_BIN=\$(command -v node) $0"
 
   # AND ROOT'S NODE IS ONE THE SERVICE USER CANNOT REPLACE. Everything below
   # runs "$NODE_BIN" as root — the env files, the tokens, the sidecar's
-  # environment — and the one found above is often theirs: prereq.sh puts node
-  # in their ~/.nvm, and fleetwright-migrate's heal names none. So a system
+  # environment — and the one found above can be theirs: an older prereq.sh
+  # put node in their ~/.nvm, and fleetwright-migrate's heal names none. On
+  # Linux a root-owned one is installed above instead; this is what is left:
+  # a named node, a Mac, and a run that could not install. So a system
   # node is preferred for root's own work whenever the found one is theirs; the
   # units' choice is made separately below, and the hook is written as them.
   if ! root_may_run "$NODE_BIN"; then
@@ -2513,8 +2687,8 @@ if [ -n "$NODE_BIN" ]; then
     elif [ -n "${FLEETWRIGHT_PAYLOAD:-}" ]; then
       # THE ROUTE NOBODY IS WATCHING, which the service user can start: refused.
       die "every node $NODE_FLOOR+ on this box is one $RUN_USER can replace ($NODE_BIN), and this installer
-       runs node as root, so this heal stops here. Install a system node $NODE_FLOOR or newer (a backport, or
-       the apt package of fleetwright, which brings its own) and the next update heals."
+       runs node as root, so this heal stops here ($(node_why)). Install a system node $NODE_FLOOR or newer
+       (curl -fsSL ${FLEETWRIGHT_COORDINATOR_URL:-https://<your-fleet>}/prereq | sudo /bin/sh does) and the next update heals."
     else
       # A PERSON RAN THIS, as root, on a box whose only node is the service
       # user's. Said, so it is a decision rather than a surprise.
@@ -2531,28 +2705,26 @@ fi
 # and `nvm install` / `nvm uninstall` moves or removes it — which takes the
 # service down at the next restart, long after the change that caused it.
 #
-# So the unit prefers a SYSTEM node, installing one if there is none. The two
+# So the unit prefers a SYSTEM node when there is one. The two
 # are allowed to differ: the service wants a path that does not move, the
 # operator wants their toolchain.
 UNIT_NODE_BIN="${NODE_BIN:-}"
 case "${NODE_BIN:-}" in
   "$USER_HOME"/*)
-    for attempt in find install; do
-      for candidate in /usr/local/bin/node /usr/bin/node; do
-        [ -x "$candidate" ] || continue
-        candidate_major="$(node_major "$candidate")" || continue
-        # The floor, not a number of its own: this read 18, so a box whose node
-        # came from the prerequisite step got Debian's 20 installed beside it
-        # and the service pointed at that, which cannot run this.
-        [ "$candidate_major" -ge "$NODE_FLOOR" ] || continue
-        UNIT_NODE_BIN="$candidate"
-        break 3
-      done
-      [ "$attempt" = find ] || break
-      [ "$CHECK_ONLY" = 1 ] && break
-      say "Installing a system node for the service"
-      warn "$NODE_BIN is inside $RUN_USER's home — a version-manager upgrade would move it"
-      pkg_install nodejs || true
+    # FOUND, NOT INSTALLED. This installed the distribution's nodejs here
+    # and looked again, which on Debian 13 put node 20 on the box for nothing:
+    # the floor below then passed it over. A root-owned node is installed in
+    # section 1 when none is there, so a node in a home reaches here only by
+    # being named.
+    for candidate in /usr/local/bin/node /usr/bin/node; do
+      [ -x "$candidate" ] || continue
+      candidate_major="$(node_major "$candidate")" || continue
+      # The floor, not a number of its own: this read 18, so a box whose node
+      # came from the prerequisite step got Debian's 20 installed beside it
+      # and the service pointed at that, which cannot run this.
+      [ "$candidate_major" -ge "$NODE_FLOOR" ] || continue
+      UNIT_NODE_BIN="$candidate"
+      break
     done
     if [ "$UNIT_NODE_BIN" = "$NODE_BIN" ]; then
       warn "no system node available — the $([ "$PLATFORM" = macos ] && echo "launchd daemons" || echo "systemd unit") will point at $NODE_BIN"
