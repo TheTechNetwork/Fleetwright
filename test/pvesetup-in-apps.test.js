@@ -108,6 +108,16 @@ test('both phones keep the line’s key past the screen, collect it when back in
   assert.ok(!IOS.includes('Keep this screen open') && !ANDROID.includes('Keep this screen open'));
 });
 
+// THE SCREEN MAY BE CLOSED WHILE THE SETUP RUNS, AND ONLY THEN. A card whose
+// image build had failed showed, under its red "Proxmox VE was not set up",
+// "Takes a few minutes. You can close this screen." and then the reason and
+// Try again: the hint was shown whenever the line was not kept, which a
+// failed or cancelled setup never keeps.
+test('the card says it may be closed only while the setup is live', () => {
+  assert.match(IOS, /if running, !lineKept \{\s*Text\(ProxmoxThroughWords\.mayClose\)/);
+  assert.match(IOS_WORDS, /static func isLive\(_ state: String\) -> Bool \{ state == "running" \|\| state == "waiting" \}/);
+});
+
 // ONE WAY IN, asked for: "the route through a machine and main direct route
 // can be combined". Both phones try the node themselves first, and only a
 // node they cannot reach goes to a machine, with what was typed carried over

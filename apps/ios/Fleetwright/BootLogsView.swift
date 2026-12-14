@@ -66,7 +66,7 @@ struct BootLogsView: View {
     /// tick for joined, an hourglass while it is still being read, a
     /// warning for one that did not join, in the attention tone the word was.
     private func row(_ m: Fleet.BootMachine) -> some View {
-        let state = BootWords.state(joined: m.joined, reading: m.reading)
+        let state = BootWords.state(joined: m.joined, reading: m.reading, build: m.build)
         return ListRow(mark: state.trouble ? "exclamationmark.triangle" : m.joined == true ? "checkmark.circle" : "hourglass",
                        tone: state.trouble ? Design.Palette.attention : m.joined == true ? Design.Palette.ok : Design.Palette.inkDim,
                        name: m.name, state: state.word,
@@ -136,10 +136,13 @@ enum BootWords {
     static let joined = "Joined"
     static let stillReading = "Booting"
     static let notJoined = "Didn’t join"
+    static let buildStopped = "Build stopped"
 
     /// One word for how its join went. Not joined is the one that wants
-    /// something, and it is said as that, never as nothing.
-    static func state(joined: Bool?, reading: Bool?) -> (word: String, trouble: Bool) {
+    /// something, and it is said as that, never as nothing. An image build
+    /// that stopped never joins anything, and wants a look as much.
+    static func state(joined: Bool?, reading: Bool?, build: Bool? = nil) -> (word: String, trouble: Bool) {
+        if build == true { return (buildStopped, true) }
         if joined == true { return (Self.joined, false) }
         if reading == true { return (stillReading, false) }
         return (notJoined, true)

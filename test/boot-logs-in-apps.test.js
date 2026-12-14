@@ -30,6 +30,15 @@ test('both ask the box for boot, then for the one machine, and read the list fro
   assert.match(read(`${A}/Fleet.kt`), /json\.optJSONObject\("boot"\)\?\.optJSONArray\("machines"\)/);
 });
 
+// AN IMAGE BUILD THAT STOPPED is kept beside the machines (pve-console.js,
+// keepBuild) and is never a machine that "Didn’t join": the phone reads
+// `build` and says it in its own word, in the colour that wants a look.
+test('a kept image build is said as one that stopped, not as a machine that did not join', () => {
+  assert.match(read('apps/ios/Fleetwright/Fleet.swift'), /struct BootMachine: Codable, Hashable \{[\s\S]*?let build: Bool\?/);
+  assert.match(IOS, /BootWords\.state\(joined: m\.joined, reading: m\.reading, build: m\.build\)/);
+  assert.match(IOS, /if build == true \{ return \(buildStopped, true\) \}\n\s*if joined == true/);
+});
+
 test('the page is offered where the box lists boot among its logs, and not as a journal button', () => {
   const host = read('apps/ios/Fleetwright/HostView.swift');
   assert.match(host, /ForEach\(logs\.filter \{ \$0 != "boot" \}/);
