@@ -16,6 +16,17 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **`fleetwright update` names the command that applies it.** An update
+  that did not restart ended *restart to apply it*, and named no service and
+  no command. It now says which release the box runs until
+  `fleetwright update --restart` (`/update --restart` in chat), which runs
+  the release's installer for what root owns and restarts the services,
+  with sessions left running. Running `fleetwright update` again no longer
+  downloads and installs the same release a second time. Run as root,
+  `fleetwright doctor` asks about the release the hub has rather than root's
+  own copy, names `fleetwright update --restart` to take one, and shows the
+  service's working directory rather than root's.
+
 ## 0.4.17 — 2026-12-14
 
 **Proxmox VE can be set up and used from the phone, every screen is on one
