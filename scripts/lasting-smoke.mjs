@@ -910,8 +910,16 @@ async function run() {
   if (hasKvm) {
     line(kvmBefore === 'no_access' && !groupsBefore.has('kvm'), 'before it joined, the service user was not in kvm and could not open the machine’s /dev/kvm (root:kvm 0660, as udev makes it)',
       `the hub’s own probe said ${kvmBefore || 'nothing'}; groups ${[...groupsBefore].join(' ')}`);
-    line(groups.has('kvm') && said.has('  ok   fleetwright can open /dev/kvm now (added to the kvm group), so this box can run microVMs where KVM lets it'),
-      'the first boot’s installer put the service user in the kvm group, and said so');
+    // WHICH RUN OF THE INSTALLER, of the two a first boot makes: the newer
+    // package's own, as apt lays it out (its lines are in the log the first
+    // boot keeps of apt, /var/log/fleetwright-first-boot.log), or the join's.
+    // Whichever met /dev/kvm first says it added the user, and the other
+    // that the user can open it.
+    const added = '  ok   fleetwright can open /dev/kvm now (added to the kvm group), so this box can run microVMs where KVM lets it';
+    const fromApt = new Set(inMachine('cat /var/log/fleetwright-first-boot.log').stdout.split('\n'));
+    const who = fromApt.has(added) ? 'the newer package’s install, which apt ran before the join' : said.has(added) ? 'the join’s run of the installer' : null;
+    line(groups.has('kvm') && who !== null, 'the first boot put the service user in the kvm group, and the installer said that it had', who ? `said by ${who}` : `in kvm: ${groups.has('kvm')}; no run of the installer said it added the user`);
+    line(said.has(added) || said.has('  ok   fleetwright can open /dev/kvm, so this box can run microVMs where KVM lets it'), 'and the join’s own run of the installer found the service user able to open it');
     line(platform.kvm === 'available', 'and the machine’s health says it can run microVMs: measured by the hub, as the service user', `platform.kvm ${platform.kvm}${platform.kvmWhy ? `, ${platform.kvmWhy}` : ''}`);
     line(hostKvm() === runnerKvm, 'all of it on the machine’s own node: this runner’s /dev/kvm is as it was', `${runnerKvm} before, ${hostKvm()} after`);
   } else {
