@@ -105,6 +105,9 @@ jobs:
   #           runs the build did (the app, this file, the scripts below):
   #           build then runs only the classes that read the table, on a
   #           plain iPhone. "all" otherwise, which is everything, as before.
+  #   shots   scripts/ios-screenshots.sh or the app's Screenshots.swift
+  #           changed: a pull request then takes the store screenshots too,
+  #           which otherwise only a full release does (see `screenshots`).
   #
   # Files outside all three (docs, the coordinator) are ignored: they reach
   # neither the app nor its tests, and a push's diff (below) can carry many.
@@ -140,6 +143,7 @@ jobs:
       app: ${{ steps.what.outputs.app }}
       parity: ${{ steps.what.outputs.parity }}
       tests: ${{ steps.what.outputs.tests }}
+      shots: ${{ steps.what.outputs.shots }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,7 +163,7 @@ jobs:
             printf '%s\n\n' "$1" >> "$GITHUB_STEP_SUMMARY"
           }
           everything() {
-            { echo app=true; echo parity=true; echo tests=all; } >> "$GITHUB_OUTPUT"
+            { echo app=true; echo parity=true; echo tests=all; echo shots=true; } >> "$GITHUB_OUTPUT"
             say "Every test runs: $1"
             [ "$EVENT" != push ] || say "TestFlight uploads: nothing says testers already have this app."
             exit 0
@@ -192,8 +196,11 @@ jobs:
           # both sides of a move). The scripts are the ones the jobs run,
           # which test/ios-changes.test.js holds to the run: lines. Plain
           # word-splitting, as in codeql.yml: no filename here has a space.
-          app=false parity=false ci=false
+          app=false parity=false ci=false shots=false
           for f in $files; do
+            case "$f" in
+              scripts/ios-screenshots.sh|apps/ios/Fleetwright/Screenshots.swift) shots=true ;;
+            esac
             case "$f" in
               apps/ios/*.md) ;;
               apps/ios/*) app=true ;;
@@ -202,7 +209,7 @@ jobs:
             esac
           done
           if [ "$app" = false ] && [ "$ci" = false ] && [ "$parity" = true ]; then tests=parity; else tests=all; fi
-          { echo "app=$app"; echo "parity=$parity"; echo "tests=$tests"; } >> "$GITHUB_OUTPUT"
+          { echo "app=$app"; echo "parity=$parity"; echo "tests=$tests"; echo "shots=$shots"; } >> "$GITHUB_OUTPUT"
           if [ "$tests" = parity ]; then
             say "Only the tests that read the parity table run, on a plain iPhone: nothing else that is built or runs the build changed since $since."
           else
@@ -1024,19 +1031,38 @@ jobs:
   # itself, and running it in parallel with the archive is what keeps the
   # release from taking another ten minutes. The pictures are a run artifact,
   # so what the store will show can be looked at before App Review does.
+  #
+  # AND ON A PULL REQUEST THAT CHANGES HOW THEY ARE TAKEN (`changes`, shots):
+  # the script or the launch arguments it drives. 0.4.16 and 0.4.17 both
+  # reached the store with no pictures because this job ran nowhere but a
+  # release, so the first run of a change to it was the release it broke.
+  # A pull request uploads the artifact and nothing else; the submission
+  # below is a release's alone. `!cancelled()` so a `changes` that failed
+  # cannot cost a release its pictures.
   screenshots:
     name: store screenshots
-    if: github.event_name == 'release' && !github.event.release.prerelease
+    needs: changes
+    if: >-
+      !cancelled()
+      && ((github.event_name == 'release' && !github.event.release.prerelease)
+      || (github.event_name == 'pull_request' && needs.changes.outputs.shots == 'true'))
     # GitHub's Xcode 27 image: macos-latest carries Xcode 26 only, and the
     # Duo needs the 27 SDK. scripts/select-xcode.sh picks 27.2 on it.
     runs-on: xcode-27
     # A WALL. A simulator that never finishes booting is a job that never
     # ends, and the submission waits behind this job: 0.4.14 sat for over
-    # half an hour that way with everything else done. Three boots in a row
-    # take about fifteen minutes; anything past this is a hang, and the
-    # submit job then runs without the pictures and relays Apple's refusal,
-    # which is a red cross with a reason rather than a release held open.
-    timeout-minutes: 30
+    # half an hour that way with everything else done. Past it the submit
+    # job runs with whatever pictures were taken, and Apple's refusal for a
+    # size that has none is a red cross with a reason rather than a release
+    # held open.
+    #
+    # ON THE STEP, AND THE JOB'S ABOVE IT. Three boots in a row took about
+    # fifteen minutes on macos-26; on the xcode-27 image the build and each
+    # boot are slower, and #2134's run had both phones done at 24 minutes and
+    # the iPad unfinished at the old 30, when the job was cancelled and the
+    # phones' pictures went with it. A step that hits its own timeout fails
+    # rather than cancelling the job, so the upload still sends what exists.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -1055,10 +1081,16 @@ jobs:
         working-directory: apps/ios
         run: xcodegen generate
       - name: Take the screenshots
+        timeout-minutes: 45
         env:
           SCREENSHOTS_DIR: ${{ runner.temp }}/screenshots
         run: ./scripts/ios-screenshots.sh
+      # After a failed or timed-out step too: the sizes that were taken are
+      # right-sized (the script deletes a set that is not), and two of three
+      # is a store page Apple accepts where none is not. Still an error when
+      # there is nothing at all.
       - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: ios-screenshots
           path: ${{ runner.temp }}/screenshots

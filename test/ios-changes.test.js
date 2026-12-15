@@ -147,7 +147,7 @@ function decide({ change, event = 'push', green = 'first' }) {
     assert.equal(r.status, 0, `the step failed:\n${r.stdout}\n${r.stderr}`);
     const output = readFileSync(out, 'utf8');
     const get = (/** @type {string} */ k) => output.match(new RegExp(`^${k}=(.*)$`, 'm'))?.[1];
-    return { app: get('app'), tests: get('tests'), summary: readFileSync(summary, 'utf8'), log: r.stdout };
+    return { app: get('app'), tests: get('tests'), shots: get('shots'), summary: readFileSync(summary, 'utf8'), log: r.stdout };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -160,7 +160,7 @@ const edit = (f, s) =>
     git('commit', '-qam', f);
   };
 
-/** @type {Array<[string, Parameters<typeof decide>[0], { app: string, tests: string }]>} */
+/** @type {Array<[string, Parameters<typeof decide>[0], { app: string, tests: string, shots?: string }]>} */
 const CASES = [
   // THE TABLE ALONE: its readers run, on a plain iPhone, and nothing uploads.
   ['a push of only the parity table', { change: edit('test/fixtures/parity/plural.json', '[1]\n') }, { app: 'false', tests: 'parity' }],
@@ -218,7 +218,18 @@ const CASES = [
   }, { app: 'true', tests: 'all' }],
   // A pull request is compared with its merge base, and narrows the same way.
   ['a pull request of only the parity table', { event: 'pull_request', change: edit('test/fixtures/parity/plural.json', '[6]\n') }, { app: 'false', tests: 'parity' }],
-  ['a pull request of a Swift file', { event: 'pull_request', change: edit('apps/ios/Fleetwright/App.swift', 'struct App { }\n') }, { app: 'true', tests: 'all' }],
+  ['a pull request of a Swift file', { event: 'pull_request', change: edit('apps/ios/Fleetwright/App.swift', 'struct App { }\n') }, { app: 'true', tests: 'all', shots: 'false' }],
+  // HOW THE STORE SCREENSHOTS ARE TAKEN: the script, and the launch arguments
+  // in the app it drives. A pull request of either takes them, so the first
+  // run of the change is not a release's.
+  ['a pull request of the screenshot script', {
+    event: 'pull_request',
+    change: (git, write) => { write('scripts/ios-screenshots.sh', '#!/bin/sh\n'); git('add', '-A'); git('commit', '-qm', 'shots'); },
+  }, { app: 'false', tests: 'all', shots: 'true' }],
+  ['a pull request of the app\'s screenshot launch arguments', {
+    event: 'pull_request',
+    change: (git, write) => { write('apps/ios/Fleetwright/Screenshots.swift', 'enum Screenshots {}\n'); git('add', '-A'); git('commit', '-qm', 'shots'); },
+  }, { app: 'true', tests: 'all', shots: 'true' }],
   // A release is compared with nothing: everything, as before.
   ['a release', { event: 'release', change: edit('test/fixtures/parity/plural.json', '[7]\n') }, { app: 'true', tests: 'all' }],
 ];
@@ -226,8 +237,8 @@ const CASES = [
 for (const [name, setup, want] of CASES) {
   test(`changes on ${name}: app=${want.app}, tests=${want.tests}`, () => {
     assert.ok(STEP, 'ios.yml has no `changes` job with a `what` step');
-    const { app, tests, summary, log } = decide(setup);
-    assert.deepEqual({ app, tests }, want, `${name}\n${log}`);
+    const { app, tests, shots, summary, log } = decide(setup);
+    assert.deepEqual({ app, tests, ...(want.shots ? { shots } : {}) }, want, `${name}\n${log}`);
     // The reason is on the run's summary page, not only in a log.
     assert.match(summary, want.tests === 'parity' ? /^Only the tests that read the parity table run/m : /^Every test runs: /m, summary);
     if ((setup.event ?? 'push') === 'push') {
@@ -237,3 +248,22 @@ for (const [name, setup, want] of CASES) {
     }
   });
 }
+
+test('the store screenshots are taken on a full release, and on a pull request that changes how', () => {
+  // A release takes them for the submission, whatever `changes` said; a pull
+  // request only when the script or its launch arguments changed, so the
+  // first run of such a change is not the release it would break (0.4.16 and
+  // 0.4.17 reached the store with none). Nothing else takes them.
+  /** @param {{ event: string, prerelease?: boolean, shots?: string, changes?: string }} run */
+  const runs = ({ event, prerelease = false, shots = 'false', changes = 'success' }) => jobRuns(WORKFLOW.jobs.screenshots, {
+    github: { event_name: event, ...(event === 'release' ? { event: { release: { prerelease } } } : { event: {} }) },
+    needs: { changes: { result: changes, outputs: { shots } } },
+  });
+  assert.equal(runs({ event: 'release' }), true, 'a full release takes no screenshots');
+  assert.equal(runs({ event: 'release', changes: 'failure', shots: '' }), true, 'a failed changes job costs a release its screenshots');
+  assert.equal(runs({ event: 'release', prerelease: true, shots: 'true' }), false, 'a prerelease, which has no store page, takes screenshots');
+  assert.equal(runs({ event: 'pull_request', shots: 'true' }), true, 'a pull request changing the screenshot script does not take them');
+  assert.equal(runs({ event: 'pull_request', shots: 'false' }), false, 'every pull request takes screenshots');
+  assert.equal(runs({ event: 'push', shots: 'true' }), false, 'a push to main takes screenshots');
+  assert.equal(runs({ event: 'workflow_dispatch', shots: 'true' }), false, 'a manual run takes screenshots');
+});
