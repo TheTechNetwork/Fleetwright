@@ -1340,7 +1340,6 @@ export class Coordinator {
       if (!client?.email) {
         return json(res, 403, { ok: false, error: { code: 'not_signed_in' }, text: 'Sign in first \u2014 machines are kept ready for a person.' });
       }
-      if (req.method === 'GET') return json(res, 200, { ok: true, vmStandby: this.core.vmStandbyFor(requesterFor(client)) });
       if (req.method === 'PUT') {
         const body = await readJson(req);
         const r = await this.core.setVmStandby(requesterFor(client), body);
