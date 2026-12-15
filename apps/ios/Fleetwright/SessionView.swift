@@ -93,12 +93,13 @@ struct SessionView: View {
     static let slowInterval: Duration = .seconds(10)
 
     init(fleet: Fleet, initial: Fleet.Session, resumeKept: String? = nil, opensPorts: Bool = false, machineEgress: String? = nil,
-         onChange: @escaping () async -> Void = {}) {
+         machineSeen: Fleet.HostHealth.EgressSeen? = nil, onChange: @escaping () async -> Void = {}) {
         self.fleet = fleet
         self.initial = initial
         self.resumeKept = resumeKept
         self.opensPorts = opensPorts
         self.machineEgress = machineEgress
+        self.machineSeen = machineSeen
         self.onChange = onChange
         _session = State(initialValue: initial)
     }
