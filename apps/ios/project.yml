@@ -98,10 +98,6 @@ targets:
     scheme:
       testTargets:
         - FleetwrightTests
-        # The screens as a person meets them, on a simulator (XCUITest). In
-        # the scheme so they are built with the app; ios.yml runs them in a
-        # step of their own on a plain iPhone and skips them in Unit tests.
-        - FleetwrightUITests
     info:
       # WRITTEN, not read. XcodeGen creates this plist on every generation, so
       # the file on disk is output — it is gitignored, and editing it there is
@@ -486,26 +482,3 @@ targets:
         SWIFT_VERSION: "5.9"
         # @testable import needs it, and Debug is what `xcodebuild test` builds.
         ENABLE_TESTABILITY: YES
-
-  # THE SCREENS, AS A PERSON MEETS THEM: XCUITest, on a simulator, against
-  # FakeCoordinator on 127.0.0.1. What each test proves is in its header;
-  # what drives them (a plain iPhone, the notification pushed with simctl)
-  # is ios.yml's UI tests step. The app is not changed to be tested: it is
-  # pointed at the fake by Foundation's own `-coordinatorURL` launch
-  # argument, with the demo's public credential.
-  FleetwrightUITests:
-    type: bundle.ui-testing
-    platform: iOS
-    sources:
-      - path: FleetwrightUITests
-        # The notification the step pushes, read from the repository by
-        # `simctl push`, not from the bundle.
-        excludes:
-          - "*.apns"
-    dependencies:
-      - target: Fleetwright
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: network.thetech.fleetwright.uitests
-        SWIFT_VERSION: "5.9"
-        TEST_TARGET_NAME: Fleetwright

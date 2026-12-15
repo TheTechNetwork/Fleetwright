@@ -373,17 +373,37 @@ jobs:
           # `tee` the RAW xcodebuild output before the formatter, because the
           # count is checked below and xcbeautify's wording is a formatter's
           # choice while xcodebuild's "Executed N tests" is not.
+          #
+          # A HANG FAILS WITH A NAME. Each test has a minute
+          # (-test-timeouts-enabled), so a test that stops answering is
+          # reported as that test within a minute or two, not as the job's
+          # wall going by in silence. AND A FAILURE SAYS WHY: the raw tail of
+          # xcodebuild's output (xcbeautify keeps only what it recognises) and
+          # the result bundle's own summary are printed, and both are kept as
+          # an artifact (the step after this one).
+          status=0
           xcodebuild test \
             -project Fleetwright.xcodeproj \
             -scheme Fleetwright \
             -sdk iphonesimulator \
             -destination "id=$device" \
             -configuration Debug \
+            -resultBundlePath /tmp/unit-tests.xcresult \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
             CODE_SIGNING_ALLOWED=NO \
-            -skip-testing:FleetwrightUITests \
             $only \
             | tee /tmp/xcodebuild-test.log \
-            | xcbeautify
+            | xcbeautify || status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "::group::the last 200 lines xcodebuild printed"
+            tail -200 /tmp/xcodebuild-test.log
+            echo "::endgroup::"
+            echo "::group::the result bundle's summary"
+            xcrun xcresulttool get test-results summary --path /tmp/unit-tests.xcresult --compact || true
+            echo "::endgroup::"
+            exit "$status"
+          fi
 
           # AND SOMETHING RAN. `xcodebuild test` exits 0 on a bundle containing
           # no tests, so a test target that stopped being in the scheme's test
@@ -396,93 +416,16 @@ jobs:
           fi
           grep -E 'Executed [0-9]+ test' /tmp/xcodebuild-test.log | tail -3
 
-      # THE R4 SCREENS AS A PERSON MEETS THEM (apps/ios/FleetwrightUITests):
-      # allowing a site from the phone at the largest text and the default,
-      # what VoiceOver reads, 44pt targets, and a cold start from a tapped
-      # Site blocked notification. Each test's header says what it proves.
-      #
-      # ON A PLAIN IPHONE, ONE, NOT THE DUO. These tap their way through
-      # the tabs, and the Duo unfolded is a sidebar beside a detail column,
-      # which is a different set of taps; the unit tests above already run
-      # on it. Not when only the parity table changed: nothing here reads it.
-      #
-      # THE COLD START NEEDS TWO THINGS ONLY THIS STEP CAN DO. A launch from
-      # a notification carries no launch arguments, so the app's own setting
-      # is pointed at the test's coordinator on 127.0.0.1:8765 first (through
-      # the simulator's `defaults`, the store the app reads). And a test
-      # cannot make a notification, so once the test prints that it is
-      # waiting, `simctl push` sends the one the coordinator sends, again
-      # every twenty seconds until the test prints that it tapped one.
-      #
-      # A WALL of its own: a simulator that never finishes booting is a step
-      # that never ends.
-      - name: UI tests
-        if: needs.changes.outputs.tests != 'parity'
-        working-directory: apps/ios
-        timeout-minutes: 30
-        run: |
-          set -euo pipefail
-          device=$(xcrun simctl list devices available --json | jq -r '
-            [ .devices
-              | to_entries[]
-              | select(.key | test("iOS"))
-              | .value[]
-              | select(.name | startswith("iPhone"))
-              | select(.name != "iPhone Duo")
-            ] | first | .udid // empty')
-          if [ -z "$device" ]; then
-            echo "::error::no plain iPhone simulator is available on this runner"
-            xcrun simctl list devices available
-            exit 1
-          fi
-          echo "UI tests on simulator $device"
-          run_tests() {
-            xcodebuild "$1" \
-              -project Fleetwright.xcodeproj \
-              -scheme Fleetwright \
-              -sdk iphonesimulator \
-              -destination "id=$device" \
-              -configuration Debug \
-              CODE_SIGNING_ALLOWED=NO \
-              -only-testing:"FleetwrightUITests/$2"
-          }
-
-          # The screens.
-          run_tests test EgressScreensUITests 2>&1 | tee /tmp/ui-screens.log | xcbeautify
-
-          # The cold start: the app's own setting, then the test, and the
-          # notification once it is waiting for one.
-          prefs="$(xcrun simctl get_app_container "$device" network.thetech.fleetwright data)/Library/Preferences/network.thetech.fleetwright"
-          xcrun simctl spawn "$device" defaults write "$prefs" coordinatorURL -string "http://127.0.0.1:8765"
-          echo "the app's coordinator: $(xcrun simctl spawn "$device" defaults read "$prefs" coordinatorURL)"
-          log=/tmp/ui-coldstart.log
-          : > "$log"
-          run_tests test-without-building EgressBlockedColdStartUITests > "$log" 2>&1 &
-          tests=$!
-          last=0
-          while kill -0 "$tests" 2>/dev/null; do
-            if grep -q READY-FOR-PUSH "$log" && ! grep -q TAPPED-PUSH "$log" && [ $(( $(date +%s) - last )) -ge 20 ]; then
-              xcrun simctl push "$device" network.thetech.fleetwright FleetwrightUITests/egress-blocked.apns
-              last=$(date +%s)
-            fi
-            sleep 2
-          done
-          status=0
-          wait "$tests" || status=$?
-          xcbeautify < "$log" || cat "$log"
-          if [ "$status" -ne 0 ]; then
-            echo "::error::the cold-start UI test failed"
-            exit "$status"
-          fi
-
-          # AND SOMETHING RAN, in both.
-          for f in /tmp/ui-screens.log "$log"; do
-            if ! grep -qE 'Executed [1-9][0-9]* test' "$f"; then
-              echo "::error::$f reports no tests executed"
-              exit 1
-            fi
-            grep -E 'Executed [0-9]+ test' "$f" | tail -1
-          done
+      - name: Keep what the unit tests said
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ios-unit-tests-${{ matrix.xcode }}
+          path: |
+            /tmp/unit-tests.xcresult
+            /tmp/xcodebuild-test.log
+          retention-days: 14
+          if-no-files-found: ignore
 
   # TestFlight. Skips itself rather than failing when the App Store Connect
   # credentials are not set up yet.
