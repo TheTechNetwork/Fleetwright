@@ -4424,6 +4424,87 @@ class Fleet(
      */
     data class MintedPin(val code: String, val install: String?, val runAs: String?, val accountDropped: Boolean)
 
+    /** A join token waiting to be used, as GET /api/join-tokens lists it: the machine it will add and until when. */
+    data class WaitingJoin(val id: String, val hostId: String, val runAs: String?, val expiresAt: Long)
+
+    /**
+     * The join tokens waiting, or null when this fleet offers none to make.
+     *
+     * NULL IS "NOT OFFERED", the C-2 answer: an older fleet answers 404 and a
+     * failed request answers nothing, and either way Add a machine draws no
+     * Set up a machine later rather than a section that errors on tap.
+     */
+    suspend fun joinTokens(): List<WaitingJoin>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val (status, text) = exchange("GET", "/api/join-tokens", null)
+            if (status != 200) return@runCatching null
+            val json = JSONObject(text)
+            if (!json.optBoolean("ok", false)) return@runCatching null
+            val list = json.optJSONArray("tokens") ?: return@runCatching null
+            (0 until list.length()).mapNotNull { i ->
+                val o = list.optJSONObject(i) ?: return@mapNotNull null
+                val id = o.optString("id").ifBlank { return@mapNotNull null }
+                val hostId = o.optString("hostId").ifBlank { return@mapNotNull null }
+                WaitingJoin(id, hostId, if (o.isNull("runAs")) null else o.optString("runAs").ifBlank { null }, o.optLong("expiresAt"))
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * A join token just made, with the two ways to use it. `install` and
+     * `cloudInit` are null when the fleet publishes no installer, and when an
+     * account was sent and not echoed: a command that would install the
+     * machine as somebody else is not shown (C-5).
+     */
+    data class MadeJoin(
+        val id: String,
+        val token: String,
+        val hostId: String,
+        val runAs: String?,
+        val expiresAt: Long,
+        val install: String?,
+        val cloudInit: String?,
+    )
+
+    /** Make a join token for one new machine (POST /api/join-tokens). Its refusals are thrown in the fleet's own sentence. */
+    suspend fun makeJoinToken(hostId: String, hours: Int, runAs: String? = null): MadeJoin = withContext(Dispatchers.IO) {
+        // The account only when there is one, trimmed, as the pin's is sent.
+        val sent = if (runAs.isNullOrBlank()) null else runAs.trim()
+        val fields = mutableMapOf<String, Any>("hostId" to hostId.trim(), "hours" to hours)
+        if (sent != null) fields["runAs"] = sent
+        val body = JSONObject(fields as Map<*, *>)
+        val json = post("/api/join-tokens", body)
+        val token = json.optString("token")
+        val id = json.optString("id")
+        val name = json.optString("hostId")
+        if (!JoinToken.isToken(token) || id.isBlank() || name.isBlank() || !json.has("expiresAt")) {
+            throw IllegalStateException(json.optString("text").ifBlank { "Could not make a join token." })
+        }
+        // `isNull` first: org.json's optString renders a JSON null as "null".
+        val echoed = if (json.isNull("runAs")) null else json.optString("runAs").ifBlank { null }
+        val dropped = sent != null && echoed != sent
+        val reply = if (json.isNull("install")) null else json.optString("install").ifBlank { null }
+        val install = if (dropped) null else JoinToken.checkedInstall(reply, token)
+        val cloud = if (json.isNull("cloudInit")) null else json.optString("cloudInit").ifBlank { null }
+        MadeJoin(
+            id = id,
+            token = token,
+            hostId = name,
+            runAs = if (dropped) null else echoed,
+            expiresAt = json.optLong("expiresAt"),
+            install = install,
+            cloudInit = if (install == null) null else JoinToken.cloudInit(cloud, install, token),
+        )
+    }
+
+    /** Cancel a waiting join token by its listed id. Null when it is gone; otherwise the fleet's sentence. */
+    suspend fun cancelJoinToken(id: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val (status, text) = exchange("DELETE", "/api/join-tokens/$id", null)
+            if (status == 200) null else runCatching { JSONObject(text).optString("text") }.getOrNull()?.ifBlank { null } ?: "Could not cancel it."
+        }.getOrElse { it.message ?: "Could not cancel it." }
+    }
+
     /** Remove a machine from the fleet. It is disconnected as well as revoked. */
     suspend fun revokeHost(hostId: String): Reply = withContext(Dispatchers.IO) {
         runCatching {
