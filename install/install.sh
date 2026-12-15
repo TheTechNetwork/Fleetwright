@@ -4959,7 +4959,7 @@ fi
 sidecar_cli() {
   local sub="$1" arg="${2:-}" quoted=""
   [ -n "$arg" ] && printf -v quoted ' %q' "$arg"
-  as_sidecar "FLEETWRIGHT_ENROL_QUIET=1 \
+  as_sidecar "FLEETWRIGHT_ENROL_QUIET=1 FLEETWRIGHT_ENROL_STARTS='${SIDECAR_STARTS_NEXT:-0}' \
            FLEETWRIGHT_COORDINATOR_URL='$ENROL_URL' \
            FLEETWRIGHT_HOST_ID='$(get_env "$SIDECAR_ENV" FLEETWRIGHT_HOST_ID)' \
            FLEETWRIGHT_HOST_KEY='$(get_env "$SIDECAR_ENV" FLEETWRIGHT_HOST_KEY)' \
@@ -5406,7 +5406,11 @@ if [ "$WIZARD" = yes ]; then
       # retries and would pick it up — but because a box that comes up refused
       # writes "that host is not enrolled" into the journal every few seconds,
       # and the first thing anyone does with that is assume it is broken.
+      # STARTED ON THE NEXT LINE, so enrolling does not say to start it by
+      # hand (enrol-next.js). Any other run that enrols leaves it to the person.
+      SIDECAR_STARTS_NEXT=1
       enrol_host
+      SIDECAR_STARTS_NEXT=0
 
       [ -n "$(get_env "$SIDECAR_ENV" FLEETWRIGHT_COORDINATOR_URL)" ] && { start_service fleetwright-sidecar || true; }
       STARTED=1

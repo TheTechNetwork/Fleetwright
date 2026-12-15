@@ -31,6 +31,11 @@ when that version is cut.
   was downloaded again; this restarts onto it from main-1507". A hub from before
   #2127 downloaded and installed the same release a second time and said
   "Installed" again.
+- **The installer no longer says to start the sidecar a moment before it
+  starts it.** Joining with the line printed "The sidecar is not running" and
+  the command to start it, then "fleetwright-sidecar running". On the run that
+  starts the services it says nothing there; a run that starts nothing still
+  names the command.
 - **An answer button answers only a notification your phone can check as your
   fleet's.** Anything holding our push credentials, the push relay first among
   them, could send a phone a notification with answer buttons on it, and a
