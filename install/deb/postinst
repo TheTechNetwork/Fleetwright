@@ -32,6 +32,8 @@ db_get fleetwright/coordinator-url
 URL="$RET"
 db_get fleetwright/pin
 PIN="$RET"
+db_get fleetwright/join-token
+JOIN_TOKEN="$RET"
 db_get fleetwright/user
 RUN_AS="$RET"
 # THE TWO GRANTS, as debconf has them. Handed to the wizard below on a first
@@ -45,6 +47,9 @@ GRANT_REBOOT="$RET"
 # Spent once, and not kept: debconf's database is a file on disk, and a pin
 # that sits in it after it has been used is a secret with no purpose.
 db_set fleetwright/pin ""
+# The same for a join token, which lives for up to a week: cleared the moment
+# it is read, before anything below can fail and leave it there.
+db_set fleetwright/join-token ""
 # Everything below prints, and debconf reads this script's stdout as its
 # protocol until told otherwise.
 db_stop
@@ -112,7 +117,7 @@ RECONFIGURE=0
 #               those, by design: it will not guess at enrolment). Laid out
 #               and left stopped, with the one command that joins it.
 if [ -n "$URL" ] && { [ -z "$PREVIOUS_VERSION" ] || [ "$RECONFIGURE" = 1 ]; }; then
-  FLEETWRIGHT_COORDINATOR_URL="$URL" FLEETWRIGHT_ENROL_PIN="$PIN" \
+  FLEETWRIGHT_COORDINATOR_URL="$URL" FLEETWRIGHT_ENROL_PIN="$PIN" FLEETWRIGHT_JOIN_TOKEN="$JOIN_TOKEN" \
   FLEETWRIGHT_GRANT_UPGRADES="$GRANT_UPGRADES" FLEETWRIGHT_GRANT_REBOOT="$GRANT_REBOOT" \
     bash "$ROOT/install/install.sh" --wizard </dev/null
 # Either name: a box installed before the rename still has agent-hub.service

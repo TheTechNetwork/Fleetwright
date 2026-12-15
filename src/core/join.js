@@ -103,9 +103,10 @@ export async function probeCoordinator(url, { fetch: doFetch = fetch, timeoutMs 
  * @param {number|undefined} uid  undefined where there is no getuid (Windows)
  * @param {string} typed          what they typed, echoed back in the line to run
  * @param {boolean} hasPin
+ * @param {boolean} [hasToken]  said as `--token …`, never the token itself
  * @returns {string|null}
  */
-export function rootRefusal(uid, typed, hasPin) {
+export function rootRefusal(uid, typed, hasPin, hasToken = false) {
   if (uid === undefined || uid === 0) return null;
   // ON A MAC, NOT `sudo fleetwright join`: on a packaged Mac root's
   // `fleetwright` refuses to run the service user's release (install.sh,
@@ -118,7 +119,7 @@ export function rootRefusal(uid, typed, hasPin) {
       '(Add a machine), run from an administrator account: it carries the pin and fetches and checks the release itself. ' +
       'To run the box as a separate standard account, name it after sudo: FLEETWRIGHT_USER=<account>, or name it under Add a machine.';
   }
-  return `joining writes /etc and the service units, so it needs root:\n      sudo fleetwright join ${typed}${hasPin ? ' --pin …' : ''}`;
+  return `joining writes /etc and the service units, so it needs root:\n      sudo fleetwright join ${typed}${hasPin ? ' --pin …' : ''}${hasToken ? ' --token …' : ''}`;
 }
 
 /**
@@ -132,12 +133,17 @@ export function rootRefusal(uid, typed, hasPin) {
  * The node is the one running this, because on a box installed from the deb it
  * is the only node there is, and the installer would otherwise go looking.
  *
- * @param {{ url: string, pin?: string, root: string, node: string, env?: NodeJS.ProcessEnv }} o
+ * A JOIN TOKEN goes the same way as a pin, in the installer's environment
+ * and never its arguments, so it is not in `ps` for the life of the install:
+ * FLEETWRIGHT_JOIN_TOKEN, which the installer spends instead of asking.
+ *
+ * @param {{ url: string, pin?: string, token?: string, root: string, node: string, env?: NodeJS.ProcessEnv }} o
  */
-export function joinPlan({ url, pin, root, node, env = process.env }) {
+export function joinPlan({ url, pin, token, root, node, env = process.env }) {
   /** @type {NodeJS.ProcessEnv} */
   const next = { ...env, FLEETWRIGHT_COORDINATOR_URL: url };
   if (pin) next.FLEETWRIGHT_ENROL_PIN = pin;
+  if (token) next.FLEETWRIGHT_JOIN_TOKEN = token;
   if (!next.FLEETWRIGHT_NODE_BIN) next.FLEETWRIGHT_NODE_BIN = node;
   return { argv: ['bash', `${root}/install/install.sh`, '--wizard'], env: next };
 }
@@ -162,11 +168,14 @@ export async function runJoin(args, { root, node, uid, fetch: doFetch = fetch, s
   };
   let target = '';
   let pin = '';
+  let token = '';
   let skipCheck = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--pin') pin = args[++i] ?? '';
     else if (a.startsWith('--pin=')) pin = a.slice('--pin='.length);
+    else if (a === '--token') token = args[++i] ?? '';
+    else if (a.startsWith('--token=')) token = a.slice('--token='.length);
     else if (a === '--no-check') skipCheck = true;
     else if (a.startsWith('-')) return fail(`unknown option ${a}`);
     else if (!target) target = a;
@@ -178,6 +187,12 @@ export async function runJoin(args, { root, node, uid, fetch: doFetch = fetch, s
   // Six digits or nothing, the installer's own rule, checked before anything
   // runs as root.
   if (pin && !/^\d{6}$/.test(pin)) return fail('a pin is six digits, from the app (Fleet → Add a host).');
+  // NEVER ECHOED, in this refusal or any other: a token is a credential for
+  // a day or a week, and a terminal's scrollback is somewhere it outlives.
+  if (token && !/^fwj_[0-9a-f]{12}_[0-9a-f]{48}$/.test(token)) {
+    return fail('that is not a join token: one starts fwj_ and comes from the app, under Add a machine, Set up a machine later.');
+  }
+  if (pin && token) return fail('a pin or a join token, not both: each joins the box by itself.');
 
   if (!skipCheck) {
     const probe = await probeCoordinator(u.url, { fetch: doFetch });
@@ -185,10 +200,10 @@ export async function runJoin(args, { root, node, uid, fetch: doFetch = fetch, s
     out(`  ok   ${probe.message}`);
   }
 
-  const refusal = rootRefusal(uid, target, Boolean(pin));
+  const refusal = rootRefusal(uid, target, Boolean(pin), Boolean(token));
   if (refusal) return fail(refusal);
 
-  const plan = joinPlan({ url: u.url, pin, root, node });
+  const plan = joinPlan({ url: u.url, pin, token, root, node });
   if (!spawn) throw new Error('runJoin needs a spawn to run the installer');
   const r = spawn(plan.argv[0], plan.argv.slice(1), { stdio: 'inherit', env: plan.env });
   return r.status ?? 1;

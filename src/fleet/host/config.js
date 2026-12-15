@@ -114,6 +114,12 @@ export function loadSidecarConfig(env = process.env) {
     // which the join script moved beside the key (install/fleetwright-vm-join,
     // src/fleet/host/vm-join.js). Empty everywhere else.
     vmJoin: str(env, 'FLEETWRIGHT_VM_JOIN', ''),
+    // ON A PERMANENT BOX GIVEN A JOIN TOKEN to join with nobody there: the
+    // file the installer wrote it to, spent by the sidecar until the fleet
+    // answers (src/fleet/host/vm-join.js). Not FLEETWRIGHT_VM_JOIN: that
+    // names a temporary machine, which holds no vault key, and this box is
+    // the fleet's for good. Empty everywhere else.
+    joinFile: str(env, 'FLEETWRIGHT_JOIN_FILE', ''),
     // ON A POOL'S OWN MACHINE: the Xen Orchestra it was made to hold, which
     // the join script wrote (src/fleet/host/xo-holder.js). Empty elsewhere.
     holderFor: str(env, 'FLEETWRIGHT_HOLDER_FOR', ''),

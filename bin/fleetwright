@@ -181,8 +181,9 @@ function usage() {
   }
   console.log(`fleetwright — Claude Code sessions a fleet can reach   (also: fw)
 
-  sudo fleetwright join <coordinator> [--pin 123456]
-                                 join a fleet: fleet.example.com means https://
+  sudo fleetwright join <coordinator> [--pin 123456 | --token fwj_…]
+                                 join a fleet: fleet.example.com means https://.
+                                 A join token, from Add a machine, joins with nobody there
   fleetwright serve              run the service (systemd calls this)
   fleetwright doctor             check this box can run sessions
   fleetwright doctor --repair    and fix what can be fixed safely

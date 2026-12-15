@@ -230,11 +230,21 @@ test('joining a fleet still costs a pin, and the one-liner changes nothing about
   // That is the person answering early, not the installer finding a key. A
   // token, secret or key here would be the other thing, and is refused.
   //
+  // WITH ONE EXCEPTION, BY NAME: FLEETWRIGHT_JOIN_TOKEN (#357, option 2), the
+  // pin with entropy in place of a short life. A person makes it in the app
+  // for ONE new machine under ONE name, it is spent once, and a second spend
+  // takes out the host the first admitted. It is not the fleet-wide secret
+  // this rule exists against, and the installer takes nothing that does not
+  // have its shape (docs/auth-and-join.md, "Join tokens").
+  //
   // Matched on EXPANSION rather than on the name, because the name appears
   // twice for good reasons — see below — and a fuzzy absence test that fires on
   // the cleanup code is a test somebody deletes.
-  assert.equal(/enrol[^\n]*\$\{?FLEETWRIGHT_[A-Z_]*(TOKEN|SECRET|KEY)/i.test(SH), false,
+  assert.equal(/enrol[^\n]*\$\{?FLEETWRIGHT_(?!JOIN_TOKEN\b)[A-Z_]*(TOKEN|SECRET|KEY)/i.test(SH), false,
     'enrolment reads a credential out of the environment');
+  const join = /join_with_token\(\) \{[\s\S]*?\n\}/.exec(SH);
+  assert.ok(join, 'join_with_token is gone');
+  assert.match(join[0], /\[\[ "\$token" =~ \^fwj_\[0-9a-f\]\{12\}_\[0-9a-f\]\{48\}\$ \]\]/, 'the installer takes a join token of any shape');
 
   // AND THE DEAD ONE IS REMOVED RATHER THAN HONOURED. A box installed before
   // per-host keypairs has FLEETWRIGHT_HOST_TOKEN in its env file — one string
@@ -595,7 +605,8 @@ test('a pin given to join enrols with a remote coordinator whether or not anythi
   // The closing "has not joined yet" is about being enrolled, not about
   // whether systemd started anything.
   assert.match(SH, /if \[ -n "\$ENROL_URL" \] && \[ "\$\{ENROLLED:-0\}" != 1 \]; then/);
-  assert.equal((SH.match(/^\s+ENROLLED=1$/gm) || []).length, 2, 'both enrolled outcomes set ENROLLED');
+  // A box known already, a pin spent, and a join token spent.
+  assert.equal((SH.match(/^\s+ENROLLED=1$/gm) || []).length, 3, 'every enrolled outcome sets ENROLLED');
 });
 
 test('a bare coordinator address handed to the installer means https, as join already says', () => {
