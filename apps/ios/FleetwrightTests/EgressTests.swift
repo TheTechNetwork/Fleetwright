@@ -168,7 +168,7 @@ final class EgressTests: XCTestCase {
             XCTAssertEqual(EgressSites.status(mode: "allowlist", site: s), .allowed, by)
             XCTAssertEqual(EgressSites.reason(mode: "allowlist", site: s), says, by)
         }
-        // The next round's words have no sentence here yet.
+        // A phone's are said by EgressAllow, which knows whose the entry is.
         for by in ["machine", "me"] { XCTAssertNil(EgressSites.reason(mode: "allowlist", site: site(allowedBy: by))) }
         // Refused once, let through since: Allowed.
         XCTAssertEqual(EgressSites.status(mode: "allowlist", site: site(refused: 1, lastRefused: 1765799000000, why: "unlisted")), .allowed)
@@ -256,5 +256,74 @@ final class EgressTests: XCTestCase {
         XCTAssertFalse(EgressSites.unlisted(mode: "allowlist", site: site(refused: 1, lastRefused: 1765800000000, why: "loopback")))
         XCTAssertEqual(EgressSites.allowOnMachine("pypi.org"), "On the machine, add pypi.org to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW in /etc/fleetwright.env and restart fleetwright.")
         XCTAssertEqual(EgressSites.allowPlainOnMachine("deb.debian.org"), "On the machine, add deb.debian.org to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP in /etc/fleetwright.env and restart fleetwright.")
+    }
+
+    // MARK: Allowing a site from the phone (protocol 31)
+
+    private let blocked = 1765800000000.0
+    private func machine(speaks: Int? = 31, allowed: String? = #"{"machine":{"https":["pypi.org"],"http":[]},"people":[{"owner":"person.0123456789abcdef","you":true,"https":["mine.example.com"],"http":[]}]}"#,
+                         runs: Bool = false) throws -> EgressAllow.Machine {
+        let h = try health(allowed.map { #""egressAllowed":\#($0)"# } ?? #""egressAllowed":null"#)
+        return EgressAllow.Machine(speaks: speaks, allowed: h.egressAllowed, runs: runs)
+    }
+
+    func testWhatAPhoneAllowedDecodesWhatItCanAndNothingSaidIsNil() throws {
+        let h = try health(#""egressAllowed":{"machine":{"https":["pypi.org",7,"x.example.com"],"http":"no"},"people":[{"owner":"person.0123456789abcdef","who":"eli@example.com","you":false,"https":["a.example.com"],"http":[],"more":2},"not a person"]}"#)
+        let a = try XCTUnwrap(h.egressAllowed)
+        XCTAssertEqual(a.machine?.https, ["pypi.org", "x.example.com"], "an entry that is not a name is dropped, the rest kept")
+        XCTAssertEqual(a.machine?.http, [])
+        XCTAssertEqual(a.people.map(\.who), ["eli@example.com"])
+        XCTAssertEqual(a.people.first?.more, 2)
+        XCTAssertNil(try health(#""egressAllowed":null"#).egressAllowed)
+        XCTAssertNil(try health("").egressAllowed)
+        // Not shown to this person: the machine's list is nil, never empty.
+        XCTAssertNil(try health(#""egressAllowed":{"machine":null,"people":[]}"#).egressAllowed?.machine)
+        // A rebuilt health keeps it.
+        XCTAssertEqual(h.withLabels(all: [], set: []).egressAllowed, h.egressAllowed)
+    }
+
+    func testAllowIsOfferedOnlyWhereTheMachineWouldTakeItAndForWhomThePersonMay() throws {
+        let refusedHere = site("new.example.com", refused: 1, lastRefused: blocked, why: "unlisted")
+        // Their own: for their sessions; running the machine: for everyone too.
+        XCTAssertEqual(EgressAllow.scopes(mode: "allowlist", machine: try machine(), site: refusedHere, yours: true), [.me])
+        XCTAssertEqual(EgressAllow.scopes(mode: "allowlist", machine: try machine(runs: true), site: refusedHere, yours: true), [.me, .machine])
+        XCTAssertEqual(EgressAllow.scopes(mode: "allowlist", machine: try machine(runs: true), site: refusedHere, yours: false), [.machine])
+        // Watched: what a list would block.
+        XCTAssertEqual(EgressAllow.scopes(mode: "observe", machine: try machine(), site: site("new.example.com", would: "unlisted"), yours: true), [.me])
+        // Nothing where the machine would not take it, or there is nothing to allow.
+        let none: [(EgressAllow.Machine, String)] = try [(machine(speaks: 30), "allowlist"), (machine(speaks: nil), "allowlist"), (machine(allowed: nil), "allowlist"), (machine(), "open")]
+        for (m, mode) in none {
+            XCTAssertEqual(EgressAllow.scopes(mode: mode, machine: m, site: refusedHere, yours: true), [], "\(mode) \(String(describing: m.speaks))")
+        }
+        for s in [site("93.184.215.14", refused: 1, lastRefused: blocked, why: "ip-literal"), site("x.example.com", port: 8443, refused: 1, lastRefused: blocked, why: "port"),
+                  site("x.example.com", refused: 1, lastRefused: blocked, why: "loopback"), site("x.example.com", allowedBy: "default")] {
+            XCTAssertEqual(EgressAllow.scopes(mode: "allowlist", machine: try machine(runs: true), site: s, yours: true), [], s.host)
+        }
+        // Already allowed for them, or for everyone: that one is not offered again.
+        XCTAssertEqual(EgressAllow.scopes(mode: "allowlist", machine: try machine(runs: true), site: site("mine.example.com", refused: 1, lastRefused: blocked, why: "unlisted"), yours: true), [.machine])
+        // For everyone only where the machine's own list is shown.
+        XCTAssertEqual(EgressAllow.scopes(mode: "allowlist", machine: try machine(allowed: #"{"machine":null,"people":[]}"#, runs: true), site: refusedHere, yours: true), [.me])
+    }
+
+    func testStopAllowingIsOfferedForWhatAPhoneAllowedAndIsThePersonsToTakeOff() throws {
+        XCTAssertEqual(EgressAllow.removable(mode: "allowlist", machine: try machine(), site: site(allowedBy: "me"), yours: true), .me)
+        XCTAssertNil(EgressAllow.removable(mode: "allowlist", machine: try machine(runs: true), site: site(allowedBy: "me"), yours: false), "somebody else’s own is theirs")
+        XCTAssertNil(EgressAllow.removable(mode: "allowlist", machine: try machine(), site: site(allowedBy: "machine"), yours: true))
+        XCTAssertEqual(EgressAllow.removable(mode: "allowlist", machine: try machine(runs: true), site: site(allowedBy: "machine"), yours: true), .machine)
+        XCTAssertNil(EgressAllow.removable(mode: "allowlist", machine: try machine(runs: true), site: site(allowedBy: "env"), yours: true))
+        XCTAssertEqual(EgressAllow.reason(site(allowedBy: "machine"), yours: false), "Allowed from a phone for everyone on this machine.")
+        XCTAssertEqual(EgressAllow.reason(site(allowedBy: "me"), yours: true), "Allowed from a phone for your sessions here.")
+        XCTAssertEqual(EgressAllow.reason(site(allowedBy: "me"), yours: false), "Allowed from a phone for this person’s sessions here.")
+    }
+
+    func testTheListOfWhatAPhoneAllowedSaysForWhomAndOffersStopOnlyWhereThePersonMay() throws {
+        let h = try health(#""egressAllowed":{"machine":{"https":["pypi.org"],"http":["deb.debian.org"]},"people":[{"owner":"person.1","who":"sam@example.com","https":["sam.example.com"],"http":[]},{"owner":"person.2","you":true,"https":["mine.example.com"],"http":[]}]}"#)
+        let rows = EgressAllow.rows(h.egressAllowed)
+        XCTAssertEqual(rows.map(\.site), ["pypi.org", "deb.debian.org", "mine.example.com", "sam.example.com"])
+        XCTAssertEqual(rows.map(\.line), ["For everyone", "For everyone · plain HTTP", "For your sessions", "For sam@example.com’s sessions"])
+        let runs = EgressAllow.Machine(speaks: 31, allowed: h.egressAllowed, runs: true)
+        let member = EgressAllow.Machine(speaks: 31, allowed: h.egressAllowed, runs: false)
+        XCTAssertEqual(rows.map { EgressAllow.mayStop($0, machine: runs) }, [true, true, true, false])
+        XCTAssertEqual(rows.map { EgressAllow.mayStop($0, machine: member) }, [false, false, true, false])
     }
 }

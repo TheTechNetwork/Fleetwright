@@ -183,6 +183,10 @@ struct MachineEgressSection: View {
     var machine: String? = nil
     var seen: Fleet.HostHealth.EgressSeen? = nil
     var administers = false
+    /// For Allow (protocol 31): what the machine says of it, and the
+    /// settings to ask it with.
+    var allow: EgressAllow.Machine? = nil
+    var settings: Settings? = nil
 
     var body: some View {
         Section {
@@ -210,7 +214,7 @@ struct MachineEgressSection: View {
             // to give, never zero (C-5).
             if let machine, EgressSites.offered(egress) {
                 NavigationLink {
-                    SitesView(machine: machine, mode: egress, seen: seen, administers: administers)
+                    SitesView(machine: machine, mode: egress, seen: seen, administers: administers, allow: allow, settings: settings)
                 } label: {
                     LabeledContent(EgressSites.title) {
                         Text(EgressSites.machineRow(mode: egress, seen: seen))
@@ -526,5 +530,184 @@ enum EgressSites {
         let (n, b) = counts(mode: mode, mine)
         if b == 0 { return sessionReached(n) }
         return mode == "observe" ? sessionWouldBlock(n, b) : sessionBlocked(n, b)
+    }
+}
+
+/// Allowing a site from the phone (protocol 31, docs/egress.md "Allowing a
+/// site from the phone"): the words, and where Allow and Stop allowing are
+/// drawn. EgressSites.swift draws them. Android's EgressAllow in Egress.kt
+/// says the same, word for word (test/egress-in-apps.test.js).
+///
+/// DRAWN ONLY WHERE THE MACHINE WOULD TAKE IT (C-2): it speaks 31 and has
+/// said what is allowed (`egressAllowed`), its sessions go through a proxy
+/// (allowlist or observe), the site is a name its list does not hold, asked
+/// for on the port its kind uses, and the person may: for their own
+/// sessions where the site is in their own entry, for everybody where they
+/// run the machine and, on one that pins its admins, are one of them
+/// (HostHealth.boxWideAllowed). Never from a notification on the Lock
+/// Screen: the person opens the site's page and decides there.
+enum EgressAllow {
+    /// The first protocol whose machines take `egressallow`.
+    static let since = 31
+
+    /// What a page needs to know of the machine to offer anything.
+    struct Machine: Hashable {
+        /// What the machine says it speaks (HostHealth.protocol).
+        var speaks: Int? = nil
+        /// What it says is allowed from a phone, nil where it has not said.
+        var allowed: Fleet.HostHealth.EgressAllowed? = nil
+        /// Whether this person runs it, and it takes box-wide changes from
+        /// them where it pins its admins.
+        var runs = false
+    }
+
+    /// What the fleet's list says of a machine, for a session's page: nil
+    /// for one it has no health for, which offers nothing.
+    static func machine(_ host: Fleet.FleetHost?) -> Machine? {
+        guard let host, let health = host.health else { return nil }
+        return Machine(speaks: health.`protocol`, allowed: health.egressAllowed, runs: host.mayAdminister && health.boxWideAllowed)
+    }
+
+    /// For whom a site is allowed: the person's own sessions here, or everybody's.
+    enum Scope: String, Hashable { case me, machine }
+
+    // MARK: The words (the same on Android)
+
+    /// A2, A3: the two buttons.
+    static let forMe = "Allow for my sessions"
+    static func forEveryone(_ machine: String) -> String { "Allow for everyone on \(machine)" }
+    /// A4: under them.
+    static let soon = "Sessions already running reach it within a few seconds of allowing it."
+    /// A5 to A8: the question before it is sent, which says what is opened.
+    static func askTitle(_ site: String) -> String { "Allow \(site)?" }
+    static func askMe(_ site: String, _ machine: String, plain: Bool) -> String {
+        plain
+            ? "Your sessions on \(machine), the ones running now included, will reach \(site) over plain HTTP, which anybody on the way can read and change."
+            : "Your sessions on \(machine), the ones running now included, will reach \(site). Whatever they send it leaves the machine."
+    }
+    static func askEveryone(_ site: String, _ machine: String, plain: Bool) -> String {
+        plain
+            ? "Every person’s sessions on \(machine), the ones running now included, will reach \(site) over plain HTTP, which anybody on the way can read and change."
+            : "Every person’s sessions on \(machine), the ones running now included, will reach \(site). Whatever they send it leaves the machine."
+    }
+    static let allow = "Allow"
+    /// A9 to A13: taking it off again.
+    static let stopMine = "Stop allowing for my sessions"
+    static let stopEveryone = "Stop allowing for everyone"
+    static func stopTitle(_ site: String) -> String { "Stop allowing \(site)?" }
+    static func stopSays(_ site: String, _ machine: String) -> String { "Sessions on \(machine) will be refused \(site) again, and a connection to it that is open now is closed." }
+    static let stop = "Stop allowing"
+    /// A14: while the machine is asked.
+    static func asking(_ machine: String) -> String { "Asking \(machine)…" }
+    /// A15 to A17: the reason a site is allowed, for the two a phone made.
+    static let becauseMachine = "Allowed from a phone for everyone on this machine."
+    static let becauseYours = "Allowed from a phone for your sessions here."
+    static let becauseTheirs = "Allowed from a phone for this person’s sessions here."
+    /// A18: a machine too old to be asked, before how to allow it there.
+    static func tooOld(_ machine: String) -> String { "\(machine) runs a release from before a site could be allowed from a phone." }
+    /// A19 to A21: the list of what a phone allowed, on the Sites page.
+    static let allowedTitle = "Allowed from a phone"
+    static let forEveryoneRow = "For everyone"
+    static let forYouRow = "For your sessions"
+    static func forThemRow(_ who: String) -> String { "For \(who)’s sessions" }
+    static let forSomeoneRow = "For someone else’s sessions"
+    static func moreAllowed(_ n: Int) -> String { n == 1 ? "1 more is allowed and not shown here." : "\(n) more are allowed and not shown here." }
+    static let plainSuffix = " · plain HTTP"
+
+    // MARK: Choosing
+
+    /// A name a list may hold: lowercase, with a dot and a top level of
+    /// letters, never an address (egress.js ALLOW_SITE_RE).
+    static func isName(_ host: String) -> Bool {
+        host.range(of: "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", options: .regularExpression) != nil
+    }
+
+    /// `https` or `http`, as `egressallow` says it, for a site as the record
+    /// says it (`connect` or `http`).
+    static func kind(_ site: Fleet.HostHealth.EgressSeen.Site) -> String { site.kind == "http" ? "http" : "https" }
+
+    /// Whether this machine can be asked at all: it speaks 31, it has said
+    /// what is allowed, and its sessions go through a proxy.
+    static func askable(mode: String?, machine: Machine) -> Bool {
+        (machine.speaks ?? 0) >= since && machine.allowed != nil && EgressSites.offered(mode)
+    }
+
+    /// For whom this person may allow this site on this machine, the order
+    /// the buttons are drawn in; empty draws none. `yours` is whether the
+    /// site is in this person's own entry, which is the one a site allowed
+    /// for their sessions would reach.
+    static func scopes(mode: String?, machine: Machine, site: Fleet.HostHealth.EgressSeen.Site, yours: Bool) -> [Scope] {
+        guard askable(mode: mode, machine: machine), let allowed = machine.allowed,
+              isName(site.host), EgressSites.unlisted(mode: mode, site: site) else { return [] }
+        let kind = site.kind
+        var out: [Scope] = []
+        if yours, !(allowed.yours?.list(kind).contains(site.host) ?? false) { out.append(.me) }
+        // For everybody only where the machine's own list is shown to this
+        // person: one they cannot see, they cannot tell is not there.
+        if machine.runs, let list = allowed.machine?.list(kind), !list.contains(site.host) { out.append(.machine) }
+        return out
+    }
+
+    /// What this person may stop allowing for this site, by why it is
+    /// allowed now: their own, or everybody's where they run the machine.
+    static func removable(mode: String?, machine: Machine, site: Fleet.HostHealth.EgressSeen.Site, yours: Bool) -> Scope? {
+        guard askable(mode: mode, machine: machine), isName(site.host) else { return nil }
+        switch site.allowedBy {
+        case "me": return yours ? .me : nil
+        case "machine": return machine.runs ? .machine : nil
+        default: return nil
+        }
+    }
+
+    /// The reason a site a phone allowed is allowed, or nil for any other.
+    static func reason(_ site: Fleet.HostHealth.EgressSeen.Site, yours: Bool) -> String? {
+        switch site.allowedBy {
+        case "machine": return becauseMachine
+        case "me": return yours ? becauseYours : becauseTheirs
+        default: return nil
+        }
+    }
+
+    /// One row of the list of what a phone allowed.
+    struct Row: Hashable, Identifiable {
+        let site: String
+        /// `https` or `http`.
+        let kind: String
+        let scope: Scope
+        /// Whose, for a row of somebody else's: their address, or nil.
+        let who: String?
+        let yours: Bool
+        var id: String { "\(scope.rawValue)|\(who ?? "")|\(kind)|\(site)" }
+        var line: String {
+            let whose: String
+            switch scope {
+            case .machine: whose = EgressAllow.forEveryoneRow
+            case .me: whose = yours ? EgressAllow.forYouRow : who.map { EgressAllow.forThemRow($0) } ?? EgressAllow.forSomeoneRow
+            }
+            return kind == "http" ? whose + EgressAllow.plainSuffix : whose
+        }
+    }
+
+    /// Everything a phone allowed that this person is shown: everybody's
+    /// first, then their own, then others' (for whoever runs the machine).
+    static func rows(_ allowed: Fleet.HostHealth.EgressAllowed?) -> [Row] {
+        guard let allowed else { return [] }
+        var out: [Row] = []
+        if let m = allowed.machine {
+            out += m.https.map { Row(site: $0, kind: "https", scope: .machine, who: nil, yours: false) }
+            out += m.http.map { Row(site: $0, kind: "http", scope: .machine, who: nil, yours: false) }
+        }
+        for p in allowed.people.sorted(by: { ($0.you == true ? 0 : 1) < ($1.you == true ? 0 : 1) }) {
+            let yours = p.you == true
+            out += p.https.map { Row(site: $0, kind: "https", scope: .me, who: p.who, yours: yours) }
+            out += p.http.map { Row(site: $0, kind: "http", scope: .me, who: p.who, yours: yours) }
+        }
+        return out
+    }
+
+    /// Whether this person may stop allowing a row: their own, or
+    /// everybody's where they run the machine. Somebody else's own is theirs.
+    static func mayStop(_ row: Row, machine: Machine) -> Bool {
+        row.scope == .machine ? machine.runs : row.yours
     }
 }

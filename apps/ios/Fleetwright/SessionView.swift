@@ -62,6 +62,10 @@ struct SessionView: View {
     /// counts its own. Nil where the machine has not said, and then no
     /// line is drawn.
     var machineSeen: Fleet.HostHealth.EgressSeen? = nil
+    /// What the session's machine says of allowing a site from a phone
+    /// (protocol 31, EgressAllow): the sites page this line opens offers
+    /// Allow from it. Nil offers nothing.
+    var machineAllow: EgressAllow.Machine? = nil
     /// Called when this page changes something the list should know about.
     var onChange: () async -> Void = {}
 
@@ -93,13 +97,14 @@ struct SessionView: View {
     static let slowInterval: Duration = .seconds(10)
 
     init(fleet: Fleet, initial: Fleet.Session, resumeKept: String? = nil, opensPorts: Bool = false, machineEgress: String? = nil,
-         machineSeen: Fleet.HostHealth.EgressSeen? = nil, onChange: @escaping () async -> Void = {}) {
+         machineSeen: Fleet.HostHealth.EgressSeen? = nil, machineAllow: EgressAllow.Machine? = nil, onChange: @escaping () async -> Void = {}) {
         self.fleet = fleet
         self.initial = initial
         self.resumeKept = resumeKept
         self.opensPorts = opensPorts
         self.machineEgress = machineEgress
         self.machineSeen = machineSeen
+        self.machineAllow = machineAllow
         self.onChange = onChange
         _session = State(initialValue: initial)
     }
@@ -250,7 +255,7 @@ struct SessionView: View {
             // from (EgressSites.sessionLine); never zero for not known (C-5).
             if let sites = EgressSites.sessionLine(mode: machineEgress, seen: machineSeen, session: session.name), let machine = session.hostId {
                 NavigationLink {
-                    SitesView(machine: machine, mode: machineEgress, seen: machineSeen, session: session.name)
+                    SitesView(machine: machine, mode: machineEgress, seen: machineSeen, session: session.name, allow: machineAllow, settings: fleet.settings)
                 } label: {
                     Text(sites)
                         .fleetType(.micro)

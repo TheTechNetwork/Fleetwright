@@ -1858,6 +1858,17 @@ struct Fleet {
         try await intent("pinadmin", params: ["email": email, "op": add ? "add" : "remove"], host: host)
     }
 
+    /// Allow a site for this person's sessions on one machine, or for
+    /// everybody's there, or stop allowing it (`egressallow`, protocol 31).
+    ///
+    /// SIGNED HERE FOR THAT MACHINE, AND ONLY SIGNED: a box takes it from
+    /// nothing else, and no delegation this phone makes may carry it
+    /// (intent-signature.js NEVER_DELEGATED_VERBS). Named for the host, so
+    /// `intent` signs it for that box.
+    func egressAllow(host: String, site: String, kind: String, scope: String, add: Bool) async throws -> Reply {
+        try await intent("egressallow", params: ["site": site, "kind": kind, "scope": scope, "op": add ? "add" : "remove"], host: host)
+    }
+
     /// What can be connected on this box, and what already is.
     ///
     /// One round trip: the catalogue and the current state arrive together, so
@@ -4544,6 +4555,95 @@ struct Fleet {
             }
         }
 
+        /// What a phone allowed on this machine (protocol 31, docs/egress.md
+        /// "Allowing a site from the phone", EgressAllow in Egress.swift):
+        /// the sites allowed for everybody's sessions here and, as this
+        /// person may see them, their own or everybody's.
+        ///
+        /// NIL IS UNKNOWN (C-5), and a machine that has not said is one this
+        /// phone offers no Allow on: older than 31, or one that cannot read
+        /// its record. Decoded leniently, and never throws, so an odd entry
+        /// costs that entry and never the machine's page.
+        var egressAllowed: EgressAllowed? = nil
+
+        struct EgressAllowed: Codable, Hashable {
+            /// Allowed for every person's sessions here; nil where the fleet
+            /// does not show it to this person, or cannot tell.
+            var machine: Lists? = nil
+            var people: [Person] = []
+
+            /// Sites over HTTPS (a tunnel to port 443) and over plain HTTP.
+            struct Lists: Codable, Hashable {
+                var https: [String] = []
+                var http: [String] = []
+
+                private enum CodingKeys: String, CodingKey { case https, http }
+
+                init(https: [String] = [], http: [String] = []) { self.https = https; self.http = http }
+
+                init(from decoder: Decoder) throws {
+                    let c = try? decoder.container(keyedBy: CodingKeys.self)
+                    https = ((try? c?.decodeIfPresent([Lenient<String>].self, forKey: .https)) ?? nil)?.compactMap(\.value) ?? []
+                    http = ((try? c?.decodeIfPresent([Lenient<String>].self, forKey: .http)) ?? nil)?.compactMap(\.value) ?? []
+                }
+
+                /// The list for a site's kind as the record says it (`connect` or `http`).
+                func list(_ kind: String) -> [String] { kind == "http" ? http : https }
+            }
+
+            struct Person: Codable, Hashable, Identifiable {
+                /// `person.<tag>`, as in egressSeen.
+                var owner: String? = nil
+                /// For whoever administers the machine: the address the fleet has for `owner`.
+                var who: String? = nil
+                /// Whether this is the asker's own.
+                var you: Bool? = nil
+                var https: [String] = []
+                var http: [String] = []
+                /// Allowed for them and not sent.
+                var more: Int? = nil
+
+                var id: String { owner ?? "" }
+
+                private enum CodingKeys: String, CodingKey { case owner, who, you, https, http, more }
+
+                init(owner: String? = nil, who: String? = nil, you: Bool? = nil, https: [String] = [], http: [String] = [], more: Int? = nil) {
+                    self.owner = owner; self.who = who; self.you = you; self.https = https; self.http = http; self.more = more
+                }
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    owner = try? c.decodeIfPresent(String.self, forKey: .owner)
+                    who = try? c.decodeIfPresent(String.self, forKey: .who)
+                    you = try? c.decodeIfPresent(Bool.self, forKey: .you)
+                    https = ((try? c.decodeIfPresent([Lenient<String>].self, forKey: .https)) ?? nil)?.compactMap(\.value) ?? []
+                    http = ((try? c.decodeIfPresent([Lenient<String>].self, forKey: .http)) ?? nil)?.compactMap(\.value) ?? []
+                    more = try? c.decodeIfPresent(Int.self, forKey: .more)
+                }
+
+                func list(_ kind: String) -> [String] { kind == "http" ? http : https }
+            }
+
+            private enum CodingKeys: String, CodingKey { case machine, people }
+
+            init(machine: Lists? = nil, people: [Person] = []) { self.machine = machine; self.people = people }
+
+            init(from decoder: Decoder) throws {
+                let c = try? decoder.container(keyedBy: CodingKeys.self)
+                machine = (try? c?.decodeIfPresent(Lists.self, forKey: .machine)) ?? nil
+                people = ((try? c?.decodeIfPresent([Lenient<Person>].self, forKey: .people)) ?? nil)?.compactMap(\.value) ?? []
+            }
+
+            /// This person's own entry, when the fleet sent it.
+            var yours: Person? { people.first { $0.you == true } }
+
+            /// One element of a list, or nil where it cannot be read.
+            private struct Lenient<T: Decodable>: Decodable {
+                let value: T?
+                init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+            }
+        }
+
         struct Platform: Codable, Hashable {
             /// `linux` or `darwin`.
             let os: String?
@@ -4795,7 +4895,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressAllowed: egressAllowed,
             )
         }
 
@@ -4809,7 +4909,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressAllowed: egressAllowed,
             )
         }
 
@@ -4827,7 +4927,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressAllowed: egressAllowed,
             )
         }
 
@@ -4847,7 +4947,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressAllowed: egressAllowed,
             )
         }
     }
