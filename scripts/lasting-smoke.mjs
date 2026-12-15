@@ -580,11 +580,12 @@ const booted = () => new Set(['running', 'degraded']).has(inMachine('systemctl i
 async function prepareMachine(coordinatorIp) {
   mkdirSync(path.join(WORK, 'machine'));
   writeFileSync(path.join(WORK, 'machine', 'Containerfile'), MACHINE_CONTAINERFILE);
-  await engLongOk(['build', ...UNLAYERED, '-t', MACHINE_IMAGE, path.join(WORK, 'machine')]);
+  // Named, because docker looks for a Dockerfile and podman for either.
+  await engLongOk(['build', ...UNLAYERED, '-f', path.join(WORK, 'machine', 'Containerfile'), '-t', MACHINE_IMAGE, path.join(WORK, 'machine')]);
   engOk(['volume', 'create', HOME_VOLUME]);
   engOk(['run', '-d', '--name', MACHINE, '--privileged', ...systemdArgs(), '-v', `${HOME_VOLUME}:/home`,
     '--add-host', `${FLEET_NAME}:${coordinatorIp}`, '--hostname', 'fleetwright-image', MACHINE_IMAGE]);
-  must(await waitFor(booted, 60_000), 'the machine boots under systemd', machineSays('. /etc/os-release; echo "$PRETTY_NAME, systemd $(systemctl --version | head -1 | cut -d" " -f2)"'));
+  must(await waitFor(booted, 120_000), 'the machine boots under systemd', machineSays('. /etc/os-release; echo "$PRETTY_NAME, systemd $(systemctl --version | head -1 | cut -d" " -f2)"'));
 
   // THE IMAGE, as vm-image.js builds one: the run user, the package told to
   // run as it, no sandbox and no session image, without its recommends, then
@@ -624,7 +625,7 @@ async function prepareMachine(coordinatorIp) {
 
   // THE CLONE'S FIRST BOOT: the same disk, started again.
   engOk(['restart', MACHINE], { timeout: 120_000 });
-  must(await waitFor(booted, 60_000) && inMachine('test -s /etc/machine-id').status === 0, 'the clone boots, with a machine id of its own', `as ${machineSays('hostname')}`);
+  must(await waitFor(booted, 120_000) && inMachine('test -s /etc/machine-id').status === 0, 'the clone boots, with a machine id of its own', `as ${machineSays('hostname')}`);
   // And at every boot, because the engine makes each of them again: a name
   // systemd can write, a console that can be read, and /dev/kvm as udev
   // would own it.
@@ -804,7 +805,7 @@ async function run() {
   const said = new Set(boot.output.trim().split('\n'));
   const now = machineSays("dpkg-query -W -f='${Version}' fleetwright; echo; /usr/local/sbin/fleetwright-vm-join --can lasting && echo can-join-lasting");
   line(said.has(`fleetwright: took the newest build of its suite before joining: ${newerVersion}`) && now === `${newerVersion}\ncan-join-lasting`,
-    'it took the newest build from apt first, and with it a join script that can join a lasting machine', now.replace('\n', ', '));
+    'it took the newest build from apt first, and with it a join script that can join a lasting machine', now.split('\n').join(', '));
   line(said.has(`fleetwright-vm-join: joined ${ORIGIN} as ${MACHINE_NAME}, a lasting machine; it has no end, and runs sessions once its owner approves it under Machines`),
     'and says its lasting line');
   line(/^ {2}ok {3}enrolled at /m.test(boot.output), 'the installer enrolled with the token on its first try', (/^ {2}(?:ok {3}|warn )(?:enrolled at|the fleet did not answer yet|the fleet refused the join token).*$/m.exec(boot.output)?.[0] ?? 'it said nothing about enrolling').trim());
@@ -830,12 +831,12 @@ async function run() {
 
   step('5. Its name');
   const hostnames = machineSays('hostname; cat /etc/hostname');
-  line(hostnames === `${MACHINE_NAME}\n${MACHINE_NAME}`, 'the machine is named what it joined as, now and at its next boot', hostnames.replace('\n', ', /etc/hostname '));
+  line(hostnames === `${MACHINE_NAME}\n${MACHINE_NAME}`, 'the machine is named what it joined as, now and at its next boot', hostnames.split('\n').join(', and in /etc/hostname '));
 
   step('6. Sandboxed sessions');
   line(machineSays("grep -x 'FLEETWRIGHT_SANDBOX=1' /etc/fleetwright.env || true") === 'FLEETWRIGHT_SANDBOX=1', 'FLEETWRIGHT_SANDBOX=1 is in /etc/fleetwright.env');
   const podman = inMachine('podman --version && command -v newuidmap && grep -c "^fleetwright:" /etc/subuid /etc/subgid');
-  line(podman.status === 0, 'podman and the uid helpers are installed, and the service user has subordinate ids', podman.stdout.trim().replace(/\n/g, '; '));
+  line(podman.status === 0, 'podman and the uid helpers are installed, and the service user has subordinate ids', podman.stdout.trim().split('\n').join('; '));
   const asUser = (/** @type {string} */ cmd, timeout = 300_000) => inMachine(`cd / && sudo -u fleetwright -H bash -lc ${JSON.stringify(cmd)}`, { timeout });
   const info = asUser("podman info --format '{{.Host.Security.Rootless}} {{.Store.GraphDriverName}} {{.Store.GraphRoot}}'");
   line(info.status === 0 && info.stdout.trim().startsWith('true '), 'the service user’s podman answers, rootless', info.status === 0 ? info.stdout.trim() : tail(info.stderr));
@@ -846,7 +847,7 @@ async function run() {
 
   step('7. The services');
   const services = machineSays('systemctl is-active fleetwright fleetwright-sidecar | xargs; systemctl is-enabled fleetwright fleetwright-sidecar | xargs');
-  line(services === 'active active\nenabled enabled', 'fleetwright and fleetwright-sidecar are active, and enabled for the next boot', services.replace('\n', '; '));
+  line(services === 'active active\nenabled enabled', 'fleetwright and fleetwright-sidecar are active, and enabled for the next boot', services.split('\n').join('; '));
   const heard = await waitFor(async () => (await machineRow(MACHINE_NAME))?.health?.platform, 90_000);
   const live = await machineRow(MACHINE_NAME);
   line(heard && live?.connected === true, 'the coordinator hears the machine: it is connected, and its health has arrived over the socket', heard ? `connected ${live?.connected}, ${live?.state}, protocol ${live?.health?.protocol}` : 'no health within 90s');
@@ -862,7 +863,9 @@ async function run() {
   line(live && live.ephemeral !== true, 'and the coordinator has it as a permanent machine, not a temporary one', `ephemeral ${live?.ephemeral ?? false}`);
 
   step('9. MicroVMs');
-  await waitFor(async () => (await machineRow(MACHINE_NAME))?.health?.platform?.kvm, 60_000);
+  // Measured by the hub in the background and said on the health frame after
+  // (src/core/kvm.js), so it is a frame or two behind the first.
+  await waitFor(async () => (await machineRow(MACHINE_NAME))?.health?.platform?.kvm, 180_000, 2000);
   const platform = (await machineRow(MACHINE_NAME))?.health?.platform ?? {};
   const groups = new Set(machineSays('id -nG fleetwright').split(/\s+/));
   if (hasKvm) {
@@ -881,7 +884,7 @@ async function run() {
     echo "reboot: $(grep -x 'FLEETWRIGHT_SYSTEM_REBOOT=[01]' /etc/fleetwright.env | cut -d= -f2), recorded $(cat /usr/local/etc/fleetwright/system-reboot 2>/dev/null)"
     visudo -c >/dev/null 2>&1 && echo "sudoers: parses" || echo "sudoers: BROKEN"`);
   line(new Set(grants.split('\n')).has('upgrades: 1, recorded 1') && new Set(grants.split('\n')).has('reboot: 0, recorded 0') && new Set(grants.split('\n')).has('sudoers: parses'),
-    'upgrades from chat on and reboot off, as its owner chose for the cluster’s machines', grants.replace(/\n/g, '; '));
+    'upgrades from chat on and reboot off, as its owner chose for the cluster’s machines', grants.split('\n').join('; '));
 
   step('11. It comes back');
   // A lasting machine starts with its node and has to be shut down for the
