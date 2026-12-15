@@ -28,13 +28,14 @@ when that version is cut.
   phone's own key, in the words that key opened, with everything the answer
   sends taken from inside it, on both phones. Any other press sends nothing,
   says *"This notification could not be checked as your fleet's, so nothing
-  was answered. Open the app to answer."*, and opens the app. Android asks for
-  an unlock before either button, as iOS already did. An iPhone still shows
-  the buttons of a forged notification; pressing one is refused.
+  was answered. Open the app to answer."*, and opens the app. Both phones now
+  ask for an unlock before either button; the iPhone already did. An iPhone
+  still shows the buttons of a forged notification; pressing one is refused.
   (`docs/security.md` G15.)
-- **A phone with no push key has no answer buttons.** That is an Android 11
-  phone, an iPhone whose keychain would not keep a key, and an app from before
-  encryption. It still gets the question, and a tap opens the app to answer
+- **A phone with no push key has no answer buttons.** That is a phone whose
+  system is too old to make a push key, an iPhone whose keychain would not
+  keep a key, and an app from before encryption. It still gets the question,
+  and a tap opens the app to answer
   it there. This is on purpose: the prompt id and the digits are what a
   forged notification needed, and they no longer travel unsealed.
 - **`fleetwright doctor` on a box with no Claude login names the step in
