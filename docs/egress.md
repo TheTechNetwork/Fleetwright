@@ -630,9 +630,25 @@ showed the other end of that link: the probe's bridge, in rootless podman's
 own network namespace, at an `fe80::` address of its own. Whether a session
 can reach anything there over IPv6 was not tried (below, "IPv6").
 
-**Round 3's four lines** are run by the same step in CI on the pull request
-that adds them, on amd64 and arm64; their output is that pull request's to
-show, and is not quoted here yet. What was measured before it, on a real
+**Round 3's four lines**, by the same step on the same runners and podman,
+on the pull request that adds them (#2160, run 49489189158, amd64 quoted;
+arm64 printed the same four lines), after the eleven above, which read as
+before:
+
+```
+ ok   a listed change applies without closing a tunnel  — example.org: HTTP/1.1 200 Connection established; api.anthropic.com through the tunnel held open: HTTP 404; the same proxy
+ ok   a removed site's open tunnel is closed  — example.net: the tunnel held open closed; asked again: HTTP/1.1 403 Forbidden
+ ok   observe lets an unlisted site through and records it  — example.com: HTTP/1.1 200 Connection established; recorded: 1 let through, would be refused as unlisted
+ ok   observe still refuses another person's address  — CONNECT 10.89.202.1:443: HTTP/1.1 403 Forbidden
+```
+
+The first run of them failed both observe lines with "no answer", for two
+reasons, both fixed before the run above. The third container's script
+held real line breaks where it meant `\r\n`, so node refused it and the
+container was gone at once (a unit test now runs that script against the
+real proxy). And a replaced proxy came back on a new MAC, which a running
+session does not learn for 40 s (above, "A replaced proxy comes back on the
+same address and the same hardware address"). What was measured before it, on a real
 podman (4.9.3, as root, in a container whose nested network carried no
 traffic, so no connection could be made): a proxy started with this
 release's flags, as uid 65534 with no capability, read a list renamed into
