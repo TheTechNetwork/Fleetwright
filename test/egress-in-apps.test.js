@@ -30,7 +30,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY } from '../src/fleet/protocol/egress.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, SEEN_WHY, SEEN_WOULD, ALLOWED_BY } from '../src/fleet/protocol/egress.js';
 import { androidSources } from './helpers/android-sources.js';
 
 const IOS_FILE = 'apps/ios/Fleetwright/Egress.swift';
@@ -155,6 +155,75 @@ test('both phones handle every word a machine can send, and Android reads exactl
   assert.deepEqual(list(K, 'val WHYS'), [...EGRESS_WHY]);
 });
 
+// SITES REACHED (protocol 30, docs/egress.md "What is recorded"): the
+// machine's row (E23 to E29), the Sites page (W1 to W21), a site's page (X1
+// to X19) and a session's line (SL1 to SL3), as the round-3 plan fixed them,
+// with the singular forms each count needs and one group title for an
+// address the fleet does not know.
+const SITE_WORDS = [
+  // E23, E27-E29; E24-E26 as their parts.
+  'Sites reached', 'None yet', 'Unknown', 'Not recorded',
+  '1 site', '{} sites', '{} · {} blocked', '{} · {} would be blocked',
+  // W2-W8.
+  '{} blocked the one site its sessions asked for.',
+  '{} blocked {} of the {} sites its sessions asked for.',
+  '{} let through every site its sessions asked for.',
+  'Nothing is blocked on {} yet. A limit would block the one site its sessions asked for.',
+  'Nothing is blocked on {} yet. A limit would block {} of the {} sites its sessions asked for.',
+  'Nothing is blocked on {} yet, and a limit would block none of the sites its sessions asked for.',
+  '{} has not said which sites its sessions reached. Update fleetwright on it.',
+  '{} is not recording sites: it could not build the part that records them. Whoever runs it can see why in its log.',
+  'No session of yours on {} has asked for a site yet.',
+  'No session on {} has asked for a site yet.',
+  // W9-W11.
+  'Your sessions', '{}’s sessions', 'Someone else’s sessions', 'Started on the machine itself',
+  // W12-W16.
+  '1 time', '{} times', '{} · {} · {}', '{} · plain HTTP · {} · {}', 'plain HTTP · {} · {}',
+  'Allowed', 'Blocked', 'Would be blocked',
+  // W17-W21.
+  '1 more site is kept on {} and not shown here.',
+  '{} more sites are kept on {} and not shown here.',
+  '1 more was reached and not kept: the record keeps 512 sites a person.',
+  '{} more were reached and not kept: the record keeps 512 sites a person.',
+  'As of {}',
+  'How this list is made',
+  'Each site is a name a session asked this machine’s proxy for. Sites are kept for 30 days after they were last asked for, and only you and the people who run this machine see the ones your sessions asked for. A tool that skips the proxy, like ssh, is not listed.',
+  // X1-X19.
+  'Status',
+  'Always allowed: Claude needs it.',
+  'Allowed on every machine that limits sessions.',
+  'Allowed in this machine’s own settings.',
+  'Allowed for the engines these sessions use.',
+  'Not on the list of sites sessions here may reach.',
+  'Not listed for plain HTTP here. Over HTTPS it is treated like any other site.',
+  'Asked for on port {}. Only port 443 is reached through this machine, and plain HTTP on port 80.',
+  'Asked for by address. Only sites asked for by name can be allowed.',
+  'Its name leads to an address sessions are never let reach, such as this machine’s own or another person’s session.',
+  'No longer allowed here.',
+  'First asked for', 'Last asked for', 'Let through', 'Sessions',
+  'Allowing it',
+  'On the machine, add {} to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW in /etc/fleetwright.env and restart fleetwright.',
+  'On the machine, add {} to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP in /etc/fleetwright.env and restart fleetwright.',
+  // SL1-SL3.
+  'Sites reached: {}', 'Sites reached: {} · {} blocked', 'Sites reached: {} · {} would be blocked',
+];
+
+test('both phones say every sentence about the sites a machine’s sessions reached in the same words', () => {
+  for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
+    const said = literals(source(path));
+    for (const words of SITE_WORDS) assert.ok(said.has(words), `${name} does not say "${words}" in ${path}`);
+  }
+});
+
+test('both phones handle every refusal, would-refuse and allowed-by word the fleet can send about a site', () => {
+  for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
+    const src = source(path);
+    for (const word of [...SEEN_WHY, ...SEEN_WOULD, ...ALLOWED_BY]) {
+      assert.match(src, new RegExp(`"${word}"`), `${name} does not handle "${word}" in ${path}`);
+    }
+  }
+});
+
 test('Android: every caller of a session’s page hands it its machine’s word', () => {
   const src = androidSources().replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const calls = [];
@@ -170,4 +239,7 @@ test('Android: every caller of a session’s page hands it its machine’s word'
   }
   assert.ok(calls.length >= 2, 'the session’s page is opened from the list and from a task');
   for (const call of calls) assert.match(call, /\bmachineEgress\s*=/, `a SessionSheet call drops the machine’s word:\n${call.slice(0, 200)}`);
+  // And the sites it reached, without which the session's Sites line is
+  // silently never drawn (protocol 30).
+  for (const call of calls) assert.match(call, /\bmachineSeen\s*=/, `a SessionSheet call drops the machine’s sites:\n${call.slice(0, 200)}`);
 });

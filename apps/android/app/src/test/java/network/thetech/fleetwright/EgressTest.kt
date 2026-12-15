@@ -1,7 +1,10 @@
 package network.thetech.fleetwright
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -97,5 +100,149 @@ class EgressTest {
         assertNull(Egress.word(Egress.FACTS, "Open"))
         assertNull(Egress.word(Egress.FACTS, null))
         assertEquals("Unknown", EgressWords.row(Egress.word(Egress.FACTS, "list")))
+    }
+
+    // ── Sites reached (protocol 30) ──────────────────────────────────────────
+
+    private val t = 1765800000000L
+
+    private fun site(
+        host: String = "example.com", port: Int = 443, kind: String = "connect", last: Long = t, n: Int = 3, refused: Int = 0,
+        lastRefused: Long? = null, why: String? = null, would: String? = null, allowedBy: String? = null, sessions: List<String> = listOf("api"),
+    ) = EgressSeen.Site(host, port, kind, last - 1000, last, n, refused, lastRefused, why, would, allowedBy, sessions)
+
+    /** A machine's report with one person's sites, as the fleet sends it. */
+    private fun seen(sites: String, recording: String = "true", you: Boolean = true): EgressSeen =
+        EgressSeen.parse(JSONObject("""{"recording":$recording,"readAt":$t,"people":[{"owner":"person.0123456789abcdef","you":$you,"sites":[$sites]}]}"""))
+
+    @Test
+    fun sitesReachedReadsWhatItCanAndKeepsUnknownWordsAsSaid() {
+        assertEquals(0, EgressSeen.parse(JSONObject("""{"recording":true,"readAt":null,"people":[]}""")).people.size)
+        val s = seen("""{"host":"a.example.com","kind":"connect"},{"host":"b.example.com","port":443,"kind":"connect","last":$t,"lastRefused":$t,"why":"some-new-word","allowedBy":"everyone","n":"three"}""")
+        assertEquals(listOf("b.example.com"), s.people.first().sites.map { it.host })
+        val b = s.people.first().sites.first()
+        assertNull("a count that is not one is null, never zero", b.n)
+        assertEquals(EgressSites.Status.BLOCKED, EgressSites.status("allowlist", b))
+        assertNull("no words for a word this phone does not know", EgressSites.reason("allowlist", b))
+    }
+
+    @Test
+    fun aStatusForEveryModeAndEveryWordTheFleetSends() {
+        for ((why, says) in listOf(
+            "unlisted" to "Not on the list of sites sessions here may reach.",
+            "port" to "Asked for on port 8443. Only port 443 is reached through this machine, and plain HTTP on port 80.",
+            "ip-literal" to "Asked for by address. Only sites asked for by name can be allowed.",
+            "removed" to "No longer allowed here.",
+        )) {
+            val s = site(port = if (why == "port") 8443 else 443, refused = 2, lastRefused = t, why = why)
+            assertEquals(why, EgressSites.Status.BLOCKED, EgressSites.status("allowlist", s))
+            assertEquals(why, says, EgressSites.reason("allowlist", s))
+        }
+        for (why in listOf("loopback", "link-local", "unspecified", "multicast", "podman", "egress-subnet")) {
+            val s = site(refused = 1, lastRefused = t, why = why)
+            assertEquals("observe still refuses $why", EgressSites.Status.BLOCKED, EgressSites.status("observe", s))
+            assertEquals("Its name leads to an address sessions are never let reach, such as this machine’s own or another person’s session.", EgressSites.reason("observe", s))
+        }
+        assertEquals(
+            "Not listed for plain HTTP here. Over HTTPS it is treated like any other site.",
+            EgressSites.reason("allowlist", site(port = 80, kind = "http", refused = 1, lastRefused = t, why = "unlisted")),
+        )
+        for ((by, says) in listOf(
+            "required" to "Always allowed: Claude needs it.",
+            "default" to "Allowed on every machine that limits sessions.",
+            "env" to "Allowed in this machine’s own settings.",
+            "engine" to "Allowed for the engines these sessions use.",
+        )) {
+            assertEquals(by, EgressSites.Status.ALLOWED, EgressSites.status("allowlist", site(allowedBy = by)))
+            assertEquals(by, says, EgressSites.reason("allowlist", site(allowedBy = by)))
+        }
+        for (by in listOf("machine", "me")) assertNull(EgressSites.reason("allowlist", site(allowedBy = by)))
+        assertEquals(EgressSites.Status.ALLOWED, EgressSites.status("allowlist", site(refused = 1, lastRefused = t - 1000000, why = "unlisted")))
+        for ((would, says) in listOf(
+            "unlisted" to "Not on the list of sites sessions here may reach.",
+            "port" to "Asked for on port 443. Only port 443 is reached through this machine, and plain HTTP on port 80.",
+            "ip-literal" to "Asked for by address. Only sites asked for by name can be allowed.",
+        )) {
+            assertEquals(would, EgressSites.Status.WOULD_BLOCK, EgressSites.status("observe", site(would = would)))
+            assertEquals(would, says, EgressSites.reason("observe", site(would = would)))
+        }
+        assertEquals(EgressSites.Status.ALLOWED, EgressSites.status("observe", site(allowedBy = "default")))
+        for (mode in listOf("open", "none", null)) assertEquals(EgressSites.Status.UNKNOWN, EgressSites.status(mode, site()))
+        assertEquals(EgressSites.Status.UNKNOWN, EgressSites.status("allowlist", EgressSeen.Site("x.example.com", 443, "connect")))
+        assertEquals("Unknown", EgressSites.statusWord(EgressSites.Status.UNKNOWN))
+    }
+
+    @Test
+    fun blockedAndWouldBeBlockedComeFirstThenTheMostRecent() {
+        val sites = listOf(site("old.example.com", last = 1), site("new.example.com", last = 3), site("refused.example.com", last = 2, refused = 1, lastRefused = 2, why = "unlisted"))
+        assertEquals(listOf("refused.example.com", "new.example.com", "old.example.com"), EgressSites.ordered("allowlist", sites).map { it.host })
+    }
+
+    @Test
+    fun aRowSaysItsStatusHowOftenAndPlainHttpAndATitleItsUnusualPort() {
+        val ago = { _: Long -> "a while ago" }
+        assertEquals("Blocked · 2 times · a while ago", EgressSites.rowLine("allowlist", site(refused = 2, lastRefused = t, why = "unlisted"), ago))
+        assertEquals("Allowed · 1 time · a while ago", EgressSites.rowLine("allowlist", site(n = 1), ago))
+        assertEquals("Would be blocked · plain HTTP · 3 times · a while ago", EgressSites.rowLine("observe", site(port = 80, kind = "http", would = "unlisted"), ago))
+        assertEquals("plain HTTP · 3 times · a while ago", EgressSites.rowRest("observe", site(port = 80, kind = "http", would = "unlisted"), ago))
+        assertEquals("example.com", EgressSites.siteTitle(site(port = 443)))
+        assertEquals("example.com:8443", EgressSites.siteTitle(site(port = 8443)))
+        assertEquals("example.com", EgressSites.siteTitle(site(port = 80, kind = "http")))
+        assertEquals("example.com:443", EgressSites.siteTitle(site(port = 443, kind = "http")))
+    }
+
+    @Test
+    fun theMachinesRowAndTheListSayUnknownNotRecordedNoneYetOrACountNeverZeroForNotKnown() {
+        assertEquals("Unknown", EgressSites.machineRow("allowlist", null))
+        assertEquals("ops-box has not said which sites its sessions reached. Update fleetwright on it.", EgressSites.header("ops-box", "allowlist", null))
+        val off = seen("""{"host":"a.example.com","port":443,"kind":"connect","last":$t}""", recording = "false")
+        assertEquals("Not recorded", EgressSites.machineRow("allowlist", off))
+        assertEquals("ops-box is not recording sites: it could not build the part that records them. Whoever runs it can see why in its log.", EgressSites.header("ops-box", "allowlist", off))
+        val none = EgressSeen(recording = true)
+        assertEquals("None yet", EgressSites.machineRow("allowlist", none))
+        assertEquals("No session of yours on ops-box has asked for a site yet.", EgressSites.header("ops-box", "allowlist", none))
+        assertEquals("No session on ops-box has asked for a site yet.", EgressSites.header("ops-box", "allowlist", none, administers = true))
+        val two = EgressSeen(true, null, listOf(EgressSeen.Person(owner = "box", sites = listOf(site("a.example.com"), site("b.example.com", refused = 1, lastRefused = t, why = "unlisted")))))
+        assertEquals("2 sites · 1 blocked", EgressSites.machineRow("allowlist", two))
+        assertEquals("ops-box blocked 1 of the 2 sites its sessions asked for.", EgressSites.header("ops-box", "allowlist", two))
+        val watched = EgressSeen(true, null, listOf(EgressSeen.Person(owner = "box", sites = listOf(site("a.example.com"), site("b.example.com", would = "unlisted")))))
+        assertEquals("2 sites · 1 would be blocked", EgressSites.machineRow("observe", watched))
+        assertEquals("Nothing is blocked on ops-box yet. A limit would block 1 of the 2 sites its sessions asked for.", EgressSites.header("ops-box", "observe", watched))
+        val fine = EgressSeen(true, null, listOf(EgressSeen.Person(owner = "box", sites = listOf(site("a.example.com")))))
+        assertEquals("1 site", EgressSites.machineRow("allowlist", fine))
+        assertEquals("ops-box let through every site its sessions asked for.", EgressSites.header("ops-box", "allowlist", fine))
+        assertEquals("Nothing is blocked on ops-box yet, and a limit would block none of the sites its sessions asked for.", EgressSites.header("ops-box", "observe", fine))
+        assertEquals(listOf(true, true, false, false, false), listOf("allowlist", "observe", "open", "none", null).map(EgressSites::offered))
+    }
+
+    @Test
+    fun groupsAreNamedForWhoseSessionsTheyAre() {
+        assertEquals("Your sessions", EgressSites.groupTitle(EgressSeen.Person(owner = "person.0123456789abcdef", you = true)))
+        assertEquals("ana@example.com’s sessions", EgressSites.groupTitle(EgressSeen.Person(owner = "person.0123456789abcdef", who = "ana@example.com", you = false)))
+        assertEquals("Started on the machine itself", EgressSites.groupTitle(EgressSeen.Person(owner = "box", you = false)))
+        assertEquals("Someone else’s sessions", EgressSites.groupTitle(EgressSeen.Person(owner = "person.0123456789abcdef", you = false)))
+    }
+
+    @Test
+    fun aSessionsLineCountsItsOwnSitesOnlyWhereTheMachineRecordsAndThePersonIsThere() {
+        val s = seen("""{"host":"a.example.com","port":443,"kind":"connect","last":$t,"sessions":["api"]},{"host":"b.example.com","port":443,"kind":"connect","last":$t,"lastRefused":$t,"why":"unlisted","sessions":["api"]},{"host":"c.example.com","port":443,"kind":"connect","last":$t,"sessions":["web"]}""")
+        assertEquals("Sites reached: 2 · 1 blocked", EgressSites.sessionLine("allowlist", s, "api"))
+        assertEquals("Sites reached: 1", EgressSites.sessionLine("allowlist", s, "web"))
+        assertEquals("the person's own entry is there, so none is an answer", "Sites reached: 0", EgressSites.sessionLine("allowlist", s, "new"))
+        assertNull(EgressSites.sessionLine("allowlist", null, "api"))
+        assertNull(EgressSites.sessionLine("allowlist", seen("", recording = "false"), "api"))
+        assertNull("nothing of this person's to count from", EgressSites.sessionLine("allowlist", seen("", you = false), "api"))
+        val watched = seen("""{"host":"a.example.com","port":443,"kind":"connect","last":$t,"would":"unlisted","sessions":["api"]}""")
+        assertEquals("Sites reached: 1 · 1 would be blocked", EgressSites.sessionLine("observe", watched, "api"))
+    }
+
+    @Test
+    fun theSitePageSaysHowToAllowOnlyASiteNoListAllows() {
+        assertTrue(EgressSites.unlisted("allowlist", site(refused = 1, lastRefused = t, why = "unlisted")))
+        assertTrue(EgressSites.unlisted("observe", site(would = "unlisted")))
+        assertFalse(EgressSites.unlisted("allowlist", site(allowedBy = "default")))
+        assertFalse(EgressSites.unlisted("allowlist", site(refused = 1, lastRefused = t, why = "loopback")))
+        assertEquals("On the machine, add pypi.org to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW in /etc/fleetwright.env and restart fleetwright.", EgressSites.allowOnMachine("pypi.org"))
+        assertEquals("On the machine, add deb.debian.org to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP in /etc/fleetwright.env and restart fleetwright.", EgressSites.allowPlainOnMachine("deb.debian.org"))
     }
 }

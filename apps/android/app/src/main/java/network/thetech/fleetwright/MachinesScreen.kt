@@ -739,6 +739,8 @@ private fun MachinePage(
     }
     // What the Proxmox VE machines it made showed as they booted (BootLogs.kt).
     var bootPage by remember { mutableStateOf(false) }
+    // Which sites this machine's sessions reached (EgressSites.kt).
+    var sitesPage by remember { mutableStateOf(false) }
     // Whether the one explanation on this page, under the grants, is open.
     // Closed by default: it is the mechanism, read once.
     var howGrantsWork by remember { mutableStateOf(false) }
@@ -867,6 +869,10 @@ private fun MachinePage(
     }
     if (poolPage) VmMachinePage(settings, hostId, onDismiss = { poolPage = false })
     if (bootPage) BootLogsPage(settings, hostId, onDismiss = { bootPage = false })
+    if (sitesPage) {
+        val h = host
+        SitesPage(hostId, h?.egress, h?.egressSeen, onDismiss = { sitesPage = false }, administers = h?.administers != false)
+    }
     if (confirmingRevoke) {
         AlertDialog(
             onDismissRequest = { confirmingRevoke = false },
@@ -1284,7 +1290,7 @@ private fun MachinePage(
             // machine has not said, never Open (C-5). On every machine with a
             // report, a Mac included. Nothing to change here yet, so no
             // control (C-2). Same words as iOS (Egress.kt).
-            MachineEgressSection(egress = h.egress, why = h.egressWhy)
+            MachineEgressSection(egress = h.egress, why = h.egressWhy, seen = h.egressSeen, onSites = { sitesPage = true })
 
             // WHAT RUNS HERE, ENGINE BY ENGINE (docs/engines.md): the image
             // decides what can run and the machine's own setting may turn
