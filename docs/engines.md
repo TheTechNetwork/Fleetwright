@@ -758,7 +758,11 @@ The container then waits, for as long as the code lasts, for the engine to
 say how it ended. **One attempt a member and engine at a time**: a second `start`
 while one waits answers with the one in flight (`already: true`) and
 starts nothing. A start that gets no code within 45 seconds is stopped and
-refused, with the engine's sentence when it gave one.
+refused, with the engine's sentence when it gave one. The 45 seconds, and
+the code's 15 minutes, are counted from the asking and not from the
+container: a machine still getting the container ready when they run out
+says that (`no_code`, "still getting its container ready"), and runs
+nothing after.
 
 **`status`** says where it stands, and never more than the box knows:
 
@@ -866,7 +870,12 @@ is run (`state_unwritable`). What happens to an attempt that was already
 out is kept in memory, answered from there, and written the next time the
 machine is asked anything, so a full disk leaves nothing waiting and
 nothing wedged. A cancel, a sign out and the hub's own stop wait a bounded
-time for a container to end, and no longer.
+time for a container to end, and no longer. A start that had no code yet
+is answered when they end it, with where the sign-in then stands
+(`cancelled` for a cancel or a sign out), and so are a `status` and a
+second `start` that were waiting on it, even when the container never
+says it ended. Such a start used to be answered by nobody, and the phone
+said, 90 seconds later, that the machine had not answered.
 
 **When an attempt ends** the machine says so to the coordinator
 (`engine.signin`, with the member's id, the engine, the state and the
@@ -998,8 +1007,8 @@ does not have it, a machine admin turned it off, or its own settings leave
 it out; where a phone can change it, that it is changed from the machine's
 page; and never a variable's name); its session image is not fetched
 yet (`no_image`); Podman is missing (`no_podman`) or the member's way out
-behind an egress list could not be made (`no_egress`); the engine gave no
-code within 45 seconds (`no_code`) or the container ended before one
+behind an egress list could not be made (`no_egress`); no code came
+within 45 seconds of the start (`no_code`) or the container ended before one
 (`signin_failed`); what the container gave as the page and the code did
 not read as them (`unreadable_code`), or the page was not the provider's
 own (`wrong_page`); device code is off for the account (`device_code_off`);
