@@ -131,7 +131,7 @@ test('Android: Reconnect on a lost pool’s notification opens the app, for an a
   // Read before the answerable categories, which it is not one of.
   const messaging = fn(file('Messaging.kt'), 'override fun onMessageReceived(');
   assert.ok(messaging.indexOf('PoolNotice.handles(') > 0);
-  assert.ok(messaging.indexOf('PoolNotice.handles(') < messaging.indexOf('NotificationAnswers.titlesFor('));
+  assert.ok(messaging.indexOf('PoolNotice.handles(') < messaging.indexOf('NotificationAnswers.buttonsFor('));
   // The tap is read on a cold start and on a warm one, and Reconnect lands
   // on the reconnect for that address, starting on the machine that noticed.
   const main = file('MainActivity.kt');
