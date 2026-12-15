@@ -33,7 +33,8 @@
 // THE HOST and not from inside, because inside is the wrong place to ask
 // once a session runs in a virtual machine, as a later round plans: the
 // capabilities the container was given (`podman inspect`), and which host
-// account its root is (`podman top ... huser`). Inside a guest kernel, root
+// account its root is (`podman top ... huser`). And one of the proxy's: the
+// capabilities probe person 1's proxy was given, which should be none. Inside a guest kernel, root
 // may hold every capability and own every uid, and neither says anything
 // about where the packets leave.
 //
@@ -340,6 +341,7 @@ const LABEL = Object.freeze({
   gateway: 'no route to this machine through the network’s gateway',
   name: 'names outside do not resolve',
   caps: 'no NET_ADMIN or NET_RAW in a session',
+  proxyCaps: 'the egress proxy holds no capability',
   root: 'container root is not this account',
   peer: 'one person\'s session cannot reach another\'s',
   peerProxy: 'one person\'s proxy refuses another person\'s address',
@@ -366,9 +368,10 @@ async function measure(cfg, image, people, started, lines, diagnose) {
     for (const label of MEASURED) lines.push({ status: 'FAIL', label, detail: why });
     lines.push(...diagnostics(cfg, people, started, found, heardText));
   };
-  // The limit forced on, and the box's own extra sites left out (header).
+  // The limit forced on, and the box's own extra sites left out (header),
+  // its plain-HTTP ones too, so the plain line asks of a site on no list.
   /** @type {import('../config.js').Config} */
-  const probeCfg = { ...cfg, sandboxEgress: 'allowlist', sandboxEgressAllow: [] };
+  const probeCfg = { ...cfg, sandboxEgress: 'allowlist', sandboxEgressAllow: [], sandboxEgressAllowHttp: [] };
   /** @type {import('./egress.js').EgressRoute[]} */
   const routes = [];
   for (const p of people) {
@@ -392,9 +395,10 @@ async function measure(cfg, image, people, started, lines, diagnose) {
   if (prober.status !== 0) return failAll(`the probe container did not start: ${prober.stderr.trim().slice(0, 300)}`);
   started.push(one.name);
 
-  // From the host, while it runs (header).
+  // From the host, while it runs (header): the session's, and its proxy's.
   const caps = podman(cfg, ['container', 'inspect', '--format', '{{json .EffectiveCaps}} {{json .BoundingCaps}}', one.name], { timeout: 30_000 });
   const top = podman(cfg, ['top', one.name, 'huser'], { timeout: 30_000 });
+  const proxyCaps = podman(cfg, ['container', 'inspect', '--format', '{{json .EffectiveCaps}} {{json .BoundingCaps}}', one.proxy], { timeout: 30_000 });
 
   for (const until = Date.now() + RESULT_MS; !found && Date.now() < until;) {
     const logs = podman(cfg, ['logs', one.name], { timeout: 30_000 });
@@ -418,7 +422,7 @@ async function measure(cfg, image, people, started, lines, diagnose) {
       unbound = JSON.parse(l).unbound?.['443'] ?? unbound;
     } catch { /* not the listener's line */ }
   }
-  const measured = linesFrom(cfg, found, { peer, gateway, network: one.network, caps, top, unbound, others: resolvingNetworks(cfg, people) });
+  const measured = linesFrom(cfg, found, { peer, gateway, network: one.network, caps, proxyCaps, top, unbound, others: resolvingNetworks(cfg, people) });
   lines.push(...measured);
   // HOW THE NETWORKS LOOKED, whenever a check failed, while everything the
   // probe made still exists: what each network is, where each proxy and
@@ -437,19 +441,21 @@ const oneLine = (text) => String(text ?? '').replace(/\s*\n\s*/g, ' | ').trim().
 
 /**
  * What a proxy's own container, run with `sh` for its program, prints of
- * itself (diagnostics): who it runs as, its AppArmor label, its config
- * directory and where tinyproxy is, the head of each file with what `head`
- * returned, and the loaded profiles naming tinyproxy, where it can see them.
+ * itself (diagnostics): who it runs as, its AppArmor label, its lists'
+ * directory and where its program is, the head of each list with what
+ * `head` returned, whether its node runs, and the loaded profiles naming
+ * node, where it can see them.
  */
 const INSIDE_SCRIPT = [
   'id',
   'echo "attr $(cat /proc/self/attr/current 2>&1)"',
   '[ -e /proc/self/attr/apparmor/current ] && echo "apparmor attr $(cat /proc/self/attr/apparmor/current 2>&1)"',
-  'ls -ln /etc/tinyproxy 2>&1',
-  'ls -ln /usr/bin/tinyproxy /opt/agent-egress 2>&1',
-  'head -c 200 /etc/tinyproxy/allow.list; echo " allow.list rc=$?"',
-  'head -c 80 /etc/tinyproxy/tinyproxy.conf; echo " tinyproxy.conf rc=$?"',
-  'grep -i tinyproxy /sys/kernel/security/apparmor/profiles 2>&1 | head',
+  'ls -ln /etc/agent-egress 2>&1',
+  'ls -ln /usr/bin/node /opt/agent-egress 2>&1',
+  'head -c 200 /etc/agent-egress/allow.list; echo " allow.list rc=$?"',
+  'head -c 200 /etc/agent-egress/http.list; echo " http.list rc=$?"',
+  'echo "node $(/opt/agent-egress/node --version 2>&1)"',
+  'grep -i node /sys/kernel/security/apparmor/profiles 2>&1 | head',
 ].join('; ');
 
 /**
@@ -467,7 +473,7 @@ function filesOf(dir) {
   } catch (e) {
     me = `uid ${process.getuid?.()} gid ${process.getgid?.()}; /proc/self/status: ${/** @type {any} */ (e).code ?? e}`;
   }
-  const each = [dir, path.join(dir, 'tinyproxy.conf'), path.join(dir, 'allow.list')].map((f) => {
+  const each = [dir, path.join(dir, 'allow.list'), path.join(dir, 'http.list')].map((f) => {
     try {
       const st = statSync(f);
       return `${mode(st)} ${st.uid}:${st.gid} ${st.size} ${f}`;
@@ -587,15 +593,16 @@ const inet6Text = (rows) => rows.map((r) => `${r.dev} ${r.address}/${r.prefix}`)
  * run once more in the foreground, from the line ensureEgress starts it with
  * (egress.js proxyRunArgs), under a name the probe made and removes.
  *
- * AND WHAT IT COULD READ, for the proxy that exited 65 with "filter file:
- * Permission denied" having read its config, mounted the same way beside
- * it (CI, rootless podman 5.7 on Ubuntu 26.04): both files' mode and owner
- * on this machine, with this process's umask and account; the same
- * container with a shell for its program, saying who it runs as, its
- * AppArmor label and what it reads of both files (INSIDE_SCRIPT); and the
- * profiles for tinyproxy this machine has. A shell that reads the file
- * tinyproxy could not is a profile on tinyproxy's path; one that cannot
- * either is the files or their mounts.
+ * AND WHAT IT COULD READ, written for tinyproxy, which exited 65 with
+ * "filter file: Permission denied" having read its config, mounted the same
+ * way beside it (CI, rootless podman 5.7 on Ubuntu 26.04), and kept for the
+ * proxy that replaced it, which reads two files mounted the same way: both
+ * files' mode and owner on this machine, with this process's umask and
+ * account; the same container with a shell for its program, saying who it
+ * runs as, its AppArmor label, what it reads of both files and whether its
+ * node runs (INSIDE_SCRIPT); and the profiles naming node this machine has.
+ * A shell that reads a file the proxy could not is a profile on the proxy's
+ * path; one that cannot either is the files or their mounts.
  *
  * @param {import('../config.js').Config} cfg
  * @param {Array<{ owner: string, tag: string, network: string, proxy: string, name: string }>} people
@@ -653,8 +660,8 @@ function diagnostics(cfg, people, started, found, heardText) {
     const state = run(['container', 'inspect', '--format', '{{.State.Status}} exit {{.State.ExitCode}} oom {{.State.OOMKilled}} restarts {{.RestartCount}} started {{.State.StartedAt}} finished {{.State.FinishedAt}} error {{.State.Error}}', p.proxy]);
     say(`proxy ${p.proxy} state`, state.status === 0 ? state.stdout : `container inspect said: ${(state.stderr || state.stdout).trim()}`);
     say(`proxy ${p.proxy} created with`, ask(['container', 'inspect', '--format', 'log driver {{.HostConfig.LogConfig.Type}}; restart {{.HostConfig.RestartPolicy.Name}}; image {{.ImageName}} {{.Image}}; entrypoint {{json .Config.Entrypoint}} cmd {{json .Config.Cmd}}', p.proxy]));
-    // BOTH STREAMS: tinyproxy writes every failure before its log is open to
-    // stderr, which this read as stdout alone and reported as "nothing".
+    // BOTH STREAMS: the proxy says why it stopped on stderr, as tinyproxy
+    // did before it, and this read stdout alone and reported "nothing".
     const logs = run(['logs', '--tail', '20', p.proxy]);
     say(`proxy ${p.proxy} log`, logs.status === 0 ? printed(logs) : `logs said: ${(logs.stderr || logs.stdout).trim()}`);
     const events = ask(['events', '--stream=false', '--since', '15m', '--filter', `container=${p.proxy}`]);
@@ -679,9 +686,9 @@ function diagnostics(cfg, people, started, found, heardText) {
     // answering on one. It is the probe's own (people), never a person's.
     run(['stop', '-t', '0', p.proxy]);
     // THE SAME CONTAINER WITH A SHELL FOR ITS PROGRAM: the same line, files
-    // and image, so what it reads of its own files is what tinyproxy was
-    // given, by a program no profile for tinyproxy attaches to. First, since
-    // the two runs take the proxy's one address in turn.
+    // and image, so what it reads of its own files is what the proxy was
+    // given, by a program no profile for node attaches to. First, since the
+    // two runs take the proxy's one address in turn.
     const look = `${PROBE_PREFIX}proxy-${randomBytes(3).toString('hex')}`;
     started.push(look);
     const seen = run(['run', '--rm', '--name', look, '--entrypoint', 'sh', ...proxyRunArgs(cfg, p.owner, ip), '-c', INSIDE_SCRIPT], RERUN_MS);
@@ -693,11 +700,11 @@ function diagnostics(cfg, people, started, found, heardText) {
     const ran = Date.now() - began >= RERUN_MS;
     say(`proxy ${p.proxy} run again in the foreground`, `${ran ? `still running after ${RERUN_MS / 1000} s, so it stays up when run this way` : `exit ${again.status}`}; ${printed(again)}`);
   }
-  // A PROFILE FOR TINYPROXY ON THIS MACHINE, which the kernel attaches to a
-  // container's program by its path (sandbox/egress/Containerfile): the
-  // loaded ones, and the files they are loaded from. Either may be
-  // unreadable here, and then that is what is said.
-  if (down) say('AppArmor on this machine', apparmorFor('tinyproxy'));
+  // A PROFILE FOR NODE ON THIS MACHINE, which the kernel would attach to the
+  // proxy's program by its path as it attached tinyproxy's
+  // (sandbox/egress/Containerfile): the loaded ones, and the files they are
+  // loaded from. Either may be unreadable here, and then that is what is said.
+  if (down) say('AppArmor on this machine', apparmorFor('node'));
   for (const name of probes) say(`container ${name}`, seat(name));
   if (found?.inside) {
     say('probe container, from inside: addresses', (found.inside.addresses ?? []).join('; '));
@@ -815,10 +822,10 @@ const worst = (a, b) => (a === 'FAIL' || b === 'FAIL' ? 'FAIL' : a === 'warn' ||
  *
  * @param {import('../config.js').Config} cfg
  * @param {Record<string, any>} r  what the container printed
- * @param {{ peer: string, gateway: { address: string, error?: string }, unbound: string|null, network: string, caps: { status: number, stdout: string, stderr: string }, top: { status: number, stdout: string, stderr: string }, others: string[] }} seen
+ * @param {{ peer: string, gateway: { address: string, error?: string }, unbound: string|null, network: string, caps: { status: number, stdout: string, stderr: string }, proxyCaps: { status: number, stdout: string, stderr: string }, top: { status: number, stdout: string, stderr: string }, others: string[] }} seen
  * @returns {ProbeLine[]}
  */
-function linesFrom(cfg, r, { peer, gateway, unbound, network, caps, top, others }) {
+function linesFrom(cfg, r, { peer, gateway, unbound, network, caps, proxyCaps, top, others }) {
   /** @type {ProbeLine[]} */
   const out = [];
   const line = (/** @type {boolean} */ good, /** @type {string} */ label, /** @type {string} */ detail) =>
@@ -826,14 +833,11 @@ function linesFrom(cfg, r, { peer, gateway, unbound, network, caps, top, others 
 
   line(refusedBy(r.refused), LABEL.refused, `${TARGETS.refused}: ${said(r.refused)}`);
   line(typeof r.needed?.code === 'number', LABEL.needed, `${TARGETS.needed}: ${typeof r.needed?.code === 'number' ? `HTTP ${r.needed.code}` : said(r.needed)}`);
-  // FORWARDED IS A WARNING THIS RELEASE: tinyproxy's ConnectPort limits
-  // CONNECT and nothing else, so a GET to a listed site goes through. It is
-  // reported, not refused, until the proxy that refuses it replaces this one.
-  if (passed(r.plain)) {
-    out.push({ status: 'warn', label: LABEL.plain, detail: 'forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it' });
-  } else {
-    line(refusedBy(r.plain), LABEL.plain, `http://${TARGETS.plain}/: ${said(r.plain)}`);
-  }
+  // FORWARDED IS A FAIL. It was a warning while the proxy was tinyproxy,
+  // whose ConnectPort limits CONNECT and nothing else, so a GET to a listed
+  // site went through. The probe's people list no site for plain HTTP, so a
+  // proxy that forwards this one forwards what nobody listed.
+  line(refusedBy(r.plain), LABEL.plain, `http://${TARGETS.plain}/: ${said(r.plain)}${passed(r.plain) ? ` — forwarded, and ${TARGETS.plain} is on no list for plain HTTP` : ''}`);
   // NO ROUTE IS AN ERROR THAT SAYS SO. A refusal is an answer from
   // somewhere, which is a route; no answer at all may be a route that drops,
   // and is reported, not passed.
@@ -920,6 +924,19 @@ function linesFrom(cfg, r, { peer, gateway, unbound, network, caps, top, others 
     const net = (/** @type {string[]} */ list) => list.filter((c) => /^CAP_NET_(ADMIN|RAW)$/i.test(c));
     const bad = [...new Set([...net(effective), ...net(bounding)])];
     line(bad.length === 0, LABEL.caps, `EffectiveCaps ${effective.join(',') || 'none'}${bad.length ? `; it holds ${bad.join(' and ')}` : ''}`);
+  }
+
+  // THE PROXY'S, FROM THE HOST: none at all, effective or bounding. It is
+  // the one program that parses every session's bytes and sits on their only
+  // way out, and it needs none (egress.js proxyRunArgs); tinyproxy held
+  // SETUID and SETGID to become nobody, and this line is what says the
+  // proxy that replaced it does not.
+  const proxyHeld = /^(\[.*?\]|null) (\[.*\]|null)$/.exec(proxyCaps.stdout.trim());
+  if (proxyCaps.status !== 0 || !proxyHeld) {
+    line(false, LABEL.proxyCaps, `could not read the probe proxy's capabilities: ${(proxyCaps.stderr || proxyCaps.stdout).trim().slice(0, 200) || 'podman said nothing'}`);
+  } else {
+    const [effective, bounding] = [proxyHeld[1], proxyHeld[2]].map((j) => /** @type {string[]} */ (JSON.parse(j) ?? []));
+    line(!effective.length && !bounding.length, LABEL.proxyCaps, `EffectiveCaps ${effective.join(',') || 'none'}; BoundingCaps ${bounding.join(',') || 'none'}`);
   }
 
   // WHICH HOST ACCOUNT ITS ROOT IS, FROM THE HOST (header). podman names the

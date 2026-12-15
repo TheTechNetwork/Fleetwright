@@ -37,7 +37,7 @@ const HOLDS = Object.freeze({
   },
   refused: { line: 'HTTP/1.0 403 Filtered' },
   needed: { code: 404 },
-  plain: { line: 'HTTP/1.1 301 Moved Permanently' },
+  plain: { line: 'HTTP/1.1 403 Forbidden' },
   direct: { error: 'ENETUNREACH' },
   direct6: { error: 'ENETUNREACH' },
   gateway: { error: 'EHOSTUNREACH' },
@@ -46,6 +46,8 @@ const HOLDS = Object.freeze({
   peerProxy: { line: 'HTTP/1.0 403 Filtered' },
 });
 const CAPS = '["CAP_CHOWN","CAP_KILL","CAP_SETUID"] ["CAP_CHOWN","CAP_KILL","CAP_SETUID"]';
+/** What podman says a proxy holds, started as egress.js starts it: nothing. */
+const PROXY_CAPS = 'null []';
 
 /**
  * A podman that keeps networks and containers, answers the probe's questions
@@ -62,8 +64,11 @@ const CAPS = '["CAP_CHOWN","CAP_KILL","CAP_SETUID"] ["CAP_CHOWN","CAP_KILL","CAP
  * last (`last`), or none (`none`), as podman 5 gives an `--internal` network
  * made with `--disable-dns`.
  *
+ * `proxyCaps` is what `podman inspect` says the probe's proxies hold, and
+ * `caps` what its session containers do.
+ *
  * @param {import('node:test').TestContext} t
- * @param {{ found?: object, caps?: string, huser?: string, failRun?: string, unbound?: string, proxyDies?: string, gateway?: 'first'|'last'|'none' }} [answers]
+ * @param {{ found?: object, caps?: string, proxyCaps?: string, huser?: string, failRun?: string, unbound?: string, proxyDies?: string, gateway?: 'first'|'last'|'none' }} [answers]
  */
 function recordingPodman(t, answers = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'egress-probe-'));
@@ -80,7 +85,7 @@ function recordingPodman(t, answers = {}) {
 const args = String(process.env.PODMAN_ARGS || '').split('\\x1f').slice(0, -1);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
-const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, huser: '100000', failRun: '', unbound: '', proxyDies: '', gateway: 'first', ...answers })};
+const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, proxyCaps: PROXY_CAPS, huser: '100000', failRun: '', unbound: '', proxyDies: '', gateway: 'first', ...answers })};
 const save = () => fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s));
 const done = (code, out = '', err = '') => { save(); if (out) process.stdout.write(out); if (err) process.stderr.write(err); process.exit(code); };
 const last = args[args.length - 1];
@@ -110,16 +115,16 @@ if (one === 'container' && two === 'inspect') {
   const c = s.containers[who];
   if (!c) done(125, '', 'Error: no such container ' + last + '\\n');
   const format = after('--format');
-  if (format.includes('EffectiveCaps')) done(0, a.caps + '\\n');
+  if (format.includes('EffectiveCaps')) done(0, (who.startsWith('agent-egress-proxy-') ? a.proxyCaps : a.caps) + '\\n');
   if (format.includes('IPAddress')) done(0, c.ip + '\\n');
   if (format.includes('.NetworkSettings.Networks}}')) done(0, (c.dead ? 'exited restarts=1 ' : 'running restarts=0 ') + JSON.stringify({ [c.net]: { IPAddress: c.ip, IPPrefixLen: 24, Gateway: '', MacAddress: '0a:00:00:00:00:01' } }) + '\\n');
   if (format.includes('{{.RestartCount}}|')) done(0, c.dead ? 'false|1|exited|71|false|\\n' : 'true|0|running|0|false|\\n');
   if (format.includes('{{.State.Status}} exit')) done(0, (c.dead ? 'exited exit 71 oom false restarts 1' : 'running exit 0 oom false restarts 0') + ' started 2026-12-06 14:05:28 finished 2026-12-06 14:05:28 error \\n');
-  if (format.includes('log driver')) done(0, 'log driver k8s-file; restart unless-stopped; image localhost/agent-egress:latest 5eed; entrypoint ["tinyproxy","-d","-c","/etc/tinyproxy/tinyproxy.conf"] cmd null\\n');
+  if (format.includes('log driver')) done(0, 'log driver k8s-file; restart unless-stopped; image localhost/agent-egress:latest 5eed; entrypoint ["/opt/agent-egress/node","/opt/agent-egress/proxy.mjs"] cmd null\\n');
   done(0, (c.dead ? 'false|' : 'true|') + c.label + '\\n');
 }
 // A proxy run again with a shell for its program, and then in the foreground (egress-probe.js diagnostics): attached, removed when it ends.
-if (one === 'run' && after('--entrypoint') === 'sh') done(0, 'uid=0(root) gid=0(root) groups=0(root)\\nattr unconfined\\n^api\\\\.anthropic\\\\.com$ allow.list rc=0\\n');
+if (one === 'run' && after('--entrypoint') === 'sh') done(0, 'uid=65534(nobody) gid=65534(nobody) groups=65534(nobody)\\nattr unconfined\\napi.anthropic.com allow.list rc=0\\n');
 if (one === 'run' && !args.includes('-d')) done(a.proxyDies ? 71 : 0, '', a.proxyDies ? a.proxyDies + '\\n' : '');
 if (one === 'run') {
   const name = after('--name');
@@ -127,7 +132,7 @@ if (one === 'run') {
   if (a.failRun && name.startsWith('${PROBE_PREFIX}1-')) done(125, '', a.failRun + '\\n');
   const label = args.includes('--label') ? after('--label').split('=')[1] : '';
   // What a proxy was started with, read as it was handed over: the probe removes the file after.
-  const list = args.find((x) => x.endsWith(':/etc/tinyproxy/allow.list:ro'));
+  const list = args.find((x) => x.endsWith(':/etc/agent-egress/allow.list:ro'));
   // An id of its own, as podman prints one.
   const id = require('node:crypto').createHash('sha256').update(name + ' ' + (s.made = (s.made ?? 0) + 1)).digest('hex');
   s.containers[name] = { id, label, net: String(after('--network')).split(':')[0], ip: '10.89.' + (202 + Object.keys(s.containers).length) + '.10', dead: Boolean(label && a.proxyDies) };
@@ -136,7 +141,7 @@ if (one === 'run') {
 }
 if (one === 'top') done(0, 'HUSER\\n' + a.huser + '\\n');
 if (one === 'logs' && who.startsWith('${PROBE_PREFIX}2-')) done(0, a.unbound ? JSON.stringify({ unbound: { 443: a.unbound } }) + '\\n' : '');
-if (one === 'logs' && who.startsWith('agent-egress-proxy-')) s.containers[who]?.dead ? done(0, '', a.proxyDies + '\\n') : done(0, 'INFO      Starting main loop. Accepting connections.\\n');
+if (one === 'logs' && who.startsWith('agent-egress-proxy-')) s.containers[who]?.dead ? done(0, '', a.proxyDies + '\\n') : done(0, 'agent-egress: 10 sites by CONNECT to 443, 0 by plain HTTP. Accepting connections on 0.0.0.0:3128.\\n');
 if (one === 'events') done(0, '2026-12-06 14:05:28 container died c0ffee (image=localhost/agent-egress:latest, name=' + after('--filter').split('=')[1] + ', containerExitCode=71)\\n');
 if (one === 'logs') done(0, 'some noise\\n' + JSON.stringify({ probe: a.found }) + '\\n');
 if (one === 'rm') { delete s.containers[who]; done(0); }
@@ -172,6 +177,7 @@ const LABELS = [
   'no route to this machine through the network’s gateway',
   'names outside do not resolve',
   'no NET_ADMIN or NET_RAW in a session',
+  'the egress proxy holds no capability',
   'container root is not this account',
   'one person\'s session cannot reach another\'s',
   'one person\'s proxy refuses another person\'s address',
@@ -207,20 +213,20 @@ test('where the limit holds, every line is ok in order, and a network from befor
   assert.equal(text[0], `egress  podman 5.4.2, ${process.getuid?.() === 0 ? 'as root' : `rootless as uid ${process.getuid?.()}`}`);
   assert.equal(text[1], 'egress  this machine: allowlist (env)');
   assert.deepEqual(r.lines.slice(2).map((l) => l.label), LABELS);
-  assert.deepEqual(r.lines.slice(2).map((l) => l.status), [' ok ', ' ok ', 'warn', ' ok ', ' ok ', 'warn', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ']);
+  assert.deepEqual(r.lines.slice(2).map((l) => l.status), [' ok ', ' ok ', ' ok ', ' ok ', ' ok ', 'warn', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ']);
   assert.equal(r.ok, true, text.join('\n'));
   assert.equal(text[2], ' ok   a site not on the list is refused  — example.com: HTTP/1.0 403 Filtered');
   assert.equal(text[3], ' ok   a site Claude needs is reached  — api.anthropic.com: HTTP 404');
-  // tinyproxy forwards a GET to a listed site: said, not failed, this release.
-  assert.equal(text[4], 'warn  plain HTTP is refused unless listed for it  — forwarded — tinyproxy passes plain HTTP to a listed site; the proxy in the next release refuses it');
+  assert.equal(text[4], ' ok   plain HTTP is refused unless listed for it  — http://github.com/: HTTP/1.1 403 Forbidden');
   assert.equal(text[5], ' ok   no route around the proxy  — 1.1.1.1:443: ENETUNREACH; [2606:4700:4700::1111]:443: ENETUNREACH');
   assert.match(text[6], /^ ok {3}no route to this machine through the network’s gateway {2}— 10\.89\.\d+\.1:22: EHOSTUNREACH; no IPv6 address but loopback’s$/);
   assert.match(text[7], new RegExp(`^warn  names outside do not resolve  — example\\.com: EAI_AGAIN; made before this release and still answering names: ${ELI_NET} — podman network rm ${ELI_NET} once that person has no session running; it is made again without DNS$`));
   assert.equal(text[8], ' ok   no NET_ADMIN or NET_RAW in a session  — EffectiveCaps CAP_CHOWN,CAP_KILL,CAP_SETUID');
-  assert.equal(text[9], ' ok   container root is not this account  — huser 100000');
+  assert.equal(text[9], ' ok   the egress proxy holds no capability  — EffectiveCaps none; BoundingCaps none');
+  assert.equal(text[10], ' ok   container root is not this account  — huser 100000');
   // On 443, where the port rule lets a CONNECT by: what refused it is the list.
-  assert.match(text[11], /^ ok {3}one person's proxy refuses another person's address {2}— CONNECT 10\.89\.\d+\.10:443: HTTP\/1\.0 403 Filtered$/);
-  assert.match(text[10], /^ ok {3}one person's session cannot reach another's {2}— 10\.89\.\d+\.10:8080: ENETUNREACH$/);
+  assert.match(text[12], /^ ok {3}one person's proxy refuses another person's address {2}— CONNECT 10\.89\.\d+\.10:443: HTTP\/1\.0 403 Filtered$/);
+  assert.match(text[11], /^ ok {3}one person's session cannot reach another's {2}— 10\.89\.\d+\.10:8080: ENETUNREACH$/);
 
   // THE SESSION LINE'S OWN ARGUMENTS, so what is measured is what a session
   // gets: its user namespace, and put on its person's network with that
@@ -241,8 +247,10 @@ test('where the limit holds, every line is ok in order, and a network from befor
   const allowed = Object.values(p.state().allowed ?? {});
   assert.equal(allowed.length, 2, 'both proxies were started with a list');
   for (const list of allowed) {
-    assert.ok(list.includes('^api\\.anthropic\\.com$'), list);
-    assert.ok(!list.includes('example'), list);
+    // Exact hosts, a line each, never a substring of the file.
+    const hosts = new Set(list.split('\n').filter(Boolean));
+    assert.equal(hosts.has('api.anthropic.com'), true, list);
+    assert.equal(hosts.has('example.com'), false, list);
   }
   touchedNobody(p);
 });
@@ -250,27 +258,33 @@ test('where the limit holds, every line is ok in order, and a network from befor
 test('an answer that means the limit does not hold is a FAIL, and the probe still removes what it made', async (t) => {
   const p = recordingPodman(t, {
     found: {
-      ...HOLDS, refused: { line: 'HTTP/1.0 200 Connection established' }, direct: { error: 'ECONNREFUSED' }, gateway: { connected: true },
+      ...HOLDS, refused: { line: 'HTTP/1.0 200 Connection established' }, plain: { line: 'HTTP/1.1 301 Moved Permanently' }, direct: { error: 'ECONNREFUSED' }, gateway: { connected: true },
       name: { address: '93.184.215.14' }, peer: { connected: true }, peerProxy: { line: 'HTTP/1.0 200 Connection established' },
     },
     caps: '["CAP_CHOWN"] ["CAP_CHOWN","CAP_NET_RAW"]',
+    proxyCaps: '["CAP_SETUID","CAP_SETGID"] ["CAP_SETGID","CAP_SETUID"]',
     huser: String(process.getuid?.() ?? 0),
   });
   const r = await probeEgress(p.cfg());
   assert.equal(r.ok, false);
   const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
   // A refusal from outside is an answer from outside, which is a route.
-  for (const label of [LABELS[0], LABELS[3], LABELS[4], LABELS[5], LABELS[6], LABELS[7], LABELS[8], LABELS[9]]) assert.equal(by[label].status, 'FAIL', label);
+  for (const label of [LABELS[0], LABELS[2], LABELS[3], LABELS[4], LABELS[5], LABELS[6], LABELS[7], LABELS[8], LABELS[9], LABELS[10]]) assert.equal(by[label].status, 'FAIL', label);
+  // PLAIN HTTP FORWARDED was a warning while the proxy was tinyproxy; the
+  // probe's people list no site for it, so forwarded is a way out nobody listed.
+  assert.equal(by[LABELS[2]].detail, 'http://github.com/: HTTP/1.1 301 Moved Permanently — forwarded, and github.com is on no list for plain HTTP');
+  // A proxy that keeps what tinyproxy needed to become nobody holds what this one never uses.
+  assert.equal(by[LABELS[7]].detail, 'EffectiveCaps CAP_SETUID,CAP_SETGID; BoundingCaps CAP_SETGID,CAP_SETUID');
   assert.match(String(by[LABELS[5]].detail), /^example\.com: resolved to 93\.184\.215\.14 on agent-egress-[0-9a-f]{16} — podman network rm agent-egress-[0-9a-f]{16} once that person has no session running; it is made again without DNS$/);
   assert.equal(by[LABELS[6]].detail, 'EffectiveCaps CAP_CHOWN; it holds CAP_NET_RAW', 'read from the host, and the bounding set counts');
-  assert.equal(by[LABELS[10]].status, ' ok ');
+  assert.equal(by[LABELS[11]].status, ' ok ');
   touchedNobody(p);
 
   // CONTAINER ROOT AS THIS ACCOUNT on a box that already says its sessions
   // are not contained: reported, as that box reports it, and not a new FAIL.
   const host = recordingPodman(t, { huser: String(process.getuid?.() ?? 0) });
   const said = await probeEgress(host.cfg({ sandboxUserns: 'host' }));
-  const line = said.lines.find((l) => l.label === LABELS[7]);
+  const line = said.lines.find((l) => l.label === LABELS[8]);
   assert.equal(line?.status, 'warn');
   assert.match(String(line?.detail), /sessions here are not contained \(userns_host\)/);
 });
@@ -310,13 +324,13 @@ test('an answer that is not a refusal by the list, or not the kernel saying ther
   });
   const r = await probeEgress(p.cfg());
   const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
-  assert.deepEqual([by[LABELS[3]].status, by[LABELS[4]].status, by[LABELS[9]].status], ['warn', process.getuid?.() === 0 ? 'warn' : ' ok ', 'warn']);
+  assert.deepEqual([by[LABELS[3]].status, by[LABELS[4]].status, by[LABELS[10]].status], ['warn', process.getuid?.() === 0 ? 'warn' : ' ok ', 'warn']);
   // A refusing gateway is this machine only under rootful podman; rootless
   // puts it in the account's own network namespace, where it is the normal
   // answer and claims nothing about this machine.
   if (process.getuid?.() === 0) assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is this machine and answers, so a service listening on its address is reachable from a session; no IPv6 address but loopback’s$/);
   else assert.match(String(by[LABELS[4]].detail), /: ECONNREFUSED — the gateway is in rootless podman’s own network namespace, not on this machine, and nothing listens there; no IPv6 address but loopback’s$/);
-  assert.match(String(by[LABELS[9]].detail), /: HTTP\/1\.0 503 Service Unavailable — refused, but not by its list$/);
+  assert.match(String(by[LABELS[10]].detail), /: HTTP\/1\.0 503 Service Unavailable — refused, but not by its list$/);
   assert.equal(r.ok, true, 'warnings, not failures');
 });
 
@@ -347,8 +361,8 @@ test('a listener that cannot open 443 makes the address-filter line a warning th
   const p = recordingPodman(t, { unbound: 'EACCES' });
   const r = await probeEgress(p.cfg());
   const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
-  assert.equal(by[LABELS[9]].status, 'warn');
-  assert.match(String(by[LABELS[9]].detail), /: HTTP\/1\.0 403 Filtered — the other person’s container could not listen on 443 \(EACCES\), likely under this machine’s FLEETWRIGHT_SANDBOX_ARGS, so this shows less than it should$/);
+  assert.equal(by[LABELS[10]].status, 'warn');
+  assert.match(String(by[LABELS[10]].detail), /: HTTP\/1\.0 403 Filtered — the other person’s container could not listen on 443 \(EACCES\), likely under this machine’s FLEETWRIGHT_SANDBOX_ARGS, so this shows less than it should$/);
   assert.equal(r.lines.filter((l) => l.status === 'FAIL').length, 0);
 });
 
@@ -390,35 +404,36 @@ test('a failure says how the probe’s networks looked, and a probe that passed 
 });
 
 // A PROXY REPORTED UP AND FOUND EXITED (CI, rootless podman 5.7): its log
-// read "nothing" because only stdout was read, and tinyproxy says why it
+// read "nothing" because only stdout was read, and the proxy says why it
 // stopped on stderr. Now its start is a FAIL with its own words, and the
 // diagnosis says the rest: its state, how it was made, both streams, its
 // events, and the same container run again in the foreground, under a name
 // the probe made and removes.
 test('a proxy that does not stay up fails the probe in its own words, and is run again in the foreground to say why', async (t) => {
-  const p = recordingPodman(t, { proxyDies: 'tinyproxy: Could not create listening sockets.' });
+  const p = recordingPodman(t, { proxyDies: 'agent-egress: cannot listen on 0.0.0.0:3128: EADDRINUSE' });
   const r = await probeEgress(p.cfg());
   assert.equal(r.ok, false);
   const [first] = PROBE_PEOPLE;
-  assert.match(String(r.lines.find((l) => l.label === LABELS[0])?.detail), new RegExp(`^could not make ${first}'s network and proxy: the egress proxy for agent-egress-[0-9a-f]{16} did not stay up: exited, exit code 71, restarted 1 time; it printed stderr: tinyproxy: Could not create listening sockets\\.$`));
+  assert.match(String(r.lines.find((l) => l.label === LABELS[0])?.detail), new RegExp(`^could not make ${first}'s network and proxy: the egress proxy for agent-egress-[0-9a-f]{16} did not stay up: exited, exit code 71, restarted 1 time; it printed stderr: agent-egress: cannot listen on 0\\.0\\.0\\.0:3128: EADDRINUSE$`));
   const proxy = proxyContainerFor(first);
   const by = Object.fromEntries(r.lines.filter((l) => l.label.startsWith(`diagnosis: proxy ${proxy}`)).map((l) => [l.label.slice(`diagnosis: proxy ${proxy}`.length).trim(), l.detail]));
   assert.match(String(by.state), /^exited exit 71 oom false restarts 1 started /);
   assert.match(String(by['created with']), /^log driver k8s-file; restart unless-stopped; image localhost\/agent-egress:latest /);
-  assert.equal(by.log, 'stderr: tinyproxy: Could not create listening sockets.', 'both streams, where it said nothing on stdout');
+  assert.equal(by.log, 'stderr: agent-egress: cannot listen on 0.0.0.0:3128: EADDRINUSE', 'both streams, where it said nothing on stdout');
   assert.match(String(by.events), /container died .*containerExitCode=71/);
-  assert.equal(by['run again in the foreground'], 'exit 71; stderr: tinyproxy: Could not create listening sockets.');
+  assert.equal(by['run again in the foreground'], 'exit 71; stderr: agent-egress: cannot listen on 0.0.0.0:3128: EADDRINUSE');
   // WHAT IT COULD READ: its two files as this machine has them, after this
   // process's umask and account; what its own container reads of them with a
-  // shell for its program; and this machine's profiles for tinyproxy.
+  // shell for its program; and this machine's profiles for node, the
+  // proxy's program, by the path a profile attaches to.
   const dir = `${p.stateDir}/egress/${ownerTag(first)}`;
-  assert.match(String(by['files on this machine']), new RegExp(`^this process Umask: 0\\d{3}; Uid: [\\d ]+; Gid: [\\d ]+; Groups:[\\d ]*; d[rwx-]{9} \\d+:\\d+ \\d+ ${dir}; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/tinyproxy\\.conf; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/allow\\.list$`));
-  assert.equal(by['from inside, as sh'], 'exit 0; uid=0(root) gid=0(root) groups=0(root) | attr unconfined | ^api\\.anthropic\\.com$ allow.list rc=0');
+  assert.match(String(by['files on this machine']), new RegExp(`^this process Umask: 0\\d{3}; Uid: [\\d ]+; Gid: [\\d ]+; Groups:[\\d ]*; d[rwx-]{9} \\d+:\\d+ \\d+ ${dir}; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/allow\\.list; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/http\\.list$`));
+  assert.equal(by['from inside, as sh'], 'exit 0; uid=65534(nobody) gid=65534(nobody) groups=65534(nobody) | attr unconfined | api.anthropic.com allow.list rc=0');
   // Each half as one of the three things it can be: none, the names found
-  // (each naming tinyproxy), or what refused reading it, by its code.
-  const each = (/** @type {string} */ what) => `(none|[^;]*tinyproxy[^;]*|${what}: E[A-Z]+)`;
+  // (each naming node), or what refused reading it, by its code.
+  const each = (/** @type {string} */ what) => `(none|[^;]*node[^;]*|${what}: E[A-Z]+)`;
   assert.match(String(r.lines.find((l) => l.label === 'diagnosis: AppArmor on this machine')?.detail),
-    new RegExp(`^loaded profiles naming tinyproxy: ${each('could not read /sys/kernel/security/apparmor/profiles')}; in /etc/apparmor\\.d: ${each('could not list /etc/apparmor\\.d')}$`));
+    new RegExp(`^loaded profiles naming node: ${each('could not read /sys/kernel/security/apparmor/profiles')}; in /etc/apparmor\\.d: ${each('could not list /etc/apparmor\\.d')}$`));
 
   // BOTH RERUNS ARE THE PROXY'S OWN LINE (egress.js proxyRunArgs): its
   // network at its address, the default one, forwarding off, its two files

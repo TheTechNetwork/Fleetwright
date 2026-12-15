@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// The pinned Claude Code, asked what its dialogs say.
+// The pinned Claude Code, run in a terminal and made to draw its dialogs.
 //
 //   node scripts/claude-dialog-check.mjs
 //   CLAUDE_BIN=/path/to/claude node scripts/claude-dialog-check.mjs
 //
-// Fetches the Claude Code release this repository pins and hands its binary
-// to src/fleet/host/claude-dialogs.js, which fails when a dialog the fleet
-// has an opinion about is one the matchers would miss or misread. Dialog
-// drift fails here, in CI, instead of in a session nobody is watching.
+// Fetches the Claude Code release this repository pins, starts it in tmux the
+// way the fleet starts a session, gets it to draw each dialog in DIALOGS
+// (src/fleet/host/claude-dialogs.js), and hands each screen to the same
+// readPrompt and AWAITING_RE the watcher uses on a real pane. It fails when a
+// dialog the fleet acts on is one those would miss or misread, or one the
+// fleet claims to answer from a phone and cannot. Dialog drift fails here, in
+// CI, instead of in a session nobody is watching.
 //
 // WHICH RELEASE. The one Renovate moves: mac-host.yml and ephemeral-mac.yml
 // install it on the macOS hosts, and sandbox/Containerfile bakes it into the
@@ -18,19 +21,54 @@
 // "the pinned release" would then mean two things. A box that installed
 // Claude Code itself runs whatever it installed, and this says nothing about it.
 //
-// NOT INSTALLED, AND NOT RUN. The JavaScript is embedded in the binary as
-// text, so reading it needs no session, no login and no credential. `npm pack`
-// fetches the one platform package that holds the binary, without the wrapper
-// and without its postinstall, and always the linux-x64 one: the text is the
-// same on every platform, so the check does not depend on where it runs.
+// WHY A TERMINAL. This used to read the dialogs out of the binary, where the
+// JavaScript was text. From 2.1.339 it is bytecode, with no source beside it:
+// the strings survive, pooled and deduplicated, but which component says what,
+// and whether its options carry numbers, do not. So every bump failed with
+// "the binary says it is an unknown version" (#2046). Running it costs a
+// startup, and gives the thing that matters more: the dialog as a session's
+// pane shows it, at the size tmux gives a detached session (80 by 24, as the
+// fleet's own), captured as the hub's peek captures it.
+//
+// HOW EACH ONE IS DRAWN. Two sessions, side by side. One opens in a folder
+// nobody trusted, which draws the workspace trust dialog. The other opens in
+// one that is trusted and then, from its prompt: /cd to a folder nobody
+// trusted (the move-directory dialog), /cd to a folder trusted only through
+// its parent whose settings pre-approve a command (the project-settings
+// dialog), and a message the model answers with a Bash command that needs
+// permission (the Bash permission dialog). The model is a stub in this process
+// on 127.0.0.1, which answers every request the same way and costs nothing.
+// Each dialog is dismissed, never accepted.
+//
+// TWO IT CANNOT DRAW, said on every run rather than passed over. Remote
+// Control asks for a full claude.ai login before it looks at the folder, so
+// its trust line never appears; the resume dialog is offered only on a
+// session Claude Code holds a model-made summary of, behind a flag its
+// servers send. For each, this checks that the words the matchers key on are
+// still in the binary, which fails when they go and proves nothing about how
+// the dialog is drawn, and says so as a warning.
+//
+// NOTHING TO BILL. Claude Code runs under `env -i` with a HOME, config dir,
+// working directory and TMPDIR made for this run and removed after it. There
+// is no login, key or token in any of them; the one token set is a word the
+// stub ignores, sent to the stub. Every other request goes to a proxy at
+// 127.0.0.1:9, where nothing listens. Where `unshare` can make a user and
+// network namespace (and `ip` can bring its loopback up), the whole run is
+// inside it and there is no network at all; the first line printed says which
+// of the two it was.
+//
+// `npm pack` fetches the one platform package that holds the binary, without
+// the wrapper and without its postinstall.
 
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { dialogProblems } from '../src/fleet/host/claude-dialogs.js';
+import { newSession, capturePane, sendKeys, tmux } from '../src/core/tmux.js';
+import { DIALOGS, isTitle, screenProblems, unlistedTrustQuestions } from '../src/fleet/host/claude-dialogs.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -80,17 +118,20 @@ export function claudeCodeVersion(root = ROOT) {
 }
 
 /**
- * The binary of `version`, fetched into a directory removed on exit.
+ * The binary of `version` for this machine, fetched into a directory removed
+ * on exit. Linux only: it is run, so it has to be this machine's.
  *
  * @param {string} version
  */
 export function fetchBinary(version) {
+  const arch = { x64: 'x64', arm64: 'arm64' }[process.arch];
+  if (process.platform !== 'linux' || !arch) throw new Error(`The dialog check runs Claude Code's Linux build, and this is ${process.platform} on ${process.arch}.`);
   const dir = mkdtempSync(path.join(tmpdir(), 'claude-dialogs-'));
   process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
-  const spec = `${PACKAGE}-linux-x64@${version}`;
+  const spec = `${PACKAGE}-linux-${arch}@${version}`;
   // ITS OWN CACHE, inside the directory removed on exit: npm otherwise keeps
-  // the 126 MB tarball in ~/.npm, which setup-node's cache then saves and
-  // every job restores.
+  // the tarball in ~/.npm, which setup-node's cache then saves and every job
+  // restores.
   const tarball = execFileSync('npm', ['pack', '--ignore-scripts', '--silent', '--pack-destination', dir, spec], {
     cwd: dir,
     encoding: 'utf8',
@@ -100,29 +141,409 @@ export function fetchBinary(version) {
     .split('\n')
     .pop();
   execFileSync('tar', ['-xzf', path.join(dir, /** @type {string} */ (tarball)), '-C', dir, 'package/claude']);
+  rmSync(path.join(dir, /** @type {string} */ (tarball)));
   return path.join(dir, 'package', 'claude');
 }
 
-function main() {
-  const version = claudeCodeVersion();
-  const bin = process.env.CLAUDE_BIN || fetchBinary(version);
-  // latin1, so every byte is one character and the embedded source reads as
-  // itself. The dialog text is ASCII; the minifier escapes the rest.
-  const source = readFileSync(bin, 'latin1');
-  const says = /\/\/ Version: (\d+\.\d+\.\d+)/.exec(source)?.[1] ?? 'an unknown version';
-  if (!process.env.CLAUDE_BIN && says !== version) {
-    console.error(`Fetched ${PACKAGE} ${version} and the binary says it is ${says}.`);
-    process.exit(1);
+/** How each dialog is drawn, by name. A dialog in DIALOGS and in neither table fails. */
+const DRAWN_BY = {
+  'the workspace trust dialog': 'opening a session in a folder nobody trusted',
+  "/cd's move-directory dialog": '/cd to a folder nobody trusted',
+  "/cd's project-settings dialog": '/cd to a folder trusted only through its parent, whose settings pre-approve a command',
+  'the Bash permission dialog': 'a Bash command the model stub asks to run',
+};
+
+/**
+ * The dialogs a run with no login cannot reach, why, and the words the
+ * matchers key on, which must still be in the binary.
+ *
+ * @type {Record<string, { why: string, words: string[] }>}
+ */
+const NOT_DRAWN = {
+  'the Remote Control trust question': {
+    why: '`claude remote-control` asks for a full claude.ai login before it looks at the folder, and this run has none to give it',
+    words: ['Error: Workspace not trusted. Please run `claude` in ', 'Quick safety check: is this a project you created or one you trust?'],
+  },
+  'the resume dialog': {
+    why: 'Claude Code offers it only on a session it holds a summary of, made by the model, and behind a flag its servers send; neither reaches a run with no login and no network',
+    words: ['Resuming the full session ', 'Resume from summary', 'Resume full session'],
+  },
+};
+
+/** Longest a first draw may take: a cold start of a 300 MB binary on a shared runner. */
+const FIRST_DRAW_MS = 120_000;
+/** Longest a dialog may take after the keys that ask for it. */
+const STEP_MS = 45_000;
+/** How long a screen must hold still to count as drawn. */
+const STILL_MS = 800;
+/** As many rows as the hub's peek returns to the watcher (src/adapters/http.js). */
+const PEEK_ROWS = 60;
+/** What the session's shell prints when Claude Code ends, so a wait stops there. */
+const EXITED = '[claude-dialog-check: Claude Code exited';
+
+/** @param {number} ms */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** @param {string} s */
+const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * A model that answers every request the same way: a Bash command that needs
+ * permission when a person has just asked for something, and "Done." otherwise.
+ * Only on 127.0.0.1, only for this run.
+ */
+async function startStub() {
+  let requests = 0;
+  const server = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      requests++;
+      if (req.method !== 'POST' || !req.url?.startsWith('/v1/messages')) {
+        res.writeHead(404, { 'content-type': 'application/json' }).end('{"type":"error","error":{"type":"not_found_error","message":"stub"}}');
+        return;
+      }
+      /** @type {any} */
+      let ask = {};
+      try {
+        ask = JSON.parse(body);
+      } catch {}
+      const turn = (ask.messages ?? []).filter((/** @type {any} */ m) => m.role === 'user' || m.role === 'assistant').at(-1);
+      const fresh = turn?.role === 'user' && !(Array.isArray(turn.content) && turn.content.some((/** @type {any} */ c) => c.type === 'tool_result'));
+      const block =
+        fresh && ask.tools?.some((/** @type {any} */ t) => t.name === 'Bash')
+          ? { type: 'tool_use', id: 'toolu_dialog_check', name: 'Bash', input: { command: 'touch fleetwright-dialog-check', description: 'Create an empty file' } }
+          : { type: 'text', text: 'Done.' };
+      const stop = block.type === 'tool_use' ? 'tool_use' : 'end_turn';
+      const usage = { input_tokens: 1, output_tokens: 1 };
+      if (!ask.stream) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'msg_dialog_check', type: 'message', role: 'assistant', model: ask.model, content: [block], stop_reason: stop, usage }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const event = (/** @type {string} */ type, /** @type {object} */ data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+      event('message_start', { message: { id: 'msg_dialog_check', type: 'message', role: 'assistant', model: ask.model, content: [], stop_reason: null, usage } });
+      if (block.type === 'tool_use') {
+        event('content_block_start', { index: 0, content_block: { ...block, input: {} } });
+        event('content_block_delta', { index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } });
+      } else {
+        event('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+        event('content_block_delta', { index: 0, delta: { type: 'text_delta', text: block.text } });
+      }
+      event('content_block_stop', { index: 0 });
+      event('message_delta', { delta: { stop_reason: stop }, usage: { output_tokens: 1 } });
+      event('message_stop', {});
+      res.end();
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+  return { port: address.port, requests: () => requests, close: () => server.close() };
+}
+
+/**
+ * Whether this machine can put the run in a network namespace of its own, and
+ * if not, why not.
+ *
+ * @returns {{ ok: true } | { ok: false, why: string }}
+ */
+function canIsolate() {
+  const r = spawnSync('unshare', ['--user', '--map-root-user', '--net', '--', 'ip', 'link', 'set', 'lo', 'up'], { encoding: 'utf8' });
+  if (r.status === 0) return { ok: true };
+  const why = (r.error ? r.error.message : r.stderr || `exit ${r.status}`).trim().split('\n')[0];
+  return { ok: false, why };
+}
+
+/**
+ * Everything a run touches lives here, and goes with it.
+ *
+ * @param {string} bin
+ * @param {number} port
+ */
+function makeWorld(bin, port) {
+  const root = mkdtempSync(path.join(tmpdir(), 'claude-dialogs-run-'));
+  const dirs = {
+    root,
+    home: path.join(root, 'home'),
+    config: path.join(root, 'config'),
+    tmp: path.join(root, 'tmp'),
+    trusted: path.join(root, 'trusted'),
+    unopened: path.join(root, 'unopened'),
+    elsewhere: path.join(root, 'elsewhere'),
+  };
+  const nested = path.join(dirs.trusted, 'nested');
+  for (const d of [...Object.values(dirs), path.join(nested, '.claude')]) mkdirSync(d, { recursive: true });
+  // A FOLDER TRUSTED ONLY THROUGH ITS PARENT, whose own settings pre-approve
+  // a command: what /cd's second form asks about.
+  writeFileSync(path.join(nested, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(ls:*)'] } }));
+  // Past the first-run screens, and one folder trusted, as a box that has
+  // run Claude Code before. Nothing else: no account, no key.
+  writeFileSync(
+    path.join(dirs.config, '.claude.json'),
+    JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', projects: { [dirs.trusted]: { hasTrustDialogAccepted: true } } }),
+  );
+  const proxy = 'http://127.0.0.1:9';
+  const env = {
+    PATH: '/usr/bin:/bin',
+    HOME: dirs.home,
+    CLAUDE_CONFIG_DIR: dirs.config,
+    TMPDIR: dirs.tmp,
+    LANG: 'C.UTF-8',
+    HTTPS_PROXY: proxy,
+    HTTP_PROXY: proxy,
+    https_proxy: proxy,
+    http_proxy: proxy,
+    NO_PROXY: '127.0.0.1',
+    no_proxy: '127.0.0.1',
+    ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
+    ANTHROPIC_AUTH_TOKEN: 'dialog-check-stub',
+    DISABLE_AUTOUPDATER: '1',
+    DISABLE_TELEMETRY: '1',
+    DISABLE_ERROR_REPORTING: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  };
+  const vars = Object.entries(env).map(([k, v]) => `${k}=${shq(v)}`).join(' ');
+  // TERM is the one thing taken from the pane, as a session's is.
+  const command = `env -i TERM="$TERM" ${vars} ${shq(bin)} --permission-mode default; echo "${EXITED} with $?]"; sleep 3600`;
+  return { dirs, nested, env, command };
+}
+
+/**
+ * The screen once `part` finds what is wanted on it and that part has stopped
+ * moving, or the last screen seen when `ms` runs out or Claude Code ends.
+ *
+ * THE PART, NOT THE SCREEN. A tool call waiting on its permission dialog keeps
+ * a spinner turning above it, so a whole screen never holds still; the rows
+ * from the dialog's title down do.
+ *
+ * @param {(name: string, rows: number) => string} capture
+ * @param {string} name
+ * @param {(screen: string) => string|null} part  what must hold still, or null while it is not there
+ * @param {number} ms
+ */
+async function waitFor(capture, name, part, ms) {
+  let screen = '';
+  /** @type {string|null} */
+  let held = null;
+  let since = Date.now();
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) {
+    screen = capture(name, PEEK_ROWS);
+    if (screen.includes(EXITED)) return { ok: false, screen };
+    const now = part(screen);
+    if (now !== held) [held, since] = [now, Date.now()];
+    else if (now !== null && Date.now() - since >= STILL_MS) return { ok: true, screen };
   }
-  const label = process.env.CLAUDE_BIN ? `Claude Code ${says} (${bin})` : `Claude Code ${version}, as pinned`;
-  const { problems, notes } = dialogProblems(source);
+  return { ok: false, screen };
+}
+
+/** The rows from the last one `match` finds to the bottom, or null. @param {string} screen @param {(row: string) => boolean} match */
+function from(screen, match) {
+  const rows = screen.split('\n');
+  for (let i = rows.length - 1; i >= 0; i--) if (match(rows[i])) return rows.slice(i).join('\n');
+  return null;
+}
+
+/** Claude Code's prompt, empty and waiting: its input line and what is under it. @param {string} screen */
+const atPrompt = (screen) => from(screen, (row) => /^❯\s*$/.test(row));
+
+/** @param {string} name */
+const dialog = (name) => /** @type {import('../src/fleet/host/claude-dialogs.js').Dialog} */ (DIALOGS.find((d) => d.name === name));
+
+/**
+ * Every dialog DRAWN_BY names, drawn by the CLI at `bin`, as screens.
+ *
+ * @param {string} bin
+ * @returns {Promise<{ screens: Map<string, string>, at: Map<string, number>, requests: number }>}
+ */
+async function draw(bin) {
+  const stub = await startStub();
+  const world = makeWorld(bin, stub.port);
+  // A TMUX SERVER OF ITS OWN, in the run's directory: TMUX_TMPDIR moves the
+  // socket there, and TMUX would override it from inside a pane, so it goes.
+  process.env.TMUX_TMPDIR = world.dirs.tmp;
+  delete process.env.TMUX;
+  const done = () => {
+    tmux(['kill-server']);
+    stub.close();
+    rmSync(world.dirs.root, { recursive: true, force: true });
+  };
+  process.on('exit', done);
+
+  const started = Date.now();
+  /** @type {Map<string, string>} */
+  const screens = new Map();
+  /** When each was on the screen, in seconds from the start. @type {Map<string, number>} */
+  const at = new Map();
+  /**
+   * @param {string} session
+   * @param {string} name
+   * @param {number} ms
+   */
+  const capture = async (session, name, ms) => {
+    const d = dialog(name);
+    const seen = await waitFor(capturePane, session, (s) => from(s, (row) => isTitle(d, row)), ms);
+    screens.set(name, seen.screen);
+    at.set(name, Math.round((Date.now() - started) / 1000));
+    return seen.ok;
+  };
+  /**
+   * @param {string} session
+   * @param {string} text
+   */
+  const type = async (session, text) => {
+    sendKeys(session, ['-l', text]);
+    await sleep(400);
+    sendKeys(session, ['Enter']);
+  };
+  /** Dismiss what is open, and be back at the prompt. @param {string} session */
+  const dismiss = async (session) => {
+    sendKeys(session, ['Escape']);
+    return (await waitFor(capturePane, session, atPrompt, STEP_MS)).ok;
+  };
+
+  const opening = (async () => {
+    newSession({ name: 'unopened', cwd: world.dirs.unopened, command: world.command });
+    await capture('unopened', 'the workspace trust dialog', FIRST_DRAW_MS);
+  })();
+
+  const working = (async () => {
+    newSession({ name: 'trusted', cwd: world.dirs.trusted, command: world.command });
+    const up = await waitFor(capturePane, 'trusted', atPrompt, FIRST_DRAW_MS);
+    const steps = [
+      { name: "/cd's move-directory dialog", keys: `/cd ${world.dirs.elsewhere}` },
+      { name: "/cd's project-settings dialog", keys: `/cd ${world.nested}` },
+      { name: 'the Bash permission dialog', keys: 'Create the file fleetwright-dialog-check here.' },
+    ];
+    let ready = up.ok;
+    for (const step of steps) {
+      if (!ready) {
+        // Never at a prompt to type into: every step after says so, with the
+        // screen that stood in the way.
+        screens.set(step.name, up.screen);
+        at.set(step.name, Math.round((Date.now() - started) / 1000));
+        continue;
+      }
+      await type('trusted', step.keys);
+      await capture('trusted', step.name, STEP_MS);
+      ready = await dismiss('trusted');
+      if (!ready) up.screen = capturePane('trusted', PEEK_ROWS);
+    }
+  })();
+
+  await Promise.all([opening, working]);
+  const requests = stub.requests();
+  done();
+  process.removeListener('exit', done);
+  return { screens, at, requests };
+}
+
+/**
+ * The version Claude Code says it is, asked with nothing of this machine's.
+ *
+ * @param {string} bin
+ */
+function versionOf(bin) {
+  const home = mkdtempSync(path.join(tmpdir(), 'claude-dialogs-version-'));
+  try {
+    const r = spawnSync(bin, ['--version'], { cwd: home, encoding: 'utf8', timeout: 60_000, env: { PATH: '/usr/bin:/bin', HOME: home, CLAUDE_CONFIG_DIR: home, TMPDIR: home, DISABLE_AUTOUPDATER: '1', HTTPS_PROXY: 'http://127.0.0.1:9' } });
+    return /^(\d+\.\d+\.\d+)/.exec(r.stdout ?? '')?.[1] ?? null;
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/**
+ * @param {string} bin
+ * @param {{ pinned: string|null, network: string }} how
+ */
+async function check(bin, { pinned, network }) {
+  const says = versionOf(bin);
+  if (pinned && says !== pinned) {
+    console.error(`Fetched ${PACKAGE} ${pinned} and the binary says it is ${says ?? 'an unknown version'}.`);
+    return 1;
+  }
+  const label = pinned ? `Claude Code ${pinned}, as pinned` : `Claude Code ${says ?? '(it does not say which)'} (${bin})`;
+  const ci = Boolean(process.env.GITHUB_ACTIONS);
+  console.log(`${label}, in a terminal. Network: ${network}.`);
+
+  /** @type {string[]} */
+  const problems = [];
+  /** @type {string[]} */
+  const notes = [];
+  for (const d of DIALOGS) {
+    if (!(d.name in DRAWN_BY) && !(d.name in NOT_DRAWN)) problems.push(`Nothing in scripts/claude-dialog-check.mjs draws ${d.name}, and nothing says why it cannot. Add it to DRAWN_BY or NOT_DRAWN.`);
+  }
+
+  const started = Date.now();
+  const { screens, at, requests } = await draw(bin);
+  const binary = readFileSync(bin);
+  /** @type {string[]} */
+  const accounted = [...screens.values()];
+  for (const [name, screen] of screens) {
+    const found = screenProblems(dialog(name), screen);
+    problems.push(...found.problems);
+    notes.push(...found.notes);
+    const head = `${name}, as drawn by ${DRAWN_BY[/** @type {keyof typeof DRAWN_BY} */ (name)]} (${at.get(name)}s in)`;
+    console.log(ci ? `::group::${head}` : `--- ${head}`);
+    console.log(screen.replace(/\n+$/, ''));
+    if (ci) console.log('::endgroup::');
+  }
+  /** @type {string[]} */
+  const undrawn = [];
+  for (const [name, { why, words }] of Object.entries(NOT_DRAWN)) {
+    accounted.push(words.join('\n'));
+    const gone = words.filter((w) => binary.indexOf(w) < 0);
+    if (gone.length) {
+      problems.push(`${name.charAt(0).toUpperCase()}${name.slice(1)} is not drawn by this check, and the words its matchers key on are gone from the binary: ${gone.map((w) => `“${w}”`).join(', ')}. Find what it says now.`);
+      continue;
+    }
+    const line = `NOT CHECKED: ${name}. It is not drawn: ${why}. Its words are still in the binary, which says it exists and nothing about how it is drawn.`;
+    undrawn.push(line);
+    if (ci) console.log(`::warning title=Claude Code dialog not checked::${line}`);
+  }
+  for (const question of unlistedTrustQuestions(binary, accounted)) {
+    problems.push(`A dialog this check does not know asks “${question}”. Add it to DIALOGS with what the fleet should make of it.`);
+  }
+
+  const seconds = Math.round((Date.now() - started) / 1000);
   for (const note of notes) console.log(`  ${note}`);
+  for (const line of undrawn) console.log(`  ${line}`);
+  console.log(`  ${screens.size} dialogs drawn in ${seconds}s; the model stub answered ${requests} requests.`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### ${label}: dialogs\n\nNetwork: ${network}. ${screens.size} drawn in ${seconds}s.\n\n${[...problems.map((p) => `- **fails**: ${p.split('\n')[0]}`), ...undrawn.map((u) => `- ${u}`)].join('\n')}\n`,
+    );
+  }
   if (problems.length) {
     console.error(`${label} draws dialogs this fleet gets wrong:`);
     for (const problem of problems) console.error(`  ${problem}`);
-    process.exit(1);
+    return 1;
   }
-  console.log(`${label}: every dialog the fleet watches for is one it notices, and reads as what it is.`);
+  console.log(`${label}: every dialog the fleet watches for that it drew is one the fleet notices, and reads as what it is.`);
+  return 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main();
+async function main() {
+  const [flag, given] = process.argv.slice(2);
+  if (flag === '--isolated') {
+    // The second half of the re-run below: inside the namespace, with the
+    // binary the first half fetched.
+    process.exit(await check(/** @type {string} */ (given), { pinned: process.env.CLAUDE_BIN ? null : claudeCodeVersion(), network: 'none, a network namespace with only its own loopback' }));
+  }
+  const version = claudeCodeVersion();
+  const bin = process.env.CLAUDE_BIN || fetchBinary(version);
+  const isolated = canIsolate();
+  if (isolated.ok) {
+    const r = spawnSync('unshare', ['--user', '--map-root-user', '--net', '--', 'sh', '-c', 'ip link set lo up && exec "$@"', 'sh', process.execPath, fileURLToPath(import.meta.url), '--isolated', bin], {
+      stdio: 'inherit',
+    });
+    process.exit(r.status ?? 1);
+  }
+  const network = `not isolated (${isolated.why}); every request but the stub's goes to a proxy at 127.0.0.1:9, where nothing listens, and there is no login, key or token to send`;
+  if (process.env.GITHUB_ACTIONS) console.log(`::notice title=Dialog check not network-isolated::${network}`);
+  process.exit(await check(bin, { pinned: process.env.CLAUDE_BIN ? null : version, network }));
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();

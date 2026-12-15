@@ -86,7 +86,9 @@ Two things the Play copy can claim and this one cannot: the iOS app reports
 crashes and hangs to an error tracker (Sentry, with no identifiers and every
 on-screen word masked), and it talks to GitHub or Xen Orchestra when you point
 it at them. So it does not say "the only network traffic is the coordinator".
-`tools/store-listing.mjs` refuses this block if it names Android or Google Play.
+`tools/store-listing.mjs` refuses this block if it names Android or Google Play,
+and with the same words the App Store's "What's New", the first 4,000
+characters of `CHANGELOG.md`'s top section (`checkWhatsNew`).
 
 ```
 Fleetwright is an iPhone and iPad client for a fleet of coding agent sessions.
@@ -224,14 +226,21 @@ is the kind of wrong that gets an app pulled later.
 
 What is true:
 
-- The address comes from the identity provider, is sent to **your own
+- The address comes from the identity provider, is sent to **the fleet's
   coordinator** and to nowhere else, and is stored on the device so the app can
-  show who it is signed in as.
+  show who it is signed in as. The coordinator is one of two kinds: one the
+  person runs themselves, or one we run for a fleet we host, at an address on
+  `fltwrt.com` (`docs/tenancy.md`). On a hosted fleet the address is kept in
+  that fleet's own store on our Cloudflare account, so there it is data we
+  collect, and the form has to say so.
 - It is **linked to the user's identity** — that is the entire point of it — and
   used **for app functionality** only. Not for analytics, advertising, or
   personalisation, of which there is none.
-- It is **not shared with any third party.** The coordinator is the person's own
-  server; it is not a third party to them.
+- It is **not shared with any third party.** On a fleet the person runs, the
+  coordinator is their own server, not a third party to them. On a fleet we
+  host, the coordinator is ours, and Cloudflare runs it for us, as the
+  privacy page says: "On fltwrt.com, Cloudflare runs the coordinator, as it
+  does for anybody who deploys one there."
 - There is a per-device credential too, which is a secret this app holds. It is
   not personal information and does not belong on the form.
 
