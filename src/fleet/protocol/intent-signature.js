@@ -98,8 +98,13 @@ export const MCP_UNDELEGATED_VERBS = Object.freeze(['exchange', 'update']);
  * name; neither is one to hold. Each is taken with the asking person's own
  * signature for that one request (pinned-admins.js decidePin, sidecar.js
  * #egressAllow), and the box says so when one comes any other way.
+ *
+ * `lasting` (protocol 32) makes a machine on somebody's own hypervisor that
+ * spends its CPU, memory and disk until it is removed, or removes one with
+ * its disk: a standing permission to do either is one nobody should hold
+ * (sidecar.js #lastingSigned).
  */
-export const NEVER_DELEGATED_VERBS = Object.freeze(['pinadmin', 'egressallow']);
+export const NEVER_DELEGATED_VERBS = Object.freeze(['pinadmin', 'egressallow', 'lasting']);
 
 /**
  * Whether a box that enforces refuses this verb unless a person signed it.
@@ -125,7 +130,7 @@ export function takenOnlySigned(intent) {
   if (intent.verb === 'enginesignin') return true;
   // Signed only, never delegated (NEVER_DELEGATED_VERBS): a box refuses it
   // unsigned whatever its mode.
-  if (intent.verb === 'egressallow') return true;
+  if (intent.verb === 'egressallow' || intent.verb === 'lasting') return true;
   return intent.verb === 'start' && (p.member !== undefined || p.tree !== undefined || p.treeDepth !== undefined || p.treeParent !== undefined);
 }
 

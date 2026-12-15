@@ -367,6 +367,29 @@ test('a start with a chosen host lands on that host', async () => {
   other.close();
 });
 
+test('a lasting machine through the Worker is taken only signed, and an unsigned one is sent nowhere', async () => {
+  // Protocol 32 (docs/hypervisors.md, "A lasting machine"): the Durable
+  // Object knows the verb, and a request nobody signed on a phone is refused
+  // in words before a join token is minted or any box is sent a thing. The
+  // rest of who may is test/lasting-coordinator.test.js, against the same core.
+  const box = await connectHost('lasting-box');
+  const arrived = [];
+  box.on('message', (text) => {
+    const intent = JSON.parse(String(text));
+    if (intent.kind === 'intent') arrived.push(intent);
+  });
+  const reply = await fetch(`${origin}/api/intent`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ verb: 'lasting', params: { op: 'make', name: 'lab-box', template: '11111111-2222-8333-8444-555555555555' }, host: 'lasting-box', id: 'live-lasting-0001' }),
+  }).then((r) => r.json());
+  assert.equal(reply.ok, false);
+  assert.equal(reply.error?.code, 'signature_required', JSON.stringify(reply).slice(0, 200));
+  assert.match(reply.text, /^lasting-box makes a lasting machine only as you signed it, and this request was not signed\. Ask again from the hypervisor’s page in the Fleetwright app\. Nothing was made\.$/);
+  assert.equal(arrived.length, 0, 'no box was sent anything');
+  box.close();
+});
+
 test('healthz reports the protocol version of the code that is running', async () => {
   // Asserted here as well as in the source grep, because this is the REAL
   // runtime answering — the hardcoded 1 this catches was live for two days
