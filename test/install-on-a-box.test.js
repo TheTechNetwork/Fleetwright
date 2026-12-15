@@ -127,3 +127,32 @@ test('an uninstall that removed everything exits 0, --purge or not', () => {
     assert.equal(r.status, 0, `PURGE=${purge}: ${r.stderr}`);
   }
 });
+
+test('enrolling says to start the sidecar by hand only on a run that does not start it next', () => {
+  // The started path enrols and then starts the sidecar on its next line, and
+  // tells the sidecar so (enrol-next.js, startsNext); every other path that
+  // enrols starts nothing and leaves the sidecar to say how. What reaches the
+  // sidecar is read from its own environment, by a node that prints it.
+  const dir = mkdtempSync(path.join(tmpdir(), 'enrol-starts-'));
+  try {
+    const node = path.join(dir, 'node');
+    writeFileSync(node, '#!/bin/sh\nprintf "%s %s\\n" "${FLEETWRIGHT_ENROL_QUIET:-}" "${FLEETWRIGHT_ENROL_STARTS:-}"\n');
+    chmodSync(node, 0o755);
+    const run = (/** @type {string} */ before) => spawnSync('bash', ['-c', `set -euo pipefail
+get_env() { :; }
+sidecar_tree() { printf %s "${dir}"; }
+as_sidecar() { bash -c "$1"; }
+${fn('sidecar_cli')}
+SIDECAR_NODE_BIN='${node}' ENROL_URL=https://fleet.example
+${before}
+sidecar_cli enrol 123456`], { encoding: 'utf8' });
+    assert.equal(run('SIDECAR_STARTS_NEXT=1').stdout, '1 1\n');
+    assert.equal(run('').stdout, '1 0\n');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // And only the run that starts it says so: set around the one enrol that
+  // the sidecar's start follows, and back off before anything else enrols.
+  assert.match(SH, /\n {6}SIDECAR_STARTS_NEXT=1\n {6}enrol_host\n {6}SIDECAR_STARTS_NEXT=0\n\n {6}\[ -n "\$\(get_env "\$SIDECAR_ENV" FLEETWRIGHT_COORDINATOR_URL\)" \] && \{ start_service fleetwright-sidecar \|\| true; \}\n/);
+  assert.equal(SH.match(/SIDECAR_STARTS_NEXT=1/g)?.length, 1, 'another run claims to start the sidecar');
+});

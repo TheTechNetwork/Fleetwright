@@ -43,6 +43,7 @@ import { readHouseRules } from '../core/rules.js';
 import { unsafeSandboxArgs } from '../core/sandbox-args.js';
 import { noteHealth } from '../core/update-confirm.js';
 import { hostOs, platformFacts } from '../core/platform.js';
+import { kvmNow } from '../core/kvm.js';
 import { egressFact } from '../core/egress.js';
 import { EgressSeen } from '../core/egress-seen.js';
 import { renewProviderTokens } from '../core/keepalive.js';
@@ -1017,7 +1018,9 @@ export class HttpAdapter {
       // The phones draw a Mac's sandbox, upgrades and reboot rows from it,
       // and "Restart to apply" and "puts it back on its own" only where it
       // says so. Read from the environment and two stats, so never null.
-      platform: platformFacts(cfg),
+      // And whether it can run microVMs, as it measured from inside
+      // (src/core/kvm.js, v32): absent until the first measurement answers.
+      platform: { ...platformFacts(cfg), ...kvmNow() },
       // WHAT THIS BOX'S SESSIONS CAN REACH ON THE INTERNET (docs/egress.md):
       // `allowlist`, `observe`, `open`, or `none` where there is no container to limit
       // (egress.js egressFact). From configuration that cannot fail, so never

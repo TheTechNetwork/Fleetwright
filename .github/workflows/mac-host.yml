@@ -61,6 +61,7 @@ on:
       - 'src/adapters/commands.js'
       - 'src/adapters/http.js'
       - 'tools/build-host-package.mjs'
+      - 'test/install-node-pkg.test.js'
       - '.github/workflows/mac-host.yml'
   pull_request:
     paths:
@@ -83,6 +84,7 @@ on:
       - 'src/adapters/commands.js'
       - 'src/adapters/http.js'
       - 'tools/build-host-package.mjs'
+      - 'test/install-node-pkg.test.js'
       - '.github/workflows/mac-host.yml'
   workflow_dispatch:
 
@@ -192,7 +194,7 @@ jobs:
               src/core/logs.js|src/core/env-file.js|src/core/which.js|src/core/box-memory.js|src/core/capacity.js) ;;
               src/core/platform.js|src/core/update.js|src/core/update-confirm.js|src/core/migrate.js) ;;
               src/core/release-apply.js|src/core/mac-sleep.js|src/adapters/commands.js|src/adapters/http.js) ;;
-              tools/build-host-package.mjs|.github/workflows/mac-host.yml) ;;
+              tools/build-host-package.mjs|test/install-node-pkg.test.js|.github/workflows/mac-host.yml) ;;
               *) continue ;;
             esac
             mine="$mine $f"
@@ -629,7 +631,7 @@ jobs:
           curl -sf -H "authorization: Bearer $TOKEN" http://127.0.0.1:8790/api/state > "$RUNNER_TEMP/state.json"
           node -e '
             const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-            const want = { os: "darwin", service: "launchd", selfRestart: true, autoRevert: true, sandbox: "unavailable", systemUpgrades: "unavailable", reboot: "unavailable" };
+            const want = { os: "darwin", service: "launchd", selfRestart: true, autoRevert: true, sandbox: "unavailable", systemUpgrades: "unavailable", reboot: "unavailable", kvm: "unavailable", kvmWhy: "platform" };
             const bad = [];
             if (JSON.stringify(s.platform) !== JSON.stringify(want)) bad.push(`platform is ${JSON.stringify(s.platform)}`);
             if (s.sandboxedWhy !== "platform") bad.push(`sandboxedWhy is ${s.sandboxedWhy}`);
@@ -821,3 +823,37 @@ jobs:
             | sed -E 's/((TOKEN|SECRET|PASSWORD|KEY)[A-Z0-9_]*=).+/\1(not shown)/' || true
           echo "last byte of /etc/fleetwright.env: $(sudo tail -c 1 /etc/fleetwright.env 2>/dev/null | od -An -c | tr -d ' ')" || true
           cat "$RUNNER_TEMP/serve.log" 2>/dev/null | tail -20 || true
+
+  # NODE'S OWN PACKAGE, OFFERED, FETCHED, CHECKED AND INSTALLED FOR ROOT, on a
+  # Mac whose only node is the account's: the runner's /usr/local given to
+  # root and emptied of node, as an Apple silicon Mac's is, and offer_node_pkg
+  # from install.sh answered yes with nothing stubbed. This is the one place
+  # the pinned digest, the signer pkgutil names and Apple's installer meet the
+  # real package; test/install-node-pkg.test.js's other tests prove the
+  # decisions around it on Linux with stubs. Not in the jobs above, whose node
+  # is set up for them, so that a package that fails here fails on its own.
+  node-pkg:
+    name: Node's package from nodejs.org, for root to run
+    needs: changes
+    if: >-
+      !cancelled() && needs.changes.outputs.code != 'false'
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.0'
+      - name: A /usr/local of root's with no node in it, as on an Apple silicon Mac
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /usr/local/bin
+          sudo chown root:wheel /usr/local /usr/local/bin
+          sudo chmod 0755 /usr/local /usr/local/bin
+          sudo rm -f /usr/local/bin/node
+      - name: Offered, answered yes, and installed with nothing stubbed
+        run: |
+          set -euo pipefail
+          sudo env PATH="$PATH" FLEETWRIGHT_REAL_NODE_PKG=1 "$(command -v node)" --test --test-name-pattern='on a real Mac' test/install-node-pkg.test.js
+          ls -l /usr/local/bin/node
+          /usr/local/bin/node -v

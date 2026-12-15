@@ -1869,6 +1869,24 @@ struct Fleet {
         try await intent("egressallow", params: ["site": site, "kind": kind, "scope": scope, "op": add ? "add" : "remove"], host: host)
     }
 
+    /// Make a lasting machine on your own hypervisor (`lasting`, protocol 32),
+    /// asked of the one machine the fleet named for it (`lastingBy`).
+    ///
+    /// SIGNED HERE FOR THAT MACHINE, AND ONLY SIGNED: a box takes it from
+    /// nothing else, and no delegation may carry it. The join token it
+    /// joins with is the fleet's to add (`token`), never signed.
+    func makeLasting(host: String, name: String, template: String, cpus: Int, memory: Int, disk: Int?, network: String?) async throws -> Reply {
+        var params = ["op": "make", "name": name, "template": template, "cpus": String(cpus), "memory": String(memory)]
+        if let disk { params["disk"] = String(disk) }
+        if let network { params["network"] = network }
+        return try await intent("lasting", params: params, host: host, numeric: ["cpus", "memory", "disk"])
+    }
+
+    /// Remove one, with its disk, the same way.
+    func removeLasting(host: String, name: String) async throws -> Reply {
+        try await intent("lasting", params: ["op": "remove", "name": name], host: host)
+    }
+
     /// What can be connected on this box, and what already is.
     ///
     /// One round trip: the catalogue and the current state arrive together, so
@@ -3188,6 +3206,13 @@ struct Fleet {
         /// own"). Nil from a coordinator older than those; a `sandbox` image
         /// without a `true` here is not read at all (`vmImages`).
         var own: Bool? = nil
+        /// WHETHER A LASTING MACHINE CAN BE MADE FROM IT (protocol 32): its
+        /// machines can have nested virtualization (`yes`), cannot (`no`,
+        /// and `nestedWhy`), or nobody could tell (nil). And its disk, in GB.
+        var nested: String? = nil
+        var nestedWhy: String? = nil
+        var nestedNode: String? = nil
+        var disk: Int? = nil
         var id: String { template }
         /// On Proxmox VE, where a machine is behind the cluster's firewall and
         /// a lab is a network on the cluster, not on an edge router.
@@ -3285,7 +3310,44 @@ struct Fleet {
         /// ITS EDGE ROUTER (docs/proxmox.md, "The edge router"). Nil is no
         /// box said, never "none".
         var edge: Edge? = nil
+        /// ITS LASTING MACHINES (protocol 32, docs/hypervisors.md "A lasting
+        /// machine"). Nil is no box that could say did, never none, and
+        /// then only `lastingWhy` is drawn; empty is none.
+        var lasting: [LastingMachine]? = nil
+        /// The machine to sign a `lasting` request for, nil when none can be asked.
+        var lastingBy: String? = nil
+        /// Why none can be made here, or nil when one can (LastingWords.why).
+        var lastingWhy: String? = nil
+        /// Whether its image's machines can nest, and where it was measured.
+        var nested: Nested? = nil
+        /// Whether its token may make a disk larger than the image's; nil is not said.
+        var diskResize: Bool? = nil
         var id: String { "\(kind) \(address)" }
+
+        struct LastingMachine: Codable, Hashable, Identifiable {
+            let name: String
+            var state: String? = nil
+            var cpus: Int? = nil
+            /// Bytes, as the hypervisor counts them.
+            var memory: Double? = nil
+            var disk: Double? = nil
+            var network: String? = nil
+            /// `edge`, `fence` or `chosen`.
+            var behind: String? = nil
+            var node: String? = nil
+            var vmid: Int? = nil
+            var madeAt: Double? = nil
+            /// `yes`, `no` (not yet, or never), or `revoked`.
+            var joined: String? = nil
+            var id: String { name }
+        }
+
+        struct Nested: Codable, Hashable {
+            var state: String? = nil
+            var why: String? = nil
+            var node: String? = nil
+            var vendor: String? = nil
+        }
 
         /// `false` from a box that looked and saw none, or the router.
         enum Edge: Codable, Hashable {
@@ -4661,6 +4723,11 @@ struct Fleet {
             let sandbox: String?
             let systemUpgrades: String?
             let reboot: String?
+            /// Whether it can run microVMs, as it measured from inside
+            /// (protocol 32, src/core/kvm.js): `available` or `unavailable`,
+            /// and why not (`kvmWhy`). Nil is not measured, never no.
+            let kvm: String?
+            let kvmWhy: String?
 
             /// WRITTEN OUT, not left to synthesis: a synthesised CodingKeys is
             /// not visible to name lookup in this type's own member
@@ -4668,7 +4735,7 @@ struct Fleet {
             /// HostHealth's and the build failed. Encoding still synthesises
             /// from this.
             enum CodingKeys: String, CodingKey {
-                case os, service, selfRestart, autoRevert, sandbox, systemUpgrades, reboot
+                case os, service, selfRestart, autoRevert, sandbox, systemUpgrades, reboot, kvm, kvmWhy
             }
 
             /// READ OR LEFT NIL, field by field, for the reason
@@ -4687,6 +4754,8 @@ struct Fleet {
                 sandbox = Platform.word(c, .sandbox, Platform.ability)
                 systemUpgrades = Platform.word(c, .systemUpgrades, Platform.ability)
                 reboot = Platform.word(c, .reboot, Platform.ability)
+                kvm = Platform.word(c, .kvm, Platform.ability)
+                kvmWhy = Platform.word(c, .kvmWhy, ["platform", "no_cpu", "no_module", "no_access", "no_vm"])
             }
 
             private static let ability: Set<String> = ["available", "unavailable"]
@@ -4705,7 +4774,7 @@ struct Fleet {
             /// that does not hold it to its words) says nothing.
             var saysAnything: Bool {
                 os != nil || service != nil || selfRestart != nil || autoRevert != nil
-                    || sandbox != nil || systemUpgrades != nil || reboot != nil
+                    || sandbox != nil || systemUpgrades != nil || reboot != nil || kvm != nil
             }
         }
 
@@ -4983,6 +5052,15 @@ struct Fleet {
         /// beside a nil `holds`, and from a coordinator too old to say, and
         /// then the row names the address alone.
         var holdsKind: String?
+        /// A LASTING MACHINE (protocol 32): the hypervisor it was made on,
+        /// shown to its owner and the fleet's admin. Nil for every other machine.
+        var lasting: LastingPlace?
+
+        struct LastingPlace: Codable, Hashable {
+            let kind: String
+            let address: String
+        }
+
         /// Whether this person may change its releases, image or labels,
         /// update or upgrade it, or reboot it, by the rule placement refuses
         /// those verbs with (hosts.js administers): every machine for the

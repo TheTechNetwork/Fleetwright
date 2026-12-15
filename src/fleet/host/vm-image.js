@@ -363,6 +363,42 @@ export const UPGRADE_RUNCMD = [
 ].join('\n');
 
 /**
+ * HOW A MACHINE'S FIRST BOOT JOINS, lasting or not (protocol 32,
+ * docs/hypervisors.md "A lasting machine"), for a snippet every clone of an
+ * image boots with (pve-pools.js pveVendorConfig) and for a lasting
+ * machine's own cloud-config on Xen Orchestra (xo-pools.js
+ * lastingCloudConfig). The join file says which it is.
+ *
+ * NOT LASTING: exactly JOIN_RUNCMD, root's copy of the join script first.
+ *
+ * LASTING: the newest build of its suite first (UPGRADE_RUNCMD's body,
+ * bounded to five minutes, and not where its owner said it may not update
+ * itself), because the image may predate lasting machines; then the join
+ * script, ONLY IF IT SAYS IT CAN (`--can lasting`). An older one reads
+ * `--can` as a missing join file and exits 1, and run on a lasting join it
+ * would have treated the machine as a temporary one and powered it off in
+ * an hour. So it is not run: the machine says why on its console, which the
+ * box that made it keeps, and drops the token, and the phone shows it as not
+ * joined, with Remove.
+ */
+export const LASTING_RUNCMD = [
+  '  - |',
+  '    f=/run/fleetwright/join.json',
+  `    if grep -q '"lasting":1' "$f" 2>/dev/null; then`,
+  `      if ! grep -q '"upgrades":false' "$f"; then`,
+  ...UPGRADE_RUNCMD.split('\n').slice(1).map((l) => `    ${l}`),
+  '      fi',
+  '      j=/usr/local/sbin/fleetwright-vm-join; [ -x "$j" ] || j=/opt/fleetwright/current/install/fleetwright-vm-join',
+  '      if "$j" --can lasting; then exec "$j" "$f"; fi',
+  `      echo "fleetwright-join: this image's Fleetwright is too old to join as a lasting machine; rebuild the image" >/dev/ttyS0`,
+  '      rm -f "$f"',
+  '      exit 1',
+  '    fi',
+  '    j=/usr/local/sbin/fleetwright-vm-join; [ -x "$j" ] || j=/opt/fleetwright/current/install/fleetwright-vm-join',
+  '    exec "$j" "$f"',
+].join('\n');
+
+/**
  * The first-boot lines for a machine, by what its owner chose it may do:
  * UPGRADE_RUNCMD unless they said it may not update itself.
  *

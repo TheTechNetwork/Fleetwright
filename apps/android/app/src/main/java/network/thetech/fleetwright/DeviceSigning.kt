@@ -72,6 +72,7 @@ object IntentSigning {
         "provision" to setOf("ticket", "repo"),
         "endrunner" to setOf("repo", "run"),
         "relocate" to setOf("move"),
+        "lasting" to setOf("token"),
     )
 
     /**
