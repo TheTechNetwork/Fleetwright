@@ -66,6 +66,17 @@ final class EgressScreensTests: XCTestCase {
 
     // MARK: - the tests
 
+    /// THE CANARY, first by name: one labelled Text, hosted the same way, and
+    /// found by the same walk. Everything below reads the tree this reads.
+    @MainActor
+    func testAAccessibilityTreeIsReadable() async throws {
+        let screen = try await Screen(Text("canary").accessibilityLabel("canary label"), size: .large, style: .light, tall: false)
+        defer { screen.close() }
+        let windows = screen.window.windowScene?.windows.count ?? 0
+        XCTAssertNotNil(screen.element { $0.label == "canary label" },
+                        "the walk found \(screen.elements.count) elements in this window (\(windows) in the scene): \(screen.labels)")
+    }
+
     /// Every row on the Sites page is one button VoiceOver reads by its site
     /// and its status, 44pt or more each way; a long name wraps rather than
     /// being cut, at the largest text; in both themes.
@@ -208,6 +219,7 @@ private final class Screen {
     /// `tall` lays a long page out whole; a screen's own height is what the
     /// pixels are read from, which is what a window off the screen may not draw.
     init<V: View>(_ view: V, size: UIContentSizeCategory, style: UIUserInterfaceStyle, tall: Bool = true) async throws {
+        _ = Accessibility.on
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first,
                                   "the app these tests run in has no scene")
         window = UIWindow(windowScene: scene)
@@ -228,7 +240,8 @@ private final class Screen {
     /// Every accessibility element in this window, as VoiceOver is given them.
     var elements: [Element] { Self.walk(window) }
 
-    var labels: [String] { elements.map(\.label) }
+    /// The labels, and whether accessibility was switched on, for a failure.
+    var labels: String { "\(elements.map(\.label)) (accessibility: \(Accessibility.on))" }
 
     func element(_ matching: (Element) -> Bool) -> Element? { elements.first(where: matching) }
 
@@ -313,6 +326,28 @@ private final class Screen {
         visit(root)
         return out
     }
+}
+
+/// ACCESSIBILITY, SWITCHED ON IN THIS PROCESS AS UI AUTOMATION DOES.
+/// SwiftUI builds the elements VoiceOver reads only once an assistive
+/// technology or UI automation is active, and a unit test is neither:
+/// without this the hosted page has no elements at all. The switch is
+/// libAccessibility's `_AXSSetAutomationEnabled`, the one Cash App's
+/// AccessibilitySnapshot flips (ASAccessibilityEnabler). IT IS A PRIVATE
+/// SYMBOL, SO IT LIVES HERE, IN THE TEST BUNDLE, AND NEVER IN THE APP.
+private enum Accessibility {
+    /// What was found and whether it took, read back.
+    static let on: String = {
+        let root = ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? ""
+        guard let library = dlopen(root + "/usr/lib/libAccessibility.dylib", RTLD_NOW)
+            ?? dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW) else { return "no libAccessibility under “\(root)”" }
+        typealias Setter = @convention(c) (Int32) -> Void
+        typealias Getter = @convention(c) () -> Int32
+        guard let set = dlsym(library, "_AXSSetAutomationEnabled") else { return "no _AXSSetAutomationEnabled" }
+        unsafeBitCast(set, to: Setter.self)(1)
+        guard let get = dlsym(library, "_AXSAutomationEnabled") else { return "set, and no _AXSAutomationEnabled to read it back" }
+        return unsafeBitCast(get, to: Getter.self)() != 0 ? "automation on" : "automation still off after setting it"
+    }()
 }
 
 /// WCAG 2.x contrast, the formula contrast-check.py runs.
