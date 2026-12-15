@@ -16,6 +16,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { PINNED_IN } from '../scripts/claude-dialog-check.mjs';
 
 const read = (/** @type {string} */ p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const config = JSON.parse(read('renovate.json'));
@@ -155,4 +156,24 @@ test('the Gradle wrapper is checked against Gradle’s published digest, which t
   // (#2087), and scripts/pin-gradle-wrapper.mjs writes it
   // (test/pin-gradle-wrapper.test.js).
   assert.match(read('apps/android/gradle/wrapper/gradle-wrapper.properties'), /^distributionSha256Sum=[0-9a-f]{64}$/m);
+});
+
+test('Claude Code is held at the last release the dialog check can read, and the hold reaches every pin', () => {
+  // From 2.1.339 the binary carries its JavaScript as bytecode only, and
+  // scripts/claude-dialog-check.mjs, which reads that text, failed #2046 with
+  // "the binary says it is an unknown version". The hold is a packageRule, and
+  // a rule that names the package otherwise than the custom manager reports it
+  // holds nothing: Renovate opens the same red pull request again.
+  const pins = PINNED_IN.flatMap(found).filter((d) => d.depName === '@anthropic-ai/claude-code');
+  assert.equal(pins.length, PINNED_IN.length, 'a file the check reads is not one Renovate reads');
+  const rule = config.packageRules.find((/** @type {any} */ r) => r.allowedVersions && [...(r.matchPackageNames ?? []), ...(r.matchDepNames ?? [])].includes('@anthropic-ai/claude-code'));
+  assert.ok(rule, 'nothing holds @anthropic-ai/claude-code');
+  const ceiling = /^<=(\d+\.\d+\.\d+)$/.exec(rule.allowedVersions)?.[1];
+  assert.ok(ceiling, `the hold is ${rule.allowedVersions}, not a ceiling`);
+  const parts = (/** @type {string} */ v) => v.split('.').map(Number);
+  for (const pin of pins) {
+    const [a, b] = [parts(String(pin.currentValue)), parts(ceiling)];
+    const over = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+    assert.ok(over <= 0, `${pin.currentValue} is past the hold at ${ceiling}`);
+  }
 });
