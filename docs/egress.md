@@ -378,6 +378,16 @@ be. Before round 3 every list change replaced the proxy, and every tunnel the
 person had open dropped. A proxy being replaced is stopped with five
 seconds to print its last minute, and its log is read, before it is removed.
 
+**A replaced proxy comes back on the same address and the same hardware
+address** (`proxyMac` in `egress.js`: `02:46` and the four bytes of its
+address, a locally administered unicast MAC). A running session keeps the
+proxy's MAC in its neighbour table and is told nothing when it is replaced,
+so on podman's random MAC it went on sending to a proxy that no longer
+existed: measured on podman 4.9.3, every connection from a running container
+timed out for 40 s after the replacement, while one started afterwards was
+fine. On the same MAC nothing is lost but the connections that were open
+through the old proxy.
+
 **Each person's proxy is replaced once at their first launch after the
 upgrade to round 3, at the same address,** because its label and its image
 are new. Their running sessions keep the address and keep working, but each
