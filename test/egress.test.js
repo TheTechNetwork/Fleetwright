@@ -30,6 +30,8 @@ import {
   listsDigest,
   notRecording,
   onProxyRemoval,
+  egressNetworkFor,
+  proxyMac,
 } from '../src/core/egress.js';
 import { listsDigest as proxyListsDigest } from '../sandbox/egress/proxy.mjs';
 import { tmux } from '../src/core/tmux.js';
@@ -199,7 +201,7 @@ case "$1" in
     id=$(printf 'c%063d' "$(ls ${dir} | grep -c '^id-')")
     echo "$name" > "${dir}/id-$id"
     echo "$id" > "${dir}/c-$name.id"
-    ${oldProxy ? ': > "${dir}/c-$name.log"' : `printf '{"t":"start","boot":"0000000%s","mode":"%s","digest":"%s","allow":1,"http":0}\\n' "$(ls ${dir} | grep -c '^id-')" "$env" "$(digest "$name")" > "${dir}/c-$name.log"`}
+    ${oldProxy ? `: > "${dir}/c-$name.log"` : `printf '{"t":"start","boot":"0000000%s","mode":"%s","digest":"%s","allow":1,"http":0}\\n' "$(ls ${dir} | grep -c '^id-')" "$env" "$(digest "$name")" > "${dir}/c-$name.log"`}
     echo 'agent-egress: 10 sites by CONNECT to 443, 0 by plain HTTP. Accepting connections on 0.0.0.0:3128.' >> "${dir}/c-$name.log"
     echo "$id"
     exit 0 ;;
@@ -254,7 +256,7 @@ test('a first start creates the person\'s network and runs their own proxy on it
   assert.ok(run, 'the proxy was started');
   assert.match(run, new RegExp(`--name ${proxyContainerFor('fleet:eli@example.com')} `));
   assert.equal(proxyContainerFor('fleet:eli@example.com'), `agent-egress-proxy-${tag}`);
-  assert.ok(run.includes(`--network ${r.network}:ip=10.89.201.2 `), 'the internal side, at the address sessions are told');
+  assert.ok(run.includes(`--network ${r.network}:ip=10.89.201.2,mac=02:46:0a:59:c9:02 `), 'the internal side, at the address sessions are told, on a MAC of its own');
   assert.match(run, /--network podman/, 'and the default network, which is the only way out');
   assert.equal(run.match(/--network /g)?.length, 2, 'and on no other person\'s network');
   assert.match(run, /--sysctl net\.ipv4\.ip_forward=0/, 'and it forwards nothing from one network to another');
@@ -368,8 +370,8 @@ test('two people\'s sessions go on two networks, each told a proxy of their own,
   // Two proxies, each on its own person's network: nothing joined across, nothing restarted.
   const runs = s.calls().filter((c) => c.startsWith('run -d'));
   assert.equal(runs.length, 2);
-  assert.ok(runs[0].includes(`--name ${proxyContainerFor('eli@example.com')} `) && runs[0].includes(`--network ${eliNet}:ip=${proxyAddress(eliSubnet)} `) && !runs[0].includes(String(samNet)));
-  assert.ok(runs[1].includes(`--name ${proxyContainerFor('sam@example.com')} `) && runs[1].includes(`--network ${samNet}:ip=${proxyAddress(samSubnet)} `) && !runs[1].includes(String(eliNet)));
+  assert.ok(runs[0].includes(`--name ${proxyContainerFor('eli@example.com')} `) && runs[0].includes(`--network ${eliNet}:ip=${proxyAddress(eliSubnet)},mac=${proxyMac(proxyAddress(eliSubnet))} `) && !runs[0].includes(String(samNet)));
+  assert.ok(runs[1].includes(`--name ${proxyContainerFor('sam@example.com')} `) && runs[1].includes(`--network ${samNet}:ip=${proxyAddress(samSubnet)},mac=${proxyMac(proxyAddress(samSubnet))} `) && !runs[1].includes(String(eliNet)));
   assert.ok(!s.calls().some((c) => c.startsWith('network connect') || c.startsWith('rm ')), s.calls().join('\n'));
 });
 
@@ -867,6 +869,24 @@ test('the container’s label is of its subnets, mode and layout: a list change 
   // And back: a second change the other way says so too; an unchanged one does not.
   assert.equal((await ensureEgress(s.cfg({ sandboxEgressAllow: ['pypi.org'] }), 'fleet:eli@example.com')).modeChanged, true);
   assert.equal((await ensureEgress(s.cfg({ sandboxEgressAllow: ['pypi.org'] }), 'fleet:eli@example.com')).modeChanged, undefined);
+});
+
+// A REPLACED PROXY IS ON THE SAME MAC, so a running session, which keeps the
+// old one in its neighbour table, reaches the new proxy at once (proxyMac).
+// On podman's random MAC it sent to a proxy that no longer existed until its
+// entry aged out: 40 s of nothing, measured on podman 4.9.3.
+test('a proxy started again in another mode is on the same address and the same MAC, a locally administered one', async (t) => {
+  const s = stubPodman(t);
+  assert.equal((await ensureEgress(s.cfg(), 'fleet:eli@example.com')).ok, true);
+  assert.equal((await ensureEgress(s.cfg({ sandboxEgress: 'observe' }), 'fleet:eli@example.com')).ok, true);
+  const net = egressNetworkFor('eli@example.com');
+  const on = s.calls().filter((c) => c.startsWith('run -d')).map((c) => c.split(' ').find((a) => a.startsWith(`${net}:`)));
+  assert.equal(on.length, 2, 'started, then started again watching');
+  assert.equal(on[0], on[1]);
+  const mac = /,mac=([0-9a-f]{2}(?::[0-9a-f]{2}){5})$/.exec(String(on[0]))?.[1];
+  assert.ok(mac, String(on[0]));
+  const first = parseInt(mac.slice(0, 2), 16);
+  assert.equal(first & 0b11, 0b10, 'locally administered, and unicast');
 });
 
 test('a proxy that does not read its lists again when told is replaced, as every list change was before', async (t) => {

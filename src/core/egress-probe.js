@@ -242,18 +242,13 @@ const ask = (target) => new Promise((done) => {
   let buf = '';
   const s = net.connect({ host: ph, port: pp });
   const t = setTimeout(() => { s.destroy(); done({ error: 'no answer in 15 s' }); }, 15000);
-  s.on('connect', () => s.write('CONNECT ' + target + ' HTTP/1.1
-Host: ' + target + '
-
-'));
-  s.on('data', (d) => { buf += d; const i = buf.indexOf('
-'); if (i >= 0) { clearTimeout(t); s.destroy(); done({ line: buf.slice(0, i) }); } });
+  s.on('connect', () => s.write('CONNECT ' + target + ' HTTP/1.1\r\nHost: ' + target + '\r\n\r\n'));
+  s.on('data', (d) => { buf += d; const i = buf.indexOf('\r\n'); if (i >= 0) { clearTimeout(t); s.destroy(); done({ line: buf.slice(0, i) }); } });
   s.on('error', (e) => { clearTimeout(t); done({ error: String(e.code || e.message) }); });
 });
 (async () => {
   const out = { unlisted: await ask(a.refused + ':443'), peer: await ask(a.peer + ':443') };
-  process.stdout.write(JSON.stringify({ observed: out }) + '
-');
+  process.stdout.write(JSON.stringify({ observed: out }) + '\n');
   setTimeout(() => {}, a.hold);
 })();
 `;
