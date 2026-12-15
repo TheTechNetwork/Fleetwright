@@ -96,9 +96,17 @@
 //   - /etc/hostname is a file of the machine's. The engine mounts its own
 //     over it, which systemd cannot replace, so `hostnamectl` fails where on
 //     a VM it writes the name for the next boot.
-//   - /dev/kvm is made again as root:kvm 0660, which is udev's rule on a VM
-//     (50-udev-default.rules). udev does not run in a container, and the
-//     node the engine hands in carries the runner's group number.
+//   - /dev/kvm is taken away while the image is made and made again for the
+//     clone as root:kvm 0660, which is udev's rule on a VM
+//     (50-udev-default.rules). Taken away, because the installer gives the
+//     service user /dev/kvm on every install where there is one, the image's
+//     included, and an image is built where there may be none (a pool's
+//     build VM has no nested virtualization; a Proxmox VE one has its node's
+//     CPU and may). Built with none, the clone's first boot is the only
+//     thing that can have done it. Made again, because udev does not run in
+//     a container and the node the engine hands in carries the runner's
+//     group number. Both are the machine's own node, in its own /dev: the
+//     runner's is read before and after, and has to be as it was.
 //   - /dev/ttyS0 is a file, so what the first boot says on the serial console
 //     can be read. The box that made a real one reads its console.
 //   - the engine's own proxy settings are kept out of the machine.
@@ -141,7 +149,7 @@
 // the end.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -569,6 +577,32 @@ function systemdArgs() {
   return ['--cgroupns=host', '-v', '/sys/fs/cgroup:/sys/fs/cgroup:rw', '--tmpfs', '/run', '--tmpfs', '/run/lock'];
 }
 
+/** This runner's own /dev/kvm, as `mode uid:gid`, or null where it has none. */
+function hostKvm() {
+  try {
+    const st = statSync('/dev/kvm');
+    return `${(st.mode & 0o7777).toString(8)} ${st.uid}:${st.gid}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The machine's own /dev/kvm, taken away or made as udev makes one. Only
+ * where /dev is the machine's (a tmpfs the engine filled): were it the
+ * runner's own devtmpfs, this would be the runner's node, and nothing is
+ * touched.
+ *
+ * @param {'none'|'udev'} how
+ */
+function machineKvm(how) {
+  if (inMachine('test -e /dev/kvm').status !== 0) return;
+  machineSays(`set -e
+    [ "$(findmnt -n -o FSTYPE /dev)" = tmpfs ] || { echo "/dev in the machine is not its own (it is $(findmnt -n -o FSTYPE /dev)), so its /dev/kvm is left alone" >&2; exit 1; }
+    rm -f /dev/kvm
+    ${how === 'udev' ? 'mknod -m 0660 /dev/kvm c 10 232 && chgrp kvm /dev/kvm' : ':'}`);
+}
+
 /** Whether the machine has finished booting. */
 const booted = () => new Set(['running', 'degraded']).has(inMachine('systemctl is-system-running 2>/dev/null').stdout.trim());
 
@@ -589,7 +623,10 @@ async function prepareMachine(coordinatorIp) {
 
   // THE IMAGE, as vm-image.js builds one: the run user, the package told to
   // run as it, no sandbox and no session image, without its recommends, then
-  // left stopped with nothing that makes two clones one machine.
+  // left stopped with nothing that makes two clones one machine. Built where
+  // there is no /dev/kvm (the header says why), so the image's own install
+  // gives nobody one.
+  machineKvm('none');
   engOk(['cp', DEB, `${MACHINE}:/root/fleetwright.deb`]);
   const built = await engLong(['exec', MACHINE, 'bash', '-c', `set -e
     useradd --create-home --shell /bin/bash fleetwright
@@ -633,8 +670,8 @@ async function prepareMachine(coordinatorIp) {
     umount /etc/hostname 2>/dev/null || true
     hostname >/etc/hostname
     systemctl stop systemd-hostnamed.service 2>/dev/null || true
-    rm -f /dev/ttyS0 && : >/dev/ttyS0
-    if [ -e /dev/kvm ]; then rm -f /dev/kvm && mknod -m 0660 /dev/kvm c 10 232 && chgrp kvm /dev/kvm; fi`);
+    rm -f /dev/ttyS0 && : >/dev/ttyS0`);
+  machineKvm('udev');
   // THE FLEET'S APT LINE, which every image carries (vm-image.js), naming a
   // directory in the machine where the fleet's repository would be: by the
   // time a clone boots, it has a newer build than the image was made from.
@@ -768,10 +805,12 @@ async function run() {
     'the cluster’s page lists the machine, not joined yet', `${MACHINE_NAME}: joined no`);
 
   step('The machine, as an image leaves it and a clone boots it');
+  const runnerKvm = hostKvm();
   await prepareMachine(coordinatorIp);
   const hasKvm = inMachine('test -c /dev/kvm').status === 0;
   const cpuVirt = inMachine("grep -Eq '^flags[[:space:]]*:.*\\b(vmx|svm)\\b' /proc/cpuinfo").status === 0;
   const kvmBefore = hasKvm ? inMachine(`runuser -u fleetwright -- python3 -I -c '${KVM_PROBE}'`).stdout.trim() : '';
+  const groupsBefore = new Set(machineSays('id -nG fleetwright').split(/\s+/));
 
   step('1. An image from before lasting machines, whose owner said it may not update itself, is never run into the join');
   installOldJoinScript();
@@ -869,9 +908,12 @@ async function run() {
   const platform = (await machineRow(MACHINE_NAME))?.health?.platform ?? {};
   const groups = new Set(machineSays('id -nG fleetwright').split(/\s+/));
   if (hasKvm) {
-    line(kvmBefore === 'no_access', 'before it joined, the service user could not open /dev/kvm', `the hub’s own probe said ${kvmBefore || 'nothing'}`);
-    line(groups.has('kvm'), 'the installer put the service user in the kvm group');
+    line(kvmBefore === 'no_access' && !groupsBefore.has('kvm'), 'before it joined, the service user was not in kvm and could not open the machine’s /dev/kvm (root:kvm 0660, as udev makes it)',
+      `the hub’s own probe said ${kvmBefore || 'nothing'}; groups ${[...groupsBefore].join(' ')}`);
+    line(groups.has('kvm') && said.has('  ok   fleetwright can open /dev/kvm now (added to the kvm group), so this box can run microVMs where KVM lets it'),
+      'the first boot’s installer put the service user in the kvm group, and said so');
     line(platform.kvm === 'available', 'and the machine’s health says it can run microVMs: measured by the hub, as the service user', `platform.kvm ${platform.kvm}${platform.kvmWhy ? `, ${platform.kvmWhy}` : ''}`);
+    line(hostKvm() === runnerKvm, 'all of it on the machine’s own node: this runner’s /dev/kvm is as it was', `${runnerKvm} before, ${hostKvm()} after`);
   } else {
     const why = cpuVirt ? 'no_module' : 'no_cpu';
     line(!groups.has('kvm'), 'this machine has no /dev/kvm, so nobody was put in the kvm group');
