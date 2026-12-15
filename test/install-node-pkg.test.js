@@ -252,7 +252,8 @@ offer_node_pkg
   const r = spawnSync('/bin/bash', ['-c', script], { encoding: 'utf8', timeout: 600_000 });
   console.log(r.stdout, r.stderr);
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.match(r.stdout, new RegExp(`^ok Node v${VERSION?.replaceAll('.', '\\.')} from nodejs\\.org at /usr/local/bin/node, which only root can change$`, 'm'));
+  // The answer came from a file, so the prompt's line is not ended (as in mac(), above).
+  assert.ok(r.stdout.includes(`: ok Node v${VERSION} from nodejs.org at /usr/local/bin/node, which only root can change\n`), r.stdout);
   const st = statSync('/usr/local/bin/node');
   assert.equal(st.uid, 0, '/usr/local/bin/node is not root\u2019s');
   assert.equal(execFileSync('/usr/local/bin/node', ['-v'], { encoding: 'utf8' }).trim(), `v${VERSION}`);
