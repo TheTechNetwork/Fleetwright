@@ -17,6 +17,7 @@ import path from 'node:path';
 import { PveApi, connectTrusted } from '../src/fleet/host/pve-api.js';
 import {
   PvePools, parseConnection, connectionOf, pveProblem, certsOf, pveRecord, markOf, markText, wideOf, agentAddress, pveIdOf, pveVendorConfig, pveBuildConfig, vmidsOf,
+  nestedOfImage, bootDiskOf, lastingOf, lastingMarkText,
   CONNECTION_PREFIX, PVE_FENCE_GROUP, PVE_GROUP_ZONE, PVE_LAB_ZONE, PVE_ALLOW_SET, PVE_ROLE_PRIVS, PVE_STORAGE_PRIVS, PVE_NET_PRIVS, PVE_ROOT_PRIVS,
 } from '../src/fleet/host/pve-pools.js';
 import { poolRecord } from '../src/fleet/host/xo-pools.js';
@@ -124,7 +125,7 @@ async function standIn({ cert, firewall = true, perms = null, version = '9.0.3' 
         if (!v) return res.writeHead(500, `VM ${vmAt[1]} does not exist`).end();
         if (rest === '/clone' && req.method === 'POST') {
           const id = Number(params.newid);
-          state.vms.set(id, { vmid: id, node: 'pve1', name: params.name, template: 0, tags: '', status: 'stopped', config: { ...v.config, description: params.description, smbios1: 'uuid=99999999-8888-7777-6666-555555555555' } });
+          state.vms.set(id, { vmid: id, node: 'pve1', name: params.name, template: 0, tags: '', status: 'stopped', cloned: params, config: { ...v.config, description: params.description, smbios1: 'uuid=99999999-8888-7777-6666-555555555555' } });
           return ok(upid('qmclone'));
         }
         if (rest === '/config' && req.method === 'GET') return ok({ ...v.config, name: v.name });
@@ -135,6 +136,8 @@ async function standIn({ cert, firewall = true, perms = null, version = '9.0.3' 
           Object.assign(v.config, params);
           return ok(null);
         }
+        // A disk made larger: a task, as Proxmox VE 9 answers it.
+        if (rest === '/resize' && req.method === 'PUT') return (v.config.resized = `${params.disk} ${params.size}`), ok(upid('resize'));
         if (rest === '/firewall/options') return (v.firewall = params), ok(null);
         if (rest === '/firewall/rules') return state.rules.push({ vmid: v.vmid, ...params }), ok(null);
         if (rest === '/firewall/ipset') return (state.ipsets[v.vmid] = []), ok(null);
@@ -912,6 +915,130 @@ test('a resize the node will not start goes back to the old size, and a machine 
     assert.ok(markOf(vm().config.description)?.busy);
     await pools.refresh();
     assert.equal(pve.state.vms.has(302), true, 'the sweep took a machine stopped by a resize');
+  } finally {
+    await pve.close();
+  }
+});
+
+// A LASTING MACHINE (protocol 32, docs/hypervisors.md "A lasting machine").
+
+const JOIN_TOKEN = `fwj_${'a'.repeat(12)}_${'b'.repeat(48)}`;
+
+/**
+ * A cluster whose setup measured nested virtualization at `pve1` as `on`, or
+ * did not measure it, with a 16 GiB boot disk on the template, held for OWNER.
+ *
+ * @param {{ nested?: boolean|null, perms?: any, firewall?: boolean }} [opts]
+ */
+async function lastingCluster({ nested = true, perms = null, firewall = true } = {}) {
+  const certs = certificates();
+  const pve = await standIn({ cert: certs.leaf, perms, firewall });
+  Object.assign(pve.state.vms.get(100).config, { boot: 'order=scsi0', scsi0: 'local-lvm:base-100-disk-0,discard=on,size=16G' });
+  const record = { ...recordFor(pve.address, certs.ca), ...(nested === null ? {} : { nested: { node: 'pve1', on: nested, vendor: 'intel' } }) };
+  const pools = new PvePools({ now: () => NOW, ...fast });
+  pools.adopt(vaultWith(record));
+  await pools.refresh();
+  const image = pools.report()[0].images[0];
+  /** @param {Record<string, unknown>} [over] */
+  const make = (over = {}) => pools.makeLasting({ owner: OWNER, name: 'lab-box', template: image.id, token: JOIN_TOKEN, cpus: 4, memory: 8, coordinatorUrl: 'https://fleet.example.com/x', ...over });
+  return { pve, pools, image, make };
+}
+
+test('nested virtualization is measured at setup, carried in the line, and said per image; not measured is not checked, never off', () => {
+  const line = (/** @type {any} */ r) => CONNECTION_PREFIX + Buffer.from(JSON.stringify(r)).toString('base64url');
+  const base = recordFor('10.69.10.10:8006', '-----BEGIN CERTIFICATE-----\n' + 'A'.repeat(120) + '\n-----END CERTIFICATE-----\n');
+  assert.deepEqual(parseConnection(line({ ...base, nested: { node: 'pve1', on: true, vendor: 'intel' } }))?.nested, { node: 'pve1', on: true, vendor: 'intel' });
+  assert.equal(parseConnection(line({ ...base, nested: { node: 'pve1', on: 'yes' } }))?.nested, undefined, 'a measurement not in its shape is none');
+  const record = /** @type {any} */ (parseConnection(line({ ...base, nested: { node: 'pve1', on: false, vendor: 'amd' } })));
+  assert.deepEqual(nestedOfImage(record, { node: 'pve1' }), { nested: 'no', nestedWhy: 'node_off', nestedNode: 'pve1', nestedVendor: 'amd' });
+  assert.deepEqual(nestedOfImage(record, { node: 'pve2' }), { nested: null, nestedWhy: null, nestedNode: 'pve2', nestedVendor: null }, 'measured on another node is cannot tell');
+  assert.equal(nestedOfImage(/** @type {any} */ (parseConnection(line(base))), { node: 'pve1' }).nestedWhy, 'not_checked');
+  assert.deepEqual(bootDiskOf({ boot: 'order=scsi0;ide2', scsi0: 'local-lvm:vm-200-disk-0,size=16G', ide2: 'local:cloudinit,media=cdrom' }), { key: 'scsi0', gib: 16 });
+  assert.deepEqual(bootDiskOf({ virtio0: 'local:vm-1-disk-0,size=10240M' }), { key: 'virtio0', gib: 10 });
+  assert.equal(bootDiskOf({ ide2: 'local:cloudinit,media=cdrom' }), null);
+});
+
+test('a lasting machine is a full clone with the node’s own CPU, started at boot, marked with no end, and joined with a token and no ticket', { skip }, async () => {
+  const { pve, pools, image, make } = await lastingCluster();
+  try {
+    assert.deepEqual([image.nested, image.nestedNode, image.disk], ['yes', 'pve1', 16]);
+    assert.equal(pools.report()[0].diskResize, true);
+    const r = await make({ disk: 64 });
+    assert.equal(r.ok, true, r.text);
+    assert.equal(r.text, `Making lab-box on ${pve.address}, behind the cluster’s firewall… It joins the fleet in about ten minutes; approve it under Machines to run your sessions there.`);
+    const vm = pve.state.vms.get(200);
+    assert.equal(vm.name, 'fw-pve-lab-box');
+    assert.equal(vm.cloned.full, '1', 'a full clone, so the image can be built again under it');
+    assert.equal(vm.tags, 'fleetwright-lasting');
+    assert.deepEqual([vm.config.cpu, vm.config.cores, vm.config.memory, vm.config.onboot], ['host', '4', '8192', '1']);
+    assert.equal(vm.config.resized, 'scsi0 64G');
+    assert.equal(vm.status, 'running');
+    assert.deepEqual(pve.state.rules, [{ vmid: 200, type: 'group', action: PVE_FENCE_GROUP, pos: '0', enable: '1' }]);
+    const join = JSON.parse(Buffer.from(/serial=([^,]+)/.exec(vm.config.smbios1)?.[1] ?? '', 'base64').toString('utf8'));
+    assert.deepEqual(join, { v: 1, coordinator: 'https://fleet.example.com', token: JOIN_TOKEN, hostId: 'lab-box', lasting: 1 });
+    assert.ok(vm.config.smbios1.length <= 500, 'it fits in the SMBIOS');
+    const mark = lastingOf(vm.config.description);
+    assert.deepEqual(mark, { for: OWNER, host: 'lab-box', made: NOW / 1000, from: image.id, on: 'vmbr0', behind: 'fence' });
+    assert.equal(markOf(vm.config.description), null, 'never read as a temporary machine’s mark');
+    // The same name again is refused before anything is cloned.
+    const asked = pve.state.asked.length;
+    assert.match((await make()).text, /already has a machine called fw-pve-lab-box/);
+    assert.ok(!pve.state.asked.slice(asked).some((a) => a.endsWith('/clone')));
+  } finally {
+    await pve.close();
+  }
+});
+
+test('nothing is cloned where nested virtualization was measured off, or never measured, or the disk cannot be made larger', { skip }, async () => {
+  for (const [nested, words] of /** @type {Array<[boolean|null, RegExp]>} */ ([
+    [false, /^pve1 had nested virtualization off when this cluster was last set up, so a machine there couldn’t run microVMs\. Nothing was made\.$/],
+    [null, /^This cluster was set up before Fleetwright checked for nested virtualization\. Set it up again from its page/],
+  ])) {
+    const { pve, make } = await lastingCluster({ nested });
+    try {
+      const r = await make();
+      assert.equal(r.ok, false);
+      assert.match(r.text, words);
+      assert.ok(!pve.state.asked.some((a) => a.endsWith('/clone')), 'nothing cloned');
+    } finally {
+      await pve.close();
+    }
+  }
+  // A token set up before VM.Config.Disk: the image's own size, and no larger.
+  const perms = { '/pool/fleetwright': Object.fromEntries(PVE_ROLE_PRIVS.filter((p) => p !== 'VM.Config.Disk').map((p) => [p, 1])), '/': { 'Sys.Audit': 1 } };
+  const { pve, pools, make } = await lastingCluster({ perms });
+  try {
+    assert.equal(pools.report()[0].diskResize, false);
+    assert.match((await make({ disk: 64 })).text, /cannot make a disk larger.*Set the cluster up again from its page/);
+    assert.match((await make({ disk: 8 })).text, /The image’s disk is 16 GB/);
+    assert.ok(!pve.state.asked.some((a) => a.endsWith('/clone')));
+    assert.equal((await make({ disk: 16 })).ok, true, 'the image’s own size needs no resize');
+    assert.equal(pve.state.vms.get(200).config.resized, undefined);
+  } finally {
+    await pve.close();
+  }
+});
+
+test('the sweep never takes a lasting machine; the look lists it and takes its spent join out after an hour; Remove deletes it', { skip }, async () => {
+  const certs = certificates();
+  const pve = await standIn({ cert: certs.leaf });
+  const made = NOW / 1000 - 3 * 3600;
+  const serial = 'uuid=12345678-1234-1234-1234-123456789abc,base64=1,serial=eyJ0b2tlbiI6ImZ3al8uLi4ifQ==';
+  pve.state.vms.set(310, { vmid: 310, node: 'pve1', name: 'fw-pve-lab-box', template: 0, tags: 'fleetwright-lasting', status: 'stopped', config: { cores: 4, memory: 8192, boot: 'order=scsi0', scsi0: 'local-lvm:vm-310-disk-0,size=64G', smbios1: serial, net0: 'virtio=BC:24:11:00:00:09,bridge=vmbr0,firewall=1', description: lastingMarkText({ for: OWNER, host: 'lab-box', made, on: 'vmbr0', behind: 'fence' }) } });
+  pve.state.vms.set(311, { vmid: 311, node: 'pve1', name: 'fw-pve-sams-box', template: 0, tags: 'fleetwright-lasting', status: 'running', config: { description: lastingMarkText({ for: 'sam@example.com', host: 'sams-box', made }) } });
+  try {
+    const pools = new PvePools({ now: () => NOW, ...fast });
+    pools.adopt(vaultWith(recordFor(pve.address, certs.ca)));
+    await pools.refresh();
+    assert.ok(pve.state.vms.has(310), 'stopped and three hours old, and never swept');
+    const [seen] = pools.report();
+    assert.deepEqual(seen.lasting, [{ name: 'lab-box', state: 'Halted', cpus: 4, memory: 8 * 1024 ** 3, disk: 64 * 1024 ** 3, network: 'vmbr0', behind: 'fence', node: 'pve1', vmid: 310, madeAt: made * 1000 }], 'only the person’s own');
+    assert.equal(pve.state.vms.get(310).config.smbios1, 'uuid=12345678-1234-1234-1234-123456789abc', 'the spent join is gone, its uuid kept');
+    assert.equal((await pools.removeLasting({ owner: OWNER, name: 'sams-box' })).notHere, true, 'somebody else’s is not there for you');
+    const r = await pools.removeLasting({ owner: OWNER, name: 'lab-box' });
+    assert.equal(r.ok, true, r.text);
+    assert.equal(pve.state.vms.has(310), false);
+    assert.ok(pve.state.vms.has(311));
   } finally {
     await pve.close();
   }

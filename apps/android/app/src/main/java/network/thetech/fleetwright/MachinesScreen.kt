@@ -884,7 +884,8 @@ private fun MachinePage(
             text = {
                 Text(
                     "It is disconnected immediately, and its sessions keep running without it. " +
-                        "Getting it back means a new pairing code, typed on it.",
+                        "Getting it back means a new pairing code, typed on it." +
+                        (host?.lasting?.let { " " + LastingWords.revokeKeepsVm(it.address) } ?: ""),
                 )
             },
             confirmButton = {
@@ -1399,6 +1400,13 @@ private fun MachinePage(
                 }
                 Hint("Edit it on the machine. New sessions pick it up.")
             }
+        }
+
+        // WHETHER IT CAN RUN MICROVMS, and for a lasting machine where it is
+        // and its Delete (LastingMachine.kt). Same as iOS.
+        LastingHostSection(settings, hostId, host?.lasting, host?.platform) { said ->
+            result = said
+            onChanged()
         }
 
         SectionHead("This machine")

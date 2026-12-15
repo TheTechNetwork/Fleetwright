@@ -1060,6 +1060,20 @@ Resource limits are podman flags — `FLEETWRIGHT_SANDBOX_MEMORY` (8g),
 `FLEETWRIGHT_SANDBOX_CPUS` (2), `FLEETWRIGHT_SANDBOX_PIDS_LIMIT` (512), and
 `FLEETWRIGHT_SANDBOX_ARGS` for anything else.
 
+### KVM for the service user
+
+On a Linux machine with `/dev/kvm`, the installer adds the service user to
+the `kvm` group, on install and on repair, and says so (`fleetwright can
+open /dev/kvm now (added to the kvm group), so this box can run microVMs
+where KVM lets it`). A box with `/dev/kvm` and no `kvm` group, or one where
+`usermod` fails, is warned about and installs anyway. The machine's page
+then reads *MicroVMs: Can run them* once the service restarts; *Can't run
+them* says why (the hypervisor passes no virtualization through, the kernel
+has no KVM, the service user cannot open it, or KVM refused to start a VM).
+A machine installed before this is put in the group the next time the
+installer runs on it, or by hand: `sudo usermod -aG kvm fleetwright` and a
+restart.
+
 ### Still to do here
 
 The services run as an unprivileged user and podman runs rootless — what is

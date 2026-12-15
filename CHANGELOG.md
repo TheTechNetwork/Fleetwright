@@ -31,6 +31,16 @@ when that version is cut.
   runs the machine turns on *Sessions may reach this network* on its page in
   the app, which asks first and is signed on their phone. Needs the machine,
   the fleet and the app at protocol 33; a machine before it changes nothing.
+- **A machine that stays, made from the phone on your own hypervisor.** A
+  Proxmox VE cluster's or Xen Orchestra pool's page now has *Lasting
+  machines*: *Make a lasting machine* makes a VM with nested virtualization
+  on, which joins your fleet like a machine you set up yourself, with the
+  sandbox, and stays until you delete it there. It is offered only where it
+  can work, and otherwise the page says why, with the commands to turn
+  nested virtualization on at a Proxmox VE node. Each machine's page now says
+  whether it can run microVMs, measured on the machine itself, and the
+  installer gives its service user `/dev/kvm` where there is one. Signed on
+  your phone, for your own hypervisor only. Experimental on XCP-ng.
 
 - **`fleetwright <command> --help` says what the command does, and does
   nothing else.** `fleetwright update ?` and `fleetwright update --help` were
