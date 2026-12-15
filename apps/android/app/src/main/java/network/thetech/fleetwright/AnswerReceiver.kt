@@ -27,6 +27,9 @@ class AnswerReceiver : BroadcastReceiver() {
             KEYS.mapNotNull { key -> extras.getString(key)?.let { key to it } }.toMap()
         } ?: emptyMap()
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
+        // Set only when the notification opened under this phone's key
+        // (Messaging.answerIntent); absent is refused (G15).
+        val opened = intent.getBooleanExtra(EXTRA_OPENED, false)
 
         // THE NOTIFICATION GOES AWAY ON THE PRESS, not when the answer lands.
         // Leaving it up while the request is in flight invites a second press,
@@ -34,9 +37,15 @@ class AnswerReceiver : BroadcastReceiver() {
         // Whatever happens next arrives as its own notice.
         if (notificationId != 0) NotificationManagerCompat.from(context).cancel(notificationId)
 
-        when (val decision = NotificationAnswers.decide(intent.action, data)) {
-            // The box the notification came from, which is the one it signs for.
-            is NotificationAnswers.Decision.Answer -> send(context, decision, data["hostId"])
+        when (val decision = NotificationAnswers.decide(intent.action, data, opened)) {
+            // The box the envelope names, which is the one it signs for.
+            is NotificationAnswers.Decision.Answer -> send(context, decision, decision.hostId)
+            is NotificationAnswers.Decision.Unverified -> {
+                // SAID, AND NOTHING SENT, in the words iOS uses, and the
+                // session opens so the question can be answered in the app.
+                LocalNotice.post(context, PushReveal.FALLBACK_TITLE, NotificationAnswers.unverifiedWords)
+                open(context, decision.name)
+            }
             is NotificationAnswers.Decision.Stale -> {
                 // SAID, NOT SWALLOWED. A button that quietly does nothing is
                 // worse than no button: somebody presses it, the screen goes
@@ -109,6 +118,9 @@ class AnswerReceiver : BroadcastReceiver() {
 
     companion object {
         const val EXTRA_NOTIFICATION_ID = "notificationId"
+
+        /** Whether the notification opened under this phone's key. */
+        const val EXTRA_OPENED = "opened"
 
         /**
          * The payload fields a button needs, named rather than copied wholesale.

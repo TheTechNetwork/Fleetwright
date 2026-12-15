@@ -109,3 +109,28 @@ test('a press iOS could not check as its fleet’s answers nothing, and says so'
     'iOS refuses a press without saying so, or without opening the app to answer in',
   );
 });
+
+test('a press Android could not check answers nothing, says so in iOS’s words, and both buttons ask for an unlock', () => {
+  // G15 on Android: answer buttons only on a notification that opened under
+  // the phone's key, and the receiver refuses a press the sealed path did not
+  // mark. The refusal is said, in the sentence iOS says, and the session opens.
+  const android = androidSources();
+  const said = android.match(/const val unverifiedWords =\s*"([^"]+)"/)?.[1];
+  assert.equal(said, PUSH_WORDS.unverified, 'Android does not say the sentence for a press it could not check');
+  assert.ok(iosSources().includes(`static let unverifiedWords = "${said}"`), 'the two phones say different sentences');
+  assert.match(
+    android,
+    /is NotificationAnswers\.Decision\.Unverified -> \{[\s\S]{0,400}?LocalNotice\.post\(context, PushReveal\.FALLBACK_TITLE, NotificationAnswers\.unverifiedWords\)\s*open\(context, decision\.name\)/,
+    'Android refuses a press without saying so, or without opening the app to answer in',
+  );
+
+  // AN UNLOCK FIRST, as iOS's `.authenticationRequired`: one of these lets a
+  // tool run on somebody's machine, and a locked phone is in anybody's hand.
+  // Every answer button is built by answerAction, and answerAction asks.
+  const messaging = kotlin('Messaging.kt');
+  const answers = [...messaging.matchAll(/\.addAction\(([^\n]*)\)\n/g)].map((m) => m[1]);
+  assert.equal(answers.length, 2, 'the answerable notification no longer has exactly two buttons');
+  for (const a of answers) assert.match(a, /^answerAction\(context, words\.[ab], NotificationAnswers\.slot[AB],/, `an answer button is built without answerAction: ${a}`);
+  const builder = messaging.slice(messaging.indexOf('fun answerAction('), messaging.indexOf('fun answerIntent('));
+  assert.match(builder, /NotificationCompat\.Action\.Builder\([\s\S]*?\)\s*\.setAuthenticationRequired\(true\)\s*\.build\(\)/, 'an answer button can be pressed on a locked phone');
+});

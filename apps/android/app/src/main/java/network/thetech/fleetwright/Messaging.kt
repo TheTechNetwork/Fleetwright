@@ -119,9 +119,24 @@ class Messaging : FirebaseMessagingService() {
             )
             return
         }
-        val words = NotificationAnswers.titlesFor(data["category"])
+        // BUTTONS ONLY ON WHAT OPENED UNDER THIS PHONE'S KEY (G15). The
+        // words drawn and everything a press sends are then the envelope's.
+        val words = NotificationAnswers.buttonsFor(data, opened)
         if (words != null) {
-            post(applicationContext, data, words)
+            post(applicationContext, data, words, opened)
+            return
+        }
+        // ASKED FOR ANSWERS AND DID NOT OPEN: a message with no seal naming
+        // an answer category, which no current coordinator sends and anybody
+        // on the way could, or a seal this phone's key did not open. Posted
+        // without buttons, saying so, and a tap still opens the app; its
+        // words are not drawn, because nothing vouches for them.
+        if (NotificationAnswers.askedUnopened(message.data, opened)) {
+            postPlain(
+                applicationContext,
+                data.filterKeys { it in OPEN_KEYS } +
+                    mapOf("title" to PushReveal.FALLBACK_TITLE, "body" to NotificationAnswers.unverifiedWords),
+            )
             return
         }
         // ENCRYPTED AND NOT ANSWERABLE. There is no `notification` block —
@@ -150,7 +165,7 @@ class Messaging : FirebaseMessagingService() {
          * Two live questions about one session, only one of them current, is
          * the pile the id was never going to save anybody from.
          */
-        fun post(context: Context, data: Map<String, String>, words: NotificationAnswers.Answers) {
+        fun post(context: Context, data: Map<String, String>, words: NotificationAnswers.Answers, opened: Boolean) {
             // Silent when permission was never granted, for the reason
             // LocalNotice gives: somebody who declined notifications is not
             // asking to be interrupted by this either. POST_NOTIFICATIONS is a
@@ -178,8 +193,8 @@ class Messaging : FirebaseMessagingService() {
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setAutoCancel(true)
                 .setContentIntent(openIntent(context, data, id))
-                .addAction(0, words.a, answerIntent(context, NotificationAnswers.slotA, data, id))
-                .addAction(0, words.b, answerIntent(context, NotificationAnswers.slotB, data, id))
+                .addAction(answerAction(context, words.a, NotificationAnswers.slotA, data, id, opened))
+                .addAction(answerAction(context, words.b, NotificationAnswers.slotB, data, id, opened))
                 .build()
             NotificationManagerCompat.from(context).notify(id, notification)
         }
@@ -256,28 +271,57 @@ class Messaging : FirebaseMessagingService() {
         }
 
         /**
-         * One button.
+         * One button, behind an unlock.
+         *
+         * AUTHENTICATION REQUIRED, as iOS's are (`.authenticationRequired` in
+         * NotificationAnswers.swift). One of these lets a tool run on a
+         * machine somebody owns, and a lock screen is a thing anybody holding
+         * the phone can reach; without it a locked Android phone answered.
+         * Android 12 and later ask for the unlock first; Android 11 has no
+         * such option, and an Android 11 phone has no push key either
+         * (PushKey), so it is never drawn these buttons.
+         */
+        fun answerAction(
+            context: Context,
+            title: String,
+            action: String,
+            data: Map<String, String>,
+            id: Int,
+            opened: Boolean,
+        ): NotificationCompat.Action =
+            NotificationCompat.Action.Builder(0, title, answerIntent(context, action, data, id, opened))
+                .setAuthenticationRequired(true)
+                .build()
+
+        /**
+         * What one button sends to [AnswerReceiver].
          *
          * The request code carries the action as well as the notification's id,
          * because `FLAG_UPDATE_CURRENT` matches on request code and action and
          * NOT on extras — two buttons that differed only in what they carry
          * would be one PendingIntent, and the second would quietly become the
          * first.
+         *
+         * `opened` RIDES ALONG, and only the sealed path passes true: the
+         * receiver refuses a press without it (NotificationAnswers.decide).
          */
-        fun answerIntent(context: Context, action: String, data: Map<String, String>, id: Int): PendingIntent {
+        fun answerIntent(context: Context, action: String, data: Map<String, String>, id: Int, opened: Boolean): PendingIntent {
             val intent = Intent()
             intent.setClass(context, AnswerReceiver::class.java)
             intent.action = action
             for (key in AnswerReceiver.KEYS) data[key]?.let { intent.putExtra(key, it) }
             intent.putExtra(AnswerReceiver.EXTRA_NOTIFICATION_ID, id)
+            intent.putExtra(AnswerReceiver.EXTRA_OPENED, opened)
             return PendingIntent.getBroadcast(context, id * 31 + action.hashCode(), intent, FLAGS)
         }
 
         /**
-         * A notification the tray did not draw, because the message was sealed.
+         * A notification the tray did not draw, because the message was sealed,
+         * or because it asked for answers it does not get.
          *
          * No buttons. An answerable one went through [post]. This is a session
-         * that changed, or the fallback sentence when the seal did not open.
+         * that changed, the fallback sentence when the seal did not open, or
+         * the sentence that says a notification could not be checked.
          */
         fun postPlain(context: Context, data: Map<String, String>) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
