@@ -92,6 +92,18 @@ export async function readFingerprint(file) {
 }
 
 /**
+ * A join token's whole shape (src/fleet/coordinator/join-tokens.js): the
+ * prefix, a twelve-hex id and a forty-eight-hex secret. A pin is six digits,
+ * so neither can be mistaken for the other.
+ */
+export const JOIN_TOKEN_RE = /^fwj_[0-9a-f]{12}_[0-9a-f]{48}$/;
+
+/** @param {unknown} value */
+export function isJoinToken(value) {
+  return JOIN_TOKEN_RE.test(String(value ?? '').trim());
+}
+
+/**
  * Present the public half to a coordinator, spending an enrolment code.
  *
  * ENROLLED IS IN A FLEET AGAIN: a note that this box's last fleet was
@@ -101,14 +113,27 @@ export async function readFingerprint(file) {
  * fleet it pinned and any move go too, so the new fleet's id is pinned when
  * that fleet names it instead of refused as another's.
  *
- * @param {{ origin: string, code: string, hostId: string, publicJwk: any, fetchImpl?: typeof fetch, stateDir?: string|null, joining?: boolean }} spec
+ * A JOIN TOKEN IN PLACE OF THE PIN (`fwj_…`, src/fleet/coordinator/join-tokens.js)
+ * is spent at its own route, and names the machine itself: the coordinator
+ * made it for one name and answers with that name, so `hostId` is not sent,
+ * because a box's default name is its hostname and that is rarely the one the
+ * person chose. `joinName` is sent when the caller knows the name the token
+ * was made for (a join file holds it), and a token made for another name is
+ * then refused without being spent.
+ *
+ * @param {{ origin: string, code: string, hostId?: string, joinName?: string|null, publicJwk: any, fetchImpl?: typeof fetch, stateDir?: string|null, joining?: boolean }} spec
  */
-export async function enrol({ origin, code, hostId, publicJwk, fetchImpl, stateDir = null, joining = false }) {
+export async function enrol({ origin, code, hostId, joinName = null, publicJwk, fetchImpl, stateDir = null, joining = false }) {
   const doFetch = fetchImpl || globalThis.fetch;
-  const res = await doFetch(`${origin.replace(/\/$/, '')}/api/enroll/host`, {
+  const token = isJoinToken(code);
+  const res = await doFetch(`${origin.replace(/\/$/, '')}/api/enroll/${token ? 'join' : 'host'}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ code: String(code).replace(/\s+/g, ''), hostId, publicJwk }),
+    body: JSON.stringify(
+      token
+        ? { token: String(code).trim(), publicJwk, ...(joinName ? { hostId: joinName } : {}) }
+        : { code: String(code).replace(/\s+/g, ''), hostId, publicJwk },
+    ),
   });
   const body = /** @type {any} */ (await res.json().catch(() => null));
   if (!res.ok || !body?.ok) {

@@ -254,7 +254,8 @@ test('the installer spends a pin that arrived with the command, and only asks wh
   const wizard = SH.indexOf('if [ "$WIZARD" = yes ]; then\n  say "Setup"');
   assert.ok(SH.indexOf('enrol_host() {') < wizard, 'enrol_host is only reachable from the wizard');
   assert.ok(SH.indexOf('WRITTEN WHETHER OR NOT THERE IS A TERMINAL') < wizard);
-  assert.match(SH, /if \[ "\$WIZARD" != yes \] && \[ "\$CHECK_ONLY" != 1 \] && \[ -n "\$\{FLEETWRIGHT_ENROL_PIN:-\}" \]; then\n\s+say "Joining the fleet"\n\s+enrol_host/);
+  // A join token is the same answer given early, for a box nobody is at.
+  assert.match(SH, /if \[ "\$WIZARD" != yes \] && \[ "\$CHECK_ONLY" != 1 \] && \[ -n "\$\{FLEETWRIGHT_ENROL_PIN:-\}\$\{FLEETWRIGHT_JOIN_TOKEN:-\}" \]; then\n\s+say "Joining the fleet"\n\s+enrol_host/);
 });
 
 test('the iOS app reads the line off the reply and shows it beside the pin, and only when there is one', () => {

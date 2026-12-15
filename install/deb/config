@@ -8,6 +8,12 @@
 #
 #   echo 'fleetwright fleetwright/coordinator-url string https://fleet.example.com' | debconf-set-selections
 #   echo 'fleetwright fleetwright/pin password 123456' | debconf-set-selections
+#
+# Or, for a box nobody will be at when it installs (an image, cloud-init,
+# Ansible), a join token made in the app for this one machine by name, in
+# place of the pin:
+#
+#   echo 'fleetwright fleetwright/join-token password fwj_…' | debconf-set-selections
 set -e
 . /usr/share/debconf/confmodule
 
@@ -31,6 +37,12 @@ db_input high fleetwright/coordinator-url || true
 db_go || true
 db_get fleetwright/coordinator-url
 if [ -n "$RET" ]; then
-  db_input high fleetwright/pin || true
+  # A preseeded join token is the answer already, so the pin is not asked.
+  db_input low fleetwright/join-token || true
   db_go || true
+  db_get fleetwright/join-token
+  if [ -z "$RET" ]; then
+    db_input high fleetwright/pin || true
+    db_go || true
+  fi
 fi
