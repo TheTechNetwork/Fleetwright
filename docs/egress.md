@@ -975,6 +975,26 @@ site taken off has its open tunnel closed. What everybody on the box was
 allowed from a phone is left off the probe's lists, as its own settings
 are.
 
+The probe changes the list as the hub does; it never asks the box. CI asks
+the box too (`scripts/egress-allow-smoke.mjs`, after the probe in the same
+job): a real sidecar checks each request against a key list signed by a
+minter key it pinned from the fleet's address, and the line it builds goes
+through the hub's own route to a session already running on its person's
+network. What that run holds, each its own line: a signed Allow reached
+within seconds through the same proxy, read again on SIGHUP, a TLS session
+held open elsewhere still answering; the same request delegated, unsigned
+or where no signature can be checked refused, with nothing written and
+nothing reloaded; *for everybody* taken from anybody signed on a box that
+pins nobody, and from its pinned admin alone on one that does; Stop allowing
+closing the tunnel held open to the site; a refused site said once an hour
+at most (the hub's clock moved with node's mock of `Date`, as it takes no
+clock of its own), its push naming the site only sealed to a phone with a
+push key; and a name allowed that leads to loopback, link-local, podman's
+own network or another person's session refused with that word. The names
+are under `allow-smoke.invalid`, resolved for the run's own containers
+alone through a base hosts file of its own; the private ranges the proxy
+lets through on purpose are not asked for.
+
 ### Not built
 
 Wildcards (a site is matched whole: `example.com` is not
