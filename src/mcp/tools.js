@@ -56,8 +56,10 @@ export const COORDINATOR_ONLY = Object.freeze(['mint', 'forgetperson', 'vmlogin'
  * `lasting` (protocol 32) makes or removes a machine that spends somebody's
  * own hypervisor until it is removed, and is taken only signed on their
  * phone, for the same reason: a tool would only ever be refused.
+ * `egresslan` (protocol 33) the same: it lets every session on a box reach
+ * that box's own network, on its admin's signature alone.
  */
-export const APP_ONLY = Object.freeze(['relocate', 'egressallow', 'lasting']);
+export const APP_ONLY = Object.freeze(['relocate', 'egressallow', 'lasting', 'egresslan']);
 
 /** @type {string[]} */
 export const DEFAULT_DENY = ([

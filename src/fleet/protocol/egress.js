@@ -91,11 +91,18 @@ export const SEEN_KINDS = Object.freeze(/** @type {const} */ (['connect', 'http'
  * (sandbox/egress/proxy.mjs), for the refusals that name a site; and
  * `removed`, a tunnel closed because the site was taken off its list while it
  * was open. A refusal with any other word is kept with `why: null`.
+ *
+ * `lan` (protocol 33) is a name that led to an address on the machine's own
+ * network, refused unless the machine lets its sessions reach it
+ * (EGRESS_LAN_PROTOCOL below), and a tunnel to one closed when it stops. A
+ * coordinator from before keeps it as null, which a phone says as Blocked
+ * with no reason: true, and never the allowlist's words for it.
  */
 export const SEEN_WHY = Object.freeze(/** @type {const} */ ([
   'unlisted', 'port', 'ip-literal',
   'loopback', 'link-local', 'unspecified', 'multicast', 'podman', 'egress-subnet',
   'removed',
+  'lan',
 ]));
 
 /** The words of SEEN_WHY that say a name led to an address the proxy never connects to. */
@@ -462,3 +469,46 @@ export function allowedShape(raw) {
  * @property {{ https: string[], http: string[] }|null} machine  allowed for everybody here; null is not shown, or cannot tell
  * @property {AllowedPerson[]} people
  */
+
+// ── The machine's own network (protocol 33, docs/egress.md) ───────────────
+//
+// A NAME THAT LEADS TO THE MACHINE'S OWN NETWORK IS REFUSED, unless the
+// machine says otherwise. Before 33 a proxy let the private ranges through on
+// purpose (a registry on the LAN), so a site somebody allowed from a phone
+// whose name answered 192.168.1.1 reached their router, and the phone showed
+// only the name. Now the proxy refuses, after it looks a name up and with the
+// same check that holds against DNS rebinding, every address in 10/8,
+// 172.16/12, 192.168/16, 100.64/10 (carrier-grade NAT, and Tailscale's
+// tailnet), fc00::/7 and fec0::/10, and the IPv4 forms of each written as
+// IPv6; its refusal says `lan` (SEEN_WHY), in words that name the machine's
+// own network rather than the list.
+//
+// ONE SWITCH A MACHINE, "Sessions may reach this network", off unless its
+// admin turns it on: `egresslan { to: on|off }`, signed on that admin's
+// phone for that one request, never under a delegation and never through
+// MCP, exactly as `egressallow` is (intent-signature.js
+// NEVER_DELEGATED_VERBS). On a box that pins its admins, one of them. Each
+// proxy reads it again in place (SIGHUP), and turning it off closes every
+// tunnel open to such an address.
+//
+// WHAT A BOX REPORTS: `egressLan` in health, true or false, from a box on 33
+// whose sessions go through a proxy; null where it cannot say (its record
+// cannot be read, or a proxy there is from before this rule and lets the
+// network through whatever the switch says); absent from a box under 33,
+// which a phone reads as nothing to show and nothing to switch (C-2, C-5).
+
+/** The first protocol whose boxes refuse the machine's own network, take `egresslan`, and report `egressLan`. */
+export const EGRESS_LAN_PROTOCOL = 33;
+
+/** The two positions of the switch, as `egresslan` says them. */
+export const LAN_SWITCH = Object.freeze(/** @type {const} */ (['on', 'off']));
+
+/**
+ * A machine's `egressLan` as every side keeps it: true, false, or null for
+ * anything else, which is cannot tell (C-5) and never "refused".
+ * @param {unknown} raw
+ * @returns {boolean|null}
+ */
+export function lanShape(raw) {
+  return typeof raw === 'boolean' ? raw : null;
+}

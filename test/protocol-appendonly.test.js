@@ -78,6 +78,7 @@ const BASELINE = Object.freeze({
   forgetfleet: { fleet: 29, farewell: 29 },
   egressallow: { site: 31, kind: 31, scope: 31, op: 31 },
   lasting: { op: 32, name: 32, template: 32, cpus: 32, memory: 32, disk: 32, network: 32, token: 32 },
+  egresslan: { to: 33 },
 });
 
 /** @param {import('../src/fleet/protocol/intents.js').ParamSpec} ps */

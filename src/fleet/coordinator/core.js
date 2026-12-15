@@ -55,7 +55,7 @@ import { GATE_PATTERNS } from '../../core/mask-pane.js';
 import { TASK_ID_RE, TASK_STATES, MAX_RESULT, lockTask, startFor, wordsFor, composeTaskMessage, firstBytes } from '../protocol/tasks.js';
 import { ENGINES, API_PROVIDERS, SIGNIN_ENGINES, SIGNIN_OUTCOMES, DEFAULT_ENGINE, providerOf, anyPaid, cleanTurn, decodeEngines, encodeEngines, enginesOn, enginesWords, isPlainDefault, turnWords } from '../protocol/engines.js';
 import { personOwner } from './owner-tag.js';
-import { EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, allowSite } from '../protocol/egress.js';
+import { EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, EGRESS_LAN_PROTOCOL, allowSite } from '../protocol/egress.js';
 import { LASTING_PROTOCOL, LASTING_TOKEN_HOURS, lastingMachineShape, nestedOf } from '../protocol/lasting.js';
 import { runnersCheck } from '../../core/linked-repo-check.js';
 import { VmStandby, MAX_READY, PENDING_MS } from './vm-standby.js';
@@ -1540,10 +1540,16 @@ export class CoordinatorCore {
       const site = allowSite(msg.site);
       // `siteKind`, not `kind`, which is the message's own (`event`).
       const kind = msg.siteKind === 'http' ? 'http' : msg.siteKind === 'https' ? 'https' : null;
-      if (!site || !kind || !(Number(this.registry.get(hostId)?.health?.protocol) >= EGRESS_ALLOW_PROTOCOL)) return;
+      const speaks = Number(this.registry.get(hostId)?.health?.protocol);
+      if (!site || !kind || !(speaks >= EGRESS_ALLOW_PROTOCOL)) return;
       const more = Number.isSafeInteger(msg.more) && msg.more > 0 ? Math.min(msg.more, 9999) : 0;
-      event.text = EGRESS_BLOCKED_SAYS;
-      blocked = { site, siteKind: kind, ...(more ? { more: String(more) } : {}) };
+      // REFUSED FOR THE MACHINE'S OWN NETWORK (protocol 33), not for the
+      // list: the site is on it, and its name led to an address there. Said
+      // as that, so nobody allows again a site that is already allowed; and
+      // believed only from a box that speaks 33, whose proxy has the rule.
+      const lan = msg.siteWhy === 'lan' && speaks >= EGRESS_LAN_PROTOCOL;
+      event.text = lan ? EGRESS_LAN_BLOCKED_SAYS : EGRESS_BLOCKED_SAYS;
+      blocked = { site, siteKind: kind, ...(lan ? { siteWhy: 'lan' } : {}), ...(more ? { more: String(more) } : {}) };
     }
     // A TEMPORARY MACHINE THAT HAS FINISHED IS COSTING MONEY, and that is the
     // one sentence its owner needs more than "done". The host cannot know it
@@ -2476,13 +2482,14 @@ export class CoordinatorCore {
     // seal, and to a phone with no key the event's own words (push.js).
     const site = typeof extra.site === 'string' ? extra.site : null;
     const more = Number(extra.more ?? 0);
+    const lan = extra.siteWhy === 'lan';
     try {
       await this.push?.send(devices, {
         // "deb132 on deb132" — a host event's name IS the host, and this
         // template was written for sessions, where the two differ. Reported
         // from a lock screen within minutes of host events shipping.
         title: event.name && event.name !== event.hostId ? `${event.name} on ${event.hostId}` : event.hostId,
-        ...(site ? { body: egressBlockedBody(site, more), clearBody: body } : { body }),
+        ...(site ? { body: lan ? egressLanBlockedBody(site, more) : egressBlockedBody(site, more), clearBody: body } : { body }),
         // Which two buttons, or none. The senders draw nothing without it.
         ...(prompt ? { category: prompt.category } : {}),
         data: {
@@ -4925,6 +4932,16 @@ export class CoordinatorCore {
         text: `${hostId || 'The machine'} takes a site allowed only as the person asking signed it, and this request ${signed ? 'is not what was signed for it' : 'was not signed'}. Allow it again from the site\u2019s page in the Fleetwright app. Nothing was changed.`,
       });
     }
+    // AND THE MACHINE'S OWN NETWORK (v33), on the same terms.
+    if (intent.verb === 'egresslan' && !intent.sig && !untold) {
+      const hostId = String(host?.hostId ?? '');
+      this.log.warn(`coordinator: ${built.verb} ${built.id} not sent to ${hostId || 'a box'}: it is taken only as its admin signed it, and it ${signed ? 'is not what was signed' : 'was not signed'}`);
+      return Promise.resolve({
+        ok: false,
+        error: { code: 'signature_required' },
+        text: `${hostId || 'The machine'} lets its sessions reach its own network only as whoever runs it signed that, and this request ${signed ? 'is not what was signed for it' : 'was not signed'}. Turn it on again from the machine\u2019s page in the Fleetwright app. Nothing was changed.`,
+      });
+    }
     // SIGNED FOR THIS FLEET, TO A BOX NOT TOLD IT YET, and no grant it can
     // read carries it (above): ask again in a moment, once it has been told.
     if (untold && !intent.delegation) {
@@ -5036,6 +5053,40 @@ export class CoordinatorCore {
   }
 
   /**
+   * `egresslan` (protocol 33), refused in words, or null to go on: the
+   * `machine` half of #egressAllowing, since the switch reaches every
+   * person's sessions on the box.
+   *
+   * ONE BOX, NAMED, by whoever administers it (hosts.js administers), and on
+   * a box that pins its admins one of them, which it checks itself. SIGNED,
+   * by them, for this request: never under a delegation and never unsigned,
+   * which the box would refuse either way, so it is refused here first with
+   * what to do instead.
+   *
+   * @param {Parameters<CoordinatorCore['dispatch']>[0]} spec
+   * @returns {{ ok: false, error: { code: string }, text: string }|null}
+   */
+  #egressLanning(spec) {
+    /** @param {string} code @param {string} text */
+    const refuse = (code, text) => ({ ok: /** @type {false} */ (false), error: { code }, text });
+    const hostId = typeof spec.preferHost === 'string' ? spec.preferHost : '';
+    if (!hostId) return refuse('bad_params', 'Name the machine: whether sessions may reach a machine\u2019s own network is set on one machine at a time.');
+    const entry = this.registry.hosts.get(hostId);
+    if (!entry) return null; // placement says it is not connected, in its own words
+    const speaks = Number(entry.health?.protocol);
+    if (!(Number.isInteger(speaks) && speaks >= EGRESS_LAN_PROTOCOL)) {
+      return refuse('host_outdated', `${hostId} runs a release from before its sessions were kept off its own network. Update fleetwright on it first.`);
+    }
+    if (!administers(entry, spec.requester ?? null)) {
+      return refuse('not_admin', `Whether sessions on ${hostId} may reach its own network is for whoever runs it: this fleet\u2019s admin, or the one person it acts for.`);
+    }
+    if (typeof spec.sig !== 'string' || !SIG_RE.test(spec.sig)) {
+      return refuse('signature_required', `${hostId} lets its sessions reach its own network only when whoever runs it signs that on their phone, for that one request, and this was not signed. Turn it on from the machine\u2019s page in the Fleetwright app. Nothing was changed.`);
+    }
+    return null;
+  }
+
+  /**
    * `relocate`, refused or with its move written in (CONTRACT-T §5.1).
    *
    * AN ADMIN'S, AND ONE MACHINE AT A TIME. A machine moved is every session
@@ -5142,6 +5193,12 @@ export class CoordinatorCore {
     // may, signed. Refused here in words before anything is placed.
     if (spec.verb === 'egressallow') {
       const refused = this.#egressAllowing(spec, shaped.params);
+      if (refused) return refused;
+    }
+    // AND THE MACHINE'S OWN NETWORK (v33): on one named box, by whoever
+    // administers it, signed.
+    if (spec.verb === 'egresslan') {
+      const refused = this.#egressLanning(spec);
       if (refused) return refused;
     }
     // WHAT A DEVICE SIGNED, kept as it arrived and before anything here
@@ -13744,7 +13801,7 @@ export function describeEvent(event) {
     case 'host.recovered':
       return event.text || 'is reporting normally again';
     case 'session.egress-blocked':
-      return EGRESS_BLOCKED_SAYS;
+      return event.text === EGRESS_LAN_BLOCKED_SAYS ? EGRESS_LAN_BLOCKED_SAYS : EGRESS_BLOCKED_SAYS;
     default:
       return event.event;
   }
@@ -13765,6 +13822,24 @@ export const EGRESS_BLOCKED_SAYS = 'was refused a site that is not on the list o
 export function egressBlockedBody(site, more) {
   if (more > 0) return `was refused ${site} and ${more === 1 ? '1 more site' : `${more} more sites`} not on the list of sites it may reach`;
   return `was refused ${site}, which is not on the list of sites it may reach`;
+}
+
+/**
+ * The same, for a site refused because its name led to the machine's own
+ * network (protocol 33), which it is not let reach unless whoever runs it
+ * says so: the list allows it, so its words are never the list's.
+ */
+export const EGRESS_LAN_BLOCKED_SAYS = 'was refused a site on this machine\u2019s own network, which its sessions may not reach';
+
+/**
+ * And under the seal, the site, and how many others it was refused in the
+ * same hour, for whatever reason.
+ *
+ * @param {string} site @param {number} more
+ */
+export function egressLanBlockedBody(site, more) {
+  const said = `was refused ${site}, which is on this machine\u2019s own network, and its sessions may not reach it`;
+  return more > 0 ? `${said}; and ${more === 1 ? '1 more site' : `${more} more sites`}` : said;
 }
 
 /**

@@ -19,8 +19,9 @@ import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
 import { admit } from './helpers/enrolled-hosts.js';
 import { personOwner } from '../src/fleet/coordinator/owner-tag.js';
 import { operatorView } from '../src/fleet/coordinator/operator.js';
-import { EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, PERSON_ALLOWED_MAX } from '../src/fleet/protocol/egress.js';
-import { delegationShape, grantShape } from '../src/fleet/protocol/intent-signature.js';
+import { EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, EGRESS_LAN_PROTOCOL, PERSON_ALLOWED_MAX } from '../src/fleet/protocol/egress.js';
+import { delegationShape, grantShape, takenOnlySigned } from '../src/fleet/protocol/intent-signature.js';
+import { APP_ONLY } from '../src/mcp/tools.js';
 import { envelopeFor } from '../src/fleet/push.js';
 
 const eli = { email: 'eli@example.com', admin: true };
@@ -385,4 +386,133 @@ test('a session refused a site buzzes its person with the site under the seal, a
   await says('box', { site: '10.0.0.1', siteKind: 'https' });
   await says('box', { siteKind: 'https' });
   assert.equal(pushed.length, 1);
+});
+
+// ── The machine's own network (protocol 33, egresslan, egressLan) ─────────
+//
+// One switch a machine, off unless whoever runs it turns it on: sent to one
+// named box, only by its admin, only signed, never under a delegation and
+// never through MCP; reported back as true, false or null, and only from a
+// box whose proxy has the rule. The box's half is test/egress-allow.test.js
+// and test/egress-proxy.test.js.
+
+/**
+ * `ops`, the fleet's own box on 33; `bobs`, which bob enrolled for himself,
+ * on 33; and `old`, a box on 32 that reports a switch it does not have.
+ * @param {Record<string, Record<string, unknown>>} [said]  each box's own fields
+ */
+async function lanFleet(said = {}) {
+  const pushed = /** @type {any[]} */ ([]);
+  const core = new CoordinatorCore({ logger: quiet, push: { send: async (/** @type {any} */ d, /** @type {any} */ m) => { pushed.push({ devices: d, message: m }); } } });
+  core.invites.add(alice.email, { invitedBy: eli.email });
+  core.invites.add(bob.email, { invitedBy: eli.email });
+  /** @type {Array<{ hostId: string, intent: any }>} */
+  const sent = [];
+  const base = { hub: { reachable: true }, maxSessions: 5, running: 0, free: 5, labels: [], sandboxed: true, loggedIn: true, claudeAccounts: 1, sessions: [{ name: 's1', status: 'running' }], egress: 'allowlist' };
+  for (const [hostId, enrolledBy, protocol] of /** @type {Array<[string, string|null, number]>} */ ([['ops', null, EGRESS_LAN_PROTOCOL], ['bobs', bob.email, EGRESS_LAN_PROTOCOL], ['old', null, EGRESS_LAN_PROTOCOL - 1]])) {
+    await admit(core, hostId, {
+      enrolledBy,
+      send: (/** @type {any} */ intent) => {
+        sent.push({ hostId, intent });
+        queueMicrotask(() => core.onHostMessage(hostId, { kind: 'reply', id: intent.id, ok: true, text: 'Done.' }));
+      },
+    });
+    core.registry.recordHealth(hostId, /** @type {any} */ ({ ...base, protocol, egressLan: false, ...(said[hostId] ?? {}) }));
+  }
+  /** What `who` is shown of `hostId`'s switch: true, false, null, or 'absent'. @param {any} who @param {string} hostId */
+  const lan = (who, hostId) => {
+    const health = core.snapshot(who).hosts.find((/** @type {any} */ h) => h.hostId === hostId)?.health ?? {};
+    return 'egressLan' in health ? health.egressLan : 'absent';
+  };
+  /** `who` turns `hostId`'s switch, signed unless told otherwise. @param {any} who @param {string|undefined} hostId @param {string} [to] @param {Record<string, unknown>} [more] */
+  const turn = (who, hostId, to = 'on', more = {}) =>
+    core.dispatch({
+      verb: 'egresslan', params: { to }, actor: who?.email, requester: who, ...(hostId ? { preferHost: hostId } : {}),
+      id: `lan-${Math.random().toString(36).slice(2, 12)}`, sig: SIG, kid: KID, issuedAt: Date.now(), ...more,
+    });
+  return { core, sent, pushed, lan, turn };
+}
+
+test('whether a machine’s sessions may reach its own network is kept from a box on 33 as true, false or null, and absent from one before', async () => {
+  const { lan } = await lanFleet({ ops: { egressLan: true }, bobs: { egressLan: 'yes' }, old: { egressLan: true } });
+  // Everybody shown the machine is shown its switch: it is a fact about the
+  // machine, like its mode, and names nobody.
+  assert.equal(lan(eli, 'ops'), true);
+  assert.equal(lan(alice, 'ops'), true);
+  // A word that is not a boolean is cannot tell, never off (C-5).
+  assert.equal(lan(bob, 'bobs'), null);
+  // A box on 32 has no such rule: what it said is not believed, and a phone
+  // reads it as nothing to show and nothing to switch.
+  assert.equal(lan(eli, 'old'), 'absent');
+  const { lan: off } = await lanFleet({ ops: { egressLan: null } });
+  assert.equal(off(eli, 'ops'), null);
+  assert.equal(off(eli, 'bobs'), false);
+});
+
+test('the machine’s own network is switched on one named box by whoever runs it, signed, and refused in words otherwise', async () => {
+  const { sent, turn } = await lanFleet();
+  // No box: a switch is one machine's, and nothing is chosen for the person.
+  assert.equal((await turn(eli, undefined)).error?.code, 'bad_params');
+  // A box from before 33 is told to update, and sent nothing.
+  const old = await turn(eli, 'old');
+  assert.equal(old.error?.code, 'host_outdated');
+  assert.match(old.text, /^old runs a release from before its sessions were kept off its own network\. Update fleetwright on it first\.$/);
+  // Alice does not run the fleet's box; bob does not run it either.
+  for (const who of [alice, bob]) {
+    const notTheirs = await turn(who, 'ops');
+    assert.equal(notTheirs.error?.code, 'not_admin', who.email);
+    assert.match(notTheirs.text, /is for whoever runs it/);
+  }
+  // Unsigned, even from the fleet's admin: refused here, before a box refuses it.
+  const unsigned = await turn(eli, 'ops', 'on', { sig: undefined, kid: undefined, issuedAt: undefined });
+  assert.equal(unsigned.error?.code, 'signature_required');
+  assert.match(unsigned.text, /Nothing was changed\.$/);
+  // Neither on nor off: refused as a parameter, as any enum is.
+  assert.equal((await turn(eli, 'ops', 'maybe')).ok, false);
+  assert.deepEqual(sent, [], 'none of those reached a box');
+  // What goes: the fleet's admin on the fleet's box, and bob on the box he runs.
+  assert.equal((await turn(eli, 'ops', 'on')).ok, true);
+  assert.equal((await turn(bob, 'bobs', 'off')).ok, true);
+  assert.deepEqual(sent.map((s) => [s.hostId, s.intent.verb, s.intent.params.to, typeof s.intent.sig]), [['ops', 'egresslan', 'on', 'string'], ['bobs', 'egresslan', 'off', 'string']]);
+});
+
+test('the machine’s own network is never switched under a delegation, by a grant, or through MCP', async () => {
+  const { sent, core, turn } = await lanFleet();
+  // A signature made for another box is taken off on the way, and the
+  // request is refused rather than sent bare or under a grant.
+  const elsewhere = await turn(eli, 'ops', 'on', { signedOver: { id: 'other', actor: eli.email, host: 'bobs', params: {} } });
+  assert.equal(elsewhere.error?.code, 'signature_required');
+  assert.match(elsewhere.text, /is not what was signed for it/);
+  assert.deepEqual(sent, []);
+  const grant = { v: 1, id: 'g'.repeat(20), actor: eli.email, verbs: ['stop', 'egresslan'], hosts: ['*'], match: {}, issuedAt: Date.now(), expires: Date.now() + 60_000 };
+  assert.equal(grantShape(grant), null);
+  assert.equal(core.keepDelegation(eli.email, { grant, sig: SIG, kid: KID }).ok, false);
+  // A box that takes other work unsigned still takes this only signed.
+  assert.equal(takenOnlySigned({ verb: 'egresslan', params: { to: 'on' } }), true);
+  // And no MCP tool asks for it.
+  assert.ok(new Set(APP_ONLY).has('egresslan'));
+});
+
+test('a session refused a site on the machine’s own network is said as that, never in the list’s words, and only from a box on 33', async () => {
+  const { core, pushed } = await lanFleet();
+  core.devices.set('phone', { token: 't', platform: 'ios', actor: 'fleet:eli@example.com' });
+  const says = (/** @type {string} */ hostId, /** @type {any} */ e) => core.onHostMessage(hostId, { kind: 'event', event: 'session.egress-blocked', name: 's1', site: 'nas-secret.example.com', siteKind: 'https', ...e });
+  await says('ops', { siteWhy: 'lan', more: 1 });
+  assert.equal(pushed.length, 1);
+  const { message } = pushed[0];
+  assert.equal(message.body, 'was refused nas-secret.example.com, which is on this machine’s own network, and its sessions may not reach it; and 1 more site');
+  assert.equal(message.clearBody, 'was refused a site on this machine’s own network, which its sessions may not reach');
+  assert.equal(message.data.siteWhy, 'lan');
+  const event = core.recentEvents(null).find((/** @type {any} */ e) => e.event === 'session.egress-blocked');
+  assert.equal(event?.text, 'was refused a site on this machine’s own network, which its sessions may not reach');
+  assert.doesNotMatch(JSON.stringify(core.events), /nas-secret/);
+  // A phone with no push key is told the fact, and not the site nor where it led.
+  const wire = await envelopeFor({}, message);
+  assert.equal(wire.body, message.clearBody);
+  assert.doesNotMatch(JSON.stringify(wire), /nas-secret|siteWhy/);
+  // From a box on 32, which has no such rule, the word is not believed: the list's words.
+  await says('old', { siteWhy: 'lan' });
+  assert.equal(pushed.length, 2);
+  assert.equal(pushed[1].message.body, 'was refused nas-secret.example.com, which is not on the list of sites it may reach');
+  assert.equal('siteWhy' in pushed[1].message.data, false);
 });

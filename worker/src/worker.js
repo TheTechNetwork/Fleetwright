@@ -1525,9 +1525,10 @@ const OPENAPI = JSON.stringify({
                                   "podman",
                                   "egress-subnet",
                                   "removed",
+                                  "lan",
                                   null
                                 ],
-                                "description": "Why it was last refused, in the proxy's words; `removed` for a tunnel closed because its site came off the list. Null for none, or a word this fleet does not word."
+                                "description": "Why it was last refused, in the proxy's words; `removed` for a tunnel closed because its site came off the list; `lan` (protocol 33) for a name that led to the machine's own network, which its sessions may not reach unless its admin turns that on, and a tunnel to one closed when it is turned off. Null for none, or a word this fleet does not word."
                               },
                               "would": {
                                 "type": [
@@ -1573,6 +1574,13 @@ const OPENAPI = JSON.stringify({
                     }
                   }
                 }
+              },
+              "egressLan": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Protocol 33: whether this machine's sessions may reach the machine's own network through their proxy (\"Sessions may reach this network\", `egresslan`): its private ranges, carrier-grade NAT and Tailscale addresses, and IPv6 unique local addresses. `false` is how a machine starts: a name that leads there is refused, as `lan`. Only whoever administers the machine may change it, signed on their phone. `null` is cannot tell, never refused: a machine that could not read its record, or one still running a proxy from before this rule. Absent from a machine older than 33, which never refused that network and cannot be asked to."
               },
               "egressAllowed": {
                 "type": [
@@ -4207,6 +4215,7 @@ const OPENAPI = JSON.stringify({
                       "forgetfleet",
                       "egressallow",
                       "lasting",
+                      "egresslan",
                       "health",
                       "labels",
                       "link",

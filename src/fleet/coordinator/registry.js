@@ -23,7 +23,7 @@ import { PROTOCOL_VERSION, PROTOCOL_MIN } from '../protocol/intents.js';
 import { HOLDER_ID_RE } from '../protocol/holder-join.js';
 import { ENGINE_IDS, API_PROVIDER_IDS, decodeEngines } from '../protocol/engines.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, TREE_PARENT_RE } from '../protocol/spawn.js';
-import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, seenShape, allowedShape } from '../protocol/egress.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, EGRESS_LAN_PROTOCOL, seenShape, allowedShape, lanShape } from '../protocol/egress.js';
 import { believedCreator } from './hosts.js';
 import { KVM_STATES, KVM_WHY } from '../protocol/lasting.js';
 import { LABEL_RE, oneLine } from '../../core/text.js';
@@ -166,6 +166,9 @@ export function poolMachineReason(host) {
  *   protocol 31: the sites allowed from a phone here, for everybody and for
  *   each person, held to allowedShape; null where it cannot be read. Absent
  *   from a box under 31, and never stored (egressFacts).
+ * @property {boolean|null} [egressLan]  protocol 33: whether this machine's
+ *   sessions may reach its own network ("Sessions may reach this network"),
+ *   null where it cannot say. Absent from a box under 33 (egressFacts).
  * @property {import('../protocol/egress.js').SeenReport|null} [egressSeen]
  *   protocol 30: the sites this machine's sessions reached, per person, held
  *   to seenShape; null where it cannot be read. Absent from a box under 30,
@@ -431,6 +434,13 @@ function egressFacts(health) {
   // from a box that speaks 31, held to allowedShape, in memory only.
   if ('egressAllowed' in health) {
     out.egressAllowed = Number(health.protocol) >= EGRESS_ALLOW_PROTOCOL ? allowedShape(health.egressAllowed) : undefined;
+  }
+  // AND WHETHER ITS SESSIONS MAY REACH ITS OWN NETWORK (protocol 33): true,
+  // false, or null for cannot tell, and only from a box that speaks 33. One
+  // from before never refused that network, and a phone that read a switch
+  // from it would show one the box cannot turn.
+  if ('egressLan' in health) {
+    out.egressLan = Number(health.protocol) >= EGRESS_LAN_PROTOCOL ? lanShape(health.egressLan) : undefined;
   }
   return out;
 }
