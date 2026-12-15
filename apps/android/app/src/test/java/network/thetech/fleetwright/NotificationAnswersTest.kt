@@ -1,5 +1,6 @@
 package network.thetech.fleetwright
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -33,6 +34,7 @@ class NotificationAnswersTest {
         answers: String? = "a:1,b:3",
         sentAt: String? = "1700000000000",
     ): Map<String, String> = buildMap {
+        put("hostId", "deb132")
         name?.let { put("name", it) }
         promptId?.let { put("promptId", it) }
         answers?.let { put("answers", it) }
@@ -47,20 +49,20 @@ class NotificationAnswersTest {
         // "don't ask me again" is dropped, which is exactly why the digit
         // travels with the notification instead of living in this app.
         assertEquals(
-            NotificationAnswers.Decision.Answer("cc-brave-otter", 1, "deadbeef"),
-            NotificationAnswers.decide(NotificationAnswers.slotA, payload(), sentAt),
+            NotificationAnswers.Decision.Answer("cc-brave-otter", 1, "deadbeef", "deb132"),
+            NotificationAnswers.decide(NotificationAnswers.slotA, payload(), true, sentAt),
         )
         assertEquals(
-            NotificationAnswers.Decision.Answer("cc-brave-otter", 3, "deadbeef"),
-            NotificationAnswers.decide(NotificationAnswers.slotB, payload(), sentAt),
+            NotificationAnswers.Decision.Answer("cc-brave-otter", 3, "deadbeef", "deb132"),
+            NotificationAnswers.decide(NotificationAnswers.slotB, payload(), true, sentAt),
         )
     }
 
     @Test
     fun `a renumbered dialog moves the digit and not the button`() {
         assertEquals(
-            NotificationAnswers.Decision.Answer("cc-brave-otter", 2, "deadbeef"),
-            NotificationAnswers.decide(NotificationAnswers.slotA, payload(answers = "a:2,b:3"), sentAt),
+            NotificationAnswers.Decision.Answer("cc-brave-otter", 2, "deadbeef", "deb132"),
+            NotificationAnswers.decide(NotificationAnswers.slotA, payload(answers = "a:2,b:3"), true, sentAt),
         )
     }
 
@@ -68,7 +70,7 @@ class NotificationAnswersTest {
     fun `tapping the notification itself still just opens it`() {
         assertEquals(
             NotificationAnswers.Decision.Open("cc-brave-otter"),
-            NotificationAnswers.decide(null, payload(), sentAt),
+            NotificationAnswers.decide(null, payload(), true, sentAt),
         )
     }
 
@@ -78,12 +80,12 @@ class NotificationAnswersTest {
     fun `an answer is offered for exactly as long as it was deliverable`() {
         val onTheEdge = sentAt + NotificationAnswers.windowSeconds * 1000L
         assertEquals(
-            NotificationAnswers.Decision.Answer("cc-brave-otter", 1, "deadbeef"),
-            NotificationAnswers.decide(NotificationAnswers.slotA, payload(), onTheEdge),
+            NotificationAnswers.Decision.Answer("cc-brave-otter", 1, "deadbeef", "deb132"),
+            NotificationAnswers.decide(NotificationAnswers.slotA, payload(), true, onTheEdge),
         )
         assertEquals(
             NotificationAnswers.Decision.Stale("cc-brave-otter"),
-            NotificationAnswers.decide(NotificationAnswers.slotA, payload(), onTheEdge + 1),
+            NotificationAnswers.decide(NotificationAnswers.slotA, payload(), true, onTheEdge + 1),
         )
     }
 
@@ -94,7 +96,7 @@ class NotificationAnswersTest {
         // that types an approval into an unknown question.
         assertEquals(
             NotificationAnswers.Decision.Stale("cc-brave-otter"),
-            NotificationAnswers.decide(NotificationAnswers.slotA, payload(sentAt = null), sentAt),
+            NotificationAnswers.decide(NotificationAnswers.slotA, payload(sentAt = null), true, sentAt),
         )
     }
 
@@ -112,10 +114,91 @@ class NotificationAnswersTest {
             "an option outside one to nine" to payload(answers = "a:42,b:3"),
         )
         for ((what, data) in cases) {
-            val decision = NotificationAnswers.decide(NotificationAnswers.slotA, data, sentAt)
+            val decision = NotificationAnswers.decide(NotificationAnswers.slotA, data, true, sentAt)
             assertTrue("$what produced $decision rather than opening the session",
                 decision is NotificationAnswers.Decision.Open)
         }
+    }
+
+    // --- only what this phone's key opened (G15) -----------------------------
+
+    private fun parity(name: String): JSONObject {
+        val stream = javaClass.classLoader!!.getResourceAsStream("parity/$name.json")
+            ?: error("parity/$name.json is not on the test classpath")
+        return JSONObject(stream.bufferedReader().use { it.readText() })
+    }
+
+    private fun JSONObject.strings(): Map<String, String> =
+        keys().asSequence().associateWith { getString(it) }
+
+    /**
+     * `test/fixtures/parity/push-forgery.json`: a forged push, a genuine
+     * envelope replayed under other words, a genuine one with other fields
+     * beside it, and a phone with no key. Received as Messaging receives
+     * them, opened with the key `push-envelope.json` writes down, and pressed
+     * as AnswerReceiver reads a press. `test/push-forgery-parity.test.js`
+     * holds the file to the coordinator, and `NotificationAnswersTests.swift`
+     * holds iOS to it.
+     */
+    @Test
+    fun `only what this phone's key opened is drawn with buttons and answered`() {
+        val forgery = parity("push-forgery")
+        val recipient = parity("push-envelope").getJSONObject("recipient")
+        val key = PushCrypto.keyPairFromJwk(recipient.getString("d"), recipient.getString("x"), recipient.getString("y"))
+        val pushKey = PushCrypto.b64d(recipient.getString("pushKey"))
+        val action = forgery.getString("action")
+        val now = forgery.getLong("now")
+
+        val cases = forgery.getJSONArray("cases")
+        assertEquals(listOf("forged", "replayed", "genuine", "no key"), (0 until cases.length()).map { cases.getJSONObject(it).getString("name") })
+        for (i in 0 until cases.length()) {
+            val case = cases.getJSONObject(i)
+            val what = case.getString("name")
+            val received = case.getJSONObject("data").strings()
+            var opened = false
+            val data = PushReveal.fields(received) { envelope ->
+                (if (case.getBoolean("keyOnRecord")) PushCrypto.open(key.private, pushKey, envelope) else null)
+                    .also { opened = it != null }
+            }
+            val expected = case.getJSONObject("android")
+            val buttons = NotificationAnswers.buttonsFor(data, opened)
+            val press = NotificationAnswers.decide(action, data.filterKeys { it in AnswerReceiver.KEYS }, opened, now)
+            when (expected.getString("verdict")) {
+                "unverified" -> {
+                    assertNull("$what was drawn with buttons", buttons)
+                    assertTrue("$what was posted without the sentence that says why", NotificationAnswers.askedUnopened(received, opened))
+                    assertTrue("$what produced $press", press is NotificationAnswers.Decision.Unverified)
+                }
+                "answer" -> {
+                    assertEquals(what, NotificationAnswers.Answers("Allow this once", "Do not allow"), buttons)
+                    assertEquals(
+                        what,
+                        NotificationAnswers.Decision.Answer(
+                            expected.getString("name"),
+                            expected.getInt("option"),
+                            expected.getString("promptId"),
+                            expected.getString("hostId"),
+                        ),
+                        press,
+                    )
+                    expected.optJSONObject("drawn")?.let { drawn ->
+                        assertEquals(what, drawn.getString("title"), data["title"])
+                        assertEquals(what, drawn.getString("body"), data["body"])
+                    }
+                }
+                else -> error("$what expects ${expected.getString("verdict")}")
+            }
+        }
+    }
+
+    @Test
+    fun `a press the receiver was not told opened answers nothing`() {
+        // The `opened` extra is set only by the sealed path (Messaging.answerIntent).
+        // A press without it is refused, whatever its fields say.
+        assertEquals(
+            NotificationAnswers.Decision.Unverified("cc-brave-otter"),
+            NotificationAnswers.decide(NotificationAnswers.slotA, payload(), false, sentAt),
+        )
     }
 
     // --- which two words a notification's buttons say ------------------------

@@ -62,10 +62,49 @@ object NotificationAnswers {
         return titles[kind]
     }
 
+    /**
+     * What a notification that asked for answers posts, and what a press
+     * that could not be answered says. iOS says the same
+     * (`test/push-in-apps.test.js`).
+     */
+    const val unverifiedWords =
+        "This notification could not be checked as your fleet's, so nothing was answered. Open the app to answer."
+
+    /**
+     * The two words a received notification's buttons say, or null for none.
+     *
+     * ONLY FOR ONE THAT OPENED UNDER THIS PHONE'S KEY (docs/security.md, G15).
+     * The coordinator is the only holder of this phone's public push key, so
+     * a seal that opens came from this phone's fleet, and nothing in the
+     * clear can say that: a message with no `e` is one anybody on the way
+     * could have written, prompt id and digits included. The words drawn are
+     * then the envelope's own, and so is everything a button acts on
+     * ([PushReveal.fields]).
+     */
+    fun buttonsFor(data: Map<String, String>, opened: Boolean): Answers? =
+        if (opened) titlesFor(data["category"]) else null
+
+    /**
+     * Whether a received notification asked for answer buttons it does not
+     * get: an answer category on one with no seal, or one whose seal did not
+     * open. It is posted without them, saying why ([unverifiedWords]).
+     */
+    fun askedUnopened(outer: Map<String, String>, opened: Boolean): Boolean =
+        !opened && titlesFor(outer["category"]) != null
+
     /** What a tap means, once the clock has been consulted. */
     sealed interface Decision {
-        /** Send it: the question is still young enough to be the one on screen. */
-        data class Answer(val name: String, val option: Int, val promptId: String) : Decision
+        /**
+         * Send it: the question is still young enough to be the one on
+         * screen. [hostId] is the box the answer is signed for.
+         */
+        data class Answer(val name: String, val option: Int, val promptId: String, val hostId: String?) : Decision
+
+        /**
+         * A button on a notification this phone did not open under its own
+         * key. Nothing is sent; the person is told, and the app opens.
+         */
+        data class Unverified(val name: String?) : Decision
 
         /**
          * A button was tapped on a notification too old to answer. Open the
@@ -78,7 +117,9 @@ object NotificationAnswers {
     }
 
     /**
-     * Read a tap.
+     * Read a tap. [opened] is whether the notification opened under this
+     * phone's key, which only the sealed path sets; [data] is then the
+     * envelope's own fields.
      *
      * `sentAt` HAS BEEN IN EVERY ENVELOPE SINCE #351 AND NOTHING HAS EVER READ
      * IT. That was harmless while a tap only navigated: the session list is
@@ -97,11 +138,16 @@ object NotificationAnswers {
     fun decide(
         action: String?,
         data: Map<String, String>,
+        opened: Boolean,
         nowMillis: Long = System.currentTimeMillis(),
     ): Decision {
         val name = data["name"]?.takeIf { it.isNotBlank() }
 
         if (action != slotA && action != slotB) return Decision.Open(name)
+        // ONLY WHAT OPENED UNDER THIS PHONE'S KEY. [buttonsFor] already draws
+        // no buttons on anything else; this is the receiver's own refusal, on
+        // the `opened` extra only the sealed path sets (Messaging.answerIntent).
+        if (!opened) return Decision.Unverified(name)
 
         val promptId = data["promptId"]?.takeIf { it.isNotBlank() }
         val option = optionFor(action, data["answers"])
@@ -113,7 +159,7 @@ object NotificationAnswers {
 
         val sentAt = data["sentAt"]?.toLongOrNull()?.takeIf { it > 0 }
         if (sentAt == null || nowMillis - sentAt > windowSeconds * 1000L) return Decision.Stale(name)
-        return Decision.Answer(name, option, promptId)
+        return Decision.Answer(name, option, promptId, data["hostId"]?.takeIf { it.isNotBlank() })
     }
 
     /**
