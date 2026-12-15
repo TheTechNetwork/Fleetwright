@@ -1052,6 +1052,79 @@ test('an FCM push carries a ttl, a collapse key, and when it was sent', async ()
   assert.equal(bodies[1].android.collapse_key, undefined);
 });
 
+// --- a phone with no key -----------------------------------------------------
+//
+// What a keyless phone is sent crosses Apple or Google, and a relay when there
+// is one, in the clear, and an admin's phone is sent every session's. Its
+// prompt id and digits were what a forged push to a phone WITH a key needed
+// (docs/security.md, G15), so they are sealed or not sent, and the answer
+// category with them: a keyless phone gets a notification that opens the app.
+
+/** A session asking, as #notify sends it, and a phone's public push key. */
+const ASKING = {
+  title: 'cc-brave-otter on deb132',
+  body: 'Do you want to run npm install?',
+  category: 'fleet.prompt.permission',
+  data: { event: 'session.awaiting-input', name: 'cc-brave-otter', hostId: 'deb132', url: '', promptId: 'p-01J8', promptKind: 'permission', answers: 'a:1,b:3' },
+};
+const PUSH_KEY = JSON.parse(readFileSync(new URL('./fixtures/parity/push-envelope.json', import.meta.url), 'utf8')).recipient.pushKey;
+const ANSWERING = /promptId|promptKind|answers|p-01J8|a:1,b:3/;
+
+test('by APNs, a phone with no push key is sent the question with no buttons and nothing a button acts on', async () => {
+  /** @type {Record<string, any>} */
+  const calls = {};
+  const pusher = apnsPusher(
+    { keyId: 'K', teamId: 'T', bundleId: 'network.thetech.fleetwright', privateKey: (await apnsKey()).pem },
+    {
+      logger: { info() {}, warn() {} },
+      now: () => 1_700_000_000_000,
+      deliver: async (token, payload) => { calls[token] = JSON.parse(payload); return { status: 200, body: '' }; },
+    },
+  );
+  await pusher.send([{ token: 'keyless', platform: 'ios' }, { token: 'keyed', platform: 'ios', pushKey: PUSH_KEY }], ASKING);
+
+  const keyless = calls.keyless;
+  assert.equal(keyless.aps.category, undefined, 'iOS draws the answer buttons on a phone that has nothing to answer with');
+  assert.doesNotMatch(JSON.stringify(keyless), ANSWERING, 'a prompt id or the digits went out unsealed');
+  // Still the notification: what is asked, where, and a tap that opens it.
+  assert.deepEqual(keyless.aps.alert, { title: ASKING.title, body: ASKING.body });
+  assert.equal(keyless.name, 'cc-brave-otter');
+  assert.equal(keyless.hostId, 'deb132');
+
+  // A phone with a key still gets its buttons, with everything they act on sealed.
+  const keyed = calls.keyed;
+  assert.equal(keyed.aps.category, 'fleet.prompt.permission');
+  assert.equal(keyed.aps['mutable-content'], 1);
+  assert.deepEqual(Object.keys(keyed).sort(), ['aps', 'e']);
+});
+
+test('by FCM, a phone with no push key is sent the question for the tray to draw, with nothing a button acts on', async () => {
+  /** @type {any[]} */
+  const bodies = [];
+  const pusher = fcmPusher(await realServiceAccount(), {
+    logger: { info() {}, warn() {} },
+    now: () => 1_700_000_000_000,
+    fetchImpl: async (/** @type {string} */ url, /** @type {any} */ init) => {
+      if (String(url).includes('oauth2')) return new Response(JSON.stringify({ access_token: 't', expires_in: 3600 }), { status: 200 });
+      bodies.push(JSON.parse(init.body).message);
+      return new Response('{}', { status: 200 });
+    },
+  });
+  await pusher.send([{ platform: 'android', token: 'k'.repeat(40) }, { platform: 'android', token: 'p'.repeat(40), pushKey: PUSH_KEY }], ASKING);
+  const [keyless, keyed] = bodies;
+
+  assert.doesNotMatch(JSON.stringify(keyless), ANSWERING, 'a prompt id or the digits went out unsealed');
+  assert.equal(keyless.data.category, undefined, 'Android draws the answer buttons on a phone that has nothing to answer with');
+  assert.equal(keyless.apns.payload.aps.category, undefined, 'and iOS does, through the bridge');
+  // The tray draws it, and a tap opens the app on the session.
+  assert.deepEqual(keyless.notification, { title: ASKING.title, body: ASKING.body });
+  assert.equal(keyless.data.name, 'cc-brave-otter');
+
+  assert.equal(keyed.notification, undefined);
+  assert.deepEqual(Object.keys(keyed.data).sort(), ['category', 'e']);
+  assert.equal(keyed.apns.payload.aps.category, 'fleet.prompt.permission');
+});
+
 // --- back at its prompt --------------------------------------------------------
 //
 // The host says `session.ready` on every return to the CLI's own prompt. The

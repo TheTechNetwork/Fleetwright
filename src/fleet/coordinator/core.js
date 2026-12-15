@@ -34,6 +34,7 @@ import { SEAL_KEY_RE } from '../seal.js';
 import { fromB64Url } from '../crypto.js';
 import { PendingAuthorizations, authorizeUrl, relayAuthorizeUrl, exchangeCode, cloudflareAuthorizeUrl, exchangeCloudflareCode, connectedText, arrivedState, deviceReturnUrl, signerReturnUrl, handBack, normaliseOrigin } from './oauth.js';
 import { checkPublicKey, openWith } from '../push-crypto.js';
+import { PROMPT_CATEGORY } from '../push.js';
 import { Authorizations } from '../../mcp/oauth.js';
 import { buildConfigFrame } from '../protocol/config-frame.js';
 import { HEARTBEAT_PONG } from '../protocol/heartbeat.js';
@@ -2462,6 +2463,12 @@ export class CoordinatorCore {
           // at 4 KB, and it is also a lie an app would have to test for: a key
           // that is present and empty reads as "answerable, badly" rather than
           // "not that kind of notification".
+          //
+          // AND ONLY UNDER A SEAL. One message goes to every device here, and
+          // a device with no push key is sent it with these three and the
+          // answer category taken off (envelopeFor, clearCategory in push.js):
+          // read on the way to one phone, they were what a forged push to
+          // another needed (docs/security.md, G15).
           ...(prompt ? { promptId: prompt.id, promptKind: prompt.kind, answers: prompt.answers } : {}),
           // What the caller knows and the event does not carry: a host's
           // reasonCode on host.degraded (#onHostState). Nothing, for the rest.
@@ -12544,12 +12551,9 @@ const NOTIFIABLE = new Set([
   'session.engine',
 ]);
 
-/**
- * The prefix both apps register their answer categories under. The kind is
- * appended, because the words on the buttons differ by kind and a category is
- * where iOS keeps them.
- */
-export const PROMPT_CATEGORY = 'fleet.prompt';
+// The prefix both apps register their answer categories under, declared in
+// push.js beside the rule that keeps it off a phone with no key.
+export { PROMPT_CATEGORY };
 
 /**
  * The titles of a job's notifications, by state. The phones draw the same
@@ -12940,10 +12944,11 @@ export function promptForPush(prompt) {
   // seven bytes against a JSON array's twenty-five, on a payload capped at 4 KB
   // that is mostly ciphertext once a device registers a key.
   //
-  // THE CATEGORY IS NOT IN THE ENVELOPE, and cannot be. iOS reads it to decide
-  // which buttons to draw, which happens before the app is consulted and
-  // therefore before anything could be decrypted — so on a device that has
-  // registered a push key this is the one field Apple or Google can read.
+  // THE CATEGORY IS IN THE CLEAR AS WELL AS IN THE ENVELOPE. iOS reads it to
+  // decide which buttons to draw, which happens before the app is consulted
+  // and therefore before anything could be decrypted — so on a device that
+  // has registered a push key this is the one field Apple or Google can read.
+  // A device with none is not sent it at all (clearCategory in push.js).
   //
   // It names the KIND of question and never the question: "a session on this
   // fleet is at a permission prompt". That is strictly less than the same

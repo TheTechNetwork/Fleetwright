@@ -176,8 +176,8 @@ test('the category is sealed beside the words, and stays in the clear for an old
   const told = await envelopeFor({ pushKey: alice.pushKey }, { title: 'deb132', body: 'offline', data: { event: 'host.offline', hostId: 'deb132' } });
   assert.equal((await openWith(alice.privateKey, alice.pushKey, told.data.e)).data.category, '');
 
-  // A phone with no key opens nothing, and gets the category where it always
-  // did: beside the notification, from the sender (push.test.js).
+  // A phone with no key opens nothing, so nothing goes inside: and since
+  // G15 it is sent no answer category beside it either (push.test.js).
   assert.equal('category' in (await envelopeFor({}, asking)).data, false);
 });
 
