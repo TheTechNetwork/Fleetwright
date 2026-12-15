@@ -45,6 +45,7 @@
 
 import { randomHex, hashSecret, constantTimeEqual } from './runner-tickets.js';
 import { runAsRefusal, canInstall, RUN_AS_PATTERN } from './enrollment.js';
+import { madeOnShape } from '../protocol/lasting.js';
 
 export const JOIN_TOKEN_PREFIX = 'fwj';
 /** The whole shape: `fwj_<12 hex id>_<48 hex secret>`. The phones copy this. */
@@ -93,7 +94,11 @@ export const JOIN_TTL_BAD = `A join token lasts a whole number of hours, from 1 
  * @property {string|null} runAs  the account the line installs the box as
  * @property {number} mintedAt
  * @property {number} expiresAt
+ * @property {{ kind: 'proxmox'|'xo', address: string }} [madeOn]  a LASTING MACHINE's
+ *   (protocol 32, core.js #lasting): the hypervisor the fleet made it on,
+ *   carried to the host it admits (hosts.js enrol) and never from the machine
  */
+
 
 /**
  * @typedef {{ id: string, secretHash: string, hostId: string, actor: string|null, spentAt: number, expiresAt: number,
@@ -154,10 +159,10 @@ export class JoinTokens {
    * a join token may be the one baked into tonight's image, and dropping it
    * would fail a machine at first boot with nobody there to read why.
    *
-   * @param {{ hostId: string, actor?: string|null, hours: number, runAs?: string|null }} spec
+   * @param {{ hostId: string, actor?: string|null, hours: number, runAs?: string|null, madeOn?: { kind: 'proxmox'|'xo', address: string }|null }} spec
    * @returns {Promise<{ ok: true, id: string, token: string, hostId: string, runAs: string|null, expiresAt: number } | { ok: false, status: 507, code: string, text: string }>}
    */
-  async mint({ hostId, actor = null, hours, runAs = null }) {
+  async mint({ hostId, actor = null, hours, runAs = null, madeOn = null }) {
     this.#sweep();
     const who = actor ?? null;
     const mine = [...this.tokens.values()].filter((t) => t.actor === who).length;
@@ -168,8 +173,9 @@ export class JoinTokens {
     while (this.tokens.has(id) || this.spent.has(id));
     const secret = randomHex(SECRET_BYTES);
     const ttl = Math.min(Math.max(1, Math.trunc(hours)) * HOUR_MS, MAX_TTL_MS);
+    const on = madeOnShape(madeOn);
     /** @type {JoinToken} */
-    const entry = { id, secretHash: await hashSecret(secret), hostId, actor: who, runAs, mintedAt: this.now(), expiresAt: this.now() + ttl };
+    const entry = { id, secretHash: await hashSecret(secret), hostId, actor: who, runAs, mintedAt: this.now(), expiresAt: this.now() + ttl, ...(on ? { madeOn: on } : {}) };
     this.tokens.set(id, entry);
     return { ok: true, id, token: `${JOIN_TOKEN_PREFIX}_${id}_${secret}`, hostId, runAs, expiresAt: entry.expiresAt };
   }
@@ -288,7 +294,8 @@ export class JoinTokens {
         this.spent.set(id, { id, secretHash, hostId, actor, spentAt, expiresAt });
       } else {
         const { id, secretHash, hostId, actor = null, runAs = null, mintedAt, expiresAt } = t;
-        this.tokens.set(id, { id, secretHash, hostId, actor, runAs, mintedAt, expiresAt });
+        const on = madeOnShape(t.madeOn);
+        this.tokens.set(id, { id, secretHash, hostId, actor, runAs, mintedAt, expiresAt, ...(on ? { madeOn: on } : {}) });
       }
     }
   }

@@ -53,6 +53,10 @@ const ALLOWED = new Map([
   // test/fixtures/parity/reassurance.json holds both phones to it.
   ['The fleet has not yet said which machines report, so this cannot say whether anything is running.', 'Reassurance.basis'],
   ['The coordinator has no health from any machine, so this cannot say whether anything is running.', 'Reassurance.basis'],
+  // A NAME IT MAY NOT TAKE, quoted: `holder-` here is the literal prefix a
+  // pool's own machine is named with (protocol/lasting.js LASTING_NAME_RE),
+  // which a person typing a name has to be told, not the word for managing.
+  ['Lowercase letters, digits and dashes, up to 31, not starting or ending with a dash, and not starting holder-, vm- or gha-.', 'LastingWords.nameBad'],
 ]);
 
 /**

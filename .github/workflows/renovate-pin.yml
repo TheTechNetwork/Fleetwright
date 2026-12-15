@@ -138,7 +138,7 @@ jobs:
       # neighbours in src/; the same install CI's test job does.
       - run: npm install --no-audit --no-fund
 
-      # ALL SIX, EVERY TIME. One pull request moves one name, and the
+      # ALL SEVEN, EVERY TIME. One pull request moves one name, and the
       # scripts whose name has not moved say "already pinned" and touch
       # nothing, so there is nothing to decide here about which to run. Each
       # runs to its own end: a refusal (a build inside its soak, a guest agent
@@ -154,7 +154,7 @@ jobs:
         run: |
           set -u
           failed=0
-          for script in pin-images pin-edge-image pin-guest-agent pin-xo-installer pin-homebrew-install pin-gradle-wrapper; do
+          for script in pin-images pin-edge-image pin-guest-agent pin-xo-installer pin-homebrew-install pin-node-pkg pin-gradle-wrapper; do
             echo "::group::node scripts/$script.mjs"
             node "scripts/$script.mjs" || failed=1
             echo "::endgroup::"
@@ -179,9 +179,10 @@ jobs:
       # request red with the script still on the build before.
       #
       # AND install/install.sh, where pin-homebrew-install writes the digest
-      # of Homebrew's installer beside the commit Renovate moved, and the
-      # Gradle wrapper's properties, where pin-gradle-wrapper writes the
-      # distribution's checksum beside its address.
+      # of Homebrew's installer beside the commit Renovate moved and
+      # pin-node-pkg the digest of Node's macOS package beside its version,
+      # and the Gradle wrapper's properties, where pin-gradle-wrapper writes
+      # the distribution's checksum beside its address.
       #
       # A push that is refused is a branch Renovate moved while this ran; the
       # push that moved it has already started this again on the new commit.

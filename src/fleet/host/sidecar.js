@@ -146,6 +146,9 @@ const PLATFORM_FIELDS = Object.freeze({
   sandbox: ['available', 'unavailable'],
   systemUpgrades: ['available', 'unavailable'],
   reboot: ['available', 'unavailable'],
+  // Whether it can run microVMs, as the hub measured (src/core/kvm.js, v32).
+  kvm: ['available', 'unavailable'],
+  kvmWhy: ['platform', 'no_cpu', 'no_module', 'no_access', 'no_vm'],
 });
 
 /**
@@ -408,6 +411,8 @@ const CAPABILITY_VERBS = new Set([
   'boxengines',
   // What a phone allowed (v31): `egressAllowed` in the next frame.
   'egressallow',
+  // A lasting machine made or removed (v32): `xo[].lasting` in the next frame.
+  'lasting',
 ]);
 
 /**
@@ -1593,6 +1598,69 @@ export class Sidecar {
   }
 
   /**
+   * A LASTING MACHINE (protocol 32, docs/hypervisors.md "A lasting machine"),
+   * made on or removed from one of the asker's own pools or clusters.
+   *
+   * SIGNED BY THE PERSON ASKING, FOR THIS REQUEST, OR NOT AT ALL, whatever
+   * this box's mode: it spends that person's hypervisor until it is removed,
+   * or removes a machine with its disk, which is what a coordinator that lied
+   * or an agent that reached an MCP client would ask for. A delegation does
+   * not carry it (no grant may name it, NEVER_DELEGATED_VERBS), and a box
+   * that cannot check a signature now cannot tell, which refuses. The pools
+   * then act only for the signer, on a pool or cluster whose token is theirs.
+   *
+   * @param {import('../protocol/intents.js').Intent} intent
+   * @param {string|null} verdict
+   */
+  async #lasting(intent, verdict) {
+    const p = intent.params || {};
+    const remove = p.op === 'remove';
+    const nothing = remove ? 'Nothing was removed.' : 'Nothing was made.';
+    if (verdict !== 'signed') {
+      this.log.warn(`sidecar: refused lasting ${intent.id} from ${intent.actor ?? 'nobody'}: ${verdict ?? 'no signature check'}`);
+      return {
+        ok: false,
+        error: { code: 'signature_required' },
+        text: verdict === 'delegated'
+          ? `${this.hostId} makes or removes a lasting machine only with the signature of the person asking, made on their phone for this request, and a delegation does not carry it. ${nothing}`
+          : verdict === null || verdict === 'no-directory'
+            ? `${this.hostId} cannot check anybody’s signature right now, and makes or removes a lasting machine only signed by the person asking. ${nothing}`
+            : `${this.hostId} makes or removes a lasting machine only signed by the person asking, on their phone, for this request, and this one was not (${verdict}). ${nothing}`,
+      };
+    }
+    if (!this.pools) return { ok: false, notHere: true, text: `This box asks no vault, so it holds no hypervisor. ${nothing}` };
+    const owner = intent.actor ? String(intent.actor).toLowerCase() : '';
+    if (!owner) return { ok: false, text: `A lasting machine is made for a signed-in person. ${nothing}` };
+    const name = String(p.name || '');
+    if (remove) {
+      const r = await this.pools.removeLasting({ owner, name });
+      if (r.ok) setImmediate(() => void this.#pushHealth());
+      return r;
+    }
+    const origin = this.transport?.origin ? new URL(this.transport.origin).origin : '';
+    const ask = {
+      owner,
+      name,
+      template: String(p.template || ''),
+      token: String(p.token || ''),
+      cpus: p.cpus == null ? null : Number(p.cpus),
+      memory: p.memory == null ? null : Number(p.memory),
+      disk: p.disk == null ? null : Number(p.disk),
+      network: p.network ? String(p.network) : null,
+      coordinatorUrl: origin,
+    };
+    /** @type {{ ok: boolean, text: string, notHere?: boolean, unreachable?: boolean }} */
+    let r = await this.pools.makeLasting(ask);
+    // NOT SEEN YET is not "not there": look, then ask once more (#makeVm).
+    if (!r.ok && r.notHere) {
+      await this.pools.refresh();
+      r = await this.pools.makeLasting(ask);
+    }
+    if (r.ok) setImmediate(() => void this.pools?.refresh().then(() => this.#pushHealth()).catch(() => {}));
+    return r;
+  }
+
+  /**
    * The refusal for a box-wide verb this box's pins do not allow, or null.
    *
    * A restore of the asker's own binned session goes through on their
@@ -2372,6 +2440,10 @@ export class Sidecar {
         const refused = this.#egressAllow(intent, verdict);
         if (refused) return reply(refused);
       }
+      // A LASTING MACHINE (v32), made or removed ONLY AS ITS PERSON SIGNED
+      // IT, whatever this box's mode (#lastingSigned), and never a command
+      // line: the pools are this process's.
+      if (intent.verb === 'lasting') return reply(await this.#lasting(intent, verdict));
       if (isBoxWide(intent)) {
         const refused = await this.#boxWide(intent, verdict);
         if (refused) return reply(refused);

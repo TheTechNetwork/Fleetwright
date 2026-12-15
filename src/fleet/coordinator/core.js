@@ -56,6 +56,7 @@ import { TASK_ID_RE, TASK_STATES, MAX_RESULT, lockTask, startFor, wordsFor, comp
 import { ENGINES, API_PROVIDERS, SIGNIN_ENGINES, SIGNIN_OUTCOMES, DEFAULT_ENGINE, providerOf, anyPaid, cleanTurn, decodeEngines, encodeEngines, enginesOn, enginesWords, isPlainDefault, turnWords } from '../protocol/engines.js';
 import { personOwner } from './owner-tag.js';
 import { EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, allowSite } from '../protocol/egress.js';
+import { LASTING_PROTOCOL, LASTING_TOKEN_HOURS, lastingMachineShape, nestedOf } from '../protocol/lasting.js';
 import { runnersCheck } from '../../core/linked-repo-check.js';
 import { VmStandby, MAX_READY, PENDING_MS } from './vm-standby.js';
 import { RUNNER_WORKFLOWS, DEFAULT_MINUTES as DEFAULT_RUNNER_MINUTES } from '../../core/runners.js';
@@ -405,6 +406,8 @@ export const EDGE_REPORT = Object.freeze({
  *   images: number, machines: number,
  *   holder: { name: string, running: boolean }|false|null,
  *   edge: { running: boolean, blocks: boolean, pair: boolean }|false|null,
+ *   lasting?: Array<Record<string, any>>|null, lastingBy?: string|null, lastingWhy?: string|null,
+ *   nested?: { state: string|null, why: string|null, node: string|null, vendor: string|null }|null, diskResize?: boolean|null,
  * }} HypervisorRow
  */
 
@@ -3829,7 +3832,7 @@ export class CoordinatorCore {
       this.joinTokens.unspend(token.id);
       return { status: 409, body: { ok: false, error: { code: 'name_taken' }, text: `${token.hostId} joined the fleet another way since this token was made, so it is spent. Make another for a new name.` } };
     }
-    const result = await this.hostIds.enrol({ hostId: token.hostId, publicJwk: key, enrolledBy: token.actor, owner: null, ephemeral: false });
+    const result = await this.hostIds.enrol({ hostId: token.hostId, publicJwk: key, enrolledBy: token.actor, owner: null, ephemeral: false, madeOn: token.madeOn ?? null });
     if (!result.ok || !result.host) {
       // NOTHING WAS ADMITTED, so presenting it again is not a copy. It is
       // still spent: the fleet's room is what failed, and "make another"
@@ -4904,9 +4907,18 @@ export class CoordinatorCore {
     // refuses it unsigned whatever its mode. A signature that does not hold
     // for this box (changed on the way, or made for another box or fleet)
     // was taken off above, so the box would only refuse it; said here.
-    if (intent.verb === 'egressallow' && !intent.sig && !untold) {
+    if ((intent.verb === 'egressallow' || intent.verb === 'lasting') && !intent.sig && !untold) {
       const hostId = String(host?.hostId ?? '');
       this.log.warn(`coordinator: ${built.verb} ${built.id} not sent to ${hostId || 'a box'}: it is taken only as its person signed it, and it ${signed ? 'is not what was signed' : 'was not signed'}`);
+      // A LASTING MACHINE (v32) likewise: made or removed only as the person
+      // whose hypervisor it is signed it, on their phone, for this request.
+      if (intent.verb === 'lasting') {
+        return Promise.resolve({
+          ok: false,
+          error: { code: 'signature_required' },
+          text: `${hostId || 'The machine'} makes and removes a lasting machine only as you signed it, and this request ${signed ? 'is not what was signed for it' : 'was not signed'}. Ask again from the hypervisor\u2019s page in the Fleetwright app. Nothing was ${intent.params?.op === 'remove' ? 'removed' : 'made'}.`,
+        });
+      }
       return Promise.resolve({
         ok: false,
         error: { code: 'signature_required' },
@@ -5457,6 +5469,9 @@ export class CoordinatorCore {
       return { ok: false, error: { code: 'bad_params' }, text: SPAWN_NEEDS_GRANT };
     }
     if (spec.verb === 'provision' && (shaped.params.platform === 'vm' || shaped.params.platform === 'lab')) return this.#provisionVm(spec, shaped.params);
+    // A LASTING MACHINE (v32): on the one box the phone signed for, by the
+    // person whose hypervisor it is, with a join token minted here.
+    if (spec.verb === 'lasting') return this.#lasting(spec, shaped.params);
     if (spec.verb === 'vmctl') return this.#vmctl(spec, shaped.params);
     // ENDING A RUNNER (v23): which run it is, read from its enrolment and
     // never from the caller, and only for the person whose runner it is.
@@ -10752,6 +10767,9 @@ export class CoordinatorCore {
         takesSessions: takesSessions(h, requester, this.registry.hosts.get(h.hostId)),
         administers: administers(this.registry.hosts.get(h.hostId), requester),
         ...(runsNoSessions(h.hostId) ? { holder: true, ...holdsFor(this.registry.hosts.get(h.hostId), requester) } : {}),
+        // A LASTING MACHINE (v32): where it was made, for its page's
+        // "Lasting machine" fact and its Remove (lastingOn).
+        ...lastingOn(this.hostIds.get(h.hostId), requester),
       })),
       devices: this.devices.size,
       events: visibleEvents(this.events.slice(-20), requester),
@@ -11119,12 +11137,12 @@ export class CoordinatorCore {
    * holding their pools' tokens reported (health `xo`, src/fleet/host/xo-pools.js).
    *
    * @param {{ email?: string|null, admin?: boolean }|null} requester
-   * @returns {Array<{ template: string, name: string, pool: string|null, poolName: string|null, address: string, kind: 'xo'|'proxmox'|'sandbox', provider: string|null, own: boolean, hosts: string[], networks: Array<{ id: string, name: string }>, groups: Array<{ id: string, name: string }>, labs: LabOffer[] }>}
+   * @returns {Array<{ template: string, name: string, pool: string|null, poolName: string|null, address: string, kind: 'xo'|'proxmox'|'sandbox', provider: string|null, own: boolean, hosts: string[], networks: Array<{ id: string, name: string }>, groups: Array<{ id: string, name: string }>, labs: LabOffer[], nested?: string|null, nestedWhy?: string|null, nestedNode?: string|null, disk?: number|null }>}
    */
   vmImagesFor(requester) {
     const email = String(requester?.email || '').toLowerCase();
     if (!email) return [];
-    /** @type {Map<string, { template: string, name: string, pool: string|null, poolName: string|null, address: string, kind: 'xo'|'proxmox'|'sandbox', provider: string|null, own: boolean, hosts: string[], networks: Array<{ id: string, name: string }>, groups: Array<{ id: string, name: string }>, labs: LabOffer[] }>} */
+    /** @type {Map<string, { template: string, name: string, pool: string|null, poolName: string|null, address: string, kind: 'xo'|'proxmox'|'sandbox', provider: string|null, own: boolean, hosts: string[], networks: Array<{ id: string, name: string }>, groups: Array<{ id: string, name: string }>, labs: LabOffer[], nested?: string|null, nestedWhy?: string|null, nestedNode?: string|null, disk?: number|null }>} */
     const found = new Map();
     for (const h of this.#vmHolders(email, null)) {
       for (const entry of h.entries) {
@@ -11132,6 +11150,12 @@ export class CoordinatorCore {
           const have = found.get(image.id);
           if (have) {
             if (!have.hosts.includes(h.host.hostId)) have.hosts.push(h.host.hostId);
+            // NESTED FROM WHICHEVER BOX COULD TELL: one from before v32 says
+            // nothing, which is not "no".
+            const told = /** @type {any} */ (image);
+            const kept = /** @type {any} */ (have);
+            if (kept.nested === null && told.nested) Object.assign(kept, { nested: told.nested, nestedWhy: told.nestedWhy, nestedNode: told.nestedNode });
+            if (kept.disk === null && told.disk) kept.disk = told.disk;
             // A LAB ANOTHER BOX SAW counts too: one box may predate labs, or
             // have looked more recently. Taken by either is taken.
             for (const l of this.#labsOf(entry, image.pool)) {
@@ -11163,6 +11187,13 @@ export class CoordinatorCore {
             // one is free now. A box from before labs reports none, and its
             // lab networks are not offered as ordinary ones either.
             labs: this.#labsOf(entry, image.pool),
+            // WHETHER A LASTING MACHINE CAN BE MADE FROM IT (v32): its
+            // machines can have nested virtualization (`yes`), cannot
+            // (`no`, and why), or nobody could tell (null). And its disk.
+            nested: /** @type {any} */ (image).nested ?? null,
+            nestedWhy: /** @type {any} */ (image).nestedWhy ?? null,
+            nestedNode: /** @type {any} */ (image).nestedNode ?? null,
+            disk: /** @type {any} */ (image).disk ?? null,
           });
         }
       }
@@ -11189,7 +11220,8 @@ export class CoordinatorCore {
     const email = String(requester?.email || '').toLowerCase();
     if (!email) return [];
     const text = (/** @type {any} */ v, /** @type {number} */ n) => (typeof v === 'string' && v ? v.slice(0, n) : null);
-    /** @type {Map<string, HypervisorRow & { imageIds: Set<string>, machineNames: Set<string> }>} */
+    /** @typedef {{ hostId: string, holder: boolean, images: any[], diskResize: boolean|null }} LastingAsk */
+    /** @type {Map<string, HypervisorRow & { imageIds: Set<string>, machineNames: Set<string>, lastingSeen: Map<string, any>|null, reached: boolean, asks: LastingAsk[] }>} */
     const found = new Map();
     for (const host of this.registry.reachable()) {
       if (host.ephemeral || !Array.isArray(host.health?.xo)) continue;
@@ -11201,13 +11233,31 @@ export class CoordinatorCore {
         const key = `${kind} ${address}`;
         let row = found.get(key);
         if (!row) {
-          row = { address, kind, provider: placeProvider(e), own: placeOwn(e), boxes: [], pools: [], version: null, supported: null, fenced: null, images: 0, machines: 0, holder: null, edge: null, imageIds: new Set(), machineNames: new Set() };
+          row = {
+            address, kind, provider: placeProvider(e), own: placeOwn(e), boxes: [], pools: [], version: null, supported: null, fenced: null, images: 0, machines: 0, holder: null, edge: null,
+            lasting: null, lastingBy: null, lastingWhy: null, nested: null, diskResize: null,
+            imageIds: new Set(), machineNames: new Set(), lastingSeen: null, reached: false, asks: [],
+          };
           found.set(key, row);
         }
         // WHY NOT, where a box said: one that could not reach the place, or a
         // box of the person's own that has no image to offer yet (it is
         // building one, or the build failed), which it can be while reached.
         row.boxes.push({ hostId: host.hostId, reachable: typeof e.reachable === 'boolean' ? e.reachable : null, problem: e.reachable === false || placeOwn(e) ? text(e.problem, 200) : null });
+        // A LASTING MACHINE (v32): the ones each box saw, from a box that
+        // speaks 32 only, and which boxes could be asked to make one.
+        const lastingBox = Number(host.health?.protocol) >= LASTING_PROTOCOL;
+        if (e.reachable === true) row.reached = true;
+        if (lastingBox && Array.isArray(e.lasting)) {
+          row.lastingSeen ??= new Map();
+          for (const m of e.lasting.slice(0, 64)) {
+            const shaped = lastingMachineShape(m);
+            if (shaped && !row.lastingSeen.has(shaped.name)) row.lastingSeen.set(shaped.name, shaped);
+          }
+        }
+        if (lastingBox && e.reachable === true) {
+          row.asks.push({ hostId: host.hostId, holder: e.holder === true, images: Array.isArray(e.images) ? e.images.filter((/** @type {any} */ i) => XO_UUID_RE.test(String(i?.id))) : [], diskResize: typeof e.diskResize === 'boolean' ? e.diskResize : null });
+        }
         for (const p of Array.isArray(e.pools) ? e.pools.slice(0, 32) : []) {
           const name = text(p?.name ?? p?.name_label, 80);
           if (name && !row.pools.includes(name)) row.pools.push(name);
@@ -11245,13 +11295,63 @@ export class CoordinatorCore {
       }
     }
     return [...found.values()]
-      .map(({ imageIds, machineNames, ...row }) => ({
+      .map(({ imageIds, machineNames, lastingSeen, reached, asks, ...row }) => ({
         ...row,
         boxes: row.boxes.sort((a, b) => a.hostId.localeCompare(b.hostId)),
         images: imageIds.size,
         machines: machineNames.size,
+        ...this.#lastingRow(email, row, lastingSeen, reached, asks),
       }))
       .sort((a, b) => a.kind.localeCompare(b.kind) || a.address.localeCompare(b.address));
+  }
+
+  /**
+   * A HYPERVISOR'S LASTING MACHINES (v32), for its page: the ones the boxes
+   * saw, each with whether it has joined; which box a phone signs a new one
+   * for (`lastingBy`); and why none can be made (`lastingWhy`), which is
+   * what the page says in place of the button (C-2).
+   *
+   *  - `lasting` is null when no box that speaks 32 said, which is cannot
+   *    tell and draws no section; `[]` is that it has none.
+   *  - `lastingBy` is the box to ask: one that speaks 32 and reached the
+   *    hypervisor on its last look, the pool's own machine first, then by
+   *    name, as #vmHolders orders them. It stays set while a machine cannot
+   *    be made, because removing one still needs a box to ask.
+   *  - `lastingWhy`: `unreachable` (no box reached it), `outdated` (none that
+   *    reached it speaks 32), `no_image` (it has no image), `nested_off`,
+   *    `nested_unknown` or `no_hvm` (no image's machines can be shown to run
+   *    microVMs), or null. A box of the person's own is never a hypervisor,
+   *    so it has none of this.
+   *  - `nested`, the row's own: the image a machine would be made from.
+   *
+   * @param {string} email @param {{ kind: string, address: string }} row
+   * @param {Map<string, any>|null} seen
+   * @param {boolean} reached @param {Array<{ hostId: string, holder: boolean, images: any[], diskResize: boolean|null }>} asks
+   */
+  #lastingRow(email, row, seen, reached, asks) {
+    if (row.kind === 'sandbox') return {};
+    const joinedOf = (/** @type {string} */ name) => {
+      const h = this.hostIds.get(name);
+      if (!h?.madeOn || h.madeOn.address !== row.address || emailOf(h.enrolledBy) !== email) return 'no';
+      return h.revokedAt ? 'revoked' : 'yes';
+    };
+    const lasting = seen ? [...seen.values()].sort((a, b) => a.name.localeCompare(b.name)).map((m) => ({ ...m, joined: joinedOf(m.name) })) : null;
+    const by = [...asks].sort((a, b) => Number(b.holder) - Number(a.holder) || a.hostId.localeCompare(b.hostId))[0] ?? null;
+    const images = (by?.images ?? []).map((/** @type {any} */ i) => nestedOf(i));
+    const able = images.find((i) => i.nested === 'yes');
+    const first = able ?? images.find((i) => i.nestedWhy) ?? images[0] ?? null;
+    /** @type {string|null} */
+    let why = null;
+    if (!by) why = !reached ? 'unreachable' : 'outdated';
+    else if (!images.length) why = 'no_image';
+    else if (!able) why = images.some((i) => i.nestedWhy === 'no_hvm') ? 'no_hvm' : images.some((i) => i.nestedWhy === 'node_off' || i.nested === 'no') ? 'nested_off' : 'nested_unknown';
+    return {
+      lasting,
+      lastingBy: by?.hostId ?? null,
+      lastingWhy: why,
+      nested: first ? { state: first.nested, why: first.nestedWhy, node: first.nestedNode, vendor: first.nestedVendor } : null,
+      diskResize: by?.diskResize ?? null,
+    };
   }
 
   /**
@@ -11391,7 +11491,14 @@ export class CoordinatorCore {
               name: String(i.name || 'Machine image').slice(0, 80),
               pool: typeof i.pool === 'string' ? i.pool : null,
               poolName: typeof i.poolName === 'string' ? i.poolName.slice(0, 80) : null,
+              // WHETHER ITS MACHINES CAN HAVE NESTED VIRTUALIZATION (v32), as
+              // the box measured it, and its disk in GiB: what a lasting
+              // machine is offered from, and the smallest disk one may have.
+              ...nestedOf(i),
+              disk: Number.isInteger(i.disk) && i.disk > 0 && i.disk <= 65_536 ? i.disk : null,
             })),
+          // WHETHER THE TOKEN MAY CHANGE A DISK'S SIZE (v32): null is not said.
+          diskResize: typeof e.diskResize === 'boolean' ? e.diskResize : null,
         }))
         .filter((/** @type {any} */ e) => e.images.length);
       if (entries.length) out.push({ host, entries });
@@ -11596,6 +11703,151 @@ export class CoordinatorCore {
       error: { code: 'unreachable' },
       text: `None of the machines managing that pool could make it: ${skipped.join(', ')}.`,
     };
+  }
+
+  /**
+   * A LASTING MACHINE (protocol 32, docs/hypervisors.md "A lasting machine"),
+   * made or removed on the one box the person's phone signed for.
+   *
+   * WHO MAY: the person whose hypervisor it is, signed in, and signed on
+   * their phone for this request. The box makes it only on a pool or cluster
+   * whose token is that person's (xoFor), so its cost falls on nobody else;
+   * being this fleet's admin is not asked, since any member may already add
+   * a machine with a join token, and the host that admits acts for them
+   * alone. A request that is not signed is refused here with what to do: a
+   * box refuses it unsigned, and under a delegation, whatever its mode.
+   *
+   * ONE BOX, NAMED, NEVER ANOTHER. A signature binds one box, so a box that
+   * cannot be asked is said as that, and nothing falls back to another.
+   *
+   * MAKE: the image must be one the box saw on that person's hypervisor, with
+   * nested virtualization measured on (`nested: 'yes'`): a lasting machine is
+   * for running microVMs, and one that could not is refused before anything
+   * is minted, in words that say why. Then a join token for the name, an hour
+   * long, under the asker and marked with where the machine is made, which is
+   * sent in `token` (setBy fleet, outside what was signed). A box that would
+   * not make it has the token cancelled at once.
+   *
+   * REMOVE: the box deletes the VM with its disk. Only once it says the VM is
+   * gone is the host taken out of the fleet and any token still waiting for
+   * that name cancelled, so a box that could not reach the hypervisor leaves
+   * the machine running and in the fleet, as it was.
+   *
+   * @param {any} spec @param {Record<string, any>} params  as checkParams shaped them
+   */
+  async #lasting(spec, params) {
+    /** @param {string} code @param {string} text @param {string} [why] */
+    const refuse = (code, text, why) => ({ ok: /** @type {false} */ (false), error: { code, ...(why ? { why } : {}) }, text });
+    const remove = params.op === 'remove';
+    const nothing = remove ? 'Nothing was removed.' : 'Nothing was made.';
+    const owner = String(spec.requester?.email || '').toLowerCase();
+    if (!owner) return refuse('not_signed_in', `A lasting machine is made on the hypervisor of the person asking, and only they may remove one, so this needs a signed-in identity. ${nothing}`);
+    const name = String(params.name || '');
+    const hostId = typeof spec.preferHost === 'string' ? spec.preferHost : '';
+    if (!hostId) return refuse('bad_params', `Name the machine that manages the hypervisor: a lasting machine is asked of the one your phone signed for. ${nothing}`);
+    const host = this.registry.reachable().find((h) => h.hostId === hostId);
+    if (!host) return refuse('host_unavailable', `${hostId} is not connected to the fleet now, so it cannot be asked. ${nothing}`, 'unreachable');
+    const speaks = Number(host.health?.protocol);
+    if (!(Number.isInteger(speaks) && speaks >= LASTING_PROTOCOL)) {
+      return refuse('host_outdated', `${hostId} runs a release from before lasting machines. Update fleetwright on it, then ask again. ${nothing}`);
+    }
+    if (typeof spec.sig !== 'string' || !SIG_RE.test(spec.sig)) {
+      return refuse('signature_required', `${hostId} ${remove ? 'removes' : 'makes'} a lasting machine only as you signed it, and this request was not signed. Ask again from the hypervisor’s page in the Fleetwright app. ${nothing}`);
+    }
+    if (remove) return this.#lastingRemove(spec, host, owner, name);
+    const template = typeof params.template === 'string' ? params.template : '';
+    if (!template) return refuse('bad_params', 'Say which machine image to make it from: `template`, as status lists it. Nothing was made.');
+    const holder = this.#vmHolders(owner, template).find((h) => h.host.hostId === hostId);
+    if (!holder) {
+      if (this.#vmHolders(owner, template, { unreached: true }).some((h) => h.host.hostId === hostId)) {
+        return refuse('unreachable', `${hostId} could not reach the hypervisor with that image the last time it looked, so it cannot make a machine there now. Nothing was made.`);
+      }
+      return refuse('not_yours', `${hostId} manages no hypervisor of yours with that machine image, so it cannot make a lasting machine from it. Nothing was made.`);
+    }
+    const entry = /** @type {any} */ (holder.entries.find((e) => e.images.some((i) => i.id === template)));
+    const image = entry.images.find((/** @type {any} */ i) => i.id === template);
+    if (entry.own || entry.kind === 'sandbox') return refuse('bad_params', 'A machine on one of your own machines is a container, so it can’t be a lasting machine. Nothing was made.');
+    if (image.nested !== 'yes') return refuse('bad_params', nestedRefusal(entry.kind, image));
+    if (typeof params.network === 'string' && params.network && !entry.networks.some((/** @type {any} */ n) => n.id === params.network && !n.group && !n.lab)) {
+      return refuse('bad_params', 'That network is not one the machine managing this hypervisor saw there, so nothing was made. Choose one the page lists, or leave it behind the firewall.');
+    }
+    if (params.disk !== undefined) {
+      if (entry.diskResize === false) {
+        return refuse('bad_params', `This ${entry.kind === 'proxmox' ? 'cluster’s' : 'pool’s'} token cannot change a disk’s size, so a lasting machine there has the image’s disk. Set the cluster up again from its page to choose a larger one. Nothing was made.`);
+      }
+      if (typeof image.disk === 'number' && params.disk < image.disk) {
+        return refuse('bad_params', `The image’s disk is ${image.disk} GB, so a lasting machine made from it has at least that. Nothing was made.`);
+      }
+    }
+    const asked = this.joinTokens.check({ hostId: name, hours: LASTING_TOKEN_HOURS }, (id) => Boolean(this.hostIds.get(id)));
+    if (!asked.ok) {
+      // THE JOIN TOKEN'S OWN REFUSALS, in this sheet's words: a lasting
+      // machine takes no pin, so "use a pin for that machine" is no answer.
+      const text = asked.code === 'name_taken'
+        ? `A machine named ${name} is already in this fleet, or was. Pick another name. Nothing was made.`
+        : asked.code === 'name_waiting'
+          ? `A join token for ${name} is already waiting, so a machine by that name may be joining now. Pick another name, or cancel that token under Add a machine. Nothing was made.`
+          : `${asked.text} Nothing was made.`;
+      return refuse(asked.code, text);
+    }
+    const made = await this.joinTokens.mint({ hostId: name, actor: owner, hours: LASTING_TOKEN_HOURS, runAs: null, madeOn: { kind: entry.kind, address: entry.address } });
+    if (!made.ok) return refuse(made.code, `${made.text} Nothing was made.`);
+    /** @type {any} */
+    let answer;
+    try {
+      answer = explainUnknownVerb(await this.send(host, { ...spec, params: { ...(spec.params || {}), token: made.token } }), host);
+    } catch (e) {
+      this.joinTokens.cancel(made.id);
+      return refuse('unreachable', `${hostId} did not answer (${/** @type {Error} */ (e).message}), so nothing was made.`);
+    }
+    if (answer?.ok === false) {
+      // NOT MADE IS NOT JOINING: the token goes, so the name is free again.
+      this.joinTokens.cancel(made.id);
+      return { ...answer, hostId };
+    }
+    this.record({
+      event: 'lasting.requested',
+      actor: spec.actor ?? null,
+      text: `${owner} asked ${hostId} for a lasting machine named ${name} from ${image.name} on ${imageWhere(entry.kind, entry.provider)}`,
+    });
+    this.onStateChanged?.();
+    return { ...answer, hostId };
+  }
+
+  /**
+   * The remove half of #lasting: a machine of this person's, by its name,
+   * asked of the box they signed for, and out of the fleet only once that box
+   * says its VM is gone.
+   *
+   * @param {any} spec @param {any} host @param {string} owner @param {string} name
+   */
+  async #lastingRemove(spec, host, owner, name) {
+    const hostId = host.hostId;
+    const enrolled = this.hostIds.get(name);
+    if (enrolled && !enrolled.madeOn) {
+      return { ok: false, error: { code: 'bad_params' }, text: `${name} joined the fleet another way, so it is not a lasting machine and has no VM here to remove. Nothing was removed.` };
+    }
+    if (enrolled && emailOf(enrolled.enrolledBy) !== owner) {
+      return { ok: false, error: { code: 'not_yours' }, text: `${name} is somebody else’s lasting machine. Nothing was removed.` };
+    }
+    if (!xoFor(host, owner).length) {
+      return { ok: false, error: { code: 'not_yours' }, text: `${hostId} manages none of your hypervisors, so it cannot remove ${name}. Nothing was removed.` };
+    }
+    /** @type {any} */
+    let answer;
+    try {
+      answer = explainUnknownVerb(await this.send(host, { ...spec, params: { ...(spec.params || {}) } }), host);
+    } catch (e) {
+      return { ok: false, error: { code: 'unreachable' }, text: `${hostId} did not answer (${/** @type {Error} */ (e).message}), so ${name} was not removed.` };
+    }
+    if (answer?.ok === false) return { ...answer, hostId };
+    // GONE FROM THE HYPERVISOR, SO GONE FROM THE FLEET: its key revoked and
+    // any token still waiting for its name cancelled, so nothing joins as it.
+    const revoked = enrolled && !enrolled.revokedAt ? this.revokeHost(name) : false;
+    for (const t of this.joinTokens.outstanding()) if (t.hostId === name) this.joinTokens.cancel(t.id);
+    this.record({ event: 'lasting.removed', actor: spec.actor ?? null, hostId: revoked ? name : null, text: `${owner} removed the lasting machine ${name} through ${hostId}` });
+    this.onStateChanged?.();
+    return { ...answer, hostId };
   }
 
   /**
@@ -13051,6 +13303,42 @@ const DEPLOY_TITLES = Object.freeze({ running: 'Installing Xen Orchestra', done:
  * token stopped seeing. What the person wants back is the pools, so the end
  * says whether they came back rather than what was done to the servers.
  */
+/**
+ * Why a lasting machine was not made from an image whose machines cannot be
+ * shown to run microVMs (#lasting): in the phones' words for the same fact
+ * (LastingWords), with what to do where there is something.
+ *
+ * @param {string} kind @param {{ nested?: string|null, nestedWhy?: string|null, nestedNode?: string|null }} image
+ */
+export function nestedRefusal(kind, image) {
+  if (image.nestedWhy === 'node_off') {
+    return `${image.nestedNode || 'Its node'} had nested virtualization off when this cluster was last set up, so a machine there couldn\u2019t run microVMs. Nothing was made.`;
+  }
+  if (image.nestedWhy === 'not_checked') {
+    return 'This cluster was set up before Fleetwright checked for nested virtualization. Set it up again from its page, then ask again. Nothing was made.';
+  }
+  if (image.nestedWhy === 'no_hvm') {
+    return 'A host in this pool has no hardware virtualization, so a machine there couldn\u2019t run microVMs. Nothing was made.';
+  }
+  return `The machine managing this ${kind === 'proxmox' ? 'cluster' : 'pool'} could not tell whether that image\u2019s machines can have nested virtualization, so nothing was made.`;
+}
+
+/**
+ * WHERE A LASTING MACHINE WAS MADE (`lasting: { kind, address }` on its
+ * snapshot row), from its enrolment and never from anything it says: the
+ * join token it spent was minted with it (#lasting). Shown to the person
+ * whose machine it is, which is whose hypervisor it is on, and to the fleet's
+ * admin; nobody else is shown an address on somebody's network.
+ *
+ * @param {any} enrolled  its hosts.js row @param {{ email?: string|null, admin?: boolean }|null} requester
+ */
+function lastingOn(enrolled, requester) {
+  const on = enrolled?.madeOn;
+  if (!on || typeof on !== 'object' || (on.kind !== 'proxmox' && on.kind !== 'xo') || typeof on.address !== 'string') return {};
+  const mine = typeof requester?.email === 'string' && requester.email && emailOf(enrolled.enrolledBy) === requester.email.toLowerCase();
+  return !requester || requester.admin || mine ? { lasting: { kind: on.kind, address: on.address } } : {};
+}
+
 /**
  * WHERE A MACHINE FROM AN IMAGE GOES, in a word, as both phones say it under
  * New session › Where (Fleet.swift and Fleet.kt, VMImage.label). Asked, of a

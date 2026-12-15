@@ -23,8 +23,11 @@ const SH = read('install/install.sh');
 const config = JSON.parse(read('renovate.json'));
 
 test('Renovate can see Homebrew’s installer’s commit, and it is the one the installer fetches', () => {
-  const managers = config.customManagers.filter((/** @type {any} */ m) => m.managerFilePatterns.some((/** @type {string} */ p) => new RegExp(p.slice(1, -1)).test('install/install.sh')));
-  assert.equal(managers.length, 1, 'renovate.json does not read install/install.sh');
+  // The one manager of install.sh's that reads Homebrew's commit: the Node
+  // manager reads the file too, for NODE_VERSION (test/pin-node-pkg.test.js).
+  const managers = config.customManagers.filter((/** @type {any} */ m) => m.managerFilePatterns.some((/** @type {string} */ p) => new RegExp(p.slice(1, -1)).test('install/install.sh'))
+    && m.matchStrings.some((/** @type {string} */ r) => r.includes('HOMEBREW_INSTALL_COMMIT')));
+  assert.equal(managers.length, 1, 'renovate.json does not read Homebrew’s commit in install/install.sh');
   const m = new RegExp(managers[0].matchStrings[0]).exec(SH);
   assert.ok(m?.groups, 'the custom manager matches nothing in install.sh');
   assert.deepEqual([m.groups.datasource, m.groups.packageName, m.groups.currentValue], ['github-digest', REPOSITORY, 'main']);
