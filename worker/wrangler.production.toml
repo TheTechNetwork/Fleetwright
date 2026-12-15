@@ -213,9 +213,11 @@ FLEETWRIGHT_AUTH_AUDIENCES = "network.thetech.fleetwright,654943059314-kosvngt4g
 
 # The fleet's name and the address invitations come from. Cloudflare Email
 # Sending needs a domain the account controls, so this is one of the three
-# things a fork genuinely cannot inherit.
+# things a fork genuinely cannot inherit. Ours is on fltwrt.com, the tenant
+# domain, which is set up for Email Sending; it was
+# invites@fleet.thetech.network before that.
 FLEETWRIGHT_NAME = "the Fleetwright fleet"
-FLEETWRIGHT_INVITE_FROM = "invites@fleet.thetech.network"
+FLEETWRIGHT_INVITE_FROM = "invites@fltwrt.com"
 
 # Where an invitation says to get the app. Ours, and a fork's invitations should
 # not point at our store listings.

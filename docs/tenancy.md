@@ -471,7 +471,8 @@ What would make it stronger, none of it built:
   box is given anything from it only after that person approved that box's
   key, so being in two fleets lets neither fleet's boxes see the other's.
 - **Invitations come from one address.** `FLEETWRIGHT_INVITE_FROM` is the
-  deployment's; each invitation names its own fleet and address.
+  deployment's, ours `invites@fltwrt.com`; each invitation names its own
+  fleet and address.
 - **Delivery is the deployment's.** Every fleet's notifications go through one
   binding sender at push-apn-relay, counted per fleet by `scope`: 600
   notifications and 1,200 Live Activity updates an hour each, the caps any
@@ -838,5 +839,7 @@ does it. Each step that touches production is a go-ahead of its own.
 | 19 | Make a second fleet from `https://ops.fltwrt.com/`, naming its first admin | go-ahead |
 
 `FLEETWRIGHT_GITHUB_MINT_OWNERS` needs nothing: it stays Eli's fleet's owner
-list. `FLEETWRIGHT_INVITE_FROM` is unchanged; moving invitations to
-`fltwrt.com` is Cloudflare Email Sending's onboarding, a later step.
+list. `FLEETWRIGHT_INVITE_FROM` is `invites@fltwrt.com`, now that Cloudflare
+Email Sending is set up for `fltwrt.com`; it was
+`invites@fleet.thetech.network`, and invitations come from the new address
+from the deploy that carries it.
