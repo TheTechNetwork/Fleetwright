@@ -262,6 +262,25 @@ export function proxyAddress(subnet) {
 }
 
 /**
+ * THE PROXY'S HARDWARE ADDRESS ON A PERSON'S NETWORK, the same every time it
+ * is started there: `02:46:` and the four bytes of its address, a locally
+ * administered unicast address (the second bit of the first byte set, the
+ * first clear), as Docker once derived one from an IP for the same reason.
+ * A running session keeps the proxy's MAC in its neighbour table, and
+ * nothing tells it when the proxy is replaced (a change of mode, a new
+ * image, a proxy that did not answer a reload). With podman's random MAC
+ * the new proxy answered on the same address and the session went on
+ * sending to the old one, which no longer exists, until its entry aged out:
+ * measured on podman 4.9.3, every connection from a running container timed
+ * out for 40 s after a replacement, and a container started afterwards was
+ * fine. On the same MAC the replacement is invisible to it.
+ * @param {string} ip  an IPv4 address
+ */
+export function proxyMac(ip) {
+  return ['02', '46', ...ip.split('.').map((o) => Number(o).toString(16).padStart(2, '0'))].join(':');
+}
+
+/**
  * The internal network one person's sessions join.
  * @param {string|null} owner  an actor (`fleet:<email>`) or an email
  */
@@ -855,8 +874,9 @@ export function proxyRunArgs(cfg, owner, ip) {
   const span = egressSpan(cfg);
   return [
     // This person's internal network, at the address their sessions are
-    // told, and the default one, which is the only way out.
-    '--network', `${egressNetworkFor(owner)}:ip=${ip}`,
+    // told and on a hardware address that does not change when the proxy is
+    // replaced (proxyMac), and the default one, which is the only way out.
+    '--network', `${egressNetworkFor(owner)}:ip=${ip},mac=${proxyMac(ip)}`,
     '--network', 'podman',
     // See "THE PROXY DOES NOT JOIN THEM UP" above.
     '--sysctl', 'net.ipv4.ip_forward=0',

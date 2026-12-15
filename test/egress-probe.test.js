@@ -14,10 +14,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import { probeEgress, formatProbeLine, PROBE_PEOPLE, PROBE_PREFIX } from '../src/core/egress-probe.js';
+import { probeEgress, formatProbeLine, OBSERVE_SCRIPT, PROBE_PEOPLE, PROBE_PREFIX } from '../src/core/egress-probe.js';
+import { serve } from '../sandbox/egress/proxy.mjs';
 import { ownerTag } from '../src/core/accounts.js';
 import { proxyContainerFor } from '../src/core/egress.js';
 
@@ -614,4 +617,34 @@ test('a proxy that is replaced to take a list change, and a watching one that re
   assert.equal(by['observe still refuses another person\'s address'].status, 'FAIL');
   assert.equal(r.ok, false);
   touchedNobody(p);
+});
+
+// THE THIRD CONTAINER'S SCRIPT IS RUN, NOT ONLY ITS ANSWERS SCRIPTED. The
+// tests above hand the probe what that container printed, so a script that
+// node could not even parse passed them, and on rootless podman the
+// container died at once and both observe lines read "no answer". Here it
+// runs under node against the real proxy, watching, on loopback: a site no
+// list has is let through, and an address no session may reach is refused.
+test('the observe container’s script runs, and reads what the watching proxy answers', async (t) => {
+  const site = net.createServer((s) => s.on('error', () => {})).listen(0, '127.0.0.1');
+  t.after(() => site.close());
+  await new Promise((r) => site.once('listening', r));
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'agent-egress-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, 'allow.list'), 'api.anthropic.com\n');
+  writeFileSync(path.join(dir, 'http.list'), '');
+  const running = serve({
+    dir, port: 0, host: '127.0.0.1', mode: 'observe', clients: [['127.0.0.0', 8]], log: () => {},
+    lookup: (_h, _o, done) => setImmediate(() => done(null, [{ address: '93.184.215.14', family: 4 }])),
+    connect: () => net.connect(/** @type {net.AddressInfo} */ (site.address()).port, '127.0.0.1'),
+  });
+  t.after(() => running.stop());
+  const port = await running.ready;
+  const args = JSON.stringify({ proxy: `127.0.0.1:${port}`, refused: 'example.com', peer: '127.0.0.1', hold: 0 });
+  const printed = await new Promise((resolve, reject) => {
+    execFile(process.execPath, ['-e', OBSERVE_SCRIPT, args], { timeout: 30_000 }, (e, stdout, stderr) => (e ? reject(new Error(`${e.message}\n${stderr}`)) : resolve(stdout)));
+  });
+  const { observed } = JSON.parse(String(printed).trim());
+  assert.match(String(observed.unlisted.line), /^HTTP\/1\.1 200/, JSON.stringify(observed));
+  assert.match(String(observed.peer.line), /^HTTP\/1\.1 403/, JSON.stringify(observed));
 });
