@@ -23,7 +23,7 @@ import { PROTOCOL_VERSION, PROTOCOL_MIN } from '../protocol/intents.js';
 import { HOLDER_ID_RE } from '../protocol/holder-join.js';
 import { ENGINE_IDS, API_PROVIDER_IDS, decodeEngines } from '../protocol/engines.js';
 import { SPAWN_PROTOCOL, SPAWN_MAX_DEPTH, TREE_ID_RE, TREE_PARENT_RE } from '../protocol/spawn.js';
-import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS } from '../protocol/egress.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, seenShape } from '../protocol/egress.js';
 import { believedCreator } from './hosts.js';
 import { LABEL_RE, oneLine } from '../../core/text.js';
 
@@ -161,6 +161,10 @@ export function poolMachineReason(host) {
  *   `admins` or `default`
  * @property {string|null} [egressWhy]  beside `open` that nobody chose, why:
  *   `docker`, `args` or `machines`
+ * @property {import('../protocol/egress.js').SeenReport|null} [egressSeen]
+ *   protocol 30: the sites this machine's sessions reached, per person, held
+ *   to seenShape; null where it cannot be read. Absent from a box under 30,
+ *   and never stored (egressFacts).
  * @property {Platform} [platform]  what the machine under the box is and what
  *   it can do from the fleet: its operating system and service manager,
  *   whether it restarts itself to apply an update and puts back one that
@@ -399,12 +403,22 @@ function sessionTree(s) {
  * @param {Record<string, unknown>} health
  */
 function egressFacts(health) {
-  /** @type {Record<string, string|null>} */
+  /** @type {Record<string, unknown>} */
   const out = {};
   for (const [field, words] of /** @type {Array<[string, readonly string[]]>} */ ([
     ['egress', EGRESS_FACTS], ['egressSource', EGRESS_SOURCES], ['egressWhy', EGRESS_WHY],
   ])) {
     if (field in health) out[field] = egressWord(words, health[field]);
+  }
+  // WHICH SITES ITS SESSIONS REACHED (protocol 30), and ONLY FROM A BOX THAT
+  // SPEAKS 30, unlike the words above: hostnames are what a person's sessions
+  // asked for, so this coordinator shows them only as egressSeenBy lets it
+  // (core.js), and a box that says it speaks less has made no such promise
+  // about what it sends. Held to its shape (seenShape), null where it cannot
+  // be read. KEPT IN MEMORY ONLY, as all of health is: nothing in the
+  // registry is written to storage, and an event never carries it.
+  if ('egressSeen' in health) {
+    out.egressSeen = Number(health.protocol) >= EGRESS_SEEN_PROTOCOL ? seenShape(health.egressSeen) : undefined;
   }
   return out;
 }

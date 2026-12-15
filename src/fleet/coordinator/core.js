@@ -55,6 +55,7 @@ import { GATE_PATTERNS } from '../../core/mask-pane.js';
 import { TASK_ID_RE, TASK_STATES, MAX_RESULT, lockTask, startFor, wordsFor, composeTaskMessage, firstBytes } from '../protocol/tasks.js';
 import { ENGINES, API_PROVIDERS, SIGNIN_ENGINES, SIGNIN_OUTCOMES, DEFAULT_ENGINE, providerOf, anyPaid, cleanTurn, decodeEngines, encodeEngines, enginesOn, enginesWords, isPlainDefault, turnWords } from '../protocol/engines.js';
 import { personOwner } from './owner-tag.js';
+import { EGRESS_SEEN_PROTOCOL } from '../protocol/egress.js';
 import { runnersCheck } from '../../core/linked-repo-check.js';
 import { VmStandby, MAX_READY, PENDING_MS } from './vm-standby.js';
 import { RUNNER_WORKFLOWS, DEFAULT_MINUTES as DEFAULT_RUNNER_MINUTES } from '../../core/runners.js';
@@ -5859,7 +5860,7 @@ export class CoordinatorCore {
       // is attributed and filtered exactly as the stored frame is.
       if (spec.verb === 'health' && answer?.health && typeof answer.health === 'object') {
         const entry = placement.host;
-        const health = visibleHost({ health: attributed(entry ?? {}, answer.health) }, spec.requester ?? null, entry, this.#actsFor(spec.requester)).health;
+        const health = visibleHost({ health: attributed(entry ?? {}, answer.health) }, spec.requester ?? null, entry, this.#actsFor(spec.requester), answer.health.egressSeen ? this.#peopleByOwner() : new Map()).health;
         // AND WHAT THE FLEET SPENT TODAY ASKING A MODEL ABOUT PANES, which is
         // the coordinator's to say and no box's (decide.js). Counters only:
         // nothing a pane said is kept anywhere to show.
@@ -8110,6 +8111,41 @@ export class CoordinatorCore {
       && typeof s.startedAt === 'number' && s.startedAt >= lock.at - UNANSWERED_SKEW_MS);
     return found ? String(found.name) : null;
   }
+
+  /**
+   * Every address this fleet knows, by the tag a box names that person by
+   * (`person.<tag>`, owner-tag.js): the people with a phone, the people
+   * filed as members, and the people invited. For a box's `egressSeen`, whose
+   * entries an administrator is shown with the address beside them
+   * (egressSeenBy). Each address's tag is worked out once and kept.
+   *
+   * @returns {Map<string, string>}
+   */
+  #peopleByOwner() {
+    /** @type {Set<string>} */
+    const addresses = new Set();
+    for (const d of this.devices.values()) {
+      const email = emailOf(String(/** @type {any} */ (d)?.actor ?? '').replace(/^fleet:/, ''));
+      if (email) addresses.add(email);
+    }
+    for (const m of this.org.all()) if (m.kind === 'person' && m.email) addresses.add(String(m.email).toLowerCase());
+    for (const i of this.invites.list()) if (i?.email) addresses.add(String(i.email).toLowerCase());
+    /** @type {Map<string, string>} */
+    const out = new Map();
+    for (const email of addresses) {
+      let owner = this.#ownerTags.get(email);
+      if (owner === undefined) {
+        owner = personOwner(email);
+        if (this.#ownerTags.size > 4096) this.#ownerTags.clear();
+        this.#ownerTags.set(email, owner);
+      }
+      if (owner) out.set(owner, email);
+    }
+    return out;
+  }
+
+  /** An address's `person.<tag>`, once worked out (#peopleByOwner). @type {Map<string, string|null>} */
+  #ownerTags = new Map();
 
   /**
    * The members whose sessions this person may see and act on: the ones the
@@ -10588,6 +10624,10 @@ export class CoordinatorCore {
    */
   snapshot(requester = null) {
     const actsFor = this.#actsFor(requester);
+    // WHOSE EACH PERSON'S SITES ARE, for whoever administers a box: a box
+    // names a person by tag (egressSeenBy), and the address is this
+    // coordinator's to put back. Only worked out when some box reported any.
+    const people = this.registry.list().some((h) => h?.health?.egressSeen) ? this.#peopleByOwner() : new Map();
     return {
       protocol: PROTOCOL_VERSION,
       // WHETHER EACH CAN TAKE A NEW SESSION FROM THIS PERSON NOW, by the rule
@@ -10611,7 +10651,7 @@ export class CoordinatorCore {
       // Credentials can say "Signed in on ops-box" and nobody else is shown
       // it.
       hosts: this.registry.list().map((h) => ({
-        ...withEgressFacts(withTreeFacts(visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor))),
+        ...withEgressFacts(withTreeFacts(visibleHost(h, requester, this.registry.hosts.get(h.hostId), actsFor, people))),
         takesSessions: takesSessions(h, requester, this.registry.hosts.get(h.hostId)),
         administers: administers(this.registry.hosts.get(h.hostId), requester),
         ...(runsNoSessions(h.hostId) ? { holder: true, ...holdsFor(this.registry.hosts.get(h.hostId), requester) } : {}),
@@ -12380,6 +12420,58 @@ function withTreeFacts(host) {
 }
 
 /**
+ * A box's word on which sites its sessions reached (health `egressSeen`,
+ * protocol 30, docs/egress.md "Who sees which sites"), as one person may see
+ * it.
+ *
+ * A HOSTNAME IS WHAT SOMEBODY'S SESSION ASKED FOR, and a session can put a
+ * secret in a subdomain. So:
+ *
+ *  - a person sees their own entry (`person.` and their tag), and only from
+ *    a box that may act for them: a box another member enrolled can say
+ *    anything of anybody, and its word about a person is shown to that
+ *    person alone. It carries `you: true`.
+ *  - whoever administers the box (hosts.js administers: the fleet's admin, or
+ *    a member on a box that acts for them alone) and the break-glass token
+ *    see every entry, the box's own (`box`) included, each with `who`, the
+ *    address this fleet has for that tag or null, and `you`.
+ *  - anybody else sees no entry, and still whether the box is recording and
+ *    when it last read its proxies, which say nothing about anybody.
+ *
+ * ABSENT STAYS ABSENT, NULL STAYS NULL: a box under 30, or one that has not
+ * said, is cannot tell (C-5), never "nothing reached". The shape is already
+ * the box's word held to seenShape (registry.js); nothing here adds to an
+ * entry but `who` and `you`.
+ *
+ * @param {unknown} seen  as the registry kept it
+ * @param {unknown} protocol  what the box speaks
+ * @param {{ email?: string|null, admin?: boolean }|null} requester
+ * @param {{ actsFor?: string|null }|null|undefined} entry  the box's registry entry
+ * @param {Map<string, string>} people  the fleet's addresses by `person.<tag>`
+ * @returns {any}  undefined to leave the field out
+ */
+export function egressSeenBy(seen, protocol, requester, entry, people) {
+  if (seen === undefined) return undefined;
+  if (!(Number(protocol) >= EGRESS_SEEN_PROTOCOL)) return undefined;
+  if (seen === null || typeof seen !== 'object') return null;
+  const s = /** @type {import('../protocol/egress.js').SeenReport} */ (seen);
+  const mine = personOwner(requester?.email);
+  const all = !requester || administers(entry ?? undefined, requester);
+  const entries = Array.isArray(s.people) ? s.people : [];
+  if (all) {
+    return {
+      ...s,
+      people: entries.map((p) => ({ ...p, who: p.owner === 'box' ? null : people.get(p.owner) ?? null, you: mine !== null && p.owner === mine })),
+    };
+  }
+  const fromTheirs = Boolean(entry) && mayActFor(entry, requester?.email);
+  return {
+    ...s,
+    people: fromTheirs && mine ? entries.filter((p) => p.owner === mine).map((p) => ({ ...p, who: null, you: true })) : [],
+  };
+}
+
+/**
  * A host as the phones read it, with what its sessions can reach on the
  * internet always said: the machine's mode, where it came from and why it is
  * open, and what each session started with, each null where the box has not
@@ -12397,6 +12489,10 @@ function withEgressFacts(host) {
     health: {
       ...health,
       egress: health.egress ?? null, egressSource: health.egressSource ?? null, egressWhy: health.egressWhy ?? null,
+      // And the sites its sessions reached, as this person may see them
+      // (egressSeenBy): null from a box that has not said, which is
+      // Unknown and never "none reached".
+      egressSeen: health.egressSeen ?? null,
       ...(Array.isArray(health.sessions)
         ? { sessions: health.sessions.map((/** @type {any} */ s) => (s && typeof s === 'object' ? { ...s, egress: s.egress ?? null } : s)) }
         : {}),
@@ -12429,8 +12525,17 @@ const MAX_ENGINE_SIGNINS = 800;
  *   Without one no pool entry is believed.
  * @param {string[]} [members]  the members the requester may act for (core.js
  *   #actsFor), for which of a box's engine sign-ins they are shown
+ * @param {Map<string, string>} [people]  the fleet's addresses by `person.<tag>`
+ *   (#peopleByOwner), to name whose sites an administrator is shown
  */
-function visibleHost(host, requester, entry, members = []) {
+function visibleHost(host, requester, entry, members = [], people = new Map()) {
+  // THE SITES ITS SESSIONS REACHED, each person's to see and nobody else's
+  // but whoever administers the box (egressSeenBy).
+  if (host?.health && 'egressSeen' in host.health) {
+    const { egressSeen, ...rest } = host.health;
+    const seen = egressSeenBy(egressSeen, host.health.protocol, requester, entry, people);
+    host = { ...host, health: seen === undefined ? rest : { ...rest, egressSeen: seen } };
+  }
   if (host?.health && 'admins' in host.health) {
     const { admins, ...rest } = host.health;
     const seen = adminsSeenBy(admins, requester);

@@ -473,6 +473,201 @@
                 ],
                 "description": "Beside an `open` nobody chose, why: `docker`, the machine runs its containers with docker and the limit needs podman; `args`, its `FLEETWRIGHT_SANDBOX_ARGS` give sessions network access of their own and its operator allowed that; `machines`, reserved. `null` beside anything else, and where the machine has not said."
               },
+              "egressSeen": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "Protocol 30: the sites this machine's sessions asked its proxy for, under `allowlist` or `observe`. A person is shown their own entry, and only from a machine that may act for them; whoever administers the machine is shown every entry with `who`; anybody else is shown no entry. Never in the operator's view, never stored, never in an event. `null` is cannot tell, never nothing reached: a machine older than 30, or one that could not say.",
+                "properties": {
+                  "recording": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ],
+                    "description": "Whether this machine's proxies record what they are asked for. `false` from a machine that could not build the proxy that records."
+                  },
+                  "readAt": {
+                    "type": [
+                      "number",
+                      "null"
+                    ],
+                    "description": "When the machine last read its proxies, epoch ms."
+                  },
+                  "people": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "owner",
+                        "sites"
+                      ],
+                      "properties": {
+                        "owner": {
+                          "type": "string",
+                          "pattern": "^(person\\.[0-9a-f]{16}|box)$",
+                          "description": "Whose sessions: `person.` and the first sixteen hex digits of the SHA-256 of their address, as the machine names what it keeps for them, or `box` for sessions started on the machine itself. Never the address."
+                        },
+                        "who": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Added by the coordinator, for whoever administers the machine: the address this fleet has for `owner`, or null."
+                        },
+                        "you": {
+                          "type": "boolean",
+                          "description": "Added by the coordinator: whether this entry is the asker's own."
+                        },
+                        "since": {
+                          "type": [
+                            "number",
+                            "null"
+                          ],
+                          "description": "Since when the machine has kept this person's record, epoch ms."
+                        },
+                        "overflow": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "description": "Sites reached and not kept, because the record keeps 512 a person."
+                        },
+                        "more": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "description": "Sites kept on the machine and not in this report."
+                        },
+                        "sites": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "host",
+                              "port",
+                              "kind"
+                            ],
+                            "properties": {
+                              "host": {
+                                "type": "string",
+                                "description": "The site: a lower-case hostname, or an address when a session asked for one by address. Never a URL: the proxy keeps the name and port and nothing of the path."
+                              },
+                              "port": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 65535
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "connect",
+                                  "http"
+                                ],
+                                "description": "A tunnel (`CONNECT`), or one plain HTTP request."
+                              },
+                              "first": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "When it was first asked for in this record, epoch ms."
+                              },
+                              "last": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "When it was last asked for, epoch ms."
+                              },
+                              "n": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "description": "How many times it was let through."
+                              },
+                              "refused": {
+                                "type": [
+                                  "integer",
+                                  "null"
+                                ],
+                                "description": "How many times it was refused."
+                              },
+                              "lastRefused": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ],
+                                "description": "When it was last refused, epoch ms; null if never."
+                              },
+                              "why": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "enum": [
+                                  "unlisted",
+                                  "port",
+                                  "ip-literal",
+                                  "loopback",
+                                  "link-local",
+                                  "unspecified",
+                                  "multicast",
+                                  "podman",
+                                  "egress-subnet",
+                                  "removed",
+                                  null
+                                ],
+                                "description": "Why it was last refused, in the proxy's words; `removed` for a tunnel closed because its site came off the list. Null for none, or a word this fleet does not word."
+                              },
+                              "would": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "enum": [
+                                  "unlisted",
+                                  "port",
+                                  "ip-literal",
+                                  null
+                                ],
+                                "description": "Under `observe`, why a list as it is now would refuse it; null where it would let it through."
+                              },
+                              "allowedBy": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ],
+                                "enum": [
+                                  "required",
+                                  "default",
+                                  "env",
+                                  "engine",
+                                  "machine",
+                                  "me",
+                                  null
+                                ],
+                                "description": "Why the lists as they are now let it through: Claude's own sites, the working set, the machine's configuration, or the person's engines (`machine` and `me` are reserved). Null where they do not."
+                              },
+                              "sessions": {
+                                "type": "array",
+                                "maxItems": 4,
+                                "items": {
+                                  "type": "string"
+                                },
+                                "description": "Some of the sessions that asked for it, at most four."
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
               "engineSignins": {
                 "type": "array",
                 "description": "Which members are signed in to which engine on this machine, as it was told by `enginesignin` (protocol 22). Shown only for members the asker may act for (ones they manage or may start a session as, their own included; every one for an admin), and only from a machine that may act for the asker. From protocol 25 also the asker's own sign-ins, made with no member named: an entry with `owner` instead of `member`, shown to that one person alone, the admin included, and only from a machine that may act for them, so every such entry a person is shown is their own. ABSENT IS CANNOT TELL, never nobody: a machine older than protocol 22, or one that could not read its own record. An empty list is an answer. A sign-in pasted into the vault is not here: no machine was told it works.",
