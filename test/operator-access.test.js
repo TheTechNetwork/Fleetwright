@@ -274,9 +274,14 @@ test('a grant is used once, is nothing before its `from`, and the record keeps g
   // READS, AS FAST AS THE FLEET ANSWERS: one row a minute per route, counted,
   // the operator held to OPERATOR_PER_MINUTE, and the grant still in the record.
   // In a minute of their own: the refusals above count against the last one.
+  // And a whole one: the limit is the clock's minute (#operatorOver), so a
+  // loop that crossed into the next would be answered past it, and fail one
+  // run in a few hundred. A second into the next minute, still running.
   assert.equal((await d.call(d.YUMI, '/api/operator', { method: 'POST', token: yumi.token, body: await phone.grant({ fleet: d.yumi.id, by: 'yumi@b.test' }) })).status, 200);
   const real = Date.now;
-  Date.now = () => real() + 60_000;
+  const t0 = real();
+  const start = Math.floor((t0 + 60_000) / 60_000) * 60_000 + 1_000;
+  Date.now = () => start + (real() - t0);
   t.after(() => { Date.now = real; });
   const statuses = [];
   for (let i = 0; i < OPERATOR_PER_MINUTE + 5; i += 1) statuses.push((await asOp('/api/hosts')).status);
