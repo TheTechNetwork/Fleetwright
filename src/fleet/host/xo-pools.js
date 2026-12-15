@@ -44,7 +44,8 @@ import { readFileSync } from 'node:fs';
 import { resource } from '../../core/resources.js';
 import { connectXo, connectXoPlain, splitAddress } from './xo-ws.js';
 import { EDGE, EDGE_HA, GROUP_PREFIX, LAB, edgeMemoryOf, labsEachOf, wanAddressOf } from './edge-router.js';
-import { JOIN_RUNCMD, VM_IMAGE } from './vm-image.js';
+import { JOIN_RUNCMD, LASTING_RUNCMD, VM_IMAGE } from './vm-image.js';
+import { LASTING_TAG, LASTING_NAME_RE, lastingVmName, lastingOfVm } from '../protocol/lasting.js';
 import { HOLDER } from './xo-holder.js';
 import { seal, xolookAad, claudeBindingFor } from '../seal.js';
 import { xoActionArgs } from '../protocol/intents.js';
@@ -90,6 +91,64 @@ const GROUP_TAG = 'fleetwright-grp:';
 /** The lab a machine is in, by its network's name. */
 const LAB_TAG = 'fleetwright-in-lab:';
 const GROUP_IP_TAG = 'fleetwright-gip:';
+/** Where a lasting machine's network is (protocol 32): `edge`, `fence` or `chosen`, as on Proxmox. */
+const BEHIND_TAG = 'fleetwright-behind:';
+
+/**
+ * WHETHER A POOL'S MACHINES CAN HAVE NESTED VIRTUALIZATION (protocol 32), by
+ * its hosts as Xen Orchestra lists them: `yes` when every host says it has
+ * hardware virtualization, `no` (no_hvm) when one says it has not, and null
+ * when none would say. Xen calls it experimental, and whether a machine then
+ * really runs microVMs is the machine's own probe to say (src/core/kvm.js).
+ *
+ * @param {any[]} hosts @param {string|null} pool
+ */
+export function poolNested(hosts, pool) {
+  const mine = hosts.filter((h) => !pool || h?.$pool === pool);
+  if (mine.some((h) => h?.hvmCapable === false)) return { nested: 'no', nestedWhy: 'no_hvm' };
+  if (mine.length && mine.every((h) => h?.hvmCapable === true)) return { nested: 'yes', nestedWhy: null };
+  return { nested: null, nestedWhy: null };
+}
+
+/**
+ * A VM's or template's first disk, from the VBDs and VDIs Xen Orchestra
+ * lists: its position (which `vm.create`'s `existingDisks` is keyed by) and
+ * its size in bytes. Null when it has none this can read.
+ *
+ * @param {any} vm @param {Map<string, any>} vbds @param {Map<string, any>} vdis
+ * @returns {{ position: string, size: number }|null}
+ */
+export function firstDiskOf(vm, vbds, vdis) {
+  const disks = (Array.isArray(vm?.$VBDs) ? vm.$VBDs : [])
+    .map((/** @type {string} */ id) => vbds.get(id))
+    .filter((/** @type {any} */ b) => b && b.is_cd_drive !== true && vdis.has(b.VDI))
+    .sort((/** @type {any} */ a, /** @type {any} */ b) => Number(a.position) - Number(b.position));
+  const size = Number(vdis.get(disks[0]?.VDI)?.size);
+  return disks.length && Number.isFinite(size) && size > 0 ? { position: String(disks[0].position ?? '0'), size } : null;
+}
+
+/**
+ * NESTED VIRTUALIZATION ON, for a VM that has not started yet, and read back
+ * (protocol 32). XCP-ng 8.3's Xen Orchestra calls it `nestedVirt`; 8.2's
+ * called it `expNestedHvm`, and refuses the newer name as a parameter it does
+ * not know, which is the one refusal that is asked again the older way. Any
+ * other refusal (a limited user that may not) is Xen Orchestra's own words,
+ * thrown. Set and not on when read back is said as that.
+ *
+ * @param {any} rpc @param {string} vm
+ */
+export async function nestedOn(rpc, vm) {
+  try {
+    await rpc.call('vm.set', { id: vm, nestedVirt: true });
+  } catch (e) {
+    if (!/invalid param|unknown param|nestedVirt|additional propert/i.test(String(/** @type {Error} */ (e).message))) throw e;
+    await rpc.call('vm.set', { id: vm, expNestedHvm: true });
+  }
+  const got = /** @type {any} */ (Object.values((await rpc.call('xo.getAllObjects', { filter: { id: vm } })) || {})[0]);
+  if (!(got?.isNestedVirtEnabled === true || got?.nestedVirt === true || got?.expNestedHvm === true)) {
+    throw new Error('Xen Orchestra took the setting, and the machine still has nested virtualization off');
+  }
+}
 /**
  * The uplink's range, which every session machine on it shares. Only the
  * router may open a connection from it to a machine (install/fleetwright-net).
@@ -138,12 +197,12 @@ const SSH_KEY_RE = /^(?:ssh-(?:ed25519|rsa)|ecdsa-sha2-nistp(?:256|384|521)|sk-s
 /**
  * @typedef {{ key: string, secret: string, pin: string, routers: Array<{ name: string, address: string|null }> }} EdgeKey
  * @typedef {{ v?: number, address: string, pin: string|null, plain?: boolean, token: string, resourceSet?: string|null, user?: string, box?: string, edge?: EdgeKey, grants?: { upgrades?: boolean, reboot?: boolean }, masters?: string[] }} PoolRecord
- * @typedef {{ id: string, name: string, pool: string|null, poolName: string|null }} Image
+ * @typedef {{ id: string, name: string, pool: string|null, poolName: string|null, nested?: string|null, nestedWhy?: string|null, disk?: number|null, diskAt?: string|null }} Image
  * @typedef {{ id: string, name: string, pool: string|null, group: boolean, lab?: 'open'|'closed', taken?: boolean|null, perPerson?: number }} Network
  * @typedef {{ interval: number, end: number, rx: Array<number|null>, tx: Array<number|null> }} Traffic
  * @typedef {{ name: string, vm: string, state: string|null, ip: string|null, until: number|null, madeAt: number|null, cpus: number|null, memory: number|null, image: string|null, network: string|null, group: string|null, groupIp: string|null, lab: { name: string, open: boolean }|null, net: Traffic|null }} Machine
  * @typedef {{ id: string, name: string, out: number, of: number }} StorageOut
- * @typedef {{ address: string, owner: string, reachable: boolean|null, pools: Array<{ id: string, name: string }>, images: Image[], networks: Network[], machines: Machine[], problem?: string, holder?: boolean, missing?: Array<{ id: string, name: string }>, missingFor?: number, storage?: StorageOut[], storageFor?: number }} Seen
+ * @typedef {{ address: string, owner: string, reachable: boolean|null, pools: Array<{ id: string, name: string }>, images: Image[], networks: Network[], machines: Machine[], problem?: string, holder?: boolean, missing?: Array<{ id: string, name: string }>, missingFor?: number, storage?: StorageOut[], storageFor?: number, lasting?: any[], diskResize?: boolean }} Seen
  * @typedef {{ name: string, seenAt: number, missingSince: number|null }} Had
  * @typedef {{ name: string, seenAt: number, outSince: number|null, out: number, of: number }} SrHad
  */
@@ -739,9 +798,25 @@ export class XoPools {
         // ONLY WHAT IS IN THE FLEET'S SET, of everything the token sees
         // (fleetSetOf): images, networks and machines alike.
         const set = await fleetSetOf(rpc);
+        // WHAT A LASTING MACHINE NEEDS TO KNOW (protocol 32): whether a
+        // pool's hosts have hardware virtualization, and each image's disk.
+        // A read that fails is cannot tell, and the rest of the look stands.
+        const hostObjs = /** @type {any[]} */ (Object.values((await rpc.call('xo.getAllObjects', { filter: { type: 'host' } }).catch(() => null)) || {}));
+        const [vbds, vdis] = await Promise.all([
+          rpc.call('xo.getAllObjects', { filter: { type: 'VBD' } }),
+          rpc.call('xo.getAllObjects', { filter: { type: 'VDI' } }),
+        ]).then(([b, d]) => [new Map(Object.entries(b || {})), new Map(Object.entries(d || {}))], () => [new Map(), new Map()]);
         const images = templates
           .filter((t) => t?.tags?.includes?.(VM_IMAGE.tag) && typeof t.id === 'string' && set.objects.has(t.id))
-          .map((t) => ({ id: String(t.id), name: String(t.name_label || VM_IMAGE.name).slice(0, 80), pool: t.$pool ?? null, poolName: names.get(t.$pool) ?? null }));
+          .map((t) => {
+            const disk = firstDiskOf(t, vbds, vdis);
+            return {
+              id: String(t.id), name: String(t.name_label || VM_IMAGE.name).slice(0, 80), pool: t.$pool ?? null, poolName: names.get(t.$pool) ?? null,
+              ...poolNested(hostObjs, t.$pool ?? null),
+              disk: disk ? Math.ceil(disk.size / 1024 ** 3) : null,
+              diskAt: disk?.position ?? null,
+            };
+          });
         await this.#sweep(rpc, set, record);
         // THE NETWORKS A MACHINE CAN GO ON besides the uplink: the pool's that
         // the fleet may use (what is in its set), for a machine that
@@ -811,6 +886,27 @@ export class XoPools {
           if (m.state !== 'Running') continue;
           m.net = trafficFrom(await rpc.call('vm.stats', { id: m.vm, granularity: 'minutes' }).catch(() => null));
         }
+        // AND THE LASTING MACHINES (protocol 32): in the fleet's set, tagged,
+        // named as the fleet names them, and made for this person. Never swept.
+        const lasting = vms
+          .filter((v) => Array.isArray(v?.tags) && v.tags.includes(LASTING_TAG) && lastingOfVm(v.name_label, 'xo') && inFleetSet(v, set) && String(tagValue(v, FOR_PREFIX) || '').toLowerCase() === owner)
+          .slice(0, 200)
+          .map((v) => {
+            const made = Number(tagValue(v, MADE_PREFIX));
+            const disk = firstDiskOf(v, vbds, vdis);
+            const behind = tagValue(v, BEHIND_TAG);
+            this.machineOwners.set(`${record.address} ${lastingOfVm(v.name_label, 'xo')}`, owner);
+            return {
+              name: /** @type {string} */ (lastingOfVm(v.name_label, 'xo')),
+              state: typeof v.power_state === 'string' ? v.power_state : null,
+              cpus: Number.isInteger(v?.CPUs?.number) ? v.CPUs.number : null,
+              memory: Number.isFinite(Number(v?.memory?.size)) ? Number(v.memory.size) : null,
+              disk: disk?.size ?? null,
+              network: tagValue(v, ON_PREFIX),
+              behind: behind === 'edge' || behind === 'fence' || behind === 'chosen' ? behind : null,
+              madeAt: Number.isFinite(made) && made > 0 ? made * 1000 : null,
+            };
+          });
         const listed = pools.map((p) => ({ id: String(p.id), name: names.get(p.id) || '' }));
         const gone = this.#missing(k, listed);
         // AND THE STORAGE IT CAN SEE IS DOWN. A read of it that fails is
@@ -821,7 +917,8 @@ export class XoPools {
           rpc.call('xo.getAllObjects', { filter: { type: 'PBD' } }),
         ]).then(([srs, pbds]) => storageOf(Object.values(srs || {}), Object.values(pbds || {})), () => null);
         const out = this.#storageOut(k, told);
-        this.seen.set(k, { address: record.address, owner, reachable: true, pools: listed, images, networks, machines, ...gone, ...out });
+        // A lasting machine's disk is set as it is made (`existingDisks`), inside the resource set's limits.
+        this.seen.set(k, { address: record.address, owner, reachable: true, pools: listed, images, networks, machines, lasting, diskResize: true, ...gone, ...out });
       } catch (e) {
         // NOT SEEN IS NOT MISSING. A look that did not reach Xen Orchestra
         // says nothing about its pools, so the clocks on the ones already
@@ -1168,6 +1265,176 @@ export class XoPools {
         /* closing */
       }
     }
+  }
+
+  /**
+   * A LASTING MACHINE (protocol 32, docs/hypervisors.md "A lasting machine")
+   * on the person's own pool, as they signed for it (sidecar.js #lasting):
+   * made from an image whose pool's hosts all have hardware virtualization,
+   * in the fleet's resource set so its limits count it, with nested
+   * virtualization turned on before it first boots, started with its pool,
+   * and joined as a permanent box with the coordinator's join token.
+   *
+   * IN THIS ORDER, because a machine that boots before nested is on would run
+   * its first boot, join and all, without it: created stopped, nested turned
+   * on (`nestedVirt`, XCP-ng 8.3; `expNestedHvm` on 8.2) and read back,
+   * started with the pool, then started. ANY STEP REFUSED DELETES IT and
+   * answers with Xen Orchestra's own words, so a limited user that may not
+   * turn nested on leaves nothing behind. Xen calls nested virtualization
+   * experimental; whether the machine really runs microVMs is its own probe
+   * to say once it has joined.
+   *
+   * @param {{ owner: string, name: string, template: string, token: string, cpus?: number|null, memory?: number|null, disk?: number|null, network?: string|null, coordinatorUrl: string }} ask
+   * @returns {Promise<{ ok: boolean, text: string, unreachable?: boolean, notHere?: boolean }>}
+   */
+  async makeLasting({ owner, name, template, token, cpus = null, memory = null, disk = null, network = null, coordinatorUrl }) {
+    const who = String(owner || '').toLowerCase();
+    if (!LASTING_NAME_RE.test(String(name))) return { ok: false, text: 'That is not a name a lasting machine can have, so nothing was made.' };
+    if (!/^fwj_[0-9a-f]{12}_[0-9a-f]{48}$/.test(String(token || ''))) return { ok: false, text: 'That machine came without the join token it joins with, so it was not made.' };
+    const candidates = [...this.held.entries()].filter(([k, h]) => h.owner === who && this.seen.get(k)?.images.some((i) => i.id === template));
+    const found = (this.boxId && candidates.find(([, h]) => h.record.box === this.boxId)) || candidates.find(([, h]) => !h.record.box);
+    if (!found) return { ok: false, notHere: true, text: 'This machine manages no pool of yours with that machine image, so nothing was made.' };
+    const [k, { record }] = found;
+    const image = /** @type {any} */ (this.seen.get(k)?.images.find((i) => i.id === template));
+    if (image.nested !== 'yes') {
+      return {
+        ok: false,
+        text: image.nestedWhy === 'no_hvm'
+          ? 'A host in this pool has no hardware virtualization, so a machine there couldn’t run microVMs. Nothing was made.'
+          : 'Xen Orchestra would not say whether this pool’s hosts have hardware virtualization, so nothing was made.',
+      };
+    }
+    const samePool = (/** @type {Network} */ n) => !image.pool || !n.pool || n.pool === image.pool;
+    const chosenNet = network ? this.seen.get(k)?.networks.find((n) => n.id === network && !n.group && !n.lab && samePool(n)) : null;
+    if (network && !chosenNet) return { ok: false, text: 'That network is not one this box saw on your pool, so nothing was made.' };
+    const size = Number.isInteger(disk) && /** @type {number} */ (disk) > 0 ? /** @type {number} */ (disk) : null;
+    if (size !== null && typeof image.disk === 'number' && size < image.disk) return { ok: false, text: `The image’s disk is ${image.disk} GB, so a machine made from it has at least that. Nothing was made.` };
+    const grow = size !== null && typeof image.disk === 'number' && size > image.disk && image.diskAt !== null;
+    if (size !== null && size !== image.disk && !grow) return { ok: false, text: 'This box could not read the image’s disk, so a lasting machine from it has the image’s own size. Nothing was made.' };
+    const vmName = lastingVmName('xo', name);
+    const made = Math.floor(this.now() / 1000);
+    /** @type {any} */
+    let rpc = null;
+    /** @type {string|null} */
+    let vm = null;
+    try {
+      try {
+        rpc = await this.#signIn(record);
+      } catch (e) {
+        return { ok: false, unreachable: true, text: `${record.address} could not be reached from here: ${/** @type {Error} */ (e).message}` };
+      }
+      const all = /** @type {any[]} */ (Object.values((await rpc.call('xo.getAllObjects', { filter: { type: 'VM' } })) || {}));
+      if (all.some((v) => v?.name_label === vmName)) return { ok: false, text: `${record.address} already has a machine called ${vmName}. Pick another name. Nothing was made.` };
+      const networks = /** @type {any[]} */ (Object.values((await rpc.call('xo.getAllObjects', { filter: { type: 'network' } })) || {}));
+      const uplink = networks.find((n) => n?.name_label === EDGE.uplink && (!image.pool || n.$pool === image.pool));
+      const on = chosenNet ?? (uplink ? { id: String(uplink.id), name: EDGE.uplink } : null);
+      const behind = chosenNet ? 'chosen' : uplink ? 'edge' : 'fence';
+      vm = String(await rpc.call('vm.create', {
+        template,
+        name_label: vmName,
+        name_description: `A lasting machine for ${who}, made by Fleetwright. It stays until it is removed from the app.`,
+        ...(record.resourceSet ? { resourceSet: record.resourceSet } : {}),
+        ...(on ? { VIFs: [{ network: on.id }] } : {}),
+        CPUs: Math.max(1, Math.min(16, Number(cpus) || 2)),
+        memory: Math.max(2, Math.min(64, Number(memory) || 4)) * 1024 ** 3,
+        ...(grow ? { existingDisks: { [image.diskAt]: { size: /** @type {number} */ (size) * 1024 ** 3 } } } : {}),
+        tags: [
+          LASTING_TAG,
+          `${MADE_PREFIX}${made}`,
+          `${FROM_PREFIX}${template}`,
+          `${FOR_PREFIX}${who}`,
+          `${BEHIND_TAG}${behind}`,
+          ...(on ? [`${ON_PREFIX}${on.name}`] : []),
+          ...(record.box ? [boxTag(record.box)] : []),
+        ],
+        cloudConfig: lastingCloudConfig({
+          name,
+          coordinatorUrl,
+          token,
+          sshKeys: this.ssh.get(who) ?? [],
+          isolate: !chosenNet && on ? { subnet: UPLINK_SUBNET, gateway: EDGE.lan.address } : null,
+          grants: record.grants ?? null,
+        }),
+        destroyCloudConfigVdiAfterBoot: true,
+        bootAfterCreate: false,
+      }));
+      await nestedOn(rpc, vm);
+      await rpc.call('vm.set', { id: vm, auto_poweron: true });
+      await rpc.call('vm.start', { id: vm });
+      this.log.info(`sidecar: made the lasting machine ${name} (${vmName}) from ${image.name} on ${record.address} for ${who}`);
+      return {
+        ok: true,
+        text:
+          `Making ${name} on ${record.address}` +
+          (chosenNet ? `, on ${chosenNet.name}` : uplink ? ', behind the edge router' : '') +
+          '… It joins the fleet in about ten minutes; approve it under Machines to run your sessions there.',
+      };
+    } catch (e) {
+      // HALF MADE IS UNMADE, in Xen Orchestra's own words.
+      if (vm) {
+        await rpc.call('vm.stop', { id: vm, force: true }).catch(() => {});
+        await rpc.call('vm.delete', { id: vm, deleteDisks: true }).catch(() => {});
+      }
+      return { ok: false, text: `${record.address} would not make the machine: ${/** @type {Error} */ (e).message}. Nothing was left behind.` };
+    } finally {
+      try {
+        rpc?.close();
+      } catch {
+        /* closing */
+      }
+    }
+  }
+
+  /**
+   * Remove a lasting machine of this person's, with its disks: stopped
+   * cleanly where it can be, then deleted. Only one in the fleet's set,
+   * tagged, named as the fleet names it, and made for them.
+   *
+   * @param {{ owner: string, name: string }} ask
+   * @returns {Promise<{ ok: boolean, text: string, unreachable?: boolean, notHere?: boolean }>}
+   */
+  async removeLasting({ owner, name }) {
+    const who = String(owner || '').toLowerCase();
+    if (!LASTING_NAME_RE.test(String(name))) return { ok: false, text: 'That is not the name of a lasting machine.' };
+    const held = [...this.held.values()].filter((h) => h.owner === who);
+    if (!held.length) return { ok: false, notHere: true, text: 'This machine manages none of your pools.' };
+    const vmName = lastingVmName('xo', name);
+    /** @type {string[]} */
+    const unreachable = [];
+    for (const { record } of held) {
+      /** @type {any} */
+      let rpc = null;
+      try {
+        try {
+          rpc = await this.#signIn(record);
+        } catch (e) {
+          unreachable.push(`${record.address}: ${/** @type {Error} */ (e).message}`);
+          continue;
+        }
+        const set = await fleetSetOf(rpc);
+        const vms = /** @type {any[]} */ (Object.values((await rpc.call('xo.getAllObjects', { filter: { type: 'VM' } })) || {}));
+        const vm = vms.find((v) => v?.name_label === vmName && Array.isArray(v.tags) && v.tags.includes(LASTING_TAG) && inFleetSet(v, set) && operates(record, v) && String(tagValue(v, FOR_PREFIX) || '').toLowerCase() === who);
+        if (!vm) continue;
+        try {
+          if (vm.power_state !== 'Halted') await this.#cleanOrHard(rpc, 'vm.stop', vm);
+          await rpc.call('vm.delete', { id: vm.id, deleteDisks: true });
+        } catch (e) {
+          return { ok: false, text: `${record.address} would not remove ${name}: ${/** @type {Error} */ (e).message}` };
+        }
+        this.log.info(`sidecar: removed the lasting machine ${name} from ${record.address} when asked`);
+        void this.refresh().catch(() => {});
+        return { ok: true, text: `${name} is removed from ${record.address}, its disks with it.` };
+      } finally {
+        try {
+          rpc?.close();
+        } catch {
+          /* closing */
+        }
+      }
+    }
+    return unreachable.length
+      ? { ok: false, unreachable: true, text: `${name} is not on the pools of yours that answered, and the rest could not be reached from here: ${unreachable.join('; ')}` }
+      : { ok: false, notHere: true, text: `${name} is not on any of your pools this machine manages.` };
   }
 
   /**
@@ -1785,6 +2052,32 @@ export function groupPlace(id, taken) {
 export function machineCloudConfig({ name, coordinatorUrl, ticket, owner, minutes, sshKeys: keys = [], isolate = null, group = null, grants = null }) {
   const allowed = machineGrantsOf(grants);
   const join = JSON.stringify({ v: 1, coordinator: new URL(coordinatorUrl).origin, ticket, owner, minutes, ...(allowed ? { grants: allowed } : {}) });
+  return cloudConfigWith({ name, join, keys, isolate, group, runcmd: JOIN_RUNCMD });
+}
+
+/**
+ * A LASTING MACHINE'S CLOUD-INIT (protocol 32, docs/hypervisors.md "A lasting
+ * machine"): its name, the person's SSH keys, the uplink's fence when it is
+ * on the uplink, and a join file with the join token the coordinator minted
+ * for its name and `lasting`, which LASTING_RUNCMD reads: the newest build
+ * first, then the join script only if it says it can join a lasting machine.
+ * No ticket and no minutes: it has no end.
+ *
+ * @param {{ name: string, coordinatorUrl: string, token: string, sshKeys?: string[], isolate?: { subnet: string, gateway: string }|null, grants?: { upgrades?: boolean, reboot?: boolean }|null }} opts
+ */
+export function lastingCloudConfig({ name, coordinatorUrl, token, sshKeys: keys = [], isolate = null, grants = null }) {
+  const allowed = machineGrantsOf(grants);
+  const join = JSON.stringify({ v: 1, coordinator: new URL(coordinatorUrl).origin, token, hostId: name, lasting: 1, ...(allowed ? { grants: allowed } : {}) });
+  return cloudConfigWith({ name, join, keys, isolate, group: null, runcmd: LASTING_RUNCMD });
+}
+
+/**
+ * The cloud-config both are: a host name, keys, the join file, the network
+ * script where it needs one, and how it joins.
+ *
+ * @param {{ name: string, join: string, keys: string[], isolate: { subnet: string, gateway: string }|null, group: { mac: string, address: string }|null, runcmd: string }} o
+ */
+function cloudConfigWith({ name, join, keys, isolate, group, runcmd }) {
   const net = isolate || group ? JSON.stringify({ v: 1, ...(isolate ? { isolate } : {}), ...(group ? { group } : {}) }) : null;
   const block = (/** @type {string} */ text) => text.replace(/\n$/, '').split('\n').map((l) => (l ? `      ${l}` : ''));
   return [
@@ -1827,7 +2120,7 @@ export function machineCloudConfig({ name, coordinatorUrl, ticket, owner, minute
       : []),
     'runcmd:',
     ...(net ? ['  - [systemctl, daemon-reload]', '  - [systemctl, enable, --now, fleetwright-net.service]'] : []),
-    JOIN_RUNCMD,
+    runcmd,
     '',
   ].join('\n');
 }

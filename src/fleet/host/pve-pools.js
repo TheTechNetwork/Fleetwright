@@ -62,8 +62,9 @@ import { machineGrantsOf } from '../../core/grants.js';
 import { lookup } from 'node:dns/promises';
 import { HYPERVISOR_ITEM, MAX_MINUTES, isSshKeysItem, sshKeys, sshTarget, groupPlace } from './xo-pools.js';
 import { fleetHosts } from './edge-router.js';
-import { IMAGES, JOIN_RUNCMD } from './vm-image.js';
+import { IMAGES, LASTING_RUNCMD } from './vm-image.js';
 import { holderOfVm } from '../protocol/holder-join.js';
+import { LASTING_TAG, LASTING_NAME_RE, lastingVmName, lastingOfVm } from '../protocol/lasting.js';
 
 /** What a Proxmox record says it is, beside Xen Orchestra's, which says nothing. */
 export const PVE_KIND = 'proxmox';
@@ -136,6 +137,11 @@ export const PVE_ROLE_PRIVS = Object.freeze([
   // A MACHINE'S SCREEN IN THE APP: `vncproxy` and `vncwebsocket`, which the
   // phone calls with the token it keeps, on a machine in the pool alone.
   'VM.Console',
+  // A LASTING MACHINE'S DISK, larger than its image's (protocol 32,
+  // docs/hypervisors.md "A lasting machine"): `PUT …/resize`, on a machine
+  // in the pool alone. A cluster set up before this lacks it, which the look
+  // reports (`diskResize: false`) and the phone says as "set it up again".
+  'VM.Config.Disk',
 ]);
 export const PVE_STORAGE_PRIVS = Object.freeze(['Datastore.AllocateSpace', 'Datastore.Audit']);
 export const PVE_NET_PRIVS = Object.freeze(['SDN.Use', 'SDN.Audit']);
@@ -166,8 +172,8 @@ export const PVE_MIN_MAJOR = 9;
 const MAX_MACHINES = 200;
 
 /**
- * @typedef {{ address: string, token: string, pool: string, ca: string|null, trust: 'ca'|'public', name?: string, grants?: any, vmids?: { from: number, to: number }, edge?: { key: string, secret: string, pin: string } }} PveRecord
- * @typedef {{ id: string, name: string, key: string|null, os: string|null, node: string, vmid: number, pool: string|null, poolName: string|null, bridge: string|null }} PveImage
+ * @typedef {{ address: string, token: string, pool: string, ca: string|null, trust: 'ca'|'public', name?: string, grants?: any, vmids?: { from: number, to: number }, edge?: { key: string, secret: string, pin: string }, nested?: { node: string, on: boolean, vendor: 'intel'|'amd'|null } }} PveRecord
+ * @typedef {{ id: string, name: string, key: string|null, os: string|null, node: string, vmid: number, pool: string|null, poolName: string|null, bridge: string|null, nested?: string|null, nestedWhy?: string|null, nestedNode?: string|null, nestedVendor?: string|null, disk?: number|null }} PveImage
  * @typedef {{ id: string, name: string, pool: string|null, group: boolean, zone: string, lab?: 'open'|'closed', gateway?: string|null, taken?: boolean|null, edge?: boolean }} PveNetwork
  */
 
@@ -276,7 +282,57 @@ function checked(r, address) {
   const grants = machineGrantsOf(r.grants);
   const vmids = vmidsOf(r.vmids);
   const edge = edgeKeyOf(r.edge);
-  return { record: { address: r.address, token: r.token, pool: r.pool, ca, trust, ...(name ? { name } : {}), ...(grants ? { grants } : {}), ...(vmids ? { vmids } : {}), ...(edge ? { edge } : {}) }, problem: null };
+  const nested = measuredNestedOf(r.nested);
+  return { record: { address: r.address, token: r.token, pool: r.pool, ca, trust, ...(name ? { name } : {}), ...(grants ? { grants } : {}), ...(vmids ? { vmids } : {}), ...(edge ? { edge } : {}), ...(nested ? { nested } : {}) }, problem: null };
+}
+
+/**
+ * NESTED VIRTUALIZATION AS THE SETUP MEASURED IT, on the node it ran on
+ * (install/fleetwright-pve-setup, `nested_of`, in the line it prints): the
+ * node, whether kvm_intel's or kvm_amd's `nested` was on, and which. A record
+ * from before the setup measured it has none, which is not checked, never
+ * off. Anything not in this shape is no measurement.
+ *
+ * @param {any} v @returns {{ node: string, on: boolean, vendor: 'intel'|'amd'|null }|null}
+ */
+export function measuredNestedOf(v) {
+  if (!v || typeof v !== 'object' || typeof v.node !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/.test(v.node) || typeof v.on !== 'boolean') return null;
+  return { node: v.node, on: v.on, vendor: v.vendor === 'intel' || v.vendor === 'amd' ? v.vendor : null };
+}
+
+/**
+ * WHETHER A MACHINE FROM THIS IMAGE CAN HAVE NESTED VIRTUALIZATION (protocol
+ * 32), by the setup's measurement of the node the image is on. Every machine
+ * the fleet makes here is already `cpu: host` (the template is, and a
+ * lasting machine is set so again), so the node's own setting is the whole
+ * question. Measured on another node is cannot tell; not measured is
+ * `not_checked`, which the phone answers with "set it up again".
+ *
+ * @param {PveRecord} record @param {{ node: string }} image
+ */
+export function nestedOfImage(record, image) {
+  const m = record.nested;
+  if (!m) return { nested: null, nestedWhy: 'not_checked', nestedNode: null, nestedVendor: null };
+  if (m.node !== image.node) return { nested: null, nestedWhy: null, nestedNode: image.node, nestedVendor: null };
+  return { nested: m.on ? 'yes' : 'no', nestedWhy: m.on ? null : 'node_off', nestedNode: m.node, nestedVendor: m.vendor };
+}
+
+/**
+ * A VM's boot disk, from its config: the device its boot order names first
+ * (or the first disk Proxmox would boot, `scsi0` then `virtio0`), and its
+ * size in whole GiB, rounded up. Null when there is none to read.
+ *
+ * @param {any} cfg @returns {{ key: string, gib: number }|null}
+ */
+export function bootDiskOf(cfg) {
+  const order = /(?:^|,|;)order=([a-z]+\d+)/.exec(String(cfg?.boot || ''))?.[1] ?? /^([a-z]+\d+)$/.exec(String(cfg?.bootdisk || ''))?.[1];
+  const key = [order, 'scsi0', 'virtio0', 'sata0'].find((k) => k && /^(?:scsi|virtio|sata|ide)\d+$/.test(k) && typeof cfg?.[k] === 'string' && !/media=cdrom/.test(cfg[k]));
+  if (!key) return null;
+  const m = /(?:^|,)size=(\d+(?:\.\d+)?)([KMGT]?)(?:,|$)/.exec(String(cfg[key]));
+  if (!m) return null;
+  const scale = { '': 1 / 1024 ** 3, K: 1 / 1024 ** 2, M: 1 / 1024, G: 1, T: 1024 }[m[2]] ?? 1;
+  const gib = Math.ceil(Number(m[1]) * scale);
+  return Number.isFinite(gib) && gib > 0 ? { key, gib } : null;
 }
 
 /**
@@ -399,6 +455,58 @@ export function markText(m) {
   const line = JSON.stringify({ v: 1, for: m.for, until: m.until, made: m.made, ...(m.from ? { from: m.from } : {}), ...(m.on ? { on: m.on } : {}), ...(m.busy ? { busy: m.busy } : {}), ...(m.grp ? { grp: m.grp } : {}), ...(m.gip ? { gip: m.gip } : {}), ...(m.lab ? { lab: m.lab } : {}) });
   return `A temporary machine for ${m.for}, made by Fleetwright. It powers off by itself at its end and is then removed.\n${MARK}${line}`;
 }
+
+/**
+ * A LASTING MACHINE'S MARK (protocol 32): the same line in its notes, with
+ * `lasting: 1`, its fleet name and no `until`. markOf never reads one (it
+ * needs `until`), so the sweep, which reads only marked session machines,
+ * never takes a lasting machine for one that is over.
+ *
+ * @param {unknown} description
+ * @returns {{ for: string, host: string, made: number, from: string|null, on: string|null, behind: 'edge'|'fence'|'chosen'|null }|null}
+ */
+export function lastingOf(description) {
+  const line = String(description || '').split('\n').find((l) => l.startsWith(MARK));
+  if (!line) return null;
+  /** @type {any} */
+  let m;
+  try {
+    m = JSON.parse(line.slice(MARK.length));
+  } catch {
+    return null;
+  }
+  if (!m || m.v !== 1 || m.lasting !== 1 || typeof m.for !== 'string' || !LASTING_NAME_RE.test(String(m.host)) || !Number.isFinite(m.made) || 'until' in m) return null;
+  return {
+    for: m.for.toLowerCase(),
+    host: String(m.host),
+    made: Number(m.made),
+    from: typeof m.from === 'string' ? m.from : null,
+    on: typeof m.on === 'string' ? m.on : null,
+    behind: m.behind === 'edge' || m.behind === 'fence' || m.behind === 'chosen' ? m.behind : null,
+  };
+}
+
+/** @param {{ for: string, host: string, made: number, from?: string|null, on?: string|null, behind?: string|null }} m */
+export function lastingMarkText(m) {
+  const line = JSON.stringify({ v: 1, for: m.for, lasting: 1, host: m.host, made: m.made, ...(m.from ? { from: m.from } : {}), ...(m.on ? { on: m.on } : {}), ...(m.behind ? { behind: m.behind } : {}) });
+  return `A lasting machine for ${m.for}, made by Fleetwright. It stays until it is removed from the app.\n${MARK}${line}`;
+}
+
+/**
+ * The SMBIOS a lasting machine keeps once its join is spent or has run out:
+ * its uuid and nothing else, so a token copied out of its config later is not
+ * there to be presented. Null where it has no uuid either, which is said by
+ * deleting the option.
+ *
+ * @param {unknown} current
+ */
+export function smbiosWithoutJoin(current) {
+  const uuid = /(?:^|,)uuid=([0-9a-fA-F-]{36})(?:,|$)/.exec(String(current || ''))?.[1];
+  return uuid ? `uuid=${uuid}` : null;
+}
+
+/** How long a lasting machine's join stays in its SMBIOS: its token's life. */
+const LASTING_JOIN_MS = 60 * 60_000;
 
 /** The tag the setup gives the cluster's own machine, outside the pool (install/fleetwright-pve-setup). */
 export const PVE_HOLDER_TAG = 'fleetwright-holder';
@@ -809,7 +917,9 @@ export class PvePools {
       // NAMED AS XEN ORCHESTRA'S ARE ("Fleetwright Ubuntu 24.04"), so New
       // session › Where says which system a machine runs, whichever kind of
       // pool it comes from; the template's own name when it cannot tell.
-      images.push({ id: pveIdOf(record.address, 'image', `${t.vmid}:${ctime}`), name: key ? IMAGES[key].name : String(t.name || cfg.name || `template ${t.vmid}`).slice(0, 80), key, os: key ? IMAGES[key].os : null, node: String(t.node), vmid: Number(t.vmid), pool: poolEntry.id, poolName: record.pool, bridge: bridgeOf(cfg.net0) });
+      const image = { id: pveIdOf(record.address, 'image', `${t.vmid}:${ctime}`), name: key ? IMAGES[key].name : String(t.name || cfg.name || `template ${t.vmid}`).slice(0, 80), key, os: key ? IMAGES[key].os : null, node: String(t.node), vmid: Number(t.vmid), pool: poolEntry.id, poolName: record.pool, bridge: bridgeOf(cfg.net0) };
+      // WHETHER ITS MACHINES CAN RUN MICROVMS, and its disk (protocol 32).
+      images.push({ ...image, ...nestedOfImage(record, image), disk: bootDiskOf(cfg)?.gib ?? null });
     }
     // THE FENCE, as Proxmox says it is, and null when it will not say.
     const fw = await api.get('/cluster/firewall/options').catch(() => null);
@@ -893,6 +1003,38 @@ export class PvePools {
         vmid: Number(v.vmid),
       });
     }
+    // THE LASTING MACHINES (protocol 32): in the pool, tagged, named as the
+    // fleet names them, and marked for this person. Never swept: nothing here
+    // ends one but its owner's Remove.
+    /** @type {any[]} */
+    const lasting = [];
+    for (const v of members.filter((m) => Number(m.template) !== 1 && tagsOf(m).includes(LASTING_TAG) && lastingOfVm(m.name, PVE_KIND)).slice(0, MAX_MACHINES)) {
+      const base = `/nodes/${encodeURIComponent(v.node)}/qemu/${Number(v.vmid)}`;
+      const cfg = (await api.get(`${base}/config`)) || {};
+      const mark = lastingOf(cfg.description);
+      if (!mark || mark.for !== owner || mark.host !== lastingOfVm(v.name, PVE_KIND)) continue;
+      // ITS JOIN OUT OF ITS SMBIOS once the token in it has run out: a token
+      // copied out of the config after that would revoke the machine it
+      // admitted, so it is not left there to be copied.
+      if (now - mark.made * 1000 > LASTING_JOIN_MS && /(?:^|,)serial=/.test(String(cfg.smbios1 || ''))) {
+        const kept = smbiosWithoutJoin(cfg.smbios1);
+        await api.put(`${base}/config`, kept ? { smbios1: kept } : { delete: 'smbios1' }).catch((/** @type {Error} */ e) => this.log.warn(`sidecar: could not take the spent join out of ${v.name}: ${e.message}`));
+      }
+      this.machineOwners.set(`${record.address} ${mark.host}`, owner);
+      const disk = bootDiskOf(cfg);
+      lasting.push({
+        name: mark.host,
+        state: v.status === 'stopped' ? 'Halted' : v.status === 'running' ? 'Running' : String(v.status || '') || null,
+        cpus: Number.isInteger(Number(cfg.cores)) ? Number(cfg.cores) * (Number(cfg.sockets) || 1) : null,
+        memory: Number.isFinite(Number(cfg.memory)) ? Number(cfg.memory) * 1024 * 1024 : null,
+        disk: disk ? disk.gib * 1024 ** 3 : null,
+        network: mark.on ?? bridgeOf(cfg.net0),
+        behind: mark.behind,
+        node: String(v.node),
+        vmid: Number(v.vmid),
+        madeAt: mark.made * 1000,
+      });
+    }
     // A CLOSED LAB'S LIST KEPT CURRENT: the names it may reach resolve to
     // other addresses over time, and an address added is never one the
     // machine chose. Only added to, never taken from, so a look that
@@ -914,6 +1056,11 @@ export class PvePools {
       // saw: a lab holds one machine at a time.
       networks: nets.map((n) => ({ ...n, pool: poolEntry.id, ...(n.lab ? { taken: machines.some((x) => x.lab?.name === n.name) } : {}) })),
       machines,
+      lasting,
+      // WHETHER THE TOKEN MAY MAKE A DISK LARGER (protocol 32), as Proxmox
+      // said it may: VM.Config.Disk on the pool, which a cluster set up
+      // before lasting machines does not grant.
+      diskResize: Boolean(perms[`/pool/${record.pool}`]?.['VM.Config.Disk']),
       // THE CLUSTER'S OWN MACHINE, by name and whether it is up, for the
       // phone to say it is there. Whether this box is it is report()'s to
       // say, on every entry and not only one that answered.
@@ -1093,6 +1240,203 @@ export class PvePools {
       }
       return { ok: false, text: `${record.address} would not make the machine: ${/** @type {Error} */ (e).message}` };
     }
+  }
+
+  /**
+   * A LASTING MACHINE (protocol 32, docs/hypervisors.md "A lasting machine"),
+   * for the person whose cluster it is, as they signed for it on their phone
+   * (sidecar.js #lasting checked the signature): a full clone of an image
+   * whose node had nested virtualization on when the cluster was set up,
+   * `cpu: host`, started at boot, and joined as a permanent box with the join
+   * token the coordinator minted for its name.
+   *
+   * WHAT IS THE SAME AS A SESSION'S MACHINE, deliberately: the image, the
+   * network rules (behind the edge router or the cluster's fence unless the
+   * person chose a network, and never made unfenced by default), the SMBIOS
+   * the join travels in (the token cannot write a clone's cloud-init), and a
+   * half-made machine unmade. WHAT IS NOT: no ticket, no end, no sweep (its
+   * tag and its mark are not a session's), a full clone so the image can be
+   * built again under it, and a disk as large as was asked for.
+   *
+   * @param {{ owner: string, name: string, template: string, token: string, cpus?: number|null, memory?: number|null, disk?: number|null, network?: string|null, coordinatorUrl: string }} ask
+   * @returns {Promise<{ ok: boolean, text: string, unreachable?: boolean, notHere?: boolean }>}
+   */
+  async makeLasting({ owner, name, template, token, cpus = null, memory = null, disk = null, network = null, coordinatorUrl }) {
+    const who = String(owner || '').toLowerCase();
+    if (!LASTING_NAME_RE.test(String(name))) return { ok: false, text: 'That is not a name a lasting machine can have, so nothing was made.' };
+    if (!/^fwj_[0-9a-f]{12}_[0-9a-f]{48}$/.test(String(token || ''))) return { ok: false, text: 'That machine came without the join token it joins with, so it was not made.' };
+    const found = [...this.held.entries()].find(([k, h]) => h.owner === who && this.seen.get(k)?.images?.some((/** @type {any} */ i) => i.id === template));
+    if (!found) return { ok: false, notHere: true, text: 'This machine manages no cluster of yours with that machine image, so nothing was made.' };
+    const [k, { record }] = found;
+    const seen = this.seen.get(k);
+    const image = /** @type {PveImage & { nested?: string|null, nestedWhy?: string|null, disk?: number|null }} */ (seen.images.find((/** @type {any} */ i) => i.id === template));
+    if (seen.supported !== true) {
+      return { ok: false, text: seen.supported === false ? `${record.address} runs Proxmox VE ${seen.version}, and machines are made on ${PVE_MIN_MAJOR} or newer only. Nothing was made.` : `${record.address} would not say which Proxmox VE it runs, so nothing was made.` };
+    }
+    // ONLY WHERE THE NODE HAD NESTED ON, measured (C-5): a lasting machine is
+    // for running microVMs, and one that cannot is not made to find out.
+    if (image.nested !== 'yes') {
+      return {
+        ok: false,
+        text: image.nestedWhy === 'node_off'
+          ? `${image.node} had nested virtualization off when this cluster was last set up, so a machine there couldn’t run microVMs. Nothing was made.`
+          : image.nestedWhy === 'not_checked'
+            ? 'This cluster was set up before Fleetwright checked for nested virtualization. Set it up again from its page, then ask again. Nothing was made.'
+            : `Nested virtualization was measured on another node than ${image.node}, where this image is, so nothing was made. Set the cluster up again on ${image.node}.`,
+      };
+    }
+    const chosen = network ? seen.networks.find((/** @type {any} */ n) => n.id === network && !n.group && !n.lab) : null;
+    if (network && !chosen) return { ok: false, text: 'That network is not one this box saw on your cluster, so nothing was made.' };
+    const uplink = !chosen && (seen.edges ?? []).some((/** @type {any} */ e) => e.running) ? seen.networks.find((/** @type {any} */ n) => n.edge) ?? null : null;
+    if (!chosen && !uplink && seen.fenced !== true) {
+      return {
+        ok: false,
+        text: seen.fenced === false
+          ? `${record.address}’s datacenter firewall is off, so a machine there would reach your network and not only the internet. Nothing was made. Turn the firewall on (Datacenter › Firewall › Options), or choose a network for it.`
+          : `${record.address} would not say whether its firewall is on, so nothing was made. Choose a network for it, or let the token read /cluster/firewall (set the cluster up again).`,
+      };
+    }
+    const size = Number.isInteger(disk) && /** @type {number} */ (disk) > 0 ? /** @type {number} */ (disk) : null;
+    if (size !== null && typeof image.disk === 'number' && size < image.disk) return { ok: false, text: `The image’s disk is ${image.disk} GB, so a machine made from it has at least that. Nothing was made.` };
+    const grow = size !== null && (typeof image.disk !== 'number' || size > image.disk);
+    if (grow && seen.diskResize !== true) return { ok: false, text: 'This cluster’s token cannot make a disk larger, so a lasting machine there has the image’s disk. Set the cluster up again from its page to choose a larger one. Nothing was made.' };
+    const vmName = lastingVmName(PVE_KIND, name);
+    const api = this.#client(record);
+    const src = `/nodes/${encodeURIComponent(image.node)}/qemu/${image.vmid}`;
+    // ITS NAME, FREE IN THE POOL: the coordinator's join token holds the name
+    // in the fleet, and a VM by the same name here would be two machines
+    // reported as one.
+    let members;
+    try {
+      members = await poolVms(api, record.pool);
+    } catch (e) {
+      return { ok: false, unreachable: true, text: `${record.address} could not be reached from here: ${/** @type {Error} */ (e).message}` };
+    }
+    if (members.some((m) => m?.name === vmName)) return { ok: false, text: `${record.address} already has a machine called ${vmName}. Pick another name. Nothing was made.` };
+    const made = Math.floor(this.now() / 1000);
+    const behind = chosen ? 'chosen' : uplink ? 'edge' : 'fence';
+    const on = chosen?.name ?? uplink?.name ?? image.bridge;
+    const grants = machineGrantsOf(record.grants);
+    // THE JOIN, as fleetwright-vm-join reads a lasting one: the coordinator,
+    // the token and the name it was minted for, and `lasting`. No ticket, no
+    // minutes, no owner: the token says whose it is.
+    const join = { v: 1, coordinator: new URL(coordinatorUrl).origin, token, hostId: name, lasting: 1, ...(grants ? { grants } : {}) };
+    /** @type {number|null} */
+    let vmid = null;
+    try {
+      let from = record.vmids?.from ?? 0;
+      for (let attempt = 0; attempt < 3 && vmid === null; attempt++) {
+        let next;
+        try {
+          if (record.vmids) {
+            next = await this.#freeIn(api, from, record.vmids.to);
+            if (next === null) return { ok: false, text: `Every number from ${record.vmids.from} to ${record.vmids.to} on ${record.address} is taken, which is the range this cluster's machines were given. Nothing was made.` };
+            from = next + 1;
+          } else {
+            next = Number(await api.get('/cluster/nextid'));
+          }
+        } catch (e) {
+          return { ok: false, unreachable: true, text: `${record.address} could not be reached from here: ${/** @type {Error} */ (e).message}` };
+        }
+        try {
+          // A FULL CLONE, so the image can be built again while this lives.
+          await api.waitTask(await api.post(`${src}/clone`, { newid: next, name: vmName, pool: record.pool, full: 1, description: lastingMarkText({ for: who, host: name, made, from: image.id, on, behind }) }), { sleep: this.sleep });
+          vmid = next;
+        } catch (e) {
+          if (!/already exists|config file .* exists|in use/i.test(String(/** @type {Error} */ (e).message))) throw e;
+        }
+      }
+      if (vmid === null) throw new Error('no number was free');
+      const dst = `/nodes/${encodeURIComponent(image.node)}/qemu/${vmid}`;
+      const cfg = (await api.get(`${dst}/config`)) || {};
+      const smbios1 = smbiosWith(cfg.smbios1, join);
+      if (smbios1.length > SMBIOS_MAX) throw new Error('the join would not fit in the machine’s SMBIOS');
+      const keys = this.ssh.get(who) ?? [];
+      await api.put(`${dst}/config`, {
+        tags: LASTING_TAG,
+        smbios1,
+        // THE NODE'S OWN CPU, so nested virtualization reaches it: the image
+        // is made so already, and a lasting machine says so itself.
+        cpu: 'host',
+        cores: Math.max(1, Math.min(16, Number(cpus) || 2)),
+        sockets: 1,
+        memory: Math.max(2, Math.min(64, Number(memory) || 4)) * 1024,
+        onboot: 1,
+        ciuser: 'fleetwright',
+        ...(keys.length ? { sshkeys: encodeURIComponent(keys.join('\n')) } : {}),
+        net0: net0On(cfg.net0, chosen?.name ?? uplink?.name ?? null),
+      });
+      if (grow) {
+        const boot = bootDiskOf(cfg);
+        if (!boot) throw new Error('its disk could not be found to make it larger');
+        const task = await api.put(`${dst}/resize`, { disk: boot.key, size: `${size}G` });
+        if (/^UPID:/.test(String(task))) await api.waitTask(task, { sleep: this.sleep });
+      }
+      if (!chosen) await this.#fence(api, dst, { lab: null, group: false, coordinatorUrl });
+      await api.waitTask(await api.post(`${dst}/status/start`, {}), { sleep: this.sleep });
+      void this.consoles.record(vmName, { api, node: image.node, vmid, address: record.address, owner: who });
+      this.log.info(`sidecar: made the lasting machine ${name} (${vmName}) from ${image.name} on ${record.address} for ${who}`);
+      return {
+        ok: true,
+        text:
+          `Making ${name} on ${record.address}` +
+          (chosen ? `, on ${chosen.name}` : uplink ? ', behind the edge router' : ', behind the cluster’s firewall') +
+          '… It joins the fleet in about ten minutes; approve it under Machines to run your sessions there.',
+      };
+    } catch (e) {
+      // HALF MADE IS UNMADE: a clone that could not be set up or started
+      // would otherwise sit there with a token in it and nothing to sweep it.
+      if (vmid !== null) {
+        const dst = `/nodes/${encodeURIComponent(image.node)}/qemu/${vmid}`;
+        await api.post(`${dst}/status/stop`, {}).then((/** @type {string} */ upid) => api.waitTask(upid, { sleep: this.sleep, timeoutMs: 60_000 })).catch(() => {});
+        await api.del(dst, { purge: 1, 'destroy-unreferenced-disks': 1 }).catch(() => {});
+      }
+      return { ok: false, text: `${record.address} would not make the machine: ${/** @type {Error} */ (e).message}` };
+    }
+  }
+
+  /**
+   * Remove a lasting machine of this person's, with its disk: off cleanly
+   * (Proxmox forces it after a minute), then deleted. Only one in the fleet's
+   * pool, tagged and marked as theirs and named as the fleet names it.
+   *
+   * @param {{ owner: string, name: string }} ask
+   * @returns {Promise<{ ok: boolean, text: string, unreachable?: boolean, notHere?: boolean }>}
+   */
+  async removeLasting({ owner, name }) {
+    const who = String(owner || '').toLowerCase();
+    if (!LASTING_NAME_RE.test(String(name))) return { ok: false, text: 'That is not the name of a lasting machine.' };
+    if (!this.holdsFor(who)) return { ok: false, notHere: true, text: 'This machine manages none of your clusters.' };
+    const vmName = lastingVmName(PVE_KIND, name);
+    /** @type {string[]} */
+    const unreachable = [];
+    for (const { record } of [...this.held.values()].filter((h) => h.owner === who)) {
+      const api = this.#client(record);
+      let vms;
+      try {
+        vms = await poolVms(api, record.pool);
+      } catch (e) {
+        unreachable.push(`${record.address}: ${/** @type {Error} */ (e).message}`);
+        continue;
+      }
+      const v = vms.find((m) => m?.name === vmName && Number(m.template) !== 1 && tagsOf(m).includes(LASTING_TAG));
+      if (!v) continue;
+      const base = `/nodes/${encodeURIComponent(v.node)}/qemu/${Number(v.vmid)}`;
+      try {
+        const mark = lastingOf(((await api.get(`${base}/config`)) || {}).description);
+        if (!mark || mark.for !== who || mark.host !== name) continue;
+        if (v.status !== 'stopped') await api.waitTask(await api.post(`${base}/status/shutdown`, { forceStop: 1, timeout: 60 }), { sleep: this.sleep });
+        await api.waitTask(await api.del(base, { purge: 1, 'destroy-unreferenced-disks': 1 }), { sleep: this.sleep });
+      } catch (e) {
+        return { ok: false, text: `${record.address} would not remove ${name}: ${/** @type {Error} */ (e).message}` };
+      }
+      this.log.info(`sidecar: removed the lasting machine ${name} from ${record.address} when asked`);
+      void this.refresh().catch(() => {});
+      return { ok: true, text: `${name} is removed from ${record.address}, its disk with it.` };
+    }
+    return unreachable.length
+      ? { ok: false, unreachable: true, text: `${name} is not on the clusters of yours that answered, and the rest could not be reached from here: ${unreachable.join('; ')}` }
+      : { ok: false, notHere: true, text: `${name} is not on any of your clusters this machine manages.` };
   }
 
   /**
@@ -1475,6 +1819,11 @@ export const JOIN_REPORT = Object.freeze([
  * reads, and this copies it where fleetwright-vm-join takes it from. The
  * same join script Xen Orchestra's machines run, unchanged.
  *
+ * AND A LASTING MACHINE'S JOIN (protocol 32), which the same snippet must
+ * carry because the token cannot write a clone's own cloud-init: the join
+ * says `lasting`, and LASTING_RUNCMD takes the newest build first and runs
+ * the join script only if it says it can join one.
+ *
  * Kept here and embedded in install/fleetwright-pve-setup, which has no
  * Fleetwright to import it from; test/pve-pools.test.js holds the two equal.
  */
@@ -1492,7 +1841,7 @@ export function pveVendorConfig() {
     'runcmd:',
     "  - [sh, -c, 'umask 077; mkdir -p /run/fleetwright && cat /sys/class/dmi/id/product_serial >/run/fleetwright/join.json']",
     '  - [systemd-run, --unit=fleetwright-join-report, --no-block, --quiet, /usr/local/sbin/fleetwright-join-report]',
-    JOIN_RUNCMD,
+    LASTING_RUNCMD,
     '',
   ].join('\n');
 }

@@ -631,7 +631,7 @@ jobs:
           curl -sf -H "authorization: Bearer $TOKEN" http://127.0.0.1:8790/api/state > "$RUNNER_TEMP/state.json"
           node -e '
             const s = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-            const want = { os: "darwin", service: "launchd", selfRestart: true, autoRevert: true, sandbox: "unavailable", systemUpgrades: "unavailable", reboot: "unavailable" };
+            const want = { os: "darwin", service: "launchd", selfRestart: true, autoRevert: true, sandbox: "unavailable", systemUpgrades: "unavailable", reboot: "unavailable", kvm: "unavailable", kvmWhy: "platform" };
             const bad = [];
             if (JSON.stringify(s.platform) !== JSON.stringify(want)) bad.push(`platform is ${JSON.stringify(s.platform)}`);
             if (s.sandboxedWhy !== "platform") bad.push(`sandboxedWhy is ${s.sandboxedWhy}`);

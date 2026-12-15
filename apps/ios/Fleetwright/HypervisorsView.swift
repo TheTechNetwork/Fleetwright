@@ -318,6 +318,10 @@ struct HypervisorPageView: View {
                 edgeShort
             }
             machines
+            // ITS LASTING MACHINES, and the way to make one (protocol 32).
+            if let h = row.fleet, !row.ownBox {
+                LastingSection(settings: settings, start: h)
+            }
             ownMachine
             actions
         }
