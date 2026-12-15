@@ -105,7 +105,7 @@ test('a press iOS could not check as its fleet’s answers nothing, and says so'
   );
   assert.match(
     ios,
-    /case let \.unverified\(name\):[\s\S]{0,600}?LocalNotice\.post\(title: "Fleetwright", body: NotificationAnswers\.unverifiedWords\)\s*open\(name\)/,
+    /case let \.unverified\(name\):[\s\S]{0,600}?LocalNotice\.post\(title: "Fleetwright", body: NotificationAnswers\.unverifiedWords\)\s*opened\(\.session\(name\)\)/,
     'iOS refuses a press without saying so, or without opening the app to answer in',
   );
 });

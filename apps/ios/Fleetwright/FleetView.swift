@@ -32,6 +32,9 @@ import UIKit
 /// for, so the navigation gets out of the way as soon as they start reading.
 struct FleetApp: View {
     let settings: Settings
+    /// Where a tapped notification leads (NotificationRoute), from the
+    /// delegate that is told of the tap.
+    let route: NotificationRoute
 
     /// Which tab is showing. Held here so an unconfigured app can open on
     /// You, where the fleet's address and the sign-in now sit together.

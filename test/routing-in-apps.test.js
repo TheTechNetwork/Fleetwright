@@ -537,7 +537,7 @@ test('the three new kinds of news have a label in Recent activity, the same on b
 
 test('a notification about a task that needs a member opens that task’s page, by an id held to a task’s shape', () => {
   // `kind` is `task` and `taskId` names it (core.js, the push in #askPerson).
-  assert.match(IOS, /if kind == "task", let (\w+) = \w+\["taskId"\] as\? String, (\w+)\(\w+ \+ \1\) != nil \{\s*return open\(task: \1\)/, 'iOS does not open the task a notification names');
+  assert.match(IOS, /if kind == "task", let (\w+) = \w+\["taskId"\] as\? String, (\w+)\((\w+) \+ \1\) != nil \{\s*return \.you\(\3 \+ \1\)/, 'iOS does not open the task a notification names');
   assert.match(ANDROID, /getStringExtra\("kind"\) != "task"\) return null\s*return (\w+)\(\w+ \+ \w+\.getStringExtra\("taskId"\)\.orEmpty\(\)\)/, 'Android does not open the task a notification names');
   // The id ends up in a request's path, and on Android any app can send the
   // extras, so it is letters and digits or it is nothing.
