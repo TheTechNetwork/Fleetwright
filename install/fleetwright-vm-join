@@ -45,6 +45,8 @@
 # joinPlan), so it gets what an installed box gets and a machine image has
 # not: podman, the session image, sandboxed sessions, its vault key, and the
 # service user in the `kvm` group. It has no end and nothing powers it off.
+# It says joined only once the fleet has named it; a token nobody answered
+# yet, or one the fleet refused, is said as that.
 #
 #   fleetwright-vm-join --can lasting   exits 0. An older copy reads `--can`
 #   as a join file that is not there and exits 1, which is how the image's
@@ -143,8 +145,30 @@ if [ -n "$TOKEN" ]; then
     say "the installer stopped ($rc), so $NAME may not have joined. Its log is above; remove it from the hypervisor's page and make it again"
     exit 1
   fi
-  say "joined $COORDINATOR as $NAME, a lasting machine; it has no end, and runs sessions once its owner approves it under Machines"
-  exit 0
+  # JOINED IS SAID ONLY WHEN THE FLEET NAMED IT. The installer ends 0 whether
+  # the fleet took the token, refused it or never answered: the last two are a
+  # warning in its log, and this said "joined" after each. Found by running it
+  # for real (scripts/lasting-smoke.mjs): the installer's own try got no
+  # answer, and the console read joined three seconds before the service was
+  # let in. On a machine whose network never reaches the fleet, that line
+  # would have been the last thing its console said.
+  #
+  # What the sidecar leaves beside its key says which it was
+  # (src/fleet/host/vm-join.js, joinWithToken): the name the fleet answered
+  # with, the same file the join report on the console reads (pve-pools.js,
+  # JOIN_REPORT); the token still in its file while nothing has answered,
+  # which the service goes on asking with; and neither, once the fleet
+  # refused it.
+  if [ -s "$STATE/host-id.json" ]; then
+    say "joined $COORDINATOR as $NAME, a lasting machine; it has no end, and runs sessions once its owner approves it under Machines"
+    exit 0
+  fi
+  if [ -f "$STATE/join.json" ]; then
+    say "$COORDINATOR has not answered, so $NAME has not joined yet. It is installed and has no end; its sidecar keeps asking with the join token, which the fleet takes for an hour from when the machine was made"
+    exit 0
+  fi
+  say "$COORDINATOR refused the join token, so $NAME did not join. The installer's log above says why; remove it from the hypervisor's page and make it again"
+  exit 1
 fi
 
 wipe_drive

@@ -125,10 +125,27 @@ jobs:
   # Anything that is not a pull request — a push to main, a merge_group run —
   # gets true, because those are the events where a partial view is the thing
   # that ships.
+  #
+  # AND WHETHER IT IS IN A LASTING MACHINE'S FIRST BOOT (`lasting`), a second
+  # answer from the same list of files, for the job at the end that joins one
+  # for real: the installer and everything it lays out (install/, the join
+  # script and the package's own scripts among them), the first-boot lines
+  # (vm-image.js, xo-pools.js), what spends the join token on the machine
+  # (vm-join.js, identity.js, join.js) and in the coordinator (join-tokens.js,
+  # hosts.js, the protocol's lasting.js), the microVM measurement (kvm.js), the
+  # coordinator's image, the package's builders, and the smoke. NOT core.js,
+  # which holds the `lasting` verb and is in every coordinator change: who may
+  # ask and what is minted is test/lasting-coordinator.test.js's, in Node, and
+  # a change there that also touches any file above still runs the job.
+  #
+  # A PUSH TO MAIN answers for what that push changed, so a Worker change that
+  # deploys does not also join a machine nobody touched; where the push's own
+  # range cannot be read, and in the merge queue, it runs.
   changes:
     runs-on: ubuntu-26.04
     outputs:
       bundle: ${{ steps.filter.outputs.bundle }}
+      lasting: ${{ steps.filter.outputs.lasting }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -137,11 +154,28 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
         run: |
           set -eu
+          in_lasting() { # in_lasting FILE...
+            for f in "$@"; do
+              case "$f" in
+                *.md) ;;
+                install/*|src/core/kvm.js|src/core/join.js|src/fleet/host/vm-image.js|src/fleet/host/vm-join.js|src/fleet/host/identity.js|src/fleet/host/xo-pools.js|src/fleet/coordinator/join-tokens.js|src/fleet/coordinator/hosts.js|src/fleet/protocol/lasting.js|worker/Containerfile|worker/workerd.capnp|tools/build-host-package.mjs|tools/build-host-deb.mjs|scripts/lasting-smoke.mjs|.github/workflows/worker.yml)
+                  return 0 ;;
+              esac
+            done
+            return 1
+          }
           if [ "$EVENT" != pull_request ]; then
             echo "not a pull request — checking the Worker"
             echo "bundle=true" >> "$GITHUB_OUTPUT"
+            lasting=true
+            if [ "$EVENT" = push ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+              # shellcheck disable=SC2046 — one argument a file, and no path here has a space
+              in_lasting $(git diff --name-only "$BEFORE" HEAD) || lasting=false
+            fi
+            echo "lasting=$lasting" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git fetch -q --no-tags origin "$BASE"
@@ -161,6 +195,10 @@ jobs:
             esac
           done
           echo "bundle=$bundle" >> "$GITHUB_OUTPUT"
+          lasting=false
+          # shellcheck disable=SC2086 — one argument a file, and no path here has a space
+          in_lasting $files && lasting=true
+          echo "lasting=$lasting" >> "$GITHUB_OUTPUT"
 
   # Runs on every PR that touches the bundle and needs no secrets. --dry-run
   # does the whole bundle and the Durable Object migration check without
@@ -307,6 +345,73 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Build the image and drive it, as an operator and then as a host
         run: scripts/container-smoke.sh
+
+  # A LASTING MACHINE'S FIRST BOOT, FOR REAL (protocol 32, docs/hypervisors.md
+  # "A lasting machine"). A machine made on somebody's own hypervisor joins the
+  # fleet by running the installer as root with nobody there, and every test
+  # of that ran one half against a stand-in for the other: the join script
+  # against a stub installer, the installer's join against a stub fleet. The
+  # first time the two met was going to be on a Proxmox node, an hour into a
+  # token, read from a phone that says Didn't join.
+  #
+  # scripts/lasting-smoke.mjs is that first boot: the coordinator from
+  # worker/Containerfile in workerd, a join token minted by its own `lasting`
+  # verb, and a Debian 13 under systemd with the package installed as a
+  # machine image installs it, then the first boot's own lines, the join
+  # script and the installer, unstubbed. Its header says what stands in (the
+  # box that manages the hypervisor, the hypervisor, cloud-init, the fleet's
+  # apt repository) and what a container makes it make up.
+  #
+  # THE PACKAGE, BUILT TWICE: the build the image was made from, and a newer
+  # one apt has by the time a clone boots, because an image is older than its
+  # machines and a first boot takes the newest build before it joins. The same
+  # builders host-release.yml runs.
+  #
+  # THE RUNNER HAS /dev/kvm, which no machine this was written on does: here
+  # the installer's kvm-group step and the hub's own measurement are run
+  # against a real one, and the job fails unless the machine says microVMs are
+  # available. And it is Ubuntu, whose AppArmor keeps an unprivileged user
+  # from a user namespace, which Debian's does not; the machine is Debian on
+  # this runner's kernel, so that is turned off for the runner, as ci.yml does
+  # for its own reason.
+  #
+  # ABOUT 300 MB, ON EVERY RUN: the session image, pulled by the installer as
+  # the service user, as on a box. Not cached and not loaded from a file: the
+  # pull is half of what is asked. In `gate`'s list, so a machine that does
+  # not join is a red `Worker passed`.
+  lasting:
+    name: a lasting machine joins
+    needs: changes
+    if: needs.changes.outputs.lasting == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      # All of history: the join script from before lasting machines, which
+      # the smoke boots an old image with, is read out of it.
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26.15.0'
+      - name: Install the shared runtime dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build the package an image is made from, and the newer one apt has by its first boot
+        run: |
+          set -eu
+          for n in 1 2; do
+            RELEASE_OUT_DIR="$RUNNER_TEMP/build-$n" RELEASE_VERSION="main-$n" node tools/build-host-package.mjs
+            RELEASE_OUT_DIR="$RUNNER_TEMP/build-$n" node tools/build-host-deb.mjs --arch amd64
+          done
+      - name: Let the machine's service user make a user namespace, as on Debian
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: A lasting machine's first boot, against the coordinator in workerd
+        run: |
+          set -eu
+          ls -l /dev/kvm || echo "::warning title=Lasting machine::This runner has no /dev/kvm, so the kvm group and the microVM measurement were shown only for a machine without one."
+          node scripts/lasting-smoke.mjs \
+            --deb "$(ls "$RUNNER_TEMP"/build-1/deb/fleetwright_*_amd64.deb)" \
+            --newer-deb "$(ls "$RUNNER_TEMP"/build-2/deb/fleetwright_*_amd64.deb)"
 
   deploy:
     needs: [check, push-relay]
@@ -1217,7 +1322,7 @@ jobs:
   # cancelled copy whose twin on the same commit went on, as in ci.yml.
   gate:
     name: Worker passed
-    needs: [changes, check, container, push-relay]
+    needs: [changes, check, container, push-relay, lasting]
     if: always()
     runs-on: ubuntu-26.04
     # To read this workflow's other runs on the same commit, and nothing else.

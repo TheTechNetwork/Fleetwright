@@ -290,7 +290,11 @@ fi
 printf 'installer  ... '
 # scripts/container-smoke.sh rides along: it is bash that CI runs against a
 # built image, and a syntax error in it is a red Worker check four minutes in.
-if bash -n install/install.sh 2>/dev/null && sh -n install/bootstrap.sh 2>/dev/null && bash -n scripts/container-smoke.sh 2>/dev/null; then
+# So do install/fleetwright-vm-join, which a machine runs at its first boot
+# with nobody there, and scripts/lasting-smoke.mjs, which runs that first boot
+# in CI (the `lasting` job in worker.yml) and nowhere before it.
+if bash -n install/install.sh 2>/dev/null && sh -n install/bootstrap.sh 2>/dev/null && bash -n scripts/container-smoke.sh 2>/dev/null \
+   && bash -n install/fleetwright-vm-join 2>/dev/null && node --check scripts/lasting-smoke.mjs 2>/dev/null; then
   printf 'parses\n'
 else
   printf 'FAILED\n'; fail=1

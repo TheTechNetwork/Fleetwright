@@ -5155,8 +5155,10 @@ join_with_token() {
       printf '  `fleetwright-sidecar doctor` says when a session can start here.\n'
       ;;
     3)
-      # Kept, and asked again by the service once it starts.
+      # Kept, and asked again by the service once it starts. Remembered, so
+      # the closing lines say that and not that a pin is needed.
       ok "the fleet did not answer yet; this machine joins once it does, with nobody there"
+      JOIN_WAITS=1
       ;;
     *)
       warn "the fleet refused the join token, so it is spent. Make another in the app, under Add a machine, and run the line again."
@@ -6002,10 +6004,24 @@ if [ "$WIZARD" = yes ]; then
   # Said when this box is still not enrolled — a local coordinator that was not
   # started, a blank pin, or a refusal — rather than leaving a box that
   # connects and is refused on every try.
+  #
+  # A JOIN TOKEN NOBODY ANSWERED YET IS NOT THAT BOX. The sidecar holds the
+  # token and asks again until the fleet answers (join_with_token), so it
+  # needs no pin and is not refused on every try: it joins by itself, which is
+  # the point of a token. This told it to get a pin anyway. Found by running a
+  # lasting machine's first boot for real (scripts/lasting-smoke.mjs): the
+  # installer's own try got no answer, these lines said the box was refused
+  # until somebody brought a pin, and the service joined three seconds later.
   if [ -n "$ENROL_URL" ] && [ "${ENROLLED:-0}" != 1 ]; then
-    printf '\n  This box has not joined %s yet. With a six-digit pin from the app:\n' "$ENROL_URL"
-    printf '      sudo -u %s %s/bin/fleetwright-sidecar enrol <pin>\n' "$SIDECAR_USER" "$(sidecar_tree)"
-    printf '  Until then the sidecar is refused on every try.\n'
+    if [ "${JOIN_WAITS:-0}" = 1 ]; then
+      printf '\n  This box has not joined %s yet: the fleet did not answer its join token.\n' "$ENROL_URL"
+      printf '  The sidecar keeps the token and asks again until it does, with nobody there.\n'
+      printf '  `fleetwright-sidecar doctor` says when it has joined.\n'
+    else
+      printf '\n  This box has not joined %s yet. With a six-digit pin from the app:\n' "$ENROL_URL"
+      printf '      sudo -u %s %s/bin/fleetwright-sidecar enrol <pin>\n' "$SIDECAR_USER" "$(sidecar_tree)"
+      printf '  Until then the sidecar is refused on every try.\n'
+    fi
   fi
 
   # As the service user: root's ~/.claude is not where the credentials live, so
