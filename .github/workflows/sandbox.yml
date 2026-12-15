@@ -540,12 +540,14 @@ jobs:
       # mock of Date), and named only sealed to a phone with a push key; and
       # names allowed that lead to loopback, link-local, podman's network or
       # another person's session still refused. tmux, because the hub counts
-      # a session running by its pane, as on a box.
+      # a session running by its pane, as on a box; and the packages the
+      # sidecar runs on, as a box installs them (the probe above needs none).
       - name: "Egress: a site allowed from a phone, signed, on rootless Podman"
         timeout-minutes: 15
         run: |
           set -eu
           command -v tmux >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y tmux; }
+          npm ci --omit=dev --ignore-scripts --no-audit --no-fund
           node scripts/egress-allow-smoke.mjs --image localhost/fleetwright-session:engines-smoke
 
       # WHAT A BOX RUNS TO SIGN AN ENGINE IN, AS IT RUNS IT: the image's own
