@@ -501,9 +501,10 @@ jobs:
       # (src/core/egress-probe.js, scripts/egress-smoke.mjs). Two throwaway
       # people, their internal networks and proxies made by the hub's own
       # code, and a session container on each: a site off the list refused,
-      # one Claude needs reached, no route and no names outside, no network
-      # capability and container root not this account (read from the host),
-      # and neither person able to reach the other. Every line is printed;
+      # one Claude needs reached, plain HTTP refused, no route and no names
+      # outside, no network capability in a session and none at all in the
+      # proxy, container root not this account (read from the host), and
+      # neither person able to reach the other. Every line is printed;
       # these are the lines docs/security.md quotes for G9 and G16, measured
       # here and not on a box. The proxy image is built from this checkout,
       # as a box builds it. Node for the script, at the version CI runs.

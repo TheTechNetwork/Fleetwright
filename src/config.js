@@ -497,6 +497,13 @@ export function loadConfig(env = process.env) {
     sandboxEgressNote: egress.note,
     sandboxEgressError: egress.error,
     sandboxEgressAllow: list('FLEETWRIGHT_SANDBOX_EGRESS_ALLOW'),
+    // The sites a session may also reach over plain HTTP, through the same
+    // proxy: none unless this is set, since a request the proxy can read is
+    // one a session can send in the clear. A box whose sessions install
+    // Debian's packages from http://deb.debian.org lists it here. Validated
+    // as the list above is, by core/egress.js plainHttpFor, which warns of
+    // a word that is not a hostname and leaves it out.
+    sandboxEgressAllowHttp: list('FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP'),
     sandboxEgressSubnet: str('FLEETWRIGHT_SANDBOX_EGRESS_SUBNET', '10.89.201.0/24'),
     sandboxEgressImage: str('FLEETWRIGHT_SANDBOX_EGRESS_IMAGE', 'localhost/agent-egress:latest'),
     sandboxEgressContainerfile: str('FLEETWRIGHT_SANDBOX_EGRESS_CONTAINERFILE', path.join(INSTALL_DIR, 'sandbox', 'egress', 'Containerfile')),

@@ -9,6 +9,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { SessionWatcher } from '../src/fleet/host/watcher.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
@@ -848,6 +849,25 @@ test('/cd asking to move the session is noticed, and is not asked as a trust que
   assert.equal(waiting.length, 1, 'a session held by /cd needs a person');
   assert.equal(waiting[0].prompt, undefined, 'and the fleet has no question of its own to put to them');
   assert.notEqual(waiting[0].text, 'Do you trust the files in this folder?');
+});
+
+test('a session held by the worktree dialog is waiting, though its hook last said working', async (t) => {
+  // Captured from Claude Code 2.1.346 by scripts/claude-dialog-check.mjs:
+  // the model's EnterWorktree into a worktree of a repository nobody trusted.
+  // The dialog opens mid tool call, so the last hook is PreToolUse, and its
+  // question is /cd's, which nothing keys on. Read off the hook, this session
+  // was working while it waited for a person to trust a repository.
+  const WORKTREE_DIALOG = readFileSync(new URL('./fixtures/claude-2.1.346-worktree.txt', import.meta.url), 'utf8');
+  const { stub, watcher, events } = await watcherFor(t, {
+    sessions: [sessionRecord('job', { status: 'running', activity: { phase: 'working', event: 'PreToolUse', detail: 'EnterWorktree', at: 1 } })],
+    panes: { job: WORKING },
+  });
+  await watcher.tick({ quiet: true });
+  stub.panes.job = WORKTREE_DIALOG;
+  await watcher.tick();
+  const waiting = events.filter((e) => e.event === 'session.awaiting-input');
+  assert.equal(waiting.length, 1, 'a session held by the worktree dialog needs a person');
+  assert.equal(waiting[0].prompt, undefined, 'and the fleet has no question of its own to put to them');
 });
 
 // --- since when it has needed a person ----------------------------------------

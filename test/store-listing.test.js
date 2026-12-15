@@ -13,10 +13,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { storeListing, LISTING_PATH } from '../tools/store-listing.mjs';
+import { storeListing, checkWhatsNew, LISTING_PATH, CHANGELOG_PATH } from '../tools/store-listing.mjs';
+import { sections } from '../src/core/changelog.js';
 
 /** The sections every document now has to carry, for fixtures about other things. */
 const TAIL = [
@@ -170,4 +172,45 @@ test('the App Store gets its own description, with no other platform in it', () 
     '## App Store description (4000 char max)', '', '```', 'Requires Android 11 or later.', '```', '',
   ].join('\n') + TAIL.slice(TAIL.indexOf('## Keywords'));
   assert.throws(() => parse(withAndroid), /mentions "Android".*2\.3\.10/);
+});
+
+test("the App Store's What's New names no other platform, in this release or the next", () => {
+  // The other text the App Store is sent, and the one nothing checked: the
+  // first 4,000 characters of the top CHANGELOG section. AGAINST THE REAL
+  // FILE, so a line naming Android near the top of a version, or of Next, fails
+  // the pull request that writes it.
+  const { release } = checkWhatsNew();
+  assert.ok(release, 'CHANGELOG.md has no version section to send');
+  // And what it checked is what the release sends: the script ios.yml runs.
+  const sent = execFileSync(process.execPath, ['scripts/release-notes.mjs', '--max', '4000'], {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8',
+  });
+  assert.equal(release.text, sent.trimEnd(), 'the guard read a different text from the one the App Store is sent');
+});
+
+test("What's New is refused when its first 4,000 characters name Android, and only then", () => {
+  // Real sections, which do not change once released. 0.4.16 names Android
+  // inside its first 4,000 characters; 0.4.17 does too, but only after them,
+  // where the App Store never sees it.
+  const real = sections(readFileSync(CHANGELOG_PATH, 'utf8'));
+  const at = (/** @type {string} */ v) => {
+    const s = real.find((x) => x.version === v);
+    assert.ok(s, `CHANGELOG.md lost its ${v} section`);
+    return s;
+  };
+  const log = (/** @type {string} */ next, /** @type {{ version: string, date: string, body: string }} */ s) =>
+    `# Changelog\n\n## Next\n\n${next}\n\n## ${s.version} — ${s.date}\n\n${s.body}\n`;
+
+  const v0417 = at('0.4.17');
+  assert.match(v0417.body, /android/i, 'the fixture no longer names Android at all, so its pass proves nothing');
+  assert.doesNotThrow(() => checkWhatsNew(log('Nothing yet.', v0417)));
+
+  assert.throws(() => checkWhatsNew(log('Nothing yet.', at('0.4.16'))), /CHANGELOG\.md 0\.4\.16: .*mentions "Android".*2\.3\.10/);
+
+  // Next becomes the next release's text, so a line there is refused now.
+  assert.throws(
+    () => checkWhatsNew(log('- **Sessions start faster on Android.**', v0417)),
+    /CHANGELOG\.md Next: "Android" is in the first 4,000 characters/,
+  );
 });

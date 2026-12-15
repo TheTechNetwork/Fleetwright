@@ -38,13 +38,17 @@ const DEFAULT_INTERVAL_MS = 20_000;
  *  /cd's dialog is that case, by both of its titles. It asks whether to move
  *  the session to another directory (or, once moved, whether that directory's
  *  own settings may apply), and it holds the session until somebody answers.
+ *  So does its sibling with the same question, drawn when the model's
+ *  EnterWorktree goes into a worktree of a repository nobody trusted: the
+ *  session is mid tool call, its hook last said working, and only this title
+ *  says otherwise (claude-dialogs.js).
  *  prompt.js leaves it undescribed on purpose, so the notification says the
  *  session is waiting and nothing it does not know. The titles and not the
  *  question, because "Is this a directory you created or one you trust?" is
  *  long enough to wrap in a narrow pane and the title is one short line.
  *  scripts/claude-dialog-check.mjs fails when the pinned CLI retitles it. */
 export const AWAITING_RE =
-  /Resume from summary|Resume full session|Do you want to proceed|Do you trust the files|Is this a project you created or one you trust|Do you want to use this API key|Moving to a new directory:|Now in a new directory:/i;
+  /Resume from summary|Resume full session|Do you want to proceed|Do you trust the files|Is this a project you created or one you trust|Do you want to use this API key|Moving to a new directory:|Now in a new directory:|Claude Code wants to use a worktree of:/i;
 
 /**
  * The CLI is drawing its own chrome, so it is not wedged.

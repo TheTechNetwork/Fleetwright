@@ -642,8 +642,14 @@ test('the name a sign-in’s container runs under is its engine and its member, 
  * The runner and the engines are not in it, on purpose. What they print is
  * theirs (test/engine-signin-run.test.js); what the box does with a line it
  * should not believe must not depend on their being unable to print one.
+ *
+ * `holds`: a container whose Podman never reports its end. Its output is
+ * held open by something neither a signal to Podman nor a removal by name
+ * reaches, as a Podman stuck in the kernel holds it: the box sees no close,
+ * whatever it does (#stop's last resort). `slowRm`: seconds each removal
+ * takes, as a slow Podman's do, before anything is run.
  */
-function sayingBox(/** @type {import('node:test').TestContext} */ t, /** @type {Record<string, unknown>[]} */ lines, /** @type {any} */ opts = {}, /** @type {{ ends?: boolean, home?: Record<string, unknown>|null }} */ { ends = false, home = null } = {}) {
+function sayingBox(/** @type {import('node:test').TestContext} */ t, /** @type {Record<string, unknown>[]} */ lines, /** @type {any} */ opts = {}, /** @type {{ ends?: boolean, home?: Record<string, unknown>|null, holds?: boolean, slowRm?: number }} */ { ends = false, home = null, holds = false, slowRm = 0 } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'fw-signin-says-'));
   const podmanBin = path.join(dir, 'podman');
   writeFileSync(path.join(dir, 'lines'), lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
@@ -654,7 +660,7 @@ D='${dir}'
 printf '%s\\n' "$*" >> "$D/podman.log"
 case "$1" in
   --version) echo 'podman version 5.0.0'; exit 0 ;;
-  rm) for last; do :; done; if [ -e "$D/ctr-$last.pid" ]; then kill -9 "-$(cat "$D/ctr-$last.pid")" 2>/dev/null; rm -f "$D/ctr-$last.pid"; fi; exit 0 ;;
+  rm) ${slowRm ? `sleep ${slowRm};` : ''} for last; do :; done; if [ -e "$D/ctr-$last.pid" ]; then kill -9 "-$(cat "$D/ctr-$last.pid")" 2>/dev/null; rm -f "$D/ctr-$last.pid"; fi; exit 0 ;;
   run) ;;
   *) exit 0 ;;
 esac
@@ -665,6 +671,7 @@ while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift ;; --signedin) aske
 if [ -n "$asked" ]; then sed "s/@word@/$(cat "$D/word" 2>/dev/null)/" "$D/home" 2>/dev/null; exit 0; fi
 echo $$ > "$D/ctr-$name.pid"
 cat "$D/lines"
+${holds ? 'setsid sleep 60 & echo $! >> "$D/held.pid"' : ''}
 ${ends ? 'exit 0' : 'exec sleep 30'}
 `);
   chmodSync(podmanBin, 0o755);
@@ -694,6 +701,12 @@ ${ends ? 'exit 0' : 'exec sleep 30'}
       const left = pid(`fw-signin-${engine}-debbie`);
       try {
         if (left > 0) process.kill(-left, 'SIGKILL');
+      } catch { /* gone already */ }
+    }
+    // What held a container's output open, which nothing the box does reaches.
+    for (const held of readIfThere(path.join(dir, 'held.pid')).split('\n').map(Number).filter((n) => Number.isInteger(n) && n > 0)) {
+      try {
+        process.kill(held, 'SIGKILL');
       } catch { /* gone already */ }
     }
     rmSync(dir, { recursive: true, force: true });
@@ -825,6 +838,66 @@ test('an ending the runner did not say, with a code out, is asked of the home be
   const early = sayingBox(t, [], {}, { ends: true, home: { signin: 'is', engine: 'codex', signedIn: true, pasted: false, writtenAt: later() } });
   assert.equal((await early.ask('start')).error?.code, 'signin_failed');
   assert.ok(!early.calls().some((l) => l.includes('--signedin')), 'a home was asked about an attempt that never had a code');
+});
+
+// ── A start with no code yet ────────────────────────────────────────────────
+
+/** What a promise gave within `ms`, or 'never answered'. */
+function within(/** @type {Promise<any>} */ p, ms = 5000) {
+  /** @type {NodeJS.Timeout|undefined} */
+  let bound;
+  return Promise.race([p, new Promise((resolve) => { bound = setTimeout(() => resolve('never answered'), ms); })]).finally(() => clearTimeout(bound));
+}
+
+// A START STOPPED BEFORE ITS CODE IS ANSWERED, whatever its container does.
+// A cancel whose container's Podman never reported its end ended the attempt
+// by its last resort (#stop), and nothing answered the start: whoever asked,
+// a status asked meanwhile and a second start all waited on it, until the
+// fleet's own wait gave up and said the box had not answered, of a box that
+// had stopped it. The wait for a code is longer than this test, so nothing
+// but the stop can end it.
+test('a start with no code yet is answered with its cancel though its container never reports its end, as is everyone waiting on it, and the next start begins', async (t) => {
+  const b = sayingBox(t, [], { stopMs: 300 }, { holds: true });
+  const start = b.ask('start');
+  await until(() => b.running('fw-signin-codex-debbie'), 'the container running, with no code out');
+  const status = b.ask('status');
+  const again = b.ask('start');
+  const cancelled = await b.ask('cancel');
+  assert.deepEqual([cancelled.ok, cancelled.state], [true, 'cancelled']);
+  for (const [who, p] of /** @type {const} */ ([['the start', start], ['a status asked while it waited', status], ['a second start', again]])) {
+    const r = await within(p);
+    assert.notEqual(r, 'never answered', `${who} was never answered`);
+    assert.deepEqual([r.ok, r.state, r.url, r.code], [true, 'cancelled', undefined, undefined], who);
+    assert.equal(r.text, 'The Codex sign-in for debbie on ops-box was cancelled.', who);
+  }
+  // Nothing is held, and nothing runs under the name.
+  assert.equal(b.signins.attempts.size, 0);
+  assert.ok(b.calls().includes('rm -f fw-signin-codex-debbie'));
+  assert.equal(b.running('fw-signin-codex-debbie'), false);
+  // The next start is a start, and not the stuck one's answer.
+  writeFileSync(path.join(b.dir, 'lines'), `${JSON.stringify({ signin: 'code', engine: 'codex', url: SIGNIN_PAGES.codex.page, code: 'ABCD-EFGH', expiresInMinutes: 15 })}\n`);
+  assert.equal((await within(b.ask('start'))).state, 'waiting');
+  assert.equal(b.calls().filter((l) => l.startsWith('run ')).length, 2);
+});
+
+// THE WAIT FOR A CODE IS COUNTED FROM THE ASKING. It was counted from the
+// container's start, so a box slow to get there (a removal, the member's way
+// out being made) left the start unanswered for that long and the wait on
+// top, past the fleet's own wait for an answer. Its words say what it was
+// doing, and once ended it runs nothing.
+test('a start whose box is still getting its container ready when the wait for a code runs out is refused in those words, and runs nothing after', async (t) => {
+  const b = sayingBox(t, [], { codeMs: 1500 }, { slowRm: 6 });
+  const asked = Date.now();
+  const r = await within(b.ask('start'), 20_000);
+  const took = Date.now() - asked;
+  assert.ok(took < 5000, `answered after ${took} ms, after the removal it was waiting on had ended`);
+  assert.deepEqual([r.ok, r.error?.code, r.state, r.url, r.code], [false, 'no_code', 'failed', undefined, undefined]);
+  assert.equal(r.text, 'Codex was not signed in for debbie on ops-box: ops-box was still getting its container ready after 2 seconds, so Codex never ran. Nothing is waiting; start again.');
+  assert.equal((await b.ask('status')).state, 'failed');
+  // The removal it was waiting on ends, and the attempt's own follows it: by then it has looked, and run nothing.
+  await until(() => b.calls().filter((l) => l.startsWith('rm ')).length >= 2, 'the removal it was waiting on, ended', 20_000);
+  await new Promise((res) => setTimeout(res, 300));
+  assert.deepEqual(b.calls().filter((l) => l.startsWith('run ')), []);
 });
 
 // ── A file in the home that the attempt did not make ────────────────────────
