@@ -111,10 +111,16 @@ test('a box makes or removes a lasting machine only as its person signed it, wha
  * install/fleetwright-vm-join with every path it writes or reads under `root`,
  * and stand-ins for the commands only a machine has, the installer included.
  *
+ * `fleet` is how the installer's join ended, as the sidecar leaves it beside
+ * its key (src/fleet/host/vm-join.js, joinWithToken): `named`, the fleet
+ * answered with the machine's name; `silent`, nothing answered and the token
+ * is kept for the service; `refused`, the fleet said no and the token is
+ * gone. The installer ends 0 after each.
+ *
  * @param {import('node:test').TestContext} t @param {Record<string, unknown>} join
- * @param {{ kvm?: boolean }} [opts]
+ * @param {{ kvm?: boolean, fleet?: 'named'|'silent'|'refused' }} [opts]
  */
-function joinScript(t, join, { kvm = false } = {}) {
+function joinScript(t, join, { kvm = false, fleet = 'named' } = {}) {
   const root = scratch(t, 'lasting-join');
   const bin = path.join(root, 'bin');
   mkdirSync(bin);
@@ -122,8 +128,10 @@ function joinScript(t, join, { kvm = false } = {}) {
   const at = (/** @type {string} */ p) => path.join(root, p);
   const installer = at('usr/local/lib/fleetwright-sidecar/current/install/install.sh');
   mkdirSync(path.dirname(installer), { recursive: true });
-  // The installer: what it was run with, and nothing else.
-  writeFileSync(installer, `env | grep '^FLEETWRIGHT_' | sort >"${at('installer-env')}"\nprintf '%s\\n' "$*" >"${at('installer-args')}"\n`);
+  // The installer: what it was run with, and what its join left behind.
+  const state = at('var/lib/fleetwright-sidecar');
+  const left = { named: `printf '{"hostId":"lab-box"}\\n' >"${state}/host-id.json"`, silent: `printf '{"v":1}\\n' >"${state}/join.json"`, refused: ':' }[fleet];
+  writeFileSync(installer, `env | grep '^FLEETWRIGHT_' | sort >"${at('installer-env')}"\nprintf '%s\\n' "$*" >"${at('installer-args')}"\nmkdir -p "${state}"\n${left}\n`);
   if (kvm) writeFileSync(at('dev-kvm'), '');
   mkdirSync(at('run/fleetwright'), { recursive: true });
   writeFileSync(at('run/fleetwright/join.json'), JSON.stringify(join));
@@ -159,6 +167,24 @@ test('a lasting join runs the installer as `fleetwright join --token` does, name
   assert.ok(j.calls().some((c) => c.startsWith('modprobe kvm_')), 'no /dev/kvm: the module is loaded');
   assert.ok(!j.calls().some((c) => c.startsWith('shutdown') || c.startsWith('systemctl')), 'nothing scheduled its end, and the installer starts the services');
   assert.ok(!r.stdout.includes(TOKEN) && !r.stderr.includes(TOKEN), 'the token is never printed');
+});
+
+test('a lasting join says joined only once the fleet has named the machine: no answer is said as still asking, a refusal as not joined', (t) => {
+  // The installer ends 0 after all three, and this said "joined" after each.
+  // Found by scripts/lasting-smoke.mjs: the installer's own try got no answer
+  // and the console read joined before the machine was let in.
+  const join = { v: 1, coordinator: 'https://fleet.example.com', token: TOKEN, hostId: 'lab-box', lasting: 1 };
+  const silent = joinScript(t, join, { fleet: 'silent' });
+  const waiting = silent.run([silent.at('run/fleetwright/join.json')]);
+  assert.equal(waiting.status, 0, waiting.stderr + waiting.stdout);
+  assert.match(waiting.stdout, /^fleetwright-vm-join: https:\/\/fleet\.example\.com has not answered, so lab-box has not joined yet\. It is installed and has no end; its sidecar keeps asking with the join token, which the fleet takes for an hour from when the machine was made$/m);
+  assert.doesNotMatch(waiting.stdout, /joined https/, 'a machine nothing answered is not said to have joined');
+  const refused = joinScript(t, join, { fleet: 'refused' });
+  const no = refused.run([refused.at('run/fleetwright/join.json')]);
+  assert.equal(no.status, 1, 'a refused join is a first boot that failed');
+  assert.match(no.stdout, /^fleetwright-vm-join: https:\/\/fleet\.example\.com refused the join token, so lab-box did not join\. The installer's log above says why; remove it from the hypervisor's page and make it again$/m);
+  assert.doesNotMatch(no.stdout, /joined https/);
+  for (const j of [silent, refused]) assert.ok(!j.calls().some((c) => c.startsWith('shutdown')), 'and neither powers the machine off: it is still a lasting machine’s VM');
 });
 
 test('a join that is not lasting is the temporary machine’s, and a malformed lasting one is refused before anything runs', (t) => {

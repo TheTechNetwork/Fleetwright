@@ -1008,6 +1008,14 @@ service user to `kvm`. The token admits it under its name, and it appears
 under Machines for its owner to approve like any machine that joined with a
 token. No shutdown is scheduled.
 
+**What its first boot says last** is one of three lines, by what the fleet
+answered, and it says *joined* after nothing else: *joined … as* its name,
+*a lasting machine*, once the coordinator has named it; *… has not answered,
+so* it *has not joined yet*, when nothing did, and then it stays installed
+and its sidecar keeps asking with the token for the hour the fleet takes it;
+or *… refused the join token, so* it *did not join*, and the first boot ends
+as failed.
+
 **On Proxmox VE the token stays in `smbios1`** where the guest can read it,
 so the box clears it on its first look after the hour the token lived.
 Spent once it is gone; presented again while the spend is remembered, it is
