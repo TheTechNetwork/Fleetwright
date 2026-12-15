@@ -694,6 +694,30 @@ export class SessionManager {
   }
 
   /**
+   * What a phone allowed changed (egress-allowed.js, protocol 31): every
+   * person with a running session here whose list it reaches, everybody for
+   * the machine's or one person for theirs, has their proxy's lists written
+   * again, and the proxy reads them again (egress.js ensureEgress, SIGHUP),
+   * so their sessions reach a site added within seconds and lose one taken
+   * off, its open tunnels closed by the proxy. A person with no session
+   * running has theirs written when their next one starts.
+   *
+   * @param {string|null} tag  one person's, or null for everybody's
+   * @returns {Promise<{ applied: number, failed: string[] }>}
+   */
+  async egressAllowedChanged(tag) {
+    const owners = new Map();
+    for (const rec of this.registry.list()) {
+      if (rec.status !== 'running') continue;
+      const owner = rec.createdBy ?? null;
+      if (tag !== null && ownerTag(owner) !== tag) continue;
+      if (!owners.has(ownerTag(owner))) owners.set(ownerTag(owner), owner);
+    }
+    const results = await Promise.all([...owners.values()].map((owner) => ensureEgress(this.cfg, owner, { hosts: () => this.#engineHosts(owner, []) })));
+    return { applied: results.filter((r) => r.ok).length, failed: results.filter((r) => !r.ok).map((r) => String(r.message ?? 'no reason given')) };
+  }
+
+  /**
    * The hosts one owner's engines reach (protocol/engines.js hostsFor): those
    * of every session of theirs running on this box, and `also`, the one
    * being started or resumed. What their proxy's list carries beside

@@ -219,3 +219,81 @@ test('a forgotten session is taken out of every site, and a forgotten person’s
   assert.equal(person(b.seen.report(), `person.${A}`), undefined);
   assert.equal(forgetSeen(b.cfg, ALICE), false, 'nothing left to forget');
 });
+
+// ── Round 4: sites a phone allowed, and the notice of one refused ──────────
+//
+// What a phone allowed (src/core/egress-allowed.js) is said as `machine` or
+// `me` on the sites it lets through, after what would keep a site allowed
+// whatever a phone does. And a session refused a site its list does not
+// hold is a notice for its person, once an hour at most, with the rest it
+// was refused in between counted (docs/egress.md "Told when a site is
+// blocked").
+
+test('a site a phone allowed is said as allowed for everybody or for you, after what keeps it allowed anyway', async (t) => {
+  const b = box(t);
+  b.records.set('alice-1', { createdBy: `fleet:${ALICE}` });
+  b.container(A, 'alice-1', '10.89.201.5');
+  writeFileSync(path.join(b.stateDir, 'egress', 'machine-allowed.json'), JSON.stringify({ v: 1, https: ['everyone.example.com', 'pypi.org'], http: ['deb.debian.org'] }));
+  mkdirSync(path.join(b.stateDir, 'egress', A), { recursive: true });
+  writeFileSync(path.join(b.stateDir, 'egress', A, 'allowed.json'), JSON.stringify({ v: 1, https: ['mine.example.com'], http: [] }));
+  b.proxy(A, [
+    tally({ seq: 1, host: 'everyone.example.com', n: 2 }),
+    tally({ seq: 2, host: 'mine.example.com', n: 1 }),
+    tally({ seq: 3, host: 'pypi.org', n: 1 }),
+    tally({ seq: 4, host: 'deb.debian.org', port: 80, kind: 'http', n: 1 }),
+    tally({ seq: 5, host: 'chatgpt.com', n: 1 }),
+  ], { allow: ['api.anthropic.com', 'pypi.org', 'chatgpt.com', 'everyone.example.com', 'mine.example.com'], http: ['deb.debian.org'] });
+  await b.seen.ingest();
+  const alice = person(b.seen.report(), `person.${A}`);
+  assert.deepEqual(
+    ['everyone.example.com', 'mine.example.com', 'pypi.org', 'deb.debian.org', 'chatgpt.com'].map((h) => site(alice, h).allowedBy),
+    ['machine', 'me', 'env', 'machine', 'engine'],
+    'pypi.org is in this box’s own settings, which keep it whatever a phone does',
+  );
+});
+
+test('a session refused a site its list does not hold is a notice once an hour, with the rest it was refused counted into the next', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: T + 120_000 });
+  const b = box(t);
+  b.records.set('alice-1', { createdBy: `fleet:${ALICE}` });
+  b.container(A, 'alice-1', '10.89.201.5');
+  const refused = (/** @type {number} */ seq, /** @type {string} */ host, /** @type {Record<string, unknown>} */ more = {}) =>
+    tally({ seq, host, n: 0, r: 1, lastRefused: T, why: 'unlisted', ...more });
+  b.proxy(A, [
+    refused(1, 'first.example.com'),
+    refused(2, 'second.example.com'),
+    // Refused for something a phone cannot allow is not a notice: another
+    // port, an address, an address this box never reaches.
+    refused(3, 'third.example.com', { port: 8443, why: 'port' }),
+    refused(4, '93.184.215.14', { why: 'ip-literal' }),
+    refused(5, 'inside.example.com', { why: 'loopback' }),
+  ]);
+  await b.seen.ingest();
+  assert.deepEqual(b.seen.blocked(), [{ name: 'alice-1', site: 'first.example.com', kind: 'https', at: T + 120_000, more: 1 }]);
+
+  // Within the hour: held, and the notice stays as it was.
+  t.mock.timers.setTime(T + 30 * 60_000);
+  b.proxy(A, [refused(6, 'fourth.example.com'), refused(7, 'fifth.example.com', { port: 80, kind: 'http' })]);
+  await b.seen.ingest();
+  assert.equal(b.seen.blocked()[0].at, T + 120_000);
+
+  // An hour on, the next refusal is a notice that counts the two held.
+  t.mock.timers.setTime(T + 120_000 + 61 * 60_000);
+  b.proxy(A, [refused(8, 'sixth.example.com')]);
+  await b.seen.ingest();
+  assert.deepEqual(b.seen.blocked(), [{ name: 'alice-1', site: 'sixth.example.com', kind: 'https', at: T + 120_000 + 61 * 60_000, more: 2 }]);
+
+  // A session the fleet forgot has no notice, and nobody else's is made of
+  // an address on this person's network that is not their session.
+  b.seen.forgetSession('alice-1');
+  assert.deepEqual(b.seen.blocked(), []);
+});
+
+test('nothing is a notice under observe, which refuses no list', async (t) => {
+  const b = box(t, { sandboxEgress: 'observe' });
+  b.records.set('alice-1', { createdBy: `fleet:${ALICE}` });
+  b.container(A, 'alice-1', '10.89.201.5');
+  b.proxy(A, [tally({ seq: 1, host: 'example.com', n: 3, r: 0, would: 'unlisted' })]);
+  await b.seen.ingest();
+  assert.deepEqual(b.seen.blocked(), []);
+});

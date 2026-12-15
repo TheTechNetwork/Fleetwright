@@ -55,6 +55,17 @@
 // container on that network asks for a site no list has and for person 2's
 // address; the host waits for the proxy's minute to print, up to 70 s, and
 // looks for that site in it with what a list would have refused it for.
+//
+// ROUND 4 MAKES THE CHANGE A PHONE'S (protocol 31). The site that comes off
+// and the site that goes on are allowed and taken off for probe person 1
+// as `egressallow` does it, through egress-allowed.js changeAllowed, and the
+// change reaches the proxy as the hub sends it on (sessions.js
+// egressAllowedChanged): ensureEgress with nothing else. So the two lines
+// above are the claim the phone's Allow and Stop allowing make: a running
+// session reaches the site within seconds through the same proxy, with
+// every tunnel it holds kept, and a site taken off has its open tunnel
+// closed. What everybody on the box was allowed from a phone is left out of
+// the probe's lists, as its own extra sites are.
 
 import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -62,6 +73,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ownerTag } from './accounts.js';
 import { egressFact, egressNetworkFor, ensureEgress, printed, proxyAddress, proxyContainerFor, proxyRunArgs, sessionReachArgs } from './egress.js';
+import { changeAllowed } from './egress-allowed.js';
 import { hostOs } from './platform.js';
 import { podman, podmanAsync } from './podman.js';
 import { egressBypassArgs, unsafeSandboxArgs } from './sandbox-args.js';
@@ -450,8 +462,13 @@ async function measure(cfg, image, people, started, lines, diagnose) {
   /** @type {import('./egress.js').EgressRoute[]} */
   const routes = [];
   for (const [i, p] of people.entries()) {
-    // Person 1's list has one site more, the one its change takes off (header).
-    const way = await ensureEgress(probeCfg, p.owner, i === 0 ? { hosts: [TARGETS.dropped] } : {});
+    // Person 1's list has one site more, the one its change takes off,
+    // allowed for them as a phone allows it (header).
+    if (i === 0) {
+      const allowed = await changeAllowed(probeCfg, { site: TARGETS.dropped, kind: 'https', scope: 'me', op: 'add', email: p.owner });
+      if (!allowed.ok) return failAll(`could not allow ${TARGETS.dropped} for ${p.owner} as a phone does: ${allowed.text}`);
+    }
+    const way = await ensureEgress(probeCfg, p.owner, { machineAllowed: false });
     if (!way.ok || !way.network || !way.proxy) return failAll(`could not make ${p.owner}'s network and proxy: ${way.message ?? 'no route came back'}`);
     routes.push({ network: way.network, proxy: way.proxy });
   }
@@ -562,7 +579,11 @@ async function reloadAndWatch(cfg, probeCfg, image, people, routes, peer, starte
     for (const label of [LABEL.reload, LABEL.removed]) line(false, label, why);
   } else {
     const before = idOf();
-    const changed = await ensureEgress(probeCfg, one.owner, { hosts: [TARGETS.added] });
+    // As a phone changes it: one site taken off, one allowed, and the
+    // person's proxy told as the hub tells it (header).
+    const off = await changeAllowed(probeCfg, { site: TARGETS.dropped, kind: 'https', scope: 'me', op: 'remove', email: one.owner });
+    const on = await changeAllowed(probeCfg, { site: TARGETS.added, kind: 'https', scope: 'me', op: 'add', email: one.owner });
+    const changed = !off.ok ? { ok: false, message: off.text } : !on.ok ? { ok: false, message: on.text } : await ensureEgress(probeCfg, one.owner, { machineAllowed: false });
     const after = idOf();
     const r = changed.ok ? await printedBy(cfg, one.name, 'reload', 75_000) : null;
     const same = Boolean(before) && before === after;
@@ -570,11 +591,11 @@ async function reloadAndWatch(cfg, probeCfg, image, people, routes, peer, starte
     const kept = typeof r?.kept?.code === 'number';
     line(changed.ok && same && reached && kept, LABEL.reload, !changed.ok
       ? `the change was refused: ${changed.message}`
-      : `${TARGETS.added}: ${said(r?.added)}; ${TARGETS.needed} through the tunnel held open: ${kept ? `HTTP ${r.kept.code}` : said(r?.kept)}; ${same ? 'the same proxy' : `the proxy was replaced (${before.slice(0, 12) || 'none'} → ${after.slice(0, 12) || 'none'})`}`);
-    line(r?.dropped === 'closed' && refusedBy(r?.again), LABEL.removed, `${TARGETS.dropped}: the tunnel held open ${r?.dropped ?? 'was not reported'}; asked again: ${said(r?.again)}`);
+      : `${TARGETS.added}, allowed as a phone allows it: ${said(r?.added)}; ${TARGETS.needed} through the tunnel held open: ${kept ? `HTTP ${r.kept.code}` : said(r?.kept)}; ${same ? 'the same proxy' : `the proxy was replaced (${before.slice(0, 12) || 'none'} → ${after.slice(0, 12) || 'none'})`}`);
+    line(r?.dropped === 'closed' && refusedBy(r?.again), LABEL.removed, `${TARGETS.dropped}, no longer allowed as a phone takes it off: the tunnel held open ${r?.dropped ?? 'was not reported'}; asked again: ${said(r?.again)}`);
   }
 
-  const watching = await ensureEgress({ ...probeCfg, sandboxEgress: 'observe' }, one.owner, { hosts: [TARGETS.added] });
+  const watching = await ensureEgress({ ...probeCfg, sandboxEgress: 'observe' }, one.owner, { machineAllowed: false });
   if (!watching.ok) {
     for (const label of [LABEL.observe, LABEL.observePeer]) line(false, label, `the proxy could not be started watching: ${watching.message}`);
     return out;

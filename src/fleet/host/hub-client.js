@@ -65,6 +65,7 @@ export class HubError extends Error {
  * @typedef {object} HubReply
  * @property {boolean} [ok]
  * @property {string} [text]
+ * @property {string} [code]  why, as a word, beside a refusal a phone chooses its words for (egressallow)
  * @property {any[]} [sessions]
  * @property {any[]} [buttons]
  * @property {{ catalogue: any[], connected: any[] }} [connections]

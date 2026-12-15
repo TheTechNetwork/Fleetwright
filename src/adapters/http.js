@@ -51,6 +51,7 @@ import { runnerAuthKind, saveRunnerLogin } from '../core/runner-login.js';
 import { applyVault, vaultClaudePeople, vaultBox } from '../core/vault-store.js';
 import { refreshVaultSessions } from '../core/vault-sessions.js';
 import { forgetPerson } from '../core/forget-person.js';
+import { allowedReport } from '../core/egress-allowed.js';
 import { EngineSignins } from '../core/engine-signin.js';
 import { autoLabels } from '../fleet/host/auto-labels.js';
 import { readMarker } from '../core/restart-watch.js';
@@ -377,6 +378,15 @@ export class HttpAdapter {
         // Null on a box whose sessions go through no proxy. The sidecar sends
         // it only to a coordinator that filters it (protocol 30).
         egressSeen: this.egressSeen.report(),
+        // WHAT A PHONE ALLOWED HERE (protocol 31, egress-allowed.js): for
+        // everybody, and for each person. Null where no session goes through
+        // a proxy, or where the machine's record cannot be read. The sidecar
+        // sends it only to a coordinator that filters it.
+        egressAllowed: allowedReport(this.cfg),
+        // AND WHICH SESSIONS WERE REFUSED A SITE THEIR LIST DOES NOT HOLD,
+        // one notice each an hour at most, for the watcher to say to the
+        // session's own person. Never in health (sidecar.js factsFrom).
+        egressBlocked: this.egressSeen.blocked(),
         maxSessions: room.limit,
         free: room.free,
         capacity: { ceiling: room.ceiling, bound: room.bound, why: room.why },

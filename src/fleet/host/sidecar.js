@@ -86,7 +86,7 @@ import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, m
 import { audienceOf } from '../minter/answer.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
 import { TREE_ID_RE, signedEngines } from '../protocol/spawn.js';
-import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, seenShape } from '../protocol/egress.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, EGRESS_ALLOW_PROTOCOL, ALLOW_SITE_RE, seenShape, allowedShape } from '../protocol/egress.js';
 import { SpawnCount } from './spawn-count.js';
 import { FLEET_OPS, FLEET_WORDS, answerShape } from '../../core/hook-socket.js';
 import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
@@ -323,6 +323,10 @@ export function factsFrom(state) {
     // that does not say, and null from one that says null: neither is "none
     // reached".
     ...(state && typeof state === 'object' && 'egressSeen' in state ? { egressSeen: seenShape(state.egressSeen) } : {}),
+    // AND WHAT A PHONE ALLOWED (protocol 31), held to its shape: absent from
+    // a hub that does not say, null from one that cannot read its record.
+    // Never `egressBlocked`, which names sites for the watcher alone.
+    ...(state && typeof state === 'object' && 'egressAllowed' in state ? { egressAllowed: allowedShape(state.egressAllowed) } : {}),
   };
 }
 
@@ -402,6 +406,8 @@ const CAPABILITY_VERBS = new Set([
   // and its admins turn some off. Either changes `engines` in the next frame.
   'sandbox',
   'boxengines',
+  // What a phone allowed (v31): `egressAllowed` in the next frame.
+  'egressallow',
 ]);
 
 /**
@@ -1012,6 +1018,10 @@ export class Sidecar {
    * @param {Record<string, any>} event
    */
   emitEvent(event) {
+    // A SESSION REFUSED A SITE (protocol 31) carries the site, for its
+    // person's phone under a seal; a coordinator from before would put it in
+    // nobody's seal, so it is not told at all.
+    if (event?.event === 'session.egress-blocked' && (this.coordinatorSpeaks ?? 0) < EGRESS_ALLOW_PROTOCOL) return;
     try {
       this.transport.send({ v: PROTOCOL_VERSION, kind: 'event', hostId: this.hostId, ...event });
     } catch (e) {
@@ -1553,6 +1563,33 @@ export class Sidecar {
     }
     if (decided.write) this.log.info(`sidecar: ${intent.actor} changed who is pinned here: ${decided.write.admins.join(', ')}`);
     return { ok: true, text: decided.text };
+  }
+
+  /**
+   * The refusal of an `egressallow` that its own person did not sign for
+   * this request, or null to go on (protocol 31, docs/egress.md).
+   *
+   * WHATEVER THIS BOX'S MODE. A box that takes other work on the
+   * coordinator's word (FLEETWRIGHT_REQUIRE_SIGNED off) still takes this only
+   * signed: it widens what a sandboxed session may reach, which is what a
+   * coordinator that lied, or a prompt injection that reached an MCP client,
+   * would ask for first. A delegation does not carry it (no grant may name
+   * it, intent-signature.js NEVER_DELEGATED_VERBS), and a box that cannot
+   * check a signature right now cannot tell, which refuses.
+   *
+   * @param {import('../protocol/intents.js').Intent} intent
+   * @param {string|null} verdict
+   * @returns {Record<string, unknown>|null}
+   */
+  #egressAllow(intent, verdict) {
+    if (verdict === 'signed') return null;
+    const text = verdict === 'delegated'
+      ? `${this.hostId} takes a site allowed only with the signature of the person asking, made on their phone for this request, and a delegation does not carry it. Nothing was changed.`
+      : verdict === null || verdict === 'no-directory'
+        ? `${this.hostId} cannot check anybody’s signature right now, and takes a site allowed only signed by the person asking. Nothing was changed.`
+        : `${this.hostId} takes a site allowed only signed by the person asking, on their phone, for this request, and this one was not (${verdict}). Nothing was changed.`;
+    this.log.warn(`sidecar: refused egressallow ${intent.id} from ${intent.actor ?? 'nobody'}: ${verdict ?? 'no signature check'}`);
+    return { ok: false, error: { code: 'signature_required' }, text };
   }
 
   /**
@@ -2328,6 +2365,13 @@ export class Sidecar {
       // command line: a reboot the pins refuse must not reach the hub, and
       // `pinadmin` never becomes a command line at all.
       if (intent.verb === 'pinadmin') return reply(await this.#pinAdmin(intent, verdict));
+      // A SITE ALLOWED FROM A PHONE (v31), SIGNED BY ITS PERSON OR NOT AT
+      // ALL, whatever this box's mode (#egressAllow); for everybody, also
+      // from a pinned admin where this box pins them (isBoxWide, below).
+      if (intent.verb === 'egressallow') {
+        const refused = this.#egressAllow(intent, verdict);
+        if (refused) return reply(refused);
+      }
       if (isBoxWide(intent)) {
         const refused = await this.#boxWide(intent, verdict);
         if (refused) return reply(refused);
@@ -2606,6 +2650,9 @@ export class Sidecar {
       return reply({
         ok: r.ok !== false,
         text: behind ? `${r.text ?? ''}\n\n${behind}` : (r.text ?? ''),
+        // WHY A SITE WAS NOT ALLOWED (v31), as a code beside the sentence,
+        // for a phone to choose its words by: a word, never the box's prose.
+        ...(intent.verb === 'egressallow' && r.ok === false && typeof r.code === 'string' && /^[a-z_]{1,32}$/.test(r.code) ? { error: { code: r.code } } : {}),
         ...(sessions ? { sessions } : {}),
         ...(single?.rcUrl ? { rcUrl: single.rcUrl } : {}),
         ...(r.buttons ? { buttons: r.buttons } : {}),
@@ -4282,6 +4329,11 @@ export class Sidecar {
         // One from before would hand every member every hostname. Held back,
         // the frame has none, which every screen reads as cannot tell.
         ...(this.facts && 'egressSeen' in this.facts && (this.coordinatorSpeaks ?? 0) >= EGRESS_SEEN_PROTOCOL ? { egressSeen: this.facts.egressSeen } : {}),
+        // AND WHAT A PHONE ALLOWED HERE, ONLY TO A COORDINATOR ON 31, which
+        // shows each person the machine's and their own (protocol 31). Held
+        // back, a phone offers no Allow here, which is right for a
+        // coordinator that cannot send one.
+        ...(this.facts && 'egressAllowed' in this.facts && (this.coordinatorSpeaks ?? 0) >= EGRESS_ALLOW_PROTOCOL ? { egressAllowed: this.facts.egressAllowed } : {}),
         // WHAT THIS BOX OPENS FOR A PHONE'S WEB VIEW (docs/browse.md):
         // `sessions`, whether a session's own ports can be opened, which is
         // whether its sessions are contained; `web` and `hosts`, what its
@@ -4953,6 +5005,12 @@ export function toCommandLine({ verb, params, actor }) {
     // list left out of the intent is left out of the line.
     // `spawnEngines` (v26) the same way: an engines line the protocol holds to
     // ENGINES_PARAM_RE, a letter or digit first and no space, so one token.
+    // A site allowed from a phone (v31): four values the protocol holds to a
+    // hostname pattern and three enums, so each is one token that cannot
+    // become a second flag. Whose `me` is comes from the actor.
+    case 'egressallow':
+      if (!ALLOW_SITE_RE.test(String(p.site))) throw new Error('a site is a name, like example.com');
+      return `/egressallow --site=${p.site} --kind=${p.kind === 'http' ? 'http' : 'https'} --scope=${p.scope === 'machine' ? 'machine' : 'me'} --op=${p.op === 'remove' ? 'remove' : 'add'}`;
     case 'boxengines':
       return ['/boxengines', p.engines !== undefined ? `--engines=${p.engines}` : null, p.providers !== undefined ? `--providers=${p.providers}` : null,
         p.spawnEngines !== undefined ? `--spawn-engines=${p.spawnEngines}` : null]
