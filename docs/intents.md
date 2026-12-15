@@ -127,6 +127,7 @@ and "dead host" is the one it retries.
 | `upgrade` | `apply?` (`yes`\|`no`), `held?` (v24: the id of the held-back plan `updates` showed, 16 hex digits; the box upgrades those packages only while that is still the plan, and a host before 24 is refused by name) | ✅ | `/upgrade [--apply\|--held <id>]` |
 | `reboot` | `pin?`, `confirm?` | ✅ | `/reboot [pin] [hostname]` |
 | `pinadmin` | `email`, `op` (`add`\|`remove`) | ✅ | sidecar-local — changes `pinned-admins.json` beside the host key, and only from an admin the box already pins, signed for this request (never a delegation). Never the first pin, which is set on the box (`FLEETWRIGHT_ADMINS`, `fleetwright-sidecar pin-admin`), and never a removal that leaves nobody who can sign. Not a shell command |
+| `egressallow` | `site` (a lowercase name, never an address), `kind` (`https`\|`http`), `scope` (`me`\|`machine`), `op` (`add`\|`remove`), all v31 | ✅ | `/egressallow --site=… --kind=… --scope=… --op=…`. Taken only signed by the person asking, whatever the box's mode, and never under a delegation; `machine` only from whoever administers the box, and a pinned admin where it pins them. A host before 31 is refused by name ([egress.md](./egress.md#allowing-a-site-from-the-phone)) |
 | `updates` | — | | `/updates` |
 | `channel` | `to?` (`stable`\|`rolling`) | ✅ | `/channel [stable\|rolling]` |
 | `sandbox` | `to?` (`minimal`\|`browser`\|`engines`\|`browser-engines`; the last two v25, and a host before 25 is refused them by name) | ✅ | `/sandbox [minimal\|browser\|engines\|browser-engines]` |
