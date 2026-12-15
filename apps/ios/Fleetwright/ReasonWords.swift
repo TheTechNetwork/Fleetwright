@@ -169,6 +169,8 @@ enum ReasonWords {
         "vm.claude": "Machine Claude login",
         "vm.claude-refused": "Machine login refused",
         "vm.control": "Machine control",
+        "lasting.requested": "Lasting machine requested",
+        "lasting.removed": "Lasting machine removed",
         "vm.requested": "Machine requested",
         "vm.standby": "Machines kept ready",
         "vm.taken": "Ready machine taken",

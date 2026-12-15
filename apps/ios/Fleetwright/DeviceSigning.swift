@@ -55,6 +55,7 @@ enum IntentSigning {
         "provision": ["ticket", "repo"],
         "endrunner": ["repo", "run"],
         "relocate": ["move"],
+        "lasting": ["token"],
     ]
 
     /// The bytes signed for a delegation, as `delegationSigningInput`: the grant,
