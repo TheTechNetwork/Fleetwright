@@ -74,6 +74,8 @@ final class PushCryptoTests: XCTestCase {
         let opened = try PushCrypto.open(privateKey: key, recipientPublic: recipient, envelope: f.envelope)
         let merged = PushCrypto.merged(userInfo: ["e": f.envelope], opened: opened)
         XCTAssertNil(merged["e"])
+        // Kept under a name of its own, for a press to open again (G15).
+        XCTAssertEqual(merged[PushCrypto.keptAs] as? String, f.envelope)
         // What a press and a tap read: the answer, its age, and where to go.
         for field in ["promptId", "answers", "sentAt", "name", "hostId", "event"] {
             XCTAssertEqual(merged[field] as? String, f.plaintext.data[field], field)

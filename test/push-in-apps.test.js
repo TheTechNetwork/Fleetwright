@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 import { envelopeFor } from '../src/fleet/push.js';
 import { iosSources } from './helpers/ios-sources.js';
 import { androidSources } from './helpers/android-sources.js';
+import { PUSH_WORDS } from './helpers/push-words.js';
 
 const kotlin = (/** @type {string} */ f) =>
   readFileSync(new URL(`../apps/android/app/src/main/java/network/thetech/fleetwright/${f}`, import.meta.url), 'utf8');
@@ -90,4 +91,21 @@ test('a phone that does not know it can open its notifications says why on You, 
   assert.match(ios, /static var doubt: PushKeyRule\.Doubt\? \{[\s\S]{0,80}?return evidence\?\.doubt\n/);
   assert.match(android, /visible = pushDoubt != null,/);
   assert.match(android, /pushDoubt = settings\.pushKeyEvidence\?\.doubt\b/);
+});
+
+test('a press iOS could not check as its fleet’s answers nothing, and says so', () => {
+  // G15: iOS draws a push’s clear category before anything is opened, so a
+  // forged push gets buttons. The press is where it is refused, and a press
+  // that quietly did nothing would leave somebody believing they had
+  // answered. Said in the words Android says it in, and only on a refusal.
+  const ios = iosSources();
+  assert.ok(
+    ios.includes(`static let unverifiedWords = "${PUSH_WORDS.unverified}"`),
+    'iOS does not say the sentence for a press it could not check',
+  );
+  assert.match(
+    ios,
+    /case let \.unverified\(name\):[\s\S]{0,600}?LocalNotice\.post\(title: "Fleetwright", body: NotificationAnswers\.unverifiedWords\)\s*open\(name\)/,
+    'iOS refuses a press without saying so, or without opening the app to answer in',
+  );
 });

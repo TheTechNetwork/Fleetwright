@@ -16,7 +16,12 @@ import UserNotifications
 /// clears it the same way.
 ///
 /// ON SUCCESS THE SEALED CATEGORY DECIDES the buttons, and a clear one that
-/// disagrees with it leaves none (`PushCrypto.category`).
+/// disagrees with it leaves none (`PushCrypto.category`). The envelope stays
+/// in what the app is handed, under `PushCrypto.keptAs`: a press opens it
+/// again and answers only what it says, in the words it says
+/// (`NotificationAnswers.decide`). Nothing this extension writes into the
+/// notification is evidence of that by itself, since a push that skips the
+/// extension can carry the same fields.
 final class NotificationService: UNNotificationServiceExtension {
     private var contentHandler: ((UNNotificationContent) -> Void)?
     private var original: UNNotificationContent?
