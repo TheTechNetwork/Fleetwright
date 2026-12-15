@@ -25,7 +25,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `ios.yml` — `testflight` | a push to `main` that changes the app since the last run that passed (`changes`, below), a published release, or by hand | App Store Connect |
 | `ios.yml` — `release-app-store` | **full** release (not a prerelease) | App Store Connect |
 | `ios-profile.yml` | manual (`workflow_dispatch`) | App Store Connect API key (`ASC_*`) |
-| `codeql.yml` | every push and PR, plus weekly | none |
+| `codeql.yml` | every push and PR, plus weekly; Swift, the one on a macOS runner, never on a PR and on a push only when `apps/ios` or the workflow changed since the last commit on `main` it passed on ([below](#macos-runners-are-the-scarce-kind)) | none |
 | `sandbox.yml` — `image` | pushes touching `sandbox/`, once `smoke` has passed on that push | none — `GITHUB_TOKEN` with `packages: write`, publishing the session image to GHCR as `latest`, `web` (with a browser), `engines` (with Codex and OpenCode) and `web-engines` (with both). Each architecture is built on its own runner, amd64 on `ubuntu-26.04` and arm64 natively on `ubuntu-26.04-arm` (it was emulated under QEMU, which killed Node one run in forty), and pushed untagged by digest; `publish` then gives each variant its names on an index of both halves, so neither architecture is published without the other. What `smoke` ran is its own build of the same Containerfile at the same commit, on each architecture; what is published is built again from it minutes later |
 | `edge-image.yml` | PRs and pushes touching `scripts/edge-image/`, `scripts/opnsense-room.mjs` or itself; manual, with a release to build | none — `GITHUB_TOKEN` with `contents: write` publishing the edge router image as a release, which the host downloads (`EDGE_IMAGE`) and Renovate moves the pin to; `id-token`/`attestations: write` for its provenance; a PR only uploads an artifact. See [`scripts/edge-image/README.md`](../scripts/edge-image/README.md) |
 | `host-release.yml` — `package` | PRs and pushes to main touching what a host runs (`bin/`, `src/`, `install/`, `sandbox/`, the builders) | none — builds the tarball twice and compares, runs every entry point the way the unit does |
@@ -201,6 +201,39 @@ a change `changes` skipped, run the workflow by hand.
 throwaway repository holding the real workflow, installer and reader, and
 evaluates every job's `if:`. The reader is not in the workflow's paths: it
 runs on Linux, a Mac proves nothing about it, and that test runs in `ci.yml`.
+
+## macOS runners are the scarce kind
+
+Every macOS job in this repository draws on the same few runners: GitHub runs
+at most five macOS jobs at once for an account on Free, Pro or Team (fifty on
+Enterprise), standard and larger runners together
+([limits](https://docs.github.com/en/actions/reference/limits)), and the
+pool behind them is GitHub's to size. Five workflows ask for one:
+`mac-host.yml` (two jobs, `macos-26`), `ios.yml` (`build`, `testflight` and
+the release jobs, `xcode-27`), `codeql.yml`'s Swift analysis (`macos-26`) and
+`ephemeral-mac.yml` (by hand).
+
+A job that waits for one shows no runner and no steps. Two things end that
+wait, and the job's annotations say which:
+
+| annotation | whose | what to do |
+|---|---|---|
+| *Canceling since a higher priority waiting request for … exists* | ours: the workflow's `concurrency` group dropped a pull request's run for the newer push to the same branch | nothing; the newer run is the one that answers |
+| *The job was not acquired by Runner of type hosted even after multiple attempts*, beside the notice *Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times* | GitHub's: it ran out of Macs and gave up, 15 to 41 minutes in. `timeout-minutes` is not it; that counts from when a runner takes the job | re-run the failed jobs. On `main`, `ios.yml`'s, `mac-host.yml`'s and `codeql.yml`'s `changes` compare with the last commit that *passed*, so the next push runs what this one did not |
+
+On 2026-12-14 both happened at scale. Of 248 macOS jobs asked for, 44 were
+not acquired, every one between 13:00 and 22:00 UTC, on `main` as often as
+on pull requests; the ones that ran had waited a median of 8 minutes and up to
+53. On the days before, the same queue drained, at five running. The capacity
+is not ours to fix without paying for it. What we ask for is: the largest
+single use was `codeql.yml`'s Swift analysis, thirty minutes on a Mac for
+every push to `main`, 61 that day, 49 of which changed nothing under
+`apps/ios`, and it now runs only when something there, or the workflow,
+changed since the last commit it passed on. The weekly run and a manual run
+analyse it regardless, and a Swift change is still analysed on `main` before
+the run that contains it can pass; `codeql.yml`'s comment on `changes` says
+why that leaves the alert baseline whole. `test/codeql-changes.test.js` runs
+that step as written against a throwaway repository.
 
 ## The Worker's deploy filter
 
@@ -1384,7 +1417,7 @@ The floor is `contents: read`. The jobs that raise their own:
 | `apt-repo.yml` — publish | `contents: read` | reads releases; deploys the apt Worker with the Cloudflare token |
 | `sandbox.yml` | `packages: write` | pushes the session image to GHCR |
 | `image-size.yml` — `changes`, `comment` | `pull-requests: write` | writes and edits the one size comment on the pull request; a fork's pull request gets a token that cannot, and the table is then only in the job's summary |
-| `ios.yml`, `mac-host.yml` — `changes` | `actions: read` | lists the workflow's own runs on `main`, to compare a push with the last commit it passed on |
+| `ios.yml`, `mac-host.yml`, `codeql.yml` — `changes` | `actions: read` | lists the workflow's own runs on `main`, to compare a push with the last commit it passed on |
 | `renovate-pin.yml` | `contents: read`, `pull-requests: read` | lists Renovate's open pull requests; the push uses `RENOVATE_PIN_TOKEN`, not the workflow token (below) |
 
 ## Renovate pins itself
