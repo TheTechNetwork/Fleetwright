@@ -2689,9 +2689,21 @@ export const COMMANDS = {
           // verdict of the update before this one as this one's.
           recordUpdateOutcome(ctx.cfg.stateDir, { repair: null });
           const heal = healAfterRelease({ logger: log, head: r.version ?? null, actor: ctx.actor ?? null, stateDir: ctx.cfg.stateDir ?? null });
-          if (heal.scheduled) return { ok: true, text: `${r.message}${trialNote}\n\n${heal.text}` };
+          // A RELEASE ALREADY ON DISK IS SAID TO BE, WITH WHAT HAPPENS TO IT.
+          // A box asked `fleetwright update --restart` after an update and
+          // answered "Installed main-1517 (was main-1507)" a second time: the
+          // hub running was main-1507, from before applyRelease looked at
+          // `current`, and it downloaded and installed the same release again.
+          // It no longer does, and its sentence (this process still runs the
+          // old one) is the one for an update that stops there; this one does
+          // not stop there, so it says nothing was fetched and that it restarts
+          // onto it — only where something will restart it.
+          const lead = (/** @type {boolean} */ restarts) => (r.reason === 'on-disk'
+            ? `${r.version} is already on disk, so nothing was downloaded again${restarts ? `; this restarts onto it from ${r.was ?? 'the release this process runs'}` : ''}.`
+            : r.message);
+          if (heal.scheduled) return { ok: true, text: `${lead(true)}${trialNote}\n\n${heal.text}` };
           const restarted = restartSelf();
-          return { ok: restarted.ok, text: `${r.message}${trialNote}\n\n${heal.text}\n\n${restarted.message}` };
+          return { ok: restarted.ok, text: `${lead(restarted.restarting)}${trialNote}\n\n${heal.text}\n\n${restarted.message}` };
         }
         // THE IMAGE IS NOT PART OF THE RELEASE, and this path used to act as
         // though it were. The session image is published by its own workflow to

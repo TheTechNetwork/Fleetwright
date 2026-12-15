@@ -26,6 +26,11 @@ when that version is cut.
   takes, and a flag or a word the command does not take is refused with the
   same, with nothing changed. A label taken off a machine from the app now
   comes off: its `-gpu` was read as a flag, and the app was shown the list.
+- **`fleetwright update --restart` after an update says what it does with the
+  release already there.** It reads "main-1517 is already on disk, so nothing
+  was downloaded again; this restarts onto it from main-1507". A hub from before
+  #2127 downloaded and installed the same release a second time and said
+  "Installed" again.
 - **An answer button answers only a notification your phone can check as your
   fleet's.** Anything holding our push credentials, the push relay first among
   them, could send a phone a notification with answer buttons on it, and a

@@ -21,7 +21,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readlinkSync, symlinkSync, rmSync } from 'node:fs';
 import http from 'node:http';
@@ -173,4 +173,62 @@ test('fleetwright update ?, --help or a flag it does not take installs nothing, 
   assert.equal(said.ok, true);
   assert.match(said.text, /^Usage: \/update \[--check\|--restart\]$/m, said.text);
   assert.equal(box.downloads, 0, 'the hub downloaded a release for --help');
+});
+
+test('fleetwright update --restart after an update says the release is already on disk and restarts onto it', noHelper, async (t) => {
+  // SEEN ON A BOX, as root, one command after the update that landed it:
+  //
+  //   root@3226-lxc:~# fleetwright update --restart
+  //   Installed main-1517 (was main-1507).
+  //
+  // The hub answering was main-1507, from before applyRelease looked at
+  // `current`, and it downloaded and installed the same release a second time.
+  // This hub is a process of its own under a pretend supervisor, so the
+  // restart is real: it says so and then exits, as systemd's would.
+  const box = packagedBox();
+  t.after(() => rmSync(box.base, { recursive: true, force: true }));
+  const tarball = readFileSync(path.join(box.base, 'build', 'r.tar.gz'));
+  let downloads = 0;
+  const files = http.createServer((req, res) => {
+    if (req.url === '/manifest.json') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ version: 'new-2', file: 'r.tar.gz', sha256: createHash('sha256').update(tarball).digest('hex'), protocol: PROTOCOL_VERSION }));
+      return;
+    }
+    downloads++;
+    res.writeHead(200);
+    res.end(tarball);
+  });
+  await new Promise((r) => files.listen(0, '127.0.0.1', () => r(undefined)));
+  t.after(() => files.close());
+  const cfg = { ...box.cfg, releaseManifest: `http://127.0.0.1:${/** @type {any} */ (files.address()).port}/manifest.json` };
+
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import http from 'node:http';
+    import { dispatch } from ${JSON.stringify(new URL('../src/adapters/commands.js', import.meta.url).href)};
+    const cfg = JSON.parse(process.env.HUB_CFG);
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', async () => {
+        const r = await dispatch({ cfg }, JSON.parse(body).command);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(r));
+      });
+    });
+    server.listen(0, '127.0.0.1', () => console.log(server.address().port));
+  `], { env: { ...process.env, HUB_CFG: JSON.stringify(cfg), INVOCATION_ID: 'test' }, stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => child.kill());
+  const exited = new Promise((r) => child.on('exit', r));
+  const port = await new Promise((r) => child.stdout.once('data', (d) => r(Number(String(d).trim()))));
+
+  const first = await cli(port, box, ['update']);
+  assert.match(first, /^Installed new-2 \(was old-1\)\.$/m, first);
+  const restart = await cli(port, box, ['update', '--restart']);
+  assert.doesNotMatch(restart, /Installed/, restart);
+  assert.match(restart, /^new-2 is already on disk, so nothing was downloaded again; this restarts onto it from old-1\.$/m, restart);
+  assert.match(restart, /^Restarting now\./m, restart);
+  assert.equal(downloads, 1, `the same release was downloaded again:\n${restart}`);
+  // And it did restart: the pretend supervisor's hub is gone.
+  assert.equal(await exited, 0);
 });
