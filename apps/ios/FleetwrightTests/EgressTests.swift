@@ -316,6 +316,38 @@ final class EgressTests: XCTestCase {
         XCTAssertEqual(EgressAllow.reason(site(allowedBy: "me"), yours: false), "Allowed from a phone for this person’s sessions here.")
     }
 
+    // MARK: The machine's own network (protocol 33)
+
+    func testTheMachinesOwnNetworkIsShownOnlyWhereTheMachineSaysAndItsSessionsGoThroughAProxy() throws {
+        XCTAssertNil(try health(#""protocol":32,"egress":"allowlist""#).egressLan, "a machine before 33 says nothing")
+        XCTAssertEqual(try health(#""egress":"allowlist","egressLan":false"#).egressLan, false)
+        XCTAssertNil(try health(#""egress":"allowlist","egressLan":null"#).egressLan, "null is nothing to show")
+        XCTAssertTrue(EgressLan.shown(mode: "allowlist", lan: false))
+        XCTAssertTrue(EgressLan.shown(mode: "observe", lan: true))
+        XCTAssertFalse(EgressLan.shown(mode: "allowlist", lan: nil))
+        XCTAssertFalse(EgressLan.shown(mode: "open", lan: false), "nothing keeps an open machine's sessions off anything")
+        XCTAssertEqual(EgressLan.says(false), "Sessions here are refused the network this machine is on: its LAN, Tailscale and other private addresses, even for a site allowed by name.")
+        XCTAssertEqual(EgressLan.value(true), "On")
+        // A rebuilt health keeps it, as every other egress field.
+        let h = try health(#""egress":"allowlist","egressLan":true"#)
+        XCTAssertEqual(h.withLabels(all: [], set: []).egressLan, true)
+        XCTAssertEqual(h.withChannel("rolling", pinned: false).egressLan, true)
+    }
+
+    func testASiteRefusedForTheMachinesOwnNetworkSaysSoAndIsNeverOfferedAllow() throws {
+        let blocked = 1765800000000.0
+        let lan = site("nas.example.com", refused: 2, lastRefused: blocked, why: "lan", allowedBy: "me")
+        XCTAssertEqual(EgressSites.status(mode: "allowlist", site: lan), .blocked)
+        XCTAssertEqual(EgressSites.reason(mode: "allowlist", site: lan), "Its name leads to an address on this machine’s own network, which sessions here are refused unless whoever runs the machine lets them reach it.")
+        XCTAssertTrue(EgressSites.rowRest(mode: "allowlist", site: lan).hasPrefix("on this machine’s own network · 2 times · "))
+        XCTAssertTrue(EgressSites.rowLine(mode: "allowlist", site: lan).hasPrefix("Blocked · on this machine’s own network · 2 times · "))
+        // Allowing it again would change nothing: not offered.
+        let machine = EgressAllow.Machine(speaks: 33, allowed: Fleet.HostHealth.EgressAllowed(), runs: true)
+        XCTAssertEqual(EgressAllow.scopes(mode: "allowlist", machine: machine, site: lan, yours: true), [])
+        // Blocked by the list is still said as the list.
+        XCTAssertFalse(EgressSites.rowLine(mode: "allowlist", site: site("x.example.com", refused: 1, lastRefused: blocked, why: "unlisted")).contains("own network"))
+    }
+
     func testTheListOfWhatAPhoneAllowedSaysForWhomAndOffersStopOnlyWhereThePersonMay() throws {
         let h = try health(#""egressAllowed":{"machine":{"https":["pypi.org"],"http":["deb.debian.org"]},"people":[{"owner":"person.1","who":"sam@example.com","https":["sam.example.com"],"http":[]},{"owner":"person.2","you":true,"https":["mine.example.com"],"http":[]}]}"#)
         let rows = EgressAllow.rows(h.egressAllowed)

@@ -1869,6 +1869,14 @@ struct Fleet {
         try await intent("egressallow", params: ["site": site, "kind": kind, "scope": scope, "op": add ? "add" : "remove"], host: host)
     }
 
+    /// Let one machine's sessions reach its own network, or keep them off
+    /// it (`egresslan`, protocol 33): the switch only whoever runs the
+    /// machine may turn. Signed here for that machine, and only signed, as
+    /// `egressallow` is: no delegation carries it.
+    func egressLan(host: String, on: Bool) async throws -> Reply {
+        try await intent("egresslan", params: ["to": on ? "on" : "off"], host: host)
+    }
+
     /// What can be connected on this box, and what already is.
     ///
     /// One round trip: the catalogue and the current state arrive together, so
@@ -4555,6 +4563,17 @@ struct Fleet {
             }
         }
 
+        /// Whether this machine's sessions may reach its own network
+        /// (protocol 33, docs/egress.md "The machine's own network",
+        /// EgressLan in Egress.swift): the one switch its admin turns.
+        ///
+        /// NIL IS NOTHING TO SHOW (C-5): a machine older than 33, which
+        /// never kept its sessions off that network, one whose sessions go
+        /// through no proxy, and one that cannot say. Only true or false
+        /// draws a row. The fleet holds it to a boolean or null
+        /// (egress.js lanShape), so nothing else reaches a phone.
+        var egressLan: Bool? = nil
+
         /// What a phone allowed on this machine (protocol 31, docs/egress.md
         /// "Allowing a site from the phone", EgressAllow in Egress.swift):
         /// the sites allowed for everybody's sessions here and, as this
@@ -4895,7 +4914,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressAllowed: egressAllowed,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
 
@@ -4909,7 +4928,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressAllowed: egressAllowed,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
 
@@ -4927,7 +4946,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressAllowed: egressAllowed,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
 
@@ -4947,7 +4966,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressAllowed: egressAllowed,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen, egressLan: egressLan, egressAllowed: egressAllowed,
             )
         }
     }
