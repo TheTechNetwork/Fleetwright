@@ -33,6 +33,7 @@ import {
   egressNetworkFor,
   proxyMac,
 } from '../src/core/egress.js';
+import { changeAllowed } from '../src/core/egress-allowed.js';
 import { listsDigest as proxyListsDigest } from '../sandbox/egress/proxy.mjs';
 import { tmux } from '../src/core/tmux.js';
 import { ownerTag } from '../src/core/accounts.js';
@@ -959,4 +960,41 @@ test('a person’s running sessions say the mode their proxy now runs in when it
   await launched(s, `r3m${process.pid}-back`);
   assert.equal(registry.get(live)?.egress, 'observe', 'its way out is the watching proxy now');
   assert.equal(registry.get(sams)?.egress, 'allowlist', 'nobody else’s record is touched');
+});
+
+// WHAT A PHONE ALLOWED (protocol 31, src/core/egress-allowed.js) goes on the
+// lists as the engines' hosts do: everybody's on every person's list, a
+// person's on theirs alone, plain HTTP on the plain list, and a change is a
+// reload of the running proxy, never a new one, so a session keeps every
+// tunnel it holds (its Remote Control's among them). A site taken off stays
+// off when a sign-in, which keeps an engine's hosts from what the list held,
+// writes the list next.
+test('sites a phone allowed reach the lists by scope and kind, each change is a reload, and a sign-in does not bring one back', async (t) => {
+  const s = stubPodman(t);
+  const cfg = s.cfg();
+  const lines = (/** @type {string} */ who, /** @type {string} */ list) => readFileSync(path.join(cfg.stateDir, 'egress', ownerTag(who), 'lists', list), 'utf8').split('\n').filter(Boolean);
+  for (const who of ['eli@example.com', 'sam@example.com']) assert.equal((await ensureEgress(cfg, `fleet:${who}`)).ok, true);
+  const asks = [
+    { site: 'pypi.org', kind: 'https', scope: 'machine', email: 'eli@example.com' },
+    { site: 'eli-only.example.com', kind: 'https', scope: 'me', email: 'eli@example.com' },
+    { site: 'deb.debian.org', kind: 'http', scope: 'me', email: 'eli@example.com' },
+  ];
+  for (const a of asks) assert.equal((await changeAllowed(cfg, { ...a, op: 'add' })).ok, true);
+  const before = s.calls().length;
+  for (const who of ['eli@example.com', 'sam@example.com']) assert.equal((await ensureEgress(cfg, `fleet:${who}`)).ok, true);
+  assert.ok(lines('eli@example.com', 'allow.list').includes('pypi.org') && lines('sam@example.com', 'allow.list').includes('pypi.org'), 'everybody’s is on every list');
+  assert.ok(lines('eli@example.com', 'allow.list').includes('eli-only.example.com'));
+  assert.ok(!lines('sam@example.com', 'allow.list').includes('eli-only.example.com'), 'a person’s own is on nobody else’s');
+  assert.deepEqual(lines('eli@example.com', 'http.list'), ['deb.debian.org']);
+  assert.deepEqual(lines('sam@example.com', 'http.list'), []);
+  const changed = s.calls().slice(before);
+  assert.equal(changed.filter((c) => c.startsWith('kill --signal HUP ')).length, 2, changed.join('\n'));
+  assert.ok(!changed.some((c) => /^(rm|run|stop) /.test(c)), 'read again, never replaced');
+
+  // Taken off: off the list at the next write, and a sign-in that keeps what
+  // the list held (engine-signin.js) does not put it back.
+  assert.equal((await changeAllowed(cfg, { ...asks[1], op: 'remove' })).ok, true);
+  assert.equal((await ensureEgress(cfg, 'eli@example.com', { hosts: [], keep: true })).ok, true);
+  assert.ok(!lines('eli@example.com', 'allow.list').includes('eli-only.example.com'), lines('eli@example.com', 'allow.list').join(' '));
+  assert.ok(lines('eli@example.com', 'allow.list').includes('pypi.org'));
 });

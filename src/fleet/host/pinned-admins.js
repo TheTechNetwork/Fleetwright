@@ -441,6 +441,10 @@ export function isBoxWide(intent) {
   // And what sessions started by sessions run on here (v26), the admins'
   // own word over the fleet's: set or cleared, as box-wide as the lists.
   if (intent.verb === 'boxengines') return intent.params?.engines !== undefined || intent.params?.providers !== undefined || intent.params?.spawnEngines !== undefined;
+  // A site allowed for everybody's sessions here (v31, egress-allowed.js):
+  // what every session on it may reach, as its image is. One for the
+  // asker's own sessions reaches nobody else.
+  if (intent.verb === 'egressallow') return intent.params?.scope === 'machine';
   // Moving the box to its fleet's new address (v28, relocate.js): every
   // session on it goes where the box goes.
   return intent.verb === 'reboot' || intent.verb === 'update' || intent.verb === 'restore' || intent.verb === 'relocate';

@@ -39,6 +39,7 @@ import net from 'node:net';
 import { log } from '../log.js';
 import { normaliseEmail, ownerTag } from './accounts.js';
 import { DEFAULT_HOSTS, LISTS_DIR, REQUIRED_HOSTS, notRecording, onProxyRemoval, proxied } from './egress.js';
+import { readAllowed } from './egress-allowed.js';
 import { podmanAsync } from './podman.js';
 
 /** How often every proxy's log is read. */
@@ -53,6 +54,10 @@ export const SEEN_SESSIONS_KEEP = 8;
 export const SEEN_DAYS = 30;
 /** The proxy's lines it keeps the last number of, per start, to take each once. */
 const BOOTS_KEPT = 8;
+/** How long after a session is told it was refused a site before it is told again (protocol 31). */
+export const NOTICE_QUIET_MS = 60 * 60_000;
+/** The most sessions a box keeps a notice for. */
+const NOTICES_KEPT = 200;
 /** A proxy's tally line, as proxy.mjs prints it. */
 const BOOT_RE = /^[0-9a-f]{8}$/;
 const HOST_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -102,6 +107,17 @@ export class EgressSeen {
     this.timer = null;
     /** One ingest at a time: a timer's and a removal's would read the same lines twice. */
     this.queue = Promise.resolve();
+    /**
+     * WHICH SESSIONS WERE REFUSED A SITE THEIR LIST DOES NOT HOLD (protocol
+     * 31), one notice a session at a time, by name: the site, its kind, when
+     * the notice was made, and how many others it was refused that were not
+     * said. A session is told once an hour at most (NOTICE_QUIET_MS); the
+     * sites it is refused in between are counted into its next notice.
+     * The sidecar's watcher reads them from /api/state and says each once
+     * (watcher.js), to the session's own person. In memory only.
+     * @type {Map<string, { site: string, kind: 'https'|'http', at: number, more: number, quietUntil: number, held: Set<string> }>}
+     */
+    this.notices = new Map();
   }
 
   /** Read once now and every INGEST_MS, and before any proxy is replaced; only where sessions go through one. */
@@ -148,6 +164,8 @@ export class EgressSeen {
     const tags = only ? [only] : this.tags();
     /** The people whose addresses were asked of podman in this read: once each at most. */
     const asked = new Set();
+    /** Each session's sites refused for not being listed, in this read (#notice). @type {Map<string, Map<string, 'https'|'http'>>} */
+    const refused = new Map();
     for (const tag of tags) {
       const file = this.#read(tag);
       const at = Date.now();
@@ -174,6 +192,15 @@ export class EgressSeen {
         if (!tally) continue;
         const session = await this.#sessionAt(tag, tally.src, asked);
         this.#add(file, tally, session);
+        // REFUSED FOR NOT BEING LISTED, on the port its kind uses, by name:
+        // a site a person could allow from the phone, and so worth telling
+        // them about (#notice). Not under observe, which refuses no list.
+        const kind = tally.kind === 'connect' && tally.port === 443 ? 'https' : tally.kind === 'http' && tally.port === 80 ? 'http' : null;
+        if (session && kind && tally.r > 0 && tally.why === 'unlisted' && HOST_RE.test(tally.host)) {
+          const theirs = refused.get(session) ?? new Map();
+          theirs.set(tally.host, kind);
+          refused.set(session, theirs);
+        }
       }
       // Only the last few starts are remembered: a line from one before them
       // is older than any read would reach.
@@ -186,6 +213,42 @@ export class EgressSeen {
       this.#write(tag, file);
     }
     if (!only) this.readAt = Date.now();
+    this.#notice(refused, Date.now());
+  }
+
+  /**
+   * The sessions refused a site in this read, made into notices: one now for
+   * a session not told in the last hour, naming the first site and counting
+   * the rest and any held since its last notice; otherwise held for the next.
+   * @param {Map<string, Map<string, 'https'|'http'>>} refused @param {number} now
+   */
+  #notice(refused, now) {
+    for (const [name, sites] of refused) {
+      const was = this.notices.get(name);
+      if (was && now < was.quietUntil) {
+        for (const site of sites.keys()) if (site !== was.site) was.held.add(site);
+        continue;
+      }
+      const [[site, kind]] = sites;
+      const held = new Set([...(was?.held ?? []), ...sites.keys()]);
+      held.delete(site);
+      this.notices.set(name, { site, kind, at: now, more: held.size, quietUntil: now + NOTICE_QUIET_MS, held: new Set() });
+    }
+    if (this.notices.size > NOTICES_KEPT) {
+      const oldest = [...this.notices].sort((a, b) => a[1].at - b[1].at).slice(0, this.notices.size - NOTICES_KEPT);
+      for (const [name] of oldest) this.notices.delete(name);
+    }
+  }
+
+  /**
+   * What /api/state says of them (`egressBlocked`): each session's last
+   * notice, which the watcher says once. Never in health: the sidecar does
+   * not carry it, and the site in it goes to the session's own person only,
+   * sealed to their phone (coordinator core.js).
+   * @returns {Array<{ name: string, site: string, kind: 'https'|'http', at: number, more: number }>}
+   */
+  blocked() {
+    return [...this.notices].map(([name, n]) => ({ name, site: n.site, kind: n.kind, at: n.at, more: n.more }));
   }
 
   /**
@@ -355,10 +418,16 @@ export class EgressSeen {
         return new Set();
       }
     };
+    const machine = readAllowed(this.cfg, null) ?? { https: [], http: [] };
+    const own = tag === 'box' ? { https: [], http: [] } : readAllowed(this.cfg, tag) ?? { https: [], http: [] };
     return {
       allow: read('allow.list'),
       http: read('http.list'),
       env: new Set((this.cfg.sandboxEgressAllow ?? []).map((h) => String(h).trim().toLowerCase())),
+      envHttp: new Set((this.cfg.sandboxEgressAllowHttp ?? []).map((h) => String(h).trim().toLowerCase())),
+      // What a phone allowed (protocol 31): for everybody here, and for them.
+      machine: { https: new Set(machine.https), http: new Set(machine.http) },
+      me: { https: new Set(own.https), http: new Set(own.http) },
     };
   }
 
@@ -382,6 +451,7 @@ export class EgressSeen {
       if (changed) this.#write(tag, file);
     }
     for (const known of this.addresses.values()) for (const [address, n] of known) if (n === name) known.delete(address);
+    this.notices.delete(name);
   }
 }
 
@@ -457,16 +527,25 @@ function splitKey(key) {
 /**
  * Why the lists as they are now let a site through, in the protocol's words
  * (ALLOWED_BY), or null where they do not: only for a tunnel to 443 or a
- * plain request to 80, the only ports the allowlist reaches.
- * @param {{ allow: Set<string>, http: Set<string>, env: Set<string> }} lists
+ * plain request to 80, the only ports the allowlist reaches. In the order
+ * ALLOWED_BY gives: what keeps it allowed whatever a phone does first, then
+ * what a phone allowed, and `engine` for what else the list holds.
+ * @param {{ allow: Set<string>, http: Set<string>, env: Set<string>, envHttp?: Set<string>, machine?: { https: Set<string>, http: Set<string> }, me?: { https: Set<string>, http: Set<string> } }} lists
  * @param {string} host @param {number} port @param {'connect'|'http'} kind
  */
 function allowedBy(lists, host, port, kind) {
-  if (kind === 'http') return port === 80 && lists.http.has(host) ? 'env' : null;
+  if (kind === 'http') {
+    if (port !== 80 || !lists.http.has(host)) return null;
+    if (lists.machine?.http.has(host)) return lists.envHttp?.has(host) ? 'env' : 'machine';
+    if (lists.me?.http.has(host)) return lists.envHttp?.has(host) ? 'env' : 'me';
+    return 'env';
+  }
   if (port !== 443 || !lists.allow.has(host)) return null;
   if (REQUIRED_HOSTS.includes(host)) return 'required';
   if (DEFAULT_HOSTS.includes(host)) return 'default';
   if (lists.env.has(host)) return 'env';
+  if (lists.machine?.https.has(host)) return 'machine';
+  if (lists.me?.https.has(host)) return 'me';
   return 'engine';
 }
 

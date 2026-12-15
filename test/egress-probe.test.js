@@ -250,6 +250,10 @@ function touchedNobody(p) {
 
 test('where the limit holds, every line is ok in order, and a network from before that still resolves is named', async (t) => {
   const p = recordingPodman(t);
+  // A site this box allowed for everybody from a phone (protocol 31), which
+  // the probe's own people's lists leave out as they leave out its settings.
+  mkdirSync(path.join(p.stateDir, 'egress'), { recursive: true });
+  writeFileSync(path.join(p.stateDir, 'egress', 'machine-allowed.json'), JSON.stringify({ v: 1, https: ['phone-allowed.example'], http: [] }));
   const r = await probeEgress(p.cfg());
   const text = r.lines.map(formatProbeLine);
   assert.equal(text[0], `egress  podman 5.4.2, ${process.getuid?.() === 0 ? 'as root' : `rootless as uid ${process.getuid?.()}`}`);
@@ -270,9 +274,10 @@ test('where the limit holds, every line is ok in order, and a network from befor
   assert.match(text[12], /^ ok {3}one person's proxy refuses another person's address {2}— CONNECT 10\.89\.\d+\.10:443: HTTP\/1\.0 403 Filtered$/);
   assert.match(text[11], /^ ok {3}one person's session cannot reach another's {2}— 10\.89\.\d+\.10:8080: ENETUNREACH$/);
   // ROUND 3: the list changed through ensureEgress and read again by the
-  // same proxy, then that proxy started again watching.
-  assert.equal(text[13], ' ok   a listed change applies without closing a tunnel  — example.org: HTTP/1.1 200 Connection established; api.anthropic.com through the tunnel held open: HTTP 404; the same proxy');
-  assert.equal(text[14], ' ok   a removed site\'s open tunnel is closed  — example.net: the tunnel held open closed; asked again: HTTP/1.1 403 Forbidden');
+  // same proxy, then that proxy started again watching. ROUND 4: the change
+  // is a phone's, allowed and taken off as egressallow does it.
+  assert.equal(text[13], ' ok   a listed change applies without closing a tunnel  — example.org, allowed as a phone allows it: HTTP/1.1 200 Connection established; api.anthropic.com through the tunnel held open: HTTP 404; the same proxy');
+  assert.equal(text[14], ' ok   a removed site\'s open tunnel is closed  — example.net, no longer allowed as a phone takes it off: the tunnel held open closed; asked again: HTTP/1.1 403 Forbidden');
   assert.equal(text[15], ' ok   observe lets an unlisted site through and records it  — example.com: HTTP/1.1 200 Connection established; recorded: 1 let through, would be refused as unlisted');
   assert.match(text[16], /^ ok {3}observe still refuses another person's address {2}— CONNECT 10\.89\.\d+\.10:443: HTTP\/1\.1 403 Forbidden$/);
   const kills = p.calls().filter((c) => c[0] === 'kill');
@@ -303,6 +308,7 @@ test('where the limit holds, every line is ok in order, and a network from befor
     const hosts = new Set(list.split('\n').filter(Boolean));
     assert.equal(hosts.has('api.anthropic.com'), true, list);
     assert.equal(hosts.has('example.com'), false, list);
+    assert.equal(hosts.has('phone-allowed.example'), false, `what a phone allowed for everybody is not on a probe list: ${list}`);
   }
   touchedNobody(p);
 });

@@ -146,6 +146,7 @@ import { migrationReply, migrationState, healAfterRelease, helperState, describe
 import { recordUpdateOutcome, readUpdateOutcome, describeUnfinished } from '../core/update-outcome.js';
 import { log } from '../log.js';
 import { Accounts, normaliseEmail, emailFromActor, rowForActor, HOST_ROW, operatorAccount } from '../core/accounts.js';
+import { changeAllowed } from '../core/egress-allowed.js';
 import { heldFor, vaultToken, vaultBox, vaultClaudePeople } from '../core/vault-store.js';
 import { runnerAuthKind, runnerAuthFor } from '../core/runner-login.js';
 import { checkClaudeAuth, describeTokenCheck } from '../core/claude-token-check.js';
@@ -1382,6 +1383,41 @@ export const COMMANDS = {
               : ''}`,
         ...off,
       };
+    },
+  },
+
+  // A SITE ALLOWED FROM A PHONE (protocol 31, docs/egress.md "Allowing a
+  // site from the phone"), or taken off again. The sidecar builds this line
+  // only from a request the asking person signed (sidecar.js #egressAllow),
+  // and `me` is that person: the actor, never a parameter. Written down
+  // (egress-allowed.js), then put on the lists of every person it reaches
+  // whose sessions are running, whose proxies read them again.
+  egressallow: {
+    usage: '/egressallow --site=example.com --kind=https|http --scope=me|machine --op=add|remove',
+    short: 'Allow a site for sessions here, or stop allowing it',
+    help:
+      'Puts one site on the lists this box’s proxies read, or takes it off: for your own sessions here ' +
+      '(--scope=me) or for everybody’s (--scope=machine), over HTTPS (--kind=https, port 443) or plain HTTP ' +
+      '(--kind=http, port 80). Sessions already running reach a site added within a few seconds, and a ' +
+      'connection to one taken off is closed. A name, never an address, matched whole.',
+    run: async (ctx, _args, _flags, values) => {
+      const email = emailFromActor(ctx.actor);
+      const r = await changeAllowed(ctx.cfg, {
+        site: values?.get('site'), kind: values?.get('kind'), scope: values?.get('scope'), op: values?.get('op'), email,
+      });
+      if (!r.ok) return { ok: false, code: r.code, text: r.text };
+      if (!r.changed) return { ok: true, text: r.text };
+      // SAID AS IT IS (C-5): a proxy that could not read its lists again is
+      // named, and the change is not claimed as reached where it was not.
+      const applied = await ctx.sessions.egressAllowedChanged(r.tag);
+      if (applied.failed.length) {
+        return {
+          ok: false,
+          code: 'egress_not_applied',
+          text: `${r.text.replace(/ Sessions already running reach it within a few seconds\.$/, '')} It is written down, and reaches running sessions when their proxy can read it: ${applied.failed[0]}`,
+        };
+      }
+      return { ok: true, text: r.text };
     },
   },
 

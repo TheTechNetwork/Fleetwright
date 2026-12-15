@@ -31,6 +31,7 @@ export const SIDECAR_COMMANDS = Object.freeze([
   'connect', 'login', 'code', 'link', 'verify', 'unlink', 'accounts',
   'renew', 'provision', 'runnerrepo', 'githubaccess', 'setuptoken',
   'linkrepo', 'endrunner',
+  'egressallow',
 ]);
 
 /**

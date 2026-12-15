@@ -171,6 +171,17 @@ import { log } from '../log.js';
 import { ownerTag } from './accounts.js';
 import { podman, podmanAsync } from './podman.js';
 import { hostOs } from './platform.js';
+import { allowedFor } from './egress-allowed.js';
+import { API_PROVIDERS, ENGINE_HOSTS } from '../fleet/protocol/engines.js';
+
+/**
+ * Every host any engine or API provider reaches (protocol/engines.js), which
+ * is all a sign-in keeps of a person's list (ensureEgressNow, `keep`).
+ */
+const ENGINE_REACH = new Set([
+  ...Object.values(ENGINE_HOSTS).flat(),
+  ...Object.values(API_PROVIDERS).flatMap((p) => p.hosts),
+]);
 
 /** Every person's internal network is this and their ownerTag. Each is created
  * once and never removed by this code. */
@@ -493,8 +504,10 @@ export function sessionReachArgs(cfg, route = null) {
  *
  * @param {import('../config.js').Config} cfg
  * @param {string|null} [owner]  whose session this is: an actor or an email
- * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean }} [also]
- *   `hosts` may be a function, called when this person's turn comes (ensureEgressNow)
+ * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean, machineAllowed?: boolean }} [also]
+ *   `hosts` may be a function, called when this person's turn comes (ensureEgressNow);
+ *   `machineAllowed: false` leaves out the sites a phone allowed for everybody
+ *   here, for the probe's own people, whose lists are the same on every box
  * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[], modeChanged?: boolean }>}
  *   `modeChanged` when this replaced a proxy started in the other mode, whose
  *   person's running sessions now go through this one (sessions.js says so on
@@ -526,10 +539,10 @@ const ensuring = new Map();
  *
  * @param {import('../config.js').Config} cfg
  * @param {string|null} owner
- * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean }} also
+ * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean, machineAllowed?: boolean }} also
  * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[] }>}
  */
-async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) {
+async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false, machineAllowed = true }) {
   // WORKED OUT NOW, AT THIS PERSON'S TURN, when the caller gave a way to
   // work it out: a list made before the wait would leave out a sign-in or a
   // session of theirs that began while this one queued.
@@ -544,11 +557,19 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   const tag = ownerTag(owner);
   const dir = path.join(cfg.stateDir, 'egress', tag);
   const listsDir = path.join(dir, LISTS_DIR);
-  const kept = keep ? hostsIn(dir) : [];
-  const { hosts, refused } = allowlistFor(cfg, [...more, ...kept]);
+  // A SIGN-IN KEEPS ONLY AN ENGINE'S HOSTS from what the list held: it knows
+  // nothing of the person's running sessions, and must not take a provider
+  // off; but a site a phone stopped allowing (egress-allowed.js) must not
+  // come back because a sign-in read the old list.
+  const kept = keep ? hostsIn(dir).filter((h) => ENGINE_REACH.has(h)) : [];
+  // AND WHAT A PHONE ALLOWED (protocol 31): for everybody here, and for this
+  // person, by kind. A record that cannot be read adds nothing.
+  const phone = allowedFor(cfg, tag, { machine: machineAllowed });
+  const { hosts, refused } = allowlistFor(cfg, [...more, ...kept, ...phone.https]);
   for (const r of refused) log.warn(`egress: ignoring "${r}" in FLEETWRIGHT_SANDBOX_EGRESS_ALLOW — not a hostname`);
-  const http = plainHttpFor(cfg);
-  for (const r of http.refused) log.warn(`egress: ignoring "${r}" in FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP — not a hostname`);
+  const plain = plainHttpFor(cfg);
+  for (const r of plain.refused) log.warn(`egress: ignoring "${r}" in FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP — not a hostname`);
+  const http = { hosts: [...new Set([...plain.hosts, ...phone.http])].sort() };
   const mode = /** @type {'allowlist'|'observe'} */ (cfg.sandboxEgress);
 
   // This person's network, once.

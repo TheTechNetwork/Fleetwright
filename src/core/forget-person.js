@@ -59,6 +59,7 @@ import { Accounts, normaliseEmail } from './accounts.js';
 import { Connections, PROVIDERS } from './connectors.js';
 import { forgetVault } from './vault-store.js';
 import { forgetSeen } from './egress-seen.js';
+import { forgetAllowed } from './egress-allowed.js';
 import { log } from '../log.js';
 
 /**
@@ -83,6 +84,8 @@ export async function forgetPerson(cfg, sessions, email, login = null, engines =
   const vault = forgetVault(cfg, who);
   // Which sites their sessions asked this box's proxy for (egress-seen.js).
   const seen = forgetSeen(cfg, who);
+  // And the sites a phone allowed for them alone (egress-allowed.js).
+  const allowed = forgetAllowed(cfg, who);
   const engine = (await engines?.forget(who)) ?? { ok: true, entries: 0, attempts: 0, removed: false };
   const forgot = { sessions: binned.length, claude, providers, vault, login: signIn, engines: { entries: engine.entries, attempts: engine.attempts, removed: engine.removed } };
   const parts = [
@@ -91,6 +94,7 @@ export async function forgetPerson(cfg, sessions, email, login = null, engines =
     providers.length ? `their ${providers.map((p) => PROVIDERS[p]?.label ?? p).join(' and ')} sign-in${providers.length === 1 ? '' : 's'} and renewal deleted` : null,
     vault ? 'what their vault gave this box deleted' : null,
     seen ? 'the record of the sites their sessions reached deleted' : null,
+    allowed ? 'the sites allowed for them from a phone taken off' : null,
     signIn ? 'a Claude sign-in in their name that was waiting for its code cancelled' : null,
     engine.attempts ? `${engine.attempts === 1 ? 'an engine sign-in' : `${engine.attempts} engine sign-ins`} in their name that ${engine.attempts === 1 ? 'was' : 'were'} waiting for a code stopped` : null,
     engine.entries || engine.removed ? 'the engines signed in for them here signed out by removing their engine home' : null,
