@@ -19,8 +19,6 @@ import path from 'node:path';
 
 import {
   allowlistFor,
-  proxyConfig,
-  allowListText,
   egressArgs,
   proxyAddress,
   ensureEgress,
@@ -56,52 +54,6 @@ test('extras are validated as hostnames, lowercased, deduplicated and sorted', (
   assert.ok(listed(hosts, 'pypi.org'));
   assert.deepEqual(refused, ['http://bad', '*.wild.com', 'no spaces', 'localhost']);
   assert.deepEqual(hosts, [...hosts].sort(), 'sorted, so the config hashes the same whatever order was typed');
-});
-
-test('the proxy config is CONNECT-only to 443, default-deny, exact-match', () => {
-  const conf = proxyConfig(['api.anthropic.com']);
-  for (const line of ['ConnectPort 443', 'FilterDefaultDeny Yes', 'FilterType ere', 'FilterURLs No', 'Filter "/etc/tinyproxy/allow.list"', 'Port 3128']) {
-    assert.ok(conf.split('\n').includes(line), line);
-  }
-  assert.doesNotMatch(conf, /^ConnectPort 80$/m, 'no plain HTTP through a proxy that could then read it');
-  // tinyproxy's own grammar for each directive written here (conf.c, 1.11: the
-  // STDCONF table and its macros). A line that matches none is "Syntax error on
-  // line N", the proxy does not start, and a box on the allowlist has no way
-  // out. `FilterType fixed` was one (seventh audit). An unquoted Filter path was
-  // another: conf.c reads it as STR, a double-quoted string, and it was found
-  // only when the proxy ran on real podman and restarted forever.
-  const STR = '"([^"]+)"';
-  const BOOL = '(yes|on|no|off)';
-  const INT = '([0-9]+)';
-  const IP = '(([0-9]{1,3})\\.){3}[0-9]{1,3}';
-  /** @type {Record<string, string>} */
-  const grammar = {
-    port: INT, listen: IP, timeout: INT, maxclients: INT, connectport: INT,
-    disableviaheader: BOOL, filtercasesensitive: BOOL, filterurls: BOOL, filterdefaultdeny: BOOL,
-    loglevel: '(critical|error|warning|notice|connect|info)',
-    allow: `${IP}(/[0-9]+)?`,
-    filtertype: '(bre|ere|fnmatch)',
-    user: '([-a-z0-9._]+)', group: '([-a-z0-9._]+)',
-    filter: STR,
-  };
-  for (const line of conf.split('\n').filter((l) => l.trim() && !l.startsWith('#'))) {
-    const word = line.trim().split(/[ \t]/)[0].toLowerCase();
-    const shape = grammar[word];
-    assert.ok(shape && new RegExp(`^[ \t]*${word}[ \t]+${shape}[ \t]*$`, 'i').test(line), `tinyproxy 1.11 refuses this line: ${line}`);
-  }
-});
-
-test('each allowed host matches itself and nothing that merely contains it', () => {
-  const lines = allowListText(['api.anthropic.com', 'pypi.org']).trimEnd().split('\n');
-  // An extended regex as tinyproxy compiles it: unanchored by itself, so the
-  // anchors have to be in the line. JS reads this subset of ERE the same way.
-  const allows = (/** @type {string} */ host) => lines.some((l) => new RegExp(l, 'i').test(host));
-  assert.equal(allows('api.anthropic.com'), true);
-  assert.equal(allows('API.Anthropic.com'), true, 'FilterCaseSensitive No');
-  assert.equal(allows('pypi.org'), true);
-  for (const host of ['api.anthropic.com.attacker.net', 'evil-api.anthropic.com', 'apiXanthropic.com', 'pypiXorg', 'xpypi.org']) {
-    assert.equal(allows(host), false, host);
-  }
 });
 
 test('a session on the allowlist is put on the network it was given and told that proxy, and nothing else', () => {
@@ -150,7 +102,7 @@ test('the launch line carries the egress arguments under an allowlist and none w
  * A PROXY THAT DIES AS IT STARTS, with `proxyDies`: `podman run -d` still
  * answers 0, as the real one did on rootless podman 5.7, and the container is
  * then found exited and restarted once, having said why on stderr only, as
- * tinyproxy does before its log is open. `heal()` lets the next one live.
+ * the proxy does when it cannot listen. `heal()` lets the next one live.
  * AN IMAGE BUILT BEFORE carries `imageLabel` as the Containerfile it was
  * built from, and `buildFails` refuses a build as a box with no way to the
  * registry would.
@@ -199,7 +151,7 @@ case "$1 $2" in
     exit 0 ;;
   "logs --tail")
     [ -f "${dir}/id-$last" ] && last=$(cat "${dir}/id-$last")
-    if [ -f "${dir}/c-$last.dead" ]; then echo 'tinyproxy: Could not create listening sockets.' >&2; else echo 'INFO      Starting main loop. Accepting connections.'; fi
+    if [ -f "${dir}/c-$last.dead" ]; then echo 'agent-egress: cannot listen on 0.0.0.0:3128: EADDRINUSE' >&2; else echo 'agent-egress: 10 sites by CONNECT to 443, 0 by plain HTTP. Accepting connections on 0.0.0.0:3128.'; fi
     exit 0 ;;
   # A SESSION'S PANE LIVES A MOMENT, as a real one does: a pane whose command
   # ended at once took a tmux server that had just started with it, and the
@@ -282,24 +234,49 @@ test('a first start creates the person\'s network and runs their own proxy on it
   assert.equal(run.match(/--network /g)?.length, 2, 'and on no other person\'s network');
   assert.match(run, /--sysctl net\.ipv4\.ip_forward=0/, 'and it forwards nothing from one network to another');
   assert.match(run, new RegExp(`--label ${CONFIG_LABEL}=[0-9a-f]{16}`));
-  assert.match(run, new RegExp(`egress/${tag}/tinyproxy\\.conf:/etc/tinyproxy/tinyproxy\\.conf:ro`));
-  assert.match(run, new RegExp(`egress/${tag}/allow\\.list:/etc/tinyproxy/allow\\.list:ro`));
+  // Its two lists, where the proxy reads them.
+  const dir = path.join(s.cfg().stateDir, 'egress', tag);
+  assert.ok(run.includes(` -v ${dir}/allow.list:/etc/agent-egress/allow.list:ro `), run);
+  assert.ok(run.includes(` -v ${dir}/http.list:/etc/agent-egress/http.list:ro `), run);
+  // And every person's subnet, counted up from the first, as addresses it never connects to.
+  assert.ok(run.includes(' -e AGENT_EGRESS_REFUSE=10.89.201.0-10.90.8.255 '), run);
   assert.ok(!run.includes('--userns'), 'the proxy is the box\'s, not a session\'s');
-  // AS LITTLE AS IT CAN RUN ON: the one container parsing sessions' bytes on
+  // NOTHING IT DOES NOT USE: the one container parsing sessions' bytes on
   // their only way out was container root with podman's default
-  // capabilities, which under rootless podman is the service account.
-  for (const flag of ['--cap-drop=all', '--cap-add=SETUID,SETGID', '--read-only', '--security-opt=no-new-privileges']) {
-    assert.ok(run.split(' ').includes(flag), `${flag}: ${run}`);
+  // capabilities, which under rootless podman is the service account, and
+  // then tinyproxy with SETUID and SETGID to become nobody. Now it is
+  // nobody from the start, and holds no capability at all.
+  const flags = run.split(' ');
+  for (const flag of ['--cap-drop=all', '--user=65534:65534', '--read-only', '--security-opt=no-new-privileges']) {
+    assert.ok(flags.includes(flag), `${flag}: ${run}`);
   }
+  assert.ok(!flags.some((f) => f.startsWith('--cap-add')), `no capability added back: ${run}`);
   assert.ok(!calls.some((c) => c.startsWith('build')), 'the image was already there');
 
-  const conf = readFileSync(path.join(s.cfg().stateDir, 'egress', tag, 'tinyproxy.conf'), 'utf8');
-  const allow = readFileSync(path.join(s.cfg().stateDir, 'egress', tag, 'allow.list'), 'utf8');
-  assert.match(conf, /FilterDefaultDeny Yes/);
-  // And it answers as nobody, which is not the account that started it.
-  assert.deepEqual(conf.split('\n').filter((l) => /^(User|Group) /.test(l)), ['User nobody', 'Group nobody']);
-  const literal = (/** @type {string} */ h) => h.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-  for (const h of REQUIRED_HOSTS) assert.ok(listed(allow.split('\n'), `^${literal(h)}$`), h);
+  // A host a line, the four required among them, and none for plain HTTP.
+  const allow = readFileSync(path.join(dir, 'allow.list'), 'utf8').split('\n');
+  for (const h of REQUIRED_HOSTS) assert.ok(listed(allow, h), h);
+  assert.equal(readFileSync(path.join(dir, 'http.list'), 'utf8'), '');
+});
+
+// PLAIN HTTP ONLY WHERE A BOX LISTS IT (owner decision Q1 of the proxy
+// round): a box whose sessions fetch Debian's packages over http:// names
+// the mirror, a word that is not a hostname is left out with a warning, and
+// a list changed is a new proxy. tinyproxy's config, from before, is not
+// left behind for anything to read.
+test('the plain-HTTP list is the box’s own, validated, and a change to it replaces the proxy', async (t) => {
+  const s = stubPodman(t);
+  const dir = path.join(s.cfg().stateDir, 'egress', ownerTag('eli@example.com'));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'tinyproxy.conf'), 'Port 3128\n');
+  assert.equal((await ensureEgress(s.cfg(), 'fleet:eli@example.com')).ok, true);
+  assert.equal(existsSync(path.join(dir, 'tinyproxy.conf')), false, 'tinyproxy\'s config is gone');
+  const before = s.calls().length;
+  const r = await ensureEgress(s.cfg({ sandboxEgressAllowHttp: ['Deb.Debian.org', 'http://nope'] }), 'fleet:eli@example.com');
+  assert.equal(r.ok, true, r.message);
+  assert.equal(readFileSync(path.join(dir, 'http.list'), 'utf8'), 'deb.debian.org\n');
+  assert.ok(!readFileSync(path.join(dir, 'allow.list'), 'utf8').includes('deb.debian.org'), 'plain HTTP to a site lists it for nothing else');
+  assert.ok(s.calls().slice(before).includes(`rm -f ${proxyContainerFor('eli@example.com')}`), 'replaced, so the new list is read');
 });
 
 // STARTED IS NOT UP. On rootless podman 5.7 the CI probe's proxies were
@@ -313,7 +290,7 @@ test('a proxy that stops as soon as it starts is a refusal in its own words, and
   const r = await ensureEgress(s.cfg(), 'fleet:eli@example.com');
   assert.equal(r.ok, false, 'no way out is not an answer a session can start on');
   assert.equal(r.proxy, undefined);
-  assert.match(String(r.message), /^the egress proxy for agent-egress-[0-9a-f]{16} did not stay up: exited, exit code 71, restarted 1 time; it printed stderr: tinyproxy: Could not create listening sockets\.$/);
+  assert.match(String(r.message), /^the egress proxy for agent-egress-[0-9a-f]{16} did not stay up: exited, exit code 71, restarted 1 time; it printed stderr: agent-egress: cannot listen on 0\.0\.0\.0:3128: EADDRINUSE$/);
   // WATCHED AND STOPPED BY THE ID ITS START PRINTED, never by its name: by
   // name, another hub of this person's that had replaced it would be the one
   // read, and stopped.
@@ -371,8 +348,8 @@ test('the hosts an owner\'s engines reach go on their own proxy\'s list, and cha
   const s = stubPodman(t);
   const tag = (/** @type {string} */ who) => ownerTag(who);
   const allow = (/** @type {string} */ who) => readFileSync(path.join(s.cfg().stateDir, 'egress', tag(who), 'allow.list'), 'utf8');
-  // The line production writes for the host (allowListText), whole: every regex character escaped.
-  const has = (/** @type {string} */ text, /** @type {string} */ host) => text.split('\n').includes(allowListText([host]).trimEnd());
+  // A host per line, whole, as the proxy reads its list.
+  const has = (/** @type {string} */ text, /** @type {string} */ host) => text.split('\n').includes(host);
   const eli = await ensureEgress(s.cfg(), 'fleet:eli@example.com');
   const sam = await ensureEgress(s.cfg(), 'fleet:sam@example.com');
   const before = s.calls().length;
@@ -493,6 +470,7 @@ test('a proxy image built from an earlier Containerfile is built again before it
 test('a running proxy whose image has been built again since is replaced, after the image is built', async (t) => {
   const s = stubPodman(t);
   writeFileSync(path.join(s.dir, 'Containerfile'), 'FROM docker.io/library/alpine:3.24\n');
+  writeFileSync(path.join(s.dir, 'proxy.mjs'), '// the proxy\n');
   const first = await ensureEgress(s.cfg(), 'fleet:eli@example.com');
   assert.equal(first.ok, true, first.message);
   const before = s.calls().length;
@@ -509,6 +487,16 @@ test('a running proxy whose image has been built again since is replaced, after 
   const run = changed.findIndex((c) => c.startsWith('run -d'));
   assert.ok(build >= 0 && rm > build && run > rm, `built, then the old proxy replaced: ${changed.join('\n')}`);
   assert.deepEqual([again.network, again.proxy], [first.network, first.proxy], 'at the same address');
+
+  // THE PROXY'S PROGRAM ALONE CHANGED, which the Containerfile copies in: a
+  // digest of the Containerfile alone never built it on a box that had an
+  // image, and its proxies ran the program from before.
+  const mid = s.calls().length;
+  writeFileSync(path.join(s.dir, 'proxy.mjs'), '// the proxy, changed\n');
+  assert.equal((await ensureEgress(s.cfg(), 'fleet:eli@example.com')).ok, true);
+  const rebuilt = s.calls().slice(mid);
+  assert.ok(rebuilt.some((c) => c.startsWith('build -t localhost/agent-egress:latest')), `built again: ${rebuilt.join('\n')}`);
+  assert.ok(rebuilt.includes(`rm -f ${proxyContainerFor('eli@example.com')}`), 'and its proxy replaced');
 });
 
 // A REBUILD THAT FAILED IS NOT RUN AT EVERY PROXY START. A box that cannot
@@ -568,7 +556,7 @@ test('restoring a person’s sessions at boot starts their proxy once, with ever
   assert.equal(runs.length, 1, s.calls().join('\n'));
   assert.ok(!s.calls().some((c) => c.startsWith('rm -f agent-egress-proxy-')), 'and it was not replaced');
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
-  for (const host of ['chatgpt.com', 'openrouter.ai']) assert.ok(allow.split('\n').includes(allowListText([host]).trimEnd()), host);
+  for (const host of ['chatgpt.com', 'openrouter.ai']) assert.ok(allow.split('\n').includes(host), host);
 });
 
 // TWO FIRST STARTS FOR ONE PERSON AT ONCE: one proxy, and both told where it
@@ -605,7 +593,7 @@ test('a session that starts while its owner’s sign-in waits keeps that engine�
   await sm.restore();
   await launched(s, `a2s${process.pid}`);
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
-  assert.ok(allow.includes('^chatgpt\\.com$'), allow);
+  assert.ok(allow.split('\n').includes('chatgpt.com'), allow);
 });
 
 // A PERSON'S HOSTS ARE WORKED OUT AT THEIR TURN (protocol 25). A list made
@@ -781,7 +769,7 @@ test('a session restore refuses adds none of its hosts to its owner’s proxy', 
   await launched(s, `${name}-1`);
   assert.equal(registry.get(`${name}-2`)?.status, 'error');
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
-  assert.ok(allow.includes('^chatgpt\\.com$'), allow);
+  assert.ok(allow.split('\n').includes('chatgpt.com'), allow);
   assert.ok(!allow.includes('openrouter'), allow);
 });
 
