@@ -490,7 +490,7 @@ test('the machine’s own network is never switched under a delegation, by a gra
   // A box that takes other work unsigned still takes this only signed.
   assert.equal(takenOnlySigned({ verb: 'egresslan', params: { to: 'on' } }), true);
   // And no MCP tool asks for it.
-  assert.ok(APP_ONLY.includes('egresslan'));
+  assert.ok(new Set(APP_ONLY).has('egresslan'));
 });
 
 test('a session refused a site on the machine’s own network is said as that, never in the list’s words, and only from a box on 33', async () => {
