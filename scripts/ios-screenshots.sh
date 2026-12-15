@@ -117,10 +117,9 @@ with open(sys.argv[1],'rb') as h:
 print(f'{w}x{hh}')
 " "$1"; }
 
-# One display type, start to finish: its own simulator, its own log (so the
-# three running at once read as three stories rather than one interleaved
-# one), and a non-zero exit when its pictures are not the size its slot
-# takes. Returns 0 with no pictures when the runner has no such device.
+# One display type, start to finish: its own simulator, and a non-zero exit
+# when its pictures are not the size its slot takes or simctl refuses it.
+# Returns 0 with no pictures when the runner has no such device.
 shoot() {
   local TYPE="$1" PATTERN="$2" PAIR DEVICE RUNTIME UDID shot NAME TAB got ok
   # THE NEWEST MATCH BY MODEL NUMBER, not by position. simctl's list is not
@@ -206,14 +205,19 @@ print(ds[-1]['identifier'] + ' ' + runtime(ds[-1]) if ds else '')
 # other job finished, and the submission waited behind it. A boot takes
 # three to four minutes alone and the runner has few cores to give three;
 # serial is slower by the clock and the only shape that is known to finish.
-# Each device still gets its own log, printed as it ends, and the job's
-# timeout-minutes in ios.yml is the wall this can never climb past.
+# The step's timeout-minutes in ios.yml is the wall this can never climb past.
+#
+# PRINTED AS IT HAPPENS. Each device's output used to be held in a file and
+# printed when the device ended, which made sense while three ran at once
+# and hid everything once one never ended: the first pull request to run
+# this job (#2134) hit the wall in the iPad with nothing in the log after
+# the build. Serial output does not interleave, and the runner's timestamps
+# on each line are how long every boot and shot took.
 mkdir -p "$OUT"
 failed=0
 for entry in "${DEVICES[@]}"; do
   TYPE="${entry%%:*}"
-  shoot "$TYPE" "${entry#*:}" >"$OUT/.log-$TYPE" 2>&1 || failed=1
-  cat "$OUT/.log-$TYPE"; rm -f "$OUT/.log-$TYPE"
+  shoot "$TYPE" "${entry#*:}" || failed=1
 done
 # NO PICTURES IS NEVER DONE. A display type the machine has no simulator for
 # is skipped, because two sizes are better than none; but when every one is

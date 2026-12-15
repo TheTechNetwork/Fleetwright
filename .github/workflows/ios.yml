@@ -1051,11 +1051,18 @@ jobs:
     runs-on: xcode-27
     # A WALL. A simulator that never finishes booting is a job that never
     # ends, and the submission waits behind this job: 0.4.14 sat for over
-    # half an hour that way with everything else done. Three boots in a row
-    # take about fifteen minutes; anything past this is a hang, and the
-    # submit job then runs without the pictures and relays Apple's refusal,
-    # which is a red cross with a reason rather than a release held open.
-    timeout-minutes: 30
+    # half an hour that way with everything else done. Past it the submit
+    # job runs with whatever pictures were taken, and Apple's refusal for a
+    # size that has none is a red cross with a reason rather than a release
+    # held open.
+    #
+    # ON THE STEP, AND THE JOB'S ABOVE IT. Three boots in a row took about
+    # fifteen minutes on macos-26; on the xcode-27 image the build and each
+    # boot are slower, and #2134's run had both phones done at 24 minutes and
+    # the iPad unfinished at the old 30, when the job was cancelled and the
+    # phones' pictures went with it. A step that hits its own timeout fails
+    # rather than cancelling the job, so the upload still sends what exists.
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -1074,10 +1081,16 @@ jobs:
         working-directory: apps/ios
         run: xcodegen generate
       - name: Take the screenshots
+        timeout-minutes: 45
         env:
           SCREENSHOTS_DIR: ${{ runner.temp }}/screenshots
         run: ./scripts/ios-screenshots.sh
+      # After a failed or timed-out step too: the sizes that were taken are
+      # right-sized (the script deletes a set that is not), and two of three
+      # is a store page Apple accepts where none is not. Still an error when
+      # there is nothing at all.
       - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: ios-screenshots
           path: ${{ runner.temp }}/screenshots

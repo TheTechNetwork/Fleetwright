@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { load } from 'js-yaml';
 
 const SH = readFileSync(new URL('../scripts/ios-screenshots.sh', import.meta.url), 'utf8');
 const SWIFT = readFileSync(new URL('../apps/ios/Fleetwright/Screenshots.swift', import.meta.url), 'utf8');
@@ -104,16 +105,25 @@ test('a picture the wrong size for its slot fails the run, and never reaches the
   assert.match(SH, /exit 1/);
 });
 
-test('the devices run one at a time, each with its own log, under a job timeout', () => {
+test('the devices run one at a time under a wall, and what was taken before it is kept', () => {
   // Three concurrent boots never came up on the hosted runner: 0.4.14's job
   // sat for over half an hour with the submission waiting behind it. Serial
-  // is the shape known to finish, and the workflow's timeout-minutes is the
-  // wall a hang cannot climb past.
-  assert.match(SH, /shoot "\$TYPE" "\$\{entry#\*:\}" >"\$OUT\/\.log-\$TYPE" 2>&1 \|\| failed=1/);
+  // is the shape known to finish, and timeout-minutes is the wall a hang
+  // cannot climb past: on the step, inside the job's, so a step that hits it
+  // fails rather than cancelling the job, and the upload after it still
+  // sends the sizes that were taken.
+  assert.match(SH, /^  shoot "\$TYPE" "\$\{entry#\*:\}" \|\| failed=1$/m);
   assert.doesNotMatch(SH, /2>&1 &$/m, 'a device is backgrounded again');
-  const yml = readFileSync(new URL('../.github/workflows/ios.yml', import.meta.url), 'utf8');
-  const shots = yml.slice(yml.indexOf('  screenshots:'), yml.indexOf('  release-app-store:'));
-  assert.match(shots, /timeout-minutes: 30/);
+  const yml = /** @type {any} */ (load(readFileSync(new URL('../.github/workflows/ios.yml', import.meta.url), 'utf8')));
+  const job = yml.jobs.screenshots;
+  const steps = job.steps;
+  const take = steps.findIndex((/** @type {any} */ s) => s.run === './scripts/ios-screenshots.sh');
+  const upload = steps.findIndex((/** @type {any} */ s) => String(s.uses).startsWith('actions/upload-artifact@'));
+  assert.ok(take >= 0 && upload > take, 'the screenshots are not taken and then uploaded');
+  assert.ok(steps[take]['timeout-minutes'] > 0, 'taking the screenshots has no wall of its own');
+  assert.ok(job['timeout-minutes'] > steps[take]['timeout-minutes'], 'the job\'s wall is not above the step\'s, so a hang cancels the upload');
+  assert.equal(steps[upload].if, '${{ !cancelled() }}', 'a step that hit its wall takes the sizes it did finish with it');
+  assert.equal(steps[upload].with['if-no-files-found'], 'error');
 });
 
 // ── the script, run against a stand-in for Xcode ─────────────────────────────
