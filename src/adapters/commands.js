@@ -177,10 +177,16 @@ import { egg } from './eggs.js';
  * session name. One token, no ambiguity, and nothing about the existing flags
  * changes.
  *
+ * `dashWords` is for a command whose words may start with ONE dash, which is
+ * `/labels -gpu`. Read as a flag, `-gpu` left the command no word at all, so
+ * taking a label off from the app listed the labels instead. Two dashes are
+ * still a flag there, which is how `/labels --help` keeps meaning help.
+ *
  * @param {string} line
+ * @param {{ dashWords?: boolean }} [opts]
  * @returns {{ name: string, args: string[], flags: Set<string>, values: Map<string, string> }}
  */
-export function parse(line) {
+export function parse(line, { dashWords = false } = {}) {
   const parts = String(line || '')
     .trim()
     .split(/\s+/)
@@ -213,7 +219,7 @@ export function parse(line) {
       continue;
     }
     const flag = /^(?:--|-|—|–)([a-z][\w-]*)$/i.exec(part);
-    if (flag) flags.add(flag[1].toLowerCase());
+    if (flag && !(dashWords && /^-[^-]/.test(part))) flags.add(flag[1].toLowerCase());
     else args.push(part);
   }
   return { name, args, flags, values };
@@ -930,7 +936,17 @@ function addressNote(cfg, channel) {
  * archive/telegram/telegram.js. It stays because it is a property of the
  * command rather than of any client, and the next chat surface needs exactly it.
  *
- * @type {Record<string, { aliases?: string[], usage: string, help: string, short?: string, run: (ctx: Ctx, args: string[], flags: Set<string>, values: Map<string, string>) => Promise<Reply>|Reply }>}
+ * `usage` is also the contract a line is held to before anything runs
+ * (refusal, below): every `--flag` it names is one the command takes, and a
+ * usage that names no word means the command takes none. `unlisted` is a flag
+ * the command takes that is not offered to a person, because a button or the
+ * sidecar sends it. `dashWords` is parse()'s option of that name.
+ * `secretWords` is a command whose words can be a credential (a token, a
+ * sign-in code, a key), which a refusal does not repeat. Those commands take
+ * dashWords too, because base64url starts with a dash one time in 64, and a
+ * key read as a flag was a word the command never got.
+ *
+ * @type {Record<string, { aliases?: string[], usage: string, help: string, short?: string, unlisted?: string[], dashWords?: boolean, secretWords?: boolean, run: (ctx: Ctx, args: string[], flags: Set<string>, values: Map<string, string>) => Promise<Reply>|Reply }>}
  */
 export const COMMANDS = {
   help: {
@@ -947,6 +963,8 @@ export const COMMANDS = {
     // mapped that one case to /help — see archive/telegram/telegram.js.
     aliases: ['start', 'launch', 'run'],
     usage: '/new [name] [path] [--safe|--dangerous] [--profile=<name>] [--secret=<name>] [--archive=<owner/repo>]',
+    // The other spellings permissionOverride reads, and the fleet's boxSecrets.
+    unlisted: ['no-skip', 'prompt', 'skip', 'yolo', 'box-secrets'],
     short: 'Start a new Claude session',
     help:
       'Start a new session. --safe keeps permission prompts on for this one session. ' +
@@ -1423,6 +1441,7 @@ export const COMMANDS = {
 
   labels: {
     usage: '/labels [+label|-label]',
+    dashWords: true,
     short: 'The labels this box carries',
     help:
       'Labels are how work is aimed: `tag: gpu` on a start, and the scheduler filters before it ranks. ' +
@@ -1473,6 +1492,7 @@ export const COMMANDS = {
   resume: {
     aliases: ['continue'],
     usage: '/resume <name> [summary|full]',
+    unlisted: ['box-secrets'],
     short: 'Resume a stopped session',
     help: 'Bring a stopped session back with its conversation intact.',
     run: async (ctx, args, _flags, values) => {
@@ -1953,6 +1973,8 @@ export const COMMANDS = {
 
   link: {
     usage: '/link <provider> <token> [--host]',
+    secretWords: true,
+    dashWords: true,
     short: 'Store a token from /connect',
     help: 'Verifies the token with the provider before storing it, so a typo fails here rather than four hours into a session. ' +
       '--host stores it as the BOX\u2019s token, which every session on this machine gets; without it the token is yours alone.',
@@ -2021,6 +2043,8 @@ export const COMMANDS = {
 
   renew: {
     usage: '/renew <provider> <client-id> <refresh-token>',
+    secretWords: true,
+    dashWords: true,
     short: 'Let this box keep a connection alive by itself',
     help:
       'An OAuth access token from GitHub or Cloudflare is not renewed by being used — it is replaced '
@@ -2370,6 +2394,8 @@ export const COMMANDS = {
 
   code: {
     usage: '/code <value>',
+    secretWords: true,
+    dashWords: true,
     short: 'Send back the login code',
     help: 'Send back the authorization code from the /login page.',
     run: async (ctx, args) => {
@@ -2385,6 +2411,8 @@ export const COMMANDS = {
 
   setuptoken: {
     usage: '/setuptoken [--login] [<code> <reply-key>]',
+    secretWords: true,
+    dashWords: true,
     short: 'Make a Claude login for somebody\'s vault on this box',
     help:
       'Runs `claude setup-token` here for somebody without a computer to run it on, or with --login the whole '
@@ -2435,6 +2463,8 @@ export const COMMANDS = {
   logs: {
     aliases: ['log', 'journal'],
     usage: '/logs [hub|coordinator|sidecar|<session>] [lines]',
+    // What the sidecar sends a session's name as (see run, below).
+    unlisted: ['session'],
     short: 'Recent service or session logs',
     help: 'The last lines of a service log, or of a session — /logs <name> shows what that session printed. '
       + 'Defaults to the session manager, 40 lines.',
@@ -2490,11 +2520,13 @@ export const COMMANDS = {
     // /upgrade would quietly start restarting the service instead of
     // installing system packages.
     aliases: ['pull'],
-    usage: '/update [--restart]',
+    usage: '/update [--check|--restart]',
+    // The button's spelling of --restart (migrate.js, and an apt box's).
+    unlisted: ['apply'],
     short: 'Pull the latest code',
     help:
-      'Pull the latest code onto this box. --restart applies it immediately ' +
-      '(sessions are left running).',
+      'Pull the latest code onto this box. --check says whether there is any and changes nothing; ' +
+      '--restart applies it immediately (sessions are left running).',
     run: async (ctx, _args, flags) => {
       const status = updateStatus(ctx.cfg);
 
@@ -2750,6 +2782,8 @@ export const COMMANDS = {
 
   updates: {
     usage: '/updates',
+    // The app's Check, which asks apt for fresh lists (sidecar.js).
+    unlisted: ['fresh'],
     short: 'What is waiting for this box',
     help:
       'Both kinds at once: this software, and the operating system. They are ' +
@@ -2995,6 +3029,7 @@ export const COMMANDS = {
   upgrade: {
     aliases: ['sysupdate'],
     usage: '/upgrade [--apply|--held <plan id>]',
+    unlisted: ['yes'],
     short: 'System packages on this box',
     help:
       'What the operating system has waiting, and — if it has been turned on — ' +
@@ -3181,16 +3216,90 @@ function boxSecretsFlag(values) {
 const BOX_SECRETS_WORDS = '--box-secrets is yes or no.';
 
 /**
+ * The flags a command takes: every one its usage names, and its unlisted ones.
+ * @param {{ usage: string, unlisted?: string[] }} def
+ */
+function flagsOf(def) {
+  return new Set([...[...def.usage.matchAll(/--([a-z][\w-]*)/g)].map((m) => m[1]), ...(def.unlisted ?? [])]);
+}
+
+/**
+ * How many words a line may carry for this command: any number when its usage
+ * names a word, and otherwise one for each flag present that takes the word
+ * after it (`--held <plan id>`), which parse() leaves among the words.
+ *
+ * @param {{ usage: string }} def @param {Set<string>} flags
+ */
+function wordsAllowed(def, flags) {
+  const afterName = def.usage.replace(/^\/\S+/, '');
+  const wordFlags = [...afterName.matchAll(/--([a-z][\w-]*)\s+<[^>]*>/g)].map((m) => m[1]);
+  const rest = afterName.replace(/--[a-z][\w-]*(?:=\S*|\s+<[^>]*>)?/g, '').replace(/[[\]|\s]/g, '');
+  return rest ? Infinity : wordFlags.filter((f) => flags.has(f)).length;
+}
+
+/**
+ * HELP, OR A LINE THE COMMAND DOES NOT UNDERSTAND, AND NOTHING RUNS.
+ *
+ * Every command used to ignore what it did not read, so `fleetwright update
+ * --help` and `fleetwright update ?` were `fleetwright update`: on a real box,
+ * root asking what the command does downloaded and installed a release. A
+ * flag nobody reads, or a word a command that takes none, is a person asking
+ * for something else, and doing the one thing they did not ask for is the
+ * worst answer to it. So `--help`, `-h` or `?` anywhere answers with the usage
+ * and the help, and anything else the usage does not name is refused with
+ * them. Both before the command runs, here, for every command and every
+ * surface: the CLI asks this too before a line leaves it (bin/fleetwright),
+ * so a newer command line never hands an older hub a line it would act on.
+ *
+ * @param {string} typed  the command word as typed, which the refusal names
+ * @param {{ usage: string, help: string, unlisted?: string[], secretWords?: boolean }} def
+ * @param {{ args: string[], flags: Set<string>, values: Map<string, string> }} line
+ * @returns {Reply|null}  null when the line may run
+ */
+export function refusal(typed, def, { args, flags, values }) {
+  const usage = `Usage: ${def.usage}\n${def.help}`;
+  if (flags.has('help') || flags.has('h') || values.has('help') || args.includes('?')) return { ok: true, text: usage };
+  const takes = flagsOf(def);
+  // `--engines=` is a flag with an empty value, which parse() leaves among
+  // the words because a value is one character or more (boxengines reads it
+  // there): a flag all the same, held to the same list.
+  const empty = args.flatMap((w) => /^--([a-z][\w-]*)=$/.exec(w)?.[1] ?? []);
+  const words = args.filter((w) => !/^--[a-z][\w-]*=$/.test(w));
+  const unknown = [...new Set([...flags, ...values.keys(), ...empty])].filter((f) => !takes.has(f)).map((f) => `--${f}`);
+  const extra = words.slice(wordsAllowed(def, flags)).map((w) => `\u201c${w}\u201d`);
+  const not = [...unknown, ...extra];
+  if (!not.length) return null;
+  const list = def.secretWords ? 'one of the words it was given' : not.length === 1 ? not[0] : `${not.slice(0, -1).join(', ')} or ${not.at(-1)}`;
+  return { ok: false, text: `${typed} does not take ${list}, so nothing was done.\n\n${usage}` };
+}
+
+/**
+ * The line parse() makes for this command, and its refusal if it has one.
+ * The command line's way into the same question as dispatch, without a hub.
+ *
+ * @param {string} line
+ * @returns {{ canonical: string|null, refused: Reply|null, parsed: ReturnType<typeof parse> }}
+ */
+export function checkLine(line) {
+  const first = parse(line);
+  const canonical = LOOKUP[first.name] ?? null;
+  if (!canonical) return { canonical, refused: null, parsed: first };
+  const def = COMMANDS[canonical];
+  const parsed = def.dashWords ? parse(line, { dashWords: true }) : first;
+  return { canonical, refused: refusal(first.name, def, parsed), parsed };
+}
+
+/**
  * Run one command line.
  * @param {Ctx} ctx
  * @param {string} line
  * @returns {Promise<Reply>}
  */
 export async function dispatch(ctx, line) {
-  const { name, args, flags, values } = parse(line);
+  const { canonical, refused, parsed } = checkLine(line);
+  const { name, args, flags, values } = parsed;
   if (!name) return { ok: false, text: helpText(ctx) };
 
-  const canonical = LOOKUP[name];
   if (!canonical) {
     const hidden = egg(name, args);
     if (hidden) return { ok: true, text: hidden };
@@ -3199,6 +3308,7 @@ export async function dispatch(ctx, line) {
   if (!ctx.cfg.loginEnabled && (canonical === 'login' || canonical === 'code')) {
     return { ok: false, text: 'Login from fleetwright is disabled (FLEETWRIGHT_LOGIN=0).' };
   }
+  if (refused) return refused;
 
   try {
     return await COMMANDS[canonical].run(ctx, args, flags, values);

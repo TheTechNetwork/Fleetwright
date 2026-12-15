@@ -40,6 +40,50 @@ const argv = process.argv.slice(2);
 // not what anybody typing it means. Every unit and plist says `serve` outright.
 const sub = argv[0] || 'help';
 
+// ASKING WHAT A COMMAND DOES NEVER DOES IT. `fleetwright update ?` and
+// `fleetwright update --help` went to the hub as `/update`, which read
+// neither, and installed a release on a box whose root only wanted to know
+// what the command was for. So `--help`, `-h` or `?` after any command prints
+// what it takes, and anything it does not take is refused with the same, here,
+// before a config is read, a hub is asked or root re-runs this as anybody.
+//
+// This command line's own five are listed here, with the words each takes
+// (null: its own parser refuses what it does not know, and says so). Every
+// other word is a command the hub runs, and the hub's own rule decides it
+// (commands.js, refusal): asked here as well, from the code this command line
+// is, so a line the hub on this box would act on never reaches a hub older
+// than the rule, which on a box mid-update is the one running.
+/** @type {Record<string, string[]|null>} */
+const LOCAL = { doctor: ['--repair', '--egress'], serve: [], hook: [], grant: null, join: null };
+const HELP_WORDS = new Set(['--help', '-h', '?']);
+if (sub === '?') {
+  usage();
+  process.exit(0);
+}
+if (Object.hasOwn(LOCAL, sub)) {
+  const rest = argv.slice(1);
+  if (rest.some((a) => HELP_WORDS.has(a))) {
+    usage();
+    process.exit(0);
+  }
+  const takes = LOCAL[sub];
+  const not = takes ? rest.filter((a) => !takes.includes(a)) : [];
+  if (not.length) {
+    // Said as the hub says it (commands.js, refusal): a flag as written, a word quoted.
+    const said = not.map((a) => (a.startsWith('-') ? a : `\u201c${a}\u201d`));
+    console.error(`${sub} does not take ${said.length === 1 ? said[0] : `${said.slice(0, -1).join(', ')} or ${said.at(-1)}`}, so nothing was done.\n`);
+    usage();
+    process.exit(2);
+  }
+} else if (!['help', '--help', '-h'].includes(sub)) {
+  const { checkLine } = await import('../src/adapters/commands.js');
+  const { refused } = checkLine(argv.join(' '));
+  if (refused) {
+    (refused.ok ? console.log : console.error)(inShellWords(refused.text, []));
+    process.exit(refused.ok ? 0 : 2);
+  }
+}
+
 // JOIN FIRST, before any config is read: it runs the installer, which writes
 // the config, and it must work on a box whose env file does not exist yet.
 if (sub === 'join') {
@@ -171,6 +215,7 @@ function usage() {
   fleetwright doctor             check this box can run sessions
   fleetwright hook               SessionStart hook (reads Claude's JSON on stdin)
   fleetwright <command...>       run a command against the running hub
+  fleetwright <command> --help   what one command does and what it takes
 
   Joining a fleet, repairing and updating as root are the install line the app
   shows (Add a machine), run from an administrator account. A re-run keeps the
@@ -204,6 +249,10 @@ function usage() {
       fleetwright stop mysession
       fleetwright login
       fleetwright status
+
+  fleetwright <command> --help   what one command does and what it takes; it
+                                 runs nothing, and neither does a word the
+                                 command does not take
 
 Config comes from the environment — see install/fleetwright.env.example.`);
 }
@@ -245,7 +294,8 @@ async function command(line) {
  * @param {unknown} buttons
  */
 function inShellWords(text, buttons) {
-  let out = String(text ?? '');
+  // A usage line, which names the command the chat way.
+  let out = String(text ?? '').replace(/^Usage: \//gm, 'Usage: fleetwright ');
   for (const b of Array.isArray(buttons) ? buttons : []) {
     const cmd = typeof b?.command === 'string' ? b.command.trim() : '';
     if (!/^\/[a-z]/.test(cmd)) continue;

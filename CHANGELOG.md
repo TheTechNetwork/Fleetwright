@@ -19,6 +19,13 @@ them, and in the first 4,000 of Next.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **`fleetwright <command> --help` says what the command does, and does
+  nothing else.** `fleetwright update ?` and `fleetwright update --help` were
+  read as `fleetwright update`, and on a box with a release waiting they
+  installed it. Now `--help`, `-h` or `?` after any command prints what it
+  takes, and a flag or a word the command does not take is refused with the
+  same, with nothing changed. A label taken off a machine from the app now
+  comes off: its `-gpu` was read as a flag, and the app was shown the list.
 - **An answer button answers only a notification your phone can check as your
   fleet's.** Anything holding our push credentials, the push relay first among
   them, could send a phone a notification with answer buttons on it, and a
