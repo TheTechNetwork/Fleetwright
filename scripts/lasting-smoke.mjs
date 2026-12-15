@@ -916,9 +916,21 @@ async function run() {
     // Whichever met /dev/kvm first says it added the user, and the other
     // that the user can open it.
     const added = '  ok   fleetwright can open /dev/kvm now (added to the kvm group), so this box can run microVMs where KVM lets it';
-    const fromApt = new Set(inMachine('cat /var/log/fleetwright-first-boot.log').stdout.split('\n'));
+    // apt runs dpkg in a terminal of its own, so each line of that log ends
+    // as a terminal's does, with a carriage return before the newline.
+    const fromApt = new Set(inMachine('cat /var/log/fleetwright-first-boot.log').stdout.split(/\r?\n/));
     const who = fromApt.has(added) ? 'the newer package’s install, which apt ran before the join' : said.has(added) ? 'the join’s run of the installer' : null;
     line(groups.has('kvm') && who !== null, 'the first boot put the service user in the kvm group, and the installer said that it had', who ? `said by ${who}` : `in kvm: ${groups.has('kvm')}; no run of the installer said it added the user`);
+    if (who === null) {
+      // Something else did, then, and what follows is where to look for it:
+      // every line either run printed about kvm, and what the journal has of
+      // a change to the group.
+      console.log(inMachine(`
+        echo "--- apt's log, about kvm"; grep -n kvm /var/log/fleetwright-first-boot.log | cut -c1-220
+        echo "--- the join's output, about kvm"; grep -n kvm /var/log/lasting-smoke-first-boot.log | cut -c1-220
+        echo "--- the journal, about the group"; journalctl --no-pager -o short-precise | grep -E "usermod|gpasswd|group 'kvm'|to group" | cut -c1-220 | tail -12
+        echo "--- the group"; getent group kvm`).stdout);
+    }
     line(said.has(added) || said.has('  ok   fleetwright can open /dev/kvm, so this box can run microVMs where KVM lets it'), 'and the join’s own run of the installer found the service user able to open it');
     line(platform.kvm === 'available', 'and the machine’s health says it can run microVMs: measured by the hub, as the service user', `platform.kvm ${platform.kvm}${platform.kvmWhy ? `, ${platform.kvmWhy}` : ''}`);
     line(hostKvm() === runnerKvm, 'all of it on the machine’s own node: this runner’s /dev/kvm is as it was', `${runnerKvm} before, ${hostKvm()} after`);
