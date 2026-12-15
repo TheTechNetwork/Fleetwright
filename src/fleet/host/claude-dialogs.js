@@ -43,8 +43,11 @@ import { AWAITING_RE } from './watcher.js';
  *   cannot be named.
  * `unanswered` is the honest sentence for the rest, printed by the check and
  *   repeated in docs/ci.md.
+ * `since` is the first release that has it, for a dialog newer than a release
+ *   the check may still be pinned to. On an older one it is not drawn and the
+ *   check says so; from `since` on, a screen without it fails like any other.
  *
- * @typedef {{ name: string, anchor: string, exact?: boolean, kind: string|null, answered: boolean, unanswered?: string }} Dialog
+ * @typedef {{ name: string, anchor: string, exact?: boolean, kind: string|null, answered: boolean, unanswered?: string, since?: string }} Dialog
  * @type {Dialog[]}
  */
 export const DIALOGS = [
@@ -85,6 +88,28 @@ export const DIALOGS = [
     unanswered: 'its options are drawn without numbers, and the fleet has no question of its own for it',
   },
   {
+    // /cd's sibling. Its title sits beside /cd's two in the binary, but the
+    // model's EnterWorktree draws it, not /cd: a worktree of a repository
+    // nested in the session's folder, which nobody trusted. (/cd into such a
+    // worktree draws "Moving to a new directory:" with a line about the
+    // repository.) It asks /cd's question, "Is this a directory you created
+    // or one you trust?", which the watcher does not key on, so before its
+    // title was in AWAITING_RE only the model reader, on a box that has one,
+    // could notice a session held here. Its hook last said working, when the
+    // tool call began.
+    //
+    // NOT ANSWERED, and not only for want of numbers. Yes trusts the whole
+    // repository and is saved for later sessions, which is not a choice for
+    // a lock screen even where it could be made from one.
+    name: 'the worktree dialog',
+    anchor: 'Claude Code wants to use a worktree of:',
+    kind: null,
+    answered: false,
+    unanswered: 'its options are drawn without numbers, and the fleet has no question of its own for it',
+    // Its strings are not in 2.1.340 and are in 2.1.341.
+    since: '2.1.341',
+  },
+  {
     name: 'the Bash permission dialog',
     anchor: 'Bash command',
     exact: true,
@@ -106,6 +131,18 @@ export const DIALOGS = [
     answered: true,
   },
 ];
+
+/**
+ * Whether release `version` has `dialog`: always, for one with no `since`.
+ *
+ * @param {Dialog} dialog
+ * @param {string} version  as "2.1.346"
+ */
+export function hasDialog(dialog, version) {
+  if (!dialog.since) return true;
+  const [a, b] = [version, dialog.since].map((v) => v.split('.').map(Number));
+  return (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) >= 0;
+}
 
 /** What every trust question this CLI has asked ends with. */
 const TRUST_QUESTION = 'or one you trust?';

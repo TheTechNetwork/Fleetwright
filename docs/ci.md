@@ -283,17 +283,28 @@ an unknown version". A screen is also the better evidence: it is what the
 watcher reads, at the 80 by 24 a detached tmux session gets, captured as the
 hub's peek captures it.
 
-**How each one is drawn.** Two sessions side by side, under `env -i`, with a
+**How each one is drawn.** Three sessions side by side, under `env -i`, with a
 HOME, config dir, working directory and TMPDIR made for the run and removed
 after it. One opens in a folder nobody trusted: the workspace trust dialog. The
-other opens in a folder the config already trusts and, from its prompt, runs
+second opens in a folder the config already trusts and, from its prompt, runs
 `/cd` to a folder nobody trusted (the move-directory dialog), `/cd` to a folder
 trusted only through its parent whose settings pre-approve a command (the
 project-settings dialog), and sends a message the model answers with a Bash
-command that needs permission (the Bash permission dialog). The model is a stub
-in the check's own process on 127.0.0.1; the one token Claude Code is given is
-a word the stub ignores. Every dialog is dismissed, never accepted. A run takes
-about ten seconds once the binary is on disk.
+command that needs permission (the Bash permission dialog). The third opens in
+a trusted git repository that holds a repository nobody trusted, and asks for a
+worktree of that one; the model answers with `EnterWorktree` (the worktree
+dialog). That session alone starts with `--allowedTools EnterWorktree`, since
+the tool's own permission question would otherwise stand in front of the
+dialog. The model is a stub in the check's own process on 127.0.0.1; the one
+token Claude Code is given is a word the stub ignores. Every dialog is
+dismissed, never accepted. A run takes about ten seconds once the binary is on
+disk.
+
+**A dialog newer than the pin.** An entry in `DIALOGS` may name the first
+release that has it (`since`). On an older release the check does not ask for
+it and prints `Not in <version>: …`; from that release on, a screen without it
+fails like any other. The worktree dialog is the one: its strings are in
+2.1.341 and not in 2.1.340.
 
 **The network.** Where `unshare` can make a user and network namespace and `ip`
 can bring its loopback up, the whole run is inside one and there is no network
@@ -301,6 +312,13 @@ at all. Where it cannot, every request but the stub's goes to a proxy at
 127.0.0.1:9, where nothing listens, and there is still nothing to authenticate
 with. The first line the check prints says which it was, and a GitHub run that
 was not isolated gets a notice.
+
+In `checks` it is isolated, and the line reads `Network: none, a network
+namespace with only its own loopback`. `ubuntu-26.04` ships with AppArmor's
+`kernel.apparmor_restrict_unprivileged_userns` on, which refuses the namespace
+(`unshare: write failed /proc/self/uid_map: Operation not permitted`), so the
+step before the check turns it off with `sudo sysctl -w`. That changes only the
+runner the job is on, which is thrown away when the job ends.
 
 **What fails.** Each dialog in `DIALOGS` (`src/fleet/host/claude-dialogs.js`)
 is found on its screen by its title and held to three things: `readPrompt`
@@ -335,6 +353,7 @@ every time:
 | workspace trust ("Accessing workspace:") | yes, asked as "Do you trust the files in this folder?" | **no** — its two choices are drawn without numbers, so there is nothing to send |
 | Remote Control's trust line | yes, the same question (not drawn by the check) | **no** — it takes `y` or `n` |
 | `/cd` ("Moving to a new directory:", "Now in a new directory:") | yes, as a session waiting, with no question of the fleet's own | **no** — no numbers, and no kind for it in the published vocabulary |
+| worktree ("Claude Code wants to use a worktree of:", from 2.1.341) | yes, as a session waiting, with no question of the fleet's own, though its hook last said working | **no** — no numbers, and its Yes trusts a whole repository for later sessions too |
 | Bash permission | yes | yes |
 | resume | yes (not drawn by the check) | yes |
 

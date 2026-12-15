@@ -30,15 +30,22 @@
 // pane shows it, at the size tmux gives a detached session (80 by 24, as the
 // fleet's own), captured as the hub's peek captures it.
 //
-// HOW EACH ONE IS DRAWN. Two sessions, side by side. One opens in a folder
-// nobody trusted, which draws the workspace trust dialog. The other opens in
+// HOW EACH ONE IS DRAWN. Three sessions, side by side. One opens in a folder
+// nobody trusted, which draws the workspace trust dialog. The second opens in
 // one that is trusted and then, from its prompt: /cd to a folder nobody
 // trusted (the move-directory dialog), /cd to a folder trusted only through
 // its parent whose settings pre-approve a command (the project-settings
 // dialog), and a message the model answers with a Bash command that needs
-// permission (the Bash permission dialog). The model is a stub in this process
-// on 127.0.0.1, which answers every request the same way and costs nothing.
-// Each dialog is dismissed, never accepted.
+// permission (the Bash permission dialog). The third opens in a trusted git
+// repository holding a repository of its own that nobody trusted, and asks for
+// a worktree of that one, which the model answers with EnterWorktree (the
+// worktree dialog). That session alone is started with EnterWorktree
+// pre-approved, as the folder's settings pre-approve a command for /cd: the
+// tool's own permission question would stand in front of the dialog. The
+// model is a stub in this process on 127.0.0.1, which answers by script and
+// costs nothing. Each dialog is dismissed, never accepted. A dialog newer than
+// the release being checked (`since` in DIALOGS) is not asked for, and the
+// check says so.
 //
 // TWO IT CANNOT DRAW, said on every run rather than passed over. Remote
 // Control asks for a full claude.ai login before it looks at the folder, so
@@ -61,14 +68,14 @@
 // the wrapper and without its postinstall.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { newSession, capturePane, sendKeys, tmux } from '../src/core/tmux.js';
-import { DIALOGS, isTitle, screenProblems, unlistedTrustQuestions } from '../src/fleet/host/claude-dialogs.js';
+import { DIALOGS, hasDialog, isTitle, screenProblems, unlistedTrustQuestions } from '../src/fleet/host/claude-dialogs.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -150,6 +157,7 @@ const DRAWN_BY = {
   'the workspace trust dialog': 'opening a session in a folder nobody trusted',
   "/cd's move-directory dialog": '/cd to a folder nobody trusted',
   "/cd's project-settings dialog": '/cd to a folder trusted only through its parent, whose settings pre-approve a command',
+  'the worktree dialog': 'EnterWorktree, from the model stub, into a worktree of a repository nobody trusted',
   'the Bash permission dialog': 'a Bash command the model stub asks to run',
 };
 
@@ -187,9 +195,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** @param {string} s */
 const shq = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 
+/** What the worktree session types: the model stub reads the path back out of it. */
+const WORKTREE_ASK = /Use the worktree at (\S+) for this\./;
+
 /**
- * A model that answers every request the same way: a Bash command that needs
- * permission when a person has just asked for something, and "Done." otherwise.
+ * A model that answers by script. Asked for a worktree, it loads EnterWorktree
+ * with ToolSearch where the CLI holds it back, then calls it with the path
+ * named. Asked for anything else, it runs a Bash command that needs
+ * permission. Once it has done that, or has nothing to call, "Done."
  * Only on 127.0.0.1, only for this run.
  */
 async function startStub() {
@@ -208,12 +221,22 @@ async function startStub() {
       try {
         ask = JSON.parse(body);
       } catch {}
-      const turn = (ask.messages ?? []).filter((/** @type {any} */ m) => m.role === 'user' || m.role === 'assistant').at(-1);
-      const fresh = turn?.role === 'user' && !(Array.isArray(turn.content) && turn.content.some((/** @type {any} */ c) => c.type === 'tool_result'));
-      const block =
-        fresh && ask.tools?.some((/** @type {any} */ t) => t.name === 'Bash')
-          ? { type: 'tool_use', id: 'toolu_dialog_check', name: 'Bash', input: { command: 'touch fleetwright-dialog-check', description: 'Create an empty file' } }
-          : { type: 'text', text: 'Done.' };
+      const turns = (ask.messages ?? []).filter((/** @type {any} */ m) => m.role === 'user' || m.role === 'assistant');
+      const content = (/** @type {any} */ m) => (Array.isArray(m.content) ? m.content : [{ type: 'text', text: String(m.content) }]);
+      // What the person last asked, and what the stub has called since.
+      const at = turns.findLastIndex((/** @type {any} */ m) => m.role === 'user' && !content(m).some((/** @type {any} */ c) => c.type === 'tool_result'));
+      const asked = at < 0 ? '' : content(turns[at]).filter((/** @type {any} */ c) => c.type === 'text').map((/** @type {any} */ c) => c.text).join('\n');
+      const called = new Set(turns.slice(at + 1).flatMap((/** @type {any} */ m) => (m.role === 'assistant' ? content(m) : []).filter((/** @type {any} */ c) => c.type === 'tool_use').map((/** @type {any} */ c) => c.name)));
+      const offered = new Set((ask.tools ?? []).map((/** @type {any} */ t) => t.name));
+      const worktree = WORKTREE_ASK.exec(asked)?.[1];
+      /** @type {[string, object]|null} */
+      let call = null;
+      if (at < 0 || called.has('EnterWorktree') || called.has('Bash')) {
+        // Nobody asked, or what they asked for has been called: "Done."
+      } else if (worktree && offered.has('EnterWorktree')) call = ['EnterWorktree', { path: worktree }];
+      else if (worktree && offered.has('ToolSearch') && !called.has('ToolSearch')) call = ['ToolSearch', { query: 'select:EnterWorktree', max_results: 1 }];
+      else if (!worktree && offered.has('Bash')) call = ['Bash', { command: 'touch fleetwright-dialog-check', description: 'Create an empty file' }];
+      const block = call ? { type: 'tool_use', id: `toolu_dialog_check_${requests}`, name: call[0], input: call[1] } : { type: 'text', text: 'Done.' };
       const stop = block.type === 'tool_use' ? 'tool_use' : 'end_turn';
       const usage = { input_tokens: 1, output_tokens: 1 };
       if (!ask.stream) {
@@ -271,9 +294,27 @@ function makeWorld(bin, port) {
     trusted: path.join(root, 'trusted'),
     unopened: path.join(root, 'unopened'),
     elsewhere: path.join(root, 'elsewhere'),
+    workspace: path.join(root, 'workspace'),
   };
   const nested = path.join(dirs.trusted, 'nested');
-  for (const d of [...Object.values(dirs), path.join(nested, '.claude')]) mkdirSync(d, { recursive: true });
+  const vendored = path.join(dirs.workspace, 'vendored');
+  const worktree = path.join(root, 'vendored-worktree');
+  for (const d of [...Object.values(dirs), path.join(nested, '.claude'), vendored]) mkdirSync(d, { recursive: true });
+  // A TRUSTED REPOSITORY HOLDING ONE NOBODY TRUSTED, and a worktree of that
+  // one outside both: what the worktree dialog asks about. EnterWorktree
+  // takes a path into a repository nested in the folder it was launched from,
+  // and refuses outside a repository. git with no config of this machine's.
+  const git = (/** @type {string} */ cwd, /** @type {string[]} */ args) =>
+    execFileSync('git', ['-c', 'user.name=dialog check', '-c', 'user.email=dialog-check@invalid', '-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...args], {
+      cwd,
+      stdio: 'ignore',
+      env: { PATH: '/usr/bin:/bin', HOME: dirs.home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    });
+  for (const repo of [dirs.workspace, vendored]) {
+    git(repo, ['init', '-q']);
+    git(repo, ['commit', '-q', '--allow-empty', '-m', 'dialog check']);
+  }
+  git(vendored, ['worktree', 'add', '-q', '-b', 'dialog-check', worktree]);
   // A FOLDER TRUSTED ONLY THROUGH ITS PARENT, whose own settings pre-approve
   // a command: what /cd's second form asks about.
   writeFileSync(path.join(nested, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: ['Bash(ls:*)'] } }));
@@ -281,7 +322,7 @@ function makeWorld(bin, port) {
   // run Claude Code before. Nothing else: no account, no key.
   writeFileSync(
     path.join(dirs.config, '.claude.json'),
-    JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', projects: { [dirs.trusted]: { hasTrustDialogAccepted: true } } }),
+    JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', projects: { [dirs.trusted]: { hasTrustDialogAccepted: true }, [dirs.workspace]: { hasTrustDialogAccepted: true } } }),
   );
   const proxy = 'http://127.0.0.1:9';
   const env = {
@@ -305,8 +346,8 @@ function makeWorld(bin, port) {
   };
   const vars = Object.entries(env).map(([k, v]) => `${k}=${shq(v)}`).join(' ');
   // TERM is the one thing taken from the pane, as a session's is.
-  const command = `env -i TERM="$TERM" ${vars} ${shq(bin)} --permission-mode default; echo "${EXITED} with $?]"; sleep 3600`;
-  return { dirs, nested, env, command };
+  const command = (/** @type {string} */ more = '') => `env -i TERM="$TERM" ${vars} ${shq(bin)} --permission-mode default${more}; echo "${EXITED} with $?]"; sleep 3600`;
+  return { dirs, nested, worktree, env, command };
 }
 
 /**
@@ -350,25 +391,118 @@ const atPrompt = (screen) => from(screen, (row) => /^❯\s*$/.test(row));
 /** @param {string} name */
 const dialog = (name) => /** @type {import('../src/fleet/host/claude-dialogs.js').Dialog} */ (DIALOGS.find((d) => d.name === name));
 
+/** How long the run's processes get to end once told to, and again once killed. */
+const ENDING_MS = 5_000;
+
 /**
- * Every dialog DRAWN_BY names, drawn by the CLI at `bin`, as screens.
+ * Every live process of this run: the tmux server, whatever descends from it,
+ * and anything working in the run's directory, which catches a child Claude
+ * Code started that outlived its parent and was handed to init. A zombie has
+ * ended, and counts as gone.
+ *
+ * @param {number} server  the tmux server's pid, or 0
+ * @param {string} root  the run's directory
+ * @returns {number[]}
+ */
+function runProcesses(server, root) {
+  /** @type {Map<number, number[]>} */
+  const children = new Map();
+  /** @type {number[]} */
+  const inRoot = [];
+  /** @type {Set<number>} */
+  const live = new Set();
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === process.pid) continue;
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      // "pid (comm) state ppid …", and comm may hold spaces and parentheses.
+      const [state, ppid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (state === 'Z' || state === 'X') continue;
+      live.add(pid);
+      children.set(Number(ppid), [...(children.get(Number(ppid)) ?? []), pid]);
+      const cwd = readlinkSync(`/proc/${pid}/cwd`);
+      if (cwd === root || cwd.startsWith(`${root}/`)) inRoot.push(pid);
+    } catch {
+      // Gone between the listing and the read, or not ours to read.
+    }
+  }
+  const found = new Set(inRoot);
+  const queue = server > 0 && live.has(server) ? [server] : [];
+  while (queue.length) {
+    const pid = /** @type {number} */ (queue.shift());
+    found.add(pid);
+    queue.push(...(children.get(pid) ?? []));
+  }
+  return [...found];
+}
+
+/**
+ * Ends the run's tmux server and every process of the run, waits until they
+ * have all gone, and only then removes the run's directory. A process still
+ * writing there while it is removed is how `rmSync` met ENOTEMPTY on 2.1.337
+ * (#2147): kill-server hangs the panes up and returns before Claude Code has
+ * finished writing its session out.
+ *
+ * Never throws. What went wrong is returned, so a run's verdict is the
+ * dialogs' and not its cleanup's.
+ *
+ * @param {{ root: string }} dirs
+ * @returns {Promise<string|null>}
+ */
+async function endRun(dirs) {
+  const server = Number(tmux(['list-sessions', '-F', '#{pid}']).stdout.split('\n')[0]) || 0;
+  tmux(['kill-server']);
+  let left = runProcesses(server, dirs.root);
+  for (const signal of /** @type {const} */ (['SIGTERM', 'SIGKILL'])) {
+    for (const end = Date.now() + ENDING_MS; left.length && Date.now() < end; await sleep(100)) left = runProcesses(server, dirs.root);
+    if (!left.length) break;
+    for (const pid of left) {
+      try {
+        process.kill(pid, signal);
+      } catch {}
+    }
+  }
+  for (const end = Date.now() + ENDING_MS; left.length && Date.now() < end; await sleep(100)) left = runProcesses(server, dirs.root);
+  if (left.length) return `${left.length} of the run's processes (${left.join(', ')}) outlived SIGKILL, so ${dirs.root} is left in place rather than removed under them.`;
+  try {
+    rmSync(dirs.root, { recursive: true, force: true });
+    return null;
+  } catch (e) {
+    return `${dirs.root} could not be removed: ${/** @type {Error} */ (e).message}`;
+  }
+}
+
+/**
+ * Every dialog DRAWN_BY names that `has` says this release has, drawn by the
+ * CLI at `bin`, as screens.
  *
  * @param {string} bin
- * @returns {Promise<{ screens: Map<string, string>, at: Map<string, number>, requests: number }>}
+ * @param {(name: string) => boolean} has
+ * @returns {Promise<{ screens: Map<string, string>, at: Map<string, number>, requests: number, cleanup: string|null }>}
  */
-async function draw(bin) {
+async function draw(bin, has) {
   const stub = await startStub();
   const world = makeWorld(bin, stub.port);
   // A TMUX SERVER OF ITS OWN, in the run's directory: TMUX_TMPDIR moves the
   // socket there, and TMUX would override it from inside a pane, so it goes.
   process.env.TMUX_TMPDIR = world.dirs.tmp;
   delete process.env.TMUX;
-  const done = () => {
+  // ON AN EXIT THAT DID NOT GET THERE, the most that can be done without
+  // waiting: kill what is left and try. The way out below waits.
+  const abandon = () => {
     tmux(['kill-server']);
-    stub.close();
-    rmSync(world.dirs.root, { recursive: true, force: true });
+    for (const pid of runProcesses(0, world.dirs.root)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {}
+    }
+    try {
+      rmSync(world.dirs.root, { recursive: true, force: true });
+    } catch {}
   };
-  process.on('exit', done);
+  process.on('exit', abandon);
 
   const started = Date.now();
   /** @type {Map<string, string>} */
@@ -403,12 +537,12 @@ async function draw(bin) {
   };
 
   const opening = (async () => {
-    newSession({ name: 'unopened', cwd: world.dirs.unopened, command: world.command });
+    newSession({ name: 'unopened', cwd: world.dirs.unopened, command: world.command() });
     await capture('unopened', 'the workspace trust dialog', FIRST_DRAW_MS);
   })();
 
   const working = (async () => {
-    newSession({ name: 'trusted', cwd: world.dirs.trusted, command: world.command });
+    newSession({ name: 'trusted', cwd: world.dirs.trusted, command: world.command() });
     const up = await waitFor(capturePane, 'trusted', atPrompt, FIRST_DRAW_MS);
     const steps = [
       { name: "/cd's move-directory dialog", keys: `/cd ${world.dirs.elsewhere}` },
@@ -431,11 +565,26 @@ async function draw(bin) {
     }
   })();
 
-  await Promise.all([opening, working]);
+  const worktree = (async () => {
+    const name = 'the worktree dialog';
+    if (!has(name)) return;
+    newSession({ name: 'workspace', cwd: world.dirs.workspace, command: world.command(' --allowedTools EnterWorktree') });
+    const up = await waitFor(capturePane, 'workspace', atPrompt, FIRST_DRAW_MS);
+    if (!up.ok) {
+      screens.set(name, up.screen);
+      at.set(name, Math.round((Date.now() - started) / 1000));
+      return;
+    }
+    await type('workspace', `Use the worktree at ${world.worktree} for this.`);
+    if (await capture('workspace', name, STEP_MS)) await dismiss('workspace');
+  })();
+
+  await Promise.all([opening, working, worktree]);
   const requests = stub.requests();
-  done();
-  process.removeListener('exit', done);
-  return { screens, at, requests };
+  const cleanup = await endRun(world.dirs);
+  stub.close();
+  process.removeListener('exit', abandon);
+  return { screens, at, requests, cleanup };
 }
 
 /**
@@ -475,8 +624,16 @@ async function check(bin, { pinned, network }) {
     if (!(d.name in DRAWN_BY) && !(d.name in NOT_DRAWN)) problems.push(`Nothing in scripts/claude-dialog-check.mjs draws ${d.name}, and nothing says why it cannot. Add it to DRAWN_BY or NOT_DRAWN.`);
   }
 
+  // A release that does not say which it is is held to every dialog.
+  const has = (/** @type {string} */ name) => !says || hasDialog(dialog(name), says);
+  /** @type {string[]} */
+  const newer = DIALOGS.filter((d) => !has(d.name)).map((d) => `Not in ${says}: ${d.name}, which is in releases from ${d.since}. Not asked for.`);
+
   const started = Date.now();
-  const { screens, at, requests } = await draw(bin);
+  const { screens, at, requests, cleanup } = await draw(bin, has);
+  // Said, and not counted against the release: leftovers in a temporary
+  // directory say nothing about its dialogs.
+  if (cleanup) console.log(ci ? `::warning title=Dialog check cleanup::${cleanup}` : `  Cleanup: ${cleanup}`);
   const binary = readFileSync(bin);
   /** @type {string[]} */
   const accounted = [...screens.values()];
@@ -509,6 +666,7 @@ async function check(bin, { pinned, network }) {
   const seconds = Math.round((Date.now() - started) / 1000);
   for (const note of notes) console.log(`  ${note}`);
   for (const line of undrawn) console.log(`  ${line}`);
+  for (const line of newer) console.log(`  ${line}`);
   console.log(`  ${screens.size} dialogs drawn in ${seconds}s; the model stub answered ${requests} requests.`);
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(
