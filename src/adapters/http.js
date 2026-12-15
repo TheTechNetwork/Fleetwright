@@ -43,7 +43,7 @@ import { readHouseRules } from '../core/rules.js';
 import { unsafeSandboxArgs } from '../core/sandbox-args.js';
 import { noteHealth } from '../core/update-confirm.js';
 import { hostOs, platformFacts } from '../core/platform.js';
-import { egressFact } from '../core/egress.js';
+import { egressFact, proxied } from '../core/egress.js';
 import { EgressSeen } from '../core/egress-seen.js';
 import { renewProviderTokens } from '../core/keepalive.js';
 import { Machines } from '../core/machines.js';
@@ -51,7 +51,7 @@ import { runnerAuthKind, saveRunnerLogin } from '../core/runner-login.js';
 import { applyVault, vaultClaudePeople, vaultBox } from '../core/vault-store.js';
 import { refreshVaultSessions } from '../core/vault-sessions.js';
 import { forgetPerson } from '../core/forget-person.js';
-import { allowedReport } from '../core/egress-allowed.js';
+import { allowedReport, lanReport } from '../core/egress-allowed.js';
 import { EngineSignins } from '../core/engine-signin.js';
 import { autoLabels } from '../fleet/host/auto-labels.js';
 import { readMarker } from '../core/restart-watch.js';
@@ -383,6 +383,11 @@ export class HttpAdapter {
         // a proxy, or where the machine's record cannot be read. The sidecar
         // sends it only to a coordinator that filters it.
         egressAllowed: allowedReport(this.cfg),
+        // WHETHER SESSIONS HERE MAY REACH THIS MACHINE'S OWN NETWORK (protocol
+        // 33): the switch, or null where it cannot be said. Only where
+        // sessions go through a proxy, since nothing else keeps them off it;
+        // left out elsewhere, so a phone shows no switch that turns nothing.
+        ...(proxied(this.cfg) ? { egressLan: lanReport(this.cfg) } : {}),
         // AND WHICH SESSIONS WERE REFUSED A SITE THEIR LIST DOES NOT HOLD,
         // one notice each an hour at most, for the watcher to say to the
         // session's own person. Never in health (sidecar.js factsFrom).

@@ -137,12 +137,17 @@ test('the hub publishes what its sessions reach, and the sidecar carries it as s
   assert.deepEqual([open.egress, open.egressSource, open.egressWhy], ['open', 'env', 'args']);
   // Open, there is no proxy to record anything: null, never "none reached".
   assert.equal(open.egressSeen, null);
+  // Nor any switch for the machine's own network, which only a proxy keeps
+  // sessions off (protocol 33): absent, so a phone draws none.
+  assert.equal('egressLan' in open, false);
   cfg.sandboxEgress = 'allowlist';
   cfg.sandboxEgressWhy = null;
   const limited = factsFrom(await state());
   assert.deepEqual([limited.egress, limited.egressSource, limited.egressWhy], ['allowlist', 'env', null]);
   // Behind the proxy, recording, and nobody has asked for anything yet.
   assert.deepEqual(limited.egressSeen, { recording: true, readAt: null, people: [] });
+  // And kept off this machine's own network, which nobody turned on.
+  assert.equal(limited.egressLan, false);
   cfg.sandboxEgress = 'observe';
   const watched = factsFrom(await state());
   assert.deepEqual([watched.egress, watched.egressSource, watched.egressWhy], ['observe', 'env', null]);

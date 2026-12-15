@@ -53,8 +53,19 @@
 // session: a hosts file of its own, given to podman as its base hosts file
 // through CONTAINERS_CONF_OVERRIDE. Nothing outside this run's containers
 // reads it, and no other address on this machine's network is asked for.
-// The other private ranges are not among them, because the proxy lets them
-// through on purpose (sandbox/egress/proxy.mjs, "a registry on the LAN").
+//
+// AND ONE THAT LEADS TO THIS MACHINE'S OWN NETWORK (protocol 33), which the
+// proxy refuses unless the box's admin turned "Sessions may reach this
+// network" on (sandbox/egress/proxy.mjs, "AND THE MACHINE'S OWN NETWORK").
+// To show the switch reaching something, there has to be something there:
+// a podman network of this run's own, on a private subnet outside every
+// egress subnet and podman's own (LAN_SUBNETS, the first podman agrees is
+// free), and on it one container of the session image listening on 443 and
+// saying a line of this run's own when a connection opens. The proxy reaches
+// it the way it reaches the internet, out of podman's network and through
+// the host's routing between the two bridges, which is the path a box's LAN
+// is reached by; the run never touches the host's own LAN, or its address.
+// `lan.allow-smoke.invalid` resolves to it, in this run's containers alone.
 //
 // WHAT IT IS NOT: a box under systemd, a phone, or a coordinator's socket.
 // What reaches the box is what a coordinator would send it; what a phone
@@ -67,7 +78,7 @@
 // its own (a sandbox, not a runner): the bundle is mounted read-only into
 // the session containers for node to trust. The egress proxy never sees it.
 //
-// Prints a line for each of the six things below, and exits 1 on any FAIL.
+// Prints a line for each of the seven things below, and exits 1 on any FAIL.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -127,6 +138,20 @@ const SITE = Object.freeze({
   // Refused, never allowed: what the notices are about. Never looked up.
   blocked: ['first.blocked.allow-smoke.invalid', 'second.blocked.allow-smoke.invalid', 'third.blocked.allow-smoke.invalid'],
 });
+/**
+ * The listener on this run's own private network (header, "AND ONE THAT
+ * LEADS TO THIS MACHINE'S OWN NETWORK"): its name, the subnets tried for
+ * it, none inside an egress subnet (10.89.201.0 to 10.90.8.255 by default)
+ * or podman's 10.88/16, and its address once it has one.
+ */
+const LAN = { name: 'lan.allow-smoke.invalid', address: '', network: '', container: '' };
+const LAN_SUBNETS = ['192.168.237.0/24', '192.168.239.0/24', '10.231.77.0/24', '172.29.233.0/24'];
+/** What the listener says when a connection opens: a line of this run's own, so nothing else can answer for it. */
+const LAN_SERVER = String.raw`
+const word = process.argv[1];
+require('net').createServer((s) => { s.on('error', () => {}); s.write(word + '\n'); s.on('data', (d) => s.write(d)); }).listen(443, '0.0.0.0', () => process.stdout.write('listening\n'));
+`;
+
 /** Names this run resolves to where the proxy never connects, and the word its refusal says for each. */
 const PRIVATE = Object.freeze([
   { name: 'loopback.allow-smoke.invalid', address: '127.0.0.1', why: 'loopback' },
@@ -158,7 +183,7 @@ function connect(host, port) {
     const t = setTimeout(() => { s.destroy(); done({ error: 'no answer in 15 s' }); }, 15000);
     s.on('error', (e) => { clearTimeout(t); done({ error: String(e.code || e.message) }); });
     s.on('connect', () => s.write('CONNECT ' + host + ':' + port + ' HTTP/1.1\r\nHost: ' + host + ':' + port + '\r\n\r\n'));
-    const head = (d) => { buf += d; if (buf.indexOf('\r\n\r\n') < 0) return; s.removeListener('data', head); clearTimeout(t); done({ line: buf.split('\r\n')[0], socket: s }); };
+    const head = (d) => { buf += d; if (buf.indexOf('\r\n\r\n') < 0) return; s.removeListener('data', head); clearTimeout(t); done({ line: buf.split('\r\n')[0], socket: s, rest: buf.slice(buf.indexOf('\r\n\r\n') + 4) }); };
     s.on('data', head);
     s.on('close', () => { clearTimeout(t); done({ line: buf.split('\r\n')[0] || null }); });
   });
@@ -196,7 +221,25 @@ const ops = {
   async ask({ host, port }) {
     const r = await connect(host, port || 443);
     r.socket?.destroy();
-    return { line: r.line ?? null, error: r.error ?? null };
+    return { line: r.line ?? null, error: r.error ?? null, body: r.rest ?? null };
+  },
+  // A tunnel with no TLS in it, held open under a key: the first line the
+  // far end says, which is how a listener of this run's own is known.
+  async raw({ key, host }) {
+    const r = await connect(host, 443);
+    if (!r.socket || !ok(r.line)) { r.socket?.destroy(); return { line: r.line ?? null, error: r.error ?? null, body: r.rest ?? null }; }
+    const h = { socket: r.socket, closed: false, host, tls: null };
+    r.socket.on('close', () => { h.closed = true; });
+    r.socket.on('error', () => {});
+    held.set(key, h);
+    const said = await new Promise((done) => {
+      let b = r.rest || '';
+      if (b.indexOf('\n') >= 0) return done(b.split('\n')[0]);
+      const t = setTimeout(() => done(b || null), 15000);
+      const f = (d) => { b += d; if (b.indexOf('\n') < 0) return; clearTimeout(t); r.socket.removeListener('data', f); done(b.split('\n')[0]); };
+      r.socket.on('data', f);
+    });
+    return { line: r.line, said };
   },
   async until({ host, ms }) {
     const start = Date.now();
@@ -244,7 +287,7 @@ const refused = (r) => /^HTTP\/\d\.\d 403/.test(String(r?.line));
 
 const scratch = mkdtempSync(path.join(os.tmpdir(), 'fleetwright-allow-smoke-'));
 const hostsFile = path.join(scratch, 'hosts');
-const writeHosts = () => writeFileSync(hostsFile, `${PRIVATE.filter((p) => p.address).map((p) => `${p.address} ${p.name}`).join('\n')}\n`);
+const writeHosts = () => writeFileSync(hostsFile, `${[...PRIVATE, LAN].filter((p) => p.address).map((p) => `${p.address} ${p.name}`).join('\n')}\n`);
 /** @type {import('../src/config.js').Config} */
 let cfg;
 /** The hub's session records. @type {Registry} */
@@ -300,12 +343,14 @@ try {
   spawnSync('tmux', ['kill-server'], { stdio: 'ignore' });
   for (const email of [ADA, ELI]) podman(cfg, ['rm', '-f', '-t', '0', proxyContainerFor(email)], { timeout: 60_000 });
   for (const email of [ADA, ELI]) podman(cfg, ['network', 'rm', egressNetworkFor(email)], { timeout: 60_000 });
-  const left = [ADA, ELI].map(egressNetworkFor).filter((n) => podman(cfg, ['network', 'inspect', n], { timeout: 30_000 }).status === 0);
-  const ctrs = podman(cfg, ['ps', '-a', '--format', '{{.Names}}'], { timeout: 30_000 }).stdout.split('\n').filter((n) => sessions.some((s) => s.container === n));
+  if (LAN.container) podman(cfg, ['rm', '-f', '-t', '0', LAN.container], { timeout: 60_000 });
+  if (LAN.network) podman(cfg, ['network', 'rm', LAN.network], { timeout: 60_000 });
+  const left = [...[ADA, ELI].map(egressNetworkFor), ...(LAN.network ? [LAN.network] : [])].filter((n) => podman(cfg, ['network', 'inspect', n], { timeout: 30_000 }).status === 0);
+  const ctrs = podman(cfg, ['ps', '-a', '--format', '{{.Names}}'], { timeout: 30_000 }).stdout.split('\n').filter((n) => sessions.some((s) => s.container === n) || (LAN.container && n === LAN.container));
   rmSync(scratch, { recursive: true, force: true });
-  line(!left.length && !ctrs.length && !existsSync(scratch), 'everything this run made is removed', left.length || ctrs.length ? `still there: ${[...left, ...ctrs].join(', ')}` : `${scratch}, two networks, two proxies, two sessions`);
+  line(!left.length && !ctrs.length && !existsSync(scratch), 'everything this run made is removed', left.length || ctrs.length ? `still there: ${[...left, ...ctrs].join(', ')}` : `${scratch}, three networks, two proxies, two sessions, one listener`);
 }
-// In the order of the six things, though 5 runs first (notices, below).
+// In the order of the seven things, though 5 runs first (notices, below).
 lines.sort((a, b) => a.label.localeCompare(b.label));
 for (const l of lines) console.log(`${l.status}  ${l.label}${l.detail ? `  — ${l.detail}` : ''}`);
 process.exit(lines.some((l) => l.status === 'FAIL') ? 1 : 0);
@@ -385,29 +430,37 @@ async function run() {
   let n = 0;
   const tail = randomBytes(4).toString('hex');
   /**
-   * An `egressallow` as a coordinator delivers it: signed by `who`'s phone
-   * for this box, or carrying a delegation in place of a signature, or neither.
-   * @param {string} who @param {Record<string, unknown>} params @param {{ sign?: boolean, delegation?: any }} [how]
+   * An intent as a coordinator delivers it: signed by `who`'s phone for this
+   * box, or carrying a delegation in place of a signature, or neither.
+   * @param {string} who @param {string} verb @param {Record<string, unknown>} p @param {{ sign?: boolean, delegation?: any }} [how]
    */
-  const ask = async (who, params, how = {}) => {
+  const intentOf = async (who, verb, p, how = {}) => {
     const id = `allow-smoke-${tail}-${String(++n).padStart(3, '0')}`;
     const issuedAt = Date.now();
-    const p = { kind: 'https', scope: 'me', op: 'add', ...params };
     /** @type {any} */
-    const intent = { v: PROTOCOL_VERSION, kind: 'intent', id, verb: 'egressallow', params: p, actor: who, issuedAt };
+    const intent = { v: PROTOCOL_VERSION, kind: 'intent', id, verb, params: p, actor: who, issuedAt };
     if (how.sign !== false && !how.delegation) {
-      intent.sig = await sign(phone[who].privateJwk, intentSigningInput({ actor: who, id, issuedAt, params: p, verb: 'egressallow' }, HOST));
+      intent.sig = await sign(phone[who].privateJwk, intentSigningInput({ actor: who, id, issuedAt, params: p, verb }, HOST));
       intent.kid = phone[who].kid;
     }
     if (how.delegation) intent.delegation = how.delegation;
     return intent;
   };
-  /** A grant Eli's phone signed, with its real key, for `verbs`. */
-  const grantOf = async (/** @type {string[]} */ verbs) => {
+  /** An `egressallow`. @param {string} who @param {Record<string, unknown>} params @param {{ sign?: boolean, delegation?: any }} [how] */
+  const ask = (who, params, how = {}) => intentOf(who, 'egressallow', { kind: 'https', scope: 'me', op: 'add', ...params }, how);
+  /** An `egresslan` (protocol 33). @param {string} who @param {'on'|'off'} to @param {{ sign?: boolean, delegation?: any }} [how] */
+  const lanAsk = (who, to, how = {}) => intentOf(who, 'egresslan', { to }, how);
+  /** A grant `who`'s phone signed, with its real key, for `verbs`. */
+  const grantOf = async (/** @type {string[]} */ verbs, who = ELI) => {
     const now = Date.now();
-    const grant = { v: 1, id: `allow-smoke-grant-${tail}-${verbs.length}`, actor: ELI, verbs, hosts: [HOST], match: {}, issuedAt: now, expires: now + 3_600_000 };
-    return { grant, sig: await sign(phone[ELI].privateJwk, delegationSigningInput(grant)), kid: phone[ELI].kid };
+    const grant = { v: 1, id: `allow-smoke-grant-${tail}-${verbs.join('-')}`, actor: who, verbs, hosts: [HOST], match: {}, issuedAt: now, expires: now + 3_600_000 };
+    return { grant, sig: await sign(phone[who].privateJwk, delegationSigningInput(grant)), kid: phone[who].kid };
   };
+
+  // THE LISTENER ON A PRIVATE NETWORK OF THIS RUN'S OWN, before any proxy
+  // is made, so the name for it is in every proxy's hosts file.
+  await startListener(tail);
+  writeHosts();
 
   // THE SESSIONS: Ada's first, whose address the peer name then points at;
   // then the hosts file is final, and Eli's proxy is made with it.
@@ -544,6 +597,163 @@ async function run() {
     }
     line(all, '6. a name allowed that leads to loopback, link-local, podman or another person stays refused', out.join('; '));
   }
+
+  // 7. THIS MACHINE'S OWN NETWORK (protocol 33): refused for a name allowed
+  // from a phone while the switch is off, reached once the box's admin turns
+  // it on, never turned by a request she did not sign, and cut when off.
+  await lanCases({ box, noMinter, noKey, eli, adapter, lanAsk, ask, grantOf, idOf, reloads, hold });
+}
+
+/**
+ * The machine's own network, the switch and what it reaches.
+ * @param {any} c
+ */
+async function lanCases({ box, noMinter, noKey, eli, adapter, lanAsk, ask, grantOf, idOf, reloads, hold }) {
+  const proxy = proxyContainerFor(ELI);
+  const record = () => { try { return readFileSync(path.join(cfg.stateDir, 'egress', 'machine-lan.json'), 'utf8'); } catch (e) { return String(/** @type {any} */ (e).code); } };
+  const lanFile = () => { try { return readFileSync(path.join(cfg.stateDir, 'egress', ownerTag(ELI), LISTS_DIR, 'lan'), 'utf8').trim(); } catch (e) { return String(/** @type {any} */ (e).code); } };
+  const lanLines = () => logOf(proxy).filter((l) => l.host === LAN.name && !l.t && l.why === 'lan');
+  const health = async () => (await box.sidecar.health()).egressLan;
+  const banner = `LAN-SMOKE ${lastOf(LAN.container)}`;
+
+  // 7a. Allowed from Eli's phone, and still refused while the switch is off.
+  {
+    const allowed = await box.sidecar.handle(await ask(ELI, { site: LAN.name }));
+    const tried = await eli.do({ op: 'ask', host: LAN.name });
+    const words = /has an address on this machine's own network/.test(String(tried.body));
+    const lanSaid = lanLines().length;
+    const off = await health();
+    line(allowed.ok === true && refused(tried) && words && lanSaid >= 1 && off === false && lanFile() === 'refuse',
+      '7a. a name allowed from the phone that leads to this machine’s own network is refused, as that, while the switch is off',
+      `${LAN.name} → ${LAN.address} on ${LAN.network}; allowed for Eli: ${allowed.ok ? 'yes' : `NO (${allowed.error?.code})`}; asked: ${said(tried)}, “${String(tried.body ?? '').trim()}”; ` +
+      `the proxy said lan ${lanSaid} time(s); health egressLan: ${off}; the file beside Eli's lists: ${lanFile()}`);
+  }
+
+  // 7b. Turned on any way but signed by the box's pinned admin: refused, nothing changed.
+  {
+    const cases = [
+      ['a grant Ada signed for stop, carried with it', box.sidecar, await lanAsk(ADA, 'on', { delegation: await grantOf(['stop'], ADA) }), 'signature_required'],
+      ['a grant Ada signed naming egresslan itself', box.sidecar, await lanAsk(ADA, 'on', { delegation: await grantOf(['stop', 'egresslan'], ADA) }), 'signature_required'],
+      ['unsigned, on a box that takes unsigned work', box.sidecar, await lanAsk(ADA, 'on', { sign: false }), 'signature_required'],
+      ['signed, on a box whose minter gives no key', noMinter.sidecar, await lanAsk(ADA, 'on'), 'signature_required'],
+      ['signed, on a box with no key to ask for a list', noKey.sidecar, await lanAsk(ADA, 'on'), 'signature_required'],
+      ['signed by Eli, who is not pinned', box.sidecar, await lanAsk(ELI, 'on'), 'pinned_admins'],
+    ];
+    const disk = record();
+    const id = idOf(ELI);
+    const loads = reloads(ELI);
+    /** @type {string[]} */
+    const out = [];
+    let all = true;
+    for (const [what, sc, intent, code] of cases) {
+      const r = await sc.handle(intent);
+      const good = r.ok === false && r.error?.code === code;
+      all &&= good;
+      out.push(`${what}: ${good ? `refused (${code})` : `NOT REFUSED AS ${code} (${r.ok}, ${r.error?.code})`}`);
+    }
+    const after = await eli.do({ op: 'ask', host: LAN.name });
+    const unchanged = record() === disk && lanFile() === 'refuse' && idOf(ELI) === id && reloads(ELI) === loads && (await health()) === false;
+    line(all && unchanged && refused(after), '7b. delegated, unsigned, unchecked or unpinned, turning it on changes nothing',
+      `${out.join('; ')}; record ${unchanged ? 'unchanged, no reload, health still false' : `CHANGED (${record()}, ${lanFile()})`}; ${LAN.name} from Eli's session: ${said(after)}`);
+  }
+
+  // 7c. Turned on by Ada, signed: the same proxy reads it again, and Eli's
+  // running session reaches the listener.
+  {
+    await hold(eli, 'kept7');
+    const id = idOf(ELI);
+    const loads = reloads(ELI);
+    const t0 = Date.now();
+    const r = await box.sidecar.handle(await lanAsk(ADA, 'on'));
+    /** @type {any} */
+    let reached = null;
+    for (const until = Date.now() + 30_000; Date.now() < until;) {
+      reached = await eli.do({ op: 'raw', key: 'lan', host: LAN.name });
+      if (through(reached)) break;
+      await new Promise((x) => setTimeout(x, 500));
+    }
+    const seconds = ((Date.now() - t0) / 1000).toFixed(1);
+    const kept = await eli.do({ op: 'tls', key: 'kept7' });
+    const on = await health();
+    line(r.ok === true && through(reached) && reached?.said === banner && idOf(ELI) === id && reloads(ELI) > loads && typeof kept.code === 'number' && on === true && lanFile() === 'allow',
+      '7c. turned on by the pinned admin, signed, the same proxy lets the running session reach the listener',
+      `box: ${r.ok ? 'taken' : `refused (${r.error?.code})`} “${r.text}”; reached in ${seconds} s: ${said(reached)}, the listener said “${reached?.said ?? ''}”${reached?.said === banner ? '' : ` (WANTED “${banner}”)`}; ` +
+      `proxy ${idOf(ELI) === id ? 'the same' : 'REPLACED'}, ${reloads(ELI) > loads ? 'read it again on SIGHUP' : 'printed no reload'}; ${SITE.kept} through the tunnel held open: ${said(kept)}; health egressLan: ${on}`);
+  }
+
+  // 7d. Turned off: the tunnel open to the listener is cut and said as lan.
+  {
+    await hold(eli, 'kept7d');
+    const before = lanLines().length;
+    const r = await box.sidecar.handle(await lanAsk(ADA, 'off'));
+    const cut = await eli.do({ op: 'closed', key: 'lan', ms: 15_000 });
+    const again = await eli.do({ op: 'ask', host: LAN.name });
+    const kept = await eli.do({ op: 'tls', key: 'kept7d' });
+    const cutSaid = lanLines().length > before;
+    line(r.ok === true && cut.closed === true && cutSaid && refused(again) && typeof kept.code === 'number' && (await health()) === false && lanFile() === 'refuse',
+      '7d. turned off, the tunnel open to the listener is closed and said as lan, and the rest kept',
+      `box: ${r.ok ? 'taken' : `refused (${r.error?.code})`} “${r.text}”; the held tunnel ${cut.closed ? `closed after ${(cut.after / 1000).toFixed(1)} s` : 'STILL OPEN'}, the proxy said lan for it: ${cutSaid ? 'yes' : 'NO'}; ` +
+      `asked again: ${said(again)}; ${SITE.kept} through its tunnel: ${said(kept)}`);
+  }
+
+  // 7e. And its person is told it was the machine's own network, not the
+  // list: the hub's read of the proxy's minute, and the watcher's event.
+  {
+    const printed = await waitFor(() => logOf(proxy).some((l) => l.t === 'tally' && l.host === LAN.name && l.why === 'lan'), 75_000);
+    // An hour past Eli's last notice (5a, two hours back on the mock clock).
+    mock.timers.enable({ apis: ['Date'], now: Date.now() + 2 * 3_600_000 });
+    try {
+      await adapter.egressSeen.ingest();
+    } finally {
+      mock.timers.reset();
+    }
+    /** @type {any[]} */
+    const fired = [];
+    const was = box.sidecar.transport.send;
+    box.sidecar.transport.send = (/** @type {any} */ m) => { fired.push(m); return was(m); };
+    await box.sidecar.watcher.tick();
+    box.sidecar.transport.send = was;
+    const e = fired.find((m) => m.kind === 'event' && m.event === 'session.egress-blocked');
+    line(printed && e?.site === LAN.name && e?.siteWhy === 'lan' && /own network/.test(String(e?.text)) && !/not on the list/.test(String(e?.text)),
+      '7e. a site refused for this machine’s own network is said to its person as that, never as the list',
+      e ? `event: ${e.name} ${e.site} siteWhy ${e.siteWhy}, “${e.text}”` : `no event (the proxy's minute printed it: ${printed})`);
+  }
+}
+
+/** The last eight characters of a name. @param {string} s */
+function lastOf(s) {
+  return s.slice(-8);
+}
+
+/**
+ * The listener (LAN): a podman network on the first of LAN_SUBNETS podman
+ * agrees is free, and one container of the session image on it saying its
+ * line on 443. Root in the container, which binds 443 in its own namespace
+ * and is not root on the host under rootless podman.
+ * @param {string} runTail
+ */
+async function startListener(runTail) {
+  const network = `allow-smoke-lan-${runTail}`;
+  for (const subnet of LAN_SUBNETS) {
+    const made = podman(cfg, ['network', 'create', '--subnet', subnet, network], { timeout: 60_000 });
+    if (made.status !== 0) continue;
+    LAN.network = network;
+    LAN.address = subnet.replace(/0\/24$/, '10');
+    break;
+  }
+  if (!LAN.network) throw new Error(`no private subnet for the listener was free: ${LAN_SUBNETS.join(', ')}`);
+  LAN.container = `allow-smoke-lan-listener-${runTail}`;
+  const r = podman(cfg, ['run', '-d', '--name', LAN.container, '--network', `${LAN.network}:ip=${LAN.address}`, '--user', '0:0', '--entrypoint', 'node', image, '-e', LAN_SERVER, `LAN-SMOKE ${lastOf(LAN.container)}`], { timeout: 10 * 60_000 });
+  if (r.status !== 0) throw new Error(`the listener did not start: ${r.stderr.trim().slice(0, 300)}`);
+  if (!(await waitFor(() => /listening/.test(podman(cfg, ['logs', LAN.container], { timeout: 30_000 }).stdout), 60_000))) {
+    throw new Error(`the listener never said it was listening: ${printedOf(LAN.container)}`);
+  }
+}
+
+/** @param {string} container */
+function printedOf(container) {
+  const r = podman(cfg, ['logs', container], { timeout: 30_000 });
+  return `${r.stdout}${r.stderr}`.trim().slice(0, 300);
 }
 
 /**

@@ -115,9 +115,21 @@ export class EgressSeen {
      * sites it is refused in between are counted into its next notice.
      * The sidecar's watcher reads them from /api/state and says each once
      * (watcher.js), to the session's own person. In memory only.
-     * @type {Map<string, { site: string, kind: 'https'|'http', at: number, more: number, quietUntil: number, held: Set<string> }>}
+     *
+     * OR A SITE ITS LIST HOLDS WHOSE NAME LED TO THIS MACHINE'S OWN NETWORK
+     * (protocol 33), refused as `lan`: `why` says which, so the person is
+     * told it was that and not the list, and does not allow it again.
+     * @type {Map<string, { site: string, kind: 'https'|'http', why: 'unlisted'|'lan', at: number, more: number, quietUntil: number, held: Set<string> }>}
      */
     this.notices = new Map();
+    /**
+     * The people whose sessions were refused this machine's own network
+     * since the hub started, said once each in its log: the first sign, on a
+     * box that has just been updated, of a session that reached a registry
+     * on the LAN before (docs/egress.md, "Updating to this release").
+     * @type {Set<string>}
+     */
+    this.lanSaid = new Set();
   }
 
   /** Read once now and every INGEST_MS, and before any proxy is replaced; only where sessions go through one. */
@@ -164,7 +176,7 @@ export class EgressSeen {
     const tags = only ? [only] : this.tags();
     /** The people whose addresses were asked of podman in this read: once each at most. */
     const asked = new Set();
-    /** Each session's sites refused for not being listed, in this read (#notice). @type {Map<string, Map<string, 'https'|'http'>>} */
+    /** Each session's sites refused for not being listed, or for this machine's own network, in this read (#notice). @type {Map<string, Map<string, { kind: 'https'|'http', why: 'unlisted'|'lan' }>>} */
     const refused = new Map();
     for (const tag of tags) {
       const file = this.#read(tag);
@@ -195,11 +207,19 @@ export class EgressSeen {
         // REFUSED FOR NOT BEING LISTED, on the port its kind uses, by name:
         // a site a person could allow from the phone, and so worth telling
         // them about (#notice). Not under observe, which refuses no list.
+        // AND REFUSED FOR THIS MACHINE'S OWN NETWORK (protocol 33), in either
+        // mode: worth telling them it was that, which whoever runs the box
+        // can let through, and not the list.
         const kind = tally.kind === 'connect' && tally.port === 443 ? 'https' : tally.kind === 'http' && tally.port === 80 ? 'http' : null;
-        if (session && kind && tally.r > 0 && tally.why === 'unlisted' && HOST_RE.test(tally.host)) {
+        const why = tally.why === 'unlisted' || tally.why === 'lan' ? tally.why : null;
+        if (session && kind && why && tally.r > 0 && HOST_RE.test(tally.host)) {
           const theirs = refused.get(session) ?? new Map();
-          theirs.set(tally.host, kind);
+          theirs.set(tally.host, { kind, why });
           refused.set(session, theirs);
+        }
+        if (tally.why === 'lan' && tally.r > 0 && !this.lanSaid.has(tag)) {
+          this.lanSaid.add(tag);
+          log.warn(`egress: a session of ${tag === 'box' ? 'this machine' : `person ${tag}`} was refused ${tally.host}, whose address is on this machine's own network. Sessions here reach that network only once whoever runs the machine turns on "Sessions may reach this network" from their phone (docs/egress.md).`);
         }
       }
       // Only the last few starts are remembered: a line from one before them
@@ -220,7 +240,10 @@ export class EgressSeen {
    * The sessions refused a site in this read, made into notices: one now for
    * a session not told in the last hour, naming the first site and counting
    * the rest and any held since its last notice; otherwise held for the next.
-   * @param {Map<string, Map<string, 'https'|'http'>>} refused @param {number} now
+   * A site refused for this machine's own network is named before one
+   * refused for the list (protocol 33): allowing it would not help, and on a
+   * box just updated it is the one nobody expects.
+   * @param {Map<string, Map<string, { kind: 'https'|'http', why: 'unlisted'|'lan' }>>} refused @param {number} now
    */
   #notice(refused, now) {
     for (const [name, sites] of refused) {
@@ -229,10 +252,10 @@ export class EgressSeen {
         for (const site of sites.keys()) if (site !== was.site) was.held.add(site);
         continue;
       }
-      const [[site, kind]] = sites;
+      const [site, { kind, why }] = [...sites].find(([, r]) => r.why === 'lan') ?? [...sites][0];
       const held = new Set([...(was?.held ?? []), ...sites.keys()]);
       held.delete(site);
-      this.notices.set(name, { site, kind, at: now, more: held.size, quietUntil: now + NOTICE_QUIET_MS, held: new Set() });
+      this.notices.set(name, { site, kind, why, at: now, more: held.size, quietUntil: now + NOTICE_QUIET_MS, held: new Set() });
     }
     if (this.notices.size > NOTICES_KEPT) {
       const oldest = [...this.notices].sort((a, b) => a[1].at - b[1].at).slice(0, this.notices.size - NOTICES_KEPT);
@@ -245,10 +268,10 @@ export class EgressSeen {
    * notice, which the watcher says once. Never in health: the sidecar does
    * not carry it, and the site in it goes to the session's own person only,
    * sealed to their phone (coordinator core.js).
-   * @returns {Array<{ name: string, site: string, kind: 'https'|'http', at: number, more: number }>}
+   * @returns {Array<{ name: string, site: string, kind: 'https'|'http', why: 'unlisted'|'lan', at: number, more: number }>}
    */
   blocked() {
-    return [...this.notices].map(([name, n]) => ({ name, site: n.site, kind: n.kind, at: n.at, more: n.more }));
+    return [...this.notices].map(([name, n]) => ({ name, site: n.site, kind: n.kind, why: n.why, at: n.at, more: n.more }));
   }
 
   /**

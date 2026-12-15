@@ -17,14 +17,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, 
 import os from 'node:os';
 import path from 'node:path';
 
-import { allowedReport, changeAllowed, forgetAllowed, readAllowed } from '../src/core/egress-allowed.js';
+import { allowedReport, changeAllowed, changeLan, forgetAllowed, lanReport, readAllowed, readLan } from '../src/core/egress-allowed.js';
 import { ownerTag } from '../src/core/accounts.js';
 import { dispatch } from '../src/adapters/commands.js';
 import { Sidecar } from '../src/fleet/host/sidecar.js';
 import { HubClient } from '../src/fleet/host/hub-client.js';
 import { SessionWatcher } from '../src/fleet/host/watcher.js';
 import { PROTOCOL_VERSION } from '../src/fleet/protocol/intents.js';
-import { EGRESS_ALLOW_PROTOCOL, MACHINE_ALLOWED_MAX, PERSON_ALLOWED_MAX } from '../src/fleet/protocol/egress.js';
+import { EGRESS_ALLOW_PROTOCOL, EGRESS_LAN_PROTOCOL, MACHINE_ALLOWED_MAX, PERSON_ALLOWED_MAX } from '../src/fleet/protocol/egress.js';
 import { startStubHub } from './helpers/stub-hub.js';
 
 const ELI = 'eli@example.com';
@@ -238,4 +238,112 @@ test('a notice of a site refused is said once, as an event with the site beside 
   await watcher.tick();
   await watcher.tick();
   assert.deepEqual(fired, [{ event: 'session.egress-blocked', name: 's2', site: 'new.example.com', siteKind: 'http', more: 3, text: 'was refused a site that is not on the list of sites it may reach' }]);
+});
+
+// ── The machine's own network (protocol 33) ───────────────────────────────
+//
+// One switch a box, off until whoever runs it turns it on: kept by the hub
+// (egress-allowed.js), taken by the sidecar only signed by them whatever the
+// box's mode, from a pinned admin where it pins them, and said back in health
+// only to a coordinator on 33. What reaches the proxies is
+// test/egress.test.js; the proxy's own rule test/egress-proxy.test.js.
+
+test('the machine’s own network is off until turned on, each change said as it is and written whole, and refused where it cannot be', async (t) => {
+  const cfg = box(t);
+  assert.deepEqual([readLan(cfg), lanReport(cfg)], [false, false], 'no record is off, as every box starts');
+  assert.deepEqual(await changeLan(cfg, { to: 'off' }), { ok: true, changed: false, text: 'Sessions here were already kept off this machine’s own network.' });
+  const on = await changeLan(cfg, { to: 'on' });
+  assert.equal(on.ok && on.changed, true);
+  assert.match(on.text, /^Sessions on this machine may now reach its own network: its LAN, carrier-grade NAT and Tailscale addresses, and IPv6 unique local addresses\./);
+  assert.deepEqual([readLan(cfg), lanReport(cfg)], [true, true]);
+  assert.equal(statSync(path.join(cfg.stateDir, 'egress', 'machine-lan.json')).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(path.join(cfg.stateDir, 'egress')).filter((f) => f.startsWith('.')), [], 'nothing half-made beside it');
+  assert.equal((await changeLan(cfg, { to: 'off' })).text, 'Sessions on this machine are kept off its own network again, and a connection to it that was open is closed.');
+  assert.equal((await changeLan(cfg, { to: 'maybe' })).ok, false);
+  // A record that cannot be read: off for the proxies, cannot tell for a phone, never written over.
+  writeFileSync(path.join(cfg.stateDir, 'egress', 'machine-lan.json'), 'not json');
+  const unread = await changeLan(cfg, { to: 'on' });
+  assert.deepEqual([unread.ok, /** @type {any} */ (unread).code, readLan(cfg), lanReport(cfg)], [false, 'egress_unreadable', null, null]);
+  assert.equal(readFileSync(path.join(cfg.stateDir, 'egress', 'machine-lan.json'), 'utf8'), 'not json');
+  // A box with no proxy has nothing that keeps its sessions off anything.
+  const open = box(t, { sandboxEgress: 'open' });
+  assert.equal(/** @type {any} */ (await changeLan(open, { to: 'on' })).code, 'egress_open');
+  assert.equal(lanReport(open), null);
+});
+
+test('/egresslan asks every person’s running proxy to read it again, and says when one could not', async (t) => {
+  const cfg = box(t);
+  /** @type {Array<string|null>} */
+  const applied = [];
+  let failed = /** @type {string[]} */ ([]);
+  const ctx = /** @type {any} */ ({
+    cfg, actor: `fleet:${ELI}`, via: 'fleet',
+    sessions: { egressAllowedChanged: async (/** @type {string|null} */ tag) => { applied.push(tag); return { applied: 2, failed }; } },
+  });
+  assert.equal((await dispatch(ctx, '/egresslan --to=on')).ok, true);
+  assert.deepEqual(applied, [null], 'everybody’s');
+  assert.equal((await dispatch(ctx, '/egresslan --to=on')).ok, true);
+  assert.deepEqual(applied, [null], 'nothing changed, nothing asked of a proxy');
+  failed = ['the egress proxy for agent-egress-x did not stay up: exited'];
+  const half = await dispatch(ctx, '/egresslan --to=off');
+  assert.deepEqual([half.ok, /** @type {any} */ (half).code], [false, 'egress_not_applied']);
+  assert.equal(half.text, 'Sessions on this machine are kept off its own network again. It is written down, and reaches running sessions when their proxy can read it: the egress proxy for agent-egress-x did not stay up: exited');
+});
+
+/** @param {'on'|'off'} to @param {string} [actor] */
+const lan = (to = 'on', actor = ELI) => ({
+  v: PROTOCOL_VERSION, kind: 'intent', id: `idem-lan-${String(++seq).padStart(4, '0')}`, verb: 'egresslan', params: { to }, actor, issuedAt: Date.now(),
+});
+
+test('a box lets its sessions reach its own network only as whoever runs it signed that, whatever its mode, and from a pinned admin alone where it pins them', async (t) => {
+  const { sidecar, stub, say } = await sidecarOn(t, { verdict: 'unsigned' });
+  assert.equal((await sidecar.handle({ ...lan(), verb: 'stop', params: { name: 'x1' } })).ok, true, 'this box takes other work unsigned');
+  for (const [verdict, words] of /** @type {Array<[string|null, RegExp]>} */ ([
+    ['unsigned', /takes a change to whether its sessions may reach its own network only signed by whoever runs it, on their phone, for this request, and this one was not \(unsigned\)\. Nothing was changed\.$/],
+    ['delegated', /a delegation does not carry it\. Nothing was changed\.$/],
+    [null, /cannot check anybody’s signature right now/],
+  ])) {
+    say.verdict = verdict;
+    const r = await sidecar.handle(lan());
+    assert.deepEqual([r.ok, r.error?.code], [false, 'signature_required'], String(verdict));
+    assert.match(r.text, words);
+  }
+  assert.deepEqual(stub.commands, ['/stop x1'], 'none of those reached the hub');
+  say.verdict = 'signed';
+  assert.equal((await sidecar.handle(lan('off'))).ok, true);
+  assert.equal(stub.commands.at(-1), '/egresslan --to=off');
+
+  const pinned = await sidecarOn(t, { pins: [SAM] });
+  const notPinned = await pinned.sidecar.handle(lan('on', ELI));
+  assert.deepEqual([notPinned.ok, notPinned.error?.code], [false, 'pinned_admins']);
+  assert.equal((await pinned.sidecar.handle(lan('on', SAM))).ok, true);
+  assert.deepEqual(pinned.stub.commands, ['/egresslan --to=on']);
+});
+
+test('the switch goes in health only to a coordinator on 33, and a site refused for it is never said to one before', async (t) => {
+  const now = await sidecarOn(t, { facts: { egressLan: false } });
+  assert.equal((await now.sidecar.health()).egressLan, false);
+  const before = await sidecarOn(t, { facts: { egressLan: false }, speaks: EGRESS_LAN_PROTOCOL - 1 });
+  assert.equal('egressLan' in (await before.sidecar.health()), false);
+  const odd = await sidecarOn(t, { facts: { egressLan: 'off' } });
+  assert.equal((await odd.sidecar.health()).egressLan, null, 'a word that is not a boolean is cannot tell');
+  // Refused for the machine's own network: only to a coordinator that will
+  // say it as that. One on 31 or 32 would say "not on the list" of a site that is.
+  const event = { event: 'session.egress-blocked', name: 's1', site: 'nas.example.com', siteKind: 'https', siteWhy: 'lan', text: 'was refused a site on this machine’s own network, which its sessions may not reach' };
+  before.sidecar.emitEvent(event);
+  before.sidecar.emitEvent({ ...event, siteWhy: undefined, site: 'listed-not.example.com' });
+  assert.deepEqual(before.sent.map((m) => m.site), ['listed-not.example.com']);
+  now.sidecar.emitEvent(event);
+  assert.deepEqual(now.sent.map((m) => [m.site, m.siteWhy]), [['nas.example.com', 'lan']]);
+});
+
+test('a notice of a site refused for this machine’s own network is said as that, never in the list’s words', async () => {
+  /** @type {any[]} */
+  const fired = [];
+  let state = /** @type {any} */ ({ sessions: [], egressBlocked: [] });
+  const watcher = new SessionWatcher({ hub: /** @type {any} */ ({ state: async () => state }), emit: (/** @type {any} */ e) => fired.push(e), logger: /** @type {any} */ ({ info() {}, warn() {}, debug() {}, error() {} }) });
+  await watcher.tick();
+  state = { sessions: [], egressBlocked: [{ name: 's1', site: 'nas.example.com', kind: 'https', why: 'lan', at: 5, more: 0 }] };
+  await watcher.tick();
+  assert.deepEqual(fired, [{ event: 'session.egress-blocked', name: 's1', site: 'nas.example.com', siteKind: 'https', siteWhy: 'lan', text: 'was refused a site on this machine’s own network, which its sessions may not reach' }]);
 });

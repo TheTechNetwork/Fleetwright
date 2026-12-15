@@ -445,6 +445,9 @@ export function isBoxWide(intent) {
   // what every session on it may reach, as its image is. One for the
   // asker's own sessions reaches nobody else.
   if (intent.verb === 'egressallow') return intent.params?.scope === 'machine';
+  // Whether every session here may reach this machine's own network (v33):
+  // everybody's, always.
+  if (intent.verb === 'egresslan') return true;
   // Moving the box to its fleet's new address (v28, relocate.js): every
   // session on it goes where the box goes.
   return intent.verb === 'reboot' || intent.verb === 'update' || intent.verb === 'restore' || intent.verb === 'relocate';

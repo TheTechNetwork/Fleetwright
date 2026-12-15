@@ -29,11 +29,12 @@ import {
   egressFact,
   listsDigest,
   notRecording,
+  lanUnaware,
   onProxyRemoval,
   egressNetworkFor,
   proxyMac,
 } from '../src/core/egress.js';
-import { changeAllowed } from '../src/core/egress-allowed.js';
+import { changeAllowed, changeLan, lanReport } from '../src/core/egress-allowed.js';
 import { listsDigest as proxyListsDigest } from '../sandbox/egress/proxy.mjs';
 import { tmux } from '../src/core/tmux.js';
 import { ownerTag } from '../src/core/accounts.js';
@@ -122,9 +123,12 @@ test('the launch line carries the egress arguments under an allowlist and none w
  * digest of the lists on disk then, as sandbox/egress/proxy.mjs does. An
  * `oldProxy` is round 2's: it says only that it is listening, and as PID 1
  * with no handler it ignores SIGHUP.
- * @param {{ networks?: Record<string, string>, imageExists?: boolean, proxyDies?: boolean, imageLabel?: string, buildFails?: boolean, oldProxy?: boolean }} [opts]
+ * AND WHETHER IT LETS THIS MACHINE'S OWN NETWORK THROUGH (protocol 33), as
+ * `lan` in both lines, from the file beside the lists. A `lanBlind` proxy is
+ * from before that rule: it says no `lan`.
+ * @param {{ networks?: Record<string, string>, imageExists?: boolean, proxyDies?: boolean, imageLabel?: string, buildFails?: boolean, oldProxy?: boolean, lanBlind?: boolean }} [opts]
  */
-function stubPodman(t, { networks = { podman: '10.88.0.0/16' }, imageExists = true, proxyDies = false, imageLabel = '', buildFails = false, oldProxy = false } = {}) {
+function stubPodman(t, { networks = { podman: '10.88.0.0/16' }, imageExists = true, proxyDies = false, imageLabel = '', buildFails = false, oldProxy = false, lanBlind = false } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'egress-'));
   // Retried, so a straggler writing as the directory goes (a pane tmux ran
   // late, below) is waited out rather than failing a test that passed.
@@ -147,6 +151,9 @@ for last; do :; done
 # The digest of a person's lists on disk, as the proxy says it (listsDigest),
 # from the proxy container's name.
 digest() { l="${state}/egress/\${1#agent-egress-proxy-}/lists"; { cat "$l/allow.list"; printf '\\n--\\n'; cat "$l/http.list"; } | sha256sum | cut -c1-16; }
+# What the switch beside them says, as the proxy says it: a comma and
+# "lan":true or false, or nothing at all from a proxy from before it.
+lan() { ${lanBlind ? 'return 0' : `if [ "$(cat "${state}/egress/\${1#agent-egress-proxy-}/lists/lan" 2>/dev/null)" = allow ]; then printf ',"lan":true'; else printf ',"lan":false'; fi`}; }
 case "$1 $2" in
   "network inspect") [ -f "${net}/$last" ] && { cat "${net}/$last"; exit 0; }; echo "Error: unable to find network $last" >&2; exit 125 ;;
   "network create")
@@ -175,7 +182,7 @@ case "$1 $2" in
     exit 0 ;;
   "kill --signal")
     [ -f "${dir}/id-$last" ] && last=$(cat "${dir}/id-$last")
-    ${oldProxy ? ':' : `[ -f "${dir}/c-$last.label" ] && printf '{"t":"reload","ok":true,"digest":"%s","allow":1,"http":0}\\n' "$(digest "$last")" >> "${dir}/c-$last.log"`}
+    ${oldProxy ? ':' : `[ -f "${dir}/c-$last.label" ] && printf '{"t":"reload","ok":true,"digest":"%s","allow":1,"http":0%s}\\n' "$(digest "$last")" "$(lan "$last")" >> "${dir}/c-$last.log"`}
     exit 0 ;;
   # A SESSION'S PANE LIVES A MOMENT, as a real one does: a pane whose command
   # ended at once took a tmux server that had just started with it, and the
@@ -202,7 +209,7 @@ case "$1" in
     id=$(printf 'c%063d' "$(ls ${dir} | grep -c '^id-')")
     echo "$name" > "${dir}/id-$id"
     echo "$id" > "${dir}/c-$name.id"
-    ${oldProxy ? `: > "${dir}/c-$name.log"` : `printf '{"t":"start","boot":"0000000%s","mode":"%s","digest":"%s","allow":1,"http":0}\\n' "$(ls ${dir} | grep -c '^id-')" "$env" "$(digest "$name")" > "${dir}/c-$name.log"`}
+    ${oldProxy ? `: > "${dir}/c-$name.log"` : `printf '{"t":"start","boot":"0000000%s","mode":"%s","digest":"%s","allow":1,"http":0%s}\\n' "$(ls ${dir} | grep -c '^id-')" "$env" "$(digest "$name")" "$(lan "$name")" > "${dir}/c-$name.log"`}
     echo 'agent-egress: 10 sites by CONNECT to 443, 0 by plain HTTP. Accepting connections on 0.0.0.0:3128.' >> "${dir}/c-$name.log"
     echo "$id"
     exit 0 ;;
@@ -914,7 +921,9 @@ test('lists are written beside themselves and renamed into their directory, the 
   assert.equal(r.ok, true, r.message);
   assert.equal(hostsIn(readFileSync(path.join(dir, 'lists', 'allow.list'), 'utf8')).has('chatgpt.com'), true, 'kept from where it was');
   for (const old of ['allow.list', 'http.list']) assert.equal(existsSync(path.join(dir, old)), false, `${old} from before is gone`);
-  assert.deepEqual(readdirSync(path.join(dir, 'lists')).sort(), ['allow.list', 'http.list'], 'nothing half-written left beside them');
+  assert.deepEqual(readdirSync(path.join(dir, 'lists')).sort(), ['allow.list', 'http.list', 'lan'], 'nothing half-written left beside them');
+  // And the switch for this machine's own network beside them, off as a box starts.
+  assert.equal(readFileSync(path.join(dir, 'lists', 'lan'), 'utf8'), 'refuse\n');
   assert.equal(statSync(path.join(dir, 'lists')).mode & 0o777, 0o755);
   assert.equal(statSync(path.join(dir, 'lists', 'allow.list')).mode & 0o777, 0o644, 'the proxy reads them as nobody');
 });
@@ -999,4 +1008,51 @@ test('sites a phone allowed reach the lists by scope and kind, each change is a 
   assert.equal((await ensureEgress(cfg, 'eli@example.com', { hosts: [], keep: true })).ok, true);
   assert.ok(!onList('eli@example.com', 'allow.list', 'eli-only.example.com'), lines('eli@example.com', 'allow.list').join(' '));
   assert.ok(onList('eli@example.com', 'allow.list', 'pypi.org'));
+});
+
+// THE MACHINE'S OWN NETWORK (protocol 33): one switch, a file beside every
+// person's lists, read again in place; and a proxy from before the rule,
+// kept where its image could not be built again, said as cannot tell.
+
+test('the switch for this machine’s own network reaches every person’s proxy beside their lists, each change read again in place, never the probe’s', async (t) => {
+  const s = stubPodman(t);
+  const cfg = s.cfg();
+  const said = (/** @type {string} */ who) => readFileSync(path.join(cfg.stateDir, 'egress', ownerTag(who), 'lists', 'lan'), 'utf8');
+  for (const who of ['eli@example.com', 'sam@example.com']) assert.equal((await ensureEgress(cfg, `fleet:${who}`)).ok, true);
+  assert.deepEqual([said('eli@example.com'), said('sam@example.com'), lanReport(cfg)], ['refuse\n', 'refuse\n', false]);
+  assert.equal((await changeLan(cfg, { to: 'on' })).ok, true);
+  const before = s.calls().length;
+  for (const who of ['eli@example.com', 'sam@example.com']) assert.equal((await ensureEgress(cfg, `fleet:${who}`)).ok, true);
+  assert.deepEqual([said('eli@example.com'), said('sam@example.com'), lanReport(cfg)], ['allow\n', 'allow\n', true]);
+  const changed = s.calls().slice(before);
+  assert.equal(changed.filter((c) => c.startsWith('kill --signal HUP ')).length, 2, changed.join('\n'));
+  assert.ok(!changed.some((c) => /^(rm|run|stop) /.test(c)), 'read again, never replaced');
+  // Nothing changed, nothing asked: the proxy said it holds the switch as written.
+  const quiet = s.calls().length;
+  assert.equal((await ensureEgress(cfg, 'fleet:eli@example.com')).ok, true);
+  assert.deepEqual(s.calls().slice(quiet).filter((c) => c.startsWith('kill ')), []);
+  // The probe's own people (machineAllowed: false) are refused it whatever the box says.
+  assert.equal((await ensureEgress(cfg, 'fleet:probe@example.com', { machineAllowed: false })).ok, true);
+  assert.equal(said('probe@example.com'), 'refuse\n');
+  // Off again: written, and read again in place.
+  assert.equal((await changeLan(cfg, { to: 'off' })).ok, true);
+  const off = s.calls().length;
+  assert.equal((await ensureEgress(cfg, 'fleet:eli@example.com')).ok, true);
+  assert.equal(said('eli@example.com'), 'refuse\n');
+  assert.deepEqual(s.calls().slice(off).filter((c) => /^(kill|rm|run) /.test(c)).map((c) => c.split(' ').slice(0, 3).join(' ')), ['kill --signal HUP']);
+});
+
+test('a proxy from before the rule, kept where its image could not be built again, is not replaced at every start and the machine says it cannot tell', async (t) => {
+  const s = stubPodman(t, { lanBlind: true });
+  const cfg = s.cfg();
+  assert.equal((await ensureEgress(cfg, 'fleet:eli@example.com')).ok, true);
+  assert.equal(lanUnaware(cfg).has(ownerTag('eli@example.com')), true);
+  // Off is a claim it cannot keep while that proxy lets the network through.
+  assert.equal(lanReport(cfg), null);
+  const before = s.calls().length;
+  assert.equal((await ensureEgress(cfg, 'fleet:eli@example.com')).ok, true);
+  assert.deepEqual(s.calls().slice(before).filter((c) => /^(kill|rm|run) /.test(c)), [], 'its lists are what it holds: nothing to ask, nothing to replace');
+  // Turned on, it is what that proxy does anyway, and is said.
+  assert.equal((await changeLan(cfg, { to: 'on' })).ok, true);
+  assert.equal(lanReport(cfg), true);
 });

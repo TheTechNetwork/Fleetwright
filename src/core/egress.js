@@ -163,6 +163,19 @@
 // replaced as it was before. The container's label is a digest of what only
 // a new container can change: the egress subnets, the mode and the lists'
 // layout.
+//
+// AND THE MACHINE'S OWN NETWORK IS A THIRD FILE THERE (protocol 33). The
+// proxy refuses the box's LAN, carrier-grade NAT and IPv6 unique local
+// addresses unless the file `lan` says `allow`, which it does only when the
+// box's admin turned "Sessions may reach this network" on from their phone
+// (egress-allowed.js readLan). Written with the lists, read again on the
+// same SIGHUP, and said back in the proxy's start and reload lines as `lan`
+// beside the lists' digest, which is how this file knows a proxy has it. A
+// proxy that says no `lan` is from before the rule, and lets that network
+// through whatever the switch says: it is replaced like any proxy on an old
+// image, and where the image could not be built again it is kept, its lists
+// still reloaded, and the machine reports the switch as cannot tell
+// (lanUnaware) rather than as off.
 
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -171,7 +184,7 @@ import { log } from '../log.js';
 import { ownerTag } from './accounts.js';
 import { podman, podmanAsync } from './podman.js';
 import { hostOs } from './platform.js';
-import { allowedFor } from './egress-allowed.js';
+import { allowedFor, readLan } from './egress-allowed.js';
 import { API_PROVIDERS, ENGINE_HOSTS } from '../fleet/protocol/engines.js';
 
 /**
@@ -507,7 +520,8 @@ export function sessionReachArgs(cfg, route = null) {
  * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean, machineAllowed?: boolean }} [also]
  *   `hosts` may be a function, called when this person's turn comes (ensureEgressNow);
  *   `machineAllowed: false` leaves out the sites a phone allowed for everybody
- *   here, for the probe's own people, whose lists are the same on every box
+ *   here, and the machine's own network with them (refused, whatever its
+ *   switch), for the probe's own people, whose lists are the same on every box
  * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[], modeChanged?: boolean }>}
  *   `modeChanged` when this replaced a proxy started in the other mode, whose
  *   person's running sessions now go through this one (sessions.js says so on
@@ -570,6 +584,9 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false, ma
   const plain = plainHttpFor(cfg);
   for (const r of plain.refused) log.warn(`egress: ignoring "${r}" in FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP — not a hostname`);
   const http = { hosts: [...new Set([...plain.hosts, ...phone.http])].sort() };
+  // AND WHETHER IT MAY REACH THIS MACHINE'S OWN NETWORK (protocol 33): only
+  // where the box's admin said so. A record that cannot be read refuses it.
+  const lan = machineAllowed && readLan(cfg) === true;
   const mode = /** @type {'allowlist'|'observe'} */ (cfg.sandboxEgress);
 
   // This person's network, once.
@@ -596,6 +613,7 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false, ma
     mkdirSync(listsDir, { recursive: true, mode: 0o755 });
     writeList(path.join(listsDir, 'allow.list'), allowText);
     writeList(path.join(listsDir, 'http.list'), httpText);
+    writeList(path.join(listsDir, 'lan'), lan ? 'allow\n' : 'refuse\n');
     // The lists' place before round 3, and tinyproxy's config from before
     // the proxy was Fleetwright's own: nothing reads either now, and nothing
     // should find them and think so. hostsIn has already read the old list.
@@ -624,8 +642,8 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false, ma
     // with SIGHUP and answered within RELOAD_MS; a proxy that does not
     // answer is from before the reload, and is replaced as it always was.
     const id = ranId || container;
-    if (heldLists(cfg, id, tag) === lists) return { ok: true, ...route, hosts };
-    if (await reloadLists(cfg, id, lists)) {
+    if (holds(cfg, tag, heldLists(cfg, id, tag), lists, lan)) return { ok: true, ...route, hosts };
+    if (await reloadLists(cfg, id, tag, lists, lan)) {
       log.info(`egress: the list for ${leg.network} changed — its proxy read it again, and kept its tunnels`);
       return { ok: true, ...route, hosts };
     }
@@ -706,11 +724,13 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false, ma
   // that say why.
   if (stayed.start) {
     notRecording(cfg).delete(tag);
-    held.set(id, stayed.start.digest);
+    held.set(id, { digest: stayed.start.digest, lan: stayed.start.lan });
+    holds(cfg, tag, stayed.start, stayed.start.digest, lan);
   } else {
-    held.set(id, lists);
+    held.set(id, { digest: lists, lan: null });
     if (stayed.listening) {
       notRecording(cfg).add(tag);
+      lanUnaware(cfg).add(tag);
       if (mode === 'observe') {
         podman(cfg, ['stop', '-t', '0', id], { timeout: 30_000 });
         const why = lastBuildFailure.get(`${cfg.podmanBin}\n${cfg.sandboxEgressImage}`) ?? 'its image was not built again here';
@@ -748,11 +768,49 @@ export function listsDigest(allowText, httpText) {
 
 /**
  * The lists each running proxy last said it holds, by container id, as this
- * hub saw it start or reload them. In memory: a hub that restarts reads the
- * proxy's log once (heldLists).
- * @type {Map<string, string>}
+ * hub saw it start or reload them, and whether it lets the machine's own
+ * network through (`lan`, null from a proxy from before that rule). In
+ * memory: a hub that restarts reads the proxy's log once (heldLists).
+ * @type {Map<string, { digest: string, lan: boolean|null }>}
  */
 const held = new Map();
+
+/**
+ * By state directory, the people whose proxy is from before the rule on the
+ * machine's own network (protocol 33): it says no `lan`, and lets that
+ * network through whatever the switch says. Read by egress-allowed.js
+ * lanReport, which then cannot say the switch is off.
+ * @type {Map<string, Set<string>>}
+ */
+const lanBlind = new Map();
+
+/**
+ * The tags on this box whose proxy does not know the machine's own network.
+ * @param {{ stateDir: string }} cfg
+ */
+export function lanUnaware(cfg) {
+  let set = lanBlind.get(cfg.stateDir);
+  if (!set) lanBlind.set(cfg.stateDir, (set = new Set()));
+  return set;
+}
+
+/**
+ * Whether what a proxy said is the lists `want` with the switch `lan`: the
+ * same digest, and the same `lan`, or none at all from a proxy from before
+ * the rule, which can do no better and is marked as not knowing it.
+ * @param {{ stateDir: string }} cfg @param {string} tag
+ * @param {{ digest: string|null, lan: boolean|null }|null} said @param {string} want @param {boolean} lan
+ */
+function holds(cfg, tag, said, want, lan) {
+  if (!said || said.digest !== want) return false;
+  if (said.lan === null) {
+    if (!lanUnaware(cfg).has(tag)) log.warn(`egress: the proxy for ${tag} is from a release before sessions were kept off this machine's own network, and lets that network through until it is replaced; its image could not be built again here`);
+    lanUnaware(cfg).add(tag);
+    return true;
+  }
+  lanUnaware(cfg).delete(tag);
+  return said.lan === lan;
+}
 
 /**
  * By state directory, the people whose proxy cannot record: one from before
@@ -776,11 +834,13 @@ export function notRecording(cfg) {
 const RELOAD_MS = 3_000;
 
 /**
- * The digest of the lists a running proxy holds: what this hub saw it say,
- * or else the last start or reload line in its log. Null when it has said
- * neither, which is a proxy from before round 3 (marked as not recording) or
- * one whose log is gone.
+ * The digest of the lists a running proxy holds, and whether it lets the
+ * machine's own network through: what this hub saw it say, or else the last
+ * start or reload line in its log. Null when it has said neither, which is a
+ * proxy from before round 3 (marked as not recording) or one whose log is
+ * gone.
  * @param {import('../config.js').Config} cfg @param {string} id @param {string} tag
+ * @returns {{ digest: string, lan: boolean|null }|null}
  */
 function heldLists(cfg, id, tag) {
   const known = held.get(id);
@@ -789,12 +849,12 @@ function heldLists(cfg, id, tag) {
   if (r.status !== 0) return null;
   const said = proxySaid(`${r.stdout}\n${r.stderr}`);
   if (said.digest) {
-    held.set(id, said.digest);
+    held.set(id, { digest: said.digest, lan: said.lan });
     if (said.start) notRecording(cfg).delete(tag);
-  } else if (said.listening) {
-    notRecording(cfg).add(tag);
+    return { digest: said.digest, lan: said.lan };
   }
-  return said.digest;
+  if (said.listening) notRecording(cfg).add(tag);
+  return null;
 }
 
 /**
@@ -804,41 +864,47 @@ function heldLists(cfg, id, tag) {
  * @param {string} text
  */
 function proxySaid(text) {
-  /** @type {{ boot: string, mode: string, digest: string }|null} */
+  /** @type {{ boot: string, mode: string, digest: string, lan: boolean|null }|null} */
   let start = null;
   /** @type {string|null} */
   let digest = null;
+  /** Whether the line that said `digest` let the machine's own network through; null where it did not say. @type {boolean|null} */
+  let lan = null;
   for (const line of text.split('\n')) {
     if (!line.startsWith('{"t":')) continue;
     /** @type {any} */
     let said;
     try { said = JSON.parse(line); } catch { continue; }
     if (said?.t === 'start' && typeof said.digest === 'string') {
-      start = { boot: String(said.boot), mode: String(said.mode), digest: said.digest };
+      lan = typeof said.lan === 'boolean' ? said.lan : null;
+      start = { boot: String(said.boot), mode: String(said.mode), digest: said.digest, lan };
       digest = said.digest;
     } else if (said?.t === 'reload' && said.ok === true && typeof said.digest === 'string') {
       digest = said.digest;
+      lan = typeof said.lan === 'boolean' ? said.lan : null;
     }
   }
-  return { start, digest, listening: LISTENING.test(text) };
+  return { start, digest, lan, listening: LISTENING.test(text) };
 }
 
 /**
  * Ask a running proxy to read its lists again (SIGHUP), and wait up to
- * RELOAD_MS for it to say it holds `want`. False when it does not: a proxy
- * from before round 3, a list it could not read, or a podman that would not
- * send the signal. Each is answered by replacing the proxy, as before.
- * @param {import('../config.js').Config} cfg @param {string} id @param {string} want
+ * RELOAD_MS for it to say it holds `want` with the switch `lan` (holds).
+ * False when it does not: a proxy from before round 3, a list it could not
+ * read, or a podman that would not send the signal. Each is answered by
+ * replacing the proxy, as before.
+ * @param {import('../config.js').Config} cfg @param {string} id @param {string} tag @param {string} want @param {boolean} lan
  */
-async function reloadLists(cfg, id, want) {
+async function reloadLists(cfg, id, tag, want, lan) {
   const since = new Date(Date.now() - 1_000).toISOString();
   const sent = podman(cfg, ['kill', '--signal', 'HUP', id], { timeout: 30_000 });
   if (sent.status !== 0) return false;
   for (const until = Date.now() + RELOAD_MS; Date.now() < until;) {
     await new Promise((r) => setTimeout(r, SETTLE_EVERY_MS));
     const r = podman(cfg, ['logs', '--since', since, id], { timeout: 30_000 });
-    if (r.status === 0 && proxySaid(`${r.stdout}\n${r.stderr}`).digest === want) {
-      held.set(id, want);
+    const said = r.status === 0 ? proxySaid(`${r.stdout}\n${r.stderr}`) : null;
+    if (said?.digest && holds(cfg, tag, said, want, lan)) {
+      held.set(id, { digest: said.digest, lan: said.lan });
       return true;
     }
   }
@@ -974,7 +1040,7 @@ const STATE_FORMAT = '{{.State.Running}}|{{.RestartCount}}|{{.State.Status}}|{{.
  *
  * @param {import('../config.js').Config} cfg
  * @param {string} container  its id, as `podman run -d` printed it
- * @returns {Promise<{ ok: true, start: { boot: string, mode: string, digest: string }|null, listening: boolean } | { ok: false, why: string }>}
+ * @returns {Promise<{ ok: true, start: { boot: string, mode: string, digest: string, lan: boolean|null }|null, listening: boolean } | { ok: false, why: string }>}
  */
 async function proxyStayedUp(cfg, container) {
   for (const until = Date.now() + SETTLE_MS; ;) {

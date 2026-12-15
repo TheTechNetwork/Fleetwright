@@ -146,7 +146,7 @@ import { migrationReply, migrationState, healAfterRelease, helperState, describe
 import { recordUpdateOutcome, readUpdateOutcome, describeUnfinished } from '../core/update-outcome.js';
 import { log } from '../log.js';
 import { Accounts, normaliseEmail, emailFromActor, rowForActor, HOST_ROW, operatorAccount } from '../core/accounts.js';
-import { changeAllowed } from '../core/egress-allowed.js';
+import { changeAllowed, changeLan } from '../core/egress-allowed.js';
 import { heldFor, vaultToken, vaultBox, vaultClaudePeople } from '../core/vault-store.js';
 import { runnerAuthKind, runnerAuthFor } from '../core/runner-login.js';
 import { checkClaudeAuth, describeTokenCheck } from '../core/claude-token-check.js';
@@ -1433,6 +1433,38 @@ export const COMMANDS = {
           ok: false,
           code: 'egress_not_applied',
           text: `${r.text.replace(/ Sessions already running reach it within a few seconds\.$/, '')} It is written down, and reaches running sessions when their proxy can read it: ${applied.failed[0]}`,
+        };
+      }
+      return { ok: true, text: r.text };
+    },
+  },
+
+  // WHETHER SESSIONS HERE MAY REACH THIS MACHINE'S OWN NETWORK (protocol 33,
+  // docs/egress.md "The machine's own network"): the one switch. The sidecar
+  // builds this line only from a request whoever runs the box signed, and on
+  // a box that pins its admins one of them (sidecar.js #egressAllow,
+  // pinned-admins.js isBoxWide). Written down (egress-allowed.js), then every
+  // person's proxy with a session running reads it again, in place.
+  egresslan: {
+    usage: '/egresslan --to=on|off',
+    short: 'Let sessions here reach this machine’s own network, or stop',
+    help:
+      'Whether every session here may reach this machine’s own network through its proxy: its LAN (10/8, ' +
+      '172.16/12, 192.168/16), carrier-grade NAT and Tailscale addresses (100.64/10), and IPv6 unique local ' +
+      'addresses. Off unless this is turned on. Running sessions see the change within a few seconds, and ' +
+      'turning it off closes any connection open to such an address.',
+    run: async (ctx, _args, _flags, values) => {
+      const r = await changeLan(ctx.cfg, { to: values?.get('to') });
+      if (!r.ok) return { ok: false, code: r.code, text: r.text };
+      if (!r.changed) return { ok: true, text: r.text };
+      // SAID AS IT IS (C-5), as for a site: a proxy that could not read it
+      // again is named, and the change is not claimed where it did not land.
+      const applied = await ctx.sessions.egressAllowedChanged(null);
+      if (applied.failed.length) {
+        return {
+          ok: false,
+          code: 'egress_not_applied',
+          text: `${r.text.replace(/ Sessions already running reach it within a few seconds\.$/, '').replace(/, and a connection to it that was open is closed\.$/, '.')} It is written down, and reaches running sessions when their proxy can read it: ${applied.failed[0]}`,
         };
       }
       return { ok: true, text: r.text };

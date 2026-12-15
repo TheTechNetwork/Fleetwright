@@ -269,7 +269,7 @@ test('a session refused a site its list does not hold is a notice once an hour, 
     refused(5, 'inside.example.com', { why: 'loopback' }),
   ]);
   await b.seen.ingest();
-  assert.deepEqual(b.seen.blocked(), [{ name: 'alice-1', site: 'first.example.com', kind: 'https', at: T + 120_000, more: 1 }]);
+  assert.deepEqual(b.seen.blocked(), [{ name: 'alice-1', site: 'first.example.com', kind: 'https', why: 'unlisted', at: T + 120_000, more: 1 }]);
 
   // Within the hour: held, and the notice stays as it was.
   t.mock.timers.setTime(T + 30 * 60_000);
@@ -281,12 +281,35 @@ test('a session refused a site its list does not hold is a notice once an hour, 
   t.mock.timers.setTime(T + 120_000 + 61 * 60_000);
   b.proxy(A, [refused(8, 'sixth.example.com')]);
   await b.seen.ingest();
-  assert.deepEqual(b.seen.blocked(), [{ name: 'alice-1', site: 'sixth.example.com', kind: 'https', at: T + 120_000 + 61 * 60_000, more: 2 }]);
+  assert.deepEqual(b.seen.blocked(), [{ name: 'alice-1', site: 'sixth.example.com', kind: 'https', why: 'unlisted', at: T + 120_000 + 61 * 60_000, more: 2 }]);
 
   // A session the fleet forgot has no notice, and nobody else's is made of
   // an address on this person's network that is not their session.
   b.seen.forgetSession('alice-1');
   assert.deepEqual(b.seen.blocked(), []);
+});
+
+// THE MACHINE'S OWN NETWORK (protocol 33): a site the list holds whose name
+// led there is refused as `lan`, in either mode, and its person is told it
+// was that, so nobody allows again a site that is allowed.
+test('a site refused for this machine’s own network is a notice saying so, in either mode', async (t) => {
+  for (const sandboxEgress of ['allowlist', 'observe']) {
+    t.mock.timers.enable({ apis: ['Date'], now: T + 120_000 });
+    const b = box(t, { sandboxEgress });
+    b.records.set('alice-1', { createdBy: `fleet:${ALICE}` });
+    b.container(A, 'alice-1', '10.89.201.5');
+    // Under the allowlist, refused the list's way first and then this
+    // machine's own network: the notice names the second, which allowing
+    // would not fix. Observe refuses no list, so only the network there.
+    const lanTally = tally({ seq: 2, host: 'nas.example.com', n: 0, r: 2, lastRefused: T, why: 'lan' });
+    b.proxy(A, sandboxEgress === 'allowlist' ? [tally({ seq: 1, host: 'unlisted.example.com', n: 0, r: 1, lastRefused: T, why: 'unlisted' }), lanTally] : [lanTally], { allow: ['api.anthropic.com', 'nas.example.com'] });
+    await b.seen.ingest();
+    const more = sandboxEgress === 'allowlist' ? 1 : 0;
+    assert.deepEqual(b.seen.blocked(), [{ name: 'alice-1', site: 'nas.example.com', kind: 'https', why: 'lan', at: T + 120_000, more }], sandboxEgress);
+    // The record says it was that, for the phone's Sites reached row.
+    assert.equal(site(person(b.seen.report(), `person.${A}`), 'nas.example.com').why, 'lan', sandboxEgress);
+    t.mock.timers.reset();
+  }
 });
 
 test('nothing is a notice under observe, which refuses no list', async (t) => {
