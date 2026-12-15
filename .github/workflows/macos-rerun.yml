@@ -1,0 +1,49 @@
+name: macOS re-run
+
+# ONE AUTOMATIC RE-RUN, for a run whose macOS job GitHub never found a Mac
+# for. scripts/macos-rerun.mjs says when, and why each condition is there;
+# docs/ci.md, "macOS runners are the scarce kind", says why this exists.
+#
+# THE WORKFLOWS ARE NAMED BY THEIR `name:`, which is how `workflow_run` finds
+# them: every workflow here with a macOS job, except ephemeral-mac.yml. That
+# one is a host somebody asked for by hand, with a pin that lasts ten minutes,
+# and a re-run would start a paid Mac nobody is waiting for any more.
+# test/macos-rerun.test.js fails when a workflow with a macOS job is missing
+# from the list, or a name here no longer names one.
+#
+# NO `if:` ON THE JOB, so every completed run gets the one line saying why it
+# was or was not re-run, a passing one included. A Linux job of seconds.
+#
+# Nothing from the run is checked out or executed: a `workflow_run` job runs
+# on main's copy of this file and of the script, with a token for this
+# repository, and the run it reads may be a pull request's.
+on:
+  workflow_run:
+    workflows: ['macOS host', 'iOS', 'CodeQL']
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  rerun:
+    name: one re-run for jobs that never got a runner
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    # `actions: write` is the re-run, and the read of the run, its jobs and its
+    # workflow's other runs. `pull-requests: read` is the pull request's head,
+    # `contents: read` the branch's tip and the checkout.
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/macos-rerun.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Re-run, once, the jobs that never got a runner
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/macos-rerun.mjs
