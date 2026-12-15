@@ -873,6 +873,7 @@ fun FleetScreen(
             onFiles = { browsing = session },
             onTask = { id -> taskFor = id },
             machineSeen = binHosts.firstOrNull { it.hostId == session.hostId }?.egressSeen,
+            machineAllow = EgressAllow.machine(binHosts.firstOrNull { it.hostId == session.hostId }),
             // Only where the session's machine opens its sessions' ports (C-2).
             onOpenPort = if (binHosts.firstOrNull { it.hostId == session.hostId }?.opensSessionPorts == true) {
                 { portFor = session }

@@ -103,6 +103,12 @@ fun SessionSheet(
      * its own. Null where the machine has not said, and then no line.
      */
     machineSeen: EgressSeen? = null,
+    /**
+     * What the session's machine says of allowing a site from a phone
+     * (protocol 31, [EgressAllow]): the sites page its line opens offers
+     * Allow from it. Null offers nothing.
+     */
+    machineAllow: EgressAllow.Machine? = null,
     onDismiss: () -> Unit,
     onChanged: () -> Unit,
     /** Its workspace. Here and not on the card, where it sat beside the same row of actions twice. */
@@ -130,7 +136,7 @@ fun SessionSheet(
     var sitesOpen by remember { mutableStateOf(false) }
     if (sitesOpen) {
         session.hostId?.let { machine ->
-            SitesPage(machine, machineEgress, machineSeen, onDismiss = { sitesOpen = false }, session = session.name)
+            SitesPage(machine, machineEgress, machineSeen, onDismiss = { sitesOpen = false }, session = session.name, allow = machineAllow, fleet = fleet)
         }
     }
     var pane by remember { mutableStateOf<String?>(null) }

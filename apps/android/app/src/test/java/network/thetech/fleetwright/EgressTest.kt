@@ -245,4 +245,68 @@ class EgressTest {
         assertEquals("On the machine, add pypi.org to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW in /etc/fleetwright.env and restart fleetwright.", EgressSites.allowOnMachine("pypi.org"))
         assertEquals("On the machine, add deb.debian.org to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP in /etc/fleetwright.env and restart fleetwright.", EgressSites.allowPlainOnMachine("deb.debian.org"))
     }
+
+    // ── Allowing a site from the phone (protocol 31) ─────────────────────────
+
+    private val allowedJson = """{"machine":{"https":["pypi.org"],"http":[]},"people":[{"owner":"person.0123456789abcdef","you":true,"https":["mine.example.com"],"http":[]}]}"""
+
+    private fun machine(speaks: Int? = 31, allowed: String? = allowedJson, runs: Boolean = false) =
+        EgressAllow.Machine(speaks, allowed?.let { EgressAllowed.parse(JSONObject(it)) }, runs)
+
+    @Test
+    fun whatAPhoneAllowedIsReadAsFarAsItCanBe() {
+        val a = EgressAllowed.parse(JSONObject("""{"machine":{"https":["pypi.org",7,"x.example.com"],"http":"no"},"people":[{"owner":"person.0123456789abcdef","who":"eli@example.com","you":false,"https":["a.example.com"],"http":[],"more":2},"not a person"]}"""))
+        assertEquals(listOf("pypi.org", "x.example.com"), a.machine?.https)
+        assertEquals(emptyList<String>(), a.machine?.http)
+        assertEquals(listOf("eli@example.com"), a.people.map { it.who })
+        assertEquals(2, a.people.first().more)
+        // Not shown to this person: the machine's list is null, never empty.
+        assertNull(EgressAllowed.parse(JSONObject("""{"machine":null,"people":[]}""")).machine)
+    }
+
+    @Test
+    fun allowIsOfferedOnlyWhereTheMachineWouldTakeItAndForWhomThePersonMay() {
+        val refusedHere = site("new.example.com", refused = 1, lastRefused = t, why = "unlisted")
+        assertEquals(listOf(EgressAllow.Scope.ME), EgressAllow.scopes("allowlist", machine(), refusedHere, yours = true))
+        assertEquals(listOf(EgressAllow.Scope.ME, EgressAllow.Scope.MACHINE), EgressAllow.scopes("allowlist", machine(runs = true), refusedHere, yours = true))
+        assertEquals(listOf(EgressAllow.Scope.MACHINE), EgressAllow.scopes("allowlist", machine(runs = true), refusedHere, yours = false))
+        assertEquals(listOf(EgressAllow.Scope.ME), EgressAllow.scopes("observe", machine(), site("new.example.com", would = "unlisted"), yours = true))
+        for ((m, mode) in listOf(machine(speaks = 30) to "allowlist", machine(speaks = null) to "allowlist", machine(allowed = null) to "allowlist", machine() to "open")) {
+            assertEquals("$mode ${m.speaks}", emptyList<EgressAllow.Scope>(), EgressAllow.scopes(mode, m, refusedHere, yours = true))
+        }
+        for (s in listOf(
+            site("93.184.215.14", refused = 1, lastRefused = t, why = "ip-literal"),
+            site("x.example.com", port = 8443, refused = 1, lastRefused = t, why = "port"),
+            site("x.example.com", refused = 1, lastRefused = t, why = "loopback"),
+            site("x.example.com", allowedBy = "default"),
+        )) {
+            assertEquals(s.host, emptyList<EgressAllow.Scope>(), EgressAllow.scopes("allowlist", machine(runs = true), s, yours = true))
+        }
+        assertEquals(listOf(EgressAllow.Scope.MACHINE), EgressAllow.scopes("allowlist", machine(runs = true), site("mine.example.com", refused = 1, lastRefused = t, why = "unlisted"), yours = true))
+        assertEquals(listOf(EgressAllow.Scope.ME), EgressAllow.scopes("allowlist", machine(allowed = """{"machine":null,"people":[]}""", runs = true), refusedHere, yours = true))
+    }
+
+    @Test
+    fun stopAllowingIsOfferedForWhatAPhoneAllowedAndIsThePersonsToTakeOff() {
+        assertEquals(EgressAllow.Scope.ME, EgressAllow.removable("allowlist", machine(), site(allowedBy = "me"), yours = true))
+        assertNull(EgressAllow.removable("allowlist", machine(runs = true), site(allowedBy = "me"), yours = false))
+        assertNull(EgressAllow.removable("allowlist", machine(), site(allowedBy = "machine"), yours = true))
+        assertEquals(EgressAllow.Scope.MACHINE, EgressAllow.removable("allowlist", machine(runs = true), site(allowedBy = "machine"), yours = true))
+        assertNull(EgressAllow.removable("allowlist", machine(runs = true), site(allowedBy = "env"), yours = true))
+        assertEquals("Allowed from a phone for everyone on this machine.", EgressAllow.reason(site(allowedBy = "machine"), yours = false))
+        assertEquals("Allowed from a phone for your sessions here.", EgressAllow.reason(site(allowedBy = "me"), yours = true))
+        assertEquals("Allowed from a phone for this person’s sessions here.", EgressAllow.reason(site(allowedBy = "me"), yours = false))
+    }
+
+    @Test
+    fun theListOfWhatAPhoneAllowedSaysForWhomAndOffersStopOnlyWhereThePersonMay() {
+        val allowed = EgressAllowed.parse(JSONObject("""{"machine":{"https":["pypi.org"],"http":["deb.debian.org"]},"people":[{"owner":"person.1","who":"sam@example.com","https":["sam.example.com"],"http":[]},{"owner":"person.2","you":true,"https":["mine.example.com"],"http":[]}]}"""))
+        val rows = EgressAllow.rows(allowed)
+        assertEquals(listOf("pypi.org", "deb.debian.org", "mine.example.com", "sam.example.com"), rows.map { it.site })
+        assertEquals(listOf("For everyone", "For everyone · plain HTTP", "For your sessions", "For sam@example.com’s sessions"), rows.map { it.line })
+        val runs = EgressAllow.Machine(31, allowed, runs = true)
+        val member = EgressAllow.Machine(31, allowed, runs = false)
+        assertEquals(listOf(true, true, true, false), rows.map { EgressAllow.mayStop(it, runs) })
+        assertEquals(listOf(false, false, true, false), rows.map { EgressAllow.mayStop(it, member) })
+    }
 }

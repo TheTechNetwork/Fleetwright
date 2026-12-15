@@ -1,21 +1,28 @@
 package network.thetech.fleetwright
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 /**
  * Sites reached: which sites a machine's sessions asked its proxy for
@@ -31,8 +38,11 @@ import androidx.compose.ui.unit.dp
  * ones that are trouble first, in the palette's refusal tone with the word
  * beside it.
  *
- * NOTHING HERE ALLOWS A SITE (C-2): that is the next round. A site no list
- * allows says, under Allowing it, how it is allowed today, on the machine.
+ * A SITE IS ALLOWED HERE ONLY WHERE THE MACHINE WOULD TAKE IT (C-2, protocol
+ * 31, [EgressAllow]): on a site's page, for the person's own sessions or,
+ * where they run the machine, for everybody's, each asked once more before
+ * it is sent and signed on this phone. A machine too old to be asked says,
+ * under Allowing it, how it is allowed on the machine itself.
  */
 @Composable
 internal fun SitesPage(
@@ -42,11 +52,16 @@ internal fun SitesPage(
     onDismiss: () -> Unit,
     administers: Boolean = false,
     session: String? = null,
+    /** What the machine says of allowing a site from a phone, and the fleet to ask it with; without both nothing is offered. */
+    allow: EgressAllow.Machine? = null,
+    fleet: Fleet? = null,
 ) {
     var opened by rememberSaveable { mutableStateOf<String?>(null) }
-    val all = seen?.people.orEmpty().flatMap { it.sites }
-    all.firstOrNull { it.id == opened }?.let { site ->
-        SitePage(site, mode) { opened = null }
+    // The site opened, and whether it is in this person's own entry, which
+    // is what a site allowed for their sessions reaches.
+    val people = seen?.people.orEmpty().sortedBy { if (it.you == true) 0 else 1 }
+    people.firstNotNullOfOrNull { p -> p.sites.firstOrNull { it.id == opened }?.let { it to (p.you == true) } }?.let { (site, yours) ->
+        SitePage(site, mode, machine, yours, allow, fleet) { opened = null }
         return
     }
     FullScreen(title = EgressSites.TITLE, onDismiss = onDismiss) {
@@ -82,31 +97,138 @@ internal fun SitesPage(
                 person.overflow?.takeIf { it > 0 }?.let { Hint(EgressSites.notKept(it)) }
             }
         }
+        // WHAT A PHONE ALLOWED HERE, each with Stop allowing where this
+        // person may ([EgressAllow.mayStop]): the one place a site allowed and
+        // not asked for since is still found. Only on the machine's list.
+        if (session == null && allow != null && fleet != null && EgressAllow.askable(mode, allow)) {
+            val rows = EgressAllow.rows(allow.allowed)
+            if (rows.isNotEmpty()) {
+                SectionHead(EgressAllow.ALLOWED_TITLE)
+                Column(Modifier.fillMaxWidth()) {
+                    rows.forEachIndexed { i, r ->
+                        if (i > 0) RowHairline()
+                        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Text(r.site, style = Design.Style.body, color = Design.Palette.ink.now)
+                            Hint(r.line)
+                            if (EgressAllow.mayStop(r, allow)) EgressAllowControl(fleet, machine, r.site, r.kind, r.scope, add = false)
+                        }
+                    }
+                }
+                allow.allowed?.people.orEmpty().mapNotNull { it.more }.sum().takeIf { it > 0 }?.let { Hint(EgressAllow.moreAllowed(it)) }
+            }
+        }
         Disclosure(EgressSites.HOW_MADE, EgressSites.HOW_MADE_SAYS)
     }
 }
 
 /**
  * One site: its status and the one reason, what was recorded of it, and,
- * for a site no list allows, how it is allowed today.
+ * for a site no list allows, Allow where the machine would take it, or how
+ * it is allowed on the machine where it would not.
  */
 @Composable
-private fun SitePage(site: EgressSeen.Site, mode: String?, onDismiss: () -> Unit) {
+private fun SitePage(
+    site: EgressSeen.Site,
+    mode: String?,
+    machine: String,
+    yours: Boolean,
+    allow: EgressAllow.Machine?,
+    fleet: Fleet?,
+    onDismiss: () -> Unit,
+) {
     val status = EgressSites.status(mode, site)
     FullScreen(title = EgressSites.siteTitle(site), onDismiss = onDismiss) {
         Fact(EgressSites.STATUS, EgressSites.statusWord(status), tone(status))
-        EgressSites.reason(mode, site)?.let { Hint(it) }
+        (EgressSites.reason(mode, site) ?: if (status == EgressSites.Status.ALLOWED) EgressAllow.reason(site, yours) else null)?.let { Hint(it) }
         Fact(EgressSites.FIRST_ASKED, site.first?.let { relative(it).toString() } ?: EgressSites.UNKNOWN)
         Fact(EgressSites.LAST_ASKED, site.last?.let { relative(it).toString() } ?: EgressSites.UNKNOWN)
         Fact(EgressSites.LET_THROUGH, site.n?.let(EgressSites::times) ?: EgressSites.UNKNOWN)
         Fact(EgressSites.BLOCKED_TIMES, site.refused?.let(EgressSites::times) ?: EgressSites.UNKNOWN)
         if (site.sessions.isNotEmpty()) Fact(EgressSites.SESSIONS, site.sessions.joinToString(", "))
-        if (EgressSites.unlisted(mode, site)) {
+        // ALLOW, WHERE THE MACHINE WOULD TAKE IT, for whom this person may
+        // ([EgressAllow.scopes]); STOP ALLOWING, for what a phone allowed that
+        // is theirs to take off ([EgressAllow.removable]).
+        val scopes = allow?.let { EgressAllow.scopes(mode, it, site, yours) }.orEmpty()
+        val stop = allow?.let { EgressAllow.removable(mode, it, site, yours) }
+        if (fleet != null && scopes.isNotEmpty()) {
+            SectionHead(EgressSites.ALLOWING)
+            for (scope in scopes) EgressAllowControl(fleet, machine, site.host, EgressAllow.kind(site), scope, add = true)
+            Hint(EgressAllow.SOON)
+        } else if (fleet != null && stop != null) {
+            EgressAllowControl(fleet, machine, site.host, EgressAllow.kind(site), stop, add = false)
+        } else if (EgressSites.unlisted(mode, site) && !(allow?.let { EgressAllow.askable(mode, it) } ?: false)) {
+            // A machine that cannot be asked: how it is allowed there.
+            val how = if (site.kind == "http") EgressSites.allowPlainOnMachine(site.host) else EgressSites.allowOnMachine(site.host)
             Disclosure(
                 EgressSites.ALLOWING,
-                if (site.kind == "http") EgressSites.allowPlainOnMachine(site.host) else EgressSites.allowOnMachine(site.host),
+                if (machine.isNotEmpty() && (allow?.speaks ?: 0) < EgressAllow.SINCE) "${EgressAllow.tooOld(machine)} $how" else how,
             )
         }
+    }
+}
+
+/**
+ * One Allow or Stop allowing: its button, the question before it is sent,
+ * and the machine's answer under it. It owns its busy flag, so a second
+ * press cannot send a second request while one is out ([EndRunnerControl]'s
+ * shape). What the machine says is shown as it said it (C-5). The same as
+ * iOS's EgressAllowControl.
+ */
+@Composable
+private fun EgressAllowControl(fleet: Fleet, machine: String, site: String, kind: String, scope: EgressAllow.Scope, add: Boolean) {
+    val launcher = rememberCoroutineScope()
+    val key = "$machine|$site|$kind|${scope.word}|$add"
+    var asking by remember(key) { mutableStateOf(false) }
+    var busy by remember(key) { mutableStateOf(false) }
+    var message by remember(key) { mutableStateOf("") }
+    var failed by remember(key) { mutableStateOf(false) }
+    var done by remember(key) { mutableStateOf(false) }
+    val label = if (add) {
+        if (scope == EgressAllow.Scope.ME) EgressAllow.FOR_ME else EgressAllow.forEveryone(machine)
+    } else {
+        if (scope == EgressAllow.Scope.ME) EgressAllow.STOP_MINE else EgressAllow.STOP_EVERYONE
+    }
+
+    fun send() {
+        launcher.launch {
+            busy = true
+            message = ""
+            val r = runCatching { fleet.egressAllow(machine, site, kind, scope.word, add) }
+            r.onSuccess {
+                failed = !it.ok
+                message = it.text.ifBlank { it.title }
+                if (it.ok) done = true
+            }.onFailure {
+                failed = true
+                message = it.message ?: ReasonWords.REFUSED
+            }
+            busy = false
+        }
+    }
+
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(if (add) EgressAllow.askTitle(site) else EgressAllow.stopTitle(site)) },
+            text = {
+                Text(
+                    if (!add) EgressAllow.stopSays(site, machine)
+                    else if (scope == EgressAllow.Scope.ME) EgressAllow.askMe(site, machine, plain = kind == "http")
+                    else EgressAllow.askEveryone(site, machine, plain = kind == "http"),
+                )
+            },
+            confirmButton = {
+                QuietButton(if (add) EgressAllow.ALLOW else EgressAllow.STOP, onClick = { asking = false; send() }, destructive = !add)
+            },
+            dismissButton = { QuietButton("Cancel", onClick = { asking = false }) },
+        )
+    }
+    if (!done) {
+        QuietButton(if (busy) EgressAllow.asking(machine) else label, onClick = { asking = true }, enabled = !busy, destructive = !add)
+    }
+    // THE ANSWER ARRIVES AS A CHANGE, a crossfade, which Reduce Motion keeps.
+    AnimatedVisibility(visible = message.isNotBlank(), enter = fadeIn(Design.Motion.change()), exit = fadeOut(Design.Motion.change())) {
+        Hint(message, if (failed) Design.Palette.bad.now else Design.Palette.ink.now)
     }
 }
 

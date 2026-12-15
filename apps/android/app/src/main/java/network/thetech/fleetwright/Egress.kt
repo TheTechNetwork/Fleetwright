@@ -523,3 +523,215 @@ object EgressSites {
         return if (mode == "observe") sessionWouldBlock(n, b) else sessionBlocked(n, b)
     }
 }
+
+/**
+ * What a phone allowed on a machine (protocol 31, docs/egress.md "Allowing a
+ * site from the phone", [EgressAllow]): the sites allowed for everybody's
+ * sessions here and, as this person may see them, their own or everybody's.
+ * iOS keeps the same in Fleet.HostHealth.EgressAllowed.
+ *
+ * NULL IS UNKNOWN (C-5), and a machine that has not said is one this phone
+ * offers no Allow on. Read leniently: an entry that is not a name or a
+ * person is dropped, and [machine] null is a list the fleet does not show
+ * this person, never an empty one.
+ */
+data class EgressAllowed(
+    val machine: Lists? = null,
+    val people: List<Person> = emptyList(),
+) {
+    /** Sites over HTTPS (a tunnel to port 443) and over plain HTTP. */
+    data class Lists(val https: List<String> = emptyList(), val http: List<String> = emptyList()) {
+        /** The list for a site's kind as the record says it (`connect` or `http`). */
+        fun list(kind: String): List<String> = if (kind == "http") http else https
+    }
+
+    data class Person(
+        /** `person.<tag>`, as in egressSeen. */
+        val owner: String? = null,
+        /** For whoever administers the machine: the address the fleet has for [owner]. */
+        val who: String? = null,
+        /** Whether this is the asker's own. */
+        val you: Boolean? = null,
+        val https: List<String> = emptyList(),
+        val http: List<String> = emptyList(),
+        /** Allowed for them and not sent. */
+        val more: Int? = null,
+    ) {
+        fun list(kind: String): List<String> = if (kind == "http") http else https
+    }
+
+    /** This person's own entry, when the fleet sent it. */
+    val yours: Person? get() = people.firstOrNull { it.you == true }
+
+    companion object {
+        private fun JSONObject.str(k: String): String? = if (has(k) && !isNull(k)) opt(k) as? String else null
+        private fun JSONObject.int(k: String): Int? = if (has(k) && !isNull(k)) (opt(k) as? Number)?.toInt() else null
+        private fun JSONObject.bool(k: String): Boolean? = if (has(k) && !isNull(k)) opt(k) as? Boolean else null
+        private fun JSONObject.names(k: String): List<String> =
+            optJSONArray(k)?.let { arr -> (0 until arr.length()).mapNotNull { i -> arr.opt(i) as? String } } ?: emptyList()
+
+        fun parse(o: JSONObject): EgressAllowed = EgressAllowed(
+            machine = o.optJSONObject("machine")?.let { Lists(https = it.names("https"), http = it.names("http")) },
+            people = o.optJSONArray("people")?.let { arr ->
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optJSONObject(i)?.let { p ->
+                        Person(owner = p.str("owner"), who = p.str("who"), you = p.bool("you"), https = p.names("https"), http = p.names("http"), more = p.int("more"))
+                    }
+                }
+            } ?: emptyList(),
+        )
+    }
+}
+
+/**
+ * Allowing a site from the phone (protocol 31): the words, and where Allow
+ * and Stop allowing are drawn. EgressSites.kt draws them. iOS's EgressAllow
+ * in Egress.swift says the same, word for word (test/egress-in-apps.test.js).
+ *
+ * DRAWN ONLY WHERE THE MACHINE WOULD TAKE IT (C-2): it speaks 31 and has
+ * said what is allowed, its sessions go through a proxy, the site is a name
+ * its list does not hold, asked for on the port its kind uses, and the
+ * person may: for their own sessions where the site is in their own entry,
+ * for everybody where they run the machine and, on one that pins its
+ * admins, are one of them ([Fleet.FleetHost.boxWideAllowed]). Never from a
+ * notification: the person opens the site's page and decides there.
+ */
+object EgressAllow {
+    /** The first protocol whose machines take `egressallow`. */
+    const val SINCE = 31
+
+    /** What a page needs to know of the machine to offer anything. */
+    data class Machine(
+        /** What the machine says it speaks. */
+        val speaks: Int? = null,
+        /** What it says is allowed from a phone, null where it has not said. */
+        val allowed: EgressAllowed? = null,
+        /** Whether this person runs it, and it takes box-wide changes from them where it pins its admins. */
+        val runs: Boolean = false,
+    )
+
+    /** For whom a site is allowed: the person's own sessions here, or everybody's. */
+    enum class Scope(val word: String) { ME("me"), MACHINE("machine") }
+
+    /** What the fleet's list says of a machine, for a session's sheet: null for one with no report. */
+    fun machine(host: Fleet.FleetHost?): Machine? =
+        host?.let { Machine(speaks = it.protocol, allowed = it.egressAllowed, runs = it.administers != false && it.boxWideAllowed) }
+
+    // The words (the same on iOS)
+
+    /** A2, A3: the two buttons. */
+    const val FOR_ME = "Allow for my sessions"
+    fun forEveryone(machine: String) = "Allow for everyone on $machine"
+    /** A4: under them. */
+    const val SOON = "Sessions already running reach it within a few seconds of allowing it."
+    /** A5 to A8: the question before it is sent, which says what is opened. */
+    fun askTitle(site: String) = "Allow $site?"
+    fun askMe(site: String, machine: String, plain: Boolean) =
+        if (plain) "Your sessions on $machine, the ones running now included, will reach $site over plain HTTP, which anybody on the way can read and change."
+        else "Your sessions on $machine, the ones running now included, will reach $site. Whatever they send it leaves the machine."
+    fun askEveryone(site: String, machine: String, plain: Boolean) =
+        if (plain) "Every person’s sessions on $machine, the ones running now included, will reach $site over plain HTTP, which anybody on the way can read and change."
+        else "Every person’s sessions on $machine, the ones running now included, will reach $site. Whatever they send it leaves the machine."
+    const val ALLOW = "Allow"
+    /** A9 to A13: taking it off again. */
+    const val STOP_MINE = "Stop allowing for my sessions"
+    const val STOP_EVERYONE = "Stop allowing for everyone"
+    fun stopTitle(site: String) = "Stop allowing $site?"
+    fun stopSays(site: String, machine: String) = "Sessions on $machine will be refused $site again, and a connection to it that is open now is closed."
+    const val STOP = "Stop allowing"
+    /** A14: while the machine is asked. */
+    fun asking(machine: String) = "Asking $machine…"
+    /** A15 to A17: the reason a site is allowed, for the two a phone made. */
+    const val BECAUSE_MACHINE = "Allowed from a phone for everyone on this machine."
+    const val BECAUSE_YOURS = "Allowed from a phone for your sessions here."
+    const val BECAUSE_THEIRS = "Allowed from a phone for this person’s sessions here."
+    /** A18: a machine too old to be asked, before how to allow it there. */
+    fun tooOld(machine: String) = "$machine runs a release from before a site could be allowed from a phone."
+    /** A19 to A21: the list of what a phone allowed, on the Sites page. */
+    const val ALLOWED_TITLE = "Allowed from a phone"
+    const val FOR_EVERYONE_ROW = "For everyone"
+    const val FOR_YOU_ROW = "For your sessions"
+    fun forThemRow(who: String) = "For $who’s sessions"
+    const val FOR_SOMEONE_ROW = "For someone else’s sessions"
+    fun moreAllowed(n: Int) = if (n == 1) "1 more is allowed and not shown here." else "$n more are allowed and not shown here."
+    const val PLAIN_SUFFIX = " · plain HTTP"
+
+    // Choosing
+
+    private val NAME = Regex("^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$")
+
+    /** A name a list may hold: lowercase, with a dot and a top level of letters, never an address. */
+    fun isName(host: String): Boolean = NAME.matches(host)
+
+    /** `https` or `http`, as `egressallow` says it, for a site as the record says it. */
+    fun kind(site: EgressSeen.Site): String = if (site.kind == "http") "http" else "https"
+
+    /** Whether this machine can be asked at all: it speaks 31, has said what is allowed, and its sessions go through a proxy. */
+    fun askable(mode: String?, machine: Machine): Boolean =
+        (machine.speaks ?: 0) >= SINCE && machine.allowed != null && EgressSites.offered(mode)
+
+    /**
+     * For whom this person may allow this site on this machine, in the order
+     * the buttons are drawn; empty draws none. [yours] is whether the site is
+     * in this person's own entry.
+     */
+    fun scopes(mode: String?, machine: Machine, site: EgressSeen.Site, yours: Boolean): List<Scope> {
+        val allowed = machine.allowed
+        if (!askable(mode, machine) || allowed == null || !isName(site.host) || !EgressSites.unlisted(mode, site)) return emptyList()
+        val out = mutableListOf<Scope>()
+        if (yours && allowed.yours?.list(site.kind)?.contains(site.host) != true) out += Scope.ME
+        // For everybody only where the machine's own list is shown to this person.
+        val list = allowed.machine?.list(site.kind)
+        if (machine.runs && list != null && site.host !in list) out += Scope.MACHINE
+        return out
+    }
+
+    /** What this person may stop allowing for this site, by why it is allowed now. */
+    fun removable(mode: String?, machine: Machine, site: EgressSeen.Site, yours: Boolean): Scope? {
+        if (!askable(mode, machine) || !isName(site.host)) return null
+        return when (site.allowedBy) {
+            "me" -> if (yours) Scope.ME else null
+            "machine" -> if (machine.runs) Scope.MACHINE else null
+            else -> null
+        }
+    }
+
+    /** The reason a site a phone allowed is allowed, or null for any other. */
+    fun reason(site: EgressSeen.Site, yours: Boolean): String? = when (site.allowedBy) {
+        "machine" -> BECAUSE_MACHINE
+        "me" -> if (yours) BECAUSE_YOURS else BECAUSE_THEIRS
+        else -> null
+    }
+
+    /** One row of the list of what a phone allowed. */
+    data class Row(val site: String, val kind: String, val scope: Scope, val who: String?, val yours: Boolean) {
+        val id: String get() = "${scope.word}|${who.orEmpty()}|$kind|$site"
+        val line: String
+            get() {
+                val whose = when (scope) {
+                    Scope.MACHINE -> EgressAllow.FOR_EVERYONE_ROW
+                    Scope.ME -> if (yours) EgressAllow.FOR_YOU_ROW else who?.let { EgressAllow.forThemRow(it) } ?: EgressAllow.FOR_SOMEONE_ROW
+                }
+                return if (kind == "http") whose + EgressAllow.PLAIN_SUFFIX else whose
+            }
+    }
+
+    /** Everything a phone allowed that this person is shown: everybody's first, then their own, then others'. */
+    fun rows(allowed: EgressAllowed?): List<Row> {
+        if (allowed == null) return emptyList()
+        val out = mutableListOf<Row>()
+        allowed.machine?.let { m ->
+            out += m.https.map { Row(it, "https", Scope.MACHINE, null, false) }
+            out += m.http.map { Row(it, "http", Scope.MACHINE, null, false) }
+        }
+        for (p in allowed.people.sortedBy { if (it.you == true) 0 else 1 }) {
+            val yours = p.you == true
+            out += p.https.map { Row(it, "https", Scope.ME, p.who, yours) }
+            out += p.http.map { Row(it, "http", Scope.ME, p.who, yours) }
+        }
+        return out
+    }
+
+    /** Whether this person may stop allowing a row: their own, or everybody's where they run the machine. */
+    fun mayStop(row: Row, machine: Machine): Boolean = if (row.scope == Scope.MACHINE) machine.runs else row.yours
+}
