@@ -82,7 +82,11 @@ final class FakeCoordinator {
         }
     }
 
+    /// What it was asked, in order, for a failure to say.
+    private(set) var asked: [String] = []
+
     private func answer(_ connection: NWConnection, _ request: Request) {
+        asked.append(request.path)
         let body: Any
         switch request.path {
         case "/api/hosts": body = Self.hosts

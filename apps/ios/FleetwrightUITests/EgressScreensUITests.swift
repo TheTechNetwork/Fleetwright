@@ -118,7 +118,7 @@ final class EgressScreensUITests: XCTestCase {
         let app = launch(largest: false)
         app.buttons["Machines"].firstMatch.tap()
         let machine = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", F.machine)).firstMatch
-        XCTAssertTrue(machine.waitForExistence(timeout: 20), "the machine never arrived from the fleet")
+        XCTAssertTrue(machine.waitForExistence(timeout: 20), "the machine never arrived from the fleet. \(what(app))")
         machine.tap()
         let sites = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Sites reached")).firstMatch
         reach(sites, in: app)
@@ -166,7 +166,7 @@ final class EgressScreensUITests: XCTestCase {
     /// The session's page, and its Sites reached line.
     private func openSessionsSites(_ app: XCUIApplication) {
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", F.title)).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 20), "the session never arrived from the fleet")
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "the session never arrived from the fleet. \(what(app))")
         reach(row, in: app)
         row.tap()
         XCTAssertTrue(app.navigationBars[F.title].waitForExistence(timeout: 10))
@@ -174,6 +174,13 @@ final class EgressScreensUITests: XCTestCase {
         reach(line, in: app)
         line.tap()
         XCTAssertTrue(app.navigationBars["Sites reached"].waitForExistence(timeout: 10))
+    }
+
+    /// What the fleet was asked and what the screen holds, for a failure.
+    private func what(_ app: XCUIApplication) -> String {
+        let asked = Self.fleet?.asked ?? []
+        let tree = app.debugDescription
+        return "The fleet at \(Self.fleet?.url ?? "?") was asked \(asked.count) times: \(asked.prefix(20)). On screen: \(tree.prefix(3000))"
     }
 
     private func siteRow(_ app: XCUIApplication, _ site: String) -> XCUIElement {
