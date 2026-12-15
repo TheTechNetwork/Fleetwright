@@ -6,7 +6,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 const SH = readFileSync(new URL('../scripts/ios-screenshots.sh', import.meta.url), 'utf8');
 const SWIFT = readFileSync(new URL('../apps/ios/Fleetwright/Screenshots.swift', import.meta.url), 'utf8');
@@ -113,12 +116,114 @@ test('the devices run one at a time, each with its own log, under a job timeout'
   assert.match(shots, /timeout-minutes: 30/);
 });
 
+// ── the script, run against a stand-in for Xcode ─────────────────────────────
+//
+// THE RUNNER IMAGE AS 0.4.16 AND 0.4.17 FOUND IT. GitHub's xcode-27 image
+// (its readme, and the destinations xcodebuild printed in run 49436615775):
+// iOS 27.0 and 27.2 runtimes with every phone and iPad, and beside them
+// runtimes that run the iPhone Duo and nothing else, listed last. The script
+// took the last iOS runtime, simctl refused every device on it, and the step
+// went green with an empty directory, which the upload step then failed on.
+const IPHONE = (n) => `com.apple.CoreSimulator.SimDeviceType.${n.replace(/[ ()]+/g, '-').replace(/-$/, '')}`;
+const DEVICES = {
+  'iPhone 17': [1206, 2622],
+  'iPhone 18 Pro': [1206, 2622],
+  'iPhone 18 Pro Max': [1320, 2868],
+  'iPhone Duo': [1600, 2400],
+  'iPad Pro 13-inch (M5)': [2064, 2752],
+};
+const ALL = Object.keys(DEVICES).filter((d) => d !== 'iPhone Duo');
+const runtime = (version, names, suffix = '') => ({
+  identifier: `com.apple.CoreSimulator.SimRuntime.iOS-${version.replace('.', '-')}${suffix}`,
+  name: `iOS ${version}`, version, isAvailable: true,
+  supportedDeviceTypes: names.map((n) => ({ name: n, identifier: IPHONE(n) })),
+});
+const XCODE_27 = [
+  runtime('27.0', ALL), runtime('27.2', ALL),
+  runtime('27.1', ['iPhone Duo'], '-duo'), runtime('27.2', ['iPhone Duo'], '-duo'),
+];
+
+// xcrun simctl as far as the script asks it, refusing a device its runtime
+// does not list as the real one does; xcodebuild leaves an app where the
+// script looks; sleep is the shutter's wait, which a stand-in need not spend.
+const XCRUN = `#!/usr/bin/env node
+const fs = require('node:fs');
+const sim = JSON.parse(fs.readFileSync(process.env.FAKE_SIM, 'utf8'));
+const [, cmd, ...a] = process.argv.slice(2);
+if (cmd === 'list' && a[0] === 'runtimes') console.log(JSON.stringify({ runtimes: sim.runtimes }));
+else if (cmd === 'list' && a[0] === 'devicetypes') console.log(JSON.stringify({ devicetypes: sim.devicetypes }));
+else if (cmd === 'create') {
+  const rt = sim.runtimes.find((r) => r.identifier === a[2]);
+  if (!rt || !rt.supportedDeviceTypes.some((t) => t.identifier === a[1])) {
+    console.error('An error was encountered processing the command (code=403): Incompatible device');
+    process.exit(1);
+  }
+  console.log(a[1]);
+} else if (cmd === 'io') {
+  const [w, h] = sim.devicetypes.find((d) => d.identifier === a[0]).size;
+  const png = Buffer.alloc(24);
+  png.writeUInt32BE(w, 16);
+  png.writeUInt32BE(h, 20);
+  fs.writeFileSync(a[2], png);
+}
+`;
+const XCODEBUILD = `#!/bin/sh
+while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && mkdir -p "$2/Build/Products/Debug-iphonesimulator/Fleetwright.app"; shift; done
+`;
+
+/** Run the script on a machine with these runtimes and device types. @param {object[]} runtimes */
+function shoot(runtimes, devices = Object.keys(DEVICES)) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ios-shots-'));
+  try {
+    const bin = path.join(dir, 'bin');
+    mkdirSync(bin);
+    for (const [name, body] of [['xcrun', XCRUN], ['xcodebuild', XCODEBUILD], ['sleep', '#!/bin/sh\n']]) {
+      writeFileSync(path.join(bin, name), body);
+      chmodSync(path.join(bin, name), 0o755);
+    }
+    const devicetypes = devices.map((n) => ({ name: n, identifier: IPHONE(n), size: DEVICES[n] }));
+    writeFileSync(path.join(dir, 'sim.json'), JSON.stringify({ runtimes, devicetypes }));
+    const out = path.join(dir, 'shots');
+    const r = spawnSync('bash', [new URL('../scripts/ios-screenshots.sh', import.meta.url).pathname], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}:${path.dirname(process.execPath)}:${process.env.PATH}`, FAKE_SIM: path.join(dir, 'sim.json'), SCREENSHOTS_DIR: out },
+    });
+    const taken = readdirSync(out, { recursive: true }).filter((f) => String(f).endsWith('.png')).map(String).sort();
+    return { status: r.status, log: r.stdout + r.stderr, taken };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const EVERY = ['APP_IPAD_PRO_3GEN_129', 'APP_IPHONE_61', 'APP_IPHONE_67']
+  .flatMap((t) => ['01-sessions', '02-machines', '03-you'].map((s) => path.join(t, `${s}.png`)));
+
+test('on the xcode-27 image every display type is taken, each on a runtime that runs its device', () => {
+  const { status, log, taken } = shoot(XCODE_27);
+  assert.equal(status, 0, log);
+  assert.deepEqual(taken, EVERY, log);
+  // The Pro Max on the 27.2 that has it, not on the Duo's 27.2 listed after.
+  assert.match(log, /APP_IPHONE_67 on \S+iPhone-18-Pro-Max, com\.apple\.CoreSimulator\.SimRuntime\.iOS-27-2\b(?!-duo)/);
+});
+
 test('a device the machine does not have is skipped, not fatal', () => {
   // Runner images change. A missing simulator must not stop the other sizes,
-  // because half the screenshots is better than none and the message says
-  // which half.
-  assert.match(SH, /::warning::no simulator for/);
-  assert.match(SH, /return 0/);
+  // because two of three is better than none and the warning says which.
+  const { status, log, taken } = shoot(XCODE_27, ['iPhone 18 Pro', 'iPhone 18 Pro Max', 'iPhone Duo']);
+  assert.equal(status, 0, log);
+  assert.equal(taken.length, 6, log);
+  assert.match(log, /::warning::no simulator for '\^iPad Pro 13-inch' .*skipping APP_IPAD_PRO_3GEN_129/);
+});
+
+test('no screenshots at all fails the run and names what was expected', () => {
+  // C-5. Every device skipped used to end in "Done" and exit 0 over an empty
+  // directory; the store then got nothing and the release's red cross was the
+  // upload step's, which could not say why.
+  const { status, log, taken } = shoot(XCODE_27.filter((r) => r.identifier.endsWith('-duo')));
+  assert.deepEqual(taken, []);
+  assert.notEqual(status, 0, 'no pictures, and the script still succeeded');
+  assert.match(log, /::error::no screenshots were taken\. Expected 3 for each of APP_IPHONE_67, APP_IPHONE_61, APP_IPAD_PRO_3GEN_129 in /);
+  assert.doesNotMatch(log, /Done/);
 });
 
 test('nothing here uploads — that is a separate decision on a full release', () => {

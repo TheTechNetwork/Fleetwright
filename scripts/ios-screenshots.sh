@@ -84,13 +84,17 @@ xcodebuild build \
 APP="$DERIVED/Build/Products/Debug-iphonesimulator/$APP_NAME.app"
 [ -d "$APP" ] || { echo "no app at $APP"; exit 1; }
 
-# THE RUNTIME, once: the newest iOS the runner has.
-RUNTIME="$(xcrun simctl list runtimes --json | python3 -c "
-import json,sys
-rs=[r for r in json.load(sys.stdin)['runtimes'] if r.get('isAvailable') and 'iOS' in r['name']]
-print(rs[-1]['identifier'] if rs else '')
-")"
-[ -n "$RUNTIME" ] || { echo "no iOS runtime available"; exit 1; }
+# THE RUNTIMES, asked once and matched to each device in shoot(). NOT "the
+# newest iOS the runner has", which is what this was: GitHub's xcode-27 image
+# carries a runtime that runs the iPhone Duo and nothing else (its readme
+# lists iOS 27.1 with the Duo alone, and a second iOS 27.2 with the Duo alone
+# beside the one with every other phone), and the last iOS runtime in simctl's
+# list was one of those. `simctl create` then refused the Pro Max, the Pro and
+# the iPad on it, each was skipped as "no simulator", and 0.4.16 and 0.4.17
+# went green out of this script with no pictures at all. A runtime says which
+# device types it runs; the runtime for a device is the newest that names it.
+RUNTIMES="$DERIVED/runtimes.json"
+xcrun simctl list runtimes --json >"$RUNTIMES"
 
 # WHAT EACH SLOT ACCEPTS, in pixels, portrait. App Store Connect refuses a
 # picture of the wrong size at submission — "1 or more screenshots don't meet
@@ -118,35 +122,51 @@ print(f'{w}x{hh}')
 # one), and a non-zero exit when its pictures are not the size its slot
 # takes. Returns 0 with no pictures when the runner has no such device.
 shoot() {
-  local TYPE="$1" PATTERN="$2" DEVICE UDID shot NAME TAB got ok
+  local TYPE="$1" PATTERN="$2" PAIR DEVICE RUNTIME UDID shot NAME TAB got ok
   # THE NEWEST MATCH BY MODEL NUMBER, not by position. simctl's list is not
   # in age order: the first version of this took the LAST match and got an
   # iPhone 11 Pro on a runner that also had the 17s, which is how 0.4.13's
   # phone screenshots came out the size of a 2019 screen. The number in the
   # name is the generation; the highest wins, and a tie goes to the later
   # name (M5 over M4).
-  DEVICE="$(xcrun simctl list devicetypes --json | python3 -c "
+  #
+  # ONLY A DEVICE A RUNTIME HERE RUNS, on the newest runtime that lists it in
+  # its supportedDeviceTypes; see RUNTIMES above for what picking the runtime
+  # first and the device second cost two releases.
+  PAIR="$(xcrun simctl list devicetypes --json | python3 -c "
 import json,re,sys
 pat=re.compile(sys.argv[1])
-ds=[d for d in json.load(sys.stdin)['devicetypes'] if pat.search(d['name'])]
+rts=[r for r in json.load(open(sys.argv[2]))['runtimes'] if r.get('isAvailable') and 'iOS' in r['name']]
+def ver(r): return tuple(int(x) for x in re.findall(r'\d+', r.get('version', '')))
+def runtime(d):
+    ok=[r for r in rts if any(t.get('identifier') == d['identifier'] for t in r.get('supportedDeviceTypes', []))]
+    return max(ok, key=ver)['identifier'] if ok else ''
+ds=[d for d in json.load(sys.stdin)['devicetypes'] if pat.search(d['name']) and runtime(d)]
 def gen(d):
     m=re.search(r'\d+', d['name']); return (int(m.group()) if m else 0, d['name'])
 ds.sort(key=gen)
-print(ds[-1]['identifier'] if ds else '')
-" "$PATTERN")"
-  if [ -z "$DEVICE" ]; then
-    echo "::warning::no simulator for '$PATTERN' — skipping $TYPE"
+print(ds[-1]['identifier'] + ' ' + runtime(ds[-1]) if ds else '')
+" "$PATTERN" "$RUNTIMES")"
+  if [ -z "$PAIR" ]; then
+    echo "::warning::no simulator for '$PATTERN' that an iOS runtime on this machine runs — skipping $TYPE"
     return 0
   fi
+  DEVICE="${PAIR% *}"
+  RUNTIME="${PAIR#* }"
 
   # A SIMULATOR OF OUR OWN, deleted afterwards. Reusing whatever is on the
   # machine makes the screenshots depend on somebody else's device list, and
   # on whatever state that device was left in.
-  if ! UDID="$(xcrun simctl create "fleetwright-shots-$TYPE" "$DEVICE" "$RUNTIME" 2>/dev/null)"; then
-    echo "::warning::no simulator for '$DEVICE' on this runtime — skipping $TYPE"
-    return 0
+  #
+  # A REFUSAL HERE IS A FAILURE, said in simctl's own words. The runtime was
+  # chosen because it names this device, so there is nothing left to skip to;
+  # this used to send simctl's reason to /dev/null and call it a missing
+  # simulator, which is how two releases' refusals read as warnings.
+  if ! UDID="$(xcrun simctl create "fleetwright-shots-$TYPE" "$DEVICE" "$RUNTIME")"; then
+    echo "::error::simctl would not create $DEVICE on $RUNTIME, which lists it — no $TYPE pictures"
+    return 1
   fi
-  say "$TYPE on $DEVICE"
+  say "$TYPE on $DEVICE, $RUNTIME"
   xcrun simctl boot "$UDID"
   xcrun simctl bootstatus "$UDID" -b >/dev/null
   # THE STATUS BAR IS PART OF THE PICTURE. Apple's own screenshots show full
@@ -195,9 +215,22 @@ for entry in "${DEVICES[@]}"; do
   shoot "$TYPE" "${entry#*:}" >"$OUT/.log-$TYPE" 2>&1 || failed=1
   cat "$OUT/.log-$TYPE"; rm -f "$OUT/.log-$TYPE"
 done
-[ "$failed" = 0 ] || { echo "a display type came out the wrong size; see above"; exit 1; }
+# NO PICTURES IS NEVER DONE. A display type the machine has no simulator for
+# is skipped, because two sizes are better than none; but when every one is
+# skipped there is nothing for the store, and this said "Done" and exited 0
+# over an empty directory on 0.4.16 and 0.4.17, which the upload step then
+# reported as somebody else's problem. The count is of files on disk, not of
+# what the loop believes it did.
+taken="$(find "$OUT" -name '*.png' | wc -l | tr -d ' ')"
+if [ "$taken" = 0 ]; then
+  types=""
+  for entry in "${DEVICES[@]}"; do types="${types:+$types, }${entry%%:*}"; done
+  echo "::error::no screenshots were taken. Expected ${#SHOTS[@]} for each of $types in $OUT; every display type was skipped or failed above."
+  exit 1
+fi
+[ "$failed" = 0 ] || { echo "a display type failed; see above"; exit 1; }
 
-say "Done"
+say "Done: $taken screenshots"
 echo "  $OUT"
 echo "  On a full release the iOS workflow takes these on a macOS runner and"
 echo "  attaches them before submitting; committed ones under apps/ios/store/"

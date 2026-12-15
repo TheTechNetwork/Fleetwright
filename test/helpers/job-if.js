@@ -15,7 +15,8 @@ import assert from 'node:assert/strict';
 /**
  * @param {any} job  the job, as js-yaml read it from the workflow
  * @param {object} run
- * @param {Record<string, string>} run.github  e.g. { event_name: 'push', ref: 'refs/heads/main' }
+ * @param {Record<string, any>} run.github  e.g. { event_name: 'push', ref: 'refs/heads/main' }, or
+ *   { event_name: 'release', event: { release: { prerelease: false } } }
  * @param {Record<string, { result?: string, outputs?: Record<string, string> }>} [run.needs]
  *   each need's result (default success) and outputs (default none)
  * @param {boolean} [run.cancelled]
@@ -29,12 +30,14 @@ export function jobRuns(job, { github, needs = {}, cancelled = false }) {
   let expr = String(job.if ?? 'success()').trim().replace(/^\$\{\{([\s\S]*)\}\}$/, '$1');
   const idents = expr.replace(/'[^']*'/g, '').match(/needs\.[\w-]+\.[\w.]+|[A-Za-z_][\w.]*/g) || [];
   for (const name of idents) {
-    assert.match(name, /^(github\.(event_name|ref)|needs\.[\w-]+\.(result|outputs\.\w+)|cancelled|success|always|failure)$/,
+    assert.match(name, /^(github\.(event_name|ref|event\.release\.prerelease)|needs\.[\w-]+\.(result|outputs\.\w+)|cancelled|success|always|failure)$/,
       `the if: names ${name}, which this evaluator does not know — extend it rather than guess`);
   }
   if (!/\b(success|always|failure|cancelled)\(\)/.test(expr)) expr = `success() && (${expr})`;
   const js = expr
     .replace(/needs\.([\w-]+)\./g, (_, n) => `needs[${JSON.stringify(n)}].`)
+    // A property the event does not carry is null to GitHub, not an error.
+    .replace(/\bgithub\.event\./g, 'github.event?.').replace(/\.release\./g, '.release?.')
     .replace(/([!=])=/g, '$1==');
   return new Function('github', 'needs', 'success', 'always', 'failure', 'cancelled', `return (${js});`)(
     github, ctx, success, () => true, () => !success() && !cancelled, () => cancelled,
