@@ -19,6 +19,18 @@ them, and in the first 4,000 of Next.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **A machine's sessions no longer reach its own network unless whoever
+  runs it says so.** Behind the egress limit, a site whose name leads to the
+  machine's LAN, its Tailscale or carrier-grade NAT addresses, or IPv6 local
+  addresses is now refused, even a site allowed by name: a session could ask
+  its person to allow a name that pointed at their router. **This can break
+  a box that reached a registry or a service on its LAN through a listed
+  name.** The refusal says "on this machine's own network", and so do the
+  notification and the site's row under *Sites reached*, rather than the
+  list; the hub's log says it once. To let sessions reach it again, whoever
+  runs the machine turns on *Sessions may reach this network* on its page in
+  the app, which asks first and is signed on their phone. Needs the machine,
+  the fleet and the app at protocol 33; a machine before it changes nothing.
 - **A machine that stays, made from the phone on your own hypervisor.** A
   Proxmox VE cluster's or Xen Orchestra pool's page now has *Lasting
   machines*: *Make a lasting machine* makes a VM with nested virtualization
