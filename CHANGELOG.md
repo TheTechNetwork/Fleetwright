@@ -36,6 +36,15 @@ when that version is cut.
   the command to start it, then "fleetwright-sidecar running". On the run that
   starts the services it says nothing there; a run that starts nothing still
   names the command.
+- **A Mac whose only node is its own account's is offered Node from
+  nodejs.org, for root to run.** The line installed Homebrew's node as the
+  administrator, then warned that root was running a node that account could
+  replace, and the root half of every update from the app refused to run. Run
+  from a Terminal, it now asks "Install Node 26.15.0 from nodejs.org for root
+  to run?", and on yes installs Node's own package after checking its SHA-256
+  against this release and its Developer ID signature. A Mac installed with
+  the warning heals by running the line again with `-s -- --repair` after
+  `/bin/sh`, which the warning now says.
 - **An answer button answers only a notification your phone can check as your
   fleet's.** Anything holding our push credentials, the push relay first among
   them, could send a phone a notification with answer buttons on it, and a

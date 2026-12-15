@@ -581,15 +581,33 @@ has run it yet.
   way belongs to the administrator who ran the line, which decides the node
   step below.
 - **Claude Code**, installed for the account the box will run as, as on Linux.
-- **A node from [nodejs.org](https://nodejs.org), when Homebrew belongs to the
-  box's account.** The installer runs node as root, and it will not run, as
-  root, a node the box's account could replace. Homebrew's node belongs to
-  whoever installed Homebrew. On an Apple silicon Mac the installer from
-  nodejs.org puts a node at `/usr/local/bin/node` that only root can change,
-  and root uses that one. Without it the first install finishes with a
-  warning, and the root half of every update from the app stops and says why.
+- **A node root can run, when Homebrew belongs to the box's account.** The
+  installer runs node as root, and it will not run, as root, a node the box's
+  account could replace. Homebrew's node belongs to whoever installed
+  Homebrew, which on a Mac the line set up is usually the box's account. So
+  the line, run from a Terminal, asks "Install Node <version> from nodejs.org
+  for root to run?" and on yes fetches Node's own macOS package at the version
+  this release names, checks its SHA-256 against the one this release carries
+  (the package's line in nodejs.org's `SHASUMS256.txt`), checks with `pkgutil`
+  that it is signed through Apple's Developer ID chain by "Developer ID
+  Installer: Node.js Foundation (HX7739G8FX)", installs it with Apple's
+  `installer`, and checks that `/usr/local/bin/node` is then a node 24 or newer
+  that only root can change. Root uses that one from then on. A no, or a
+  package that fails a check, installs nothing and the install goes on with
+  the warning below. Installing the package from
+  [nodejs.org](https://nodejs.org) yourself before the line does the same.
   With Homebrew installed by a different administrator account, its node is
-  fine and this step is not needed.
+  fine and none of this is asked.
+
+  With nobody to ask (no terminal, `FLEETWRIGHT_ASK_NONE=1`, `--check`) it is
+  not offered. The install finishes with a warning that root runs the
+  account's node, and the root half of every update from the app stops and
+  says why. Both name the line that heals it: the install line again, from an
+  administrator's Terminal, with `-s -- --repair` after `/bin/sh`, answered yes:
+
+  ```sh
+  curl -fsSL https://your-coordinator/install | sudo /bin/sh -s -- --repair
+  ```
 
 The installer checks the first two before it changes anything. Without the
 Command Line Tools it stops and prints the line that installs them. Without
@@ -607,7 +625,9 @@ change. The installer does not put the update helper there, since the account
 could replace what root runs, and says so at the end. Each update then needs
 the install line run again on the Mac, with `-s -- --repair` after `/bin/sh`,
 and each of those runs warns that root is running a node the account can
-replace. Homebrew installed by another administrator avoids both.
+replace. Node's package is not offered there, because the node it puts in
+`/usr/local/bin` would be the account's to replace too. Homebrew installed by
+another administrator avoids both.
 
 ### A box with only root
 
