@@ -247,8 +247,10 @@ test('where the limit holds, every line is ok in order, and a network from befor
   const allowed = Object.values(p.state().allowed ?? {});
   assert.equal(allowed.length, 2, 'both proxies were started with a list');
   for (const list of allowed) {
-    assert.ok(list.split('\n').includes('api.anthropic.com'), list);
-    assert.ok(!list.includes('example'), list);
+    // Exact hosts, a line each, never a substring of the file.
+    const hosts = new Set(list.split('\n').filter(Boolean));
+    assert.equal(hosts.has('api.anthropic.com'), true, list);
+    assert.equal(hosts.has('example.com'), false, list);
   }
   touchedNobody(p);
 });

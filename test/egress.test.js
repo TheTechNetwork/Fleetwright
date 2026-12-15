@@ -35,6 +35,8 @@ import { buildCommand } from '../src/core/claude.js';
  * the lists here hold hostnames and the question is which ones are present.
  * @param {string[]|undefined} list @param {string} name */
 const listed = (list, name) => Array.isArray(list) && list.some((x) => x === name);
+/** The hosts a list file holds, a line each, to be asked by exact name and never by substring. @param {string} text */
+const hostsIn = (text) => new Set(text.split('\n').filter(Boolean));
 
 test('the four hosts the CLI cannot work without are on every list, and cannot be removed', () => {
   const { hosts } = allowlistFor({ sandboxEgressAllow: [] });
@@ -275,7 +277,7 @@ test('the plain-HTTP list is the box’s own, validated, and a change to it repl
   const r = await ensureEgress(s.cfg({ sandboxEgressAllowHttp: ['Deb.Debian.org', 'http://nope'] }), 'fleet:eli@example.com');
   assert.equal(r.ok, true, r.message);
   assert.equal(readFileSync(path.join(dir, 'http.list'), 'utf8'), 'deb.debian.org\n');
-  assert.ok(!readFileSync(path.join(dir, 'allow.list'), 'utf8').includes('deb.debian.org'), 'plain HTTP to a site lists it for nothing else');
+  assert.equal(hostsIn(readFileSync(path.join(dir, 'allow.list'), 'utf8')).has('deb.debian.org'), false, 'plain HTTP to a site lists it for nothing else');
   assert.ok(s.calls().slice(before).includes(`rm -f ${proxyContainerFor('eli@example.com')}`), 'replaced, so the new list is read');
 });
 
@@ -593,7 +595,7 @@ test('a session that starts while its owner’s sign-in waits keeps that engine�
   await sm.restore();
   await launched(s, `a2s${process.pid}`);
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
-  assert.ok(allow.split('\n').includes('chatgpt.com'), allow);
+  assert.equal(hostsIn(allow).has('chatgpt.com'), true, allow);
 });
 
 // A PERSON'S HOSTS ARE WORKED OUT AT THEIR TURN (protocol 25). A list made
@@ -769,8 +771,8 @@ test('a session restore refuses adds none of its hosts to its owner’s proxy', 
   await launched(s, `${name}-1`);
   assert.equal(registry.get(`${name}-2`)?.status, 'error');
   const allow = readFileSync(path.join(cfg.stateDir, 'egress', ownerTag('eli@example.com'), 'allow.list'), 'utf8');
-  assert.ok(allow.split('\n').includes('chatgpt.com'), allow);
-  assert.ok(!allow.includes('openrouter'), allow);
+  assert.equal(hostsIn(allow).has('chatgpt.com'), true, allow);
+  assert.equal(hostsIn(allow).has('openrouter.ai'), false, allow);
 });
 
 // A FUNCTION FOR THE HOSTS THAT THROWS is a refusal like every other here,
