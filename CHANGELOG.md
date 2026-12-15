@@ -101,6 +101,19 @@ when that version is cut.
   cannot build the new proxy image refuses launches under `observe`, and
   under the allowlist limits as before and records nothing, which its page
   says. Needs the phones and the machine at protocol 30.
+- **A blocked site can be allowed from the phone.** A site's page, under
+  *Sites reached*, now has *Allow for my sessions*, and for whoever runs the
+  machine *Allow for everyone on* it. Each asks once more, saying what it
+  opens, and goes signed by your phone for that one request: never under a
+  delegation, never unsigned, whatever the machine takes otherwise. Sessions
+  already running reach the site within a few seconds and keep every
+  connection they hold; *Stop allowing* takes it off and closes its
+  connections. The Sites page lists everything allowed from a phone on that
+  machine. A session refused a site tells its person once an hour, with the
+  site only in a notification sealed to their phone; the feed says only
+  that it happened (`docs/egress.md`, "Allowing a site from the phone";
+  `docs/security.md` G21). A machine from before says how to allow the site
+  on the machine instead. Needs the phones and the machine at protocol 31.
 
 ## 0.4.17 — 2026-12-14
 

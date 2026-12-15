@@ -801,8 +801,9 @@ whether the box's sessions have an IPv6 address off loopback (above,
 
 The words are the same on both phones, held equal by
 `test/egress-in-apps.test.js`, and live in `Egress.swift` and `Egress.kt`.
-Nothing here is a control: a machine's limit is set in its own
-configuration in this round, so the phones only say it.
+A machine's limit is set in its own configuration, so the phones only say
+it. The one control is Allow, on a site's page, for a site a list does not
+hold (protocol 31, [below](#allowing-a-site-from-the-phone)).
 
 **A machine's page** has a section, *Internet for sessions*, after the
 session image: a row of one or two words, and a sentence under it.
@@ -848,15 +849,151 @@ reached and not kept; and, behind How this list is made, what the list is
 and who sees it. A row opens the site: its status (Allowed, Blocked, Would
 be blocked or Unknown) and one sentence of why, when it was first and last
 asked for, how many times it was let through and blocked, and which
-sessions asked. For a site no list allows, Allowing it says how to allow it
-today: add it to `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` (or `_ALLOW_HTTP`) in
+sessions asked. For a site no list allows, Allowing it offers Allow where
+the machine would take it ([below](#allowing-a-site-from-the-phone)); on a
+machine from before protocol 31 it says how to allow it there instead: add
+it to `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` (or `_ALLOW_HTTP`) in
 `/etc/fleetwright.env` on the machine and restart fleetwright. A session's
 page has one quiet line, "Sites reached: 4 · 1 blocked", which opens the
-same list for that session alone. Nothing here allows a site; that is the
-next round.
+same list for that session alone.
 
 The phones also carry the sentences for `docker`, which no machine sends
 yet, so they are ready when one does.
+
+## Allowing a site from the phone
+
+Protocol 31. A person who sees a site blocked can allow it from the site's
+page, without a shell on the machine: for their own sessions on that
+machine, or, if they run it, for everybody's there. It reaches the
+sessions already running within a few seconds and closes nothing they hold
+open; taking it off again closes the tunnels to it.
+
+**Where Allow is drawn** (C-2), on both phones in the same words
+(`EgressAllow` in `Egress.swift` and `Egress.kt`): on a machine that speaks
+31 and reports `egressAllowed`, whose sessions go through a proxy
+(`allowlist` or `observe`), for a site that is a name, not an address,
+asked for on the port its kind uses (443 for a tunnel, 80 for plain HTTP),
+that the list does not hold: blocked as `unlisted`, or would be. *Allow
+for my sessions* where the site is in the person's own entry; *Allow for
+everyone on {machine}* where they run the machine (the fleet's admin, or the
+one person it acts for) and, on a machine that pins its admins, are one of
+them. Each is asked once more, in words that say what it opens: "Your
+sessions on {machine}, the ones running now included, will reach {site}.
+Whatever they send it leaves the machine.", and for plain HTTP that anybody
+on the way can read and change it. Never from a notification. A site a
+phone allowed says so on its page ("Allowed from a phone for your sessions
+here."), with *Stop allowing* where it is the person's to take off, and the
+Sites page lists everything allowed from a phone on that machine, which is
+where a site allowed and not asked for since is still found. On a machine
+from before 31, Allowing it says how to allow the site on the machine.
+
+**Signed, by the person asking, for that one request, and nothing else.**
+`egressallow { site, kind: https|http, scope: me|machine, op: add|remove }`
+widens what a sandboxed session reaches, which is what a prompt injection
+asks for first. So no delegation may name it (`NEVER_DELEGATED_VERBS` in
+`intent-signature.js`, with `pinadmin`): a grant that does is not a grant,
+so no phone makes one, the coordinator keeps none, and a box refuses
+whatever arrives under it. The coordinator sends it only to one named
+machine, from somebody that machine would take it from, and only signed;
+it never carries a delegation with it; and no MCP tool offers it
+(`APP_ONLY`). A box takes it only with a signature that holds for that
+request, **whatever its mode**: a box that takes other work on the fleet's
+word (`FLEETWRIGHT_REQUIRE_SIGNED` off) still refuses this unsigned, and one
+that cannot check a signature right now refuses it as cannot tell
+([signed-intents.md](./signed-intents.md#signed-only-allowing-a-site)).
+*For everybody* is box-wide, as an image is: on a box that pins its admins,
+only one of them.
+
+**What the box keeps.** `egress/machine-allowed.json` for everybody's and
+`egress/<tag>/allowed.json` for one person's, each `{ v: 1, https: [...],
+http: [...] }`, the service account's alone (0600), written beside itself
+and renamed into place, one change at a time, and never inside the lists
+the proxy reads (`src/core/egress-allowed.js`). At most 64 sites of each
+kind for everybody and 32 for each person. A site that is always allowed
+(Claude's four, the working set, the machine's own settings) is not a
+phone's to add or take off, and the answer says so (`egress_always`). A
+record that cannot be read allows nothing (the lists are written without
+it, which fails closed), is reported as `null`, and is not written over.
+A person the fleet forgets takes their own with them (`forget-person.js`).
+
+**How it reaches a running session.** The hub writes the list of every
+person with a session running whom the change reaches (everybody for the
+machine's, one person for their own) and has each proxy read its lists
+again on SIGHUP ([The proxy](#the-proxy)), the same reload an engine's
+sites take. A tunnel a session holds open, Remote Control's among them,
+stays open; under the allowlist a tunnel to a site taken off is closed as
+the list is read. A proxy that does not read it again is replaced, which
+keeps its MAC and address, and the answer names any person whose proxy
+could not be told (`egress_not_applied`), rather than saying the site is
+reached where it is not (C-5). A sign-in, which keeps what a person's list
+held, keeps only an engine's or a provider's hosts from it, so a site taken
+off is not put back by the next sign-in. A person with no session running
+has theirs written when their next one starts.
+
+**What a machine reports**, as `egressAllowed` in health, only to a
+coordinator on 31: `{ machine: { https, http }, people: [{ owner, https,
+http, more }] }`, shown as the sites reached are (security.md G20): every
+entry to whoever administers the machine, each with the address the fleet
+has for it; the machine's list and their own to a person the machine may
+act for; `machine: null` and no entry to anybody else; and none of it in
+the operator's view, in storage or in an event. `allowedBy` on a site
+reached gains `machine` and `me`, after what would keep it allowed whatever
+a phone does (`required`, `default`, `env`).
+
+### Told when a site is blocked
+
+A session refused a site its list does not hold, by name on the port its
+kind uses, is news its person can act on. The hub turns the proxy's tally
+into a notice once an hour a session at most, naming the first site and
+counting the others it was refused in between (`more`), and the sidecar's
+watcher says it once as `session.egress-blocked`, only to a coordinator on
+31. Nothing under `observe`, which refuses no list, and nothing for a
+refusal no phone can undo (another port, an address, an address the proxy
+never reaches).
+
+**The feed never names the site.** The event goes into the ring in the
+coordinator's own words, "was refused a site that is not on the list of
+sites it may reach", whatever the box wrote, and both phones label it
+*Site blocked*. The site rides only in the push to the session's own
+person, sealed to their phone's key: "was refused {site}, which is not on
+the list of sites it may reach", or "and {n} more sites". A phone with no
+push key is told the feed's words and sent nothing that names the site
+(`push.js`, `SITE_FIELDS`), and no log line carries it. A tap opens the
+session, whose *Sites reached* line opens its list with the blocked site
+first and Allow on its page.
+
+### What the probe measures of it
+
+`fleetwright doctor --egress`'s two reload lines ("a listed change applies
+without closing a tunnel", "a removed site's open tunnel is closed") now
+make their change as a phone does: probe person 1's site is allowed and
+taken off through `changeAllowed`, and the proxy told with `ensureEgress`
+and nothing else, as the hub does after `egressallow`. So in CI, on
+rootless podman, a session already running reaches a site allowed from a
+phone through the same proxy, its other tunnel still carrying TLS, and a
+site taken off has its open tunnel closed. What everybody on the box was
+allowed from a phone is left off the probe's lists, as its own settings
+are.
+
+### Not built
+
+Wildcards (a site is matched whole: `example.com` is not
+`www.example.com`), an expiry on what was allowed, and allowing an address
+are not built. Neither is a notification that opens the site's page
+directly: it opens the session, one tap from it.
+
+### For the zero-knowledge round
+
+`docs/zero-knowledge.md` is not on main yet (it is on an open pull
+request), so the note is here. These fields carry hostnames, which are
+metadata that can carry a secret a session leaked: health's `egressSeen`
+(protocol 30) and `egressAllowed` (31), and the `site`, `siteKind` and
+`more` of `session.egress-blocked`'s push. Each `people[]` entry is shaped
+so it can be sealed to its viewers' device keys whole, or read through a
+signed request, and the push already travels sealed. `egressallow` itself
+names a site in its parameters, which the coordinator relays; sealing a
+request's parameters to the box is a change to what a phone signs, and is
+for that round to decide.
 
 ## What is not injected
 
@@ -948,3 +1085,26 @@ credentials at the proxy". It is not built.
 - `EgressTests.swift`, `EgressTest.kt`, `test/egress-in-apps.test.js`: the
   row, sentence and line for each word on both phones, null included, and
   the same words on both.
+- Round 4 (protocol 31). `test/egress-allow.test.js`: what the hub keeps
+  and decides for each scope, kind and op, what is always allowed refused
+  in words, a full list, an address, nobody and an unreadable record, the
+  records 0600 and renamed into place, a forgotten person's gone; the
+  command asking the running proxies and saying when one could not be
+  told; the sidecar taking it only signed whatever its mode, refusing a
+  delegation and a box that cannot check, building one line from it, and
+  for everybody only from a pinned admin where the box pins; `egressAllowed`
+  in health only to a coordinator on 31, the notices never in health, and
+  the event not sent to an older coordinator; the watcher saying a notice
+  once. `test/egress.test.js`: what a phone allowed on each person's lists
+  by scope and kind, each change a reload and never a new proxy, and a
+  sign-in not putting back a site taken off. `test/egress-seen.test.js`:
+  `allowedBy` `machine` and `me` after what keeps a site anyway, and a
+  notice once an hour with the rest counted. `test/egress-probe.test.js`:
+  the reload lines made through a phone's change, and the machine's own
+  allowed sites off the probe's lists. `test/egress-coordinator.test.js`:
+  who sees `egressAllowed`, its shape, the operator's view and the ring
+  without a site; the gate (one named box, 31, who may, signed) and no
+  delegation carried or kept; the push with the site under the seal and
+  the feed's own words. `EgressTests.swift`, `EgressTest.kt` and
+  `test/egress-in-apps.test.js`: where Allow and Stop allowing are drawn,
+  the list of what a phone allowed, and the same words on both phones.
