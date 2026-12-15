@@ -63,6 +63,15 @@ sealed once it has joined; the clock on the machine, swept by any box.
   destroyed five minutes after boot. The ticket is single use, lives fifteen
   minutes, and a second spend is refused and takes the machine out
   (`hypervisors.md`, "How a clone joins").
+- **The cloud-init drive is a CD-ROM, and is not wiped.** Nothing in the
+  guest can write it, so a machine's join script says on its console *the
+  cloud-init drive* (`/dev/sr0`, usually) *is read-only, so it was not wiped;
+  a search of it did not find the join this machine was given*. That is the
+  ordinary line here and not a fault: the join is in `smbios1`. It used to say
+  *wiped the cloud-init drive*, which it had not. Only a cluster's own
+  machine has its pin on that drive, which its first boot says, until the
+  setup takes the drive off at its next restart (`hypervisors.md`, "How a
+  clone joins").
 
 ### What a live cluster taught
 
