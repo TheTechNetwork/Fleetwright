@@ -200,7 +200,7 @@ test('a listed name that answers this machine’s own network is refused as lan,
   for (const name of Object.keys(lanNames)) {
     const got = await ask(p.port, `CONNECT ${name}:443 HTTP/1.1\r\n\r\n`);
     assert.equal(status(got), 'HTTP/1.1 403 Forbidden', name);
-    assert.match(got, new RegExp(`${name.replace(/\./g, '\\.')} has an address on this machine's own network, which its sessions may not reach unless whoever runs the machine allows it\\.\\n$`), name);
+    assert.ok(got.endsWith(`${name} has an address on this machine's own network, which its sessions may not reach unless whoever runs the machine allows it.\n`), `${name}: ${got}`);
     assert.deepEqual(refusals(p.lines).at(-1), { src: '127.0.0.1', host: name, port: 443, kind: 'connect', why: 'lan' }, name);
   }
   assert.deepEqual(p.opened, [], 'no connection opened for any of them');
