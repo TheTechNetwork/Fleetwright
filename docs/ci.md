@@ -450,6 +450,17 @@ fits it to the store's limit: 4000 characters for App Store Connect's
 pointer to the full notes, because a note cut mid-clause reads as a bug in the
 app rather than as a shortened note.
 
+**The App Store's 4,000 do not name Android.** App Review reads "What's New"
+as metadata under guideline 2.3.10, the one it rejected 0.4.15's description
+by for naming Android. `checkWhatsNew` in `tools/store-listing.mjs` refuses the first 4,000
+characters of the top section, and of `## Next`, which become them at the
+cut, when they name Android, Google Play, the Play Store, an APK or a Google
+sign-in: the same words the App Store description is held to.
+`test/store-listing.test.js` runs it on the real file, so the pull request
+that writes the line is the one that fails. Below those characters a line
+reaches the GitHub release and nothing else, since Play's 500 are the first
+500 of the same section.
+
 The release body is the **fallback**, used only when the changelog has no
 section for the version being built, and the run says so with a warning. It
 used to be the source, which meant a tester's "What to Test" was whatever was
