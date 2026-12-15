@@ -19,6 +19,25 @@ them, and in the first 4,000 of Next.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **An answer button answers only a notification your phone can check as your
+  fleet's.** Anything holding our push credentials, the push relay first among
+  them, could send a phone a notification with answer buttons on it, and a
+  press answered with whatever prompt id and digits that notification named. A
+  phone that has no push key was sent those in the clear, so they could be read
+  on the way. Now a press answers only a notification that opened under the
+  phone's own key, in the words that key opened, with everything the answer
+  sends taken from inside it, on both phones. Any other press sends nothing,
+  says *"This notification could not be checked as your fleet's, so nothing
+  was answered. Open the app to answer."*, and opens the app. Both phones now
+  ask for an unlock before either button; the iPhone already did. An iPhone
+  still shows the buttons of a forged notification; pressing one is refused.
+  (`docs/security.md` G15.)
+- **A phone with no push key has no answer buttons.** That is a phone whose
+  system is too old to make a push key, an iPhone whose keychain would not
+  keep a key, and an app from before encryption. It still gets the question,
+  and a tap opens the app to answer
+  it there. This is on purpose: the prompt id and the digits are what a
+  forged notification needed, and they no longer travel unsealed.
 - **A machine can join with nobody there.** Machines › Add a machine › Set
   up a machine later makes a join token for one new machine, by the name you
   give it, for an hour, a day or a week, with the install command and its

@@ -67,14 +67,15 @@ deliver anything. The claim is about **content**, and it is worth keeping exact
 **Not proven either: who sealed it.** The envelope carries a fresh key per
 message and no sender key, so opening it proves that whoever made it held this
 phone's public key — the coordinator it was registered with, which never hands
-it on — and nothing in it names a coordinator. And a notification with **no**
-envelope is drawn as it arrived, on both phones, buttons included, because a
-coordinator from before this sends none. So anything holding our APNs key or
-our Firebase service account, the relay first among them, can put its own words
-on a lock screen under our app's name. The seal is confidentiality, not sender
-authentication; [`relay-terms.md`](./relay-terms.md), "What the relay can
-originate", says what that is worth and what closes it, and `security.md` G15
-tracks it.
+it on — and nothing in it names a coordinator. That is enough to rest a press
+on, and since G15 a press rests on nothing else: a phone answers only what
+opened under its own key, in the words the envelope holds. What it does not
+stop is a notification with **no** envelope being drawn as it arrived, on iOS
+with its clear category and so its buttons. So anything holding our APNs key or
+our Firebase service account, the relay first among them, can still put its
+own words on a lock screen under our app's name, and a press on them answers
+nothing. [`relay-terms.md`](./relay-terms.md), "What the relay can originate",
+says what holds and what remains, and `security.md` G15 tracks it.
 
 ## How it reaches the phone
 
@@ -198,11 +199,15 @@ the check is an allowlist of `1`, `true`, `yes`, `on`.
 | The category sealed beside the words | **done**. The coordinator writes it inside the envelope, empty when there is nothing to answer, and still in the clear for iOS and older phones. A phone that opens the envelope takes the sealed one, and draws no buttons when the clear one disagrees |
 | iOS Notification Service Extension | **done**, `network.thetech.fleetwright.Push`. It rewrites the alert and copies the sealed fields into `userInfo`. A seal it cannot open leaves the fallback sentence and clears the category, so a button is not offered for a question that was not read |
 | Android data-message decryption | **done**, Android 12 and later. `onMessageReceived` opens `e` before it reads `kind`, and posts the notification itself when the tray was not given one |
-| A phone with a key refusing a notification that has no envelope | **not built.** Every notification without `e` is drawn as it arrived, with its clear category, so a phone that holds a key still renders whatever anything holding our push credentials sends it. The fix is on both phones and the coordinator in one round; `security.md` G15 |
+| A press answering only what the phone's own key opened | **done**, both phones (`security.md` G15). iOS keeps the opened envelope under `sealed` and opens it again on a press; it answers only when the title, body and category drawn are the envelope's, with every field it acts on read from inside it, and only on a phone that has sent a key. Android draws answer buttons only on a notification that opened, and its receiver refuses a press the sealed path did not mark. A refused press says *"This notification could not be checked as your fleet's, so nothing was answered. Open the app to answer."* and opens the app. A notification from a coordinator that does not seal its category answers nothing on iOS |
+| Nothing a button acts on sent to a phone with no key | **done**. No `promptId`, `promptKind`, `answers` or answer category in the clear, so a keyless phone gets the question with no answer buttons, and a tap opens the app |
+| Android's answer buttons behind an unlock | **done**, Android 12 and later (`setAuthenticationRequired`, as iOS's `.authenticationRequired`) |
+| A phone refusing a forged notification on arrival | **not built.** A notification without `e` is still drawn as it arrived on iOS, with its clear category, so a forgery's words render and iOS draws its buttons, which a press refuses. Android posts one that asks for answers without them, with the sentence above. Per-install category names and a coordinator signature pinned at pairing are the follow-ups; `security.md` G15 |
 
 A phone installed before this, which registers no key, still gets the plaintext
 path. That is the point of the fallback being a first-class path rather than an
-error case.
+error case. It is the question and a tap that opens the app, and since G15 no
+answer buttons: what they would act on cannot travel in the clear.
 
 ### Which key a registration sends
 
