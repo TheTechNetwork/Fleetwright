@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
-import { XoPools, poolRecord, machineCloudConfig, groupPlace, trafficFrom, NET_POINTS, MISSING_FORGET_MS, STORAGE_OUT_MAX } from '../src/fleet/host/xo-pools.js';
+import { XoPools, poolRecord, machineCloudConfig, groupPlace, trafficFrom, poolNested, NET_POINTS, MISSING_FORGET_MS, STORAGE_OUT_MAX } from '../src/fleet/host/xo-pools.js';
 import { VM_IMAGE, CONFIG_DRIVE_NAME, buildCloudConfig, ensureImage, removeImage, imageStorage, imageChannelOf, DEBIAN_IMAGE } from '../src/fleet/host/vm-image.js';
 import { enrolVmOnce, vmLogin, forgetJoin } from '../src/fleet/host/vm-join.js';
 import { readAssignedName } from '../src/fleet/host/identity.js';
@@ -139,7 +139,9 @@ test('a look reports the pool’s machine images, and sweeps machines that are d
   await pools.refresh();
   const [seen] = pools.report();
   assert.equal(seen.reachable, true);
-  assert.deepEqual(seen.images, [{ id: IMAGE, name: 'Fleetwright Debian 13', pool: 'pool-1', poolName: 'rack' }]);
+  // Whether its machines can nest, and its disk (protocol 32): a pool that
+  // lists no hosts and no disks says nothing, which is cannot tell.
+  assert.deepEqual(seen.images, [{ id: IMAGE, name: 'Fleetwright Debian 13', pool: 'pool-1', poolName: 'rack', nested: null, nestedWhy: null, disk: null, diskAt: null }]);
   assert.equal(stand.calls[0].params.token, 'xo-limited-token', 'signed in with the limited token');
   const deleted = stand.calls.filter((c) => c.method === 'vm.delete').map((c) => c.params.id);
   assert.deepEqual(deleted.sort(), ['done', 'overdue'], 'stopped, or well past its end; never another VM');
@@ -2052,4 +2054,85 @@ test('where the pool’s edge routers are is read from Xen Orchestra now, by the
     throw new Error('ECONNREFUSED');
   };
   assert.equal(await pools.edgeAddresses(`${ELI} xo.lan`), null, 'could not ask is null, never "has none"');
+});
+
+// A LASTING MACHINE (protocol 32, docs/hypervisors.md "A lasting machine").
+
+const JOIN_TOKEN = `fwj_${'a'.repeat(12)}_${'b'.repeat(48)}`;
+const hvm = (/** @type {string} */ id, /** @type {boolean|undefined} */ capable) => ({ type: 'host', id, $pool: 'pool-1', ...(capable === undefined ? {} : { hvmCapable: capable }) });
+const disked = { ...image, $VBDs: ['vbd-cd', 'vbd-0'] };
+const vbds = [{ type: 'VBD', id: 'vbd-cd', is_cd_drive: true, VDI: 'vdi-cd', position: '3' }, { type: 'VBD', id: 'vbd-0', is_cd_drive: false, VDI: 'vdi-0', position: '0' }];
+const vdis = [{ type: 'VDI', id: 'vdi-cd', size: 1 }, { type: 'VDI', id: 'vdi-0', size: 20 * 1024 ** 3 }];
+
+test('a pool’s images can make a lasting machine only when every host says it has hardware virtualization', () => {
+  assert.deepEqual(poolNested([hvm('h1', true), hvm('h2', true)], 'pool-1'), { nested: 'yes', nestedWhy: null });
+  assert.deepEqual(poolNested([hvm('h1', true), hvm('h2', false)], 'pool-1'), { nested: 'no', nestedWhy: 'no_hvm' });
+  assert.deepEqual(poolNested([hvm('h1', undefined)], 'pool-1'), { nested: null, nestedWhy: null }, 'a host that will not say is cannot tell');
+  assert.deepEqual(poolNested([], 'pool-1'), { nested: null, nestedWhy: null });
+});
+
+test('a lasting machine is made stopped, given nested virtualization, read back, started with its pool, then started', async () => {
+  const now = Date.parse('2026-12-15T12:00:00Z');
+  const stand = xo({ objects: [pool, disked, uplink, hvm('h1', true), ...vbds, ...vdis, { type: 'VM', id: 'new-vm-id', name_label: 'made', isNestedVirtEnabled: true }] });
+  const pools = holder(stand, () => now);
+  pools.adopt([{ email: ELI, items: [{ name: 'hypervisor:xo.lan', value: record({ grants: { upgrades: true, reboot: true } }) }, { name: 'secret:SSH_AUTHORIZED_KEYS', value: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq eli@laptop' }] }]);
+  await pools.refresh();
+  const [seen] = pools.report();
+  assert.deepEqual([seen.images[0].nested, seen.images[0].disk, seen.diskResize], ['yes', 20, true]);
+  stand.calls.length = 0;
+  const r = await pools.makeLasting({ owner: ELI, name: 'lab-box', template: IMAGE, token: JOIN_TOKEN, cpus: 4, memory: 8, disk: 64, coordinatorUrl: 'https://fleet.test/' });
+  assert.equal(r.ok, true, r.text);
+  assert.deepEqual(stand.calls.filter((c) => c.method.startsWith('vm.')).map((c) => [c.method, c.params.nestedVirt ?? c.params.auto_poweron ?? c.params.bootAfterCreate ?? null]), [
+    ['vm.create', false],
+    ['vm.set', true],
+    ['vm.set', true],
+    ['vm.start', null],
+  ]);
+  const made = /** @type {any} */ (stand.calls.find((c) => c.method === 'vm.create')).params;
+  assert.equal(made.name_label, 'fw-xo-lab-box');
+  assert.equal(made.resourceSet, 'set-1', 'counted against the pool’s limits');
+  assert.deepEqual([made.CPUs, made.memory], [4, 8 * 1024 ** 3]);
+  assert.deepEqual(made.existingDisks, { 0: { size: 64 * 1024 ** 3 } });
+  assert.ok(made.tags.includes('fleetwright-lasting'));
+  assert.ok(!made.tags.includes(VM_IMAGE.sessionTag), 'never a session’s, so no sweep takes it');
+  assert.ok(!made.tags.some((/** @type {string} */ t) => t.startsWith(VM_IMAGE.untilPrefix)), 'and it has no end');
+  const join = JSON.parse(/** @type {string} */ (/^ {6}(\{.*\})$/m.exec(made.cloudConfig)?.[1]));
+  assert.deepEqual(join, { v: 1, coordinator: 'https://fleet.test', token: JOIN_TOKEN, hostId: 'lab-box', lasting: 1, grants: { upgrades: true, reboot: true } });
+  assert.ok(made.cloudConfig.includes('"$j" --can lasting'), 'an old join script is not run into it');
+  assert.match(made.cloudConfig, /^hostname: lab-box$/m);
+});
+
+test('a pool that will not turn nested virtualization on keeps no half-made machine, and says why in Xen Orchestra’s words', async () => {
+  const stand = xo({ objects: [pool, disked, uplink, hvm('h1', true), ...vbds, ...vdis], fail: { 'vm.set': 'not enough permissions' } });
+  const pools = holder(stand);
+  pools.adopt([{ email: ELI, items: [{ name: 'hypervisor:xo.lan', value: record() }] }]);
+  await pools.refresh();
+  const r = await pools.makeLasting({ owner: ELI, name: 'lab-box', template: IMAGE, token: JOIN_TOKEN, coordinatorUrl: 'https://fleet.test' });
+  assert.equal(r.ok, false);
+  assert.equal(r.text, 'xo.lan would not make the machine: not enough permissions. Nothing was left behind.');
+  assert.ok(stand.calls.some((c) => c.method === 'vm.delete' && c.params.id === 'new-vm-id' && c.params.deleteDisks === true));
+  assert.ok(!stand.calls.some((c) => c.method === 'vm.start'));
+  // A pool with a host that has no hardware virtualization makes none at all.
+  const flat = xo({ objects: [pool, disked, uplink, hvm('h1', true), hvm('h2', false), ...vbds, ...vdis] });
+  const p2 = holder(flat);
+  p2.adopt([{ email: ELI, items: [{ name: 'hypervisor:xo.lan', value: record() }] }]);
+  await p2.refresh();
+  assert.match((await p2.makeLasting({ owner: ELI, name: 'lab-box', template: IMAGE, token: JOIN_TOKEN, coordinatorUrl: 'https://fleet.test' })).text, /^A host in this pool has no hardware virtualization/);
+  assert.ok(!flat.calls.some((c) => c.method === 'vm.create'));
+});
+
+test('the sweep leaves a lasting machine, the look lists it as the person’s, and Remove stops and deletes it with its disks', async () => {
+  const now = Date.parse('2026-12-15T12:00:00Z');
+  const made = Math.floor(now / 1000) - 5 * 3600;
+  const lasting = { type: 'VM', id: 'vm-lasting', name_label: 'fw-xo-lab-box', power_state: 'Halted', CPUs: { number: 4 }, memory: { size: 8 * 1024 ** 3 }, $VBDs: ['vbd-0'], tags: ['fleetwright-lasting', `${'fleetwright-made:'}${made}`, `fleetwright-for:${ELI}`, 'fleetwright-behind:edge', 'fleetwright-on:fleetwright-uplink'] };
+  const stand = xo({ objects: [pool, disked, uplink, ...vbds, ...vdis, lasting] });
+  const pools = holder(stand, () => now);
+  pools.adopt([{ email: ELI, items: [{ name: 'hypervisor:xo.lan', value: record() }] }]);
+  await pools.refresh();
+  assert.ok(!stand.calls.some((c) => c.method === 'vm.delete'), 'halted for hours, and never swept');
+  assert.deepEqual(pools.report()[0].lasting, [{ name: 'lab-box', state: 'Halted', cpus: 4, memory: 8 * 1024 ** 3, disk: 20 * 1024 ** 3, network: 'fleetwright-uplink', behind: 'edge', madeAt: made * 1000 }]);
+  assert.equal((await pools.removeLasting({ owner: 'sam@example.com', name: 'lab-box' })).notHere, true);
+  const r = await pools.removeLasting({ owner: ELI, name: 'lab-box' });
+  assert.equal(r.ok, true, r.text);
+  assert.ok(stand.calls.some((c) => c.method === 'vm.delete' && c.params.id === 'vm-lasting' && c.params.deleteDisks === true));
 });
