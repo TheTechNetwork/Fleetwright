@@ -597,6 +597,13 @@ class Fleet(
         val sandbox: String? = null,
         val systemUpgrades: String? = null,
         val reboot: String? = null,
+        /**
+         * Whether it can run microVMs, as it measured from inside (protocol
+         * 32, src/core/kvm.js): "available" or "unavailable", and why not
+         * ([kvmWhy]). Null is not measured, never no.
+         */
+        val kvm: String? = null,
+        val kvmWhy: String? = null,
     )
 
     data class FleetHost(
@@ -905,6 +912,12 @@ class Fleet(
          * then the row names the address alone.
          */
         val holdsKind: String? = null,
+        /**
+         * A LASTING MACHINE (protocol 32): the hypervisor it was made on,
+         * shown to its owner and the fleet's admin. Null for every other
+         * machine.
+         */
+        val lasting: LastingPlace? = null,
         /**
          * WHO THIS MACHINE TAKES UPDATE, UPGRADE, REBOOT AND RESTORING
          * SOMEBODY ELSE'S WORK FROM, when it pins its own admins
@@ -3052,6 +3065,31 @@ class Fleet(
         intent("egressallow", mapOf("site" to site, "kind" to kind, "scope" to scope, "op" to if (add) "add" else "remove"), host = host)
 
     /**
+     * Make a lasting machine on your own hypervisor (`lasting`, protocol 32),
+     * asked of the one machine the fleet named for it ([Hypervisor.lastingBy]).
+     * SIGNED HERE FOR THAT MACHINE, AND ONLY SIGNED: a box takes it from
+     * nothing else, and no delegation may carry it. The join token it joins
+     * with is the fleet's to add (`token`), never signed.
+     */
+    suspend fun makeLasting(host: String, name: String, template: String, cpus: Int, memory: Int, disk: Int?, network: String?): Reply =
+        intent(
+            "lasting",
+            buildMap {
+                put("op", "make"); put("name", name); put("template", template)
+                if (network != null) put("network", network)
+            },
+            host = host,
+            numeric = buildMap {
+                put("cpus", cpus); put("memory", memory)
+                if (disk != null) put("disk", disk)
+            },
+        )
+
+    /** Delete one, with its disk, the same way. */
+    suspend fun removeLasting(host: String, name: String): Reply =
+        intent("lasting", mapOf("op" to "remove", "name" to name), host = host)
+
+    /**
      * The last lines of a session's pane — what it is actually doing.
      *
      * The verb that makes this more than a list of names. Everything else says
@@ -3425,6 +3463,15 @@ class Fleet(
          * without a `true` here is not read at all ([vmImages]).
          */
         val own: Boolean? = null,
+        /**
+         * WHETHER A LASTING MACHINE CAN BE MADE FROM IT (protocol 32): its
+         * machines can have nested virtualization ("yes"), cannot ("no", and
+         * [nestedWhy]), or nobody could tell (null). And its disk, in GB.
+         */
+        val nested: String? = null,
+        val nestedWhy: String? = null,
+        val nestedNode: String? = null,
+        val disk: Int? = null,
     ) {
         /**
          * "New machine from Fleetwright Ubuntu 24.04 on Proxmox", or "… on
@@ -3527,6 +3574,20 @@ class Fleet(
          * `true` here is not read at all ([hypervisors]).
          */
         val own: Boolean? = null,
+        /**
+         * ITS LASTING MACHINES (protocol 32, docs/hypervisors.md "A lasting
+         * machine"). Null is no box that could say did, never none, and then
+         * only [lastingWhy] is drawn; empty is none.
+         */
+        val lasting: List<LastingMachine>? = null,
+        /** The machine to sign a `lasting` request for, null when none can be asked. */
+        val lastingBy: String? = null,
+        /** Why none can be made here, or null when one can ([LastingWords.why]). */
+        val lastingWhy: String? = null,
+        /** Whether its image's machines can nest, and where it was measured. */
+        val nested: Nested? = null,
+        /** Whether its token may make a disk larger than the image's; null is not said. */
+        val diskResize: Boolean? = null,
     ) {
         val onProxmox: Boolean get() = kind == "proxmox"
 
@@ -3543,6 +3604,32 @@ class Fleet(
          */
         val onOwnBox: Boolean get() = onSandbox && own == true
     }
+
+    /**
+     * One lasting machine as the box managing its hypervisor last saw it.
+     * Every field but the name may be null, and null is cannot tell.
+     * [memory] and [disk] are bytes; [joined] is "yes", "no" (not yet, or
+     * never) or "revoked".
+     */
+    data class LastingMachine(
+        val name: String,
+        val state: String? = null,
+        val cpus: Int? = null,
+        val memory: Double? = null,
+        val disk: Double? = null,
+        val network: String? = null,
+        val behind: String? = null,
+        val node: String? = null,
+        val vmid: Int? = null,
+        val madeAt: Double? = null,
+        val joined: String? = null,
+    )
+
+    /** Whether a hypervisor's image's machines can nest, as measured, and where. */
+    data class Nested(val state: String?, val why: String?, val node: String?, val vendor: String?)
+
+    /** Where a lasting machine was made. */
+    data class LastingPlace(val kind: String, val address: String)
 
     /** A box looked and saw none ([name] null), or the machine and whether it is up. */
     data class OwnMachine(val name: String?, val running: Boolean)
@@ -3616,6 +3703,31 @@ class Fleet(
                             else -> null
                         }
                     },
+                    // A LASTING MACHINE (protocol 32): absent is null, never none.
+                    lasting = o.optJSONArray("lasting")?.let { a ->
+                        (0 until a.length()).mapNotNull { j ->
+                            val m = a.optJSONObject(j) ?: return@mapNotNull null
+                            val name = text(m, "name") ?: return@mapNotNull null
+                            val number = { k: String -> if (m.has(k) && !m.isNull(k)) m.optDouble(k).takeIf { !it.isNaN() } else null }
+                            LastingMachine(
+                                name = name,
+                                state = text(m, "state"),
+                                cpus = count(m, "cpus"),
+                                memory = number("memory"),
+                                disk = number("disk"),
+                                network = text(m, "network"),
+                                behind = text(m, "behind"),
+                                node = text(m, "node"),
+                                vmid = count(m, "vmid"),
+                                madeAt = number("madeAt"),
+                                joined = text(m, "joined"),
+                            )
+                        }
+                    },
+                    lastingBy = text(o, "lastingBy"),
+                    lastingWhy = text(o, "lastingWhy"),
+                    nested = o.optJSONObject("nested")?.let { n -> Nested(text(n, "state"), text(n, "why"), text(n, "node"), text(n, "vendor")) },
+                    diskResize = flag(o, "diskResize"),
                 )
             }.filter { !it.onSandbox || it.onOwnBox }
         }
@@ -3649,6 +3761,10 @@ class Fleet(
                     provider = o.optString("provider").takeIf { it.isNotBlank() && it != "null" },
                     // Absent is null, and then the image is left out below.
                     own = if (o.has("own") && !o.isNull("own")) o.optBoolean("own") else null,
+                    nested = o.optString("nested").takeIf { it == "yes" || it == "no" },
+                    nestedWhy = o.optString("nestedWhy").takeIf { it.isNotBlank() && it != "null" },
+                    nestedNode = o.optString("nestedNode").takeIf { it.isNotBlank() && it != "null" },
+                    disk = if (o.has("disk") && !o.isNull("disk")) o.optInt("disk").takeIf { it > 0 } else null,
                 )
             }.filter { !it.onSandbox || it.onOwnBox }
         }
@@ -5468,6 +5584,11 @@ class Fleet(
                     holder = o.optBoolean("holder", false),
                     holds = o.optString("holds").takeIf { it.isNotBlank() && it != "null" },
                     holdsKind = o.optString("holdsKind").takeIf { it.isNotBlank() && it != "null" },
+                    lasting = o.optJSONObject("lasting")?.let { l ->
+                        val kind = l.optString("kind").takeIf { it == "proxmox" || it == "xo" }
+                        val address = l.optString("address").takeIf { it.isNotBlank() && it != "null" }
+                        if (kind != null && address != null) LastingPlace(kind, address) else null
+                    },
                     // ABSENT STAYS NULL: a box that cannot pin. `has` first
                     // inside it, for the reason everywhere else here: optInt
                     // reads a JSON null as 0, which would turn a record the box

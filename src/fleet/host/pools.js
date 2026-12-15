@@ -110,6 +110,25 @@ export class Pools {
   }
 
   /**
+   * A LASTING MACHINE (protocol 32), made by the driver that saw the image.
+   * Never on this box's own containers: a container is not a machine that
+   * can run microVMs or join the fleet as a box of its own.
+   *
+   * @param {Parameters<XoPools['makeLasting']>[0]} ask
+   */
+  makeLasting(ask) {
+    if (this.own.hasImage(ask.owner, ask.template)) {
+      return Promise.resolve({ ok: false, text: 'A machine on one of your own machines is a container, so it can’t be a lasting machine. Nothing was made.' });
+    }
+    return this.pve.hasImage(ask.owner, ask.template) ? this.pve.makeLasting(ask) : this.xo.makeLasting(ask);
+  }
+
+  /** Removed by whichever of the person's pools and clusters has it. @param {Parameters<XoPools['removeLasting']>[0]} ask */
+  removeLasting(ask) {
+    return this.#either(ask.owner, () => this.xo.removeLasting(ask), () => this.pve.removeLasting(ask));
+  }
+
+  /**
    * Xen Orchestra's answer, unless it says the machine is not there and this
    * box holds a cluster of the person's too.
    *

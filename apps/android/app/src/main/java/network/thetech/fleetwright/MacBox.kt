@@ -45,6 +45,8 @@ fun parsePlatform(p: JSONObject?): Fleet.Platform? {
         sandbox = word("sandbox", ABILITY),
         systemUpgrades = word("systemUpgrades", ABILITY),
         reboot = word("reboot", ABILITY),
+        kvm = word("kvm", ABILITY),
+        kvmWhy = word("kvmWhy", setOf("platform", "no_cpu", "no_module", "no_access", "no_vm")),
     )
     return read.takeIf { it != Fleet.Platform() }
 }
