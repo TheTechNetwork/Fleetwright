@@ -83,8 +83,40 @@ jobs:
   # main and the weekly schedule always run everything, so the alert baseline
   # is never built from a partial view. A PR gate cannot leave a gap: the merge
   # commit re-analyses in full.
+  #
+  # ONE EXCEPTION ON main: SWIFT, WHEN NO SWIFT CHANGED. It is the one analysis
+  # on a macOS runner, thirty minutes of one, and main is pushed dozens of times
+  # a day by merges that never touch apps/ios. On 2026-12-14 it was asked for
+  # on 61 commits, 12 of which changed apps/ios or this file; the other 49
+  # analysed sources already analysed, about 1,500 macOS minutes, which is more
+  # than one of the five macOS jobs this account runs at once held all day.
+  # The Macs that day queued for up to 53 minutes, and 44 jobs (17 of them
+  # this one) were cancelled by GitHub, "not acquired by Runner of type
+  # hosted", never having started. docs/ci.md, "macOS runners are the scarce
+  # kind".
+  #
+  # So a push is compared, as ios.yml's and mac-host.yml's `changes` are, with
+  # THE LAST COMMIT ON MAIN THIS WORKFLOW PASSED ON, and swift runs when
+  # apps/ios or this file differs from it. A run passes only with swift green
+  # or skipped, and it is skipped only for sources a green one already read, so
+  # the commit it names was analysed in Swift as it stands; a swift job GitHub
+  # never started leaves its run red, and the next push analyses again. The
+  # alert baseline is not narrowed: an analysis of unchanged sources finds
+  # what the last one found, and alerts stay open until an analysis of the
+  # same category stops reporting them. What changes WITHOUT a commit here, a
+  # new query in the pack, is what the weekly schedule is for, and it and a
+  # manual run analyse everything. Every doubt (no green run, the API or git
+  # not answering, a base not in this commit's history) analyses.
+  #
+  # test/codeql-changes.test.js runs this step's script, as it is written
+  # here, against a throwaway repository.
   changes:
     runs-on: ubuntu-26.04
+    # Job-level permissions replace the workflow's, so `contents` is restated;
+    # `actions: read` is the run list a push is compared against.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       swift: ${{ steps.filter.outputs.swift }}
       java: ${{ steps.filter.outputs.java }}
@@ -99,15 +131,41 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           set -eu
           if [ "$EVENT" != pull_request ]; then
-            echo "not a pull request — analysing everything"
-            echo "swift=true" >> "$GITHUB_OUTPUT"
+            echo "not a pull request — analysing everything but, on a push, a Swift that did not change"
             echo "java=true"  >> "$GITHUB_OUTPUT"
             echo "code=true"  >> "$GITHUB_OUTPUT"
             echo "wf=true"    >> "$GITHUB_OUTPUT"
-            exit 0
+            swift() {
+              echo "swift=$1" >> "$GITHUB_OUTPUT"
+              echo "$2"
+              printf '%s\n\n' "$2" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            }
+            [ "$EVENT" = push ] || swift true "Swift is analysed: a $EVENT is compared with nothing."
+            # This workflow's file name, from the ref GitHub sets on every
+            # run, so a rename cannot leave the query asking about a workflow
+            # that no longer exists.
+            wf=${GITHUB_WORKFLOW_REF%@*}
+            wf=${wf##*/}
+            green=$(gh api "repos/$REPO/actions/workflows/$wf/runs?branch=main&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null) || green=''
+            [ -n "$green" ] || swift true "Swift is analysed: no earlier push to main passed this workflow."
+            git merge-base --is-ancestor "$green" "$HEAD_SHA" 2>/dev/null \
+              || swift true "Swift is analysed: $green, the last commit this workflow passed on, is not in this commit's history."
+            files=$(git diff --no-renames --name-only "$green" "$HEAD_SHA") \
+              || swift true "Swift is analysed: git could not say what changed since $green."
+            case "$files" in
+              *apps/ios/*|*.github/workflows/codeql.yml*)
+                swift true "Swift is analysed: apps/ios or this workflow changed since $green, the last commit on main this workflow passed on." ;;
+            esac
+            echo "::notice title=Swift analysis skipped::nothing under apps/ios changed since the last commit this workflow passed on"
+            swift false "Swift analysis skipped: nothing under apps/ios, and not this workflow, changed since $green, the last commit on main this workflow passed on, so a macOS runner would analyse the sources it analysed there. The weekly run and a manual run analyse it regardless."
           fi
           git fetch -q --no-tags origin "$BASE"
           files=$(git diff --name-only "$(git merge-base "origin/$BASE" HEAD)" HEAD)
@@ -291,7 +349,8 @@ jobs:
   # Twenty minutes on the critical path of every app pull request is a tax that
   # gets paid by not opening pull requests. main and the weekly schedule still
   # analyse every line — a PR gate cannot leave a gap, because the merge commit
-  # re-analyses in full. What is lost is finding an alert an hour earlier, on
+  # re-analyses in full, or the first push after it whose run passes does
+  # (`changes`, above, which skips this on a push that changed no Swift). What is lost is finding an alert an hour earlier, on
   # four SwiftUI files with no dependencies.
   swift:
     name: analyze (swift)

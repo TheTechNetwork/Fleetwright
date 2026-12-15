@@ -1,6 +1,7 @@
 // Whether a workflow job runs, by its `if:`, evaluated as GitHub would for
 // one run. Shared by the tests that hold a `changes` job's answer to the jobs
-// it decides for (test/ios-changes.test.js, test/mac-host-changes.test.js):
+// it decides for (test/ios-changes.test.js, test/mac-host-changes.test.js,
+// test/codeql-changes.test.js):
 // the guard is a line of YAML nothing else executes, and removing it is a
 // change every other check reads as fine.
 //
