@@ -161,7 +161,9 @@ struct SitesView: View {
         let status = EgressSites.status(mode: mode, site: site)
         return ListRow(mark: Self.mark(status), tone: Self.tone(status), name: EgressSites.siteTitle(site),
                        state: EgressSites.statusWord(status), rest: EgressSites.rowRest(mode: mode, site: site),
-                       spoken: "\(EgressSites.siteTitle(site)), \(EgressSites.rowLine(mode: mode, site: site))") {
+                       spoken: "\(EgressSites.siteTitle(site)), \(EgressSites.rowLine(mode: mode, site: site))",
+                       // A site's name is its identity: read whole, never cut.
+                       wraps: true) {
             opened = OpenedSite(site: site, yours: yours)
         }
     }
@@ -324,8 +326,16 @@ struct EgressAllowControl: View {
 
     var body: some View {
         if !done {
-            Button(busy ? EgressAllow.asking(machine) : label, role: add ? nil : .destructive) { asking = true }
+            let shown = busy ? EgressAllow.asking(machine) : label
+            Button(shown, role: add ? nil : .destructive) { asking = true }
                 .buttonStyle(.fleetQuiet)
+                // WHICH SITE, TO VOICEOVER. On the list of what a phone
+                // allowed every row has a Stop allowing, and a person moving
+                // from button to button heard "Stop allowing for everyone"
+                // for each with nothing to say which. The words on screen sit
+                // under the site's name; the spoken ones carry it. The same
+                // as Android.
+                .accessibilityLabel(Text("\(shown), \(site)"))
                 .disabled(busy)
                 .frame(minHeight: 44)
                 .confirmationDialog(add ? EgressAllow.askTitle(site) : EgressAllow.stopTitle(site), isPresented: $asking, titleVisibility: .visible) {

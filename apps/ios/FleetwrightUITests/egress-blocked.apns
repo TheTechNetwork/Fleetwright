@@ -1,0 +1,14 @@
+{
+  "Simulator Target Bundle": "network.thetech.fleetwright",
+  "aps": {
+    "alert": {
+      "title": "s1 on deb132",
+      "body": "was refused a site that is not on the list of sites it may reach"
+    },
+    "sound": "default"
+  },
+  "event": "session.egress-blocked",
+  "name": "s1",
+  "hostId": "deb132",
+  "text": "was refused a site that is not on the list of sites it may reach"
+}
