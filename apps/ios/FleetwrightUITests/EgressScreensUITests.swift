@@ -179,8 +179,21 @@ final class EgressScreensUITests: XCTestCase {
     /// What the fleet was asked and what the screen holds, for a failure.
     private func what(_ app: XCUIApplication) -> String {
         let asked = Self.fleet?.asked ?? []
-        let tree = app.debugDescription
-        return "The fleet at \(Self.fleet?.url ?? "?") was asked \(asked.count) times: \(asked.prefix(20)). On screen: \(tree.prefix(3000))"
+        // Whether the fake answers at all, asked from this process.
+        final class Said: @unchecked Sendable { var text = "no answer" }
+        let probe = Said()
+        if let url = URL(string: (Self.fleet?.url ?? "") + "/api/hosts") {
+            let done = DispatchSemaphore(value: 0)
+            URLSession.shared.dataTask(with: url) { data, _, error in
+                probe.text = error.map { "error \($0.localizedDescription)" } ?? "\(data?.count ?? 0) bytes"
+                done.signal()
+            }.resume()
+            _ = done.wait(timeout: .now() + 10)
+        }
+        // On one line: a failure's message is shown up to its first newline.
+        let labels = app.descendants(matching: .any).allElementsBoundByIndex.prefix(80)
+            .map { "\($0.elementType.rawValue):\($0.label)" }.filter { !$0.hasSuffix(":") }
+        return "The fleet at \(Self.fleet?.url ?? "?") was asked \(asked.count) times \(asked.prefix(20)); asked from the test it gave \(probe.text). On screen: \(labels.joined(separator: " | "))"
     }
 
     private func siteRow(_ app: XCUIApplication, _ site: String) -> XCUIElement {
