@@ -16,7 +16,8 @@ import { HostRegistry, runsNoSessions, attributed } from './registry.js';
 import { ClientRegistry, RUNNER_PREFIX } from './clients.js';
 import { Invites } from './invites.js';
 import { HostIdentities, actsFor, mayActFor, believedCreator, administers, runsSessionsFor } from './hosts.js';
-import { Enrollment, emailOf, PINS_FULL } from './enrollment.js';
+import { Enrollment, emailOf, PINS_FULL, RUN_AS_NO_INSTALLER, canInstall } from './enrollment.js';
+import { JoinTokens, joinInstallCommand, joinCloudConfig } from './join-tokens.js';
 import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
 import { oneLine } from '../../core/text.js';
 import { RC_URL_RE } from '../../core/pane.js';
@@ -905,6 +906,9 @@ export class CoordinatorCore {
     this.hostIds = new HostIdentities({ now, isAdmin: (email) => this.#isOperator(email) });
     // Codes that admit a new host or device, once.
     this.enrollment = new Enrollment({ now });
+    // And a machine joining later, with nobody there: a pin's promise held
+    // for hours instead of minutes, because it cannot be guessed (join-tokens.js).
+    this.joinTokens = new JoinTokens({ now });
     /** @type {Map<string, { resolve: (reply: any) => void, timer: any, hostId: string }>} */
     this.pending = new Map();
     /** @type {Map<string, Device>} */
@@ -3676,6 +3680,213 @@ export class CoordinatorCore {
   }
 
   /**
+   * Make a join token: one new permanent machine, under the name the person
+   * gives it, joining with nobody there (join-tokens.js).
+   *
+   * Under the pin's rules: whoever may mint a host pin may mint one, and it is
+   * recorded under them. The name must be new to the fleet, revoked rows
+   * included. An account, when named, is checked as a pin's is and reaches
+   * the box only inside the install line, so with no line to carry it the
+   * request is refused before a token exists.
+   *
+   * @param {{ requester: { email?: string|null, admin?: boolean }|null, body: any, origin: string|null, installUrl: string|null|undefined }} spec
+   * @returns {Promise<{ status: number, body: Record<string, any> }>}
+   */
+  async mintJoinToken({ requester, body, origin, installUrl }) {
+    const asked = this.joinTokens.check(body, (hostId) => Boolean(this.hostIds.get(hostId)));
+    if (!asked.ok) return { status: asked.status, body: { ok: false, error: { code: asked.code }, text: asked.text } };
+    if (asked.runAs !== null && !canInstall({ origin, installUrl })) {
+      return { status: 409, body: { ok: false, error: { code: 'no_installer' }, text: RUN_AS_NO_INSTALLER } };
+    }
+    const actor = requester?.email ? String(requester.email).toLowerCase() : null;
+    const made = await this.joinTokens.mint({ hostId: asked.hostId, actor, hours: asked.hours, runAs: asked.runAs });
+    if (!made.ok) return { status: made.status, body: { ok: false, error: { code: made.code }, text: made.text } };
+    const runsAs = made.runAs ? `, to run as ${made.runAs}` : '';
+    this.record({
+      event: 'enrol.minted',
+      hostId: null,
+      actor,
+      text: `a join token for a new machine named ${made.hostId} was made by ${actor || 'a credential with no address'}${runsAs}, good for ${asked.hours} hour${asked.hours === 1 ? '' : 's'}`,
+    });
+    const line = { origin, installUrl, token: made.token, hostId: made.hostId, runAs: made.runAs };
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        id: made.id,
+        // SHOWN ONCE, like every other secret this coordinator issues: only its
+        // hash is kept, so nothing can hand it back after this reply.
+        token: made.token,
+        hostId: made.hostId,
+        runAs: made.runAs,
+        expiresAt: made.expiresAt,
+        install: joinInstallCommand(line),
+        cloudInit: joinCloudConfig(line),
+      },
+    };
+  }
+
+  /**
+   * The join tokens waiting, as pinsFor answers pins: all of them to an admin,
+   * a member's own to a member.
+   *
+   * @param {{ email?: string|null, admin?: boolean }|null} requester
+   */
+  joinTokensFor(requester) {
+    const all = this.joinTokens.outstanding();
+    if (!requester || requester.admin) return all;
+    const mine = String(requester.email || '').toLowerCase();
+    return mine ? all.filter((t) => emailOf(t.actor) === mine) : [];
+  }
+
+  /**
+   * Withdraw a waiting join token, as cancelPin withdraws a pin.
+   *
+   * @param {string} id
+   * @param {{ email?: string|null, admin?: boolean }|null} requester
+   * @returns {boolean}
+   */
+  cancelJoinToken(id, requester) {
+    const mine = String(requester?.email || '').toLowerCase();
+    const gone = this.joinTokens.cancel(String(id || ''), (t) => !requester || Boolean(requester.admin) || (Boolean(mine) && emailOf(t.actor) === mine));
+    if (!gone) return false;
+    this.record({ event: 'enrol.cancelled', actor: requester?.email ?? null, text: `the join token for ${gone.hostId} was cancelled by ${requester?.email || 'the admin token'}` });
+    return true;
+  }
+
+  /**
+   * A machine joining with a join token: `{ token, publicJwk, hostId? }`.
+   *
+   * The token is the whole of what admits it, so everything that can be
+   * refused without spending it is refused first: a name that is not the
+   * token's (a typo in a cloud-init file should not cost the token) and a key
+   * that is not one. A name that has come to exist since the mint, by a pin,
+   * spends it: no later presentation could succeed.
+   *
+   * @param {any} body
+   * @returns {Promise<{ status: number, body: Record<string, any>, revoked?: string }>}
+   */
+  async enrolJoin(body) {
+    const presented = String(body?.token || '');
+    const refuse = () => ({
+      status: 403,
+      body: {
+        ok: false,
+        error: { code: 'bad_token' },
+        text: 'That join token is not one this fleet made, or it has been used, cancelled or has expired. Make another in the app, under Add a machine.',
+      },
+    });
+    if (!JoinTokens.looksLikeToken(presented)) return refuse();
+    const waiting = await this.joinTokens.peek(presented);
+    if (!waiting) {
+      const spent = await this.joinTokens.spentFor(presented);
+      return spent ? this.#joinTokenSpentTwice(spent, body?.publicJwk) : refuse();
+    }
+    const named = body?.hostId === undefined || body?.hostId === null ? '' : String(body.hostId);
+    if (named && named !== waiting.hostId) {
+      return {
+        status: 403,
+        body: { ok: false, error: { code: 'wrong_name' }, text: 'That join token was made for a different machine name. Use the name it was made for, or leave the name out.' },
+      };
+    }
+    const key = body?.publicJwk;
+    if (!key || key.kty !== 'EC' || key.crv !== 'P-256' || !key.x || !key.y || key.d) {
+      return { status: 400, body: { ok: false, error: { code: 'bad_request' }, text: 'expected a P-256 public key, and only its public half' } };
+    }
+    const token = await this.joinTokens.redeem(presented, { key });
+    if (!token) {
+      // LOST A RACE to another presentation of the same token, which spent
+      // it in the await: answered exactly as a presentation a moment later is.
+      const spent = await this.joinTokens.spentFor(presented);
+      return spent ? this.#joinTokenSpentTwice(spent, key) : refuse();
+    }
+    if (this.hostIds.get(token.hostId)) {
+      this.joinTokens.unspend(token.id);
+      return { status: 409, body: { ok: false, error: { code: 'name_taken' }, text: `${token.hostId} joined the fleet another way since this token was made, so it is spent. Make another for a new name.` } };
+    }
+    const result = await this.hostIds.enrol({ hostId: token.hostId, publicJwk: key, enrolledBy: token.actor, owner: null, ephemeral: false });
+    if (!result.ok || !result.host) {
+      // NOTHING WAS ADMITTED, so presenting it again is not a copy. It is
+      // still spent: the fleet's room is what failed, and "make another"
+      // is the safe answer once there is some.
+      this.joinTokens.unspend(token.id);
+      const full = 'code' in result ? result.code : null;
+      return { status: full ? 507 : 400, body: { ok: false, error: { code: full ?? 'bad_request' }, text: result.error } };
+    }
+    // A COPY ARRIVED WHILE THIS ONE WAS BEING WRITTEN (#joinTokenSpentTwice
+    // found no host yet to take out): it is taken out now, and this answer
+    // is the copy's, because nothing tells which of the two was the machine.
+    const spent = this.joinTokens.spent.get(token.id);
+    if (spent?.contested) {
+      delete spent.contested;
+      return this.#joinTokenSpentTwice(spent, null);
+    }
+    this.record({
+      event: 'host.enrolled',
+      hostId: token.hostId,
+      fingerprint: result.host.fingerprint,
+      actor: emailOf(token.actor),
+      text: `${token.hostId} joined with the join token ${token.actor || 'a credential with no address'} made for it`,
+    });
+    return { status: 200, body: { ok: true, hostId: token.hostId, fingerprint: result.host.fingerprint, text: `Enrolled ${token.hostId}.` } };
+  }
+
+  /**
+   * A join token presented after it was spent: two parties held it, and
+   * nothing here can tell which of them is the machine. So the copy is
+   * refused, said where the person who made it and the fleet's admins read
+   * the events, and the host the first spend admitted is taken out, because
+   * it is as likely to be the copy as the machine. A machine lost that way
+   * is added again with a new token; a copy left in is somebody else's
+   * machine in the fleet under a name the person chose.
+   *
+   * THE SAME KEY AGAIN IS THE SAME MACHINE, whose answer was lost on the way
+   * back, and it is answered as it was the first time. Its key is public, so
+   * somebody else presenting it gains a name they cannot sign as.
+   *
+   * @param {import('./join-tokens.js').SpentJoin} spent
+   * @param {any} publicJwk  null for the spend that won, answering for a copy
+   * @returns {{ status: number, body: Record<string, any>, revoked?: string }}
+   */
+  #joinTokenSpentTwice(spent, publicJwk) {
+    const enrolled = this.hostIds.get(spent.hostId);
+    if (publicJwk && enrolled && !enrolled.revokedAt && enrolled.publicJwk?.x === publicJwk?.x && enrolled.publicJwk?.y === publicJwk?.y) {
+      return { status: 200, body: { ok: true, hostId: spent.hostId, fingerprint: enrolled.fingerprint, text: `Enrolled ${spent.hostId}.` } };
+    }
+    // STILL BEING WRITTEN: the spend that won has not admitted its host yet.
+    // The same key is that machine asking again, told to ask once more; any
+    // other key marks the spend contested, and the winner takes its own host
+    // out the moment it is written (enrolJoin).
+    if (publicJwk && !enrolled && spent.key) {
+      if (spent.key.x === publicJwk.x && spent.key.y === publicJwk.y) {
+        return { status: 409, body: { ok: false, error: { code: 'in_progress' }, text: `${spent.hostId} is joining with this key now. Ask again in a moment.` } };
+      }
+      spent.contested = true;
+    }
+    const removed = this.revokeHost(spent.hostId);
+    const who = spent.actor || 'a credential with no address';
+    this.record({
+      event: 'host.refused',
+      hostId: spent.hostId,
+      actor: emailOf(spent.actor),
+      text:
+        `the join token ${who} made for ${spent.hostId} was presented again after it had been used, so something other than the machine ` +
+        `had a copy of it. ${removed ? `${spent.hostId} was taken out of the fleet, since it may be the copy` : `${spent.hostId} was not in the fleet any more`}. ` +
+        'Make a new token for the machine, and keep it out of anything others can read.',
+    });
+    this.log.warn(`coordinator: the join token for ${spent.hostId} was presented twice; ${removed ? 'revoked it' : 'it was not enrolled'}`);
+    return {
+      status: 403,
+      body: {
+        ok: false,
+        error: { code: 'token_reused' },
+        text: 'That join token was used already, by something else holding a copy of it, so this machine is not let in and the one that was has been taken out. Make a new token in the app.',
+      },
+      ...(removed ? { revoked: spent.hostId } : {}),
+    };
+  }
+
+  /**
    * Every enrolled host, to everybody: a phone approving a box for its
    * person's vault needs each host's name, fingerprint and key. Who added a
    * host and whose temporary host it is are emails, and a member is shown
@@ -3870,6 +4081,12 @@ export class CoordinatorCore {
         this.enrollment.pending.delete(code);
         changed = true;
       }
+    }
+    // AND THEIR JOIN TOKENS, which admit a machine for days rather than
+    // minutes: a removed member's token baked into an image would otherwise
+    // add a machine in their name a week after they left.
+    for (const t of this.joinTokens.outstanding()) {
+      if (emailOf(t.actor) === address && this.joinTokens.cancel(t.id)) changed = true;
     }
     // And an MCP sign-in they began, whose code buys a credential for five
     // minutes: one spent after the removal was a working credential again

@@ -1074,3 +1074,65 @@ test('an alarm with no box connected still asks after the kept Claude sign-ins, 
   assert.ok(typeof next === 'number' && next >= before + CLAUDE_CHECK_MS && next <= Date.now() + CLAUDE_CHECK_MS,
     'the next pass is armed on the check’s own clock');
 });
+
+test('a join token is made only with a credential, spent with none, cancelled by its maker, and outlives an eviction', async () => {
+  // The routes around CoordinatorCore#mintJoinToken and #enrolJoin
+  // (test/join-tokens.test.js holds the rules): which need a credential,
+  // which take none, and what reaches storage. A token lives for days, so an
+  // eviction is certain to fall inside one, and a spending forgotten by one
+  // would let a copy of the token pass for an unknown one.
+  const { fleet: f, state } = fleet({ FLEETWRIGHT_INSTALL_URL: 'https://example.test/install.sh' });
+  // Sam's phone on whichever object is awake: a credential issued in the
+  // core here is not written to storage, and that is not what is under test.
+  const samOn = async (/** @type {Fleet} */ on) => ({ authorization: `Bearer ${(await on.core.clients.issue('sam phone', { email: 'sam@example.test' })).token}` });
+  const as = await samOn(f);
+
+  assert.equal((await call(f, '/api/join-tokens', 'POST', { hostId: 'build-3' })).status, 401, 'made with no credential');
+  assert.equal((await call(f, '/api/join-tokens', 'GET')).status, 401, 'listed with no credential');
+  const made = await (await call(f, '/api/join-tokens', 'POST', { hostId: 'build-3', hours: 168 }, as)).json();
+  assert.equal(made.ok, true);
+  assert.match(made.install, /^curl -fsSL https:\/\/fleet\.example\/install \| sudo FLEETWRIGHT_HOST_ID=build-3 FLEETWRIGHT_JOIN_TOKEN=fwj_[0-9a-f]{12}_[0-9a-f]{48} \/bin\/sh$/);
+  assert.match(made.cloudInit, /^#cloud-config\nruncmd:\n/);
+  assert.equal(JSON.stringify(state.raw.get('joinTokens')).includes(made.token.split('_')[2]), false, 'storage holds the secret');
+
+  // Waiting across an eviction, and spent by a machine with no credential.
+  const woken = new Fleet(/** @type {any} */ (state), {});
+  await new Promise((r) => setTimeout(r, 0));
+  const listed = (await (await call(woken, '/api/join-tokens', 'GET', null, await samOn(woken))).json()).tokens;
+  assert.deepEqual(listed.map((/** @type {any} */ t) => t.hostId), ['build-3']);
+  const joined = await call(woken, '/api/enroll/join', 'POST', { token: made.token, publicJwk: (await generateKeyPair()).publicJwk });
+  assert.equal(joined.status, 200);
+  assert.equal(state.raw.get('hostIds').find((/** @type {any} */ h) => h.hostId === 'build-3')?.ephemeral, false);
+
+  // Spent across another: a copy is refused and the host it admitted is out.
+  const again = new Fleet(/** @type {any} */ (state), {});
+  await new Promise((r) => setTimeout(r, 0));
+  const copy = await call(again, '/api/enroll/join', 'POST', { token: made.token, publicJwk: (await generateKeyPair()).publicJwk });
+  assert.equal(copy.status, 403);
+  assert.equal((await copy.json()).error.code, 'token_reused');
+  assert.ok(state.raw.get('hostIds').find((/** @type {any} */ h) => h.hostId === 'build-3')?.revokedAt, 'the revocation was not saved');
+
+  // Cancelled by its maker, and gone after a restart.
+  const samAgain = await samOn(again);
+  const second = await (await call(again, '/api/join-tokens', 'POST', { hostId: 'build-4' }, samAgain)).json();
+  assert.equal((await call(again, `/api/join-tokens/${second.id}`, 'DELETE', null, { authorization: `Bearer ${(await again.core.clients.issue('bob phone', { email: 'bob@example.test' })).token}` })).status, 404, 'a member cancelled somebody else’s token');
+  assert.equal((await call(again, `/api/join-tokens/${second.id}`, 'DELETE', null, samAgain)).status, 200);
+  const later = new Fleet(/** @type {any} */ (state), {});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await (await call(later, '/api/join-tokens', 'GET', null, await samOn(later))).json()).tokens.length, 0, 'a cancelled token came back');
+  assert.equal((await call(later, '/api/enroll/join', 'POST', { token: second.token, publicJwk: (await generateKeyPair()).publicJwk })).status, 403);
+});
+
+test('a removed member’s join tokens go with them', async () => {
+  const { fleet: f, state } = fleet();
+  const admin = await f.core.clients.issue('admin phone', { admin: true, email: 'admin@example.test' });
+  const sam = await f.core.clients.issue('sam phone', { email: 'sam@example.test' });
+  const made = await (await call(f, '/api/join-tokens', 'POST', { hostId: 'sam-later' }, { authorization: `Bearer ${sam.token}` })).json();
+  assert.equal((await call(f, `/api/clients/${sam.client.id}`, 'DELETE', null, { authorization: `Bearer ${admin.token}` })).status, 200);
+  await new Promise((r) => setTimeout(r, 0));
+  for (const now of [f, new Fleet(/** @type {any} */ (state), {})]) {
+    await new Promise((r) => setTimeout(r, 0));
+    const res = await call(now, '/api/enroll/join', 'POST', { token: made.token, publicJwk: (await generateKeyPair()).publicJwk });
+    assert.equal(res.status, 403, 'a removed member’s join token admitted a machine');
+  }
+});

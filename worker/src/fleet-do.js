@@ -448,6 +448,9 @@ export class Fleet {
         // Pins, which a removed person's go with (core.js #forgetPerson) and
         // which came back from storage after a restart until this was here.
         this.state.storage.put('enrollment', this.core.enrollment.serialise()),
+        // Join tokens, which a removed person's go with as their pins do, and
+        // which live for days, so an eviction is certain to fall inside one.
+        this.state.storage.put('joinTokens', this.core.joinTokens.serialise()),
         // The hour's pushes each person has had, and the pool losses said to
         // them: allowances that were per rebuild while they lived in memory
         // (core.js serialisePushLimits).
@@ -614,6 +617,9 @@ export class Fleet {
       // Written straight back when a pin saved before pins had ids was given
       // one, so the id a listing shows still cancels it after the next restart.
       if (this.core.enrollment.restore(/** @type {any[]} */ ((await this.state.storage.get('enrollment')) || []))) await this.#saveEnrollment();
+      // Join tokens, waiting and spent: a spending forgotten across an
+      // eviction would let a copy's presentation pass for an unknown token.
+      this.core.joinTokens.restore(await this.state.storage.get('joinTokens'));
       // MCP clients that registered themselves. A Durable Object is evicted
       // between messages as a matter of course, so a registration held only
       // in memory is one that expires whenever traffic goes quiet — and the
@@ -2544,6 +2550,20 @@ export class Fleet {
       return json(answer.body, answer.status);
     }
 
+    // A NEW MACHINE JOINING WITH A JOIN TOKEN, from an install line, a deb
+    // preseed or cloud-init at first boot, with nobody there. Before the
+    // client check for the reason the machine route is: the token is the
+    // credential (CoordinatorCore#enrolJoin). Saved whatever the answer,
+    // because a refusal can have spent the token or revoked the host a
+    // first spend admitted, and that host's socket is closed here.
+    if (url.pathname === '/api/enroll/join' && request.method === 'POST') {
+      const answer = await this.core.enrolJoin(await readJson(request));
+      await this.#saveJoinTokens();
+      await this.#saveHosts();
+      if (answer.revoked) this.#closeRevoked([answer.revoked]);
+      return json(answer.body, answer.status);
+    }
+
     // A MACHINE IMAGE'S BUILD VM SAYING WHERE ITS INSTALL HAS GOT TO, with
     // the token the box running the build booted it with. Before the client
     // check for the same reason: the token is what admits it. Nothing is
@@ -3297,6 +3317,33 @@ export class Fleet {
 
     if (url.pathname === '/api/enroll' && request.method === 'GET') {
       return json({ ok: true, codes: this.core.pinsFor(requesterFor(client)) });
+    }
+
+    // JOIN TOKENS: a pin for a machine that joins later, with nobody there
+    // (src/fleet/coordinator/join-tokens.js). Made, listed and cancelled
+    // under the pin's rules: by whoever signed in, their own to a member and
+    // all of them to an admin. The token is in the mint's reply and nowhere
+    // after it.
+    if (url.pathname === '/api/join-tokens' && request.method === 'POST') {
+      const answer = await this.core.mintJoinToken({
+        requester: requesterFor(client),
+        body: await readJson(request),
+        origin: this.#origin(url, true),
+        installUrl: this.env.FLEETWRIGHT_INSTALL_URL,
+      });
+      if (answer.status === 200) await this.#saveJoinTokens();
+      return json(answer.body, answer.status);
+    }
+    if (url.pathname === '/api/join-tokens' && request.method === 'GET') {
+      return json({ ok: true, tokens: this.core.joinTokensFor(requesterFor(client)) });
+    }
+    if (url.pathname.startsWith('/api/join-tokens/') && request.method === 'DELETE') {
+      const gone = this.core.cancelJoinToken(decodeURIComponent(url.pathname.slice('/api/join-tokens/'.length)), requesterFor(client));
+      if (gone) await this.#saveJoinTokens();
+      return json(
+        { ok: gone, text: gone ? 'Cancelled. That join token no longer works.' : 'No such join token waiting: it was used, it expired, or it is not yours.' },
+        gone ? 200 : 404,
+      );
     }
 
     // Withdrawing one, by the id that list shows: the minter's own, or any for
@@ -4054,6 +4101,10 @@ export class Fleet {
 
   async #saveEnrollment() {
     await this.state.storage.put('enrollment', this.core.enrollment.serialise());
+  }
+
+  async #saveJoinTokens() {
+    await this.state.storage.put('joinTokens', this.core.joinTokens.serialise());
   }
 
   async #saveDevices() {
