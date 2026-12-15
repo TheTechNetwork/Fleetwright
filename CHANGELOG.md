@@ -41,6 +41,18 @@ when that version is cut.
   first, as an update does, which is what moves root's copy. A box without
   the update helper still restarts, and says that its sidecar stays on the
   copy it has.
+- **Behind an egress allowlist, plain HTTP is refused unless you list the
+  site for it.** The proxy is now Fleetwright's own, in place of tinyproxy,
+  which forwarded a plain `http://` request to any site on the list. List
+  the sites sessions may still reach over plain HTTP in
+  `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP`; a session image that installs
+  Debian's packages needs `deb.debian.org` there. The proxy now holds no
+  capability, never connects a listed name to loopback, link-local or any
+  person's own network, and prints a line for every request it refuses
+  (`podman logs agent-egress-proxy-<tag>`). Each person's proxy is replaced
+  at their next launch, at the same address, so their running sessions'
+  open connections drop once. A machine that cannot build the new proxy
+  image refuses launches behind the allowlist until it can.
 
 ## 0.4.17 — 2026-12-14
 

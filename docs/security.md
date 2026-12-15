@@ -1716,11 +1716,17 @@ The test that would matter is the *absence* of egress control — see SEC-INJECT
 through a named allowlist is the control that bounds misuse to a set of
 destinations. It is built as `FLEETWRIGHT_SANDBOX_EGRESS=allowlist`
 (`src/core/egress.js`): each person's sessions join that person's own podman
-`--internal` network, which has no route out, and a CONNECT-only proxy
-container of that person's own, on their network and the default one, is
-the only path (one proxy for every person until G16); the allowlist lives
-in the proxy because the network cannot express one, and so it is each
-person's own. It is **off by default**. The network half is measured:
+`--internal` network, which has no route out, and a proxy container of that
+person's own, on their network and the default one, is the only path (one
+proxy for every person until G16); the allowlist lives in the proxy because
+the network cannot express one, and so it is each person's own. Since Round
+2 of the egress work the proxy is Fleetwright's own
+(`sandbox/egress/proxy.mjs`, egress.md "The proxy"): `CONNECT` to port 443
+for a host on the person's list, matched exactly, never to an address, and
+never to a listed name that answers loopback, link-local, unspecified,
+multicast, podman's own network or any person's egress subnet; plain HTTP
+only to a site the box lists in `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP`,
+which is empty by default; and a JSON line on its stdout for every refusal. It is **off by default**. The network half is measured:
 `fleetwright doctor --egress` makes two throwaway people's networks, proxies
 and session containers on a box and checks the limit from inside them
 ([egress.md](./egress.md)), and CI runs the same probe on rootless Podman
@@ -1728,9 +1734,12 @@ and session containers on a box and checks the limit from inside them
 person's session on it: `claude` signing in and answering through the proxy,
 and Remote Control opening (egress.md, "On a box"). Until then it is measured
 in CI and not on a box. Three things are true of it today that a reader should
-know: **plain HTTP to a listed site is forwarded**, because tinyproxy's
-`ConnectPort 443` limits `CONNECT` and nothing else (a probe `warn`, until
-Round 2's proxy refuses it); **a session keeps a link-local IPv6 address**,
+know: **plain HTTP is refused unless a box lists the site for it**, where
+until Round 2 tinyproxy forwarded a plain request to any listed site, since
+its `ConnectPort 443` limited `CONNECT` and nothing else (a probe `warn`
+then, and a `FAIL` now if it is forwarded); a listed one is sent in the
+clear, to port 80, one request per connection with its `Host` set to the
+site that was checked; **a session keeps a link-local IPv6 address**,
 over which the other end of its network is on its link (rootless podman's
 own namespace, or the machine under rootful podman), and the probe warns
 that this was not tried rather than turning IPv6 off, which no one setting
@@ -1757,18 +1766,28 @@ Podman found two more ways it gave no way out at all, both fixed: a proxy that
 died a moment after starting was reported up, and a launch now fails with the
 proxy's own words instead; and on Ubuntu 26.04 the host's AppArmor profile for
 `/usr/bin/tinyproxy` confined the container's tinyproxy, so the image runs it
-from `/opt/agent-egress/tinyproxy` (egress.md, "Three things measuring found").
-Off that profile's path, the proxy is held by its own flags instead: it
-starts with every capability dropped but SETUID and SETGID, a read-only
-filesystem and `no-new-privileges`, and becomes `nobody` once its port is
-open, where before it ran as container root, which under rootless podman is
-the service account. A proxy on an image built before is replaced at its
-person's next launch, and a failed rebuild keeps the old image and is not
-tried again for an hour.
+from `/opt/agent-egress/tinyproxy` (egress.md, "Three things measuring found"),
+and the proxy that replaced it runs its `node` from `/opt/agent-egress/node`
+for the same reason. Off any profile's path, the proxy is held by its own
+flags instead: since Round 2 it runs as `nobody` (65534) from the start with
+**no capability at all** (`--cap-drop=all`, no `--cap-add`), a read-only
+filesystem and `no-new-privileges`, and the probe reads that from the host
+(`the egress proxy holds no capability`). Round 1 had dropped every
+capability but SETUID and SETGID, which tinyproxy needed to become `nobody`
+once its port was open; before that it ran as container root, which under
+rootless podman is the service account. A proxy on an image built before,
+or with lists written before, is replaced at its person's next launch at
+the same address, which drops that person's open tunnels once; the image is
+rebuilt when its Containerfile or `proxy.mjs` changes, and a failed rebuild
+keeps the old image and is not tried again for an hour. A box that cannot
+build Round 2's image keeps tinyproxy's, which cannot run from the new line,
+so its launches are refused, not opened, until the build succeeds.
 *Falsify:* `egressArgs` in `egress.js` empty under `allowlist`; `sandboxArgv`
 in `claude.js` not spreading it; `ensureEgress` giving two people one network;
-`test/egress.test.js`; `fleetwright doctor --egress` on the box; the same probe
-in CI (`scripts/egress-smoke.mjs`).
+`judge` or `refusedAddress` in `sandbox/egress/proxy.mjs` letting through a
+name off the list, an address, or a name that answers a refused address;
+`test/egress.test.js`, `test/egress-proxy.test.js`; `fleetwright doctor
+--egress` on the box; the same probe in CI (`scripts/egress-smoke.mjs`).
 
 **SEC-INJECT-3** — Starting a session in dangerous mode on a repository the
 operator did not write is accepting that injected content in that repository may
