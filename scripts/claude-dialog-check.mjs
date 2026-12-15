@@ -68,7 +68,7 @@
 // the wrapper and without its postinstall.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -391,13 +391,96 @@ const atPrompt = (screen) => from(screen, (row) => /^❯\s*$/.test(row));
 /** @param {string} name */
 const dialog = (name) => /** @type {import('../src/fleet/host/claude-dialogs.js').Dialog} */ (DIALOGS.find((d) => d.name === name));
 
+/** How long the run's processes get to end once told to, and again once killed. */
+const ENDING_MS = 5_000;
+
+/**
+ * Every live process of this run: the tmux server, whatever descends from it,
+ * and anything working in the run's directory, which catches a child Claude
+ * Code started that outlived its parent and was handed to init. A zombie has
+ * ended, and counts as gone.
+ *
+ * @param {number} server  the tmux server's pid, or 0
+ * @param {string} root  the run's directory
+ * @returns {number[]}
+ */
+function runProcesses(server, root) {
+  /** @type {Map<number, number[]>} */
+  const children = new Map();
+  /** @type {number[]} */
+  const inRoot = [];
+  /** @type {Set<number>} */
+  const live = new Set();
+  for (const entry of readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid === process.pid) continue;
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      // "pid (comm) state ppid …", and comm may hold spaces and parentheses.
+      const [state, ppid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (state === 'Z' || state === 'X') continue;
+      live.add(pid);
+      children.set(Number(ppid), [...(children.get(Number(ppid)) ?? []), pid]);
+      const cwd = readlinkSync(`/proc/${pid}/cwd`);
+      if (cwd === root || cwd.startsWith(`${root}/`)) inRoot.push(pid);
+    } catch {
+      // Gone between the listing and the read, or not ours to read.
+    }
+  }
+  const found = new Set(inRoot);
+  const queue = server > 0 && live.has(server) ? [server] : [];
+  while (queue.length) {
+    const pid = /** @type {number} */ (queue.shift());
+    found.add(pid);
+    queue.push(...(children.get(pid) ?? []));
+  }
+  return [...found];
+}
+
+/**
+ * Ends the run's tmux server and every process of the run, waits until they
+ * have all gone, and only then removes the run's directory. A process still
+ * writing there while it is removed is how `rmSync` met ENOTEMPTY on 2.1.337
+ * (#2147): kill-server hangs the panes up and returns before Claude Code has
+ * finished writing its session out.
+ *
+ * Never throws. What went wrong is returned, so a run's verdict is the
+ * dialogs' and not its cleanup's.
+ *
+ * @param {{ root: string }} dirs
+ * @returns {Promise<string|null>}
+ */
+async function endRun(dirs) {
+  const server = Number(tmux(['list-sessions', '-F', '#{pid}']).stdout.split('\n')[0]) || 0;
+  tmux(['kill-server']);
+  let left = runProcesses(server, dirs.root);
+  for (const signal of /** @type {const} */ (['SIGTERM', 'SIGKILL'])) {
+    for (const end = Date.now() + ENDING_MS; left.length && Date.now() < end; await sleep(100)) left = runProcesses(server, dirs.root);
+    if (!left.length) break;
+    for (const pid of left) {
+      try {
+        process.kill(pid, signal);
+      } catch {}
+    }
+  }
+  for (const end = Date.now() + ENDING_MS; left.length && Date.now() < end; await sleep(100)) left = runProcesses(server, dirs.root);
+  if (left.length) return `${left.length} of the run's processes (${left.join(', ')}) outlived SIGKILL, so ${dirs.root} is left in place rather than removed under them.`;
+  try {
+    rmSync(dirs.root, { recursive: true, force: true });
+    return null;
+  } catch (e) {
+    return `${dirs.root} could not be removed: ${/** @type {Error} */ (e).message}`;
+  }
+}
+
 /**
  * Every dialog DRAWN_BY names that `has` says this release has, drawn by the
  * CLI at `bin`, as screens.
  *
  * @param {string} bin
  * @param {(name: string) => boolean} has
- * @returns {Promise<{ screens: Map<string, string>, at: Map<string, number>, requests: number }>}
+ * @returns {Promise<{ screens: Map<string, string>, at: Map<string, number>, requests: number, cleanup: string|null }>}
  */
 async function draw(bin, has) {
   const stub = await startStub();
@@ -406,12 +489,20 @@ async function draw(bin, has) {
   // socket there, and TMUX would override it from inside a pane, so it goes.
   process.env.TMUX_TMPDIR = world.dirs.tmp;
   delete process.env.TMUX;
-  const done = () => {
+  // ON AN EXIT THAT DID NOT GET THERE, the most that can be done without
+  // waiting: kill what is left and try. The way out below waits.
+  const abandon = () => {
     tmux(['kill-server']);
-    stub.close();
-    rmSync(world.dirs.root, { recursive: true, force: true });
+    for (const pid of runProcesses(0, world.dirs.root)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {}
+    }
+    try {
+      rmSync(world.dirs.root, { recursive: true, force: true });
+    } catch {}
   };
-  process.on('exit', done);
+  process.on('exit', abandon);
 
   const started = Date.now();
   /** @type {Map<string, string>} */
@@ -490,9 +581,10 @@ async function draw(bin, has) {
 
   await Promise.all([opening, working, worktree]);
   const requests = stub.requests();
-  done();
-  process.removeListener('exit', done);
-  return { screens, at, requests };
+  const cleanup = await endRun(world.dirs);
+  stub.close();
+  process.removeListener('exit', abandon);
+  return { screens, at, requests, cleanup };
 }
 
 /**
@@ -538,7 +630,10 @@ async function check(bin, { pinned, network }) {
   const newer = DIALOGS.filter((d) => !has(d.name)).map((d) => `Not in ${says}: ${d.name}, which is in releases from ${d.since}. Not asked for.`);
 
   const started = Date.now();
-  const { screens, at, requests } = await draw(bin, has);
+  const { screens, at, requests, cleanup } = await draw(bin, has);
+  // Said, and not counted against the release: leftovers in a temporary
+  // directory say nothing about its dialogs.
+  if (cleanup) console.log(ci ? `::warning title=Dialog check cleanup::${cleanup}` : `  Cleanup: ${cleanup}`);
   const binary = readFileSync(bin);
   /** @type {string[]} */
   const accounted = [...screens.values()];
