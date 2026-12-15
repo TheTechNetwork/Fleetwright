@@ -591,7 +591,9 @@ struct HostView: View {
     @ViewBuilder private var egressSection: some View {
         if let health {
             MachineEgressSection(egress: health.egress, why: health.egressWhy,
-                                 machine: hostId, seen: health.egressSeen, administers: mayAdminister)
+                                 machine: hostId, seen: health.egressSeen, administers: mayAdminister,
+                                 allow: EgressAllow.Machine(speaks: health.`protocol`, allowed: health.egressAllowed, runs: mayActOnBox),
+                                 settings: settings)
         }
     }
 

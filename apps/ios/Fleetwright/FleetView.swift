@@ -566,7 +566,7 @@ struct FleetView: View {
                 }
             }
             .navigationDestination(item: $opened) { session in
-                SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session), machineEgress: machineEgress(session), machineSeen: machineSeen(session),
+                SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session), machineEgress: machineEgress(session), machineSeen: machineSeen(session), machineAllow: machineAllow(session),
                             onChange: { await refresh(keepStatus: true) })
                     // A NEW PAGE FOR A NEW SESSION. Beside the list (an iPad,
                     // an unfolded Duo) tapping another row put the other
@@ -852,6 +852,12 @@ struct FleetView: View {
     /// session's line (EgressSites.sessionLine). Nil where it has not said.
     private func machineSeen(_ session: Fleet.Session) -> Fleet.HostHealth.EgressSeen? {
         fleetHosts.first { $0.hostId == session.hostId }?.health?.egressSeen
+    }
+
+    /// What the session's machine says of allowing a site from a phone
+    /// (EgressAllow), for the sites its line opens. Nil where it has not said.
+    private func machineAllow(_ session: Fleet.Session) -> EgressAllow.Machine? {
+        EgressAllow.machine(fleetHosts.first { $0.hostId == session.hostId })
     }
 
     /// Run one verb and quote what came back.
