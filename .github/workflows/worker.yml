@@ -283,7 +283,8 @@ jobs:
   # scripts/container-smoke.sh is that paragraph as a script. It builds the
   # image, starts it, mints a pin, enrols a REAL host with bin/fleetwright-sidecar,
   # restarts the container and shows the host is still known and a pin minted
-  # before the restart still spends after it. Docker here; podman where it was
+  # before the restart still spends after it, then joins a fresh machine with a
+  # join token through the installer's own join_with_token. Docker here; podman where it was
   # first run — the script takes either.
   #
   # Gated like `check`, on the same answer: a change that is not in the bundle

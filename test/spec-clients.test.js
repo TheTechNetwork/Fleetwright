@@ -91,15 +91,6 @@ const NOT_A_CLIENT_ROUTE = {
     'a RUNNER spends its job\u2019s OIDC token here, through `fleetwright-sidecar enrol-actions` in the runner-central action. Neither phone is a GitHub Actions job.',
   '/api/enroll/join':
     'a NEW MACHINE spends a join token here, from its install command, a deb preseed or cloud-init at first boot (`fleetwright-sidecar enrol`, src/fleet/host/vm-join.js). The phones make join tokens; neither ever spends one.',
-  // FOR THIS ROUND: join tokens (#357) are made, listed and cancelled by both
-  // phones under Add a machine, Set up a machine later. Each layer branches
-  // from main, so on this coordinator layer no phone calls them yet; once both
-  // phones have merged they do, and these two entries are what is left to
-  // take out.
-  '/api/join-tokens':
-    'made and listed by both phones under Add a machine, Set up a machine later; their layers branch from main beside this one, so this layer is green with no phone calling it yet.',
-  '/api/join-tokens/{id}':
-    'a waiting join token cancelled by both phones from the same list; their layers branch from main beside this one, each green alone.',
   '/api/enroll/vm':
     'a MACHINE FROM A HYPERVISOR spends the ticket it was booted with here, through `fleetwright-sidecar enrol-vm` run by its cloud-init. Neither phone is that machine.',
   '/api/xosetup/report':
@@ -185,6 +176,20 @@ test('the devices a person can revoke are listed by both apps', () => {
   for (const [name, src] of [['iOS', IOS], ['Android', ANDROID]]) {
     assert.ok(calls(src, '/api/clients'), `${name} cannot list the devices holding a credential`);
     assert.match(src, /revokeClient/, `${name} cannot revoke one`);
+  }
+});
+
+test('a join token is made, listed and cancelled from both apps', () => {
+  // NAMED HERE BECAUSE THE WALK ABOVE CANNOT SEE THE CANCEL. It reduces
+  // /api/join-tokens/{id} to its literal prefix, /api/join-tokens, which the
+  // list and the make already satisfy: with the DELETE taken out of both
+  // phones the walk stayed green (checked by mutation when #357's exemptions
+  // came out). A token nobody can cancel is a credential for a week that its
+  // maker cannot take back, so the cancel is asserted as the cancel.
+  for (const [name, src] of [['iOS', IOS], ['Android', ANDROID]]) {
+    assert.ok(calls(src, '/api/join-tokens'), `${name} cannot make or list a join token`);
+    // .test, not assert.match, whose failure prints every source file of the app.
+    assert.ok(/"DELETE",\s*"\/api\/join-tokens\/(?:\\\(|\$)/.test(src), `${name} cannot cancel a waiting join token`);
   }
 });
 
