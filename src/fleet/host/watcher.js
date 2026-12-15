@@ -981,10 +981,14 @@ export class SessionWatcher {
       const before = this.blockedAt.get(b.name);
       this.blockedAt.set(b.name, b.at);
       if (first || before === b.at) continue;
+      // REFUSED FOR THIS MACHINE'S OWN NETWORK (protocol 33), not the list:
+      // said as that, and `siteWhy` beside the site for the coordinator.
+      const lan = b.why === 'lan';
       this.#fire(quiet, {
         event: 'session.egress-blocked', name: b.name, site: b.site, siteKind: b.kind,
+        ...(lan ? { siteWhy: 'lan' } : {}),
         ...(Number.isSafeInteger(b.more) && b.more > 0 ? { more: b.more } : {}),
-        text: 'was refused a site that is not on the list of sites it may reach',
+        text: lan ? 'was refused a site on this machine’s own network, which its sessions may not reach' : 'was refused a site that is not on the list of sites it may reach',
       });
     }
   }

@@ -539,7 +539,13 @@ jobs:
       # tunnel open to it; a refused site said once an hour (under node's
       # mock of Date), and named only sealed to a phone with a push key; and
       # names allowed that lead to loopback, link-local, podman's network or
-      # another person's session still refused. tmux, because the hub counts
+      # another person's session still refused. And this machine's own
+      # network (protocol 33): a listener of the run's own on a private
+      # podman network, a name for it allowed from a phone and refused as
+      # `lan` while the switch is off, the switch refused delegated, unsigned,
+      # unchecked or unpinned, reached through the same proxy once the pinned
+      # admin turns it on signed, its tunnel cut when she turns it off, and
+      # its person told it was that and not the list. tmux, because the hub counts
       # a session running by its pane, as on a box; and the packages the
       # sidecar runs on, as a box installs them (the probe above needs none).
       - name: "Egress: a site allowed from a phone, signed, on rootless Podman"

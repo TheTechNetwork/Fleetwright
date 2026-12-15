@@ -694,13 +694,16 @@ export class SessionManager {
   }
 
   /**
-   * What a phone allowed changed (egress-allowed.js, protocol 31): every
-   * person with a running session here whose list it reaches, everybody for
-   * the machine's or one person for theirs, has their proxy's lists written
-   * again, and the proxy reads them again (egress.js ensureEgress, SIGHUP),
-   * so their sessions reach a site added within seconds and lose one taken
-   * off, its open tunnels closed by the proxy. A person with no session
-   * running has theirs written when their next one starts.
+   * What a phone allowed changed (egress-allowed.js, protocol 31), or the
+   * machine's own network was switched (protocol 33): every person with a
+   * running session here whose list it reaches, everybody for the machine's
+   * or one person for theirs, has their proxy's lists written again, and the
+   * proxy reads them again (egress.js ensureEgress, SIGHUP), so their
+   * sessions reach a site added within seconds and lose one taken off, its
+   * open tunnels closed by the proxy. A person with no session running has
+   * theirs written when their next one starts. Also asked once as the hub
+   * starts (index.js), so a proxy from an earlier release is replaced then
+   * rather than at its person's next session.
    *
    * @param {string|null} tag  one person's, or null for everybody's
    * @returns {Promise<{ applied: number, failed: string[] }>}

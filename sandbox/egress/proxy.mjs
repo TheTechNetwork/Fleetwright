@@ -39,8 +39,53 @@
 // itself sits; and the egress subnets, counted up from the first person's
 // (egress.js hands them over in AGENT_EGRESS_REFUSE), where every person's
 // sessions sit. So a listed name that somebody points at 127.0.0.1, or at
-// another person's session, reaches neither. The other private ranges are
-// allowed on purpose: a registry on the LAN is a reason to list a site.
+// another person's session, reaches neither.
+//
+// AND THE MACHINE'S OWN NETWORK, UNLESS ITS ADMIN SAYS (protocol 33,
+// docs/egress.md "The machine's own network"). These were let through on
+// purpose before, for a registry on the LAN, and that made every name a
+// person allowed from a phone a way to whatever its address was: a session
+// asks its person to allow `registry.example.com`, which answers
+// 192.168.1.1, and the phone shows only the name. Now refused as `lan`,
+// after the lookup and by the same check as the addresses above, so a name
+// that answers a public address to whoever looks first and a private one
+// later reaches only what was checked. What counts, and why each:
+//
+//   10/8, 172.16/12, 192.168/16  RFC 1918: what a home or an office network is.
+//   100.64/10   shared address space (RFC 6598): never routed on the
+//               internet, so no public site is there. On a box it is the
+//               carrier's network or, far more often, Tailscale's, whose
+//               every machine (a person's laptop, their NAS, a subnet router
+//               into the rest of their LAN) is there: the box's own network
+//               in every sense that matters here.
+//   fc00::/7    IPv6 unique local addresses (RFC 4193), IPv6's RFC 1918.
+//   fec0::/10   IPv6 site-local, deprecated (RFC 3879) and the same thing
+//               before ULA replaced it; cheap to name, and a router that
+//               still hands it out is on the LAN.
+//   64:ff9b:1::/48  local-use NAT64 (RFC 8215), which exists to reach the
+//               site's own IPv4 networks from IPv6.
+//
+// AN IPv4 ADDRESS WRITTEN AS IPv6 counts as itself, for these and every
+// word above: the mapped form ::ffff:a.b.c.d (net.BlockList matches an IPv4
+// rule for it already), and the IPv4 inside the well-known NAT64 prefix
+// 64:ff9b::/96 (RFC 6052), which a NAT64 gateway on the box's network
+// would carry to that address, so 64:ff9b::c0a8:101 is 192.168.1.1 and
+// 64:ff9b::7f00:1 is loopback (embedded, below).
+//
+// NOT COUNTED: 198.18/15, which proxies of the Clash family hand out as fake
+// addresses for every name, so a box behind one would reach nothing; the
+// rest of the special-purpose space, where no LAN lives; 6to4 (2002::/16),
+// whose relays carry an embedded private address nowhere; and the
+// IPv4-compatible form ::a.b.c.d, deprecated (RFC 4291) and routed by no
+// stack the proxy runs on.
+//
+// ONE SWITCH, "Sessions may reach this network": the file `lan` beside the
+// lists, which says `allow` when the box's admin turned it on from their
+// phone (egress.js writes it from egress-allowed.js). Anything else, or no
+// file, is refused, which is how a box starts. Read again on SIGHUP with the
+// lists; turned off, every tunnel open to such an address is closed and said
+// as `lan`. The words for the box's own addresses above win over `lan`, and
+// the switch never lets one of them through.
 //
 // WHO IT ANSWERS: an address in 10/8, 172.16/12 or 192.168/16, which every
 // person's subnet is kept inside (egress.js candidateSubnet), as tinyproxy's
@@ -55,7 +100,8 @@
 //              too (once it is checked against the addresses below), and plain
 //              HTTP to any site and port. What a list WOULD have refused is
 //              written down (`would`, below) and nothing is refused for it.
-//              Every refusal that is not the list's stays: the addresses below,
+//              Every refusal that is not the list's stays: the addresses above,
+//              the machine's own network among them unless its switch is on,
 //              a request it cannot read, a chunked body, headers too large or
 //              too slow, a client outside the ranges or one too many. And one
 //              plain request per connection, as ever. So observe reaches less
@@ -85,22 +131,26 @@
 // ONLY THE SITE AND PORT, never a path or a query: a URL can carry a token,
 // and the hub keeps what it reads for thirty days.
 //
-// IT RELOADS ITS LISTS when it is sent SIGHUP: both files are read again and
-// swapped in whole, and it prints {"t":"reload","ok":true,"digest",…} and a
-// human line. A list that cannot be read keeps the ones it has and says
+// IT RELOADS ITS LISTS when it is sent SIGHUP: both files and the switch are
+// read again and swapped in whole, and it prints
+// {"t":"reload","ok":true,"digest",…,"lan":false} and a human line. A list
+// that cannot be read keeps the ones it has and says
 // {"t":"reload","ok":false,"why":…}. Under allowlist, a tunnel to a site the
 // new lists no longer allow is closed, with its refusal line saying
-// `removed`; under observe nothing is closed. A tunnel the new lists still
-// allow keeps going: before this a list change replaced the proxy, and every
-// tunnel the person had dropped (Remote Control's among them).
+// `removed`; under observe nothing is closed for a list. In both, a tunnel to
+// the machine's own network is closed when the switch is now off, said as
+// `lan`. A tunnel the new lists still allow keeps going: before this a list
+// change replaced the proxy, and every tunnel the person had dropped (Remote
+// Control's among them). `lan` is in the start line too, and its absence is
+// how egress.js tells a proxy from before the rule.
 //
 // THE STANDARD LIBRARY ONLY, so the image is Alpine's nodejs and this file.
 // It runs as 65534 with no capability, a read-only filesystem and
 // no-new-privileges (egress.js proxyRunArgs): its port is above 1024 and
 // its two lists are readable by anybody, so it needs nothing more.
 //
-// THE SEAMS a test uses are the options to createProxy and serve: the lists
-// and the directory they are read from, the lookup and the connect it calls,
+// THE SEAMS a test uses are the options to createProxy and serve: the lists,
+// the switch, and the directory they are read from, the lookup and the connect it calls,
 // the clock, and the client ranges it answers, which a test widens to
 // loopback because that is where it runs. Nothing here reads a flag or a
 // variable that would do that on a box; main() passes the box's own.
@@ -136,7 +186,8 @@ const PRIVATE = /** @type {const} */ ([['10.0.0.0', 8], ['172.16.0.0', 12], ['19
 
 /**
  * The addresses never connected to, by the word a refusal says for each.
- * The egress subnets are added per proxy (createProxy `refuse`).
+ * The egress subnets are added per proxy (createProxy `refuse`), and the
+ * machine's own network after them (LAN) while its switch is off.
  * @type {Array<[string, Array<[string, number, 'ipv4'|'ipv6']>]>}
  */
 const NEVER = [
@@ -146,6 +197,57 @@ const NEVER = [
   ['multicast', [['224.0.0.0', 4, 'ipv4'], ['ff00::', 8, 'ipv6']]],
   ['podman', [['10.88.0.0', 16, 'ipv4']]],
 ];
+
+/**
+ * The machine's own network (header, "AND THE MACHINE'S OWN NETWORK"),
+ * refused as `lan` while the switch is off. After NEVER and the egress
+ * subnets, so an address that is also one of those says that word.
+ * @type {Array<[string, number, 'ipv4'|'ipv6']>}
+ */
+export const LAN = [
+  ['10.0.0.0', 8, 'ipv4'], ['172.16.0.0', 12, 'ipv4'], ['192.168.0.0', 16, 'ipv4'],
+  ['100.64.0.0', 10, 'ipv4'],
+  ['fc00::', 7, 'ipv6'], ['fec0::', 10, 'ipv6'], ['64:ff9b:1::', 48, 'ipv6'],
+];
+
+/** The switch's file says this, and only this, when the box lets its sessions reach its own network. */
+const LAN_ON = 'allow';
+
+/**
+ * The IPv4 address inside an IPv6 one that a NAT64 gateway would carry to
+ * it, the well-known prefix 64:ff9b::/96 (RFC 6052), or null. The mapped
+ * form ::ffff:0:0/96 is left to net.BlockList, which already matches an
+ * IPv4 rule for it.
+ * @param {string} address
+ */
+export function embedded(address) {
+  if (!net.isIPv6(address)) return null;
+  const words = expand(address);
+  if (!words || words[0] !== 0x64 || words[1] !== 0xff9b || words.slice(2, 6).some((w) => w !== 0)) return null;
+  return [words[6] >> 8, words[6] & 0xff, words[7] >> 8, words[7] & 0xff].join('.');
+}
+
+/**
+ * An IPv6 address as its eight 16-bit words, a dotted IPv4 tail included, or
+ * null for one that does not read.
+ * @param {string} address
+ */
+function expand(address) {
+  let text = address.toLowerCase().replace(/%.*$/, '');
+  const tail = /(\d+\.\d+\.\d+\.\d+)$/.exec(text);
+  if (tail) {
+    if (!net.isIPv4(tail[1])) return null;
+    const o = tail[1].split('.').map(Number);
+    text = `${text.slice(0, -tail[1].length)}${((o[0] << 8) | o[1]).toString(16)}:${((o[2] << 8) | o[3]).toString(16)}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const part = (/** @type {string} */ h) => (h ? h.split(':').map((w) => Number.parseInt(w, 16)) : []);
+  const [head, rest] = [part(halves[0]), halves.length === 2 ? part(halves[1]) : []];
+  const fill = halves.length === 2 ? 8 - head.length - rest.length : 0;
+  const words = [...head, ...Array(Math.max(0, fill)).fill(0), ...rest];
+  return words.length === 8 && words.every((w) => Number.isInteger(w) && w >= 0 && w <= 0xffff) ? words : null;
+}
 
 /** @param {string} address */
 const family = (address) => (net.isIPv6(address) ? 'ipv6' : 'ipv4');
@@ -256,14 +358,18 @@ export function judge(method, target, { allow, http }, mode = 'allowlist') {
 
 /**
  * Which of the addresses a name has is one this proxy never connects to,
- * by the word a refusal says for it, or null when none is.
+ * by the word a refusal says for it, or null when none is. An IPv4 address
+ * inside the NAT64 prefix is checked as itself as well (embedded).
  *
  * @param {Array<{ address: string }>} addresses
  * @param {Array<[string, net.BlockList]>} never
  */
 export function refusedAddress(addresses, never) {
   for (const { address } of addresses) {
-    for (const [why, list] of never) if (list.check(address, family(address))) return why;
+    const inner = embedded(address);
+    for (const [why, list] of never) {
+      if (list.check(address, family(address)) || (inner !== null && list.check(inner, 'ipv4'))) return why;
+    }
   }
   return null;
 }
@@ -294,6 +400,7 @@ function sentence({ kind, host, why }) {
     case 'too-large': return `The request's headers are over ${HEAD_MAX / 1024} KiB.`;
     case 'slow': return `No complete request headers in ${HEAD_MS / 1000} s.`;
     case 'malformed': return 'That is not a request this proxy reads.';
+    case 'lan': return `${site} has an address on this machine's own network, which its sessions may not reach unless whoever runs the machine allows it.`;
     default: return `${site} has a ${why} address, which this proxy never connects to.`;
   }
 }
@@ -325,6 +432,7 @@ export function listsDigest(allowText, httpText) {
  * @property {Set<string>} allow  hosts reached by CONNECT to 443
  * @property {Set<string>} [http]  hosts reached by plain HTTP to 80
  * @property {'allowlist'|'observe'} [mode]
+ * @property {boolean} [lan]  whether sessions may reach the machine's own network (LAN); false unless the box says so
  * @property {Array<[string, string]|[string, number]>} [refuse]  the egress subnets, as readRanges gives them
  * @property {ReadonlyArray<readonly [string, number]>} [clients]  the ranges whose clients are answered
  * @property {(host: string, options: { all: true }, done: (err: Error|null, addresses: Array<{ address: string, family: number }>) => void) => void} [lookup]
@@ -347,9 +455,10 @@ export function listsDigest(allowText, httpText) {
 /**
  * @typedef {net.Server & {
  *   flush: () => void,
- *   reload: (lists: { allow: Set<string>, http: Set<string> }) => number,
+ *   reload: (lists: { allow: Set<string>, http: Set<string>, lan?: boolean }) => number,
  *   mode: 'allowlist'|'observe',
  *   boot: string,
+ *   lan: () => boolean,
  * }} Proxy
  */
 
@@ -361,12 +470,14 @@ export function listsDigest(allowText, httpText) {
  * @returns {Proxy}
  */
 export function createProxy({
-  allow: allowGiven, http: httpGiven = new Set(), mode = 'allowlist', refuse = [], clients = PRIVATE,
+  allow: allowGiven, http: httpGiven = new Set(), mode = 'allowlist', lan: lanGiven = false, refuse = [], clients = PRIVATE,
   lookup = /** @type {any} */ (dns.lookup), connect = net.connect, log = (line) => process.stdout.write(line),
   now = Date.now, boot = randomBytes(4).toString('hex'),
 }) {
   /** The lists, swapped whole by reload, never changed in place. */
   let lists = { allow: allowGiven, http: httpGiven };
+  /** Whether the machine's own network is let through, read again with the lists. */
+  let lanOpen = lanGiven === true;
   const answered = new net.BlockList();
   for (const [base, bits] of clients) answered.addSubnet(base, bits, family(base));
   /** @type {Array<[string, net.BlockList]>} */
@@ -381,6 +492,10 @@ export function createProxy({
     else subnets.addRange(first, last, 'ipv4');
   }
   never.push(['egress-subnet', subnets]);
+  const lanList = new net.BlockList();
+  for (const [base, bits, type] of LAN) lanList.addSubnet(base, bits, type);
+  /** What is refused now: everything above, and the machine's own network while its switch is off. */
+  const refusing = () => (lanOpen ? never : [...never, /** @type {[string, net.BlockList]} */ (['lan', lanList])]);
   let open = 0;
 
   // ── The tally (header, "AND WHAT IT WAS ASKED FOR") ──
@@ -432,7 +547,7 @@ export function createProxy({
   /**
    * The tunnels and forwarded requests open now, and where each goes, so a
    * reload can close the ones its new lists no longer allow.
-   * @type {Map<net.Socket, { src: string, host: string, port: number, kind: string, upstream: net.Socket }>}
+   * @type {Map<net.Socket, { src: string, host: string, port: number, kind: string, address: string, upstream: net.Socket }>}
    */
   const through = new Map();
 
@@ -518,7 +633,7 @@ export function createProxy({
     find(/** @type {string} */ (host), { all: true }, (err, addresses) => {
       if (socket.destroyed) return;
       if (err || !addresses?.length) return end(socket, 502, `${host} could not be looked up: ${err ? /** @type {any} */ (err).code ?? err.message : 'no address'}.`);
-      const why = refusedAddress(addresses, never);
+      const why = refusedAddress(addresses, refusing());
       if (why) return refuseWith(socket, 403, { src, host, port, kind, why });
       count({ src, host, port, kind, would: verdict.would ?? null });
       // IPv4 first: the default network a proxy leaves by has no IPv6 subnet.
@@ -540,7 +655,7 @@ export function createProxy({
       upstream.once('connect', () => {
         connected = true;
         clearTimeout(slow);
-        through.set(socket, { src, host: /** @type {string} */ (host), port: /** @type {number} */ (port), kind, upstream });
+        through.set(socket, { src, host: /** @type {string} */ (host), port: /** @type {number} */ (port), kind, address: to, upstream });
         for (const s of [socket, upstream]) s.setTimeout(IDLE_MS, () => { socket.destroy(); upstream.destroy(); });
         if (kind === 'connect') {
           socket.write('HTTP/1.1 200 Connection established\r\n\r\n');
@@ -574,22 +689,26 @@ export function createProxy({
   };
 
   /**
-   * New lists, in place of the old ones whole. Under allowlist, every tunnel
-   * or forwarded request open to a site they no longer allow is closed and
-   * said as a refusal, `removed`; under observe nothing is, since nothing is
-   * refused for a list there. Returns how many it closed.
-   * @param {{ allow: Set<string>, http: Set<string> }} next
+   * New lists, in place of the old ones whole, and the switch with them
+   * (`lan`, false when not said). Under allowlist, every tunnel or forwarded
+   * request open to a site they no longer allow is closed and said as a
+   * refusal, `removed`; under observe nothing is, since nothing is refused
+   * for a list there. In both, one open to the machine's own network is
+   * closed when the switch is now off, said as `lan`: that is an address's
+   * refusal, which observe keeps. Returns how many it closed.
+   * @param {{ allow: Set<string>, http: Set<string>, lan?: boolean }} next
    */
   const reload = (next) => {
-    lists = next;
-    if (mode === 'observe') return 0;
+    lists = { allow: next.allow, http: next.http };
+    lanOpen = next.lan === true;
     let closed = 0;
     for (const [socket, t] of through) {
-      const still = t.kind === 'connect' ? next.allow.has(t.host) : next.http.has(t.host);
-      if (still) continue;
+      const still = mode === 'observe' || (t.kind === 'connect' ? next.allow.has(t.host) : next.http.has(t.host));
+      const why = !still ? 'removed' : !lanOpen && refusedAddress([{ address: t.address }], [['lan', lanList]]) ? 'lan' : null;
+      if (!why) continue;
       through.delete(socket);
-      log(`${JSON.stringify({ src: t.src, host: t.host, port: t.port, kind: t.kind, why: 'removed' })}\n`);
-      count({ src: t.src, host: t.host, port: t.port, kind: t.kind, why: 'removed' });
+      log(`${JSON.stringify({ src: t.src, host: t.host, port: t.port, kind: t.kind, why })}\n`);
+      count({ src: t.src, host: t.host, port: t.port, kind: t.kind, why });
       socket.destroy();
       t.upstream.destroy();
       closed += 1;
@@ -597,17 +716,27 @@ export function createProxy({
     return closed;
   };
 
-  return Object.assign(server, { flush, reload, mode, boot });
+  return Object.assign(server, { flush, reload, mode, boot, lan: () => lanOpen });
 }
 
 /**
- * Both lists from `dir`, as text and as hosts.
+ * Both lists from `dir`, as text and as hosts, and the switch beside them:
+ * `lan` saying `allow` lets the machine's own network through, and no file
+ * refuses it, as a box starts. A switch that is there and cannot be read
+ * fails the read whole, as a list does, so a reload keeps what it had.
  * @param {string} dir
  */
 function readLists(dir) {
   const allowText = readFileSync(`${dir}/allow.list`, 'utf8');
   const httpText = readFileSync(`${dir}/http.list`, 'utf8');
-  return { allowText, httpText, allow: readList(allowText), http: readList(httpText) };
+  /** @type {string} */
+  let lanText = '';
+  try {
+    lanText = readFileSync(`${dir}/lan`, 'utf8');
+  } catch (e) {
+    if (/** @type {NodeJS.ErrnoException} */ (e).code !== 'ENOENT') throw e;
+  }
+  return { allowText, httpText, allow: readList(allowText), http: readList(httpText), lan: lanText.trim() === LAN_ON };
 }
 
 /**
@@ -621,13 +750,13 @@ function readLists(dir) {
  */
 export function serve({ dir = LISTS, port = PORT, host = '0.0.0.0', mode = 'allowlist', log = (line) => process.stdout.write(line), ...rest } = {}) {
   const first = readLists(dir);
-  const proxy = createProxy({ ...rest, allow: first.allow, http: first.http, mode, log });
-  /** The human line, for a person reading `podman logs`. @param {{ allow: Set<string>, http: Set<string> }} l */
-  const sizes = (l) => `${l.allow.size} sites by CONNECT to 443, ${l.http.size} by plain HTTP`;
+  const proxy = createProxy({ ...rest, allow: first.allow, http: first.http, lan: first.lan, mode, log });
+  /** The human line, for a person reading `podman logs`. @param {{ allow: Set<string>, http: Set<string>, lan: boolean }} l */
+  const sizes = (l) => `${l.allow.size} sites by CONNECT to 443, ${l.http.size} by plain HTTP; this machine's own network ${l.lan ? 'let through' : 'refused'}`;
   const ready = new Promise((resolve, reject) => {
     proxy.once('error', reject);
     proxy.listen(port, host, () => {
-      log(`${JSON.stringify({ t: 'start', boot: proxy.boot, mode, digest: listsDigest(first.allowText, first.httpText), allow: first.allow.size, http: first.http.size })}\n`);
+      log(`${JSON.stringify({ t: 'start', boot: proxy.boot, mode, digest: listsDigest(first.allowText, first.httpText), allow: first.allow.size, http: first.http.size, lan: first.lan })}\n`);
       log(`agent-egress: ${mode === 'observe' ? 'watching: ' : ''}${sizes(first)}. Accepting connections on ${host}:${/** @type {net.AddressInfo} */ (proxy.address()).port}.\n`);
       resolve(/** @type {net.AddressInfo} */ (proxy.address()).port);
     });
@@ -646,9 +775,9 @@ export function serve({ dir = LISTS, port = PORT, host = '0.0.0.0', mode = 'allo
         log(`${JSON.stringify({ t: 'reload', ok: false, why: String(/** @type {any} */ (e).code ?? /** @type {Error} */ (e).message) })}\n`);
         return false;
       }
-      const closed = proxy.reload({ allow: next.allow, http: next.http });
-      log(`${JSON.stringify({ t: 'reload', ok: true, digest: listsDigest(next.allowText, next.httpText), allow: next.allow.size, http: next.http.size })}\n`);
-      log(`agent-egress: lists read again: ${sizes(next)}${closed ? `; ${closed} open to a site no longer listed closed` : ''}.\n`);
+      const closed = proxy.reload({ allow: next.allow, http: next.http, lan: next.lan });
+      log(`${JSON.stringify({ t: 'reload', ok: true, digest: listsDigest(next.allowText, next.httpText), allow: next.allow.size, http: next.http.size, lan: next.lan })}\n`);
+      log(`agent-egress: lists read again: ${sizes(next)}${closed ? `; ${closed} open to what is no longer allowed closed` : ''}.\n`);
       return true;
     },
     stop() {
