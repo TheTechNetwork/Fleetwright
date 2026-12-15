@@ -29,9 +29,12 @@ bundle. A keeper is that container, made into a service on one of the
 fleet's machines, with the minter beside it. Every feature that reads content
 keeps working because the code that reads it is the same code, now on the
 tenant's box. What is new is transport and operations: the relay, an
-end-to-end channel in three implementations, and what happens when a box at
-somebody's home is off. That last is the honest cost. A Durable Object is
-always up; a keeper is as up as the box it runs on.
+end-to-end channel, and what happens when a box at somebody's home is off.
+That last is the honest cost. A Durable Object is always up; a keeper is as up
+as the box it runs on. [Round 0](#round-0-run-on-15-december-2026) ran what one
+Linux machine can run of this, and two things changed with it: the channel is
+TLS 1.3, which every party already has, with no cryptography written here; and
+no phone holds a key of the fleet's, so removing an admin rotates nothing.
 
 ## What was checked
 
@@ -63,7 +66,7 @@ What in the coordinator assumes Cloudflare, and what a keeper uses instead:
 
 | Assumption | Where | On a keeper |
 |---|---|---|
-| Durable Object storage | `fleet-do.js` throughout, keys only: `storage.sql` appears nowhere in `fleet-do.js`, `minter.js` or `tenants-do.js` | the same, on local disk under `workerd`; because it is keys only, a full `storage.list()` is a complete snapshot ([Availability](#3-when-the-keeper-is-away)) |
+| Durable Object storage | `fleet-do.js` throughout, keys only: `storage.sql` appears nowhere in `fleet-do.js`, `minter.js` or `tenants-do.js` | the same, on local disk under `workerd`; because it is keys only, a full `storage.list()`, with the alarm beside it, is a complete snapshot ([Availability](#3-when-the-keeper-is-away)) |
 | WebSocket hibernation and the heartbeat auto-response | `fleet-do.js:525-526`, `3735` | the same: `workerd` implements both |
 | Alarms | `fleet-do.js:611`, `1035`, `3890` | the same |
 | The minter, by service binding | `fleet-do.js:333-348`, `core.js:603` | the minter's own bundle in the same `workerd`, bound the same way (checked above) |
@@ -80,7 +83,7 @@ What in the coordinator assumes Cloudflare, and what a keeper uses instead:
 
 ```
 phone   ──wss──▶ ┐                                   keeper (one of the fleet's machines)
-machine ──wss──▶ ├─ relay.fltwrt.com ── spliced ──▶  keeper agent  ── Noise ends here
+machine ──wss──▶ ├─ relay.fltwrt.com ── spliced ──▶  keeper agent  ── TLS ends here
 bridge  ──wss──▶ ┘  (opaque fleet id,                   │ loopback HTTP and WebSocket
                      no key)                             ▼
                                                      workerd: coordinator bundle + minter bundle
@@ -95,15 +98,16 @@ the fleet's id. It never terminates the channel.
 | `GET /v1/k/<fleet>` (WebSocket) | the keeper, signing the relay's challenge with its relay key | the keeper's control socket, hibernating |
 | `GET /v1/c/<fleet>` (WebSocket) | a phone, a machine or a local bridge, with a pass the keeper signed | one channel; the relay asks the keeper on its control socket to dial `GET /v1/a/<fleet>/<id>`, and splices the two sockets frame for frame |
 | `POST /v1/mail/<fleet>` | a machine, while the keeper is away | ciphertext sealed to the keeper, kept 7 days, 4 MiB a fleet; drained when the keeper returns |
-| `PUT`, `GET /v1/snapshot/<fleet>` | the keeper and its followers; a restoring box with a claim an admin's phone made | the encrypted state, in R2, the last three versions |
+| `PUT`, `GET /v1/snapshot/<fleet>` | the keeper and its followers; a restoring box with a claim the fleet's root signed | the encrypted state, in R2, the last three versions |
 | `POST /v1/push/<fleet>` | the keeper | an envelope already sealed to a phone's push key, with its device token, handed to push-apn-relay with `scope` set to the fleet |
 | `GET /v1/withdrawn` | any keeper | Sign in with Apple withdrawals of the last 30 days, as hashes of the subject |
 | `GET /v1/status/<fleet>` | anyone with a pass | whether the keeper is connected, and since when |
 
-**It stores** the fleet id, the keeper's relay public key, the mailbox, the
-snapshots, counters, and nothing else. No email, no name, no roster, no
-session. **It sees** who connects, when, from which address, and how much;
-[section 5](#5-what-the-relay-still-learns) is the list.
+**It stores** the fleet id, the fleet's root public key, the keeper's relay
+public key, the mailbox, the snapshots, counters, and nothing else. No email,
+no name, no roster, no session. **It sees** who connects, when, from which
+address, and how much; [section 5](#5-what-the-relay-still-learns) is the
+list.
 
 **Passes** keep strangers from filling a fleet's mailbox or opening channels
 in its name. The keeper signs each phone and machine a pass,
@@ -128,8 +132,8 @@ updating the sidecar does not drop the fleet.
 the app shows installs a keeper. A GitHub runner never can be one (it ends),
 and a pool's temporary machine should not be. A lasting machine, on its own
 branches now and not on `main`, would make a good one. The app names the
-keeper on Machines, and moving it is a planned takeover
-([Failover](#failover)).
+keeper on Machines, and moving it is a planned move
+([section 3](#who-the-keeper-is-and-who-may-move-it)).
 
 **Machines and phones reach it** only through the relay by default, so the
 path is the same at home and away. A machine's sidecar gains a relay transport
@@ -144,40 +148,62 @@ pressed on a notification, which the app sends in the background
 
 ### The construction
 
-The keeper has a long-lived **identity key** K, ECDH on P-256, that every
-client pins, and a **relay key** R, ECDSA on P-256, that only the relay
-knows. A channel is **Noise NK**: the client knows K before it starts,
-authenticates the keeper and nothing about itself, and the two derive
-forward-secret session keys in one round trip. The client then authenticates
-inside the channel exactly as it does today, a device credential for a phone
-and the host key's proof for a machine, so no authentication code in the
-coordinator changes. The first contact, before a client has K, is **Noise
-NNpsk0** with a one-time secret from a line or link the relay never saw; the
-keeper sends K inside it and the client pins it. Frames are padded to 1, 4, 16
-and 64 KiB, and split below 64 KiB, Noise's limit on one message.
+**The channel is TLS 1.3, run inside the WebSocket, with the keeper's key
+pinned.** The first draft proposed Noise NK on P-256, a handshake written by
+hand in three languages on a curve Noise does not list, and left TLS to Round
+0, which [ran it](#round-0-run-on-15-december-2026). No handshake, cipher or
+parity fixture is written for this design.
 
-The primitives are the ones `push-crypto.js` and `seal.js` already run in
-WebCrypto, CryptoKit and the JCA: P-256, HKDF-SHA-256, AES-256-GCM. Neither
-construction fits by itself. Both are one-shot seals to a static key, with no
-session and no forward secrecy for the keeper's replies, and building a
-channel out of them would be reinventing Noise NK less carefully.
-Noise does not list P-256 among its curves, so the name is ours
-(`Noise_NK_P256_AESGCM_SHA256`); the handshake state machine is written with
-the curve swappable and checked against Noise's published vectors on
-Curve25519 in the JavaScript implementation, and the three implementations
-are held together with a parity fixture, as `seal.js` is today
-(`test/fixtures/parity/`).
+The keeper has an **identity key** K, ECDSA on P-256, in a self-signed
+certificate that names nobody, and a **relay key** R that only the relay
+knows. A client accepts a channel when the SHA-256 of the certificate's public
+key is the one it holds for the fleet, and for no other reason: the Web PKI
+says nothing about a keeper. The handshake authenticates the keeper and nothing
+about the client, is forward secret, and takes one round trip. The client then
+authenticates inside the channel exactly as it does today, a device credential
+for a phone and the host key's proof for a machine, so no authentication code
+in the coordinator changes. Inside TLS is ordinary HTTP: HTTP/2 where the
+client has it, so a phone's API calls share one channel, and HTTP/1.1 for each
+WebSocket.
+
+| Party | How it runs TLS over the relay's frames | Run in Round 0 |
+|---|---|---|
+| Keeper agent, sidecar, bridge (Node) | `http2.createSecureServer({ allowHTTP1 })` and `tls.connect({ socket })`, handed a stream made of frames | yes |
+| Android | OkHttp, unchanged, given a `SocketFactory` whose sockets are the relay's frames. OkHttp runs the platform's TLS over them, the pin is a trust manager, and HTTP/2, the pool and its WebSockets stay. About ninety lines, none of them cryptography. `SSLEngine` by hand also works, and is not needed | yes, on a JVM, with the app's OkHttp 5.5.1 |
+| iOS | either swift-nio-ssl, Apple's, one package beside the swift-nio the app has, as one more handler in a NIO pipeline (WebSocket codec, a frames-as-bytes handler, `NIOSSLClientHandler` with a verification callback, NIOHTTP1); or no package at all, a loopback listener piped to the relay with `URLSession` doing its own TLS through it and the pin in the session delegate | no: that machine had no Swift toolchain. One macOS job decides |
+
+What TLS costs that Noise did not:
+
+- **A certificate.** K needs a self-signed X.509 wrapper, 379 bytes, made once
+  on the box, with its `openssl` or about a hundred lines of DER: `node:crypto`
+  cannot write one.
+- **Padding moves up a layer.** None of the three stacks exposes TLS 1.3's
+  record padding, and the relay can read past padding added outside TLS. So
+  the agent and the clients fill the buckets of 1, 4, 16 and 64 KiB: a pad
+  header on each request and answer, an envelope on each socket message.
+- **One round trip on a new channel.** Noise NK can carry a request in its
+  first message. TLS can only with early data, which Node and the JDK do not
+  offer and which can be replayed.
+
+What it gains: implementations other people audit and patch, HTTP/2,
+resumption, and between two Node 24 ends a post-quantum key agreement
+(X25519MLKEM768) nobody asked for.
 
 | Considered | For | Against |
 |---|---|---|
-| **Noise NK over a WebSocket on Workers** (recommended) | every party has the primitives; the relay stays on Cloudflare with hibernation; standard pattern | three hand implementations, a curve outside Noise's list |
-| TLS 1.3 with a pinned key, inside the WebSocket | a standard everyone audits; Node and Android can run TLS over a byte stream | whether iOS can, with its own TLS, over something that is not a socket, is not established here. Round 0 finds out; if it can, this wins |
+| **TLS 1.3 with a pinned key, inside the WebSocket** (recommended) | a standard, in each platform's own implementation; the relay stays on Workers with hibernation | the three costs above; iOS written and not yet compiled |
+| Noise NK on P-256, by hand | one round trip fewer for a first request; padding in one place | three implementations of a handshake on a curve outside Noise's list, held equal by a fixture, in a product whose claim is that nobody else can read it |
+| SSH inside the WebSocket | both apps ship an SSH client; pinning a host key is what SSH does; no certificate; channels multiplex | seven round trips to a first answer where TLS takes two, ten with a public key, and two for every request after (measured with `ssh2`); HTTP inside it is cleartext to OkHttp, which Android refuses without an exception; what it would buy, HTTP/2 already gives |
 | TLS passthrough, routed by SNI on a TCP relay | phones keep `URLSession` and OkHttp, with pinning only | Workers cannot accept raw TCP, so the relay becomes a server the operator runs off Cloudflare |
 
 ### Who joins, and how they learn the key
 
-Every path puts K into a client by a route the relay does not carry, or proves
-it with a secret the relay never held.
+K belongs to one keeper and changes when the keeper moves
+([section 3](#who-the-keeper-is-and-who-may-move-it)). What a client is handed
+is the hash of the fleet's **root**, which does not, and a client that does
+not know a keeper's K asks it for the signed chain from the root before it
+sends anything else. Every path puts the root into a client by a route the
+relay does not carry, or proves the keeper with a secret the relay never held.
 
 - **The founder.** The operator's page mints a **fleet code** for an invited
   person, with no address recorded in the system. In the app, Start a fleet
@@ -185,30 +211,38 @@ it with a secret the relay never held.
   shows the keeper's install line, composed on the phone: the installer from
   the GitHub release, its SHA-256 baked into the app's release and checked
   before it runs, and the relay, fleet id, claim, a one-time binding secret
-  and `FLEETWRIGHT_FIRST_ADMIN` as environment variables. The box makes K and
-  R, spends the claim with R, and connects. The phone opens NNpsk0 with the
-  binding secret, receives K, pins it, then signs in with Google or Apple
-  through the channel. The relay sees a claim spent and a channel opened.
+  and `FLEETWRIGHT_FIRST_ADMIN` as environment variables. The box makes the
+  root, K and R, spends the claim with R, and connects. The phone opens a
+  channel, takes the key it is shown, and before sending anything else asks
+  for a proof: an HMAC, keyed by the binding secret, over the fleet, the root
+  and the key that channel ended on. A relay that ended the channel with its
+  own key cannot make one. The phone pins, then signs in with Google or Apple
+  through the channel. TLS 1.3's pre-shared keys are the textbook form of this
+  step; swift-nio-ssl has them, and the JDK's and Android's TLS have no way to
+  be given one.
 - **A machine.** The keeper mints the pin or join token as today
   (`enrollment.js:484`, `join-tokens.js:334`) and returns the line over the
   channel, so the relay cannot change it. The line names the GitHub release
   with its hash, and adds `FLEETWRIGHT_RELAY`, `FLEETWRIGHT_FLEET` and
-  `FLEETWRIGHT_KEEPER_KEY`. The sidecar pins K. Pins and join tokens commit to
-  no key, as before, and need not: the relay never sees them.
+  `FLEETWRIGHT_FLEET_ROOT`. The sidecar pins the root. Pins and join tokens
+  commit to no key, as before, and need not: the relay never sees them.
 - **A runner or a pool's machine.** The same three values ride beside the
-  ticket or the token the keeper already hands out. GitHub sees a public key
-  in a workflow input.
+  ticket or the token the keeper already hands out. GitHub sees the hash of a
+  public key in a workflow input.
 - **A member.** An admin invites as today, which adds the address to who may
   sign in (`invites.js`: "an invite is not a credential"). What changes is the
   carrier: the admin shares a link from the share sheet,
-  `https://fltwrt.com/j#<fleet>.<K>`, by any channel that is not ours. The part
-  after `#` is never sent to a server. The app pins K from it and signs in.
+  `https://fltwrt.com/j#<fleet>.<root>`, by any channel that is not ours. The
+  part after `#` is never sent to a server. The app pins the root from it and
+  signs in, and an old link still works after the keeper has moved.
 - **A second phone.** Another of the person's devices shows the same link as a
   code to scan, or the keeper box prints it: `fleetwright keeper link`.
-- **A lost phone.** Nothing to recover. A phone holds a public key it pinned
-  and a credential an admin can revoke, and no secret of the fleet's. This is
-  the largest single saving over #2157, whose phones hold the keys that open
-  the record and so need recovery words, re-wraps and an admin ceremony.
+- **A lost phone.** Nothing to recover. A phone holds public keys it pinned
+  and a credential an admin can revoke, and no secret of the fleet's, an
+  admin's phone included
+  ([section 3](#when-an-admin-is-removed-or-a-device-revoked)). This is the
+  largest single saving over #2157, whose phones hold the keys that open the
+  record and so need recovery words, re-wraps and an admin ceremony.
 
 The holder join already has this shape: a phone-made secret, an HMAC over the
 new party's key, and a coordinator that never had the secret
@@ -236,55 +270,98 @@ dimmed with its time, never as current (C-5). Commands wait on the phone, as
 [`outbox.md`](./outbox.md) already does when the coordinator is unreachable;
 the relay holds no intent, because a session that starts hours after it was
 asked for is a surprise. Machines leave their events in the relay's mailbox,
-sealed to K, and the keeper reads them when it returns, so Activity has no
-gap. **Nobody is notified while the keeper is away**, because the keeper
-writes the notifications. A later round could let machines seal a "needs you"
-to their owners' push keys themselves; it is not in this design.
+sealed to a key in the keeper's state, and the keeper reads them when it
+returns, so Activity has no gap. **Nobody is notified while the keeper is
+away**, because the keeper writes the notifications. A later round could let
+machines seal a "needs you" to their owners' push keys themselves; it is not
+in this design.
 
 ### How the state survives
 
 The keeper's state is two Durable Objects' keys, the coordinator's and the
-minter's. A loopback-only route in each dumps every key with `storage.list()`
-and restores them. Because the objects are single-threaded, a dump is
-consistent; because they hold keys only, it is complete.
+minter's. A loopback-only route in each dumps every key with `storage.list()`,
+and the alarm, and restores them. Because the objects are single-threaded, a
+dump is consistent; because they hold keys only, it is complete. Round 0
+[restored one](#round-0-run-on-15-december-2026).
 
 - **Snapshots.** Every five minutes when anything changed, the agent dumps
-  both, encrypts them with a **state key** S (AES-256-GCM, the fleet id and
-  version as additional data), and puts the result on the relay. S is held by
-  the keeper, its followers and every admin's phone (Keychain, Keystore), and
-  the keeper can print it once as a recovery code. K and R are inside the
-  snapshot, so a restored keeper is the same keeper to every client: nothing
-  is pinned again.
-- **Restoring on a new box.** An admin's phone shows a restore line. The new
-  box connects to a restore slot on the relay; the phone opens NNpsk0 with the
-  line's secret, sends S and an epoch certificate (below), and the box fetches
-  the newest snapshot, opens it and starts. What was written after that
-  snapshot is gone: at most five minutes, and the app says which.
-- **A follower.** A second machine that stays on, admitted by an admin like
-  any box, receives S, pulls each snapshot and keeps `workerd` stopped. It is
-  a warm spare, not a replica.
+  both, encrypts them under a key made for that snapshot alone (AES-256-GCM,
+  the fleet id and version as additional data), and puts the result on the
+  relay. That key is sealed, as `seal.js` already seals in three languages, to
+  each **recipient**: every follower, and the recovery key. The seals ride in
+  the snapshot's header. No phone is a recipient and nobody holds a standing
+  state key; the first draft kept one, S, on every admin's phone for good.
+- **The recovery key** is made on the keeper when the fleet is founded, shown
+  once as a recovery code, on the founder's phone through the first channel
+  and on the box's terminal, and then deleted from the box. A sealing key and
+  a signing key are derived from its 32 bytes, and the signing key's public
+  half is the fleet's **root**, the one thing every client pins. The app goes
+  on asking until somebody has typed four of its words back.
+- **K is not in a snapshot.** Each keeper makes its own and it never leaves
+  the box. The first draft put it there, so whoever could open one old
+  snapshot could be the keeper.
+- **A follower** is a second machine that stays on, admitted by an admin like
+  any box. It is a recipient, pulls each snapshot and keeps `workerd` stopped:
+  a warm spare with the state and no authority.
 
-### Failover
+### Who the keeper is, and who may move it
 
-**An admin decides, on a phone; the relay never does.** An **epoch
-certificate** is `{ fleet, epoch, keeper instance, time }`, signed by an
-admin's device signing key, the Secure Enclave or StrongBox key that already
-signs intents. The keeper sends every client the list of admin device keys
-inside the channel, where only the holder of K could have written it, and
-the client keeps it. Make `<follower>` the keeper signs epoch e+1
-for the follower, which starts from the newest snapshot. A planned move is the
-same press with the old keeper still up; it snapshots first, so nothing is
-lost.
+A client follows K through **epoch statements**: `{ fleet, epoch, K, R, time }`,
+signed by the K of the epoch before or by the root. Nothing else moves a
+fleet. The first draft had an admin's device sign them, so a removed admin's
+phone could still name a keeper to any client that had not heard of the
+removal. The relay holds the root's public half, checks the same statements,
+and gives the control socket to the highest epoch. **A person still decides,
+and the relay never does.**
 
-**Split brain.** Every client carries the highest epoch it has seen in its
-handshake, and refuses a keeper presenting a lower one; machines remember it
-across restarts. An old keeper that comes back and meets a higher epoch stops
-serving and becomes a follower. Whatever it wrote while cut off is discarded,
-and the app says so. The relay can route to the wrong keeper, but that keeper
-is the fleet's own and clients refuse it, so the worst the relay does is deny
-service. Automatic failover without a person needs a quorum of at least three
-parties that are not the relay; a fleet rarely has them, so it is
-[decision 3](#10-decisions-for-eli).
+- **A planned move.** Make `<machine>` the keeper is an admin's signed intent
+  to the keeper, which snapshots, signs epoch e+1 for the new box's key,
+  deletes its own and stops. Nothing is lost.
+- **The keeper is gone.** Somebody with the recovery code moves the fleet: to
+  a follower, which starts from the newest snapshot it holds, or to a new box,
+  where `fleetwright keeper restore` fetches and opens it. The code is typed
+  on that box or into the app, which signs the next epoch with it and forgets
+  it. What was written after the last snapshot is gone: at most five minutes,
+  and the app says which. A press alone is not enough, on purpose: a follower
+  that took a phone's word would take a removed admin's, from a relay that had
+  held back the snapshot saying they were removed.
+
+**Split brain.** Every client carries the highest epoch it has seen, and
+refuses a keeper presenting a lower one; machines remember it across restarts.
+An old keeper that comes back and meets a higher epoch stops serving and
+becomes a follower. Whatever it wrote while cut off is discarded, and the app
+says so. The relay can route to the wrong keeper, but that keeper is the
+fleet's own and clients refuse it, so the worst the relay does is deny
+service. A keeper that was lost and not retired still holds a key that could
+sign a rival epoch for a client that has not seen the real one; using it takes
+that box's disk, which holds the whole fleet anyway. Automatic failover
+without a person needs a quorum of at least three parties that are not the
+relay; a fleet rarely has them, so it is [decision 3](#10-decisions-for-eli).
+
+### When an admin is removed, or a device revoked
+
+The case is a removed admin who kept the phone, working with whoever holds the
+relay's storage.
+
+- **What rotates: nothing, because a phone holds nothing.** Not a state key,
+  not K, not a key that signs for the keeper. The keeper revokes the
+  credential and the device key as it does today, and what the relay stores
+  is as closed to that phone as it always was. No client pins anything again.
+- **Unless they have seen the recovery code.** Then an admin asks the keeper
+  for a new one: it makes a new recovery key, names the new root in an epoch
+  statement signed by K, seals the next snapshot to it and shows the code
+  once. A client that has not connected since still honours the old root, so
+  with the relay's help the old code could name it a keeper. Keep the code
+  with one person; it is the fleet.
+- **What old snapshots become.** They open to the recovery key and the
+  followers they were sealed to, and to nobody else for good. A follower that
+  is retired is left out of the next one; one that was lost, not wiped, has
+  the state as it was, so rotate what the vault holds.
+- **Every admin's phone is lost.** With the keeper up, nothing is: admins are
+  addresses, so a new phone signs in with the link from `fleetwright keeper
+  link` on the box. With the keeper gone, the recovery code. With no code but
+  a follower, the fleet is founded again from the follower's copy: a new root,
+  and a new link or line for every client. With neither, the state is gone.
 
 ### Compared with today
 
@@ -292,8 +369,8 @@ parties that are not the relay; a fleet rarely has them, so it is
 |---|---|---|
 | Up | whenever Cloudflare is | whenever the box, its power and its network are |
 | A deploy or update | evicts, reconnects in seconds | the same for a `workerd` restart; the OS's own reboots add minutes |
-| Hardware lost | nothing lost | at most five minutes, from the snapshot and S, which every admin's phone holds; everything, if no snapshot or no copy of S survives |
-| Who notices | nobody needs to | an admin, told by the app, who presses one button |
+| Hardware lost | nothing lost | at most five minutes, from the newest snapshot and the recovery code; everything, if there is no follower and either the code or the snapshots are lost |
+| Who notices | nobody needs to | an admin, told by the app, who needs the recovery code to move the fleet |
 | Notifications while down | n/a | none |
 
 ## 4. Every feature
@@ -341,7 +418,7 @@ keeps working here only because the keeper reads plaintext. None of it moves.
 | The keeper's address and when it is connected | yes | not by us; a tenant can put the keeper behind a VPN |
 | Each client's address, when it connects, for how long | yes | no |
 | How many clients, and which are machines (steady health rhythm) and which phones | yes | daily tags stop it following a device from one day to the next; a tag per connection would hide more, at the cost of limits per fleet rather than per device; the rhythm still shows the count |
-| Sizes and timing of frames | yes, padded | padding (above) blurs sizes for some bandwidth; hiding timing needs cover traffic, which costs phones battery, so no |
+| Sizes and timing of frames | yes, padded | padding ([section 2](#the-construction)) blurs sizes for some bandwidth; hiding timing needs cover traffic, which costs phones battery, so no |
 | Push: device tokens, platforms, when | yes | no: Apple and Google take only a token, from whoever holds our credentials |
 | Snapshot size and how often | yes, padded to whole MiB | no |
 | Mailbox volume while the keeper is away | yes | no |
@@ -388,13 +465,14 @@ five pull requests.
 
 | Round | What a person gets | Layers | Size |
 |---|---|---|---|
-| **0, spike, nothing merged** | nothing yet; the unknowns below, answered | scratch only | a few days |
-| **1, a kept fleet** | make a fleet with a code, a keeper, machines, phones through the relay, sessions, tasks, notifications, the keeper-away screen | relay Worker, coordinator (keeper mode: sealed-only push through the relay, the line with the hash, no mailer), host (keeper agent, `workerd` in the release, the installer's keeper unit, the relay transport), iOS, Android, docs | about 2.5 |
-| **2, it survives** | snapshots, S on admins' phones, restore on a new box, a follower, epochs, takeover on both phones | relay, host, iOS, Android, docs | about 1.5 |
+| **0, spike, nothing merged** | nothing yet; the unknowns answered, [the Linux half done](#round-0-run-on-15-december-2026) | scratch only | a few days |
+| **1, a kept fleet** | make a fleet with a code, a keeper, machines, phones through the relay, sessions, tasks, notifications, the keeper-away screen | relay Worker, coordinator (keeper mode: sealed-only push through the relay, the line with the hash, no mailer), host (keeper agent, `workerd` in the release, the installer's keeper unit, the relay transport), iOS, Android, docs | about 2 |
+| **2, it survives** | sealed snapshots, the recovery code, a follower, restore on a new box, epoch statements, moving the keeper from both phones | relay, host, iOS, Android, docs | about 1.5 |
 | **3, the edges** | runners minted for (the narrow route, or the fleet's App), GitHub and Cloudflare sign-in ending in the app, `fleetwright-mcp` over the channel, the machine mailbox, Apple withdrawals | worker and minter, host, iOS, Android, docs | about 1 |
 | **4, the claim** | the privacy page, store text, the app saying how the fleet is kept with each line backed by a check it made; the operator's page makes kept fleets for others | coordinator, iOS, Android, docs | about 0.5 |
 
-About five and a half egress rounds in all. #2157 is seven rounds, each
+About five egress rounds in all, half a round less than the first draft
+because the channel is no longer written by hand. #2157 is seven rounds, each
 touching every layer and most changing what the coordinator and both apps
 render; by the same measure it is roughly twice this.
 
@@ -404,23 +482,75 @@ render; by the same measure it is roughly twice this.
 the keeper's test bed, `push-crypto.js`, `seal.js`, `oidc.js`, the phones'
 outbox, the holder join's shape, the sign-in relay, push-apn-relay.
 
-**New:** the relay Worker and its object; Noise in three languages with a
-parity fixture; the keeper agent and unit, and `workerd` (about 150 MB
-unpacked) in the release; the sidecar's relay transport; each app's channel
-at its two choke points, three sockets and the notification answer; the
-founder, link, restore and takeover screens; the dump and restore routes;
-epoch certificates.
+**New:** the relay Worker and its object; the glue that hands each platform's
+own TLS the relay's frames, and the padding above it; the keeper agent and
+unit, and `workerd` (about 150 MB unpacked) in the release; the sidecar's
+relay transport; each app's channel at its two choke points, three sockets and
+the notification answer; the founder, link, recovery-code and move-the-keeper
+screens; the dump and restore routes; sealed snapshots and epoch statements.
 
-### The riskiest unknowns, retired cheaply first
+## Round 0, run on 15 December 2026
 
-| Unknown | How Round 0 retires it |
+What one Linux x64 machine could run, it ran: Node 24.22.3, OpenJDK 21, and
+`workerd` from `worker/node_modules`. Nothing is committed. The code, and a
+README that runs it again, are in `blind-relay-spike/` in the scratch
+directory beside this branch's worktree. Loopback hides the network, so a time
+below is what the code costs, and round trips are counted on their own.
+
+| Run | Result |
 |---|---|
-| **The phones' channel.** Every request through a handshake, including an answer pressed on a notification, sent in the few seconds iOS gives an app in the background | the handshake in CryptoKit and the JCA against the JavaScript responder from one fixture; a throwaway build routing `Fleet.swift:5354` through it; and whether iOS can run TLS over the socket instead ([decision 2](#10-decisions-for-eli)) |
-| **The keeper on small boxes.** 150 MB on disk, about 110 MB resident idle (measured above), 64-bit only | the same bare `workerd` on a Raspberry Pi 5 and a Mac, then `container-smoke.sh`'s steps against it |
-| **Restore really restores.** Alarms, in-memory maps rebuilt from storage, the minter's keys | dump a populated keeper, restore into a fresh `workerd`, and run the container smoke's checks against the copy |
-| **The relay on Workers at size.** Message rates through one object, latency added by a hop and a handshake | a Node stand-in for the relay on this machine first, then the Worker under `wrangler dev`, with fifty sidecars |
-| **How often a home box is down.** Not knowable from here | after Round 1, a keeper for a shadow fleet on the owner's own box for two weeks, its uptime read from the relay |
-| **OAuth that ends in the app.** The hand-back now ends at a coordinator page | Round 3, behind the paste route, which already works |
+| **TLS 1.3 through a relay that only splices.** A Node relay with section 1's three socket routes, a Node agent ending TLS with a P-256 key, a loopback server behind it | the handshake is one round trip and the request leaves with the client's Finished, so the first answer comes on the second, resumed or not. A wrong pin is refused before anything is sent. HTTP/1.1, HTTP/2 with twenty calls at once on one channel, and a WebSocket left idle for 20 s ran inside. Over 3,000 requests the channel added 0.7 ms at the median (0.10 ms direct, 0.79 ms through). A new channel cost 4.3 ms, 3.6 ms resumed |
+| **Android's side, by hand.** `SSLEngine` on a JVM, over the frames of the JDK's WebSocket, against the Node agent | the same handshake, resumed on its second channel with no second key check, a WebSocket inside. 28 ms to a new channel's first answer, 21 ms resumed |
+| **Android's side, as it would ship.** OkHttp 5.5.1 with a `SocketFactory` of frame-backed sockets | HTTP/2 over TLS 1.3, twenty calls on one channel, a 200 kB POST back intact, a WebSocket on a second, resumed channel, a wrong pin refused. 1.35 ms a request at the median |
+| **SSH on the same relay.** `ssh2` at both ends, the host key pinned, a direct-tcpip channel to loopback | the first answer on the seventh round trip with no user authentication, on the tenth with a public key, and two for every later request. A stack that pipelined could reach about five, and none of the three promises to |
+| **First contact.** Section 2's HMAC proof | accepted from the real agent; refused from one that ended the channel with another key and did not have the secret |
+| **A new channel on a slow path.** The relay holding each frame 50 ms on the phone's side and 10 ms on the keeper's | the handshake in 145 ms and the answer 126 ms after: two round trips of 120 ms, and 20 ms for the keeper to dial back. At 150 ms to the relay, 0.66 s for the two |
+| **Restore really restores.** Both bundles under one bare `workerd`, dump and restore on loopback sockets of their own. Keeper A given an admin signed in through a stub issuer, a box enrolled with `fleetwright-sidecar`, a pending pin, a pending join token, a task, a held socket; both objects dumped (24 keys and 2, 3.9 kB); the dumps put into a `workerd` with empty storage at the same address | on B the credential from A worked with no sign-in; the box was known by its key and held its socket again without enrolling; the task was there word for word; the pin and the join token spent, and the pin spent on A stayed spent; the minter's keys were byte for byte A's; A's alarm, restored to the millisecond, fired with nobody connected and armed its next pass |
+| **The relay stand-in at size.** One keeper, 50 sidecars each sending a 2 KiB health frame every 15 s and a heartbeat every 20 s, five phones asking every 2 s, three minutes | 15 frames a second, 0.2% of one core, 71 MiB resident, 10 more than idle. A heartbeat back in 1.2 ms at the median, 4.3 ms at the 95th percentile; a phone's GET in 3.9 ms through the relay, 0.8 ms direct. The clock run a hundred times fast: 980 frames a second for 7% of a core. 500 sidecars: 97 MiB |
+
+**What the runs found that the design had not said.** A resumed handshake
+shows Node no certificate, so a client stores the pin with the ticket. The
+alarm is not a key, so a dump of every key loses it. A restored object answers
+from what it loaded before the restore, and the same credential got 401, until
+`workerd` restarts. The minter stores a value holding `undefined`, which JSON
+drops, so the dump needs a tagged encoding. Conscrypt layers TLS over a given
+socket with its engine and that socket's streams (`OpenSSLSocketFactoryImpl`),
+which is why a phone should do what the JVM did; no device has shown it.
+
+**An answer pressed on a notification** always opens a new channel. TCP, TLS
+and the upgrade reach the relay in three round trips, and the handshake and
+the request make five, where today is three. Resumption changes neither count.
+From the slow-path row, that is about 0.6 s on a good link and 1.6 s on a poor
+one, which fits.
+
+**iOS was not run:** that machine has no Swift toolchain. Both shapes are
+written from swift-nio-ssl's source and Apple's documentation, and the source
+settled two things. The pin callback is never called when verification is set
+to none, and nothing in it resumes a client's session, which costs a signature
+check and no round trip. The job that proves them: on a macOS runner, start
+the Node relay and agent, build both sketches, GET `/healthz` through each,
+fail on a wrong pin, and print the stripped binary with and without `NIOSSL`,
+a size nobody has measured for this app.
+
+**A Worker will differ from the stand-in, and that run does not say how.**
+There every frame is an event that wakes the object, an object has a soft
+limit of 1,000 requests a second, and incoming messages are billed at twenty
+to one: about $0.30 a month for the fleet above, by Cloudflare's price list.
+The heartbeat the runtime answers today without waking the coordinator is,
+inside TLS, a frame the relay has to carry. The next check is the relay as a
+Worker under local `workerd` with hibernation, for order across a wake and
+what a wake costs, and then one deployed, with the owner's say, for the
+network.
+
+| Still unknown | What settles it |
+|---|---|
+| iOS's channel, and the seconds iOS gives an app in the background | the macOS job, then a throwaway build that answers a notification through the channel |
+| OkHttp's socket factory on a phone | the same throwaway build on Android 11, the app's floor, and on a current one |
+| The relay on Workers | the two checks above |
+| The keeper on small boxes: 150 MB on disk, about 110 MB resident, 64-bit only | bare `workerd` on a Raspberry Pi 5 and a Mac, then `container-smoke.sh`'s steps. Not run |
+| A snapshot of a large fleet | dump a keeper whose event ring is full, and time it |
+| How often a home box is down | after Round 1, a keeper for a shadow fleet on the owner's own box for two weeks, its uptime read from the relay |
+| OAuth that ends in the app | Round 3, behind the paste route, which already works |
 
 ## 8. `bbb`, and people who host their own
 
@@ -445,21 +575,27 @@ proxy or Cloudflare account, through our relay or their own.
 | Zero signup | lost: a Cloudflare account, a deploy, and updates the tenant applies | kept: a code and a sign-in, plus one machine that stays on | kept |
 | Features lost | Look; invitation email without a domain of theirs | decide and routing, `/me`, cloud MCP clients, invitation email, Look, fleets with no permanent machine | decide and routing, `/me`, `/mcp`, server-written push, invitation email reduced |
 | Availability | Cloudflare's | the keeper box's, with manual failover | Cloudflare's |
-| Build size | small: the Deploy button exists; push needs an invite per tenant | about 5.5 egress rounds | about 11, by the same rough measure |
+| Build size | small: the Deploy button exists; push needs an invite per tenant | about 5 egress rounds | about 11, by the same rough measure |
 | Ongoing cost to the operator | almost none; support for deploys we cannot see | a relay at cents a fleet a month; support for boxes we cannot see | today's: an object a fleet, cents a month |
 
 ## 10. Decisions for Eli
 
-1. **The blind relay instead of #2157.** *Recommended: yes, once Round 0
-   passes.* #2157 is then superseded, and closing it is yours.
-2. **The channel.** *Recommended: Noise NK over P-256 inside a WebSocket, the
-   relay on Workers, unless Round 0 shows both phones can run TLS 1.3 over the
-   socket with their own TLS, in which case TLS.* The other option is TLS
-   passthrough on a relay the operator runs off Cloudflare, which leaves the
-   phones' networking untouched and adds a server.
-3. **Failover.** *Recommended: an admin presses it; nothing automatic.* The
-   other option is an admin signing in advance that a follower may take over
-   after a set time, which brings back the risk of two keepers writing.
+1. **The blind relay instead of #2157.** *Recommended: yes.* Round 0's Linux
+   half passed; the iOS job and the relay as a Worker are left, and can change
+   a detail, not the shape. #2157 is then superseded, and closing it is yours.
+2. **The channel.** *Recommended: TLS 1.3 with the keeper's key pinned, inside
+   the WebSocket, the relay on Workers. Noise is withdrawn.* Each platform runs
+   its own TLS and nothing cryptographic is written here. On iOS, the loopback
+   bridge if it holds up in the background, since it adds no package and keeps
+   `URLSession`, and swift-nio-ssl if it does not. SSH and TLS passthrough are
+   the other options; [section 2](#the-construction) says why not.
+3. **Failover.** *Recommended: a person with the recovery code moves the
+   fleet, nothing is automatic, and no phone's press is enough by itself.*
+   The cost is finding the code on the day the keeper dies. The other options
+   are a follower that takes over on an admin's press, which is one button and
+   lets a removed admin and the relay together bring back the fleet as it was
+   before the removal; or a follower allowed in advance to take over after a
+   set time, which brings back the risk of two keepers writing.
 4. **The GitHub App key.** *Recommended: kept fleets may mint through the
    operator's App on a narrow route, named outside the claim on the privacy
    page, and may bring their own App to be wholly outside it.* The other
