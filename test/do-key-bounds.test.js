@@ -72,6 +72,7 @@ const BOUNDED = {
   spentTokens: 'src/fleet/coordinator/spent-tokens.js',
   invites: 'src/fleet/coordinator/invites.js',
   enrollment: 'src/fleet/coordinator/enrollment.js',
+  joinTokens: 'src/fleet/coordinator/join-tokens.js',
   events: 'worker/src/fleet-do.js',
   devices: 'src/fleet/coordinator/core.js',
   // Hypervisor setups: a day's window and a count, both in core.js.
@@ -409,4 +410,23 @@ test('a full spawn record still fits in one Durable Object value', async () => {
   assert.ok(spawning.roots.size > 100, `only ${spawning.roots.size} roots were kept, so this measured too little`);
   const bytes = new TextEncoder().encode(JSON.stringify(spawning.serialise())).length;
   assert.ok(bytes < DO_VALUE_LIMIT, `a full spawn record is ${bytes} bytes, which does not fit in a DO value`);
+});
+
+test('a full join-token store, waiting and spent, still fits in one Durable Object value', async () => {
+  // Both halves share one key (join-tokens.js serialise), and both are
+  // filled here at their widest: the longest name, a long address and an
+  // account on every waiting one, and as many spent ones as are remembered.
+  const { JoinTokens } = await import('../src/fleet/coordinator/join-tokens.js');
+  const store = new JoinTokens();
+  const actor = (/** @type {number} */ i) => `${'e'.repeat(50)}${i}@${'d'.repeat(60)}.example.com`;
+  let refused = false;
+  for (let i = 0; i < FILL_CAP; i++) {
+    const made = await store.mint({ hostId: `${'h'.repeat(58)}${String(i).padStart(5, '0')}`, actor: actor(Math.floor(i / 20)), hours: 168, runAs: 'a'.repeat(32) });
+    if (!made.ok) { refused = true; break; }
+    if (i < 150) await store.redeem(made.token);
+  }
+  assert.ok(refused, `the join-token store did not refuse within ${FILL_CAP} rows, so its ceiling is too high to be a ceiling`);
+  assert.ok(store.spent.size > 0 && store.tokens.size > 0);
+  const bytes = new TextEncoder().encode(JSON.stringify(store.serialise())).length;
+  assert.ok(bytes < DO_VALUE_LIMIT, `a full join-token store is ${bytes} bytes, which does not fit in a DO value`);
 });

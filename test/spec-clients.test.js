@@ -89,6 +89,17 @@ const NOT_A_CLIENT_ROUTE = {
     'the coordinator’s own callback page posts it, from the browser that came back from the provider, with the credential `/me` keeps on this origin. The apps post it too, from the screen that opened the provider’s page, and the page is the one client every fleet has whichever apps it runs.',
   '/api/enroll/actions':
     'a RUNNER spends its job\u2019s OIDC token here, through `fleetwright-sidecar enrol-actions` in the runner-central action. Neither phone is a GitHub Actions job.',
+  '/api/enroll/join':
+    'a NEW MACHINE spends a join token here, from its install command, a deb preseed or cloud-init at first boot (`fleetwright-sidecar enrol`, src/fleet/host/vm-join.js). The phones make join tokens; neither ever spends one.',
+  // FOR THIS ROUND: join tokens (#357) are made, listed and cancelled by both
+  // phones under Add a machine, Set up a machine later. Each layer branches
+  // from main, so on this coordinator layer no phone calls them yet; once both
+  // phones have merged they do, and these two entries are what is left to
+  // take out.
+  '/api/join-tokens':
+    'made and listed by both phones under Add a machine, Set up a machine later; their layers branch from main beside this one, so this layer is green with no phone calling it yet.',
+  '/api/join-tokens/{id}':
+    'a waiting join token cancelled by both phones from the same list; their layers branch from main beside this one, each green alone.',
   '/api/enroll/vm':
     'a MACHINE FROM A HYPERVISOR spends the ticket it was booted with here, through `fleetwright-sidecar enrol-vm` run by its cloud-init. Neither phone is that machine.',
   '/api/xosetup/report':
