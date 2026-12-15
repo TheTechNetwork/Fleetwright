@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 import UserNotifications
 
@@ -15,19 +16,39 @@ import UserNotifications
 final class NotificationAnswersTests: XCTestCase {
 
     private let sentAt = Date(timeIntervalSince1970: 1_700_000_000)
+    private let words = NotificationAnswers.Shown(
+        title: "cc-brave-otter on deb132",
+        body: "Do you want to run npm install?",
+        category: "fleet.prompt.permission"
+    )
 
+    /// What a sealed notification holds, as the coordinator seals one.
     private func payload(
         name: String? = "cc-brave-otter",
         promptId: String? = "deadbeef",
         answers: String? = "a:1,b:3",
-        sentAt: Any? = "1700000000000"
-    ) -> [AnyHashable: Any] {
-        var info: [AnyHashable: Any] = [:]
-        if let name { info["name"] = name }
-        if let promptId { info["promptId"] = promptId }
-        if let answers { info["answers"] = answers }
-        if let sentAt { info["sentAt"] = sentAt }
-        return info
+        sentAt: String? = "1700000000000"
+    ) -> [String: String] {
+        var data: [String: String] = ["hostId": "deb132", "category": "fleet.prompt.permission"]
+        if let name { data["name"] = name }
+        if let promptId { data["promptId"] = promptId }
+        if let answers { data["answers"] = answers }
+        if let sentAt { data["sentAt"] = sentAt }
+        return data
+    }
+
+    /// A press on a notification that opened to `sealed` in the words it was
+    /// drawn in. The forged, replayed and keyless presses are the fixture's,
+    /// below; these are about what a genuine one answers.
+    private func press(_ action: String, _ sealed: [String: String], at now: Date) -> NotificationAnswers.Decision {
+        NotificationAnswers.decide(
+            actionIdentifier: action,
+            shown: words,
+            userInfo: [PushCrypto.keptAs: "envelope", "name": "cc-brave-otter"],
+            keyOnRecord: true,
+            open: { _ in PushCrypto.Opened(title: self.words.title, body: self.words.body, data: sealed) },
+            now: now
+        )
     }
 
     // MARK: - which digit a button types
@@ -37,12 +58,12 @@ final class NotificationAnswersTests: XCTestCase {
         // "don't ask me again" is dropped, which is exactly why the digit
         // travels with the notification instead of living in this app.
         XCTAssertEqual(
-            NotificationAnswers.decide(actionIdentifier: NotificationAnswers.slotA, userInfo: payload(), now: sentAt),
-            .answer(name: "cc-brave-otter", option: 1, promptId: "deadbeef")
+            press(NotificationAnswers.slotA, payload(), at: sentAt),
+            .answer(name: "cc-brave-otter", option: 1, promptId: "deadbeef", hostId: "deb132")
         )
         XCTAssertEqual(
-            NotificationAnswers.decide(actionIdentifier: NotificationAnswers.slotB, userInfo: payload(), now: sentAt),
-            .answer(name: "cc-brave-otter", option: 3, promptId: "deadbeef")
+            press(NotificationAnswers.slotB, payload(), at: sentAt),
+            .answer(name: "cc-brave-otter", option: 3, promptId: "deadbeef", hostId: "deb132")
         )
     }
 
@@ -50,20 +71,14 @@ final class NotificationAnswersTests: XCTestCase {
         // The same button, a different pane. This app holds the words and
         // nothing else, so a CLI that inserts an option cannot make a button
         // mean something other than what it says.
-        let shifted = payload(answers: "a:2,b:3")
         XCTAssertEqual(
-            NotificationAnswers.decide(actionIdentifier: NotificationAnswers.slotA, userInfo: shifted, now: sentAt),
-            .answer(name: "cc-brave-otter", option: 2, promptId: "deadbeef")
+            press(NotificationAnswers.slotA, payload(answers: "a:2,b:3"), at: sentAt),
+            .answer(name: "cc-brave-otter", option: 2, promptId: "deadbeef", hostId: "deb132")
         )
     }
 
     func testTappingTheNotificationItselfStillJustOpensIt() {
-        let decision = NotificationAnswers.decide(
-            actionIdentifier: UNNotificationDefaultActionIdentifier,
-            userInfo: payload(),
-            now: sentAt
-        )
-        XCTAssertEqual(decision, .open(name: "cc-brave-otter"))
+        XCTAssertEqual(press(UNNotificationDefaultActionIdentifier, payload(), at: sentAt), .open(name: "cc-brave-otter"))
     }
 
     // MARK: - the hour
@@ -71,44 +86,25 @@ final class NotificationAnswersTests: XCTestCase {
     func testAnAnswerIsOfferedForExactlyAsLongAsItWasDeliverable() {
         let onTheEdge = sentAt.addingTimeInterval(NotificationAnswers.window)
         XCTAssertEqual(
-            NotificationAnswers.decide(actionIdentifier: NotificationAnswers.slotA, userInfo: payload(), now: onTheEdge),
-            .answer(name: "cc-brave-otter", option: 1, promptId: "deadbeef")
+            press(NotificationAnswers.slotA, payload(), at: onTheEdge),
+            .answer(name: "cc-brave-otter", option: 1, promptId: "deadbeef", hostId: "deb132")
         )
 
         let pastIt = sentAt.addingTimeInterval(NotificationAnswers.window + 1)
-        XCTAssertEqual(
-            NotificationAnswers.decide(actionIdentifier: NotificationAnswers.slotA, userInfo: payload(), now: pastIt),
-            .stale(name: "cc-brave-otter")
-        )
+        XCTAssertEqual(press(NotificationAnswers.slotA, payload(), at: pastIt), .stale(name: "cc-brave-otter"))
     }
 
     func testAPayloadWithNoSentAtIsTreatedAsTooOld() {
         // ERRING TOWARDS REFUSING. A missing sentAt means a payload this app
         // does not understand, and the wrong side to be wrong on is the one
         // that types an approval into an unknown question.
-        let decision = NotificationAnswers.decide(
-            actionIdentifier: NotificationAnswers.slotA,
-            userInfo: payload(sentAt: nil),
-            now: sentAt
-        )
-        XCTAssertEqual(decision, .stale(name: "cc-brave-otter"))
-    }
-
-    func testSentAtIsReadOnBothTransports() {
-        // APNs delivers it as a number and the FCM bridge as a string. A
-        // notification answerable on one and permanently stale on the other is
-        // the sort of bug that only shows up on one person's phone.
-        let asNumber = payload(sentAt: NSNumber(value: 1_700_000_000_000))
-        XCTAssertEqual(
-            NotificationAnswers.decide(actionIdentifier: NotificationAnswers.slotA, userInfo: asNumber, now: sentAt),
-            .answer(name: "cc-brave-otter", option: 1, promptId: "deadbeef")
-        )
+        XCTAssertEqual(press(NotificationAnswers.slotA, payload(sentAt: nil), at: sentAt), .stale(name: "cc-brave-otter"))
     }
 
     // MARK: - a payload this app cannot act on opens rather than guesses
 
     func testAnythingMissingOpensTheSessionInsteadOfSendingSomething() {
-        let cases: [(String, [AnyHashable: Any])] = [
+        let cases: [(String, [String: String])] = [
             ("no session name", payload(name: nil)),
             ("no prompt id", payload(promptId: nil)),
             ("no answers", payload(answers: nil)),
@@ -117,17 +113,94 @@ final class NotificationAnswersTests: XCTestCase {
             ("an option the answer verb would refuse", payload(answers: "a:0,b:3")),
             ("an option outside one to nine", payload(answers: "a:42,b:3")),
         ]
-        for (what, info) in cases {
-            let decision = NotificationAnswers.decide(
-                actionIdentifier: NotificationAnswers.slotA,
-                userInfo: info,
-                now: sentAt
-            )
+        for (what, sealed) in cases {
+            let decision = press(NotificationAnswers.slotA, sealed, at: sentAt)
             switch decision {
             case .open:
                 continue
             default:
                 XCTFail("\(what) produced \(decision) rather than opening the session")
+            }
+        }
+    }
+
+    // MARK: - only what this phone's key opened, in the words it says (G15)
+
+    private struct Forgery: Decodable {
+        struct Words: Decodable { let title: String; let body: String; let category: String }
+        struct Verdict: Decodable {
+            let verdict: String
+            let name: String?
+            let option: Int?
+            let promptId: String?
+            let hostId: String?
+        }
+        struct Press: Decodable {
+            let name: String
+            let keyOnRecord: Bool
+            let shown: Words
+            let userInfo: [String: String]
+            let ios: Verdict
+        }
+        let keptAs: String
+        let action: String
+        let now: Double
+        let cases: [Press]
+    }
+
+    private struct Recipient: Decodable {
+        struct Key: Decodable { let d: String; let pushKey: String }
+        let recipient: Key
+    }
+
+    private func parity<T: Decodable>(_ name: String, as type: T.Type) throws -> T {
+        let bundle = Bundle(for: Self.self)
+        guard let url = bundle.url(forResource: name, withExtension: "json", subdirectory: "parity")
+            ?? bundle.url(forResource: name, withExtension: "json")
+        else {
+            XCTFail("parity/\(name).json is not in the test bundle")
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return try JSONDecoder().decode(type, from: Data(contentsOf: url))
+    }
+
+    /// `test/fixtures/parity/push-forgery.json`: a forged push, a genuine
+    /// envelope replayed under other words, a genuine one with other fields
+    /// beside it, and a phone with no key on record. Opened with the key
+    /// `push-envelope.json` writes down, which is what the envelope was
+    /// sealed to; `test/push-forgery-parity.test.js` holds the file to the
+    /// coordinator, and `NotificationAnswersTest.kt` holds Android to it.
+    func testOnlyWhatThisPhonesKeyOpenedInTheWordsItSaysIsAnswered() throws {
+        let f = try parity("push-forgery", as: Forgery.self)
+        XCTAssertEqual(PushCrypto.keptAs, f.keptAs, "the extension keeps the envelope somewhere a press does not look")
+
+        let r = try parity("push-envelope", as: Recipient.self).recipient
+        var scalar = try XCTUnwrap(PushCrypto.unb64(r.d))
+        if scalar.count < 32 { scalar = Data(repeating: 0, count: 32 - scalar.count) + scalar }
+        let key = try P256.KeyAgreement.PrivateKey(rawRepresentation: scalar)
+        let recipient = try XCTUnwrap(PushCrypto.unb64(r.pushKey))
+        let now = Date(timeIntervalSince1970: f.now / 1000)
+
+        XCTAssertEqual(f.cases.map(\.name), ["forged", "replayed", "genuine", "no key"])
+        for c in f.cases {
+            let decision = NotificationAnswers.decide(
+                actionIdentifier: f.action,
+                shown: NotificationAnswers.Shown(title: c.shown.title, body: c.shown.body, category: c.shown.category),
+                userInfo: Dictionary(uniqueKeysWithValues: c.userInfo.map { (AnyHashable($0.key), $0.value as Any) }),
+                keyOnRecord: c.keyOnRecord,
+                open: { try? PushCrypto.open(privateKey: key, recipientPublic: recipient, envelope: $0) },
+                now: now
+            )
+            switch (c.ios.verdict, decision) {
+            case ("unverified", .unverified):
+                continue
+            case ("answer", let .answer(name, option, promptId, hostId)):
+                XCTAssertEqual(name, c.ios.name, c.name)
+                XCTAssertEqual(option, c.ios.option, c.name)
+                XCTAssertEqual(promptId, c.ios.promptId, c.name)
+                XCTAssertEqual(hostId, c.ios.hostId, c.name)
+            default:
+                XCTFail("\(c.name): expected \(c.ios.verdict), got \(decision)")
             }
         }
     }

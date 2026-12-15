@@ -425,13 +425,34 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let info = response.notification.request.content.userInfo
+        let content = response.notification.request.content
+        let info = content.userInfo
         PushKey.saw(userInfo: info, at: response.notification.date)
 
-        switch NotificationAnswers.decide(actionIdentifier: response.actionIdentifier, userInfo: info) {
-        case let .answer(name, option, promptId):
-            // The box the notification came from, which is the one it signs for.
-            await send(answer: option, to: name, promptId: promptId, host: info["hostId"] as? String)
+        // WHAT WAS DRAWN, against what the envelope says, and the envelope
+        // opened again with this phone's own key: a press answers only a
+        // notification this phone can check as its fleet's
+        // (`NotificationAnswers.decide`, docs/security.md G15).
+        let shown = NotificationAnswers.Shown(title: content.title, body: content.body, category: content.categoryIdentifier)
+        switch NotificationAnswers.decide(
+            actionIdentifier: response.actionIdentifier,
+            shown: shown,
+            userInfo: info,
+            keyOnRecord: PushKey.keySent,
+            open: PushKey.reopen
+        ) {
+        case let .answer(name, option, promptId, hostId):
+            // The box the envelope names, which is the one it signs for.
+            await send(answer: option, to: name, promptId: promptId, host: hostId)
+        case let .unverified(name):
+            // SAID, AND NOTHING SENT. The buttons were drawn by iOS from a
+            // clear category before anything could be checked, so the press
+            // is where the refusal can happen; the notice says so, and the
+            // session opens so the question can be answered in the app.
+            await MainActor.run {
+                LocalNotice.post(title: "Fleetwright", body: NotificationAnswers.unverifiedWords)
+                open(name)
+            }
         case let .stale(name):
             // SAID, NOT SWALLOWED. A button that quietly does nothing is worse
             // than no button: somebody taps it, the phone locks, and they
@@ -456,7 +477,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             // about the job: the reason it stopped, and the end of an image
             // build's log with it, were on the Lock Screen and nowhere else.
             let kind = info["kind"] as? String ?? ""
-            let content = response.notification.request.content
             let address = info["address"] as? String ?? ""
             let action = response.actionIdentifier
             await MainActor.run {

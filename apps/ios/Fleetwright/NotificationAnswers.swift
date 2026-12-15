@@ -162,55 +162,102 @@ enum NotificationAnswers {
     /// What a tap on one of these means, once the clock has been consulted.
     enum Decision: Equatable {
         /// Send it: the question is still young enough to be the one on screen.
-        case answer(name: String, option: Int, promptId: String)
+        /// `hostId` is the box the answer is signed for, from the envelope.
+        case answer(name: String, option: Int, promptId: String, hostId: String?)
         /// A button was tapped on a notification too old to answer. Open the
         /// session so the decision is made against what is there now.
         case stale(name: String)
+        /// A button was pressed on a notification this phone could not check
+        /// as its fleet's. Nothing is sent; the person is told, and the app
+        /// opens. `name` is the payload's, for where to open and nothing else.
+        case unverified(name: String?)
         /// Not one of our buttons — the notification itself was tapped, which
         /// is what every notification has always done.
         case open(name: String?)
     }
 
+    /// What iOS drew for the notification whose button was pressed.
+    struct Shown: Equatable {
+        let title: String
+        let body: String
+        let category: String
+    }
+
+    /// What a refused press says, on a notice of its own. Android says the
+    /// same (`test/push-in-apps.test.js`).
+    static let unverifiedWords = "This notification could not be checked as your fleet's, so nothing was answered. Open the app to answer."
+
     /// Read a tap.
     ///
-    /// `sentAt` HAS BEEN IN EVERY ENVELOPE SINCE #351 AND NOTHING HAS EVER READ
-    /// IT. That was harmless while a tap only navigated: the session list is
-    /// refreshed from the coordinator, so arriving late landed on current
-    /// information. A button is not harmless — a notification answered an hour
-    /// after it was sent answers whatever the pane says now.
+    /// AN ANSWER ONLY FOR WHAT THIS PHONE'S OWN KEY OPENS (docs/security.md,
+    /// G15). The coordinator is the only holder of this phone's public push
+    /// key: the relay never sees it, and a tenant export leaves it out. So an
+    /// envelope that opens under the key came from this phone's fleet, and
+    /// nothing else in a push can say that. The clear `userInfo` can: a push
+    /// sent without `mutable-content` never runs the extension, iOS draws the
+    /// buttons of its clear `aps.category` all the same, and a prompt id and
+    /// digits read off a keyless phone on the way are enough to fill it in.
+    /// So a press answers only when all of these hold:
     ///
-    /// The host's `promptId` is still the real guard and still checked there;
-    /// this is the half that can be done before the network, so somebody gets a
-    /// sentence instead of a silent refusal.
+    /// - a registration has sent a key (`keyOnRecord`); a phone that never
+    ///   sent one has nothing sealed to it, so its buttons answer nothing;
+    /// - the envelope the extension kept (`PushCrypto.keptAs`) opens;
+    /// - what iOS drew is what the envelope says: its title, its body, and
+    ///   its category, which is the buttons. A genuine envelope replayed
+    ///   under other words is a question the person did not read;
+    /// - and everything the answer acts on, the session, the prompt id, the
+    ///   digit, its age and the box it is signed for, is read from inside it.
     ///
-    /// A MISSING `sentAt` IS TREATED AS TOO OLD rather than as fresh. It means
-    /// a payload this app does not understand, and the wrong side to err on is
+    /// Anything else is `.unverified`. `open` is `PushKey.reopen` in the app
+    /// and a fixture's key in `NotificationAnswersTests`, which is what keeps
+    /// this a function of its arguments.
+    ///
+    /// `sentAt` HAS BEEN IN EVERY ENVELOPE SINCE #351. A notification answered
+    /// an hour after it was sent answers whatever the pane says now, so an
+    /// older one is refused here, and the host's check of the prompt id
+    /// against the live pane is still the last word. A MISSING `sentAt` IS
+    /// TREATED AS TOO OLD rather than as fresh: the wrong side to err on is
     /// the one that types an approval into an unknown question.
     static func decide(
         actionIdentifier: String,
+        shown: Shown,
         userInfo: [AnyHashable: Any],
+        keyOnRecord: Bool,
+        open: (String) -> PushCrypto.Opened?,
         now: Date = Date()
     ) -> Decision {
-        let name = (userInfo["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let shownName = (userInfo["name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
-        guard actionIdentifier == slotA || actionIdentifier == slotB else { return .open(name: name) }
+        guard actionIdentifier == slotA || actionIdentifier == slotB else { return .open(name: shownName) }
         guard
-            let name,
-            let promptId = userInfo["promptId"] as? String, !promptId.isEmpty,
-            let option = option(for: actionIdentifier, in: userInfo["answers"] as? String)
+            keyOnRecord,
+            let envelope = userInfo[PushCrypto.keptAs] as? String,
+            let opened = open(envelope),
+            opened.title == shown.title,
+            opened.body == shown.body,
+            let category = opened.data["category"], !category.isEmpty, category == shown.category
+        else {
+            return .unverified(name: shownName)
+        }
+
+        let sealed = opened.data
+        guard
+            let name = sealed["name"].flatMap({ $0.isEmpty ? nil : $0 }),
+            let promptId = sealed["promptId"], !promptId.isEmpty,
+            let option = option(for: actionIdentifier, in: sealed["answers"])
         else {
             // A button with nothing behind it opens rather than guessing. It
-            // should not happen — the coordinator sends a category only when it
-            // sends the answers — but a notification is the one surface where
-            // the payload was written by a version of the fleet this app has
+            // should not happen — the coordinator seals a category only with
+            // the answers — but a notification is the one surface where the
+            // payload was written by a version of the fleet this app has
             // never met.
-            return .open(name: name)
+            return .open(name: sealed["name"] ?? shownName)
         }
 
-        guard let sentAt = sentAt(userInfo), now.timeIntervalSince(sentAt) <= window else {
+        guard let sentAt = sentAt(sealed["sentAt"]), now.timeIntervalSince(sentAt) <= window else {
             return .stale(name: name)
         }
-        return .answer(name: name, option: option, promptId: promptId)
+        return .answer(name: name, option: option, promptId: promptId, hostId: sealed["hostId"].flatMap { $0.isEmpty ? nil : $0 })
     }
 
     /// `a:1,b:3` — which digit this button types.
@@ -231,23 +278,10 @@ enum NotificationAnswers {
         return nil
     }
 
-    /// When the coordinator sealed this, as a date.
-    ///
-    /// Milliseconds since the epoch, and a string because FCM data values are.
-    /// It arrives as an `NSNumber` through APNs and as a `String` through the
-    /// FCM bridge, so both are read — a notification that is answerable on one
-    /// transport and permanently stale on the other would be the sort of bug
-    /// that only shows up on one person's phone.
-    static func sentAt(_ userInfo: [AnyHashable: Any]) -> Date? {
-        let millis: Double?
-        if let number = userInfo["sentAt"] as? NSNumber {
-            millis = number.doubleValue
-        } else if let text = userInfo["sentAt"] as? String {
-            millis = Double(text)
-        } else {
-            millis = nil
-        }
-        guard let millis, millis > 0 else { return nil }
-        return Date(timeIntervalSince1970: millis / 1000)
+    /// When the coordinator sealed this, as a date: milliseconds since the
+    /// epoch, as a string, because the envelope carries strings only.
+    static func sentAt(_ millis: String?) -> Date? {
+        guard let millis, let value = Double(millis), value > 0 else { return nil }
+        return Date(timeIntervalSince1970: value / 1000)
     }
 }

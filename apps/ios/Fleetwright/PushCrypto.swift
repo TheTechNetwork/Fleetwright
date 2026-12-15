@@ -115,21 +115,37 @@ enum PushCrypto {
         return (SymmetricKey(data: okm.prefix(32)), nonce)
     }
 
+    /// Where the extension keeps the envelope it opened, in what it hands
+    /// the app (`merged`).
+    static let keptAs = "sealed"
+
     /// What a tap reads, once the envelope is open.
     ///
-    /// The ciphertext is dropped. Everything else that arrived in the clear
-    /// stays, and the sealed fields are written over it. `sentAt` is one of
-    /// those fields, which is what lets an answer older than an hour be
-    /// refused by the check that already does that.
+    /// Everything that arrived in the clear stays, and the sealed fields are
+    /// written over it. `sentAt` is one of those fields, which is what lets
+    /// an answer older than an hour be refused by the check that already
+    /// does that.
+    ///
+    /// THE ENVELOPE IS KEPT, under `keptAs`, and not as `e`. A press opens it
+    /// again in the app, because nothing else the app is handed can say the
+    /// notification came from this phone's fleet: these fields are only as
+    /// good as the push they came in, and a push sent without
+    /// `mutable-content` never ran this at all (`NotificationAnswers.decide`,
+    /// docs/security.md G15). Under its own name, because `e` is what a
+    /// notification the extension could not open still carries
+    /// (`PushKeyRule.sealOpened`). One it opened has no `e`, whatever it was
+    /// sent with.
     static func merged(userInfo: [AnyHashable: Any], opened: Opened) -> [String: Any] {
         var info: [String: Any] = [:]
         for (key, value) in userInfo {
-            guard let key = key as? String, key != "e" else { continue }
+            guard let key = key as? String, key != "e", key != keptAs else { continue }
             info[key] = value
         }
         for (key, value) in opened.data {
             info[key] = value
         }
+        info.removeValue(forKey: "e")
+        if let envelope = userInfo["e"] as? String { info[keptAs] = envelope }
         return info
     }
 
@@ -416,6 +432,25 @@ enum PushKey {
         return try? PushCrypto.open(privateKey: key, recipientPublic: key.publicKey.x963Representation, envelope: envelope)
     }
 
+    /// The same, for a press in the app (`NotificationAnswers.decide`): the
+    /// envelope the extension kept, opened again. It never makes a key, which
+    /// `open` would in the app when there is none: a key made here could
+    /// open nothing already sent, and the next registration would send it in
+    /// place of the one the coordinator holds.
+    static func reopen(_ envelope: String) -> PushCrypto.Opened? {
+        guard let key = try? load(mint: false) else { return nil }
+        return try? PushCrypto.open(privateKey: key, recipientPublic: key.publicKey.x963Representation, envelope: envelope)
+    }
+
+    /// Whether a registration has ever sent a key. A phone that never did has
+    /// nothing sealed to it, so a button on one of its notifications answers
+    /// nothing (`NotificationAnswers.decide`).
+    static var keySent: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return sentKey != nil
+    }
+
     private static var isExtension: Bool {
         Bundle.main.bundleIdentifier?.hasSuffix(".Push") == true
     }
@@ -427,7 +462,7 @@ enum PushKey {
     /// it would orphan every notification already sealed to it. Stored bytes
     /// that are not a key are replaced, because they cannot open anything
     /// and nothing could ever make them.
-    private static func load() throws -> P256.KeyAgreement.PrivateKey {
+    private static func load(mint: Bool = true) throws -> P256.KeyAgreement.PrivateKey {
         var item = query()
         item[kSecReturnData as String] = true
         item[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -445,7 +480,8 @@ enum PushKey {
             throw Failure.keychain(status)
         }
         // The extension never writes: it would write into its own group.
-        guard !isExtension else { throw Failure.missing }
+        // Nor does a press (`reopen`).
+        guard mint, !isExtension else { throw Failure.missing }
         let key = P256.KeyAgreement.PrivateKey()
         try write(key.rawRepresentation)
         return key
