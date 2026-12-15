@@ -1234,6 +1234,7 @@ waits for a manager's approval ([api-engines.md](./api-engines.md)). To keep
 a box with neither variable as it was, turn the rows off from its page.
 
 **On a box behind an egress allowlist** (`FLEETWRIGHT_SANDBOX_EGRESS=allowlist`,
+or `observe`, which watches with the same lists;
 [security.md](./security.md)), the hosts an engine needs are added for you,
 for its owner on that box and nobody else. Each person whose sessions run
 there has a proxy of their own (`agent-egress-proxy-<tag>`, its settings
@@ -1255,9 +1256,14 @@ under `egress/<tag>/`), on their own network, and each proxy's list is:
   provider to end the sign-in.
 
 So one person's Codex session opens `chatgpt.com` to their own sessions and
-not to anybody else's on the box. A list that changes replaces that one
-person's proxy, which drops their live tunnels for a second and nobody
-else's ([security.md](./security.md) G16). A person's proxy is made or
+not to anybody else's on the box. A list that changes is written beside
+that person's lists and renamed into place, and their running proxy reads
+it on a signal, so nobody's live tunnels drop; under the allowlist a
+tunnel to a site the new list no longer has is closed. A proxy that does
+not answer the signal within three seconds is replaced, which drops that
+one person's tunnels for a second and nobody else's
+([security.md](./security.md) G16; [egress.md](./egress.md), "The
+proxy"). The same is true under `observe`. A person's proxy is made or
 changed one request at a time, and each request's list is worked out when
 its turn comes, not before it waits, so a session or sign-in of theirs that
 began meanwhile is on it. Two starts of theirs at once wait for each

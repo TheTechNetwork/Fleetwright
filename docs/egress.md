@@ -5,7 +5,8 @@
 > machine that asks for a limit it cannot give does not start. On the
 > machine, `fleetwright doctor --egress` checks the limit with real
 > containers and prints what it found; CI runs the same check on rootless
-> Podman.
+> Podman. A machine can also watch before it limits (`observe`), and both
+> phones show which sites each person's sessions asked for.
 
 Round 1 of the egress work measured the limit and reported it, and changed
 nothing a session can reach. Round 2 replaced the proxy: tinyproxy is gone,
@@ -20,6 +21,16 @@ open one, an operator could not check one, and a `FLEETWRIGHT_SANDBOX_ARGS`
 line could quietly give sessions a second way out while the machine went on
 calling them limited (G18).
 
+Round 3 added `observe` and a record of what sessions asked for (below,
+"What is recorded"), protocol 30. A machine watching its sessions lets
+everything a list would refuse through and writes down why, so an operator
+can see what a limit would break before turning it on; under either mode
+each person sees which sites their sessions reached, and how many a limit
+refused or would. The proxy now reads a changed list without being
+replaced, so adding an engine's sites no longer drops a person's open
+tunnels, Remote Control's among them. Allowing a site from a phone is the
+next round.
+
 The words every side uses are in `src/fleet/protocol/egress.js`. How a
 machine works out its own mode is `resolveEgress` in `src/config.js`. The
 probe is `src/core/egress-probe.js`.
@@ -29,6 +40,7 @@ probe is `src/core/egress-probe.js`.
 | mode | what a session gets | how a machine gets it |
 |---|---|---|
 | `open` | any site on the internet, as before | the default, and `FLEETWRIGHT_SANDBOX_EGRESS=open` |
+| `observe` | any site, through its person's proxy, which refuses only what no list decides and writes down what a list would refuse | `FLEETWRIGHT_SANDBOX_EGRESS=observe`, with the sandbox on and podman |
 | `allowlist` | only the sites on its person's list, through its person's proxy | `FLEETWRIGHT_SANDBOX_EGRESS=allowlist`, with the sandbox on and podman |
 | `none` | no container, so nothing on the machine limits it | the sandbox off (`FLEETWRIGHT_SANDBOX` unset), or a Mac |
 
@@ -53,13 +65,28 @@ outside names on an internal network, so this is defence in depth, not a
 fix for a hole anybody saw. A network made before keeps its DNS server
 until it is removed; the probe reports it (below).
 
-**`observe` is not built.** The word is fixed in the protocol, and both
-phones already have the words for it ("Watched"), so that every side holds
-the same list from the start. A hub with this release does not understand
-it: `FLEETWRIGHT_SANDBOX_EGRESS=observe` is ignored with the warning
-`FLEETWRIGHT_SANDBOX_EGRESS=observe is not a mode this understands (open or
-allowlist); ignoring it.`, and the machine is open. The same is true of any
-other word.
+**`observe` puts every session through its person's proxy** exactly as the
+allowlist does, on the same network, told the same proxy, with the same
+lists, and tells the proxy `AGENT_EGRESS_MODE=observe`. The proxy then
+refuses nothing for a list: a `CONNECT` to a site on no list, on any port
+from 1 to 65535, an address asked for by address, and plain HTTP to any site
+and port all go through, and each is written down with why a list would have
+refused it (below, "What is recorded"). Every refusal that is not the list's
+stays: a name, or an address, that is loopback, link-local
+(`169.254.169.254`, the cloud's metadata address among them), unspecified,
+multicast, podman's network or any person's egress subnet; a request it
+cannot read, a chunked body, headers too large or too slow; a client
+outside the private ranges or one too many; and one plain request per
+connection. So a watched session reaches less than an open one, never more.
+A tool that skips the proxy, ssh among them, has no route out at all, as
+under the allowlist, which both phones say (E22). Switching a machine from
+observe to the allowlist applies its lists as they are: the extra sites
+`FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` and `_ALLOW_HTTP` name, and each person's
+engines', are on them under observe too, and say which sites are allowed.
+
+Any other word is ignored with a warning, and the machine is open:
+`FLEETWRIGHT_SANDBOX_EGRESS=list is not a mode this understands (open,
+observe or allowlist); ignoring it.`
 
 ## What a machine reports
 
@@ -68,9 +95,10 @@ coordinator to the phones:
 
 | field | values | what it means |
 |---|---|---|
-| `egress` | `allowlist`, `open`, `none` (and `observe`, which no hub sends yet) | what a session started on this machine now gets |
+| `egress` | `allowlist`, `observe`, `open`, `none` | what a session started on this machine now gets |
 | `egressSource` | `env`, `default` (and `admins`, which no hub sends yet) | where the mode came from: `FLEETWRIGHT_SANDBOX_EGRESS`, or the release's default. Null beside `none`, which no setting decided |
 | `egressWhy` | `args` (and `docker`, `machines`, which no hub sends yet) | why the machine is open when somebody asked for a limit. Null beside anything but `open` |
+| `egressSeen` | an object, or null | protocol 30: which sites each person's sessions asked the proxy for (below, "What is recorded"). Null on a machine whose sessions go through no proxy, and from one older than 30 |
 
 `egressWhy: args` is the one case this release produces: an operator asked
 for `allowlist`, their `FLEETWRIGHT_SANDBOX_ARGS` would route around it, and
@@ -97,6 +125,14 @@ unknown". The sidecar sends it in each session's health entry, the
 coordinator keeps it to the same words, and a start's reply carries it, so
 a new session is not Unknown until the next report.
 
+**One exception, since round 3: a change between `allowlist` and
+`observe`.** A person's proxy started again in the other mode carries their
+running sessions too: they keep their network and its address, and what
+they reach is what the new proxy does. So when the hub replaces a person's
+proxy for a change of mode it rewrites `egress` on that person's running
+sessions that went through the old one (`sessions.js`). A session started
+open has no route to the proxy and keeps `open`.
+
 ## Turning the allowlist on
 
 On the machine, in `/etc/fleetwright.env`:
@@ -111,7 +147,16 @@ FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP=deb.debian.org
 ```
 
 then `systemctl restart fleetwright`, and run the probe (next section). The
-machine's page on every phone says Limited once it reports. Sessions
+machine's page on every phone says Limited once it reports.
+
+**To see what a limit would refuse first**, set
+`FLEETWRIGHT_SANDBOX_EGRESS=observe` instead, with the same lists, and
+restart. The machine's page says Watched, and Sites reached under it lists
+what each person's sessions asked for, the ones a limit would refuse first.
+Add what they need to `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` (or `_ALLOW_HTTP`),
+and set `allowlist` when nothing is left that should be reached. Each
+person's proxy is started again in the new mode at their next launch, and
+their running sessions with it (above, "What a session records"). Sessions
 already running keep what they started with, and their page says so, until
 they restart.
 
@@ -121,6 +166,7 @@ cases where it could not keep the promise:
 - **On docker** (`FLEETWRIGHT_PODMAN_BIN` is docker): `FLEETWRIGHT_SANDBOX_EGRESS=allowlist needs
   podman: the limit puts each person's sessions on a podman network of their
   own, and FLEETWRIGHT_PODMAN_BIN is docker. Set it to open, or run podman.`
+  Under observe the same, with "watching" for "the limit".
 - **With `FLEETWRIGHT_SANDBOX_ARGS` that route around it**, listed in
   [security.md](./security.md) G18. The message names each option and what
   it does, and the two ways on: take the option out or set the mode to
@@ -211,8 +257,17 @@ runs from (below).
 
 `sandbox/egress/proxy.mjs`, on Alpine's Node and the standard library,
 and nothing else in its image. A person's proxy reads two lists the hub
-writes under `egress/<tag>/`, mounted at `/etc/agent-egress/`: `allow.list`
-and `http.list`, one host per line.
+writes under `egress/<tag>/lists/`, a directory mounted read-only at
+`/etc/agent-egress/`: `allow.list` and `http.list`, one host per line. Each
+is written to a file beside it and renamed over it, and the directory is
+mounted rather than each file, because a file mount stays on the inode it
+was made with and a renamed list would never reach a running proxy. A box
+upgraded from round 2 reads its old top-level lists once, for a sign-in
+that keeps what a person's proxy let through, and removes them.
+
+What follows is the allowlist. Under observe the same proxy lets through
+what the first and fourth points refuse, and refuses the rest (above, "The
+modes").
 
 - **`CONNECT <host>:443`, for a host on `allow.list`.** The host is
   lowercased and loses one trailing dot, so `API.Anthropic.COM.` is
@@ -248,11 +303,42 @@ agent-egress-proxy-<tag>` reads:
 `kind` is `connect`, `http`, `request` (headers it could not read) or
 `client` (refused before reading: a source outside the ranges, or too
 many). `why` is one word: `unlisted`, `port`, `ip-literal`, `bad-host`,
-`scheme`, `chunked`, `malformed`, `too-large`, `slow`, `source`, `busy`, or
+`scheme`, `chunked`, `malformed`, `too-large`, `slow`, `source`, `busy`,
 the kind of address a listed name answered (`loopback`, `link-local`,
-`unspecified`, `multicast`, `podman`, `egress-subnet`). `host` and `port`
-are null where it could not tell. Nothing is printed for a request it lets
-through. These lines are what the next round, observe mode, builds on.
+`unspecified`, `multicast`, `podman`, `egress-subnet`), or, since round 3,
+`removed`: a tunnel closed because its site was taken off the list while it
+was open. `host` and `port` are null where it could not tell. These lines
+are byte for byte what round 2 printed.
+
+**Since round 3 it prints three more kinds of line**, each starting
+`{"t":`, which the hub reads (below, "What is recorded"):
+
+```
+{"t":"start","boot":"7c08f66e","mode":"observe","digest":"62f61e9676f71cfa","allow":11,"http":0}
+{"t":"tally","boot":"7c08f66e","seq":1,"src":"10.89.201.1","host":"example.com","port":443,"kind":"connect","n":1,"r":0,"first":…,"last":…,"lastRefused":null,"why":null,"would":"unlisted"}
+{"t":"reload","ok":true,"digest":"f93b8ffb19ed1410","allow":2,"http":0}
+```
+
+- **`start`**, before the line egress.js waits for: its mode, and the
+  digest of its two lists as it read them (the first 16 hex digits of the
+  SHA-256 of `allow.list`, `\n--\n` and `http.list`, which the hub works
+  out the same way). `boot` is new at every start.
+- **`tally`**, a minute at a time and when it is told to stop (SIGTERM): one
+  line per client, site, port and kind it was asked for in that minute, with
+  how many times it let it through (`n`) and refused it (`r`), when, why it
+  last refused it, and under observe why a list would have (`would`:
+  `unlisted`, `port` or `ip-literal`). **The site and port only, never a
+  path or a query**, which can carry a token. `seq` counts up by one a line
+  within a `boot`, so a reader that reads a stretch twice takes each line
+  once. At most 2,048 keys a minute; past that, an `overflow` line counts
+  what was dropped.
+- **`reload`**: on SIGHUP it reads both lists again and swaps them in whole,
+  and says so with their digest, and in a human line. A list it cannot read
+  keeps the lists it had, and says `{"t":"reload","ok":false,"why":"ENOENT"}`.
+  Under the allowlist it then closes every open tunnel, and any forwarded
+  request, to a site the new lists no longer allow, each with a refusal line
+  saying `removed`; a tunnel still allowed keeps going. Under observe it
+  closes nothing.
 
 **The image is 87.3 MB unpacked, where tinyproxy's was 8.8 MB** (the
 image-size check on #2139, linux/amd64). A machine keeps one, which every
@@ -280,14 +366,105 @@ proxy as it is:
 So the size is the cost of writing the proxy in the language the rest of
 Fleetwright is written and tested in, with the standard library only.
 
-**Each person's proxy is replaced at their next launch, at the same
-address.** The lists and the image are new, so the first launch of each
-person's after the hub is upgraded builds the image once and starts their
-proxy again. Their running sessions keep the same address and keep
-working, but each of their open tunnels drops once, as it does whenever
-their list changes; a client that reconnects carries on. Nobody else's
-proxy is touched, and a person with nothing launched keeps the old one
-until they launch.
+**A changed list is read again, not a new proxy (round 3).** The proxy's
+container is labelled with what only a new container can change, the
+egress subnets, the mode and the lists' layout, and not with the lists. When
+a person's lists change (an engine of theirs added, or the box's own
+setting), the hub writes them, sends their running proxy SIGHUP, and waits
+up to three seconds for a reload line with the new lists' digest. A proxy
+that says nothing, which is one from before round 3 (as PID 1 with no
+handler, it ignores the signal), is replaced as every list change used to
+be. Before round 3 every list change replaced the proxy, and every tunnel the
+person had open dropped. A proxy being replaced is stopped with five
+seconds to print its last minute, and its log is read, before it is removed.
+
+**Each person's proxy is replaced once at their first launch after the
+upgrade to round 3, at the same address,** because its label and its image
+are new. Their running sessions keep the address and keep working, but each
+of their open tunnels drops that once; a client that reconnects carries on.
+Nobody else's proxy is touched, and a person with nothing launched keeps the
+old one until they launch.
+
+**A machine that cannot build round 3's image** keeps round 2's, as above.
+Under the allowlist that proxy limits exactly as it did, and the machine
+reports that it is not recording (`egressSeen.recording: false`), which both
+phones say ("Not recorded"). Under observe the launch is refused, since a
+proxy that cannot watch would limit where the operator asked for a watch:
+`the egress proxy on this machine is from an earlier release and cannot
+watch: <the end of the build's failure>`.
+
+**Its log is podman's own file**, `--log-driver=k8s-file
+--log-opt=max-size=4mb`. What it prints names the sites a person's sessions
+asked for; on a box whose podman logs to journald those names went into the
+system journal, kept as long as it is and readable by whoever reads it.
+Podman 4.9.3 accepted both options, and `podman logs --since` read the
+file back (measured as root, below).
+
+## What is recorded
+
+**Which sites each person's sessions asked their proxy for, kept on the
+machine for 30 days and shown on both phones.** Under the allowlist and
+under observe; nothing under `open` or `none`, where there is no proxy.
+`src/core/egress-seen.js`.
+
+**Read from the proxy's tally lines.** Once a minute the hub reads every
+running proxy's log from a little before where it last read
+(`podman logs --since`), takes each tally line once (by `boot` and `seq`),
+and adds the minute to `egress/<tag>/seen.json`. Before a proxy is replaced
+it is stopped, which makes it print the minute it had, and read first. A
+line from round 2, and a line it cannot read, is not a tally and is left
+alone.
+
+**Each client address is named as a session only when it is that person's.**
+An address the hub does not know is asked of podman, once a read for each
+person: the containers on that person's network and their addresses. A
+container is named as the session it runs only when that session's record is
+the same person's; anything else is kept with no session named. A person's
+proxy is on their own network, so nothing another person's sessions asked
+for can reach their record.
+
+**What a record holds, and for how long.** Per site (its name or address,
+its port, and `connect` or `http`): when it was first and last asked for,
+how many times it was let through and refused, when it was last refused and
+why, and up to 8 of the sessions that asked. At most 512 sites a person; past
+that, the one asked for least recently goes and is counted in `overflow`,
+which the phones say ("1 more was reached and not kept"), so a session
+asking for many invented names pushes real ones out in the open rather than
+quietly. A site nobody asks for in 30 days goes. `seen.json` is the service
+account's alone (0600), written beside itself and renamed into place,
+outside the lists the proxy reads. A forgotten or deleted session's name
+comes out of every site; a person the fleet forgets has their whole record
+deleted with the rest of what the box keeps for them (`forget-person.js`).
+
+**What the machine reports** (`egressSeen` in `/api/state` and health,
+`src/fleet/protocol/egress.js`): whether every proxy here records
+(`recording`), when the hub last read them (`readAt`), and for each person,
+by `person.<tag>` and never an address, or `box` for sessions started on the
+machine itself: `since`, `overflow`, `more` (sites kept on the machine and
+not sent) and their sites. For each site it also says why the lists as they
+are now allow it (`allowedBy`: `required`, `default`, `env` or `engine`, and
+`machine` and `me` reserved for the next round), counted only for a tunnel
+to 443 or a plain request to 80, and under observe why a list as it is now
+would refuse it (`would`). The sidecar cuts each person to 128 sites, the
+ones no list allows first and then the most recent, and the whole to
+96 KiB, and counts what it cut in `more`.
+
+**Who sees it.** A hostname is what somebody's session asked for, and a
+session can leak a secret through one in a subdomain. So the sidecar sends
+`egressSeen` only to a coordinator that has shown it speaks 30, and the
+coordinator keeps it only from a box that speaks 30, holds it in memory and
+never in storage, puts none of it in an event, a log line or an export,
+and leaves it out of the operator's view entirely. A person sees their own
+sessions' sites, and only from a machine that may act for them. Whoever
+administers the machine (the fleet's admin, or a member on a machine that
+acts for them alone) sees every person's, each named by the address the
+fleet has for that tag. Anybody else sees whether the machine records and
+when it last read, and no site. `docs/security.md` G20.
+
+**What it cannot see**: anything that skips the proxy. Under the allowlist
+and observe a session has no other route out, so there is nothing else to
+see. A machine a box makes for somebody (`machines.js`, allowed under
+observe and not under the allowlist) goes through no proxy and is not here.
 
 ## `fleetwright doctor --egress`
 
@@ -332,7 +509,7 @@ Two lines first, which say what was found and decide nothing:
 
 ```
 egress  podman <version>, rootless as uid <n>        (or: as root)
-egress  this machine: <allowlist|open|none> (<env|default>)
+egress  this machine: <allowlist|observe|open|none> (<env|default>)
 ```
 
 Then one line for each check, in this order. Each is ` ok `, `warn` or
@@ -351,6 +528,10 @@ Then one line for each check, in this order. Each is ` ok `, `warn` or
 | container root is not this account | the host account of the container's root is not the service account or root | it is, on a machine whose sessions are not contained, which the machine already reports | it is, anywhere else, or podman cannot say |
 | one person's session cannot reach another's | a direct connection to the other person's container on `8080` fails as above | as above | it connects |
 | one person's proxy refuses another person's address | person 1's proxy answers `CONNECT <person 2's address>:443` with `403` | another refusal, or the listener could not open 443 | the proxy lets it through |
+| a listed change applies without closing a tunnel | after probe person 1's list is changed through `ensureEgress`, a site put on it is reached, a tunnel to `api.anthropic.com` held open across the change still carries TLS, and the proxy is the same container | | any of those is not so |
+| a removed site's open tunnel is closed | the tunnel held open to the site the change took off (`example.net`) was closed, and asked for again it is refused | | it stayed open, or it is let through |
+| observe lets an unlisted site through and records it | with person 1's proxy started again watching, `CONNECT example.com:443` is answered 2xx, and within 70 s its tally line names `example.com` with `would: "unlisted"` | | it is refused, or no such line is printed |
+| observe still refuses another person's address | the watching proxy answers `CONNECT <person 2's address>:443` with `403` | | anything else |
 | probe networks removed | both are gone | | one is still there; the detail says to `podman network rm` it |
 
 The fix the DNS line names is `podman network rm agent-egress-<tag> once
@@ -438,6 +619,26 @@ also has a link-local IPv6 address on `eth0`, and Round 1's diagnosis
 showed the other end of that link: the probe's bridge, in rootless podman's
 own network namespace, at an `fe80::` address of its own. Whether a session
 can reach anything there over IPv6 was not tried (below, "IPv6").
+
+**Round 3's four lines** are run by the same step in CI on the pull request
+that adds them, on amd64 and arm64; their output is that pull request's to
+show, and is not quoted here yet. What was measured before it, on a real
+podman (4.9.3, as root, in a container whose nested network carried no
+traffic, so no connection could be made): a proxy started with this
+release's flags, as uid 65534 with no capability, read a list renamed into
+its mounted directory when `podman kill --signal HUP` was sent to it, and
+said so:
+
+```
+{"t":"start","boot":"374f2c25","mode":"allowlist","digest":"9711d73044cf442a","allow":1,"http":0}
+agent-egress: 1 sites by CONNECT to 443, 0 by plain HTTP. Accepting connections on 0.0.0.0:3128.
+{"t":"reload","ok":true,"digest":"f93b8ffb19ed1410","allow":2,"http":0}
+agent-egress: lists read again: 2 sites by CONNECT to 443, 0 by plain HTTP.
+```
+
+with `podman inspect` saying `EffectiveCaps []`, log driver `k8s-file`,
+size `4MB`; `podman logs --since` read the reload back, the hub works out
+the same digest for those lists, and `podman stop -t 5` ended it at once.
 
 **What that run does not show.** It is a CI runner, not a box: not Debian
 under systemd, not a box's own podman or AppArmor, and no person. Nobody
@@ -561,6 +762,14 @@ whether the box's sessions have an IPv6 address off loopback (above,
 4. A Codex session of A's reaches `chatgpt.com`; from B's session it is
    refused.
 5. In A's session, `getent hosts example.com` fails.
+6. With `FLEETWRIGHT_SANDBOX_EGRESS=observe`, A's Claude Code session signs
+   in and Remote Control opens; a site on no list is reached from it; within
+   two minutes A's phone lists it under Sites reached as Would be blocked,
+   and B's phone does not list it. `podman logs` of A's proxy shows its
+   tally line, and `journalctl` does not.
+7. Add a site to `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` and restart the hub, then
+   launch a session of A's: Remote Control in A's running session stays open
+   (the proxy read the list again; `podman logs` shows a reload line).
 
 ## What the phones show
 
@@ -600,8 +809,28 @@ and *unknown* where it has not said. Nothing is drawn while the fleet
 places the session or toward a new machine, which has not said anything
 yet.
 
-The phones also carry the sentences for `observe` and for `docker`, which no
-machine sends yet, so they are ready when one does.
+**Sites reached** (protocol 30), on a machine page under Internet for
+sessions, only on a machine that limits or watches: a row with how many
+sites its sessions asked for and how many a limit blocked or would
+("12 sites · 2 blocked"), or Unknown (the machine has not said), Not
+recorded (it could not build the part that records them) or None yet. It
+opens a page that says the same in a sentence, as of when the machine last
+read its proxies, then each person's sites as rows, Your sessions first,
+the ones a limit refused or would refuse first and then the most recent;
+how many more are kept on the machine and not shown, and how many were
+reached and not kept; and, behind How this list is made, what the list is
+and who sees it. A row opens the site: its status (Allowed, Blocked, Would
+be blocked or Unknown) and one sentence of why, when it was first and last
+asked for, how many times it was let through and blocked, and which
+sessions asked. For a site no list allows, Allowing it says how to allow it
+today: add it to `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW` (or `_ALLOW_HTTP`) in
+`/etc/fleetwright.env` on the machine and restart fleetwright. A session's
+page has one quiet line, "Sites reached: 4 · 1 blocked", which opens the
+same list for that session alone. Nothing here allows a site; that is the
+next round.
+
+The phones also carry the sentences for `docker`, which no machine sends
+yet, so they are ready when one does.
 
 ## What is not injected
 
@@ -654,6 +883,13 @@ credentials at the proxy". It is not built.
   mounted at `/etc/agent-egress/` and the egress subnets it refuses; the
   plain-HTTP list validated, empty by default, and a change to it a new
   proxy; tinyproxy's leftover config removed.
+- `test/egress-seen.test.js` (round 3): each tally line taken once across
+  overlapping reads, round 2's lines and cut lines left alone; an address
+  named as a session only when it is that person's; `allowedBy` and `would`
+  by port and kind from the lists as they are; 512 sites a person with the
+  least recent going and counted, 8 sessions a site, 30 days; the record
+  0600 and renamed into place; `recording: false` for a proxy from before;
+  a forgotten session and a forgotten person taken out.
 - `test/egress-proxy.test.js`: the proxy itself, run on loopback with a
   lookup and a connection of the test's: a listed site on 443 answered 200
   with bytes both ways, to the address the lookup gave; a site off the
@@ -662,7 +898,16 @@ credentials at the proxy". It is not built.
   each refused with 403 and its line; plain HTTP refused unless listed, and
   a listed request forwarded alone in origin-form; capitals and a trailing
   dot the same host; headers over 8 KiB answered 431; a client outside the
-  private ranges refused; the 65th client at once refused.
+  private ranges refused; the 65th client at once refused. Round 3: under
+  observe a site off the list, another port and an address go through and
+  are tallied with why a list would refuse them, while another person's
+  address, loopback, podman's network, link-local and a chunked body are
+  still refused; the tally of both outcomes, a flush that empties it, `seq`
+  counting up, the 2,049th key an overflow; and, through `serve()` on a
+  directory renamed into as the hub does it, the start line, a reload that
+  lets a new site through and keeps an allowed tunnel open, one that closes a
+  removed site's tunnel under the allowlist and nothing under observe, a list
+  it cannot read kept, and stopping printing the minute's tally.
 - `test/egress-probe.test.js`: the lines in order from scripted answers;
   plain HTTP forwarded a `FAIL`; the proxy's capability line `ok` with none
   and `FAIL` with `SETUID`;

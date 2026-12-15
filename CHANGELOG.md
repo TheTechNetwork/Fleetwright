@@ -86,6 +86,21 @@ when that version is cut.
 - **Invitations now come from invites@fltwrt.com.** They came from
   invites@fleet.thetech.network. A mail filter or contact that matched the
   old sender needs the new one; an invitation already sent still works.
+- **A machine can watch where its sessions go before it limits them.**
+  `FLEETWRIGHT_SANDBOX_EGRESS=observe` puts sessions through the same
+  proxy as the allowlist, with the same lists, and lets through what a
+  list would refuse, writing down why. Behind either, a machine's page
+  now has *Sites reached*: which sites each person's sessions asked for,
+  which were blocked or would be, and why, with the line to add on the
+  machine to allow one. You see your own sessions' sites; whoever runs
+  the machine sees everybody's. A session's page says how many it
+  reached. The record is kept on the machine for 30 days and never stored
+  by the fleet (`docs/egress.md`, "What is recorded"; `docs/security.md`
+  G20). A changed list is now read by the running proxy, so adding an
+  engine no longer drops a person's open connections. A machine that
+  cannot build the new proxy image refuses launches under `observe`, and
+  under the allowlist limits as before and records nothing, which its page
+  says. Needs the phones and the machine at protocol 30.
 
 ## 0.4.17 — 2026-12-14
 
