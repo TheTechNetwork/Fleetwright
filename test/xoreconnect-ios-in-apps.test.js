@@ -212,7 +212,7 @@ test('iOS: Reconnect opens the reconnect from the machine that noticed, and a ta
   const machines = bare(read('apps/ios/Fleetwright/MachinesView.swift'));
   assert.match(machines, /guard wanted\.reconnect \|\| hypervisors\.contains\(where: \{ \$0\.address == wanted\.address \}\) else \{ return \}/);
   assert.match(machines, /if ask\.reconnect \{\s*AddHypervisorView\(settings: settings, reconnectFor: ask\.address, via: ask\.via, storage: ask\.storage\)\s*\} else if let pool = hypervisors\.first\(where: \{ \$0\.address == ask\.address \}\) \{\s*PoolManageView\(settings: settings, pool: pool\)/);
-  assert.match(bare(read('apps/ios/Fleetwright/FleetView.swift')), /\} else if let pool = note\.userInfo\?\["pool"\] as\? PoolAsk \{\s*openPool = pool\s*tab = \.machines/);
+  assert.match(bare(read('apps/ios/Fleetwright/FleetView.swift')), /case let \.pool\(ask\):\s*openPool = ask\s*tab = \.machines/);
 });
 
 test('iOS: the pool’s page offers Reconnect its servers to an admin, only once it has loaded and shows the pool is not all there', () => {

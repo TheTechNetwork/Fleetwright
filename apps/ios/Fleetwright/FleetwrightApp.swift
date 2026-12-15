@@ -12,11 +12,6 @@ extension Notification.Name {
     /// takes a fresh look and starts its watch again. Posted on every return
     /// to active, so the list is never the one from the pocket.
     static let becameActive = Notification.Name("network.thetech.fleetwright.becameActive")
-    /// Somebody tapped a notification. `userInfo["name"]` is the session it
-    /// was about, when the payload said; `userInfo["host"]` the machine, for a
-    /// host event; `userInfo["pool"]` a PoolAsk, for a pool's news;
-    /// `userInfo["you"]` a page under You, a task's among them.
-    static let notificationOpened = Notification.Name("network.thetech.fleetwright.notificationOpened")
 }
 
 @main
@@ -92,7 +87,10 @@ struct FleetwrightApp: App {
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private var settings: Settings?
 
-    /// Where a tapped notification leads, for the screens (NotificationRoute).
+    /// Where a tapped notification leads, held here until a screen takes it
+    /// (NotificationRoute). The delegate exists before any screen does, and
+    /// outlives every one of them, so it is the one place a tap is never too
+    /// early for.
     let route = NotificationRoute()
 
     func application(
@@ -523,22 +521,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     /// WHERE EVERY TAP ENDS UP, whichever of the ways above it came by: the
-    /// place it leads, said to the screens.
+    /// place it leads, HELD for the screens (`route`).
     ///
-    /// Posted once, with the keys the screens have always read: `name` the
-    /// session, `host` the machine, `machines`, `pool` a PoolAsk, `you` a
-    /// page under You, `setup` how a setup ended (FleetApp and FleetView).
+    /// It was posted once on NotificationCenter, and whoever was not
+    /// listening yet never heard it. A lock screen can reach this before any
+    /// screen has been drawn, a cold launch straight into the tap, and that
+    /// launch opened on the list and not on what the notification was about.
+    /// Held, the place is still here when the first screen is
+    /// (NotificationRoute says the rest).
     @MainActor
     func opened(_ destination: TapDestination) {
-        let userInfo: [AnyHashable: Any]
-        switch destination {
-        case let .session(name): userInfo = name.map { ["name": $0] } ?? [:]
-        case let .host(host): userInfo = ["host": host]
-        case .machines: userInfo = ["machines": true]
-        case let .pool(ask): userInfo = ["pool": ask]
-        case let .you(page): userInfo = ["you": page]
-        case let .setup(result): userInfo = ["setup": result]
-        }
-        NotificationCenter.default.post(name: .notificationOpened, object: nil, userInfo: userInfo)
+        route.open(destination)
     }
 }
