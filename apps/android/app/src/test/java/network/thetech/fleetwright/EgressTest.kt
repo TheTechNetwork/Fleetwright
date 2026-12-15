@@ -298,6 +298,29 @@ class EgressTest {
         assertEquals("Allowed from a phone for this person’s sessions here.", EgressAllow.reason(site(allowedBy = "me"), yours = false))
     }
 
+    // The machine's own network (protocol 33)
+
+    @Test
+    fun theMachinesOwnNetworkIsShownOnlyWhereTheMachineSaysAndItsSessionsGoThroughAProxy() {
+        assertTrue(EgressLan.shownOn("allowlist", false))
+        assertTrue(EgressLan.shownOn("observe", true))
+        assertFalse(EgressLan.shownOn("allowlist", null))
+        assertFalse("nothing keeps an open machine's sessions off anything", EgressLan.shownOn("open", false))
+        assertEquals("Sessions here are refused the network this machine is on: its LAN, Tailscale and other private addresses, even for a site allowed by name.", EgressLan.says(false))
+        assertEquals("On", EgressLan.value(true))
+    }
+
+    @Test
+    fun aSiteRefusedForTheMachinesOwnNetworkSaysSoAndIsNeverOfferedAllow() {
+        val lan = site("nas.example.com", refused = 2, lastRefused = t, why = "lan", allowedBy = "me")
+        assertEquals(EgressSites.Status.BLOCKED, EgressSites.status("allowlist", lan))
+        assertEquals("Its name leads to an address on this machine’s own network, which sessions here are refused unless whoever runs the machine lets them reach it.", EgressSites.reason("allowlist", lan))
+        assertEquals("on this machine’s own network · 2 times · then", EgressSites.rowRest("allowlist", lan) { "then" })
+        assertEquals("Blocked · on this machine’s own network · 2 times · then", EgressSites.rowLine("allowlist", lan) { "then" })
+        assertEquals(emptyList<EgressAllow.Scope>(), EgressAllow.scopes("allowlist", machine(speaks = 33, runs = true), lan, yours = true))
+        assertFalse(EgressSites.rowLine("allowlist", site("x.example.com", refused = 1, lastRefused = t, why = "unlisted")) { "then" }.contains("own network"))
+    }
+
     @Test
     fun theListOfWhatAPhoneAllowedSaysForWhomAndOffersStopOnlyWhereThePersonMay() {
         val allowed = EgressAllowed.parse(JSONObject("""{"machine":{"https":["pypi.org"],"http":["deb.debian.org"]},"people":[{"owner":"person.1","who":"sam@example.com","https":["sam.example.com"],"http":[]},{"owner":"person.2","you":true,"https":["mine.example.com"],"http":[]}]}"""))

@@ -984,6 +984,14 @@ class Fleet(
          * said offers no Allow. Read leniently ([EgressAllowed.parse]).
          */
         val egressAllowed: EgressAllowed? = null,
+        /**
+         * Whether this machine's sessions may reach its own network (protocol
+         * 33, [EgressLan]): the one switch its admin turns. NULL IS NOTHING TO
+         * SHOW (C-5): a machine older than 33, which never kept its sessions
+         * off that network, one whose sessions go through no proxy, and one
+         * that cannot say.
+         */
+        val egressLan: Boolean? = null,
     ) {
         /**
          * The row's word for why it is not healthy ([ReasonWords.host]), or
@@ -3063,6 +3071,15 @@ class Fleet(
      */
     suspend fun egressAllow(host: String, site: String, kind: String, scope: String, add: Boolean): Reply =
         intent("egressallow", mapOf("site" to site, "kind" to kind, "scope" to scope, "op" to if (add) "add" else "remove"), host = host)
+
+    /**
+     * Let one machine's sessions reach its own network, or keep them off it
+     * (`egresslan`, protocol 33): the switch only whoever runs the machine
+     * may turn. Signed here for that machine, and only signed, as
+     * `egressallow` is: no delegation carries it.
+     */
+    suspend fun egressLan(host: String, on: Boolean): Reply =
+        intent("egresslan", mapOf("to" to if (on) "on" else "off"), host = host)
 
     /**
      * Make a lasting machine on your own hypervisor (`lasting`, protocol 32),
@@ -5623,6 +5640,9 @@ class Fleet(
                     egressSeen = health?.takeIf { it.has("egressSeen") && !it.isNull("egressSeen") }?.optJSONObject("egressSeen")?.let(EgressSeen::parse),
                     // ABSENT AND NULL STAY NULL: no Allow on a machine that has not said.
                     egressAllowed = health?.takeIf { it.has("egressAllowed") && !it.isNull("egressAllowed") }?.optJSONObject("egressAllowed")?.let(EgressAllowed::parse),
+                    // ABSENT AND NULL STAY NULL, and so does anything that is
+                    // not a boolean: no row, rather than a guess at one.
+                    egressLan = health?.takeIf { it.has("egressLan") && !it.isNull("egressLan") }?.opt("egressLan") as? Boolean,
                     // ABSENT STAYS NULL: cannot tell, never "signed out".
                     engineSignins = health?.optJSONArray("engineSignins")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i ->

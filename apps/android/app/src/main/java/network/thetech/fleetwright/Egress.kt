@@ -1,7 +1,23 @@
 package network.thetech.fleetwright
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 /**
@@ -356,6 +372,10 @@ object EgressSites {
     fun otherPort(port: Int) = "Asked for on port $port. Only port 443 is reached through this machine, and plain HTTP on port 80."
     const val BY_ADDRESS = "Asked for by address. Only sites asked for by name can be allowed."
     const val NEVER_REACHED = "Its name leads to an address sessions are never let reach, such as this machine’s own or another person’s session."
+    /** X20 (protocol 33): refused for the machine's own network, not the list. */
+    const val ON_OWN_NETWORK = "Its name leads to an address on this machine’s own network, which sessions here are refused unless whoever runs the machine lets them reach it."
+    /** W22: the same, in a row's line after its status word. */
+    const val OWN_NETWORK_ROW = "on this machine’s own network"
     const val NO_LONGER_ALLOWED = "No longer allowed here."
     const val FIRST_ASKED = "First asked for"
     const val LAST_ASKED = "Last asked for"
@@ -430,6 +450,7 @@ object EgressSites {
             "ip-literal" -> BY_ADDRESS
             "loopback", "link-local", "unspecified", "multicast", "podman", "egress-subnet" -> NEVER_REACHED
             "removed" -> NO_LONGER_ALLOWED
+            "lan" -> ON_OWN_NETWORK
             else -> null
         }
         Status.ALLOWED -> when (site.allowedBy) {
@@ -455,17 +476,22 @@ object EgressSites {
 
     /** A row's whole line, for TalkBack: what it is, how often, how long ago. */
     fun rowLine(mode: String?, site: EgressSeen.Site, ago: (Long) -> String = { relative(it).toString() }): String {
-        val word = statusWord(status(mode, site))
+        val s = status(mode, site)
+        val word = if (lanRefused(s, site)) "${statusWord(s)} · $OWN_NETWORK_ROW" else statusWord(s)
         val n = shownCount(mode, site)
         val whenSaid = site.last?.let(ago) ?: UNKNOWN
         return if (site.kind == "http") rowLinePlain(word, n, whenSaid) else rowLine(word, n, whenSaid)
     }
 
+    /** Blocked at its last ask for the machine's own network (protocol 33): a row says so after its status word. */
+    fun lanRefused(s: Status, site: EgressSeen.Site): Boolean = s == Status.BLOCKED && site.why == "lan"
+
     /** The rest of a row's line after its status word, which a row draws in the status's own tone. */
     fun rowRest(mode: String?, site: EgressSeen.Site, ago: (Long) -> String = { relative(it).toString() }): String {
         val n = shownCount(mode, site)
         val whenSaid = site.last?.let(ago) ?: UNKNOWN
-        return if (site.kind == "http") "plain HTTP · ${times(n)} · $whenSaid" else "${times(n)} · $whenSaid"
+        val rest = if (site.kind == "http") "plain HTTP · ${times(n)} · $whenSaid" else "${times(n)} · $whenSaid"
+        return if (lanRefused(status(mode, site), site)) "$OWN_NETWORK_ROW · $rest" else rest
     }
 
     /** Blocked and would-be-blocked first, then the most recently asked for. */
@@ -734,4 +760,92 @@ object EgressAllow {
 
     /** Whether this person may stop allowing a row: their own, or everybody's where they run the machine. */
     fun mayStop(row: Row, machine: Machine): Boolean = if (row.scope == Scope.MACHINE) machine.runs else row.yours
+}
+
+/**
+ * Whether a machine's sessions may reach its own network (protocol 33,
+ * docs/egress.md "The machine's own network"): the words, and when the row
+ * and its switch are drawn. [MachineLanRow] draws them. iOS's EgressLan in
+ * Egress.swift says the same, word for word (test/egress-in-apps.test.js).
+ *
+ * OFF UNLESS WHOEVER RUNS THE MACHINE TURNS IT ON. A machine on 33 refuses a
+ * name that leads to its LAN, carrier-grade NAT and Tailscale addresses, or
+ * IPv6 unique local addresses, after the name is looked up; turned on, its
+ * sessions reach them through the same proxy. The switch is signed on this
+ * phone for that one request, never delegated (`egresslan`).
+ *
+ * DRAWN ONLY WHERE THE MACHINE SAYS (C-5), as true or false, and its
+ * sessions go through a proxy. THE SWITCH ONLY FOR WHOEVER MAY TURN IT
+ * (C-2); everybody else sees On or Off, as a value.
+ */
+object EgressLan {
+    /** The first protocol whose machines take `egresslan`. */
+    const val SINCE = 33
+
+    // The words (the same on iOS)
+
+    /** L1: the row. */
+    const val TITLE = "Sessions may reach this network"
+    /** L2, L3: the value, for somebody who may not turn it. */
+    const val ON = "On"
+    const val OFF = "Off"
+    /** L4, L5: the line under it. */
+    const val ON_SAYS = "Sessions here can reach the network this machine is on: its LAN, Tailscale and other private addresses."
+    const val OFF_SAYS = "Sessions here are refused the network this machine is on: its LAN, Tailscale and other private addresses, even for a site allowed by name."
+    /** L6 to L8: the question before turning it on, which says what it opens. */
+    const val ASK_ON_TITLE = "Let sessions reach this network?"
+    fun askOn(machine: String) =
+        "Every person’s sessions on $machine, the ones running now included, will reach the devices on its network: your router, other computers, and anything with a private or Tailscale address. A site allowed by name that leads there is reached too."
+    const val TURN_ON = "Let them reach it"
+    /** L9 to L11: and before turning it off. */
+    const val ASK_OFF_TITLE = "Keep sessions off this network?"
+    fun askOff(machine: String) = "Sessions on $machine will be refused its network again, and a connection to it that is open now is closed."
+    const val TURN_OFF = "Keep them off"
+
+    // Choosing
+
+    /** Whether the row is drawn: the machine said, and its sessions go through a proxy, which is what keeps them off that network. */
+    fun shownOn(mode: String?, lan: Boolean?): Boolean = lan != null && EgressSites.offered(mode)
+
+    fun value(on: Boolean) = if (on) ON else OFF
+    fun says(on: Boolean) = if (on) ON_SAYS else OFF_SAYS
+}
+
+/**
+ * The machine's own network, on its page after Internet for sessions: the
+ * switch for whoever may turn it, with the question before it is sent, or
+ * the value for anybody else, and the line under it. The machine's answer
+ * is the page's ([run] in MachinesScreen.kt), which reads the machine again
+ * once it lands: the switch moves when the machine says, never before (C-5).
+ * TalkBack reads the row as one: its name, and the switch's own on or off.
+ */
+@Composable
+internal fun MachineLanRow(machine: String, on: Boolean, mayTurn: Boolean, busy: Boolean, turn: (Boolean) -> Unit) {
+    var asked by remember(machine) { mutableStateOf<Boolean?>(null) }
+    val toggles = if (mayTurn) {
+        Modifier.toggleable(value = on, enabled = !busy, role = Role.Switch, onValueChange = { asked = it })
+    } else {
+        Modifier.semantics(mergeDescendants = true) {}
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).then(toggles),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Design.Space.insideTight),
+    ) {
+        Text(EgressLan.TITLE, style = Design.Style.body, color = Design.Palette.ink.now, modifier = Modifier.weight(1f))
+        if (mayTurn) Switch(checked = on, onCheckedChange = null, enabled = !busy)
+        else Text(EgressLan.value(on), style = Design.Style.bodySmall, color = Design.Palette.ink.now)
+    }
+    Hint(EgressLan.says(on))
+    asked?.let { to ->
+        AlertDialog(
+            onDismissRequest = { asked = null },
+            title = { Text(if (to) EgressLan.ASK_ON_TITLE else EgressLan.ASK_OFF_TITLE) },
+            text = { Text(if (to) EgressLan.askOn(machine) else EgressLan.askOff(machine)) },
+            confirmButton = {
+                QuietButton(if (to) EgressLan.TURN_ON else EgressLan.TURN_OFF, onClick = { asked = null; turn(to) }, destructive = to)
+            },
+            dismissButton = { QuietButton("Cancel", onClick = { asked = null }) },
+        )
+    }
 }
