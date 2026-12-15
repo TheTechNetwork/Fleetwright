@@ -22,8 +22,33 @@
 
 import { readFileSync } from 'node:fs';
 
+import { sections, fit } from '../src/core/changelog.js';
+
 /** Where the one document lives. Both stores read it; neither owns it. */
 export const LISTING_PATH = new URL('../apps/store-listing.md', import.meta.url);
+
+/** Where the App Store's "What's New" comes from, through scripts/release-notes.mjs. */
+export const CHANGELOG_PATH = new URL('../CHANGELOG.md', import.meta.url);
+
+/**
+ * Words for another platform's store or its sign-in: what App Review named
+ * under guideline 2.3.10 when it rejected 0.4.15 ("remove Android
+ * references"). The iOS app has neither. One list for every text the App Store
+ * is sent, so the description and the release notes cannot disagree about
+ * what counts.
+ */
+const ELSEWHERE = /\b(android|google play|play store|apk)\b|sign in with google/i;
+
+/**
+ * The first words in `text` that name another platform, or null.
+ *
+ * @param {string} text
+ * @returns {string|null}
+ */
+export function otherPlatform(text) {
+  const m = ELSEWHERE.exec(String(text || ''));
+  return m ? m[0] : null;
+}
 
 /**
  * The first fenced block under a heading.
@@ -85,10 +110,10 @@ export function storeListing(path = LISTING_PATH) {
   const appStore = required(md, /^## App Store description/i, 'App Store description');
   // Refused here, not on review a week later. Words for another platform's
   // store or its sign-in are what 2.3.10 named; the iOS app has neither.
-  const elsewhere = /\b(android|google play|play store|apk)\b|sign in with google/i.exec(appStore);
+  const elsewhere = otherPlatform(appStore);
   if (elsewhere) {
     throw new Error(
-      `the App Store description mentions "${elsewhere[0]}" — App Review rejects that under guideline 2.3.10.\n` +
+      `the App Store description mentions "${elsewhere}" — App Review rejects that under guideline 2.3.10.\n` +
         'It is the iOS app on that page; Play has a description of its own.',
     );
   }
@@ -122,4 +147,74 @@ export function storeListing(path = LISTING_PATH) {
   }
 
   return { name, short, full, appStore, keywords, supportUrl, privacyPolicyUrl, copyright };
+}
+
+/** Apple's limit for whatsNew, and what .github/workflows/ios.yml asks scripts/release-notes.mjs for. */
+const WHATS_NEW_MAX = 4000;
+
+/**
+ * THE OTHER TEXT THE APP STORE IS SENT. The description above is checked;
+ * "What's New in This Version" was not. It is the first 4,000 characters of
+ * the top section of CHANGELOG.md, cut by `fit` exactly as
+ * `node scripts/release-notes.mjs --max 4000` cuts it for ios.yml and
+ * tools/appstore-release.mjs, and App Review reads it as metadata under the
+ * same guideline. The changelog is written for both phones, so a line about
+ * the Android app is a normal thing to write, and nothing stopped one from
+ * reaching the App Store.
+ *
+ * TWO SECTIONS. The top version is what a release sends now. `## Next` is
+ * what the next one will send, so it is checked too, in the same window, so
+ * the line is refused in the pull request that writes it and not in the one
+ * that cuts the release. The window there is approximate: a cut adds a lead
+ * paragraph above the lines and may reorder them, which is why the version
+ * section is checked again once it has a number.
+ *
+ * Below the window is fine. Only the first 4,000 characters reach the App
+ * Store, and the whole section still reaches the GitHub release.
+ *
+ * @param {string} [changelog] the text of CHANGELOG.md
+ * @returns {{ release: { version: string, text: string } | null, next: string | null }} what was checked
+ */
+export function checkWhatsNew(changelog = readFileSync(CHANGELOG_PATH, 'utf8')) {
+  const top = sections(changelog)[0] || null;
+  const release = top && { version: top.version, text: fit(top.body, WHATS_NEW_MAX) };
+  const nextBody = nextSection(changelog);
+  const next = nextBody === null ? null : fit(nextBody, WHATS_NEW_MAX);
+
+  const problems = [];
+  const inRelease = release ? otherPlatform(release.text) : null;
+  if (release && inRelease) {
+    problems.push(
+      `CHANGELOG.md ${release.version}: the App Store's "What's New" mentions "${inRelease}", and App Review rejects that under guideline 2.3.10.`,
+    );
+  }
+  const inNext = next && otherPlatform(next);
+  if (inNext) {
+    problems.push(
+      `CHANGELOG.md Next: "${inNext}" is in the first 4,000 characters, which become the App Store's "What's New" when this section is cut. App Review rejects that under guideline 2.3.10.`,
+    );
+  }
+  if (problems.length) {
+    throw new Error(
+      problems.join('\n') +
+        '\nThe App Store is sent the first 4,000 characters of the section as written, on the iOS app\'s page. ' +
+        'Say it without naming the other platform, or move the line further down the section: the GitHub release still carries all of it.',
+    );
+  }
+  return { release, next };
+}
+
+/**
+ * The body of `## Next`, or null when there is none. Its own reader because
+ * the shared parser in src/core/changelog.js reads version headings only, and
+ * a host must never take "Next" for a release.
+ *
+ * @param {string} md
+ */
+function nextSection(md) {
+  const lines = String(md || '').split('\n');
+  const at = lines.findIndex((l) => /^##\s+Next\s*$/i.test(l.trim()));
+  if (at < 0) return null;
+  const end = lines.findIndex((l, i) => i > at && l.startsWith('## '));
+  return lines.slice(at + 1, end < 0 ? lines.length : end).join('\n').trim();
 }

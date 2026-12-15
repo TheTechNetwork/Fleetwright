@@ -9,7 +9,10 @@ these are the two or three sentences somebody needs before opening the app.
 The top section is the version the apps are built at, and
 `test/version.test.js` refuses a release where those disagree.
 `scripts/release-notes.mjs` reads this file, so what is written here is what
-reaches TestFlight, Play and the GitHub release.
+reaches TestFlight, Play, the App Store and the GitHub release. The App Store
+gets the first 4,000 characters of the top section, and App Review rejects
+those for naming Android, so `test/store-listing.test.js` refuses Android in
+them, and in the first 4,000 of Next.
 
 ## Next
 
