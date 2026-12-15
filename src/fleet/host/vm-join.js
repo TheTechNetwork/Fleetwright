@@ -36,10 +36,21 @@
 // job asked for just before it cloned the machine, which is why the job still
 // asks for one: a permanent host, and nobody's temporary machine, that holds
 // nothing until approved.
+//
+// A PERMANENT BOX WITH A JOIN TOKEN uses the same file and the same retries
+// (src/fleet/coordinator/join-tokens.js, #357): the installer writes the
+// coordinator, the token and the name it was made for, and names the file in
+// FLEETWRIGHT_JOIN_FILE rather than FLEETWRIGHT_VM_JOIN, because this box is
+// the fleet's for good and keeps its vault key. Until an answer comes the box
+// dials as that name (pendingJoinName), so the moment the fleet knows it, it
+// is in. Any answer spends the token, and the file goes with it: nothing else
+// in it is needed again. Only no answer at all keeps it, and the sidecar asks
+// again, every few seconds and then every minute, for as long as it runs: a
+// token has no `minutes`, and the fleet answers an expired one by refusing.
 
 import { readFileSync, writeFileSync, rmSync, renameSync } from 'node:fs';
 
-import { recordAssignedName, enrol, checkEnrolled } from './identity.js';
+import { recordAssignedName, enrol, checkEnrolled, JOIN_TOKEN_RE } from './identity.js';
 import { HOLDER_ID_RE, HOLDER_SECRET_RE, keyHashOf, proofOf } from '../protocol/holder-join.js';
 
 const TICKET_RE = /^fwt_[0-9a-f]{12}_[0-9a-f]{48}$/;
@@ -47,8 +58,11 @@ const PIN_RE = /^\d{6}$/;
 const CLAUDE_RE = /^[A-Za-z0-9._~+/=-]{20,2048}$/;
 
 /**
- * @typedef {{ v?: number, coordinator?: string, ticket?: string|null, owner?: string, claude?: string|null, minutes?: number, pin?: string|null, hostId?: string, holder?: string, secret?: string|null, handed?: boolean }} JoinFile
+ * @typedef {{ v?: number, coordinator?: string, ticket?: string|null, token?: string|null, owner?: string, claude?: string|null, minutes?: number, pin?: string|null, hostId?: string, holder?: string, secret?: string|null, handed?: boolean }} JoinFile
  */
+
+/** A host id as the coordinator takes one (hosts.js enrol). */
+const HOST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
  * How long a machine whose enrolment got no answer waits before trying again, doubling up to the most.
@@ -72,6 +86,30 @@ export function readJoin(file) {
 /** Whether the file still holds a ticket nobody has spent. @param {JoinFile|null} join */
 function ticketUnspent(join) {
   return typeof join?.ticket === 'string' && TICKET_RE.test(join.ticket);
+}
+
+/** Whether the file still holds a join token nobody has spent. @param {JoinFile|null} join */
+function tokenUnspent(join) {
+  return typeof join?.token === 'string' && JOIN_TOKEN_RE.test(join.token);
+}
+
+/** Either kind of single-use credential, still in the file. @param {JoinFile|null} join */
+function unspent(join) {
+  return ticketUnspent(join) || tokenUnspent(join);
+}
+
+/**
+ * The name a join token in this file was made for, while the token waits to
+ * be spent: what the box dials as until the fleet has answered, so it is
+ * the machine the person named from the moment the fleet knows it. Null
+ * once spent, or when the file names none (the coordinator's answer will).
+ *
+ * @param {string} file
+ * @returns {string|null}
+ */
+export function pendingJoinName(file) {
+  const join = readJoin(file);
+  return tokenUnspent(join) && typeof join?.hostId === 'string' && HOST_ID_RE.test(join.hostId) ? join.hostId : null;
 }
 
 /**
@@ -106,6 +144,7 @@ export async function enrolVmOnce({ file, origin, hostKeyFile, publicJwk, fetchI
     recordAssignedName(hostKeyFile, { hostId, origin });
     return hostId;
   }
+  if (tokenUnspent(join)) return joinWithToken({ file, origin, hostKeyFile, publicJwk, fetchImpl, join: /** @type {JoinFile} */ (join) });
   const ticket = typeof join?.ticket === 'string' ? join.ticket : '';
   if (!TICKET_RE.test(ticket)) return null;
   const res = await fetchImpl(new URL('/api/enroll/vm', origin), {
@@ -120,6 +159,50 @@ export async function enrolVmOnce({ file, origin, hostKeyFile, publicJwk, fetchI
   writeFileSync(file, `${JSON.stringify({ ...join, ticket: null })}\n`, { mode: 0o600 });
   if (!res.ok || !body?.ok || typeof body.hostId !== 'string') {
     throw new Error(body?.text || `the coordinator refused this machine (${res.status})`);
+  }
+  recordAssignedName(hostKeyFile, { hostId: body.hostId, origin });
+  return body.hostId;
+}
+
+/**
+ * A permanent box spending its join token. NO ANSWER THROWS AND KEEPS THE
+ * FILE, so the token is tried again (keepEnrolling), and an answer that is
+ * not the fleet's own is none; THE FLEET'S ANSWER REMOVES IT, taken or
+ * refused, because the coordinator either spent the token or never will,
+ * and a refusal tried on every restart would only fill the journal. A full
+ * fleet (507, `hosts_full` or `person_full`) is the fleet's answer too: the
+ * token is no longer waiting there.
+ * The name the coordinator answers with is recorded beside the key.
+ *
+ * The name the file holds goes with the token, so a token made for another
+ * name is refused before it is spent: a typo in a cloud-init file is then a
+ * refusal that says so, not a machine joined under a name nobody expected.
+ *
+ * @param {{ file: string, origin: string, hostKeyFile: string, publicJwk: any, fetchImpl: typeof fetch, join: JoinFile }} opts
+ * @returns {Promise<string>}
+ */
+async function joinWithToken({ file, origin, hostKeyFile, publicJwk, fetchImpl, join }) {
+  const named = typeof join.hostId === 'string' && HOST_ID_RE.test(join.hostId) ? join.hostId : null;
+  const res = await fetchImpl(new URL('/api/enroll/join', origin), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: join.token, publicJwk, ...(named ? { hostId: named } : {}) }),
+  });
+  const body = /** @type {any} */ (await res.json().catch(() => null));
+  // THE FLEET'S OWN ANSWER, or none. A 502 to 524 page from Cloudflare, a
+  // captive portal or a proxy's error never reached the coordinator, so the
+  // token is unspent, and deleting it would leave a machine at first boot
+  // with nothing to join with and nobody there. Only JSON with a boolean
+  // `ok` is the fleet answering, a refusal or a full fleet included, and
+  // spends it. Anything else throws as no network does, and is asked again.
+  // So is `in_progress`: the fleet is still writing this machine's own
+  // first spend, and says to ask again.
+  if (typeof body?.ok !== 'boolean' || body?.error?.code === 'in_progress') {
+    throw new Error(`the fleet did not answer this machine's join token (${res.status})`);
+  }
+  rmSync(file, { force: true });
+  if (!res.ok || !body.ok || typeof body.hostId !== 'string') {
+    throw new Error(body?.text || `the coordinator refused this machine's join token (${res.status})`);
   }
   recordAssignedName(hostKeyFile, { hostId: body.hostId, origin });
   return body.hostId;
@@ -141,16 +224,20 @@ export async function enrolVmOnce({ file, origin, hostKeyFile, publicJwk, fetchI
  * @returns {Promise<string|null>}
  */
 export async function keepEnrolling({ file, origin, hostKeyFile, publicJwk, fetchImpl = globalThis.fetch, log = { info() {}, warn() {} }, retry = {}, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
-  if (!ticketUnspent(readJoin(file))) return null;
+  const first = readJoin(file);
+  if (!unspent(first)) return null;
   const { firstMs, mostMs } = { ...ENROL_RETRY, ...retry };
-  const until = now() + Math.max(1, Number(readJoin(file)?.minutes) || 60) * 60_000;
+  // A MACHINE'S TICKET has its machine's minutes; A JOIN TOKEN has no end the
+  // box knows of, and is asked about until the fleet answers, which it does
+  // for an expired one by refusing.
+  const until = tokenUnspent(first) ? Infinity : now() + Math.max(1, Number(first?.minutes) || 60) * 60_000;
   for (let wait = firstMs; now() < until; wait = Math.min(wait * 2, mostMs)) {
     await sleep(wait);
-    if (!ticketUnspent(readJoin(file))) return null;
+    if (!unspent(readJoin(file))) return null;
     try {
       return await enrolVmOnce({ file, origin, hostKeyFile, publicJwk, fetchImpl });
     } catch (e) {
-      if (!ticketUnspent(readJoin(file))) {
+      if (!unspent(readJoin(file))) {
         log.warn(`this machine could not enrol itself: ${/** @type {Error} */ (e).message}`);
         return null;
       }

@@ -732,7 +732,7 @@ check_named_user() {
   # the documented move (FLEETWRIGHT_USER wins over the unit) still stands;
   # with one, the two have to agree.
   existing="$(unit_user || true)"
-  if [ -n "${FLEETWRIGHT_ENROL_PIN:-}" ] && [ -n "$existing" ] && [ "$existing" != "$v" ]; then
+  if [ -n "${FLEETWRIGHT_ENROL_PIN:-}${FLEETWRIGHT_JOIN_TOKEN:-}" ] && [ -n "$existing" ] && [ "$existing" != "$v" ]; then
     die "this box already runs as $existing, and the line names $v. Nothing was installed.
        To keep $existing, run the line without FLEETWRIGHT_USER=$v, or make a new pairing code with the account blank.
        To move the box to $v on purpose, run the installer with FLEETWRIGHT_USER=$v and no pin (docs/deployment.md)."
@@ -4963,7 +4963,78 @@ sidecar_cli() {
            FLEETWRIGHT_COORDINATOR_URL='$ENROL_URL' \
            FLEETWRIGHT_HOST_ID='$(get_env "$SIDECAR_ENV" FLEETWRIGHT_HOST_ID)' \
            FLEETWRIGHT_HOST_KEY='$(get_env "$SIDECAR_ENV" FLEETWRIGHT_HOST_KEY)' \
+           FLEETWRIGHT_JOIN_FILE='$(get_env "$SIDECAR_ENV" FLEETWRIGHT_JOIN_FILE)' \
            '$SIDECAR_NODE_BIN' '$(sidecar_tree)/bin/fleetwright-sidecar' $sub$quoted"
+}
+
+# A JOIN TOKEN, WRITTEN WHERE ONLY THE SIDECAR READS IT. Through the
+# environment of one node process, never its arguments: the token is a
+# credential for up to a week, and an argument is readable by every account on
+# the box in `ps` for as long as the process runs. Written whole and renamed
+# into place, 0600, and handed to the sidecar's account.
+write_join_file() { # write_join_file FILE COORDINATOR [NAME]; the token is $FLEETWRIGHT_JOIN_TOKEN
+  local file="$1" url="$2" name="${3:-}"
+  JOINFILE="$file" JOINURL="$url" JOINNAME="$name" "$NODE_BIN" -e '
+    const fs = require("fs");
+    const { JOINFILE, JOINURL, JOINNAME, FLEETWRIGHT_JOIN_TOKEN } = process.env;
+    const body = { v: 1, coordinator: JOINURL, token: FLEETWRIGHT_JOIN_TOKEN, ...(JOINNAME ? { hostId: JOINNAME } : {}) };
+    fs.rmSync(`${JOINFILE}.new`, { force: true });
+    fs.writeFileSync(`${JOINFILE}.new`, `${JSON.stringify(body)}\n`, { mode: 0o600 });
+    fs.renameSync(`${JOINFILE}.new`, JOINFILE);
+  ' || return 1
+  chown "$SIDECAR_USER" "$file"
+}
+
+# A JOIN TOKEN IN PLACE OF A PIN: one new machine, under the name the person
+# gave it in the app, joining with nobody there (docs/auth-and-join.md, "Join
+# tokens"). From the install line, the deb's `fleetwright/join-token`, or
+# cloud-init at first boot.
+#
+# THE TOKEN IS NEVER PRINTED, here or by anything this runs: not in a
+# refusal, not in the summary, not on a command line. It is checked for its
+# shape, written to a file only the sidecar's account can read, and spent by
+# the sidecar from there, now, and again from the service until the fleet
+# answers. Any answer spends it and removes the file; no answer keeps it,
+# which is what makes a first boot before the network settles a delay rather
+# than a box that never joins. The name rides beside it (FLEETWRIGHT_HOST_ID
+# in the line), so the box dials as that machine from its first start.
+join_with_token() {
+  local token="${FLEETWRIGHT_JOIN_TOKEN:-}" name="${FLEETWRIGHT_HOST_ID:-}" key dir file rc=0
+  if ! [[ "$token" =~ ^fwj_[0-9a-f]{12}_[0-9a-f]{48}$ ]]; then
+    warn "FLEETWRIGHT_JOIN_TOKEN is not a join token (one starts fwj_, from the app under Add a machine). Not enrolled."
+    return 0
+  fi
+  if [ -n "$name" ] && ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+    warn "FLEETWRIGHT_HOST_ID is not a machine name; the token's own name is used instead"
+    name=""
+  fi
+  ok "join token supplied with the command"
+  key="$(get_env "$SIDECAR_ENV" FLEETWRIGHT_HOST_KEY)"
+  dir="$(dirname "${key:-/var/lib/fleetwright-sidecar/host-key.json}")"
+  install -d -m 0700 -o "$SIDECAR_USER" "$dir"
+  file="$dir/join.json"
+  if ! write_join_file "$file" "$ENROL_URL" "$name"; then
+    warn "could not write the join token for the sidecar. Not enrolled: make another in the app and run the line again."
+    return 0
+  fi
+  set_env "$SIDECAR_ENV" FLEETWRIGHT_JOIN_FILE "$file"
+  sidecar_cli enrol 2>&1 | sed 's/^/  /' || rc="${PIPESTATUS[0]}"
+  case "$rc" in
+    0)
+      ok "enrolled at $ENROL_URL"
+      ENROLLED=1
+      printf '  Joined, not ready for sessions yet: in the app keep your Claude login under\n'
+      printf '  You > Credentials, then approve this machine from its page under Machines.\n'
+      printf '  `fleetwright-sidecar doctor` says when a session can start here.\n'
+      ;;
+    3)
+      # Kept, and asked again by the service once it starts.
+      ok "the fleet did not answer yet; this machine joins once it does, with nobody there"
+      ;;
+    *)
+      warn "the fleet refused the join token, so it is spent. Make another in the app, under Add a machine, and run the line again."
+      ;;
+  esac
 }
 
 # --- joining the fleet -------------------------------------------------------
@@ -4995,6 +5066,13 @@ enrol_host() {
   if printf '%s\n' "$DOCTOR_OUT" | grep -q '^ ok .*coordinator knows this host'; then
     ok "this box is already enrolled at $ENROL_URL"
     ENROLLED=1
+    return 0
+  fi
+
+  # A join token arrived with the command instead of a pin: spent above, in
+  # its own function, and the pin's question is never asked.
+  if [ -n "${FLEETWRIGHT_JOIN_TOKEN:-}" ]; then
+    join_with_token
     return 0
   fi
 
@@ -5396,11 +5474,11 @@ fi
 
 
 # --- joining, unattended -----------------------------------------------------
-# No terminal, or --yes — and a pin arrived with the command. Everything the
+# No terminal, or --yes — and a pin or a join token arrived with the command. Everything the
 # wizard would have asked is answered: the address came with the script, the
 # pin came with the command, so the box joins. Services are still yours to
 # start (the Next block says so); enrolment needs only the coordinator.
-if [ "$WIZARD" != yes ] && [ "$CHECK_ONLY" != 1 ] && [ -n "${FLEETWRIGHT_ENROL_PIN:-}" ]; then
+if [ "$WIZARD" != yes ] && [ "$CHECK_ONLY" != 1 ] && [ -n "${FLEETWRIGHT_ENROL_PIN:-}${FLEETWRIGHT_JOIN_TOKEN:-}" ]; then
   say "Joining the fleet"
   enrol_host
 fi
@@ -5540,9 +5618,9 @@ if [ "$UPGRADE" = 1 ] && [ "$CHECK_ONLY" != 1 ]; then
 
   # ALREADY ENROLLED, OR THIS IS THE WRONG COMMAND. Enrolling a new box needs a
   # six-digit pin minted by a person in the app — short-lived, single-use, and
-  # deliberately not something a script can obtain. So --upgrade refuses rather
-  # than half-installing, and names what is missing instead of leaving somebody
-  # to work out why nothing connected.
+  # deliberately not something a script can obtain — or a join token, which a
+  # person made in the app for this one machine by name. So --upgrade refuses
+  # rather than half-installing, and names what is missing and both ways in.
   UPGRADE_MISSING=""
   [ -f "$SIDECAR_ENV" ] || UPGRADE_MISSING="$UPGRADE_MISSING $SIDECAR_ENV"
   [ -f /var/lib/fleetwright-sidecar/host-key.json ] || UPGRADE_MISSING="$UPGRADE_MISSING /var/lib/fleetwright-sidecar/host-key.json"
@@ -5550,7 +5628,9 @@ if [ "$UPGRADE" = 1 ] && [ "$CHECK_ONLY" != 1 ]; then
     die "--upgrade is for a box that is already in a fleet, and this one is not.
        Missing:$UPGRADE_MISSING
        Run the installer with a terminal to set it up and enrol it, or enrol by hand:
-           fleetwright-sidecar enrol <pin>"
+           fleetwright-sidecar enrol <pin>
+       With nobody at it, make a join token in the app (Add a machine, Set up a machine
+       later) and run the install line it gives, without --upgrade."
   fi
 
   # A MOVE THE FLEET MADE, confirmed, into the env file, before the sidecar

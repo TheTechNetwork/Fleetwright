@@ -727,6 +727,9 @@ curl -fsSL '${target}' | sh
       // A machine from somebody's hypervisor has no fleet credential either;
       // its single-use ticket is the credential (CoordinatorCore#enrolVm).
       (request.method === 'POST' && url.pathname === '/api/enroll/vm') ||
+      // A new machine with a join token, which is its credential: single use,
+      // bound to one name, checked in the object (CoordinatorCore#enrolJoin).
+      (request.method === 'POST' && url.pathname === '/api/enroll/join') ||
       // A machine image's build VM reporting on its install: its token is
       // the credential (CoordinatorCore#imageReport).
       (request.method === 'POST' && url.pathname === '/api/xosetup/report') ||
@@ -1923,6 +1926,109 @@ const OPENAPI = JSON.stringify({
           },
           "404": {
             "description": "no such pin waiting: spent, expired, or not the caller's to cancel"
+          }
+        }
+      }
+    },
+    "/api/join-tokens": {
+      "get": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "List the join tokens waiting to be spent",
+        "description": "All of them to an admin, a member's own to a member, as GET /api/enroll lists pins. Each is `{ id, hostId, actor, runAs, mintedAt, expiresAt }`; nothing of the token itself, which only the mint's reply carries.",
+        "responses": {
+          "200": {
+            "description": "`tokens`"
+          },
+          "401": {
+            "description": "no credential"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Make a join token for one new machine",
+        "description": "For a machine that joins later with nobody there: an install line, a deb preseed (`fleetwright/join-token`) or cloud-init at first boot. Single use, bound to `hostId`, which must be new to the fleet (revoked rows included) and not already waiting on another token. Anyone who may mint a host pin may make one, and it is recorded under them; at most 20 waiting per person and 200 per fleet, refused rather than evicted. The reply carries the token once: only its hash is kept.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "hostId"
+                ],
+                "properties": {
+                  "hostId": {
+                    "type": "string",
+                    "description": "the new machine's name: letters, digits, dot, dash and underscore, starting with a letter or digit, up to 64"
+                  },
+                  "hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 168,
+                    "description": "how long it lasts; 24 when absent. The apps offer 1, 24 and 168"
+                  },
+                  "runAs": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "the account the box runs as, checked as POST /api/enroll checks it, and carried in the install line"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "`{ id, token, hostId, runAs, expiresAt, install, cloudInit }`. `install` is `curl -fsSL <fleet>/install | sudo [FLEETWRIGHT_USER=<account> ]FLEETWRIGHT_HOST_ID=<hostId> FLEETWRIGHT_JOIN_TOKEN=<token> /bin/sh`, the token in the environment and never the URL; `cloudInit` the same line as a `#cloud-config` runcmd. Both null when this coordinator publishes no installer"
+          },
+          "400": {
+            "description": "`bad_params`: no name, a name that is not one, hours out of range, or an account that is refused"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "409": {
+            "description": "`name_taken` (a host by that name is or was in the fleet), `name_waiting` (another token waits for it) or `no_installer` (an account was named and there is no install line to carry it)"
+          },
+          "507": {
+            "description": "`person_full` or `join_tokens_full`"
+          }
+        }
+      }
+    },
+    "/api/join-tokens/{id}": {
+      "delete": {
+        "tags": [
+          "identity"
+        ],
+        "summary": "Cancel a join token before it is spent",
+        "description": "By the `id` GET /api/join-tokens lists. A member may cancel their own, an admin anybody's. A person's tokens also go when they are removed.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "cancelled"
+          },
+          "401": {
+            "description": "no credential"
+          },
+          "404": {
+            "description": "no such token waiting: spent, expired, or not the caller's to cancel"
           }
         }
       }
@@ -6470,6 +6576,61 @@ const OPENAPI = JSON.stringify({
           },
           "507": {
             "description": "the fleet has no room for another host \u2014 `hosts_full` \u2014 or its owner has as many machines as one person may add \u2014 `person_full`"
+          }
+        }
+      }
+    },
+    "/api/enroll/join": {
+      "post": {
+        "tags": [
+          "identity"
+        ],
+        "security": [],
+        "summary": "Admit a new permanent machine with a join token",
+        "description": "Reachable without a credential BECAUSE the token is the credential: minted in the app by a person (POST /api/join-tokens), single use, bound to the one new host id it was made for, and alive for at most a week. Refused without spending it when `hostId` is given and is not the token's, or the key is not a P-256 public key. Presented again after it was spent, the same key is answered as the first time (a machine whose answer was lost); any other key is refused with `token_reused`, recorded, and the host the first spend admitted is revoked. See docs/auth-and-join.md, \"Join tokens\".",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "token",
+                  "publicJwk"
+                ],
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "description": "the `fwj_<12 hex>_<48 hex>` join token"
+                  },
+                  "publicJwk": {
+                    "type": "object",
+                    "description": "the machine\u2019s own P-256 public key, made on it"
+                  },
+                  "hostId": {
+                    "type": "string",
+                    "description": "optional: the name the machine expects; refused, unspent, if it is not the token's"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "enrolled: `hostId`, `fingerprint`"
+          },
+          "400": {
+            "description": "the key is not a P-256 public key; the token is not spent"
+          },
+          "403": {
+            "description": "`bad_token` (unknown, spent, cancelled or expired), `wrong_name` (not the token's name; not spent), or `token_reused` (spent already by another key: the first host is revoked)"
+          },
+          "409": {
+            "description": "`name_taken`: a host by the token's name joined another way since it was made; the token is spent"
+          },
+          "507": {
+            "description": "the fleet has no room for another host \u2014 `hosts_full` \u2014 or the person who made the token has as many machines as one person may add \u2014 `person_full`"
           }
         }
       }

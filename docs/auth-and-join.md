@@ -242,6 +242,71 @@ The net of it is smaller than the first draft: one new runtime dependency
 about two thousand lines deleted by retiring a second implementation rather
 than by importing a framework to hold it up.
 
+## Join tokens
+
+The pin is short on purpose (ten minutes, because six digits can be
+guessed), and that made provisioning unattended *at the box* but not *in
+time*: somebody had to mint within minutes of the machine coming up, one pin
+per machine. #357 named the shape to build when that stopped being enough,
+option 2: **the pin with entropy in place of a short life.** That is a join
+token, and this is what it is and is not.
+
+**What it is.** Under Add a machine, *Set up a machine later*, a person gives
+the new machine's name, picks how long the token works (an hour, a day or a
+week; a day by default, never more than a week) and, as for a pin, the account
+the machine runs as. The fleet answers once with the token,
+`fwj_<12 hex>_<48 hex>`, and the two ways to use it:
+
+```sh
+curl -fsSL https://fleet.example/install | sudo FLEETWRIGHT_HOST_ID=build-3 FLEETWRIGHT_JOIN_TOKEN=fwj_… /bin/sh
+```
+
+```yaml
+#cloud-config
+runcmd:
+  - 'curl -fsSL https://fleet.example/install | FLEETWRIGHT_HOST_ID=build-3 FLEETWRIGHT_JOIN_TOKEN=fwj_… /bin/sh'
+```
+
+The token rides in the environment and never in the URL, for the pin's
+reason: a query string is in the coordinator's request log. A deb takes it as
+`fleetwright/join-token`, and `fleetwright join <fleet> --token fwj_…` hands
+it to the installer the same way.
+
+| property | how |
+|---|---|
+| **one machine** | single use. Spent once; the coordinator remembers the spending until the token would have expired |
+| **one name** | bound when it is made to a host id that is new to the fleet, revoked rows included, and not waiting on another token. It cannot re-key, readmit or take over a machine: that is still a pin bound to the name |
+| **permanent** | the host it admits is the fleet's, as a pin's is, recorded under whoever made the token |
+| **with nobody there** | the coordinator accepts it by itself (`POST /api/enroll/join`, `{ token, publicJwk }`); there is no approval on a phone, because the person approved when they made it for that name |
+| **bounded** | an hour, a day or a week. At most 20 waiting per person and 200 per fleet, refused rather than evicted: a token may be the one baked into tonight's image |
+| **stored as a hash** | the id names it in a listing, and the secret is kept as its SHA-256 (`src/fleet/coordinator/join-tokens.js`). The mint's reply is the only place it is ever shown |
+| **a person's** | made, listed and cancelled under the pin's rules (`/api/join-tokens`), and gone with its maker when they are removed |
+
+**A second spend is seen, and undone.** The real machine always presents its
+token, so if anything else holding a copy presents it too, one of the two
+presentations comes second. The coordinator refuses it with `token_reused`,
+records `host.refused` for the person who made it and the fleet's admins, and
+revokes the host the first spend admitted, because nothing here can tell which
+of the two was the machine. The same key presented again is the same machine
+whose answer was lost on the way back, and is answered as the first time:
+the machine-ticket rule (`core.js`, `#vmTicketSpentTwice`), reused.
+
+**On the machine.** The installer checks the token's shape, writes it with the
+name to `join.json` beside the host key (`0600`, the sidecar's account), names
+the file in `FLEETWRIGHT_JOIN_FILE`, and has the sidecar spend it at once. Any
+answer spends it and removes the file. No answer (the first boot's network not
+up yet) keeps it, and the sidecar asks again with the machine-ticket backoff
+(`ENROL_RETRY`, five seconds doubling to a minute) for as long as it runs,
+dialling meanwhile as the name the token was made for (`src/fleet/host/vm-join.js`).
+Nothing prints the token: not the installer, not the sidecar, not a refusal.
+
+**What it is not.** A reusable or fleet-wide enrolment secret, which is the
+shape of `AGENT_FLEET_HOST_TOKEN` that was removed for being indistinguishable,
+unrevocable and replayable. There is no batch token: for Ansible, make N named
+tokens over the API, one per machine. There is no MCP tool for it this round.
+Cloud instance identity documents and TPM attestation, #357's options 1 and 3,
+are not built.
+
 ## The order
 
 Rounds, each a stacked PR set by layer per [`CONTRIBUTING.md`](../CONTRIBUTING.md).
@@ -260,10 +325,11 @@ otherwise have to touch twice.
 | **7** | — | **the stack, run for real before it merged.** Not planned, and the reason the table has a row for it: every round above had tests, and the installer paths a person actually types had never been executed end to end. A fresh unattended install with the pin on the command, `fleetwright join --pin` with no systemd, an upgrade of a box carrying a leftover coordinator unit in both URL shapes, and all of it again against the Worker under `workerd` from the container — including a pin minted before the container restarted and spent after it. It all passed, and turned up four things `verify.sh` had not: the wizard asked `/dev/tty` questions nobody could hear when there was no terminal, the closing summary named the host by an env value that is blank on most boxes, a plain `enrol <pin>` did not record the assigned name beside the key, and one test read the real `/var/lib/apt`. Each has a test now. Sign-in through the round-2 client was confirmed by hand against a live provider after the merge |
 | **8** | — | **what kept the proofs true.** The container run above was one evening on one machine, so it is a CI job now: `worker.yml`'s `container` job builds `worker/Containerfile` and drives it as an operator and then as a host on every change to the bundle, and `Worker passed` counts it. The MCP server's two discovery paths, which had served one document since the server was written, say why: `openid-configuration` deliberately carries the RFC 8414 document and no OIDC-only claim, because this server mints no id_token, and `test/mcp-discovery.test.js` holds it |
 | **9** | — | **the heartbeat, and the framing gone.** Round 5 deferred this as a protocol change on the belief that Node's `WebSocket` could send neither the upgrade headers nor a ping. Half of that was wrong: Node 24's `WebSocket` takes `{ headers }`, so the handshake did not change at all — the proof still rides in two upgrade headers, held against real workerd by the parity tests. The ping became a message, `{"kind":"ping"}` answered `{"kind":"pong"}`, spelled once in `protocol/heartbeat.js` because the Worker answers it with `setWebSocketAutoResponse` and that match is on bytes — so a heartbeat still never wakes the Durable Object. The core answers it too, so the Node harness is identical on the wire. Either side moves first: the runtime still answers an old sidecar's protocol ping, and a new sidecar treats any frame as proof of life, so an old coordinator keeps its hosts. `src/fleet/ws.js` is gone from the package: the dial is the platform socket, the accept side is `test/helpers/ws-server.js`. The refusal reason the platform API hides is asked for over HTTP, the way `doctor` asks. The container smoke holds a real transport against real workerd and counts the pongs |
+| **10** | the pin with entropy in place of a short life (#357, option 2) | **join tokens**, the section above: one new machine, one name, an hour to a week, from an install command, a deb preseed or cloud-init, with nobody there, and a second spend revokes the first host. Every layer in one round: the coordinator, the installer and sidecar, both phones, these docs |
 | later | passkeys with `@simplewebauthn/server`; signed intents, once the trust root question in `trust.md` is answered; the container's week under real hosts. **One remainder is deferred with a reason, not forgotten:** the eight socket-leg tests onto workerd so `server.js` can leave `test/helpers/` — a multi-day test migration at a workerd boot per file, with no change to the product | |
 
-What this does not change: who may join (the allowlist and the pin), what a
-host proves (its key), what the coordinator may hold (nothing it can spend),
+What this does not change: who may join (the allowlist, and the pin or the
+join token a person made for that machine by name), what a host proves (its key), what the coordinator may hold (nothing it can spend),
 and the rejection of device flow. Those were the decisions. What changed
 between the first draft of this note and this one is where the coordinator is
 allowed to run, and that one decision removed the largest dependency from the

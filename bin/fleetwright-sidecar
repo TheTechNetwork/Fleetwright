@@ -21,7 +21,7 @@ import { loadConfig } from '../src/config.js';
 import { runningVersion } from '../src/fleet/host/running-version.js';
 import { Sidecar } from '../src/fleet/host/sidecar.js';
 import { recordCoordinatorReached } from '../src/fleet/host/evidence.js';
-import { loadOrCreateKey, enrol, proveIdentity, checkEnrolled, keyFingerprint, recordAssignedName, readAssignedName, readFingerprint } from '../src/fleet/host/identity.js';
+import { loadOrCreateKey, enrol, proveIdentity, checkEnrolled, keyFingerprint, recordAssignedName, readAssignedName, readFingerprint, isJoinToken } from '../src/fleet/host/identity.js';
 import { vaultLoginRemedy } from '../src/core/vault-store.js';
 import { StdioTransport } from '../src/fleet/host/transports/stdio.js';
 import { WebSocketTransport, MAX_BACKOFF_MS } from '../src/fleet/host/transports/websocket.js';
@@ -37,7 +37,7 @@ import { preferExisting, unitName } from '../src/fleet/legacy-paths.js';
 import { loadMinter } from '../src/fleet/host/minter-config.js';
 import { sign } from '../src/fleet/crypto.js';
 import { actionsJobToken, serveRunnerBroker } from '../src/fleet/host/runner-broker.js';
-import { enrolVmOnce, keepEnrolling, vmLogin, forgetJoin, waitToBeLetIn } from '../src/fleet/host/vm-join.js';
+import { enrolVmOnce, keepEnrolling, vmLogin, forgetJoin, waitToBeLetIn, pendingJoinName } from '../src/fleet/host/vm-join.js';
 import { adminCommand, seedPins } from '../src/fleet/host/pinned-admins.js';
 import { relocateCommand, readRelocation, relocationStatus } from '../src/fleet/host/relocation.js';
 import { readLeft, forgetLeft, leftText, joiningAnother } from '../src/fleet/host/left-fleet.js';
@@ -73,6 +73,10 @@ function usage() {
 
   fleetwright-sidecar            run
   fleetwright-sidecar enrol PIN  present this box to the coordinator (six-digit pin from /enroll)
+  fleetwright-sidecar enrol TOKEN
+                                 the same with a join token (fwj_…) from Add a machine, Set up a
+                                 machine later: the token names the machine. With nothing after
+                                 enrol, spends the token in FLEETWRIGHT_JOIN_FILE
   fleetwright-sidecar enrol-actions CLAIM
                                  enrol from inside a GitHub Actions job. GitHub's own
                                  token admits the machine; CLAIM says whose runner it is.
@@ -109,6 +113,8 @@ Environment:
   FLEETWRIGHT_HOOK_SOCKETS       1 to serve per-session hook sockets, 0 to skip
   FLEETWRIGHT_VM_JOIN            on a machine from a hypervisor: the file it was booted with,
                                  which it enrols itself with once (install/fleetwright-vm-join)
+  FLEETWRIGHT_JOIN_FILE          on a box given a join token: the file the installer wrote it to,
+                                 spent on the first answer and asked again until there is one
   FLEETWRIGHT_ADMINS             addresses to pin when nobody is pinned yet
   FLEETWRIGHT_RELOCATE_TO        addresses a move may take this box to besides one label
                                  under fltwrt.com, comma separated; none for no move at all
@@ -208,6 +214,21 @@ async function run() {
       await waitToBeLetIn({ file: cfg.vmJoin, origin: cfg.coordinatorUrl, hostId, publicJwk: key.publicJwk, privateJwk: key.privateJwk, log });
     }
     fromVm = vmLogin(cfg.vmJoin);
+  }
+  // A PERMANENT BOX WITH A JOIN TOKEN joins the same way, from its own file
+  // (src/fleet/host/vm-join.js). Until the fleet answers it dials as the name
+  // the token was made for, so the dial that follows the answer gets in.
+  if (cfg.joinFile && key) {
+    try {
+      const name = await enrolVmOnce({ file: cfg.joinFile, origin: cfg.coordinatorUrl, hostKeyFile: cfg.hostKeyFile, publicJwk: key.publicJwk });
+      if (name) {
+        hostId = name;
+        log.info(`this machine joined its fleet as ${name}, with the join token it was given`);
+      }
+    } catch (e) {
+      log.error(`this machine could not join with its join token: ${/** @type {Error} */ (e).message}`);
+    }
+    hostId = pendingJoinName(cfg.joinFile) ?? hostId;
   }
 
   /** The sidecar, once made, for the transport's hook below. @type {{ current: Sidecar|null }} */
@@ -527,6 +548,16 @@ const sidecar = new Sidecar({
     });
   }
 
+  // AND A JOIN TOKEN NOTHING HAS ANSWERED YET, the same way, for as long as
+  // this runs: the transport is already dialling under the token's name.
+  if (cfg.joinFile && key) {
+    void keepEnrolling({ file: cfg.joinFile, origin: cfg.coordinatorUrl, hostKeyFile: cfg.hostKeyFile, publicJwk: key.publicJwk, log }).then((name) => {
+      if (!name) return;
+      log.info(`this machine joined its fleet as ${name}, with its join token, on a later try`);
+      if (name !== hostId) log.warn(`it dials as ${hostId}, not the ${name} it was given; from its next start it dials as ${name}`);
+    });
+  }
+
   // THE RUNNER'S BROKER, when its workflow asked for one. After start(), so a
   // clone that asks the moment the socket appears has a coordinator to ask.
   if (cfg.runnerBroker) {
@@ -650,8 +681,13 @@ async function doEnrolActions(claim) {
 }
 
 async function doEnrol(pin) {
+  // NOTHING AFTER `enrol` ON A BOX GIVEN A JOIN TOKEN spends the token the
+  // installer wrote to its file, the way the service would on its first
+  // start: the installer runs this, so the token never rides on a command
+  // line where `ps` could read it.
+  if (!pin && cfg.joinFile && existsSync(cfg.joinFile)) return doJoinFile();
   if (!pin) {
-    console.error('usage: fleetwright-sidecar enrol <six-digit pin>\n\nGet a pin from the app.');
+    console.error('usage: fleetwright-sidecar enrol <six-digit pin, or a join token>\n\nGet either from the app, under Add a machine.');
     process.exit(2);
   }
   if (!cfg.coordinatorUrl) {
@@ -665,6 +701,7 @@ async function doEnrol(pin) {
     // ANOTHER FLEET: this box's was deleted, or it enrols at an address it
     // did not enrol at last (left-fleet.js joiningAnother).
     const joining = joiningAnother({ dir: stateDir, origin: cfg.coordinatorUrl, assignedBy: readAssignedName(cfg.hostKeyFile)?.assignedBy ?? null });
+    const token = isJoinToken(pin);
     const res = await enrol({
       origin: cfg.coordinatorUrl,
       code: pin,
@@ -675,7 +712,10 @@ async function doEnrol(pin) {
       stateDir,
       joining,
     });
-    console.log(`enrolled ${cfg.hostId} at ${cfg.coordinatorUrl}`);
+    // A JOIN TOKEN NAMES THE MACHINE: the coordinator made it for one name
+    // and answers with it, and that is the name this box dials as.
+    const enrolledAs = token && typeof res?.hostId === 'string' ? res.hostId : cfg.hostId;
+    console.log(`enrolled ${enrolledAs} at ${cfg.coordinatorUrl}`);
     console.log(`  fingerprint ${fp}`);
     if (res.replaced) console.log('  (replaced the key this host had registered before)');
     if (joining) {
@@ -688,10 +728,43 @@ async function doEnrol(pin) {
     // and people rename. Without this a box enrolled as `vm` that woke up as
     // `web-1` dialled as web-1 and was refused for ever, with the key that
     // would have let it in sitting right there.
-    recordAssignedName(cfg.hostKeyFile, { hostId: cfg.hostId, origin: cfg.coordinatorUrl });
+    recordAssignedName(cfg.hostKeyFile, { hostId: enrolledAs, origin: cfg.coordinatorUrl });
     await afterEnrol(joining);
   } catch (e) {
     console.error(`enrolment failed: ${/** @type {Error} */ (e).message}`);
+    process.exit(1);
+  }
+}
+
+/**
+ * Spend the join token in FLEETWRIGHT_JOIN_FILE now, as the installer asks.
+ *
+ * Exit 0 when enrolled, 1 when the fleet refused it (the file is gone with
+ * the token), and 3 when the fleet did not answer: the file stays, and the
+ * service asks again once it starts. Never prints the token.
+ */
+async function doJoinFile() {
+  if (!cfg.coordinatorUrl) {
+    console.error('FLEETWRIGHT_COORDINATOR_URL is not set — there is nothing to enrol with.');
+    process.exit(2);
+  }
+  const key = await loadOrCreateKey(cfg.hostKeyFile);
+  const fp = await keyFingerprint(key.publicJwk);
+  try {
+    const name = await enrolVmOnce({ file: cfg.joinFile, origin: cfg.coordinatorUrl, hostKeyFile: cfg.hostKeyFile, publicJwk: key.publicJwk });
+    if (!name) {
+      console.error(`there is no join token waiting in ${cfg.joinFile}`);
+      process.exit(1);
+    }
+    console.log(`enrolled ${name} at ${cfg.coordinatorUrl}, with its join token`);
+    console.log(`  fingerprint ${fp}`);
+    forgetLeft(path.dirname(cfg.hostKeyFile));
+  } catch (e) {
+    if (existsSync(cfg.joinFile)) {
+      console.error(`the fleet did not answer (${/** @type {Error} */ (e).message}); the service asks again once it starts`);
+      process.exit(3);
+    }
+    console.error(`the fleet refused the join token: ${/** @type {Error} */ (e).message}`);
     process.exit(1);
   }
 }

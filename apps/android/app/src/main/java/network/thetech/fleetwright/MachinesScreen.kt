@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
@@ -22,6 +23,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -29,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -1542,6 +1546,14 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
     var runnersAnswered by remember { mutableStateOf(false) }
     var showRunnerTokens by remember { mutableStateOf(false) }
     var showTemporary by remember { mutableStateOf(false) }
+    // THE JOIN TOKENS WAITING, or null when this fleet offers none (C-2: an
+    // older fleet draws no section at all). Asked again whenever the sheet
+    // that makes one closes, so a token just made is listed.
+    var waitingJoins by remember { mutableStateOf<List<Fleet.WaitingJoin>?>(null) }
+    var joinsAsked by remember { mutableIntStateOf(0) }
+    var showJoin by remember { mutableStateOf(false) }
+    var joinResult by remember { mutableStateOf("") }
+    LaunchedEffect(joinsAsked) { waitingJoins = Fleet(settings).joinTokens() }
 
     LaunchedEffect(Unit) {
         // NULL INSIDE A SUCCESS IS THE ANSWER "no runner repository"; a failed
@@ -1554,6 +1566,7 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
 
     if (showRunnerTokens) RunnerTokensSheet(settings = settings, onDismiss = { showRunnerTokens = false })
     if (showTemporary) TemporaryMachinesSheet(settings, onDismiss = { showTemporary = false })
+    if (showJoin) JoinTokenSheet(settings, onDismiss = { showJoin = false; joinsAsked += 1 })
 
     FullScreen(title = "Add a machine", onDismiss = onDismiss) {
         SectionHead("A machine you have")
@@ -1684,6 +1697,40 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
         if (result.isNotBlank()) Hint(result, color = Design.Palette.bad.now)
         Hint("A pairing code works once, for ten minutes, typed on the machine.")
 
+        // SET UP A MACHINE LATER, beside the pin it stands in for: the same
+        // machine, joining with nobody there. Only where this fleet answers
+        // the list (C-2).
+        waitingJoins?.let { waiting ->
+            SectionHead(JoinToken.SECTION)
+            OpenRow(JoinToken.OPEN) { showJoin = true }
+            if (waiting.isEmpty()) {
+                Hint(JoinToken.NONE_WAITING)
+            } else {
+                Hint(JoinToken.WAITING)
+                waiting.forEach { join ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(join.hostId, style = Design.Style.body, color = Design.Palette.ink.now)
+                            Text(JoinToken.until(joinWhen(join.expiresAt)), style = Design.Style.label, color = Design.Palette.inkDim.now)
+                        }
+                        QuietButton(
+                            JoinToken.CANCEL,
+                            destructive = true,
+                            onClick = {
+                                scope.launch {
+                                    joinResult = Fleet(settings).cancelJoinToken(join.id) ?: ""
+                                    joinsAsked += 1
+                                }
+                            },
+                            modifier = Modifier.semantics { contentDescription = "${JoinToken.CANCEL} ${join.hostId}" },
+                        )
+                    }
+                }
+            }
+            if (joinResult.isNotBlank()) Hint(joinResult, color = Design.Palette.bad.now)
+            Hint(JoinToken.EXPLAIN)
+        }
+
         if (runnersAnswered) {
             SectionHead("A machine for a while")
             val repo = runnerRepo
@@ -1702,6 +1749,141 @@ private fun AddMachineSheet(settings: Settings, onDismiss: () -> Unit) {
         SectionHead("A repository's workflow")
         OpenRow("Runner tokens") { showRunnerTokens = true }
         Hint("Only a workflow you start yourself needs one, for its repository.")
+    }
+}
+
+/** When a join token stops working, in this phone's own date and time words. */
+private fun joinWhen(ms: Long): String =
+    java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.MEDIUM, java.time.format.FormatStyle.SHORT)
+        .withZone(java.time.ZoneId.systemDefault())
+        .format(java.time.Instant.ofEpochMilli(ms))
+
+/**
+ * Set up a machine later: a join token for one new machine (JoinToken).
+ *
+ * ONE FORM, THEN ONE RESULT. The name the machine will join as, how long the
+ * token works, and the account it runs as where a pin would take one; then
+ * the sentence that says what holding it allows, the install command and the
+ * same command as cloud-init, each with Copy, and when it stops working.
+ *
+ * THE WARNING IS THE FIRST THING IN THE RESULT, above what to copy, because
+ * it is what a person needs to know before they paste the token anywhere.
+ * The same sentence on the iPhone (JoinTokenView.swift).
+ *
+ * The button is offered only for a request the fleet will take (C-2): a name
+ * in the coordinator's pattern, and an account runAsProblem takes, or none.
+ */
+@Composable
+private fun JoinTokenSheet(settings: Settings, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var name by remember { mutableStateOf("") }
+    var hours by remember { mutableIntStateOf(JoinToken.DEFAULT_HOURS) }
+    var runAs by remember { mutableStateOf("") }
+    var making by remember { mutableStateOf(false) }
+    var made by remember { mutableStateOf<Fleet.MadeJoin?>(null) }
+    var problem by remember { mutableStateOf("") }
+    // Which Copy was pressed last, so that button says it worked.
+    var copied by remember { mutableStateOf<String?>(null) }
+    val nameWrong = JoinToken.nameProblem(name)
+    val runAsWrong = runAsProblem(runAs)
+
+    /** Words above a command, the command, and its Copy. */
+    @Composable
+    fun Copyable(label: String?, text: String, copy: String, copying: String = text) {
+        label?.let { Hint(it) }
+        SelectionContainer {
+            Text(text, style = Design.Style.label, fontFamily = FontFamily.Monospace, color = Design.Palette.ink.now)
+        }
+        QuietButton(
+            if (copied == copy) JoinToken.COPIED else copy,
+            onClick = {
+                context.getSystemService(android.content.ClipboardManager::class.java)
+                    ?.setPrimaryClip(android.content.ClipData.newPlainText(copy, copying))
+                copied = copy
+            },
+            modifier = Modifier.semantics { contentDescription = copy },
+        )
+    }
+
+    FullScreen(title = JoinToken.SECTION, onDismiss = onDismiss) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text(JoinToken.NAME_LABEL) },
+            placeholder = { Text(JoinToken.NAME_PROMPT) },
+            singleLine = true,
+            enabled = !making,
+            isError = nameWrong != null,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Ascii,
+            ),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        nameWrong?.let { Hint(it, color = Design.Palette.bad.now) }
+        Text(JoinToken.LIFE_LABEL, style = Design.Style.label, color = Design.Palette.ink.now)
+        JoinToken.LIVES.forEach { life ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .selectable(selected = hours == life.hours, enabled = !making, role = Role.RadioButton, onClick = { hours = life.hours }),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = hours == life.hours, onClick = null, enabled = !making)
+                Text(life.words, style = Design.Style.body, color = Design.Palette.ink.now)
+            }
+        }
+        OutlinedTextField(
+            value = runAs,
+            onValueChange = { runAs = it },
+            label = { Text(JoinToken.ACCOUNT_LABEL) },
+            placeholder = { Text(JoinToken.ACCOUNT_PROMPT) },
+            singleLine = true,
+            enabled = !making,
+            isError = runAsWrong != null,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Ascii,
+            ),
+            colors = fleetFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        runAsWrong?.let { Hint(it, color = Design.Palette.bad.now) }
+        PrimaryButton(
+            JoinToken.MAKE,
+            enabled = !making && JoinToken.canMake(name) && runAsWrong == null,
+            onClick = {
+                scope.launch {
+                    making = true
+                    problem = ""
+                    copied = null
+                    runCatching { Fleet(settings).makeJoinToken(name, hours, runAs) }
+                        .onSuccess { made = it; name = "" }
+                        .onFailure { problem = it.message ?: "Could not make a join token." }
+                    making = false
+                }
+            },
+        )
+        if (problem.isNotBlank()) Hint(problem, color = Design.Palette.bad.now)
+        Hint(JoinToken.EXPLAIN)
+
+        made?.let { join ->
+            SectionHead(join.hostId)
+            Text(JoinToken.warning(join.hostId, joinWhen(join.expiresAt)), style = Design.Style.body, color = Design.Palette.ink.now)
+            val install = join.install
+            if (install != null) {
+                Copyable(JoinToken.INSTALL_LABEL, install, JoinToken.COPY_INSTALL)
+                join.cloudInit?.let { Copyable(JoinToken.CLOUD_LABEL, it, JoinToken.COPY_CLOUD) }
+            } else {
+                // NO INSTALL COMMAND from this fleet: the token by itself, for
+                // a machine that is installed already.
+                Copyable(null, JoinToken.noInstall(join.token), JoinToken.COPY_TOKEN, copying = join.token)
+            }
+            Hint(JoinToken.SHOWN_ONCE)
+        }
     }
 }
 

@@ -428,6 +428,39 @@ test('a person’s own engine sign-in on a box is shown to that person and to no
   ws.close();
 });
 
+test('a join token is made with a credential, spent with none, cancelled, and outlives a restart', async () => {
+  // Through the real front door: /api/enroll/join must be on worker.js's list
+  // of routes a machine reaches with no credential, or the Durable Object
+  // never sees it, and /api/join-tokens must not be. Then a restart, which is
+  // what an eviction is here, between the mint and the spend and again after
+  // the spend: a token lives for days, and a spending forgotten would let a
+  // copy pass for an unknown token.
+  const auth = { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' };
+  const key = async () => crypto.subtle.exportKey('jwk', (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])).publicKey);
+  const join = async (token) => fetch(`${origin}/api/enroll/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, publicJwk: await key() }) });
+
+  const unsigned = await fetch(`${origin}/api/join-tokens`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hostId: 'later-1' }) });
+  assert.equal(unsigned.status, 401, 'a join token was made with no credential');
+  const made = await fetch(`${origin}/api/join-tokens`, { method: 'POST', headers: auth, body: JSON.stringify({ hostId: 'later-1', hours: 1 }) }).then((r) => r.json());
+  assert.match(made.token, /^fwj_[0-9a-f]{12}_[0-9a-f]{48}$/, JSON.stringify(made));
+  const other = await fetch(`${origin}/api/join-tokens`, { method: 'POST', headers: auth, body: JSON.stringify({ hostId: 'later-2' }) }).then((r) => r.json());
+  assert.equal((await fetch(`${origin}/api/join-tokens/${other.id}`, { method: 'DELETE', headers: auth })).status, 200);
+
+  await worker.stop();
+  await boot();
+  const listed = await fetch(`${origin}/api/join-tokens`, { headers: auth }).then((r) => r.json());
+  assert.deepEqual(listed.tokens.map((t) => t.hostId), ['later-1'], 'the waiting token did not survive the restart, or the cancelled one came back');
+  const first = await join(made.token);
+  assert.equal(first.status, 200, await first.clone().text());
+  assert.equal((await join(other.token)).status, 403, 'a cancelled token admitted a machine');
+
+  await worker.stop();
+  await boot();
+  const copy = await join(made.token);
+  assert.equal(copy.status, 403);
+  assert.equal((await copy.json()).error.code, 'token_reused', 'a spent token read as unknown after a restart');
+});
+
 test('what sessions started by sessions run on, set by an admin, survives the Durable Object being rebuilt', async () => {
   // In workerd because the record is one Durable Object value, written by
   // the object's own persistence and read back by its own restore: the

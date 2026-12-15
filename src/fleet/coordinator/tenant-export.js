@@ -109,6 +109,7 @@ export const WITHHELD = {
   runnerTokens: 'the hashes runner credentials are checked against',
   runnerTickets: 'the hashes dispatch tickets are checked against, each good for under an hour',
   enrollment: 'pins waiting to be typed, each one a way into this fleet for ten minutes',
+  joinTokens: 'join tokens waiting to be spent, as hashes, each a way for one named machine into this fleet for up to a week, and the spent ones remembered so a copy is noticed',
   xosetups: 'the tokens build machines report with while they are being made',
   holderJoins: 'machines waiting for their owner to approve them, with the proofs they sent',
   devices: 'the addresses notifications are sent to; each phone gives its own again when it next opens',

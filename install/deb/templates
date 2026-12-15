@@ -17,6 +17,16 @@ Description: Enrolment pin:
  Blank is fine: enrol whenever you have one with
  sudo -u <service user> fleetwright-sidecar enrol <pin>
 
+Template: fleetwright/join-token
+Type: password
+Description: Join token:
+ A join token from the app (Add a machine, then Set up a machine later), for
+ a box that joins with nobody there. It adds this one machine under the name
+ it was made for, is spent once, and is cleared from debconf after use.
+ .
+ Asked only at low priority; preseed it for an unattended install. A pin,
+ if one is given too, is not used.
+
 Template: fleetwright/user
 Type: string
 Default:

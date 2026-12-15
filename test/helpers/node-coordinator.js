@@ -237,6 +237,7 @@ export class Coordinator {
     this.core.restoreHolderJoins(state.holderJoins);
     this.core.invites.load(state.invites || []);
     this.core.enrollment.restore(state.enrollment || []);
+    this.core.joinTokens.restore(state.joinTokens);
     // MCP clients that registered themselves. Codes are not persisted and
     // registrations are — see Authorizations.serialise() for why.
     this.core.mcpAuthorizations.restore(state.mcpClients || []);
@@ -350,6 +351,7 @@ export class Coordinator {
         holderJoins: this.core.serialiseHolderJoins(),
         invites: this.core.invites.toJSON(),
         enrollment: this.core.enrollment.serialise(),
+        joinTokens: this.core.joinTokens.serialise(),
         mcpClients: this.core.mcpAuthorizations.serialise(),
         spentTokens: this.core.spentTokens.serialise(),
         devices: [...this.core.devices.values()],
@@ -700,6 +702,13 @@ export class Coordinator {
     // Worker asks the same function. See CoordinatorCore#enrolVm.
     if (p === '/api/enroll/vm' && req.method === 'POST') {
       const answer = await this.core.enrolVm(await readJson(req));
+      this.saveState();
+      return json(res, answer.status, answer.body);
+    }
+
+    // A new machine joining with a join token — see the Worker's copy.
+    if (p === '/api/enroll/join' && req.method === 'POST') {
+      const answer = await this.core.enrolJoin(await readJson(req));
       this.saveState();
       return json(res, answer.status, answer.body);
     }
@@ -1286,6 +1295,25 @@ export class Coordinator {
 
     if (p === '/api/enroll' && req.method === 'GET') {
       return json(res, 200, { ok: true, codes: this.core.pinsFor(requesterFor(client)) });
+    }
+
+    // Join tokens — see the Worker's copy. This coordinator publishes no
+    // installer, so a token minted here comes with no line to carry it.
+    if (p === '/api/join-tokens' && req.method === 'POST') {
+      const answer = await this.core.mintJoinToken({ requester: requesterFor(client), body: await readJson(req), origin: this.selfOrigin, installUrl: null });
+      if (answer.status === 200) this.saveState();
+      return json(res, answer.status, answer.body);
+    }
+    if (p === '/api/join-tokens' && req.method === 'GET') {
+      return json(res, 200, { ok: true, tokens: this.core.joinTokensFor(requesterFor(client)) });
+    }
+    if (p.startsWith('/api/join-tokens/') && req.method === 'DELETE') {
+      const gone = this.core.cancelJoinToken(decodeURIComponent(p.slice('/api/join-tokens/'.length)), requesterFor(client));
+      if (gone) this.saveState();
+      return json(res, gone ? 200 : 404, {
+        ok: gone,
+        text: gone ? 'Cancelled. That join token no longer works.' : 'No such join token waiting: it was used, it expired, or it is not yours.',
+      });
     }
 
     // Withdrawing one — see the Worker's copy.

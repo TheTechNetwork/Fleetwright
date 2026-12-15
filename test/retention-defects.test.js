@@ -297,7 +297,10 @@ test('a plain `enrol <pin>` records the name beside the key, like the Actions pa
   const end = bin.indexOf('async function', start + 1);
   assert.ok(start > 0 && end > start, 'doEnrol moved');
   const body = bin.slice(start, end);
-  assert.match(body, /recordAssignedName\(cfg\.hostKeyFile, \{ hostId: cfg\.hostId, origin: cfg\.coordinatorUrl \}\)/);
+  // The name it enrolled under: its own for a pin, and for a join token the
+  // one the fleet answers with, which the token was made for (#357).
+  assert.match(body, /const enrolledAs = token && typeof res\?\.hostId === 'string' \? res\.hostId : cfg\.hostId;/);
+  assert.match(body, /recordAssignedName\(cfg\.hostKeyFile, \{ hostId: enrolledAs, origin: cfg\.coordinatorUrl \}\)/);
   // After the enrol succeeded and before afterEnrol, so a refused pin records nothing.
   assert.ok(body.indexOf('await enrol(') < body.indexOf('recordAssignedName('), 'recorded before the coordinator answered');
   assert.ok(body.indexOf('recordAssignedName(') < body.indexOf('await afterEnrol('), 'recorded after the sidecar was already told to start');
