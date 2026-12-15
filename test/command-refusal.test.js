@@ -72,6 +72,7 @@ test('what the sidecar and the buttons send is still taken', async () => {
     '/upgrade --apply', '/upgrade --held 0123456789abcdef',
     '/boxengines --engines= --providers=openrouter --spawn-engines=',
     '/egressallow --site=example.com --kind=https --scope=me --op=add',
+    '/egresslan --to=on', '/egresslan --to=off',
     '/setuptoken --login 123 key', '/connect --host', '/link github tok --host', '/verify github --host', '/unlink github --host',
     '/provision macos 60 --image xcode-27',
   ]) {

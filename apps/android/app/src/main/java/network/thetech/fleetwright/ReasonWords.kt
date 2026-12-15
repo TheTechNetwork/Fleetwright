@@ -177,6 +177,8 @@ object ReasonWords {
         "vm.claude" to "Machine Claude login",
         "vm.claude-refused" to "Machine login refused",
         "vm.control" to "Machine control",
+        "lasting.requested" to "Lasting machine requested",
+        "lasting.removed" to "Lasting machine removed",
         "vm.requested" to "Machine requested",
         "vm.standby" to "Machines kept ready",
         "vm.taken" to "Ready machine taken",

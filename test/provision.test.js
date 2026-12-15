@@ -723,16 +723,35 @@ test('the token their vault gave this box is what dispatches, and the reply says
   assert.match(r.text, /not here yet/);
   assert.equal(dispatched[0].image, undefined, 'no image chosen, none sent: the workflow runs its newest');
 
-  // The line the sidecar writes for a chosen image, as the box runs it.
+  // The line the sidecar writes for a chosen image, as the box runs it: the
+  // whole line through dispatch, which is where `--image <image>` has to
+  // survive parse(). Handed to run() already split, the image always arrived,
+  // and on a real box it never did: with minutes it was dropped and the
+  // newest image started instead, and without them it was read as the
+  // minutes and refused.
+  const { dispatch } = await import('../src/adapters/commands.js');
   const ctx = { cfg: { stateDir }, actor: 'fleet:eli@example.com', runnerRepo: 'me/runners', ticket: 'fwt_a_b', coordinator: 'https://fleet.example' };
-  const chosen = await COMMANDS.provision.run(ctx, ['macos', '90', '--image', 'xcode-27']);
+  const line = (/** @type {Record<string, unknown>} */ params) => toCommandLine({ verb: 'provision', params });
+  const chosen = await dispatch(ctx, line({ platform: 'macos', minutes: 90, image: 'xcode-27' }));
   assert.equal(chosen.ok, true, chosen.text);
   assert.equal(dispatched[1].image, 'xcode-27');
   assert.equal(dispatched[1].minutes, '90');
   assert.match(chosen.text, /macos runner on xcode-27/);
-  const mismatched = await COMMANDS.provision.run(ctx, ['linux', '--image', 'windows-2025']);
+  const noMinutes = await dispatch(ctx, line({ platform: 'linux', image: 'ubuntu-24.04' }));
+  assert.equal(noMinutes.ok, true, noMinutes.text);
+  assert.equal(dispatched[2].image, 'ubuntu-24.04');
+  assert.equal(dispatched[2].minutes, '60', 'the default, with the image not read as the minutes');
+  // Typed with `=`, as every other valued flag is, it is the same request.
+  const equals = await dispatch(ctx, '/provision macos 60 --image=macos-26');
+  assert.equal(equals.ok, true, equals.text);
+  assert.deepEqual([dispatched[3].image, dispatched[3].minutes], ['macos-26', '60']);
+  const mismatched = await dispatch(ctx, line({ platform: 'linux', image: 'windows-2025' }));
   assert.equal(mismatched.ok, false);
-  assert.equal(dispatched.length, 2, 'nothing dispatched for it');
+  assert.match(mismatched.text, /windows-2025/);
+  const unnamed = await dispatch(ctx, '/provision macos --image');
+  assert.equal(unnamed.ok, false);
+  assert.match(unnamed.text, /Name the image after --image/);
+  assert.equal(dispatched.length, 4, 'nothing dispatched for either');
 });
 
 // --- what admits the machine -----------------------------------------------

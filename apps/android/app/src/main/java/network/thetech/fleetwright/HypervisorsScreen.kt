@@ -366,6 +366,9 @@ private fun HypervisorPage(settings: Settings, row: HypervisorRow, onSetUpAgain:
     var edgesAsked by remember { mutableStateOf(false) }
     var edgesFailed by remember { mutableStateOf(false) }
     var showingEdge by remember { mutableStateOf(false) }
+    // ITS LASTING MACHINES (LastingMachine.kt), held here so the pages the
+    // section opens outlive it.
+    val lasting = remember(row.address) { LastingState() }
     LaunchedEffect(row.address, asks) {
         if (!asks) return@LaunchedEffect
         while (true) {
@@ -470,6 +473,10 @@ private fun HypervisorPage(settings: Settings, row: HypervisorRow, onSetUpAgain:
                 if (!row.ownBox) box.problem?.takeIf { it.isNotBlank() }?.let { Details(it) }
             }
         }
+        // ITS LASTING MACHINES, and the way to make one (protocol 32). Same
+        // as iOS.
+        val place = row.fleet
+        if (place != null && !row.ownBox) LastingSection(settings, place, lasting, onSetUpAgain)
         // ITS OWN MACHINE (docs/proxmox.md), a line under its heading.
         // Unsaid by an older box, so nothing is drawn. Same as iOS.
         val own = row.fleet?.holder

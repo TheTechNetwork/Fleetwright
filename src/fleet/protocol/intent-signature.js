@@ -96,11 +96,17 @@ export const MCP_UNDELEGATED_VERBS = Object.freeze(['exchange', 'update']);
  * which is what a prompt injection would ask for first, and `egresslan`
  * (protocol 33) lets every session on a box reach that box's own network.
  * A delegation is the coordinator holding a standing permission to send a
- * verb in somebody's name; none of these is one to hold. Each is taken with the asking person's own
- * signature for that one request (pinned-admins.js decidePin, sidecar.js
- * #egressAllow), and the box says so when one comes any other way.
+ * verb in somebody's name; none of these is one to hold. Each is taken
+ * with the asking person's own signature for that one request
+ * (pinned-admins.js decidePin, sidecar.js #egressAllow), and the box says so
+ * when one comes any other way.
+ *
+ * `lasting` (protocol 32) makes a machine on somebody's own hypervisor that
+ * spends its CPU, memory and disk until it is removed, or removes one with
+ * its disk: a standing permission to do either is one nobody should hold
+ * (sidecar.js #lastingSigned).
  */
-export const NEVER_DELEGATED_VERBS = Object.freeze(['pinadmin', 'egressallow', 'egresslan']);
+export const NEVER_DELEGATED_VERBS = Object.freeze(['pinadmin', 'egressallow', 'lasting', 'egresslan']);
 
 /**
  * Whether a box that enforces refuses this verb unless a person signed it.
@@ -126,7 +132,7 @@ export function takenOnlySigned(intent) {
   if (intent.verb === 'enginesignin') return true;
   // Signed only, never delegated (NEVER_DELEGATED_VERBS): a box refuses it
   // unsigned whatever its mode.
-  if (intent.verb === 'egressallow') return true;
+  if (intent.verb === 'egressallow' || intent.verb === 'lasting') return true;
   // The machine's own network (v33), on the same terms.
   if (intent.verb === 'egresslan') return true;
   return intent.verb === 'start' && (p.member !== undefined || p.tree !== undefined || p.treeDepth !== undefined || p.treeParent !== undefined);

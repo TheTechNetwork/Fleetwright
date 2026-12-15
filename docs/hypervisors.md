@@ -929,13 +929,129 @@ What the code rests on, held to it:
   disk still passes Xen Orchestra's export check for the box that made it,
   which is the box that holds its login anyway (`docs/security.md`, G14).
 
+## A lasting machine
+
+A machine made on your own Proxmox VE cluster or Xen Orchestra pool **that
+joins the fleet as an ordinary machine and stays until you remove it**, with
+nested virtualization on, so it can run microVMs. Asked for so that a phone
+can add a machine to the fleet without anybody at a console, on hardware the
+person already has. Protocol 32, the verb `lasting`.
+
+**From the phone.** Machines › Hypervisors › the cluster or pool: a section,
+*Lasting machines*, lists the ones made there, each with its state and size,
+where its network is, and whether it joined. *Make a lasting machine* is
+drawn only when a machine managing the hypervisor speaks 32, reached it on
+its last look, and has an image whose machines can nest; anywhere else one
+line says why in its place (`lastingWhy`: `outdated`, `unreachable`,
+`no_image`, `nested_off`, `nested_unknown`, `no_hvm`), with the one way
+forward where there is one: on Proxmox VE, the commands that turn nested
+virtualization on at a node, or Set it up again, which measures it again.
+The page that makes one asks for a name (lowercase letters, digits and
+dashes, up to 31, not starting `holder-`, `vm-` or `gha-`, the prefixes the
+fleet names its own machines with), the image, 2 to 8 CPUs, 4 to 32 GB of
+memory, a disk larger than the image's where the token may grow one, and a
+network; it says the machine stays until it is removed and uses the
+hypervisor's CPU, memory and disk the whole time.
+
+**Signed, for one machine.** The request is signed on the phone for the one
+machine the fleet named to make it (`lastingBy`: the hypervisor's own
+machine first, then any other that holds its token, speaks 32 and reached
+it), and is never carried by a delegation or offered to an MCP client
+(`docs/signed-intents.md`, "Signed only: a lasting machine"). Only the
+person whose hypervisor it is may ask: the box acts only with the token of
+a cluster or pool the signer owns, and a fleet admin who removes a lasting
+machine from Machines takes it out of the fleet and leaves its VM.
+
+**What the coordinator checks**, before anything is sent: the image is one
+the machine reported on that hypervisor and reported able to nest; the
+network is one it reported; the disk is no smaller than the image's, and
+larger only where the token may resize; and no machine in the fleet has, or
+had, that name. Then it mints a **join token** for that name, one hour and
+one use, marked with where the machine is being made (`madeOn`), and sends
+it with the request as a parameter the fleet adds and the phone never signs
+(`setBy: fleet`). A refusal from the box cancels the token.
+
+**What the box makes.**
+
+- **Proxmox VE**: a full clone (so the image can be built again while it
+  lives) named `fw-pve-<name>`, in the `fleetwright` pool, tagged
+  `fleetwright-lasting`, with the node's own CPU type (`cpu: host`), start at
+  boot on, the cores and memory asked for, and the disk grown when asked
+  (`VM.Config.Disk`). The join goes in `smbios1`'s serial, which the machine
+  reads at first boot. Behind the edge router when the cluster has one,
+  else behind the `fleetwright-fence` group with the cluster's firewall on,
+  else on the network chosen; with the firewall off and nothing chosen,
+  nothing is made. Its notes carry the mark with no `until`.
+- **Xen Orchestra**: `vm.create` without booting it, then nested
+  virtualization set (`nestedVirt`, or `expNestedHvm` on an older Xen
+  Orchestra) and **read back**, then start on host boot and start. In the
+  fleet's resource set where the pool has one, so the set counts it.
+  Experimental on XCP-ng: nested virtualization may not work there, and it
+  stops a machine moving live.
+- **Half made is unmade**: a clone that cannot be set up or started is
+  stopped and deleted with its disks, so no token is left on a VM nothing
+  will sweep.
+
+**How it joins.** The vendor snippet every image boots with sees
+`"lasting":1` in its join file, takes the newest build of its suite from apt
+unless the cluster said upgrades are not allowed, and asks the join script
+whether it knows how (`fleetwright-vm-join --can lasting`). An image older
+than this says so on its console (*this image's Fleetwright is too old to
+join as a lasting machine; rebuild the image*) and never joins; it does not
+power off. The join script wipes the drive the join came on where it can,
+names the machine, loads KVM if `/dev/kvm` is missing, and runs **root's own
+copy of the installer** (`/usr/local/lib/fleetwright-sidecar/current`, not
+`/opt/fleetwright/current`, which the service user can rewrite) as
+`fleetwright join --token` does: the wizard with nothing asked. That puts
+podman and the sandbox image in place, turns the sandbox on, and adds the
+service user to `kvm`. The token admits it under its name, and it appears
+under Machines for its owner to approve like any machine that joined with a
+token. No shutdown is scheduled.
+
+**On Proxmox VE the token stays in `smbios1`** where the guest can read it,
+so the box clears it on its first look after the hour the token lived.
+Spent once it is gone; presented again while the spend is remembered, it is
+refused and the host it admitted is taken out of the fleet
+(`docs/security.md`, SEC-CRED-5).
+
+**Whether it joined** is the hypervisor row's `joined` for each machine:
+`yes`, `no` (the phone says *Joining* within the hour, and *Didn't join*
+after it), or `revoked` (*Not in the fleet*: it was removed from Machines
+and its VM is still there).
+
+**Deleting it.** The same section, or the machine's own page, offers
+*Delete* where a machine can be asked: the box stops it, deletes it with
+its disks, and only then does the coordinator take the host out of the
+fleet and cancel any token left for it. Remove on the machine's page takes
+it out of the fleet and leaves its VM, and says so.
+
+**Whether it can run microVMs** is measured by every Linux machine from
+inside, not taken from the hypervisor's word: `KVM_GET_API_VERSION` and
+`KVM_CREATE_VM` on `/dev/kvm` as the service user, every ten minutes at most
+(`src/core/kvm.js`), sent as `platform.kvm` and `kvmWhy` (`no_cpu`,
+`no_module`, `no_access`, `no_vm`, `platform`). A machine's page shows
+*MicroVMs: Can run them*, *Can't run them* with why, or *Not checked yet*.
+
+**What it costs.** It never ends by itself, and a Proxmox VE pool has no
+quota, which is why only the hypervisor's owner, signed on their own phone,
+can make one. With `cpu: host` it moves live only to a node with the same
+CPU, and with nested virtualization on Xen it does not move live at all; it
+has to be shut down for maintenance on its node, and comes back at boot.
+
 ## What `provision` may express
 
 ```
 provision { platform: "vm", template: <Xen Orchestra template id>, minutes?: 5..350, network?: <Xen Orchestra network id>, group?: <Xen Orchestra network id> }
 provision { platform: "lab", template: <Xen Orchestra template id>, network: <a lab's network id>, minutes?: 5..350 }
 vmctl     { name: vm-<12 hex>, action: reboot|extend|resize|stop, minutes?: 5..350, cpus?: 1..64, memory?: 1..512 GiB }
+lasting   { op: make, name: <fleet name>, template: <image id>, cpus?: 1..16, memory?: 2..64 GiB, disk?: 16..2048 GiB, network?: <network id>, token: <set by the fleet> }
+lasting   { op: remove, name: <fleet name> }
 ```
+
+`lasting` is a verb of its own, `since: 32`, taken only signed and never
+under a delegation ("A lasting machine", above). Its `token` is the fleet's
+to add and is outside what the phone signs; the box checks the image, the
+network and the size against its own report, as for `provision`.
 
 `template` is new on an existing verb, so it is `since: 8`, `network`
 and `vmctl` are `since: 9`, and `group` is `since: 10`, and only a box
@@ -3222,9 +3338,10 @@ did, and keeps nothing it did not make.
 
 ## What this does not do
 
-- **It does not make a VM a long-lived session host.** It is a temporary
-  host with a clock, like a runner. A permanent box stays the place for work
-  that lasts days.
+- **A machine from your pool is not a long-lived session host.** It is a
+  temporary host with a clock, like a runner. The long-lived one is a
+  lasting machine ("A lasting machine"), which joins as a permanent box and
+  is made and deleted only by its hypervisor's owner, signed.
 - **It does not trust the guest.** A session is root in its VM and can do
   anything the VM's networks allow; the bound is the uplink and the resource
   set, not anything inside the guest.

@@ -4659,6 +4659,35 @@ if [ -f "$SIDECAR_ENV" ]; then
 fi
 ok "config readable by $RUN_USER, the sidecar's by $SIDECAR_USER"
 
+# --- 5c. /dev/kvm for the service user ----------------------------------------
+# WHERE THE KERNEL HAS KVM, THE SERVICE USER MAY OPEN IT (docs/deployment.md,
+# "MicroVMs"): it joins the `kvm` group, on every install and every repair, so
+# a box that can run microVMs says so (src/core/kvm.js) and a machine made to
+# run them (a lasting machine, docs/hypervisors.md) is one that can. Said here
+# either way, and never on a box without /dev/kvm, where nothing would open.
+#
+# WHO THAT GIVES IT TO: the hub and an unsandboxed session, which already run
+# as this user, and which only a box's admins may start. A sandboxed session
+# runs as a subordinate uid, which is not in the group, and cannot open it.
+# Takes effect when the services next start, which an install and a repair
+# both do.
+kvm_group() { # kvm_group [DEVICE]; DEVICE is /dev/kvm on a box
+  local dev="${1:-/dev/kvm}"
+  [ -e "$dev" ] || return 0
+  if ! getent group kvm >/dev/null 2>&1; then
+    warn "$dev is here but there is no kvm group, so $RUN_USER cannot be given it and this box cannot run microVMs"
+    return 0
+  fi
+  if id -nG "$RUN_USER" 2>/dev/null | tr ' ' '\n' | grep -qx kvm; then
+    ok "$RUN_USER can open $dev, so this box can run microVMs where KVM lets it"
+  elif usermod -aG kvm "$RUN_USER" 2>/dev/null; then
+    ok "$RUN_USER can open $dev now (added to the kvm group), so this box can run microVMs where KVM lets it"
+  else
+    warn "could not add $RUN_USER to the kvm group, so this box cannot run microVMs. On it: sudo usermod -aG kvm $RUN_USER, then restart fleetwright"
+  fi
+}
+if [ "$PLATFORM" = linux ] && [ "$(id -u)" = 0 ]; then kvm_group; fi
+
 # --- 5b. runtime dependencies ------------------------------------------------
 # package.json's `dependencies` are what a checkout host runs with, and
 # node_modules is gitignored, so a fresh checkout has no way to get them but

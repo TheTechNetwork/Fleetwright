@@ -845,6 +845,25 @@
                       "available",
                       "unavailable"
                     ]
+                  },
+                  "kvm": {
+                    "type": "string",
+                    "enum": [
+                      "available",
+                      "unavailable"
+                    ],
+                    "description": "Protocol 32: whether the machine can run microVMs, as the box measured from inside: its hub opened /dev/kvm as its own user and KVM made a virtual machine. Absent is cannot tell."
+                  },
+                  "kvmWhy": {
+                    "type": "string",
+                    "enum": [
+                      "platform",
+                      "no_cpu",
+                      "no_module",
+                      "no_access",
+                      "no_vm"
+                    ],
+                    "description": "Beside `kvm: unavailable`, why: `platform` (a Mac), `no_cpu` (the processor shows no virtualization, which is what a hypervisor that does not pass it through looks like), `no_module` (no /dev/kvm), `no_access` (the service user cannot open it), `no_vm` (KVM refused to make a virtual machine)."
                   }
                 },
                 "additionalProperties": false
@@ -1738,6 +1757,43 @@
                           "own": {
                             "type": "boolean",
                             "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
+                          },
+                          "nested": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "yes",
+                              "no",
+                              null
+                            ],
+                            "description": "Protocol 32: whether machines made from it can have nested virtualization, as the box measured it. Only `yes` makes a lasting machine."
+                          },
+                          "nestedWhy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "node_off",
+                              "not_checked",
+                              "no_hvm",
+                              null
+                            ]
+                          },
+                          "nestedNode": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "disk": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "Protocol 32: its disk, in GiB, the smallest a lasting machine made from it may have."
                           }
                         }
                       }
@@ -2256,6 +2312,55 @@
                           "own": {
                             "type": "boolean",
                             "description": "true for a `sandbox` place that is a box of your own: a container that box runs, with no key and nobody else\u2019s cloud. It has no network, lab, restart, resize or console of its own; those need a hypervisor. False on a hypervisor. A `sandbox` place that is not this is never listed. Absent from an older coordinator, which means false."
+                          },
+                          "lasting": {
+                            "type": [
+                              "array",
+                              "null"
+                            ],
+                            "description": "Protocol 32: the lasting machines on it, as a box that speaks 32 saw them, each with its name, state, size (memory and disk in bytes), network and whether it has joined (`joined`: yes, no, or revoked when it was taken out of the fleet another way). Null when no box that speaks 32 said, which draws no section; an empty list is none.",
+                            "items": {
+                              "type": "object",
+                              "additionalProperties": true
+                            }
+                          },
+                          "lastingBy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "Protocol 32: the box a phone signs a `lasting` request for: one that speaks 32 and reached the hypervisor on its last look, its own machine first. Null when none can be asked."
+                          },
+                          "lastingWhy": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "enum": [
+                              "outdated",
+                              "unreachable",
+                              "nested_off",
+                              "nested_unknown",
+                              "no_hvm",
+                              "no_image",
+                              null
+                            ],
+                            "description": "Protocol 32: why no lasting machine can be made here, or null when one can. A phone offers Make a lasting machine only when this is null and `lastingBy` is set."
+                          },
+                          "nested": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "description": "Protocol 32: whether the image a machine would be made from can have nested virtualization (`state` yes, no or null), why not, and on which node, as the box measured it.",
+                            "additionalProperties": true
+                          },
+                          "diskResize": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "Protocol 32: whether its token may make a disk larger than the image\u2019s. Null is not said."
                           }
                         }
                       }
@@ -3203,6 +3308,7 @@
                       "forgetperson",
                       "forgetfleet",
                       "egressallow",
+                      "lasting",
                       "egresslan",
                       "health",
                       "labels",
