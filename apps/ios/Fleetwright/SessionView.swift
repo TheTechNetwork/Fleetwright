@@ -57,6 +57,11 @@ struct SessionView: View {
     /// of the session's internet line (EgressWords.sessionLine). Nil where
     /// the machine has not said, and then no line is drawn.
     var machineEgress: String? = nil
+    /// The sites the session's machine says its sessions reached (protocol
+    /// 30, EgressSites), as the list last read it: this session's line
+    /// counts its own. Nil where the machine has not said, and then no
+    /// line is drawn.
+    var machineSeen: Fleet.HostHealth.EgressSeen? = nil
     /// Called when this page changes something the list should know about.
     var onChange: () async -> Void = {}
 
@@ -237,6 +242,21 @@ struct SessionView: View {
                     .foregroundStyle(Design.Palette.inkDim)
                     .fixedSize(horizontal: false, vertical: true)
                     .animation(Design.Motion.change, value: internet)
+            }
+            // THE SITES IT ASKED FOR, and how many a limit refused or would,
+            // opening the machine's list for this session alone. Only where
+            // the machine records and this person's entry is there to count
+            // from (EgressSites.sessionLine); never zero for not known (C-5).
+            if let sites = EgressSites.sessionLine(mode: machineEgress, seen: machineSeen, session: session.name), let machine = session.hostId {
+                NavigationLink {
+                    SitesView(machine: machine, mode: machineEgress, seen: machineSeen, session: session.name)
+                } label: {
+                    Text(sites)
+                        .fleetType(.micro)
+                        .foregroundStyle(Design.Palette.inkDim)
+                        .frame(minHeight: 44, alignment: .leading)
+                }
+                .animation(Design.Motion.change, value: sites)
             }
             // THE TASK THIS SESSION IS WORK ON, and the way to it: the brief
             // it was given, whose it is, and what came back (docs/tasks.md).

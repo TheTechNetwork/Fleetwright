@@ -590,7 +590,8 @@ struct HostView: View {
     /// it cannot be heard from.
     @ViewBuilder private var egressSection: some View {
         if let health {
-            MachineEgressSection(egress: health.egress, why: health.egressWhy)
+            MachineEgressSection(egress: health.egress, why: health.egressWhy,
+                                 machine: hostId, seen: health.egressSeen, administers: mayAdminister)
         }
     }
 

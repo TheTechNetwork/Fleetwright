@@ -4418,6 +4418,132 @@ struct Fleet {
         var egressSource: String? = nil
         var egressWhy: String? = nil
 
+        /// Which sites this machine's sessions asked its proxy for
+        /// (protocol 30, docs/egress.md, EgressSites.swift), as this person
+        /// may see them: their own sessions', or everybody's for whoever
+        /// administers the machine.
+        ///
+        /// NIL IS UNKNOWN, NEVER "NONE REACHED" (C-5): a machine older than
+        /// 30, or one that has not said. Decoded leniently: an entry this
+        /// phone cannot read is dropped and a word it does not know is kept
+        /// as said, which EgressSites reads as Unknown, so one odd site
+        /// never blanks the machine's page. A `var` with a default for the
+        /// reason `permissions` is one, and carried by every rebuild below.
+        var egressSeen: EgressSeen? = nil
+
+        struct EgressSeen: Codable, Hashable {
+            /// Whether the machine's proxies record what they are asked
+            /// for. False from a machine that could not build the proxy that
+            /// records; nil where it did not say.
+            var recording: Bool? = nil
+            /// When the machine last read its proxies, in ms.
+            var readAt: Double? = nil
+            var people: [Person] = []
+
+            struct Person: Codable, Hashable, Identifiable {
+                /// `person.<tag>`, or `box` for sessions started on the
+                /// machine itself.
+                var owner: String? = nil
+                /// For whoever administers the machine: the address the
+                /// fleet has for `owner`.
+                var who: String? = nil
+                /// Whether this is the asker's own.
+                var you: Bool? = nil
+                var since: Double? = nil
+                /// Sites reached and not kept, because the record was full.
+                var overflow: Int? = nil
+                /// Sites kept on the machine and not sent.
+                var more: Int? = nil
+                var sites: [Site] = []
+
+                var id: String { owner ?? "" }
+
+                private enum CodingKeys: String, CodingKey { case owner, who, you, since, overflow, more, sites }
+
+                init(owner: String? = nil, who: String? = nil, you: Bool? = nil, since: Double? = nil, overflow: Int? = nil, more: Int? = nil, sites: [Site] = []) {
+                    self.owner = owner; self.who = who; self.you = you; self.since = since
+                    self.overflow = overflow; self.more = more; self.sites = sites
+                }
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    owner = try? c.decodeIfPresent(String.self, forKey: .owner)
+                    who = try? c.decodeIfPresent(String.self, forKey: .who)
+                    you = try? c.decodeIfPresent(Bool.self, forKey: .you)
+                    since = try? c.decodeIfPresent(Double.self, forKey: .since)
+                    overflow = try? c.decodeIfPresent(Int.self, forKey: .overflow)
+                    more = try? c.decodeIfPresent(Int.self, forKey: .more)
+                    sites = ((try? c.decodeIfPresent([Lenient<Site>].self, forKey: .sites)) ?? []).compactMap(\.value)
+                }
+            }
+
+            struct Site: Codable, Hashable, Identifiable {
+                let host: String
+                let port: Int
+                /// `connect` or `http`.
+                let kind: String
+                var first: Double? = nil
+                var last: Double? = nil
+                /// How many times it was let through.
+                var n: Int? = nil
+                var refused: Int? = nil
+                var lastRefused: Double? = nil
+                /// SEEN_WHY, SEEN_WOULD and ALLOWED_BY words, kept as said.
+                var why: String? = nil
+                var would: String? = nil
+                var allowedBy: String? = nil
+                var sessions: [String] = []
+
+                var id: String { "\(host)|\(port)|\(kind)" }
+
+                private enum CodingKeys: String, CodingKey { case host, port, kind, first, last, n, refused, lastRefused, why, would, allowedBy, sessions }
+
+                init(host: String, port: Int, kind: String, first: Double? = nil, last: Double? = nil, n: Int? = nil, refused: Int? = nil, lastRefused: Double? = nil, why: String? = nil, would: String? = nil, allowedBy: String? = nil, sessions: [String] = []) {
+                    self.host = host; self.port = port; self.kind = kind; self.first = first; self.last = last
+                    self.n = n; self.refused = refused; self.lastRefused = lastRefused
+                    self.why = why; self.would = would; self.allowedBy = allowedBy; self.sessions = sessions
+                }
+
+                /// The site, port and kind or nothing: without them no other
+                /// field means anything, so Lenient drops the entry.
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    host = try c.decode(String.self, forKey: .host)
+                    port = try c.decode(Int.self, forKey: .port)
+                    kind = try c.decode(String.self, forKey: .kind)
+                    first = try? c.decodeIfPresent(Double.self, forKey: .first)
+                    last = try? c.decodeIfPresent(Double.self, forKey: .last)
+                    n = try? c.decodeIfPresent(Int.self, forKey: .n)
+                    refused = try? c.decodeIfPresent(Int.self, forKey: .refused)
+                    lastRefused = try? c.decodeIfPresent(Double.self, forKey: .lastRefused)
+                    why = try? c.decodeIfPresent(String.self, forKey: .why)
+                    would = try? c.decodeIfPresent(String.self, forKey: .would)
+                    allowedBy = try? c.decodeIfPresent(String.self, forKey: .allowedBy)
+                    sessions = (try? c.decodeIfPresent([String].self, forKey: .sessions)) ?? []
+                }
+            }
+
+            private enum CodingKeys: String, CodingKey { case recording, readAt, people }
+
+            init(recording: Bool? = nil, readAt: Double? = nil, people: [Person] = []) {
+                self.recording = recording; self.readAt = readAt; self.people = people
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                recording = try? c.decodeIfPresent(Bool.self, forKey: .recording)
+                readAt = try? c.decodeIfPresent(Double.self, forKey: .readAt)
+                people = ((try? c.decodeIfPresent([Lenient<Person>].self, forKey: .people)) ?? []).compactMap(\.value)
+            }
+
+            /// One element of a list, or nil where it cannot be read, so the
+            /// rest of the list still is.
+            private struct Lenient<T: Decodable>: Decodable {
+                let value: T?
+                init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+            }
+        }
+
         struct Platform: Codable, Hashable {
             /// `linux` or `darwin`.
             let os: String?
@@ -4669,7 +4795,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen,
             )
         }
 
@@ -4683,7 +4809,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen,
             )
         }
 
@@ -4701,7 +4827,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen,
             )
         }
 
@@ -4721,7 +4847,7 @@ struct Fleet {
                 enginesImage: enginesImage, enginesOff: enginesOff, apiProvidersOff: apiProvidersOff,
                 `protocol`: `protocol`, engineSignins: engineSignins, platform: platform,
                 startsSessions: startsSessions, spawnEngines: spawnEngines,
-                egress: egress, egressSource: egressSource, egressWhy: egressWhy,
+                egress: egress, egressSource: egressSource, egressWhy: egressWhy, egressSeen: egressSeen,
             )
         }
     }
