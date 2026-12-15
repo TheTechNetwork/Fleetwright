@@ -166,9 +166,12 @@ export async function enrolVmOnce({ file, origin, hostKeyFile, publicJwk, fetchI
 
 /**
  * A permanent box spending its join token. NO ANSWER THROWS AND KEEPS THE
- * FILE, so the token is tried again (keepEnrolling); ANY ANSWER REMOVES IT,
- * taken or refused, because the coordinator either spent the token or never
- * will, and a refusal tried on every restart would only fill the journal.
+ * FILE, so the token is tried again (keepEnrolling), and an answer that is
+ * not the fleet's own is none; THE FLEET'S ANSWER REMOVES IT, taken or
+ * refused, because the coordinator either spent the token or never will,
+ * and a refusal tried on every restart would only fill the journal. A full
+ * fleet (507, `hosts_full` or `person_full`) is the fleet's answer too: the
+ * token is no longer waiting there.
  * The name the coordinator answers with is recorded beside the key.
  *
  * The name the file holds goes with the token, so a token made for another
@@ -186,8 +189,19 @@ async function joinWithToken({ file, origin, hostKeyFile, publicJwk, fetchImpl, 
     body: JSON.stringify({ token: join.token, publicJwk, ...(named ? { hostId: named } : {}) }),
   });
   const body = /** @type {any} */ (await res.json().catch(() => null));
+  // THE FLEET'S OWN ANSWER, or none. A 502 to 524 page from Cloudflare, a
+  // captive portal or a proxy's error never reached the coordinator, so the
+  // token is unspent, and deleting it would leave a machine at first boot
+  // with nothing to join with and nobody there. Only JSON with a boolean
+  // `ok` is the fleet answering, a refusal or a full fleet included, and
+  // spends it. Anything else throws as no network does, and is asked again.
+  // So is `in_progress`: the fleet is still writing this machine's own
+  // first spend, and says to ask again.
+  if (typeof body?.ok !== 'boolean' || body?.error?.code === 'in_progress') {
+    throw new Error(`the fleet did not answer this machine's join token (${res.status})`);
+  }
   rmSync(file, { force: true });
-  if (!res.ok || !body?.ok || typeof body.hostId !== 'string') {
+  if (!res.ok || !body.ok || typeof body.hostId !== 'string') {
     throw new Error(body?.text || `the coordinator refused this machine's join token (${res.status})`);
   }
   recordAssignedName(hostKeyFile, { hostId: body.hostId, origin });

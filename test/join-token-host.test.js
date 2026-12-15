@@ -180,12 +180,16 @@ async function install(t, { status, token = TOKEN, name = 'build-3' }) {
   const fleet = await coordinator(t, status);
   const env = path.join(dir, 'sidecar.env');
   writeFileSync(env, `FLEETWRIGHT_HOST_KEY=${dir}/state/host-key.json\nFLEETWRIGHT_JOIN_FILE=\n`);
+  // EVERY PATH AND ADDRESS THROUGH THE ENVIRONMENT, read quoted: JSON quoting
+  // is not shell quoting, and a checkout under a path with a \` or a $ in it
+  // would run as a command (CodeQL, "shell command built from environment
+  // values"). The script's own text is literals and install.sh's region.
   const script = `
 set -euo pipefail
-NODE_BIN=${JSON.stringify(process.execPath)}
-SIDECAR_ENV=${JSON.stringify(env)}
+NODE_BIN="$T_NODE"
+SIDECAR_ENV="$T_ENV"
 SIDECAR_USER=nobody
-ENROL_URL=${JSON.stringify(fleet.url)}
+ENROL_URL="$T_URL"
 ENROLLED=0
 ok()   { printf ' ok   %s\\n' "$*"; }
 warn() { printf ' warn %s\\n' "$*"; }
@@ -198,13 +202,24 @@ sidecar_cli() {
   FLEETWRIGHT_COORDINATOR_URL="$ENROL_URL" \\
   FLEETWRIGHT_HOST_KEY="$(get_env "$SIDECAR_ENV" FLEETWRIGHT_HOST_KEY)" \\
   FLEETWRIGHT_JOIN_FILE="$(get_env "$SIDECAR_ENV" FLEETWRIGHT_JOIN_FILE)" \\
-    "$NODE_BIN" ${JSON.stringify(path.join(ROOT, 'bin/fleetwright-sidecar'))} "$@" </dev/null
+    "$NODE_BIN" "$T_SIDECAR" "$@" </dev/null
 }
 ${region()}
 join_with_token
 echo "ENROLLED=$ENROLLED"
 `;
-  const child = spawn('bash', ['-c', script], { env: { PATH: process.env.PATH, HOME: dir, FLEETWRIGHT_JOIN_TOKEN: token, FLEETWRIGHT_HOST_ID: name } });
+  const child = spawn('bash', ['-c', script], {
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      FLEETWRIGHT_JOIN_TOKEN: token,
+      FLEETWRIGHT_HOST_ID: name,
+      T_NODE: process.execPath,
+      T_ENV: env,
+      T_URL: fleet.url,
+      T_SIDECAR: path.join(ROOT, 'bin/fleetwright-sidecar'),
+    },
+  });
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { out += d; });
@@ -247,4 +262,37 @@ test('a refused or malformed token is said without being repeated', async (t) =>
   assert.equal(malformed.seen.length, 0, 'a malformed token was sent');
   assert.equal(existsSync(malformed.file), false);
   assert.equal(malformed.out.includes(typo.slice(4, 30)), false, malformed.out);
+});
+
+test('an answer that is not the fleet’s keeps the token: a 502 page is no answer, and a later 200 spends it', async (t) => {
+  // Cloudflare's 502 to 524 pages, a captive portal, a proxy's error: the
+  // request never reached the coordinator, so the token was never spent, and
+  // deleting it left a first-boot machine with nothing to join with and
+  // nobody there. Only the fleet's own answer, JSON with a boolean `ok`,
+  // spends it.
+  const { file, hostKeyFile } = joinFile(t, { v: 1, coordinator: 'https://fleet.test', token: TOKEN, hostId: 'build-3' });
+  const { publicJwk } = await generateKeyPair();
+  const replies = [
+    new Response('<html><body><h1>502 Bad Gateway</h1>cloudflare</body></html>', { status: 502, headers: { 'content-type': 'text/html' } }),
+    new Response('{"message":"upstream timed out"}', { status: 504 }),
+    new Response(JSON.stringify({ ok: true, hostId: 'build-3' }), { status: 200 }),
+  ];
+  await assert.rejects(enrolVmOnce({ file, origin: 'https://fleet.test', hostKeyFile, publicJwk, fetchImpl: /** @type {any} */ (async () => replies[0]) }));
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).token, TOKEN, 'a 502 page deleted the token');
+  let asked = 0;
+  const name = await keepEnrolling({
+    file, origin: 'https://fleet.test', hostKeyFile, publicJwk, sleep: async () => {},
+    fetchImpl: /** @type {any} */ (async () => replies[1 + Math.min(asked++, 1)]),
+  });
+  assert.equal(name, 'build-3');
+  assert.equal(asked, 2, 'a body without the fleet’s `ok` was taken as an answer');
+  assert.equal(existsSync(file), false, 'the spent token was left on disk');
+});
+
+test('the fleet’s own refusal is an answer: a 403 bad_token removes the token', async (t) => {
+  const { file, hostKeyFile } = joinFile(t, { v: 1, coordinator: 'https://fleet.test', token: TOKEN, hostId: 'build-3' });
+  const { publicJwk } = await generateKeyPair();
+  const refuse = /** @type {any} */ (async () => new Response(JSON.stringify({ ok: false, error: { code: 'bad_token' }, text: 'That join token is not one this fleet made.' }), { status: 403 }));
+  await assert.rejects(enrolVmOnce({ file, origin: 'https://fleet.test', hostKeyFile, publicJwk, fetchImpl: refuse }), /not one this fleet made/);
+  assert.equal(existsSync(file), false);
 });
