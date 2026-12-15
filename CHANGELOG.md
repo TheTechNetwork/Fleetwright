@@ -83,6 +83,9 @@ when that version is cut.
   at their next launch, at the same address, so their running sessions'
   open connections drop once. A machine that cannot build the new proxy
   image refuses launches behind the allowlist until it can.
+- **Invitations now come from invites@fltwrt.com.** They came from
+  invites@fleet.thetech.network. A mail filter or contact that matched the
+  old sender needs the new one; an invitation already sent still works.
 
 ## 0.4.17 — 2026-12-14
 
