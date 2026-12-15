@@ -219,7 +219,7 @@ wait, and the job's annotations say which:
 | annotation | whose | what to do |
 |---|---|---|
 | *Canceling since a higher priority waiting request for … exists* | ours: the workflow's `concurrency` group dropped a pull request's run for the newer push to the same branch | nothing; the newer run is the one that answers |
-| *The job was not acquired by Runner of type hosted even after multiple attempts*, beside the notice *Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times* | GitHub's: it ran out of Macs and gave up, 15 to 41 minutes in. `timeout-minutes` is not it; that counts from when a runner takes the job | re-run the failed jobs. On `main`, `ios.yml`'s, `mac-host.yml`'s and `codeql.yml`'s `changes` compare with the last commit that *passed*, so the next push runs what this one did not |
+| *The job was not acquired by Runner of type hosted even after multiple attempts*, beside the notice *Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times* | GitHub's: it ran out of Macs and gave up, 15 to 41 minutes in. `timeout-minutes` is not it; that counts from when a runner takes the job | `macos-rerun.yml` re-runs the failed jobs once, below; past that, re-run them by hand. On `main`, `ios.yml`'s, `mac-host.yml`'s and `codeql.yml`'s `changes` compare with the last commit that *passed*, so the next push runs what this one did not |
 
 On 2026-12-14 both happened at scale. Of 248 macOS jobs asked for, 44 were
 not acquired, every one between 13:00 and 22:00 UTC, on `main` as often as
@@ -234,6 +234,55 @@ analyse it regardless, and a Swift change is still analysed on `main` before
 the run that contains it can pass; `codeql.yml`'s comment on `changes` says
 why that leaves the alert baseline whole. `test/codeql-changes.test.js` runs
 that step as written against a throwaway repository.
+
+### One automatic re-run, and only one
+
+`macos-rerun.yml` runs when a run of `macOS host`, `iOS` or `CodeQL`
+completes, and calls `rerun-failed-jobs` on it once, when all of these hold
+(`scripts/macos-rerun.mjs` is the decision, and its header the reasons):
+
+- it is the run's **first attempt**. A re-run that also found no Mac is
+  attempt 2 and is left for a person, so this never loops and never spends
+  more than one extra try on a day like 2026-12-14;
+- at least one job ended **`cancelled` without ever getting a runner**: no
+  runner id, no runner name, no step started. That is the job the table's
+  second row describes;
+- **every other job that did not pass is one of those too**. The endpoint
+  re-runs every failed job in the run, so a job that started and failed,
+  timed out, or was cancelled while running would go with them, and whether
+  that one deserves another go is a person's call;
+- the run is **still the latest for its head**: its commit is still the tip
+  of its branch, or of the open pull request that branch heads, and no newer
+  run of the same workflow exists on the branch.
+
+The last is there because of a trap this section's table already contains.
+Every macOS workflow puts a pull request's runs in one `concurrency` group
+with `cancel-in-progress`, so a re-run of an older commit's run joins the
+group and cancels the newer commit's run, which is the one that answers. On
+2026-12-14 a hand re-run did exactly that to #2046. A job dropped for the
+newer push (the table's first row) also has no runner and no steps, so the
+commit and the run list are what tell it apart from one GitHub gave up on,
+and both are asked: a push moves the tip before its run exists, and a second
+run of one commit adds a run without moving the tip. A read GitHub does not
+answer is no re-run, and the job goes red so it is looked at.
+
+Every completed run gets one line in that job's log saying why it was or was
+not re-run. `ephemeral-mac.yml` is left out: it is a host somebody asked for
+by hand, and a re-run half an hour later would start a paid Mac nobody is
+waiting for. `test/macos-rerun.test.js` runs the decision against a stand-in
+GitHub API, #2046's case among them, and fails when a workflow with a macOS
+job is not in the list.
+
+### Renovate rebases only on a conflict
+
+`renovate.json` has `"rebaseWhen": "conflicted"`. It was
+`behind-base-branch`, so every merge to `main` rebased every open update
+pull request and ran its CI again: with ten update PRs open, one merge
+rebuilt all ten, and every one of them that touches the host or the iOS app
+asked the same five Macs for its macOS jobs again. A pull request that is only behind `main` is
+still tested against it, as `main` was when its run started; the cost is
+that its green can be a few merges old when it lands, and `main`'s own run
+after the merge is what catches two changes that only break together.
 
 ## The Worker's deploy filter
 
