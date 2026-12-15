@@ -89,6 +89,10 @@ export class SessionManager {
     // on a person; index.js pushes its archive then. Null is nobody told.
     /** @type {((name: string) => void)|null} */
     this.onPause = null;
+    // Told when a session is forgotten or deleted, so the record of the sites
+    // it reached drops its name (http.js, egress-seen.js). Null is nobody.
+    /** @type {((name: string) => void)|null} */
+    this.onForgotten = null;
     this.registry = registry;
     // Serves the per-session hook sockets a sandboxed session reports through.
     // Optional: an unsandboxed deployment does not need one, and the fleet
@@ -648,6 +652,25 @@ export class SessionManager {
   }
 
   /**
+   * After a person's proxy was replaced by one in the other mode: their
+   * running sessions' records say the mode they reach the internet in now.
+   * @param {string|null} owner
+   */
+  #proxyModeChanged(owner) {
+    // A PROXY STARTED AGAIN IN THE OTHER MODE CARRIES THIS PERSON'S RUNNING
+    // SESSIONS TOO: they keep their network and the proxy's address, and
+    // what they reach is what the new proxy does. So their records say so,
+    // the one case where a session's `egress` is not what it was launched
+    // with (docs/egress.md, "What a session records"). Only sessions that
+    // went through the proxy; one started open has no route to it.
+    const now = egressFact(this.cfg);
+    for (const rec of this.registry.list()) {
+      if (rec.status !== 'running' || ownerTag(rec.createdBy ?? null) !== ownerTag(owner)) continue;
+      if ((rec.egress === 'allowlist' || rec.egress === 'observe') && rec.egress !== now) this.registry.upsert(rec.name, { egress: now });
+    }
+  }
+
+  /**
    * Why a session's engine is not run on this box now, as a sentence, or
    * null when it is (or the session is Claude Code's). The one check a
    * launch, a resume, a hand-on and a restore at boot all make, so none of
@@ -769,6 +792,7 @@ export class SessionManager {
         this.registry.upsert(name, { status: 'error', detail: way.message ?? 'egress setup failed', cwd, ...creator });
         return { ok: false, message: `Could not prepare the egress proxy for "${name}": ${way.message}` };
       }
+      if (way.modeChanged) this.#proxyModeChanged(owner);
       egress = way;
       const volumes = await ensureSandboxVolumes(this.cfg, name, actor, {
         account: known?.account ?? null,
@@ -1295,6 +1319,7 @@ export class SessionManager {
       }
       const binned = this.registry.bin_(name);
       if (!binned) return { ok: false, message: `No session named "${name}".` };
+      this.onForgotten?.(name);
       const days = Math.round(this.cfg.binTtlMs / 86_400_000);
       return {
         ok: true,
@@ -1403,6 +1428,7 @@ export class SessionManager {
 
     this.firstMessages.delete(name);
     const had = this.registry.remove(name) || this.registry.dropBinned(name);
+    if (had) this.onForgotten?.(name);
     return had
       ? { ok: true, message: `Deleted "${name}" for good. Its conversation cannot be resumed.${volumes}` }
       : { ok: false, message: `No session named "${name}".${volumes}` };
@@ -1815,6 +1841,7 @@ export class SessionManager {
           continue;
         }
         const way = this.cfg.sandbox ? await ensureEgress(this.cfg, rec.createdBy ?? null, { hosts: () => this.#engineHosts(rec.createdBy ?? null, theirs) }) : null;
+        if (way?.modeChanged) this.#proxyModeChanged(rec.createdBy ?? null);
         if (way && !way.ok) {
           this.registry.upsert(rec.name, { status: 'error', resumeOnBoot: false, detail: `restore failed: ${way.message}` });
           skipped.push({ name: rec.name, why: way.message ?? 'egress setup failed' });

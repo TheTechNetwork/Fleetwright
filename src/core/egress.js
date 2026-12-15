@@ -139,9 +139,33 @@
 // (docs/egress.md); security.md SEC-INJECT-2 stays marked until they have
 // been. For the per-person lists, one person's Codex session reaching
 // chatgpt.com while the other's proxy refuses it is seen there too.
+//
+// OBSERVE IS THE SAME PROXY, WATCHING (round 3, docs/egress.md). Under
+// `FLEETWRIGHT_SANDBOX_EGRESS=observe` every session goes through its
+// person's proxy exactly as under the allowlist (proxied), on the same
+// network with the same lists, and the proxy is told AGENT_EGRESS_MODE=observe:
+// it refuses nothing for a list and writes down what a list would have
+// refused. The addresses it never connects to stay refused, so a watched
+// session reaches less than an open one. Switching a machine from observe to
+// allowlist applies the same lists unchanged. The proxy writes down what both
+// modes are asked for, and egress-seen.js reads it.
+//
+// THE LISTS ARE A DIRECTORY, AND A CHANGE IS A RELOAD (round 3). Each
+// person's two lists live in `egress/<tag>/lists/`, written to a new file and
+// renamed over the old, and the directory, not each file, is mounted into
+// the proxy: a file mount keeps pointing at the inode it was made with, so a
+// renamed list would never reach it. A changed list is no longer a new proxy.
+// The hub sends the running proxy SIGHUP, and it reads both lists again and
+// says so with the lists' digest; tunnels that are still allowed keep going,
+// where before every one of the person's tunnels dropped (Remote Control's
+// among them) whenever an engine's sites were added. A proxy from before,
+// which has no handler and as PID 1 ignores the signal, says nothing, and is
+// replaced as it was before. The container's label is a digest of what only
+// a new container can change: the egress subnets, the mode and the lists'
+// layout.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { log } from '../log.js';
 import { ownerTag } from './accounts.js';
@@ -169,9 +193,19 @@ export const DEFAULT_SUBNET = '10.89.201.0/24';
 const SUBNET_TRIES = 64;
 /** The ranges every person's subnet is kept inside, and whose clients the proxy answers. */
 const PRIVATE_RANGES = [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16]];
-/** The label the proxy container carries, naming the config it was started
- * with — so a changed allowlist is a restart and an unchanged one is not. */
+/** The label the proxy container carries, naming what only a new container
+ * can change: the egress subnets, the mode and the lists' layout (round 3).
+ * The lists themselves are reloaded in place (ensureEgressNow). */
 export const CONFIG_LABEL = 'agent-egress-config';
+/** The label naming the mode a proxy was started in, so a change of mode is
+ * known as one (ensureEgressNow `modeChanged`). */
+export const MODE_LABEL = 'agent-egress-mode';
+/** Where a person's lists are mounted from, under egress/<tag>/, and where the
+ * proxy reads them (sandbox/egress/proxy.mjs LISTS). Round 3's layout: a
+ * directory, so a list renamed into it reaches a running proxy. */
+export const LISTS_DIR = 'lists';
+/** The layout, in the label, so a proxy from before the directory is replaced once. */
+const LISTS_LAYOUT = 2;
 
 /** Hosts the CLI cannot work without. Never configurable away. */
 export const REQUIRED_HOSTS = Object.freeze([
@@ -225,6 +259,25 @@ function parseSubnet(subnet) {
  */
 export function proxyAddress(subnet) {
   return intToIp(parseSubnet(subnet).start + 2);
+}
+
+/**
+ * THE PROXY'S HARDWARE ADDRESS ON A PERSON'S NETWORK, the same every time it
+ * is started there: `02:46:` and the four bytes of its address, a locally
+ * administered unicast address (the second bit of the first byte set, the
+ * first clear), as Docker once derived one from an IP for the same reason.
+ * A running session keeps the proxy's MAC in its neighbour table, and
+ * nothing tells it when the proxy is replaced (a change of mode, a new
+ * image, a proxy that did not answer a reload). With podman's random MAC
+ * the new proxy answered on the same address and the session went on
+ * sending to the old one, which no longer exists, until its entry aged out:
+ * measured on podman 4.9.3, every connection from a running container timed
+ * out for 40 s after a replacement, and a container started afterwards was
+ * fine. On the same MAC the replacement is invisible to it.
+ * @param {string} ip  an IPv4 address
+ */
+export function proxyMac(ip) {
+  return ['02', '46', ...ip.split('.').map((o) => Number(o).toString(16).padStart(2, '0'))].join(':');
 }
 
 /**
@@ -341,6 +394,18 @@ export function egressSpan(cfg) {
 }
 
 /**
+ * Whether this box's sessions go through their person's proxy: under the
+ * allowlist, and under observe, which is the same proxy watching (header).
+ * Everything that puts a session on its person's network and proxy asks
+ * this, never `=== 'allowlist'`, so the two modes cannot drift apart.
+ *
+ * @param {{ sandboxEgress?: string }} cfg
+ */
+export function proxied(cfg) {
+  return cfg.sandboxEgress === 'allowlist' || cfg.sandboxEgress === 'observe';
+}
+
+/**
  * What this box says its sessions start with on the internet, in the words
  * of protocol/egress.js: the mode config.js resolveEgress applied, or `none`
  * where there is no container to limit, which is the sandbox off or a Mac
@@ -350,11 +415,11 @@ export function egressSpan(cfg) {
  *
  * @param {{ sandbox?: boolean, sandboxEgress?: string }} cfg
  * @param {'linux'|'darwin'} [os]
- * @returns {'allowlist'|'open'|'none'}
+ * @returns {'allowlist'|'observe'|'open'|'none'}
  */
 export function egressFact(cfg, os = hostOs()) {
   if (os === 'darwin' || cfg.sandbox !== true) return 'none';
-  return cfg.sandboxEgress === 'allowlist' ? 'allowlist' : 'open';
+  return cfg.sandboxEgress === 'allowlist' || cfg.sandboxEgress === 'observe' ? cfg.sandboxEgress : 'open';
 }
 
 /**
@@ -374,8 +439,8 @@ export function egressFact(cfg, os = hostOs()) {
  * @returns {string[]}  `podman run` arguments, empty when egress is open
  */
 export function egressArgs(cfg, route = null) {
-  if (cfg.sandboxEgress !== 'allowlist') return [];
-  if (!route?.network || !route.proxy) throw new Error('an allowlisted session needs the route ensureEgress gave its owner');
+  if (!proxied(cfg)) return [];
+  if (!route?.network || !route.proxy) throw new Error('a session behind the proxy needs the route ensureEgress gave its owner');
   const proxy = `http://${route.proxy}`;
   return [
     '--network', route.network,
@@ -430,10 +495,13 @@ export function sessionReachArgs(cfg, route = null) {
  * @param {string|null} [owner]  whose session this is: an actor or an email
  * @param {{ hosts?: readonly string[]|(() => readonly string[]), keep?: boolean }} [also]
  *   `hosts` may be a function, called when this person's turn comes (ensureEgressNow)
- * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[] }>}
+ * @returns {Promise<EgressRoute & { ok: boolean, message?: string, hosts?: string[], modeChanged?: boolean }>}
+ *   `modeChanged` when this replaced a proxy started in the other mode, whose
+ *   person's running sessions now go through this one (sessions.js says so on
+ *   their records)
  */
 export async function ensureEgress(cfg, owner = null, also = {}) {
-  if (cfg.sandboxEgress !== 'allowlist') return { ok: true };
+  if (!proxied(cfg)) return { ok: true };
   // ONE AT A TIME FOR ONE PERSON. Two first starts of theirs at once both
   // found no proxy and both ran `podman run --name` for it, and the second
   // was refused for a name in use; two with different lists would replace
@@ -475,13 +543,13 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   }
   const tag = ownerTag(owner);
   const dir = path.join(cfg.stateDir, 'egress', tag);
-  const allow = path.join(dir, 'allow.list');
-  const plain = path.join(dir, 'http.list');
-  const kept = keep ? hostsIn(allow) : [];
+  const listsDir = path.join(dir, LISTS_DIR);
+  const kept = keep ? hostsIn(dir) : [];
   const { hosts, refused } = allowlistFor(cfg, [...more, ...kept]);
   for (const r of refused) log.warn(`egress: ignoring "${r}" in FLEETWRIGHT_SANDBOX_EGRESS_ALLOW — not a hostname`);
   const http = plainHttpFor(cfg);
   for (const r of http.refused) log.warn(`egress: ignoring "${r}" in FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP — not a hostname`);
+  const mode = /** @type {'allowlist'|'observe'} */ (cfg.sandboxEgress);
 
   // This person's network, once.
   const own = ensureOwnerNetwork(cfg, egressNetworkFor(owner));
@@ -490,24 +558,27 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   const route = { network: leg.network, proxy: `${leg.ip}:${PROXY_PORT}` };
   const container = proxyContainerFor(owner);
 
-  // Their lists on disk, and a hash of both and of the addresses the proxy
-  // is told to refuse — the label their container carries, so a change to
-  // any of them is a new proxy.
+  // Their lists on disk, the digest of the two as the proxy says it
+  // (listsDigest), and the label their container carries: what only a new
+  // container changes, the subnets it refuses, its mode and the lists'
+  // layout. A change of label is a new proxy; a change of lists is a reload.
   const allowText = listText(hosts);
   const httpText = listText(http.hosts);
+  const lists = listsDigest(allowText, httpText);
   const span = egressSpan(cfg);
-  const digest = createHash('sha256').update(allowText).update('\n--\n').update(httpText).update('\n--\n').update(span).digest('hex').slice(0, 16);
+  const digest = createHash('sha256').update(span).update('\n--\n').update(mode).update('\n--\n').update(`LISTS_LAYOUT=${LISTS_LAYOUT}`).digest('hex').slice(0, 16);
   try {
     // Readable by anybody: the proxy reads them as 65534, which owns
     // nothing, and under rootless podman the service account that wrote
     // them is container root. Nothing here is secret: it is a list of
     // public hostnames.
-    mkdirSync(dir, { recursive: true, mode: 0o755 });
-    if (!existsSync(allow) || readFileSync(allow, 'utf8') !== allowText) writeFileSync(allow, allowText, { mode: 0o644 });
-    if (!existsSync(plain) || readFileSync(plain, 'utf8') !== httpText) writeFileSync(plain, httpText, { mode: 0o644 });
-    // tinyproxy's config, from before the proxy was Fleetwright's own:
-    // nothing reads it now, and nothing should find it and think so.
-    rmSync(path.join(dir, 'tinyproxy.conf'), { force: true });
+    mkdirSync(listsDir, { recursive: true, mode: 0o755 });
+    writeList(path.join(listsDir, 'allow.list'), allowText);
+    writeList(path.join(listsDir, 'http.list'), httpText);
+    // The lists' place before round 3, and tinyproxy's config from before
+    // the proxy was Fleetwright's own: nothing reads either now, and nothing
+    // should find them and think so. hostsIn has already read the old list.
+    for (const old of ['allow.list', 'http.list', 'tinyproxy.conf']) rmSync(path.join(dir, old), { force: true });
   } catch (e) {
     return { ok: false, message: `could not write the egress config under ${dir}: ${/** @type {Error} */ (e).message}` };
   }
@@ -515,7 +586,7 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   // Their proxy, if it is already the one this config describes, on the
   // image this box would start it from now.
   //
-  // THE IMAGE TOO, NOT ONLY RUNNING AND THE LIST. A proxy started from an
+  // THE IMAGE TOO, NOT ONLY RUNNING AND THE LABEL. A proxy started from an
   // image that has since been built again (sandbox/egress/Containerfile
   // changed, ensureProxyImage) was kept for as long as it ran, which under
   // `unless-stopped` is until the box restarts, and the rebuild never
@@ -524,18 +595,34 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   // another image is replaced. One that is running while the image cannot be
   // had or its id cannot be read is kept, as it was before.
   const seen = podman(cfg, ['container', 'inspect', '--format', PROXY_NOW, container]);
-  const [running = '', label = '', ranImage = ''] = seen.stdout.trim().split('|');
+  const [running = '', label = '', ranImage = '', ranId = '', ranMode = ''] = seen.stdout.trim().split('|');
   const listed = seen.status === 0 && running === 'true' && label === digest;
   const image = await ensureProxyImage(cfg);
-  if (listed && (!image.ok || !image.id || image.id === ranImage)) return { ok: true, ...route, hosts };
+  if (listed && (!image.ok || !image.id || image.id === ranImage)) {
+    // THE SAME PROXY; ARE ITS LISTS? Read from what it last said, or asked
+    // with SIGHUP and answered within RELOAD_MS; a proxy that does not
+    // answer is from before the reload, and is replaced as it always was.
+    const id = ranId || container;
+    if (heldLists(cfg, id, tag) === lists) return { ok: true, ...route, hosts };
+    if (await reloadLists(cfg, id, lists)) {
+      log.info(`egress: the list for ${leg.network} changed — its proxy read it again, and kept its tunnels`);
+      return { ok: true, ...route, hosts };
+    }
+    log.info(`egress: the list for ${leg.network} changed and its proxy did not read it again — replacing it`);
+  }
   if (!image.ok) return image;
   if (seen.status === 0) {
-    log.info(listed
-      ? `egress: the proxy for ${leg.network} runs an image from before (${ranImage.slice(0, 12) || 'none'} → ${image.id.slice(0, 12)}) — replacing it`
-      : label === digest
-        ? `egress: the proxy for ${leg.network} is not running — starting it again`
-        : `egress: the list for ${leg.network} changed (${label || 'none'} → ${digest}) — replacing its proxy`);
-    podman(cfg, ['rm', '-f', container]);
+    if (!listed || image.id === ranImage) {
+      // (the case where the lists alone changed was logged above)
+      log.info(listed
+        ? `egress: the proxy for ${leg.network} is being replaced`
+        : label === digest
+          ? `egress: the proxy for ${leg.network} is not running — starting it again`
+          : `egress: the proxy for ${leg.network} was started for another mode, subnets or layout (${label || 'none'} → ${digest}) — replacing it`);
+    } else {
+      log.info(`egress: the proxy for ${leg.network} runs an image from before (${ranImage.slice(0, 12) || 'none'} → ${image.id.slice(0, 12)}) — replacing it`);
+    }
+    await removeProxy(cfg, tag, container);
   } else if (!own.made) {
     // THE SHARED PROXY OFF THIS PERSON'S NETWORK, so their own takes the
     // address (header). It says so when it was not on it, or is not there.
@@ -547,6 +634,7 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   const run = () => podman(cfg, [
     'run', '-d', '--name', container,
     '--label', `${CONFIG_LABEL}=${digest}`,
+    '--label', `${MODE_LABEL}=${mode}`,
     '--restart', 'unless-stopped',
     ...proxyRunArgs(cfg, owner, leg.ip),
   ]);
@@ -587,8 +675,185 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
     podman(cfg, ['stop', '-t', '0', id], { timeout: 30_000 });
     return { ok: false, message: `the egress proxy for ${leg.network} did not stay up: ${stayed.why}` };
   }
-  log.info(`egress: proxy ${container} up on ${leg.network} at ${leg.ip}, ${hosts.length} hosts allowed`);
-  return { ok: true, ...route, hosts };
+  // WHAT IT SAID WHEN IT STARTED. This release's proxy says a start line
+  // with its mode and its lists; one from before says only that it is
+  // listening, which is a machine that could not build this release's image
+  // (ensureProxyImage keeps the old one). Under the allowlist that proxy
+  // still limits exactly as before, and only records nothing, which the
+  // machine reports (`recording: false`). Under observe it would limit
+  // where the operator asked for a watch, so the launch is refused, in words
+  // that say why.
+  if (stayed.start) {
+    notRecording(cfg).delete(tag);
+    held.set(id, stayed.start.digest);
+  } else {
+    held.set(id, lists);
+    if (stayed.listening) {
+      notRecording(cfg).add(tag);
+      if (mode === 'observe') {
+        podman(cfg, ['stop', '-t', '0', id], { timeout: 30_000 });
+        const why = lastBuildFailure.get(`${cfg.podmanBin}\n${cfg.sandboxEgressImage}`) ?? 'its image was not built again here';
+        return { ok: false, message: `the egress proxy on this machine is from an earlier release and cannot watch: ${why}` };
+      }
+    }
+  }
+  log.info(`egress: proxy ${container} up on ${leg.network} at ${leg.ip}, ${mode === 'observe' ? 'watching' : `${hosts.length} hosts allowed`}`);
+  const modeChanged = seen.status === 0 && (ranMode === 'allowlist' || ranMode === 'observe') && ranMode !== mode;
+  return { ok: true, ...route, hosts, ...(modeChanged ? { modeChanged: true } : {}) };
+}
+
+/**
+ * One list on disk, if it is not already what it should say: written to a
+ * file beside it and renamed over it, so the proxy reading the directory
+ * (header) sees the old list or the new one and never half of one.
+ * @param {string} file @param {string} text
+ */
+function writeList(file, text) {
+  if (existsSync(file) && readFileSync(file, 'utf8') === text) return;
+  const next = path.join(path.dirname(file), `.${path.basename(file)}.new`);
+  writeFileSync(next, text, { mode: 0o644 });
+  renameSync(next, file);
+}
+
+/**
+ * The digest of a person's two lists as their proxy says it in its start
+ * and reload lines (sandbox/egress/proxy.mjs listsDigest, the same three
+ * steps; test/egress.test.js holds the two to each other).
+ * @param {string} allowText @param {string} httpText
+ */
+export function listsDigest(allowText, httpText) {
+  return createHash('sha256').update(allowText).update('\n--\n').update(httpText).digest('hex').slice(0, 16);
+}
+
+/**
+ * The lists each running proxy last said it holds, by container id, as this
+ * hub saw it start or reload them. In memory: a hub that restarts reads the
+ * proxy's log once (heldLists).
+ * @type {Map<string, string>}
+ */
+const held = new Map();
+
+/**
+ * By state directory, the people whose proxy cannot record: one from before
+ * round 3, which a machine that could not build this release's image still
+ * runs. Read by egress-seen.js for `recording`.
+ * @type {Map<string, Set<string>>}
+ */
+const unrecorded = new Map();
+
+/**
+ * The tags on this box whose proxy says nothing of what it is asked for.
+ * @param {{ stateDir: string }} cfg
+ */
+export function notRecording(cfg) {
+  let set = unrecorded.get(cfg.stateDir);
+  if (!set) unrecorded.set(cfg.stateDir, (set = new Set()));
+  return set;
+}
+
+/** How long a proxy sent SIGHUP has to say it read its lists again. */
+const RELOAD_MS = 3_000;
+
+/**
+ * The digest of the lists a running proxy holds: what this hub saw it say,
+ * or else the last start or reload line in its log. Null when it has said
+ * neither, which is a proxy from before round 3 (marked as not recording) or
+ * one whose log is gone.
+ * @param {import('../config.js').Config} cfg @param {string} id @param {string} tag
+ */
+function heldLists(cfg, id, tag) {
+  const known = held.get(id);
+  if (known) return known;
+  const r = podman(cfg, ['logs', '--tail', '50', id], { timeout: 30_000 });
+  if (r.status !== 0) return null;
+  const said = proxySaid(`${r.stdout}\n${r.stderr}`);
+  if (said.digest) {
+    held.set(id, said.digest);
+    if (said.start) notRecording(cfg).delete(tag);
+  } else if (said.listening) {
+    notRecording(cfg).add(tag);
+  }
+  return said.digest;
+}
+
+/**
+ * What a proxy's log says of it: its start line, the lists it last said it
+ * holds (from its start or its last good reload), and whether it said it was
+ * listening.
+ * @param {string} text
+ */
+function proxySaid(text) {
+  /** @type {{ boot: string, mode: string, digest: string }|null} */
+  let start = null;
+  /** @type {string|null} */
+  let digest = null;
+  for (const line of text.split('\n')) {
+    if (!line.startsWith('{"t":')) continue;
+    /** @type {any} */
+    let said;
+    try { said = JSON.parse(line); } catch { continue; }
+    if (said?.t === 'start' && typeof said.digest === 'string') {
+      start = { boot: String(said.boot), mode: String(said.mode), digest: said.digest };
+      digest = said.digest;
+    } else if (said?.t === 'reload' && said.ok === true && typeof said.digest === 'string') {
+      digest = said.digest;
+    }
+  }
+  return { start, digest, listening: LISTENING.test(text) };
+}
+
+/**
+ * Ask a running proxy to read its lists again (SIGHUP), and wait up to
+ * RELOAD_MS for it to say it holds `want`. False when it does not: a proxy
+ * from before round 3, a list it could not read, or a podman that would not
+ * send the signal. Each is answered by replacing the proxy, as before.
+ * @param {import('../config.js').Config} cfg @param {string} id @param {string} want
+ */
+async function reloadLists(cfg, id, want) {
+  const since = new Date(Date.now() - 1_000).toISOString();
+  const sent = podman(cfg, ['kill', '--signal', 'HUP', id], { timeout: 30_000 });
+  if (sent.status !== 0) return false;
+  for (const until = Date.now() + RELOAD_MS; Date.now() < until;) {
+    await new Promise((r) => setTimeout(r, SETTLE_EVERY_MS));
+    const r = podman(cfg, ['logs', '--since', since, id], { timeout: 30_000 });
+    if (r.status === 0 && proxySaid(`${r.stdout}\n${r.stderr}`).digest === want) {
+      held.set(id, want);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * By state directory, what reads a person's proxy's log before it is removed
+ * (egress-seen.js EgressSeen). Registered by whoever keeps the record.
+ * @type {Map<string, (tag: string) => Promise<void>>}
+ */
+const beforeRemoving = new Map();
+
+/**
+ * Have `read` called with a person's tag before their proxy is removed, so
+ * the minute it tallied since it last printed is read first.
+ * @param {{ stateDir: string }} cfg @param {(tag: string) => Promise<void>} read
+ */
+export function onProxyRemoval(cfg, read) {
+  beforeRemoving.set(cfg.stateDir, read);
+}
+
+/**
+ * A person's proxy, gone so that another can take its name. STOPPED FIRST,
+ * with five seconds to print what it tallied since its last minute (it
+ * flushes on SIGTERM), and its log read before it is removed; then removed.
+ * Removing it outright lost up to a minute of what its sessions asked for.
+ * @param {import('../config.js').Config} cfg @param {string} tag @param {string} container
+ */
+async function removeProxy(cfg, tag, container) {
+  podman(cfg, ['stop', '-t', '5', container], { timeout: 30_000 });
+  const read = beforeRemoving.get(cfg.stateDir);
+  if (read) {
+    try { await read(tag); } catch (e) { log.warn(`egress: could not read what ${container} recorded before replacing it: ${/** @type {Error} */ (e).message}`); }
+  }
+  podman(cfg, ['rm', '-f', container]);
 }
 
 /**
@@ -609,8 +874,9 @@ export function proxyRunArgs(cfg, owner, ip) {
   const span = egressSpan(cfg);
   return [
     // This person's internal network, at the address their sessions are
-    // told, and the default one, which is the only way out.
-    '--network', `${egressNetworkFor(owner)}:ip=${ip}`,
+    // told and on a hardware address that does not change when the proxy is
+    // replaced (proxyMac), and the default one, which is the only way out.
+    '--network', `${egressNetworkFor(owner)}:ip=${ip},mac=${proxyMac(ip)}`,
     '--network', 'podman',
     // See "THE PROXY DOES NOT JOIN THEM UP" above.
     '--sysctl', 'net.ipv4.ip_forward=0',
@@ -633,14 +899,27 @@ export function proxyRunArgs(cfg, owner, ip) {
     // The addresses of every person's network, which it never connects to
     // whatever a listed name answers (egressSpan).
     ...(span ? ['-e', `AGENT_EGRESS_REFUSE=${span}`] : []),
-    '-v', `${path.join(dir, 'allow.list')}:/etc/agent-egress/allow.list:ro`,
-    '-v', `${path.join(dir, 'http.list')}:/etc/agent-egress/http.list:ro`,
+    // Limiting, or watching (header, "OBSERVE IS THE SAME PROXY").
+    '-e', `AGENT_EGRESS_MODE=${cfg.sandboxEgress === 'observe' ? 'observe' : 'allowlist'}`,
+    // THE DIRECTORY, NOT EACH FILE (header, "THE LISTS ARE A DIRECTORY"): a
+    // list renamed into it reaches the running proxy, which a file mount,
+    // pinned to the inode it was made with, never would.
+    '-v', `${path.join(dir, LISTS_DIR)}:/etc/agent-egress:ro`,
+    // ITS LOG STAYS PODMAN'S, IN A FILE OF ITS OWN, AND SMALL. What it prints
+    // names the sites a person's sessions asked for (egress-seen.js reads
+    // it). On a box whose podman logs to journald, those names went into
+    // the system journal, kept for as long as the journal is and readable
+    // by whoever reads it. k8s-file keeps them in the container's own log,
+    // removed with the container, and four megabytes of it at most; `podman
+    // logs --since` reads it as before.
+    '--log-driver=k8s-file',
+    '--log-opt=max-size=4mb',
     cfg.sandboxEgressImage,
   ];
 }
 
-/** A proxy container's state as ensureEgressNow decides on it: running, its config label, and its image's id. */
-const PROXY_NOW = `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}|{{.Image}}`;
+/** A proxy container's state as ensureEgressNow decides on it: running, its config label, its image's id, its own id and its mode. */
+const PROXY_NOW = `{{.State.Running}}|{{index .Config.Labels "${CONFIG_LABEL}"}}|{{.Image}}|{{.Id}}|{{index .Config.Labels "${MODE_LABEL}"}}`;
 /** How long a proxy that has just been started is watched before it counts as up. */
 const SETTLE_MS = 5_000;
 /** How often it is looked at in that time. */
@@ -668,9 +947,13 @@ const STATE_FORMAT = '{{.State.Running}}|{{.RestartCount}}|{{.State.Status}}|{{.
  * every failure before its log was open to stderr alone, and reading stdout
  * alone said it had printed nothing.
  *
+ * AND WHAT IT SAID WHEN IT STARTED (round 3): its start line, when it
+ * printed one, and whether it said it was listening. A proxy that says it is
+ * listening and printed no start line is from before round 3 (ensureEgressNow).
+ *
  * @param {import('../config.js').Config} cfg
  * @param {string} container  its id, as `podman run -d` printed it
- * @returns {Promise<{ ok: true } | { ok: false, why: string }>}
+ * @returns {Promise<{ ok: true, start: { boot: string, mode: string, digest: string }|null, listening: boolean } | { ok: false, why: string }>}
  */
 async function proxyStayedUp(cfg, container) {
   for (const until = Date.now() + SETTLE_MS; ;) {
@@ -685,7 +968,8 @@ async function proxyStayedUp(cfg, container) {
       const said = logs.status === 0 ? `it printed ${printed(logs)}` : `podman logs said: ${(logs.stderr || logs.stdout).trim().slice(0, 200) || 'nothing'}`;
       return { ok: false, why: `${state}; ${said}` };
     }
-    if (LISTENING.test(`${logs.stdout}\n${logs.stderr}`) || Date.now() >= until) return { ok: true };
+    const said = proxySaid(`${logs.stdout}\n${logs.stderr}`);
+    if (said.listening || Date.now() >= until) return { ok: true, start: said.start, listening: said.listening };
     await new Promise((r) => setTimeout(r, SETTLE_EVERY_MS));
   }
 }
@@ -706,22 +990,25 @@ export function printed(r) {
 }
 
 /**
- * The hosts an allow list on disk lets through, read back from the lines
- * listText wrote, or none when there is no such file. Only hostnames come
- * back: a line that does not read as one is left out. A list written for
- * tinyproxy, an anchored and escaped regex per line, reads back as the same
- * hosts, so a sign-in on a box that has just been upgraded keeps what that
- * person's proxy let through.
+ * The hosts a person's allow list on disk lets through, read back from the
+ * lines listText wrote, or none when there is no list. Only hostnames come
+ * back: a line that does not read as one is left out. Read from the lists'
+ * directory (round 3), or once from where the list was before it, which
+ * ensureEgressNow removes after it writes the new one; and a list written
+ * for tinyproxy, an anchored and escaped regex per line, reads back as the
+ * same hosts. So a sign-in on a box that has just been upgraded keeps what
+ * that person's proxy let through.
  *
- * @param {string} file
+ * @param {string} dir  the person's directory, egress/<tag>
  * @returns {string[]}
  */
-function hostsIn(file) {
+function hostsIn(dir) {
   let text = '';
-  try {
-    text = readFileSync(file, 'utf8');
-  } catch {
-    return [];
+  for (const file of [path.join(dir, LISTS_DIR, 'allow.list'), path.join(dir, 'allow.list')]) {
+    try {
+      text = readFileSync(file, 'utf8');
+      break;
+    } catch { /* the next place, or none */ }
   }
   return text.split('\n').map((l) => l.trim().replace(/^\^|\$$/g, '').replace(/\\(.)/g, '$1')).filter((h) => HOST_RE.test(h));
 }
@@ -811,6 +1098,12 @@ const REBUILD_RETRY_MS = 60 * 60_000;
  * @type {Map<string, number>}
  */
 const failedRebuilds = new Map();
+/**
+ * The last lines of the last build that failed, by podman and image, for the
+ * sentence a watched launch on an old image is refused with (ensureEgressNow).
+ * @type {Map<string, string>}
+ */
+const lastBuildFailure = new Map();
 
 /**
  * The proxy image: built from sandbox/egress/Containerfile when it names
@@ -883,6 +1176,7 @@ async function ensureProxyImage(cfg) {
   const made = await podmanAsync(cfg, ['build', '-t', image, '--label', `${IMAGE_LABEL}=${want}`, '-f', file, path.dirname(file)], { timeout: 10 * 60_000 });
   if (made.status !== 0) {
     const tail = String(made.stderr || made.stdout || '').trim().split('\n').slice(-6).join('\n');
+    lastBuildFailure.set(`${cfg.podmanBin}\n${image}`, tail.split('\n').map((l) => l.trim()).filter(Boolean).join(' | ').slice(0, 400) || 'the build said nothing');
     if (built) {
       failedRebuilds.set(key, Date.now());
       log.warn(`egress: could not build ${image} again, so the one built before is used, and it is not tried again for ${REBUILD_RETRY_MS / 60_000} minutes:\n${tail}`);
@@ -891,5 +1185,6 @@ async function ensureProxyImage(cfg) {
     return { ok: false, message: `could not build ${image}:\n${tail}` };
   }
   failedRebuilds.delete(key);
+  lastBuildFailure.delete(`${cfg.podmanBin}\n${image}`);
   return { ok: true, id: idNow() };
 }

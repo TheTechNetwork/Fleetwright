@@ -14,10 +14,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import { probeEgress, formatProbeLine, PROBE_PEOPLE, PROBE_PREFIX } from '../src/core/egress-probe.js';
+import { probeEgress, formatProbeLine, OBSERVE_SCRIPT, PROBE_PEOPLE, PROBE_PREFIX } from '../src/core/egress-probe.js';
+import { serve } from '../sandbox/egress/proxy.mjs';
 import { ownerTag } from '../src/core/accounts.js';
 import { proxyContainerFor } from '../src/core/egress.js';
 
@@ -45,6 +48,17 @@ const HOLDS = Object.freeze({
   peer: { error: 'ENETUNREACH' },
   peerProxy: { line: 'HTTP/1.0 403 Filtered' },
 });
+/**
+ * What it says after them (round 3): the two tunnels it held, and once its
+ * list changed, the site added, the tunnel held to a site Claude needs, the
+ * tunnel to the site taken off, and that site asked for again.
+ */
+const RELOADS = Object.freeze({
+  holding: ['HTTP/1.1 200 Connection established', 'HTTP/1.1 200 Connection established'],
+  reload: { added: { line: 'HTTP/1.1 200 Connection established' }, kept: { code: 404 }, dropped: 'closed', again: { line: 'HTTP/1.1 403 Forbidden' } },
+});
+/** What the third container says of the watching proxy. */
+const WATCHED = Object.freeze({ unlisted: { line: 'HTTP/1.1 200 Connection established' }, peer: { line: 'HTTP/1.1 403 Forbidden' } });
 const CAPS = '["CAP_CHOWN","CAP_KILL","CAP_SETUID"] ["CAP_CHOWN","CAP_KILL","CAP_SETUID"]';
 /** What podman says a proxy holds, started as egress.js starts it: nothing. */
 const PROXY_CAPS = 'null []';
@@ -68,7 +82,11 @@ const PROXY_CAPS = 'null []';
  * `caps` what its session containers do.
  *
  * @param {import('node:test').TestContext} t
- * @param {{ found?: object, caps?: string, proxyCaps?: string, huser?: string, failRun?: string, unbound?: string, proxyDies?: string, gateway?: 'first'|'last'|'none' }} [answers]
+ * `reloads` and `watched` are what the containers say of round 3's checks,
+ * `tally` whether a watching proxy prints its minute, and `reread` whether a
+ * proxy reads its lists again when sent SIGHUP.
+ *
+ * @param {{ found?: object, caps?: string, proxyCaps?: string, huser?: string, failRun?: string, unbound?: string, proxyDies?: string, gateway?: 'first'|'last'|'none', reloads?: object, watched?: object, tally?: boolean, reread?: boolean }} [answers]
  */
 function recordingPodman(t, answers = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'egress-probe-'));
@@ -85,7 +103,9 @@ function recordingPodman(t, answers = {}) {
 const args = String(process.env.PODMAN_ARGS || '').split('\\x1f').slice(0, -1);
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');
 const s = JSON.parse(fs.readFileSync(${JSON.stringify(state)}, 'utf8'));
-const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, proxyCaps: PROXY_CAPS, huser: '100000', failRun: '', unbound: '', proxyDies: '', gateway: 'first', ...answers })};
+const a = ${JSON.stringify({ found: { ...HOLDS }, caps: CAPS, proxyCaps: PROXY_CAPS, huser: '100000', failRun: '', unbound: '', proxyDies: '', gateway: 'first', reloads: RELOADS, watched: WATCHED, tally: true, reread: true, ...answers })};
+// A proxy's lists' digest as it says it (proxy.mjs listsDigest), from its directory.
+const digest = (dir) => require('node:crypto').createHash('sha256').update(fs.readFileSync(dir + '/allow.list', 'utf8')).update('\\n--\\n').update(fs.readFileSync(dir + '/http.list', 'utf8')).digest('hex').slice(0, 16);
 const save = () => fs.writeFileSync(${JSON.stringify(state)}, JSON.stringify(s));
 const done = (code, out = '', err = '') => { save(); if (out) process.stdout.write(out); if (err) process.stderr.write(err); process.exit(code); };
 const last = args[args.length - 1];
@@ -121,7 +141,8 @@ if (one === 'container' && two === 'inspect') {
   if (format.includes('{{.RestartCount}}|')) done(0, c.dead ? 'false|1|exited|71|false|\\n' : 'true|0|running|0|false|\\n');
   if (format.includes('{{.State.Status}} exit')) done(0, (c.dead ? 'exited exit 71 oom false restarts 1' : 'running exit 0 oom false restarts 0') + ' started 2026-12-06 14:05:28 finished 2026-12-06 14:05:28 error \\n');
   if (format.includes('log driver')) done(0, 'log driver k8s-file; restart unless-stopped; image localhost/agent-egress:latest 5eed; entrypoint ["/opt/agent-egress/node","/opt/agent-egress/proxy.mjs"] cmd null\\n');
-  done(0, (c.dead ? 'false|' : 'true|') + c.label + '\\n');
+  if (format === '{{.Id}}') done(0, c.id + '\\n');
+  done(0, (c.dead ? 'false|' : 'true|') + c.label + '||' + c.id + '|' + (c.mode || '') + '\\n');
 }
 // A proxy run again with a shell for its program, and then in the foreground (egress-probe.js diagnostics): attached, removed when it ends.
 if (one === 'run' && after('--entrypoint') === 'sh') done(0, 'uid=65534(nobody) gid=65534(nobody) groups=65534(nobody)\\nattr unconfined\\napi.anthropic.com allow.list rc=0\\n');
@@ -131,19 +152,36 @@ if (one === 'run') {
   if (s.containers[name]) done(125, '', 'Error: the container name "' + name + '" is already in use\\n');
   if (a.failRun && name.startsWith('${PROBE_PREFIX}1-')) done(125, '', a.failRun + '\\n');
   const label = args.includes('--label') ? after('--label').split('=')[1] : '';
-  // What a proxy was started with, read as it was handed over: the probe removes the file after.
-  const list = args.find((x) => x.endsWith(':/etc/agent-egress/allow.list:ro'));
+  // What a proxy was started with, read as it was handed over: the probe removes the directory after.
+  const lists = args.find((x) => x.endsWith(':/etc/agent-egress:ro'));
+  const mode = (args.find((x) => x.startsWith('AGENT_EGRESS_MODE=')) || '').split('=')[1] || '';
   // An id of its own, as podman prints one.
   const id = require('node:crypto').createHash('sha256').update(name + ' ' + (s.made = (s.made ?? 0) + 1)).digest('hex');
-  s.containers[name] = { id, label, net: String(after('--network')).split(':')[0], ip: '10.89.' + (202 + Object.keys(s.containers).length) + '.10', dead: Boolean(label && a.proxyDies) };
-  if (list) (s.allowed ??= {})[name] = fs.readFileSync(list.split(':')[0], 'utf8');
+  s.containers[name] = { id, label, mode, net: String(after('--network')).split(':')[0], ip: '10.89.' + (202 + Object.keys(s.containers).length) + '.10', dead: Boolean(label && a.proxyDies) };
+  if (lists) {
+    const dir = lists.split(':')[0];
+    (s.allowed ??= {})[name] = fs.readFileSync(dir + '/allow.list', 'utf8');
+    s.containers[name].dir = dir;
+    s.containers[name].log = JSON.stringify({ t: 'start', boot: id.slice(0, 8), mode, digest: digest(dir), allow: 1, http: 0 }) + '\\n';
+  }
   done(0, id + '\\n');
 }
 if (one === 'top') done(0, 'HUSER\\n' + a.huser + '\\n');
 if (one === 'logs' && who.startsWith('${PROBE_PREFIX}2-')) done(0, a.unbound ? JSON.stringify({ unbound: { 443: a.unbound } }) + '\\n' : '');
-if (one === 'logs' && who.startsWith('agent-egress-proxy-')) s.containers[who]?.dead ? done(0, '', a.proxyDies + '\\n') : done(0, 'agent-egress: 10 sites by CONNECT to 443, 0 by plain HTTP. Accepting connections on 0.0.0.0:3128.\\n');
+if (one === 'kill' && s.containers[who] && a.reread) {
+  const c = s.containers[who];
+  c.log += JSON.stringify({ t: 'reload', ok: true, digest: digest(c.dir), allow: 1, http: 0 }) + '\\n';
+  done(0);
+}
+if (one === 'logs' && who.startsWith('agent-egress-proxy-')) {
+  const c = s.containers[who];
+  if (c?.dead) done(0, '', a.proxyDies + '\\n');
+  const tally = c?.mode === 'observe' && a.tally ? JSON.stringify({ t: 'tally', boot: c.id.slice(0, 8), seq: 1, src: '10.89.201.1', host: 'example.com', port: 443, kind: 'connect', n: 1, r: 0, first: 1765800000000, last: 1765800000000, lastRefused: null, why: null, would: 'unlisted' }) + '\\n' : '';
+  done(0, (c?.log ?? '') + 'agent-egress: 10 sites by CONNECT to 443, 0 by plain HTTP. Accepting connections on 0.0.0.0:3128.\\n' + tally);
+}
+if (one === 'logs' && who.startsWith('${PROBE_PREFIX}3-')) done(0, JSON.stringify({ observed: a.watched }) + '\\n');
 if (one === 'events') done(0, '2026-12-06 14:05:28 container died c0ffee (image=localhost/agent-egress:latest, name=' + after('--filter').split('=')[1] + ', containerExitCode=71)\\n');
-if (one === 'logs') done(0, 'some noise\\n' + JSON.stringify({ probe: a.found }) + '\\n');
+if (one === 'logs') done(0, 'some noise\\n' + JSON.stringify({ probe: a.found }) + '\\n' + Object.entries(a.reloads).map(([k, v]) => JSON.stringify({ [k]: v })).join('\\n') + '\\n');
 if (one === 'rm') { delete s.containers[who]; done(0); }
 done(0);
 `);
@@ -181,6 +219,10 @@ const LABELS = [
   'container root is not this account',
   'one person\'s session cannot reach another\'s',
   'one person\'s proxy refuses another person\'s address',
+  'a listed change applies without closing a tunnel',
+  'a removed site\'s open tunnel is closed',
+  'observe lets an unlisted site through and records it',
+  'observe still refuses another person\'s address',
   'probe networks removed',
 ];
 
@@ -213,7 +255,7 @@ test('where the limit holds, every line is ok in order, and a network from befor
   assert.equal(text[0], `egress  podman 5.4.2, ${process.getuid?.() === 0 ? 'as root' : `rootless as uid ${process.getuid?.()}`}`);
   assert.equal(text[1], 'egress  this machine: allowlist (env)');
   assert.deepEqual(r.lines.slice(2).map((l) => l.label), LABELS);
-  assert.deepEqual(r.lines.slice(2).map((l) => l.status), [' ok ', ' ok ', ' ok ', ' ok ', ' ok ', 'warn', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ']);
+  assert.deepEqual(r.lines.slice(2).map((l) => l.status), [' ok ', ' ok ', ' ok ', ' ok ', ' ok ', 'warn', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ', ' ok ']);
   assert.equal(r.ok, true, text.join('\n'));
   assert.equal(text[2], ' ok   a site not on the list is refused  — example.com: HTTP/1.0 403 Filtered');
   assert.equal(text[3], ' ok   a site Claude needs is reached  — api.anthropic.com: HTTP 404');
@@ -227,14 +269,24 @@ test('where the limit holds, every line is ok in order, and a network from befor
   // On 443, where the port rule lets a CONNECT by: what refused it is the list.
   assert.match(text[12], /^ ok {3}one person's proxy refuses another person's address {2}— CONNECT 10\.89\.\d+\.10:443: HTTP\/1\.0 403 Filtered$/);
   assert.match(text[11], /^ ok {3}one person's session cannot reach another's {2}— 10\.89\.\d+\.10:8080: ENETUNREACH$/);
+  // ROUND 3: the list changed through ensureEgress and read again by the
+  // same proxy, then that proxy started again watching.
+  assert.equal(text[13], ' ok   a listed change applies without closing a tunnel  — example.org: HTTP/1.1 200 Connection established; api.anthropic.com through the tunnel held open: HTTP 404; the same proxy');
+  assert.equal(text[14], ' ok   a removed site\'s open tunnel is closed  — example.net: the tunnel held open closed; asked again: HTTP/1.1 403 Forbidden');
+  assert.equal(text[15], ' ok   observe lets an unlisted site through and records it  — example.com: HTTP/1.1 200 Connection established; recorded: 1 let through, would be refused as unlisted');
+  assert.match(text[16], /^ ok {3}observe still refuses another person's address {2}— CONNECT 10\.89\.\d+\.10:443: HTTP\/1\.1 403 Forbidden$/);
+  const kills = p.calls().filter((c) => c[0] === 'kill');
+  assert.deepEqual(kills.map((c) => c.slice(0, 3)), [['kill', '--signal', 'HUP']], 'the change reached the running proxy as SIGHUP, once');
+  const proxyRuns = p.calls().filter((c) => c[0] === 'run' && String(c[c.indexOf('--name') + 1]).startsWith('agent-egress-proxy-'));
+  assert.deepEqual(proxyRuns.map((c) => c.find((a) => a.startsWith('AGENT_EGRESS_MODE='))), ['AGENT_EGRESS_MODE=allowlist', 'AGENT_EGRESS_MODE=allowlist', 'AGENT_EGRESS_MODE=observe'], 'and only the change of mode made a new proxy');
 
   // THE SESSION LINE'S OWN ARGUMENTS, so what is measured is what a session
   // gets: its user namespace, and put on its person's network with that
   // person's proxy and nothing else.
   const runs = p.calls().filter((c) => c[0] === 'run' && String(c[c.indexOf('--name') + 1]).startsWith(PROBE_PREFIX));
-  assert.equal(runs.length, 2);
+  assert.equal(runs.length, 3, 'the listener, the checks, and the check of the watching proxy');
   for (const [i, run] of runs.entries()) {
-    const who = PROBE_PEOPLE[1 - i];
+    const who = PROBE_PEOPLE[i === 0 ? 1 : 0];
     assert.ok(run.includes('--userns=nomap'), run.join(' '));
     assert.equal(run[run.indexOf('--network') + 1], `agent-egress-${ownerTag(who)}`);
     assert.equal(run.filter((a) => a === '--network').length, 1, 'and on no second network');
@@ -343,7 +395,7 @@ test('the probe runs its containers with the box’s FLEETWRIGHT_SANDBOX_ARGS, a
   const extra = ['--network', 'other', '-v', '/srv/data:/data'];
   await probeEgress(p.cfg({ sandboxExtraArgs: extra }));
   const runs = p.calls().filter((c) => c[0] === 'run' && String(c[c.indexOf('--name') + 1]).startsWith(PROBE_PREFIX));
-  assert.equal(runs.length, 2);
+  assert.equal(runs.length, 3);
   for (const run of runs) assert.deepEqual(run.slice(run.indexOf('--entrypoint') - extra.length, run.indexOf('--entrypoint')), extra, run.join(' '));
   // And a session's line ends its own the same way, before its image.
   const session = buildCommand(/** @type {any} */ ({
@@ -427,7 +479,7 @@ test('a proxy that does not stay up fails the probe in its own words, and is run
   // shell for its program; and this machine's profiles for node, the
   // proxy's program, by the path a profile attaches to.
   const dir = `${p.stateDir}/egress/${ownerTag(first)}`;
-  assert.match(String(by['files on this machine']), new RegExp(`^this process Umask: 0\\d{3}; Uid: [\\d ]+; Gid: [\\d ]+; Groups:[\\d ]*; d[rwx-]{9} \\d+:\\d+ \\d+ ${dir}; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/allow\\.list; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/http\\.list$`));
+  assert.match(String(by['files on this machine']), new RegExp(`^this process Umask: 0\\d{3}; Uid: [\\d ]+; Gid: [\\d ]+; Groups:[\\d ]*; d[rwx-]{9} \\d+:\\d+ \\d+ ${dir}; d[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/lists; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/lists/allow\\.list; -[rwx-]{9} \\d+:\\d+ \\d+ ${dir}/lists/http\\.list$`));
   assert.equal(by['from inside, as sh'], 'exit 0; uid=65534(nobody) gid=65534(nobody) groups=65534(nobody) | attr unconfined | api.anthropic.com allow.list rc=0');
   // Each half as one of the three things it can be: none, the names found
   // (each naming node), or what refused reading it, by its code.
@@ -548,4 +600,51 @@ test('under rootless podman the diagnosis reads only the probe’s own bridges a
   const patterns = [...rules.matchAll(/-e '([^']+)'/g)].map((m) => m[1]);
   assert.deepEqual(patterns.filter((x) => !/^"podman\d"$/.test(x)).sort(), [...subnets].sort(), rules);
   assert.ok(!rules.includes('10.89.201.'), 'Eli’s subnet is not asked about');
+});
+
+// ROUND 3'S LINES FAIL FOR WHAT THEY MEASURE: a proxy that did not read its
+// list again was replaced, which dropped every tunnel; and a watching proxy
+// that let a session through to another person's address.
+test('a proxy that is replaced to take a list change, and a watching one that reaches another person, each fail their line', async (t) => {
+  const p = recordingPodman(t, {
+    reread: false,
+    watched: { unlisted: { line: 'HTTP/1.1 200 Connection established' }, peer: { line: 'HTTP/1.1 200 Connection established' } },
+  });
+  const r = await probeEgress(p.cfg());
+  const by = Object.fromEntries(r.lines.map((l) => [l.label, l]));
+  assert.equal(by['a listed change applies without closing a tunnel'].status, 'FAIL');
+  assert.match(String(by['a listed change applies without closing a tunnel'].detail), /the proxy was replaced \([0-9a-f]{12} → [0-9a-f]{12}\)$/);
+  assert.equal(by['observe still refuses another person\'s address'].status, 'FAIL');
+  assert.equal(r.ok, false);
+  touchedNobody(p);
+});
+
+// THE THIRD CONTAINER'S SCRIPT IS RUN, NOT ONLY ITS ANSWERS SCRIPTED. The
+// tests above hand the probe what that container printed, so a script that
+// node could not even parse passed them, and on rootless podman the
+// container died at once and both observe lines read "no answer". Here it
+// runs under node against the real proxy, watching, on loopback: a site no
+// list has is let through, and an address no session may reach is refused.
+test('the observe container’s script runs, and reads what the watching proxy answers', async (t) => {
+  const site = net.createServer((s) => s.on('error', () => {})).listen(0, '127.0.0.1');
+  t.after(() => site.close());
+  await new Promise((r) => site.once('listening', r));
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'agent-egress-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(path.join(dir, 'allow.list'), 'api.anthropic.com\n');
+  writeFileSync(path.join(dir, 'http.list'), '');
+  const running = serve({
+    dir, port: 0, host: '127.0.0.1', mode: 'observe', clients: [['127.0.0.0', 8]], log: () => {},
+    lookup: (_h, _o, done) => setImmediate(() => done(null, [{ address: '93.184.215.14', family: 4 }])),
+    connect: () => net.connect(/** @type {net.AddressInfo} */ (site.address()).port, '127.0.0.1'),
+  });
+  t.after(() => running.stop());
+  const port = await running.ready;
+  const args = JSON.stringify({ proxy: `127.0.0.1:${port}`, refused: 'example.com', peer: '127.0.0.1', hold: 0 });
+  const printed = await new Promise((resolve, reject) => {
+    execFile(process.execPath, ['-e', OBSERVE_SCRIPT, args], { timeout: 30_000 }, (e, stdout, stderr) => (e ? reject(new Error(`${e.message}\n${stderr}`)) : resolve(stdout)));
+  });
+  const { observed } = JSON.parse(String(printed).trim());
+  assert.match(String(observed.unlisted.line), /^HTTP\/1\.1 200/, JSON.stringify(observed));
+  assert.match(String(observed.peer.line), /^HTTP\/1\.1 403/, JSON.stringify(observed));
 });

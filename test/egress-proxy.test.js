@@ -15,9 +15,12 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync, renameSync } from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 
-import { createProxy } from '../sandbox/egress/proxy.mjs';
+import { createProxy, listsDigest, serve } from '../sandbox/egress/proxy.mjs';
 
 /** A public address the lookup answers for a name the test does not set. */
 const PUBLIC = '93.184.215.14';
@@ -54,9 +57,9 @@ async function site(t) {
  * as given, every refusal line kept, and every connection it opens sent to
  * `to` and written down.
  * @param {import('node:test').TestContext} t
- * @param {{ allow?: string[], http?: string[], names?: Record<string, string|string[]>, refuse?: any[], clients?: any[], to?: number }} [o]
+ * @param {{ allow?: string[], http?: string[], names?: Record<string, string|string[]>, refuse?: any[], clients?: any[], to?: number, mode?: 'allowlist'|'observe', now?: () => number }} [o]
  */
-async function proxy(t, { allow = ['api.anthropic.com', 'github.com'], http = [], names = {}, refuse = [], clients = [['127.0.0.0', 8]], to = 0 } = {}) {
+async function proxy(t, { allow = ['api.anthropic.com', 'github.com'], http = [], names = {}, refuse = [], clients = [['127.0.0.0', 8]], to = 0, mode = /** @type {'allowlist'|'observe'} */ ('allowlist'), now = Date.now } = {}) {
   /** @type {string[]} */
   const lines = [];
   /** @type {string[]} */
@@ -64,7 +67,7 @@ async function proxy(t, { allow = ['api.anthropic.com', 'github.com'], http = []
   /** @type {Array<{ host: string, port: number }>} */
   const opened = [];
   const server = createProxy({
-    allow: new Set(allow), http: new Set(http), refuse, clients,
+    allow: new Set(allow), http: new Set(http), refuse, clients, mode, now,
     lookup: (host, _opts, done) => {
       looked.push(host);
       const answer = names[host] ?? PUBLIC;
@@ -238,4 +241,228 @@ test('the 65th client at once is refused, and a place freed is taken again', asy
   held.pop()?.destroy();
   await until((n) => n < 64);
   assert.equal(status(await ask(p.port, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n')), 'HTTP/1.1 403 Forbidden', 'answered again, and refused for its list');
+});
+
+// ── Observe, the tally and the reload (round 3, docs/egress.md) ─────────────
+
+/** The lines that are a tally, an overflow, a start or a reload, read back. @param {string[]} lines */
+const said = (lines) => lines.filter((l) => l.startsWith('{"t":')).map((l) => JSON.parse(l));
+/** The refusal lines alone, as before round 3: no `t`. @param {string[]} lines */
+const refusalsOnly = (lines) => lines.filter((l) => l.startsWith('{"src"')).map((l) => JSON.parse(l));
+
+test('under observe a site off the list, another port and a public address go through, each tallied with why a list would refuse it', async (t) => {
+  const s = await site(t);
+  const p = await proxy(t, { mode: 'observe', to: s.port, http: [] });
+  for (const target of ['example.com:443', 'github.com:8443', '93.184.215.14:443', '[2606:4700::1111]:443']) {
+    const got = await ask(p.port, `CONNECT ${target} HTTP/1.1\r\n\r\nhi`, /hi$/);
+    assert.equal(status(got), 'HTTP/1.1 200 Connection established', target);
+  }
+  // Plain HTTP to a site listed for nothing, on a port other than 80, is forwarded as one request.
+  const plain = await ask(p.port, 'GET http://example.org:8080/x?token=secret HTTP/1.1\r\nHost: example.org:8080\r\n\r\n', /hi$/);
+  assert.equal(plain.split('\r\n\r\n')[1], 'hi');
+  assert.match(s.got[0], /^GET \/x\?token=secret HTTP\/1\.1\r\nHost: example\.org:8080\r\n/);
+  assert.deepEqual(p.opened.map((o) => o.port), [443, 8443, 443, 443, 8080]);
+  assert.deepEqual(refusalsOnly(p.lines), [], 'nothing was refused, so no refusal line');
+  p.server.flush();
+  assert.deepEqual(said(p.lines).map((l) => [l.host, l.port, l.kind, l.n, l.r, l.would]), [
+    ['example.com', 443, 'connect', 1, 0, 'unlisted'],
+    ['github.com', 8443, 'connect', 1, 0, 'port'],
+    ['93.184.215.14', 443, 'connect', 1, 0, 'ip-literal'],
+    ['2606:4700::1111', 443, 'connect', 1, 0, 'ip-literal'],
+    ['example.org', 8080, 'http', 1, 0, 'port'],
+  ]);
+  assert.doesNotMatch(p.lines.join(''), /token=secret|\/x/, 'the site and port, never the path or the query');
+});
+
+test('under observe every refusal that is not the list’s stays: another person’s address, loopback, podman’s network, a chunked body', async (t) => {
+  const p = await proxy(t, {
+    mode: 'observe',
+    names: { 'sneaky.example.com': '127.0.0.1', 'metadata.example.com': '169.254.169.254' },
+    refuse: [['10.89.201.0', '10.90.8.255']],
+  });
+  const cases = /** @type {Array<[string, object]>} */ ([
+    ['CONNECT 10.89.202.1:443 HTTP/1.1', { host: '10.89.202.1', port: 443, kind: 'connect', why: 'egress-subnet' }],
+    ['CONNECT 169.254.169.254:80 HTTP/1.1', { host: '169.254.169.254', port: 80, kind: 'connect', why: 'link-local' }],
+    ['CONNECT 10.88.0.1:443 HTTP/1.1', { host: '10.88.0.1', port: 443, kind: 'connect', why: 'podman' }],
+    ['CONNECT sneaky.example.com:22 HTTP/1.1', { host: 'sneaky.example.com', port: 22, kind: 'connect', why: 'loopback' }],
+    ['GET http://metadata.example.com/latest/ HTTP/1.1', { host: 'metadata.example.com', port: 80, kind: 'http', why: 'link-local' }],
+  ]);
+  for (const [line, want] of cases) {
+    assert.equal(status(await ask(p.port, `${line}\r\n\r\n`)), 'HTTP/1.1 403 Forbidden', line);
+    assert.deepEqual(refusalsOnly(p.lines).at(-1), { src: '127.0.0.1', ...want }, line);
+  }
+  assert.equal(status(await ask(p.port, 'POST http://example.org/ HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n')), 'HTTP/1.1 400 Bad Request');
+  assert.equal(refusalsOnly(p.lines).at(-1).why, 'chunked');
+  assert.deepEqual(p.opened, []);
+});
+
+test('the tally counts what was let through and what was refused, per client and site, and a flush empties it', async (t) => {
+  const s = await site(t);
+  let clock = 1_765_800_000_000;
+  const p = await proxy(t, { to: s.port, now: () => clock });
+  await ask(p.port, 'CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\nx', /x$/);
+  clock += 1000;
+  await ask(p.port, 'CONNECT api.anthropic.com:443 HTTP/1.1\r\n\r\nx', /x$/);
+  clock += 1000;
+  await ask(p.port, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n');
+  clock += 1000;
+  await ask(p.port, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n');
+  // A request it could not read names no site, and is not tallied.
+  await ask(p.port, 'NONSENSE\r\n\r\n');
+  p.server.flush();
+  const first = said(p.lines);
+  assert.deepEqual(first.map(({ host, n, r, first: f, last, lastRefused, why, would }) => ({ host, n, r, first: f, last, lastRefused, why, would })), [
+    { host: 'api.anthropic.com', n: 2, r: 0, first: 1_765_800_000_000, last: 1_765_800_001_000, lastRefused: null, why: null, would: null },
+    { host: 'example.com', n: 0, r: 2, first: 1_765_800_002_000, last: 1_765_800_003_000, lastRefused: 1_765_800_003_000, why: 'unlisted', would: null },
+  ]);
+  assert.ok(first.every((l) => l.t === 'tally' && l.src === '127.0.0.1' && l.boot === p.server.boot && /^[0-9a-f]{8}$/.test(l.boot)));
+  // The refusal lines from before round 3 are still printed, byte for byte.
+  assert.deepEqual(p.lines.filter((l) => l.startsWith('{"src"')).slice(0, 2), [
+    '{"src":"127.0.0.1","host":"example.com","port":443,"kind":"connect","why":"unlisted"}\n',
+    '{"src":"127.0.0.1","host":"example.com","port":443,"kind":"connect","why":"unlisted"}\n',
+  ]);
+  p.server.flush();
+  assert.equal(said(p.lines).length, 2, 'an empty minute prints nothing');
+  await ask(p.port, 'CONNECT example.com:443 HTTP/1.1\r\n\r\n');
+  p.server.flush();
+  const all = said(p.lines);
+  assert.deepEqual(all.map((l) => l.seq), [1, 2, 3], 'seq counts up across flushes within one boot');
+});
+
+test('a minute with more than 2048 keys counts the rest in an overflow line', async (t) => {
+  const lines = /** @type {string[]} */ ([]);
+  const server = createProxy({ allow: new Set(), mode: 'allowlist', clients: [['127.0.0.0', 8]], log: (l) => { lines.push(l); } });
+  await new Promise((r) => server.listen(0, '127.0.0.1', () => r(undefined)));
+  t.after(() => server.close());
+  const port = /** @type {net.AddressInfo} */ (server.address()).port;
+  // 2050 different sites, each refused once: 2048 keys and 2 more.
+  for (let i = 0; i < 2050; i += 25) {
+    await Promise.all(Array.from({ length: Math.min(25, 2050 - i) }, (_, j) => ask(port, `CONNECT s${i + j}.example.com:443 HTTP/1.1\r\n\r\n`)));
+  }
+  server.flush();
+  const out = said(lines);
+  assert.equal(out.filter((l) => l.t === 'tally').length, 2048);
+  assert.deepEqual(out.filter((l) => l.t === 'overflow').map((l) => l.n), [2]);
+});
+
+/**
+ * The box's proxy as serve() runs it, on loopback, reading its lists from a
+ * directory of the test's that is changed the way the hub changes it: a new
+ * file renamed over the old.
+ * @param {import('node:test').TestContext} t
+ * @param {{ mode?: 'allowlist'|'observe', allow?: string[], http?: string[], to: number }} o
+ */
+async function served(t, { mode = 'allowlist', allow = ['api.anthropic.com', 'github.com'], http = [], to }) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'agent-egress-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (/** @type {string} */ name, /** @type {string[]} */ hosts) => {
+    writeFileSync(path.join(dir, `.${name}.new`), hosts.map((h) => `${h}\n`).join(''));
+    renameSync(path.join(dir, `.${name}.new`), path.join(dir, name));
+  };
+  write('allow.list', allow);
+  write('http.list', http);
+  /** @type {string[]} */
+  const lines = [];
+  const running = serve({
+    dir, port: 0, host: '127.0.0.1', mode, clients: [['127.0.0.0', 8]], log: (l) => { lines.push(l); },
+    lookup: (_h, _o, done) => setImmediate(() => done(null, [{ address: PUBLIC, family: 4 }])),
+    connect: () => net.connect(to, '127.0.0.1'),
+  });
+  t.after(() => running.stop());
+  const port = await running.ready;
+  return { dir, port, lines, running, write };
+}
+
+/** A tunnel opened and left open, and whether it still carries bytes. @param {number} port @param {string} target */
+async function tunnel(port, target) {
+  const s = net.connect(port, '127.0.0.1');
+  let got = '';
+  s.on('data', (d) => { got += d.toString('latin1'); });
+  s.on('error', () => {});
+  let closed = false;
+  s.on('close', () => { closed = true; });
+  s.write(`CONNECT ${target} HTTP/1.1\r\n\r\n`);
+  const wait = async (/** @type {() => boolean} */ done) => {
+    for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 10));
+  };
+  await wait(() => got.includes('\r\n\r\n'));
+  return {
+    status: () => status(got),
+    closed: () => closed,
+    /** Send a word and wait for the echo, or for the tunnel to close. */
+    echoes: async (/** @type {string} */ word) => {
+      if (closed) return false;
+      s.write(word);
+      await wait(() => got.endsWith(word) || closed);
+      return got.endsWith(word);
+    },
+    wait,
+    end: () => s.destroy(),
+  };
+}
+
+test('the start line says the mode and the lists’ digest, before the line egress.js waits for', async (t) => {
+  const s = await site(t);
+  const p = await served(t, { mode: 'observe', allow: ['api.anthropic.com'], http: ['deb.debian.org'], to: s.port });
+  const [start, human] = p.lines;
+  assert.deepEqual(JSON.parse(start), {
+    t: 'start', boot: p.running.proxy.boot, mode: 'observe',
+    digest: listsDigest('api.anthropic.com\n', 'deb.debian.org\n'), allow: 1, http: 1,
+  });
+  assert.match(human, /Accepting connections/);
+});
+
+test('reloading the lists lets a new site through without closing a tunnel that is still allowed', async (t) => {
+  const s = await site(t);
+  const p = await served(t, { to: s.port });
+  const kept = await tunnel(p.port, 'api.anthropic.com:443');
+  assert.equal(kept.status(), 'HTTP/1.1 200 Connection established');
+  assert.equal(status(await ask(p.port, 'CONNECT pypi.org:443 HTTP/1.1\r\n\r\n')), 'HTTP/1.1 403 Forbidden');
+  p.write('allow.list', ['api.anthropic.com', 'github.com', 'pypi.org']);
+  assert.equal(p.running.reload(), true);
+  assert.equal(status(await ask(p.port, 'CONNECT pypi.org:443 HTTP/1.1\r\n\r\nx', /x$/)), 'HTTP/1.1 200 Connection established');
+  assert.equal(await kept.echoes('still here'), true, 'the open tunnel kept going');
+  const reloaded = said(p.lines).find((l) => l.t === 'reload');
+  assert.deepEqual(reloaded, { t: 'reload', ok: true, digest: listsDigest('api.anthropic.com\ngithub.com\npypi.org\n', ''), allow: 3, http: 0 });
+  kept.end();
+});
+
+test('under allowlist a reload closes an open tunnel to a site taken off the list, and says so; under observe it closes nothing', async (t) => {
+  const s = await site(t);
+  const limited = await served(t, { to: s.port });
+  const gone = await tunnel(limited.port, 'github.com:443');
+  const stays = await tunnel(limited.port, 'api.anthropic.com:443');
+  limited.write('allow.list', ['api.anthropic.com']);
+  limited.running.reload();
+  await gone.wait(() => gone.closed());
+  assert.equal(gone.closed(), true);
+  assert.equal(await stays.echoes('ok'), true);
+  assert.deepEqual(refusalsOnly(limited.lines), [{ src: '127.0.0.1', host: 'github.com', port: 443, kind: 'connect', why: 'removed' }]);
+  stays.end();
+
+  const watching = await served(t, { mode: 'observe', to: s.port });
+  const open = await tunnel(watching.port, 'github.com:443');
+  watching.write('allow.list', ['api.anthropic.com']);
+  watching.running.reload();
+  assert.equal(await open.echoes('ok'), true, 'observe refuses nothing for a list');
+  assert.deepEqual(refusalsOnly(watching.lines), []);
+  open.end();
+});
+
+test('a list that cannot be read keeps the lists there were, and says so', async (t) => {
+  const s = await site(t);
+  const p = await served(t, { to: s.port });
+  rmSync(path.join(p.dir, 'http.list'));
+  assert.equal(p.running.reload(), false);
+  assert.deepEqual(said(p.lines).filter((l) => l.t === 'reload'), [{ t: 'reload', ok: false, why: 'ENOENT' }]);
+  assert.equal(status(await ask(p.port, 'CONNECT github.com:443 HTTP/1.1\r\n\r\nx', /x$/)), 'HTTP/1.1 200 Connection established');
+});
+
+test('stopping prints the minute’s tally first, which is what SIGTERM does on the box', async (t) => {
+  const s = await site(t);
+  const p = await served(t, { to: s.port });
+  await ask(p.port, 'CONNECT github.com:443 HTTP/1.1\r\n\r\nx', /x$/);
+  assert.deepEqual(said(p.lines).filter((l) => l.t === 'tally'), []);
+  p.running.stop();
+  assert.deepEqual(said(p.lines).filter((l) => l.t === 'tally').map((l) => [l.host, l.n]), [['github.com', 1]]);
 });
