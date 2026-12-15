@@ -157,6 +157,16 @@ sign-in settings or allowlist under an old name either (`test/fleet-do.test.js`)
 and the deploy's secret sync reads no `AGENT_FLEET_*` name
 (`.github/workflows/worker.yml`).
 
+A **lasting machine's join token** (`docs/hypervisors.md`, "A lasting
+machine") is minted by the coordinator itself, after the person's signed
+request was checked, for the name they signed, for an hour, and marked with
+the hypervisor it was made on (`madeOn`). It reaches the machine in its
+cloud-init drive on Xen Orchestra, which the machine wipes, and in `smbios1`
+on Proxmox VE, which root in the guest and anybody holding the cluster's
+token can read: the box that made it clears it on its first look after the
+hour. A copy spent second is refused and takes out the host the first spend
+admitted, as below, which costs a remake and not a stranger in the fleet.
+
 **SEC-CRED-5** — A join token MUST admit at most one machine, under the one
 new name it was made for, before it is spent or expires, and MUST NOT be able
 to re-key, readmit or take over a machine already in the fleet. **What a leaked

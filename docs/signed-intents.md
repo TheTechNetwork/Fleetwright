@@ -409,6 +409,30 @@ for that one request.**
 | unsigned | refused | refused | refused |
 | the box cannot check signatures now | refused | refused | refused |
 
+## Signed only: a lasting machine
+
+`lasting` (protocol 32, [hypervisors.md](./hypervisors.md#a-lasting-machine))
+makes a permanent VM on the person's own hypervisor that joins the fleet, or
+deletes one with its disk. Something that never ends by itself and spends
+the person's hardware is the other thing a coordinator that lied, or a
+prompt that reached an MCP client, would ask for, so it is taken the way
+`egressallow` is: **signed by the person asking, on their phone, for that one
+request**, for the one machine the fleet named.
+
+- **Never a delegation** (`NEVER_DELEGATED_VERBS`) and never offered to an
+  MCP client (`APP_ONLY`).
+- **Never unsigned** (`takenOnlySigned`): the coordinator refuses one before
+  it is sent, and the box runs it only on the verdict `signed`
+  (`sidecar.js #lasting`), whatever `FLEETWRIGHT_REQUIRE_SIGNED` says.
+- **The join token is not signed.** It is a parameter the fleet adds
+  (`setBy: fleet`, left out of the signing input), minted after the
+  signature was checked, for the name the person signed, for an hour and
+  once. A coordinator that swapped it could only admit the machine under a
+  token it minted itself, which it can do for any name today.
+- **Whose hypervisor is the box's own record**: the box acts only with the
+  token of a pool or cluster the signer owns, so a signed request from
+  somebody else's phone finds nothing to act on.
+
 ## Who may do what
 
 A signature proves who asked. Whether that person may do it on this box is
