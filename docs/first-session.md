@@ -108,6 +108,11 @@ The sidecar's doctor is the one that answers the question above: its line
 "a Claude login for sessions" is ok once somebody's vault has approved this
 machine, and FAIL — naming the step — until then. The box's own Claude login
 is printed as a note and never judged; it is normal for a box to have none.
+`fleetwright doctor` says the same, in the same words, on its line "a
+Claude account to run sessions as", with this machine's fingerprint when it
+can read the key. After the step it names what the box's own command line
+runs as (`FLEETWRIGHT_OPERATOR`), which is only for sessions started on the
+box itself.
 
 From the fleet, through a coordinator: the app's session list, or an MCP
 client added with

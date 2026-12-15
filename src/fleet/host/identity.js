@@ -70,6 +70,28 @@ export async function loadOrCreateKey(file) {
 }
 
 /**
+ * This machine's fingerprint, read from its key file, or null when the file
+ * cannot be read: absent, another account's (the sidecar's own, 0600, to
+ * anybody but root), or not a key.
+ *
+ * NEVER MAKES ONE, unlike loadOrCreateKey. It is for a doctor that wants to
+ * name the fingerprint a person compares on their phone, and a doctor that
+ * wrote a key would hand the box an identity nobody enrolled. Unreadable is
+ * said by leaving the number out, never by guessing one.
+ *
+ * @param {string} file
+ * @returns {Promise<string|null>}
+ */
+export async function readFingerprint(file) {
+  try {
+    const stored = JSON.parse(readFileSync(file, 'utf8'));
+    return stored?.publicJwk?.x && stored.publicJwk.y ? await fingerprint(stored.publicJwk) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Present the public half to a coordinator, spending an enrolment code.
  *
  * ENROLLED IS IN A FLEET AGAIN: a note that this box's last fleet was

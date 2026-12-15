@@ -23,10 +23,12 @@
 
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { DIALOGS, enclosingFunction, literals } from '../src/fleet/host/claude-dialogs.js';
+import { DIALOGS } from '../src/fleet/host/claude-dialogs.js';
 import { decideRequest, readDecideAnswer, DECIDE_MODEL, DECIDE_P_AWAITING, DECIDE_KIND_CONFIDENCE } from '../src/core/decide-questions.js';
 import { claudeCodeVersion, fetchBinary } from './claude-dialog-check.mjs';
 
+/** Larger than any dialog component; a "function" that spans more than this is the bounds finder lost. */
+const MAX_FUNCTION = 60_000;
 /** More than any release has drawn; past it the walk has lost the plot and says so. */
 const MAX_CLUSTERS = 400;
 /** What one cluster may send: the same ceiling a host's pane has. */
@@ -62,6 +64,103 @@ export function dialogClusters(source) {
   return [...seen].map(([at, strings]) => ({ at, strings }));
 }
 
+/**
+ * The innermost `function` whose body contains `at`.
+ *
+ * A component in the minified source is a plain function, and its hooks are
+ * arrows, so the innermost named function around a dialog's title is the
+ * dialog. Braces are counted with strings and template literals skipped; a
+ * regex literal holding a quote or a brace would throw the count, and then no
+ * function closes around `at` and the dialog is reported missing rather than
+ * read from the wrong place.
+ *
+ * @param {string} source
+ * @param {number} at
+ * @returns {{ start: number, end: number }|null}
+ */
+function enclosingFunction(source, at) {
+  let from = at;
+  for (;;) {
+    const start = source.lastIndexOf('function', from);
+    if (start < 0 || at - start > MAX_FUNCTION) return null;
+    from = start - 1;
+    if (/[\w$]/.test(source[start - 1] ?? '') || !/[\s(*]/.test(source[start + 8] ?? '')) continue;
+    const paren = source.indexOf('(', start + 8);
+    if (paren < 0 || paren > at) continue;
+    const params = closing(source, paren, '(', ')');
+    if (params < 0 || source[params] !== '{') continue;
+    const end = closing(source, params, '{', '}');
+    if (end > at) return { start, end };
+  }
+}
+
+/**
+ * The index just past the bracket that closes the one at `open`, or -1.
+ *
+ * @param {string} source
+ * @param {number} open
+ * @param {string} left
+ * @param {string} right
+ */
+function closing(source, open, left, right) {
+  let depth = 0;
+  const limit = Math.min(source.length, open + MAX_FUNCTION);
+  for (let i = open; i < limit; i++) {
+    const c = source[i];
+    if (c === '"' || c === "'" || c === '`') {
+      i = pastString(source, i) - 1;
+      if (i < 0) return -1;
+    } else if (c === left) depth++;
+    else if (c === right && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/**
+ * The index just past the string literal starting at `i`, or 0 when it does
+ * not end where a literal can.
+ *
+ * @param {string} source
+ * @param {number} i
+ * @returns {number}
+ */
+function pastString(source, i) {
+  const quote = source[i];
+  for (let j = i + 1; j < source.length && j - i < MAX_FUNCTION; j++) {
+    const c = source[j];
+    if (c === '\\') j++;
+    else if (c === quote) return j + 1;
+    else if (quote === '`' && c === '$' && source[j + 1] === '{') {
+      const end = closing(source, j + 1, '{', '}');
+      if (end < 0) return 0;
+      j = end - 1;
+    } else if (quote !== '`' && c === '\n') return 0;
+  }
+  return 0;
+}
+
+/**
+ * Every string a stretch of minified source contains, one per line: the words
+ * the component can draw, give or take the ones it only logs.
+ *
+ * @param {string} code
+ * @returns {string[]}
+ */
+function literals(code) {
+  /** @type {string[]} */
+  const out = [];
+  for (const m of code.matchAll(/"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g)) {
+    const raw = m[1] ?? m[2] ?? (m[3] ?? '').replace(/\$\{[^}]*\}/g, ' ');
+    const text = raw
+      .replace(/\\u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/\\n/g, '\n')
+      .replace(/\\(.)/g, '$1');
+    if (/[A-Za-z]{2}/.test(text)) out.push(text);
+  }
+  return out;
+}
+
+
 /** @param {string[]} strings */
 function stateOf(strings) {
   let state = '';
@@ -82,6 +181,13 @@ async function main() {
   }
   const version = claudeCodeVersion();
   const source = readFileSync(process.env.CLAUDE_BIN || fetchBinary(version), 'latin1');
+  // NOTHING TO READ IS NOT NOTHING FOUND. From 2.1.339 the binary carries
+  // bytecode and no source, so there are no components to walk, and zero
+  // found would read as a clean bill.
+  if (!/\/\/ Version: \d+\.\d+\.\d+/.test(source)) {
+    console.log(`::notice::Claude Code ${version} carries no JavaScript source, only bytecode, so it was not read for unlisted dialogs. scripts/claude-dialog-check.mjs still checks the ones DIALOGS lists, on a screen.`);
+    return;
+  }
   const clusters = dialogClusters(source);
   if (clusters.length > MAX_CLUSTERS) console.log(`::warning::more than ${MAX_CLUSTERS} dialog-shaped components; only the first were read`);
   const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/${DECIDE_MODEL}`;

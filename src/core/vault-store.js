@@ -345,6 +345,26 @@ export function vaultClaudePeople(cfg) {
 }
 
 /**
+ * What a person does when nobody's vault gives this machine a Claude login,
+ * in the words both phones use: You › Credentials is where a login is kept,
+ * and a machine's page under Machines is where its Key is shown beside the
+ * Approve button (YourVault.kt and RunnersFromPhone.swift, VaultApproval).
+ *
+ * ONE SENTENCE FOR BOTH DOCTORS. `fleetwright doctor` and
+ * `fleetwright-sidecar doctor` each said this differently, and the hub's
+ * said only what the box's own command line runs as: a box's owner read
+ * "set FLEETWRIGHT_OPERATOR" as the step, when the step was on their phone
+ * (docs/first-session.md, "this is the step people miss").
+ *
+ * @param {string|null} fingerprint this machine's, when it could be read;
+ *   otherwise the sentence names the command that prints it.
+ */
+export function vaultLoginRemedy(fingerprint) {
+  const compare = fingerprint ? `once its Key reads ${fingerprint}` : 'once its Key matches what `fleetwright-sidecar identity` prints here';
+  return `nobody’s vault gives this machine a Claude login, so the coordinator will place no session here. In the app: You › Credentials, keep your Claude login; then Machines › this machine › Approve, ${compare}`;
+}
+
+/**
  * One provider's token from a person's vault, or null when the vault gave
  * this box none for them or the one it gave has run out. What the box's own
  * GitHub checks for that person use (commands.js `runnerrepo`, `linkrepo`,

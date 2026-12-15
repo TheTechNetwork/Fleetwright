@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.346
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /tmp/claude-dialogs-run-Xq3fT9/trusted/nested
+
+
+❯ /cd /tmp/claude-dialogs-run-Xq3fT9/elsewhere
+  ⎿  Staying in /tmp/claude-dialogs-run-Xq3fT9/trusted
+
+
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+   Now in a new directory:
+   /tmp/claude-dialogs-run-Xq3fT9/trusted/nested
+   Its settings declare project permission rules and/or additional
+   directories. They apply only if you trust this directory explicitly (it is
+   trusted through a parent directory so far).
+   ⚠ This directory pre-approves 1 tool permission in .claude/settings.json:
+   Bash(ls:*)
+   These apply to this session only if you trust it. Only proceed if you
+   trust this configuration.
+   Security guide
+   ❯ No, keep them off
+     Yes, trust it and apply them
+   enter to confirm · esc to cancel

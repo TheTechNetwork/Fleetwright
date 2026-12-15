@@ -25,7 +25,7 @@ fork or a fresh clone never shows a red main for something it was never given.
 | `ios.yml` — `testflight` | a push to `main` that changes the app since the last run that passed (`changes`, below), a published release, or by hand | App Store Connect |
 | `ios.yml` — `release-app-store` | **full** release (not a prerelease) | App Store Connect |
 | `ios-profile.yml` | manual (`workflow_dispatch`) | App Store Connect API key (`ASC_*`) |
-| `codeql.yml` | every push and PR, plus weekly | none |
+| `codeql.yml` | every push and PR, plus weekly; Swift, the one on a macOS runner, never on a PR and on a push only when `apps/ios` or the workflow changed since the last commit on `main` it passed on ([below](#macos-runners-are-the-scarce-kind)) | none |
 | `sandbox.yml` — `image` | pushes touching `sandbox/`, once `smoke` has passed on that push | none — `GITHUB_TOKEN` with `packages: write`, publishing the session image to GHCR as `latest`, `web` (with a browser), `engines` (with Codex and OpenCode) and `web-engines` (with both). Each architecture is built on its own runner, amd64 on `ubuntu-26.04` and arm64 natively on `ubuntu-26.04-arm` (it was emulated under QEMU, which killed Node one run in forty), and pushed untagged by digest; `publish` then gives each variant its names on an index of both halves, so neither architecture is published without the other. What `smoke` ran is its own build of the same Containerfile at the same commit, on each architecture; what is published is built again from it minutes later |
 | `edge-image.yml` | PRs and pushes touching `scripts/edge-image/`, `scripts/opnsense-room.mjs` or itself; manual, with a release to build | none — `GITHUB_TOKEN` with `contents: write` publishing the edge router image as a release, which the host downloads (`EDGE_IMAGE`) and Renovate moves the pin to; `id-token`/`attestations: write` for its provenance; a PR only uploads an artifact. See [`scripts/edge-image/README.md`](../scripts/edge-image/README.md) |
 | `host-release.yml` — `package` | PRs and pushes to main touching what a host runs (`bin/`, `src/`, `install/`, `sandbox/`, the builders) | none — builds the tarball twice and compares, runs every entry point the way the unit does |
@@ -202,6 +202,39 @@ throwaway repository holding the real workflow, installer and reader, and
 evaluates every job's `if:`. The reader is not in the workflow's paths: it
 runs on Linux, a Mac proves nothing about it, and that test runs in `ci.yml`.
 
+## macOS runners are the scarce kind
+
+Every macOS job in this repository draws on the same few runners: GitHub runs
+at most five macOS jobs at once for an account on Free, Pro or Team (fifty on
+Enterprise), standard and larger runners together
+([limits](https://docs.github.com/en/actions/reference/limits)), and the
+pool behind them is GitHub's to size. Five workflows ask for one:
+`mac-host.yml` (two jobs, `macos-26`), `ios.yml` (`build`, `testflight` and
+the release jobs, `xcode-27`), `codeql.yml`'s Swift analysis (`macos-26`) and
+`ephemeral-mac.yml` (by hand).
+
+A job that waits for one shows no runner and no steps. Two things end that
+wait, and the job's annotations say which:
+
+| annotation | whose | what to do |
+|---|---|---|
+| *Canceling since a higher priority waiting request for … exists* | ours: the workflow's `concurrency` group dropped a pull request's run for the newer push to the same branch | nothing; the newer run is the one that answers |
+| *The job was not acquired by Runner of type hosted even after multiple attempts*, beside the notice *Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times* | GitHub's: it ran out of Macs and gave up, 15 to 41 minutes in. `timeout-minutes` is not it; that counts from when a runner takes the job | re-run the failed jobs. On `main`, `ios.yml`'s, `mac-host.yml`'s and `codeql.yml`'s `changes` compare with the last commit that *passed*, so the next push runs what this one did not |
+
+On 2026-12-14 both happened at scale. Of 248 macOS jobs asked for, 44 were
+not acquired, every one between 13:00 and 22:00 UTC, on `main` as often as
+on pull requests; the ones that ran had waited a median of 8 minutes and up to
+53. On the days before, the same queue drained, at five running. The capacity
+is not ours to fix without paying for it. What we ask for is: the largest
+single use was `codeql.yml`'s Swift analysis, thirty minutes on a Mac for
+every push to `main`, 61 that day, 49 of which changed nothing under
+`apps/ios`, and it now runs only when something there, or the workflow,
+changed since the last commit it passed on. The weekly run and a manual run
+analyse it regardless, and a Swift change is still analysed on `main` before
+the run that contains it can pass; `codeql.yml`'s comment on `changes` says
+why that leaves the alert baseline whole. `test/codeql-changes.test.js` runs
+that step as written against a throwaway repository.
+
 ## The Worker's deploy filter
 
 `worker.yml` only deploys when something in the Worker's bundle changed, and
@@ -228,8 +261,10 @@ A session that sits on a dialog nobody sees is a session doing nothing, and the
 dialog's wording is somebody else's to change: the trust question was reworded
 once and the watcher went blind to it (`src/fleet/host/prompt.js` has the
 story). `scripts/claude-dialog-check.mjs`, a step in `checks`, fetches the
-release this repository pins and reads its dialogs out of the binary, where
-the JavaScript is plain text. No session, no login, no secret.
+release this repository pins, runs it in tmux the way the fleet starts a
+session, makes it draw each dialog the fleet acts on, and hands every screen to
+the matchers the watcher runs on a real pane. No login, no key, no secret, and
+nothing that can bill.
 
 **Which release.** The one `mac-host.yml`, `ephemeral-mac.yml` and
 `sandbox/Containerfile` pin, read with the patterns of the Renovate manager
@@ -240,15 +275,57 @@ Linux host that runs sessions without the sandbox is not held to it:
 which updates itself, so such a box meets a reworded dialog before this check
 does. Only the session image turns the updater off.
 
+**Why a terminal.** The check used to read the dialogs out of the binary, where
+the JavaScript was plain text. From 2.1.339 the binary carries bytecode and no
+source: the strings survive, pooled, but which component says what and whether
+its options carry numbers do not, and #2046 failed with "the binary says it is
+an unknown version". A screen is also the better evidence: it is what the
+watcher reads, at the 80 by 24 a detached tmux session gets, captured as the
+hub's peek captures it.
+
+**How each one is drawn.** Two sessions side by side, under `env -i`, with a
+HOME, config dir, working directory and TMPDIR made for the run and removed
+after it. One opens in a folder nobody trusted: the workspace trust dialog. The
+other opens in a folder the config already trusts and, from its prompt, runs
+`/cd` to a folder nobody trusted (the move-directory dialog), `/cd` to a folder
+trusted only through its parent whose settings pre-approve a command (the
+project-settings dialog), and sends a message the model answers with a Bash
+command that needs permission (the Bash permission dialog). The model is a stub
+in the check's own process on 127.0.0.1; the one token Claude Code is given is
+a word the stub ignores. Every dialog is dismissed, never accepted. A run takes
+about ten seconds once the binary is on disk.
+
+**The network.** Where `unshare` can make a user and network namespace and `ip`
+can bring its loopback up, the whole run is inside one and there is no network
+at all. Where it cannot, every request but the stub's goes to a proxy at
+127.0.0.1:9, where nothing listens, and there is still nothing to authenticate
+with. The first line the check prints says which it was, and a GitHub run that
+was not isolated gets a notice.
+
 **What fails.** Each dialog in `DIALOGS` (`src/fleet/host/claude-dialogs.js`)
-is found by its title and read as a whole component, then held to three
-things: `readPrompt` reads it as the kind of question it is, the watcher's
-`AWAITING_RE` notices a session waiting on it, and a dialog the fleet claims
-to answer with a digit draws digits. A listed dialog that cannot be found
-fails too, as does a trust question drawn by a component nobody listed: a
-check that finds nothing has not passed. The output quotes what the dialog
-says now, which is where the fix starts: the matcher in `prompt.js` or
-`watcher.js`, or the entry in `DIALOGS` if Claude Code removed or retitled it.
+is found on its screen by its title and held to three things: `readPrompt`
+reads it as the kind of question it is, the watcher's `AWAITING_RE` notices a
+session waiting on it, and a dialog the fleet claims to answer offers a
+numbered choice for each of the fleet's buttons (`answerActions`). A listed
+dialog that never appears fails too, with the screen that stood there instead,
+as does a trust question in the binary's strings that no screen and no listed
+dialog accounts for: a check that saw nothing has not passed. Every screen is
+printed in the job log, folded, so a failure starts from what Claude Code drew:
+the matcher in `prompt.js` or `watcher.js`, or the entry in `DIALOGS` if Claude
+Code removed or retitled it.
+
+**What it cannot draw, and says so on every run.** Two dialogs need a login
+this check does not have, so they are reported as not checked, with a warning
+annotation, rather than passed over:
+
+- **Remote Control's trust line.** `claude remote-control` asks for a full
+  claude.ai login before it looks at the folder.
+- **The resume dialog.** Claude Code offers it only on a session it holds a
+  model-made summary of, behind a flag its servers send.
+
+For each, the check confirms that the words its matchers key on are still in
+the binary, and fails when they are gone. That says the dialog still exists and
+nothing about how it is drawn.
 
 **What the app cannot answer, on the pinned release,** and the check prints
 every time:
@@ -256,19 +333,19 @@ every time:
 | dialog | noticed | answerable from a notification |
 |---|---|---|
 | workspace trust ("Accessing workspace:") | yes, asked as "Do you trust the files in this folder?" | **no** — its two choices are drawn without numbers, so there is nothing to send |
-| Remote Control's trust line | yes, the same question | **no** — it takes `y` or `n` |
+| Remote Control's trust line | yes, the same question (not drawn by the check) | **no** — it takes `y` or `n` |
 | `/cd` ("Moving to a new directory:", "Now in a new directory:") | yes, as a session waiting, with no question of the fleet's own | **no** — no numbers, and no kind for it in the published vocabulary |
 | Bash permission | yes | yes |
-| resume | yes | yes |
+| resume | yes (not drawn by the check) | yes |
 
-What it cannot see is anything decided at run time. The Bash permission
+What one run cannot see is a layout it did not draw. The Bash permission
 dialog draws no question in one of its layouts (the one the source calls
 "fitted"); a session waiting on that is noticed through its permission hook
 (`src/core/activity.js`) where the session reports hooks, and not from the
 pane. The general permission dialog, unlike the Bash one, hides its numbers
 when its default is no, decided per request; then `readPrompt` finds no
-numbered options and offers no buttons, which is safe, and the check cannot
-see it.
+numbered options and offers no buttons, which is safe, and the check does not
+draw it.
 
 ### Unlisted dialogs, read by a model
 
@@ -281,7 +358,9 @@ pinned questions about its strings ([`decide.md`](decide.md)). A confident
 job summary, quoting the strings. It never fails the build: the model's label
 is a claim, and the deterministic check stays the gate. It posts no pull
 request comment, because this workflow's token is `contents: read` on purpose.
-On Claude Code 2.1.312 it reads 41 such components and flags none.
+On Claude Code 2.1.312 it reads 41 such components and flags none. From
+2.1.339 the binary has no source to walk, so it prints a notice saying it read
+nothing and stops, rather than reporting zero found.
 
 It needs two repository secrets, `CLOUDFLARE_ACCOUNT_ID` and
 `CLOUDFLARE_AI_TOKEN`, a token with **Account → Workers AI → Read** and nothing
@@ -449,6 +528,17 @@ fits it to the store's limit: 4000 characters for App Store Connect's
 `whatsNew`, 500 for Play per locale — trimmed at a paragraph boundary with a
 pointer to the full notes, because a note cut mid-clause reads as a bug in the
 app rather than as a shortened note.
+
+**The App Store's 4,000 do not name Android.** App Review reads "What's New"
+as metadata under guideline 2.3.10, the one it rejected 0.4.15's description
+by for naming Android. `checkWhatsNew` in `tools/store-listing.mjs` refuses the first 4,000
+characters of the top section, and of `## Next`, which become them at the
+cut, when they name Android, Google Play, the Play Store, an APK or a Google
+sign-in: the same words the App Store description is held to.
+`test/store-listing.test.js` runs it on the real file, so the pull request
+that writes the line is the one that fails. Below those characters a line
+reaches the GitHub release and nothing else, since Play's 500 are the first
+500 of the same section.
 
 The release body is the **fallback**, used only when the changelog has no
 section for the version being built, and the run says so with a warning. It
@@ -1384,7 +1474,7 @@ The floor is `contents: read`. The jobs that raise their own:
 | `apt-repo.yml` — publish | `contents: read` | reads releases; deploys the apt Worker with the Cloudflare token |
 | `sandbox.yml` | `packages: write` | pushes the session image to GHCR |
 | `image-size.yml` — `changes`, `comment` | `pull-requests: write` | writes and edits the one size comment on the pull request; a fork's pull request gets a token that cannot, and the table is then only in the job's summary |
-| `ios.yml`, `mac-host.yml` — `changes` | `actions: read` | lists the workflow's own runs on `main`, to compare a push with the last commit it passed on |
+| `ios.yml`, `mac-host.yml`, `codeql.yml` — `changes` | `actions: read` | lists the workflow's own runs on `main`, to compare a push with the last commit it passed on |
 | `renovate-pin.yml` | `contents: read`, `pull-requests: read` | lists Renovate's open pull requests; the push uses `RENOVATE_PIN_TOKEN`, not the workflow token (below) |
 
 ## Renovate pins itself

@@ -9,13 +9,23 @@ these are the two or three sentences somebody needs before opening the app.
 The top section is the version the apps are built at, and
 `test/version.test.js` refuses a release where those disagree.
 `scripts/release-notes.mjs` reads this file, so what is written here is what
-reaches TestFlight, Play and the GitHub release.
+reaches TestFlight, Play, the App Store and the GitHub release. The App Store
+gets the first 4,000 characters of the top section, and App Review rejects
+those for naming Android, so `test/store-listing.test.js` refuses Android in
+them, and in the first 4,000 of Next.
 
 ## Next
 
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **`fleetwright doctor` on a box with no Claude login names the step in
+  the app.** Its line "a Claude account to run sessions as" led with
+  `FLEETWRIGHT_OPERATOR`, and a box's owner took that as the fix. It now
+  says what `fleetwright-sidecar doctor` says: keep your Claude login under
+  You › Credentials, then approve this machine under Machines, with its Key
+  to compare when doctor can read it. What the box's own command line runs
+  as comes after, as a note about that command line only.
 - **`fleetwright update` names the command that applies it.** An update
   that did not restart ended *restart to apply it*, and named no service and
   no command. It now says which release the box runs until

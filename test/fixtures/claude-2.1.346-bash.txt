@@ -1,0 +1,24 @@
+
+
+❯ /cd /tmp/claude-dialogs-run-Xq3fT9/trusted/nested
+  ⎿  Moved to /tmp/claude-dialogs-run-Xq3fT9/trusted/nested
+
+❯ Create the file fleetwright-dialog-check here.
+
+  Creating an empty file
+  ⎿  $ touch fleetwright-dialog-check
+
+────────────────────────────────────────────────────────────────────────────────
+ Bash command
+ Create an empty file
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ touch fleetwright-dialog-check
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and always allow access to
+      /tmp/claude-dialogs-run-Xq3fT9/trusted/nested from this project
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · esc to cancel
