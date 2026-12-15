@@ -113,6 +113,39 @@ test('two spends at once, with two keys, admit no machine for good: one is refus
   for (const publicJwk of keys) assert.equal((await c.enrolJoin({ token, publicJwk })).status, 403);
 });
 
+test('a copy arriving while the first spend’s host is being written takes that host out once it is written', async () => {
+  // The window, held open: the first spend waits inside hostIds.enrol until
+  // the second has been answered. The second finds no host to take out yet;
+  // the first must still not leave its host in, because nothing tells which
+  // of the two was the machine and which the copy.
+  const { c } = core();
+  const { token } = (await mint(c, { hostId: 'build-3' })).body;
+  const keys = [await key(), await key()];
+  const enrol = c.hostIds.enrol.bind(c.hostIds);
+  /** @type {() => void} */
+  let release = () => {};
+  const held = new Promise((r) => { release = () => r(undefined); });
+  /** @type {() => void} */
+  let entered = () => {};
+  const inside = new Promise((r) => { entered = () => r(undefined); });
+  c.hostIds.enrol = async (/** @type {any} */ spec) => {
+    entered();
+    await held;
+    return enrol(spec);
+  };
+  const first = c.enrolJoin({ token, publicJwk: keys[0] });
+  await inside;
+  const second = await c.enrolJoin({ token, publicJwk: keys[1] });
+  assert.equal(second.body.error?.code, 'token_reused', 'the copy in the window was not refused');
+  release();
+  const firstAnswer = await first;
+  assert.equal(firstAnswer.body.error?.code, 'token_reused', 'the first spend kept its host after a copy arrived while it was written');
+  assert.equal(firstAnswer.revoked, 'build-3', 'the Worker is not told which socket to close');
+  const host = c.hostIds.get('build-3');
+  assert.ok(host?.revokedAt, 'a key a contested token admitted is still live');
+  assert.equal(host?.publicJwk.x, keys[0].x, 'the second key was ever enrolled');
+});
+
 test('the same key twice at once is one machine: it is admitted, and never taken out as its own copy', async () => {
   const { c } = core();
   const { token } = (await mint(c, { hostId: 'build-3' })).body;
