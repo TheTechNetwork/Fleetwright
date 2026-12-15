@@ -197,7 +197,7 @@ function after(ms, value) {
  * @typedef {{ key: string, member: string, engine: string, volume: string, account: string, by: string|null, box: string, startedAt: number, expiresAt: number, word: string,
  *   url: string|null, code: string|null, child: any, stopped: 'cancelled'|'lost'|'removed'|null, over: boolean,
  *   first: Promise<Record<string, any>>, ended: Promise<void>, end: (state: string) => void, timers: any[] }} Attempt
- *   `end` writes down how it ended and lets go of everything it held, whatever state it is in (#run)
+ *   `end` writes down how it ended and lets go of everything it held, whatever state it is in, and answers a start no code was given for (#run)
  */
 
 /** Who the runner says is signed in, held to an address and a plan's name. @param {any} who @returns {Who|null} */
@@ -874,7 +874,13 @@ export class EngineSignins {
     };
     // In the map before anything is awaited, so a second start arriving now finds it.
     this.attempts.set(a.key, attempt);
-    attempt.first = this.#run(attempt, a);
+    // THE START'S ANSWER IS ITS OWN, and whatever ends the attempt first
+    // gives it (#run, `end`), not only what runs it: an attempt ended while
+    // it was being got ready, or by a stop whose container never reported
+    // its end (#stop), answered nobody.
+    attempt.first = new Promise((answer, fail) => {
+      this.#run(attempt, a, answer).catch(fail);
+    });
     return attempt.first;
   }
 
@@ -884,9 +890,10 @@ export class EngineSignins {
    *
    * @param {Attempt} attempt
    * @param {{ key: string, member: string, engine: string, account: string, volume: string, by: string|null, box: string }} a
-   * @returns {Promise<Record<string, any>>}
+   * @param {(said: Record<string, any>) => void} answer  the start's answer; the first given is the one it gets
+   * @returns {Promise<void>}
    */
-  async #run(attempt, a) {
+  async #run(attempt, a, answer) {
     /** @type {() => void} */
     let finished = () => {};
     attempt.ended = new Promise((resolve) => {
@@ -913,9 +920,18 @@ export class EngineSignins {
      * ending is marked `unheard` and the home is asked. Before any code
      * there was nothing to approve, and the ending is what it is.
      *
+     * BEFORE ANY CODE IT ANSWERS THE START, with where the sign-in now stands
+     * in the words `reply` gives it (by default, as it stands). Ended by
+     * anything else (a stop that heard nothing back, #stop; the wait for a
+     * code while the box was still getting its container ready), the start
+     * was answered by nobody, and whoever asked, a status asked meanwhile and
+     * a second start waited on it until the fleet gave up on the box. With a
+     * code out the start was answered with the code, and `reply` is unused.
+     *
      * @param {string} state @param {{ detail?: string|null, who?: Who|null, heard?: boolean }} [said]  `heard` is the runner's own word for how it ended
+     * @param {(view: Record<string, any>) => Record<string, any>} [reply]
      */
-    const end = (state, said = {}) => {
+    const end = (state, said = {}, reply = (view) => view) => {
       if (attempt.over) return;
       attempt.over = true;
       for (const t of attempt.timers) clearTimeout(t);
@@ -939,6 +955,7 @@ export class EngineSignins {
       void this.#remove(containerFor(a.member, a.engine));
       if (unheard) void this.#ask(a.key, { member: a.member, engine: a.engine, volume: a.volume, startedAt: attempt.startedAt, word: attempt.word });
       finished();
+      if (!attempt.code) answer(reply(this.#view(a.key, a.box)));
     };
     attempt.end = end;
     const refusal = (/** @type {string} */ code, /** @type {string} */ text, /** @type {Record<string, any>} */ extra = {}) => ({ ok: false, error: { code }, member: a.member, engine: a.engine, ...extra, text });
@@ -947,17 +964,53 @@ export class EngineSignins {
     /** Nothing was run, so nothing ended: the attempt is let go of, and the last attempt's word stands. */
     const neverBegan = () => {
       attempt.over = true;
+      for (const t of attempt.timers) clearTimeout(t);
       if (this.attempts.get(a.key) === attempt) this.attempts.delete(a.key);
       finished();
     };
 
+    // NO CODE IN TIME is a start that is stopped and refused, not one that
+    // is left to answer later with nobody asking.
+    //
+    // COUNTED FROM THE ASKING, NOT FROM THE CONTAINER. Both timers were set
+    // once the container had started, so a box slow to get there (Podman
+    // removing what was under the name, the member's way out being made)
+    // held the start unanswered for that long and the whole wait on top,
+    // past the fleet's own wait for an answer (CODE_MS), and the code's life
+    // ran from a moment after the one it is reported from (`expiresAt`).
+    // Ended before the container was run, it says so, and nothing is run
+    // after (below).
+    /** Ended for want of a code by now, and the start told so; false when a code is out or it is over already. @param {number} ms */
+    const noCode = (ms) => {
+      if (attempt.code || attempt.over) return false;
+      const seconds = Math.round(ms / 1000);
+      end('failed', { detail: attempt.child ? `it gave no sign-in code within ${seconds} seconds` : `${a.box} was still getting its container ready after ${seconds} seconds, so ${says(a.engine)} never ran` },
+        (view) => refused('no_code', view, ' Nothing is waiting; start again.'));
+      return true;
+    };
+    attempt.timers.push(setTimeout(() => noCode(this.codeMs), this.codeMs));
+    // THE CODE'S LIFE, and a little more for the runner to say so itself.
+    //
+    // BEFORE ANY CODE, IT IS NO CODE. This ended every attempt as expired,
+    // so one whose life ran out before its runner gave a code was written
+    // down as a code that had run out, which there never was, and its
+    // start was answered by nothing at all: the asker, and any status
+    // asked meanwhile (#status waits on the start), waited for ever. It is
+    // the want of a code, said and answered as the wait above says it. Not
+    // reached with this box's own lengths, where the code's wait is far
+    // the shorter; reached by any shorter life, and by a runner that did
+    // not answer within it.
+    attempt.timers.push(setTimeout(() => {
+      if (!noCode(this.capMs + this.graceMs)) end('expired');
+    }, this.capMs + this.graceMs));
+
     const ready = await this.#ready(a, a.box);
     // GIVEN UP ON WHILE THAT WAS ASKED (#stop, which does not wait for ever):
     // it is written down as over already, and must not go on to run.
-    if (attempt.over) return this.#view(a.key, a.box);
+    if (attempt.over) return answer(this.#view(a.key, a.box));
     if (!ready.ok) {
       neverBegan();
-      return ready;
+      return answer(ready);
     }
     // A MARK THAT AN ATTEMPT IS OUT, so a hub that restarts under it knows
     // one was, and asks its home what became of it (#heard).
@@ -974,154 +1027,118 @@ export class EngineSignins {
     } catch (e) {
       neverBegan();
       log.warn(`engines: ${a.engine} sign-in for ${a.member} was not begun, because this machine could not write down that one was: ${oneLine(/** @type {Error} */ (e).message) ?? 'no reason given'}`);
-      return refusal('state_unwritable', `${a.box} could not write to its own record of engine sign-ins (${oneLine(/** @type {any} */ (e)?.code, 20) ?? 'no reason given'}), so it began no ${says(a.engine)} sign-in for ${shown(a.member)} and nothing is waiting. Whoever runs ${a.box} looks at its state directory and the room on its disk. Then start again.`);
+      return answer(refusal('state_unwritable', `${a.box} could not write to its own record of engine sign-ins (${oneLine(/** @type {any} */ (e)?.code, 20) ?? 'no reason given'}), so it began no ${says(a.engine)} sign-in for ${shown(a.member)} and nothing is waiting. Whoever runs ${a.box} looks at its state directory and the room on its disk. Then start again.`));
     }
     // Whatever an attempt this hub lost track of left under the name.
     await this.#remove(containerFor(a.member, a.engine));
-    if (attempt.over) return this.#view(a.key, a.box);
-    if (attempt.stopped) {
-      end(attempt.stopped);
-      return this.#view(a.key, a.box);
+    // Ended meanwhile, by a stop or the wait for a code: its start is answered, and nothing is run.
+    if (attempt.over) return answer(this.#view(a.key, a.box));
+    if (attempt.stopped) return end(attempt.stopped);
+
+    /** The last thing Podman itself said, for a container that never ran. Said to whoever asked, and never logged. */
+    let complaint = '';
+    let child;
+    try {
+      // Its own process group, as every long Podman call here has
+      // (podman.js, podmanAsync): what ends it is this box, by name.
+      child = spawn(this.cfg.podmanBin, this.#argv(a, '--signin', ready.route, attempt.word), { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    } catch (e) {
+      return end('failed', { detail: `the sign-in container could not be started: ${oneLine(/** @type {Error} */ (e).message) ?? 'no reason given'}` }, (view) => refused('signin_failed', view));
     }
+    attempt.child = child;
+    child.on('error', (e) => {
+      complaint = oneLine(e?.message) ?? complaint;
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (/** @type {string} */ text) => {
+      // Kept only until the code is out. After that nothing the container
+      // prints is kept at all: a code is out there, and so may a sign-in be.
+      if (!attempt.code) complaint = oneLine(text.trim().split('\n').pop()) ?? complaint;
+    });
 
-    return new Promise((answer) => {
-      /** The last thing Podman itself said, for a container that never ran. Said to whoever asked, and never logged. */
-      let complaint = '';
-      let child;
-      try {
-        // Its own process group, as every long Podman call here has
-        // (podman.js, podmanAsync): what ends it is this box, by name.
-        child = spawn(this.cfg.podmanBin, this.#argv(a, '--signin', ready.route, attempt.word), { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-      } catch (e) {
-        end('failed', { detail: `the sign-in container could not be started: ${oneLine(/** @type {Error} */ (e).message) ?? 'no reason given'}` });
-        return answer(refused('signin_failed', this.#view(a.key, a.box)));
-      }
-      attempt.child = child;
-      child.on('error', (e) => {
-        complaint = oneLine(e?.message) ?? complaint;
-      });
-      child.stderr.setEncoding('utf8');
-      child.stderr.on('data', (/** @type {string} */ text) => {
-        // Kept only until the code is out. After that nothing the container
-        // prints is kept at all: a code is out there, and so may a sign-in be.
-        if (!attempt.code) complaint = oneLine(text.trim().split('\n').pop()) ?? complaint;
-      });
-
-      // NO CODE IN TIME is a start that is stopped and refused, not one that
-      // is left to answer later with nobody asking.
-      /** Ended for want of a code by now, and the start told so; false when a code is out or it is over already. @param {number} ms */
-      const noCode = (ms) => {
-        if (attempt.code || attempt.over) return false;
-        end('failed', { detail: `it gave no sign-in code within ${Math.round(ms / 1000)} seconds` });
-        answer(refused('no_code', this.#view(a.key, a.box), ' Nothing is waiting; start again.'));
-        return true;
-      };
-      attempt.timers.push(setTimeout(() => noCode(this.codeMs), this.codeMs));
-      // THE CODE'S LIFE, and a little more for the runner to say so itself.
-      //
-      // BEFORE ANY CODE, IT IS NO CODE. This ended every attempt as expired,
-      // so one whose life ran out before its runner gave a code was written
-      // down as a code that had run out, which there never was, and its
-      // start was answered by nothing at all: the asker, and any status
-      // asked meanwhile (#status waits on the start), waited for ever. It is
-      // the want of a code, said and answered as the wait above says it. Not
-      // reached with this box's own lengths, where the code's wait is far
-      // the shorter; reached by any shorter life, and by a runner that did
-      // not answer within it.
-      attempt.timers.push(setTimeout(() => {
-        if (!noCode(this.capMs + this.graceMs)) end('expired');
-      }, this.capMs + this.graceMs));
-
-      let held = '';
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (/** @type {string} */ chunk) => {
-        held += chunk;
-        // The runner's two lines are short. Anything longer is not them.
-        if (held.length > 16 * 1024) held = held.slice(-16 * 1024);
-        for (let at = held.indexOf('\n'); at >= 0; at = held.indexOf('\n')) {
-          const text = held.slice(0, at);
-          held = held.slice(at + 1);
-          /** @type {any} */
-          let said = null;
-          try {
-            said = JSON.parse(text);
-          } catch { /* not one of the runner's lines */ }
-          if (!said || typeof said !== 'object' || attempt.over) continue;
-          if (said.signin === 'code' && !attempt.code) {
-            const url = oneLine(said.url, 300);
-            const code = oneLine(said.code, 40);
-            const own = SIGNIN_PAGES[/** @type {keyof typeof SIGNIN_PAGES} */ (a.engine)];
-            // A FIRST LINE THAT IS NOT A PAGE AND A CODE ENDS THE ATTEMPT, IN
-            // WORDS. It was skipped without a word, and the start then waited
-            // out its 45 seconds and said the engine gave no code. The engine
-            // had: the runner took a piece of the page for a secret and cut
-            // it out, on every machine whose engine home already held a Codex
-            // sign-in, so nobody there could be signed in a second time and
-            // the refusal sent them to look at the wrong thing. What this box
-            // could not read is its own fault or its runner's, and it says
-            // which half it could not read. Neither half is repeated: what
-            // was given is not known to be anybody's page.
-            const unread = !url || !/^https:\/\/[^\s]+$/.test(url)
-              ? 'what it was given as the page does not begin https://'
-              : !code || !/^[A-Za-z0-9-]{4,40}$/.test(code)
-                ? 'what it was given as the code is not letters, digits and hyphens'
-                : null;
-            if (unread) {
-              log.warn(`engines: ${a.engine} sign-in for ${a.member}: the runner’s first line did not read as a page and a code (${unread}), so the attempt was ended`);
-              end('failed', { detail: `${a.box} could not read the page and the code it gave (${unread})` });
-              answer(refused('unreadable_code', this.#view(a.key, a.box), ` Nothing is waiting. That is a fault in fleetwright on ${a.box} and not at ${own.at}: update fleetwright on ${a.box} and start again, or paste a sign-in instead.`));
-              continue;
-            }
-            // THE PAGE IS THE PROVIDER'S OWN, OR THE CODE GOES TO NOBODY
-            // (SIGNIN_PAGES). Any https page was passed on as this machine's
-            // word, signed by the sidecar and opened from a phone. The engine
-            // that named the page ran on the member's engine home, which
-            // that member's sessions write; OpenCode loads settings and
-            // plugins named there, and a plugin can answer for the sign-in.
-            // So a session could choose the page and the code a custodian was
-            // sent, under this box's name. The runner no longer starts the
-            // engine there and checks the page itself; this check stays, for
-            // whatever the container prints. The attempt is ended before
-            // anybody is answered with either.
-            if (url !== own.page) {
-              log.warn(`engines: ${a.engine} sign-in for ${a.member}: the page it named is not ${own.at}’s own, so the attempt was ended and its code given to nobody`);
-              end('failed', { detail: `its sign-in named a page that is not ${own.at}’s own, so ${a.box} stopped it and gave nobody the code` });
-              answer(refused('wrong_page', this.#view(a.key, a.box), ` Nothing is waiting. Whoever runs ${a.box} looks at what its session image runs as ${says(a.engine)} and at what is in ${whose(a.member)} engine home there (${a.volume}), before anybody starts again.`));
-              continue;
-            }
-            attempt.url = url;
-            attempt.code = code;
-            complaint = '';
-            answer(this.#view(a.key, a.box));
-          } else if (said.signin === 'done') {
-            const state = ['signed_in', 'expired', 'cancelled'].includes(said.state) ? String(said.state) : 'failed';
-            const had = Boolean(attempt.code);
-            const detail = state === 'failed' ? (oneLine(said.detail) ?? 'the engine gave no reason') : null;
-            // A sign-in the runner reports with no code ever given is not one.
-            end(state === 'signed_in' && !had ? 'failed' : attempt.stopped && state !== 'signed_in' ? attempt.stopped : state, { detail: state === 'signed_in' && !had ? 'the runner reported a sign-in it gave no code for' : detail, who: cleanWho(said.who), heard: true });
-            if (!had) {
-              // It ended before any code: that is the start's answer.
-              const off = said.why === 'device_code_off';
-              const view = this.#view(a.key, a.box);
-              answer(view.state !== 'failed'
-                ? view
-                : off
-                  ? refusal('device_code_off', `${says(a.engine)} says device code sign-in is not turned on for this account or its workspace, in its words: ${inside(view.detail)}. Turn it on there, or paste a sign-in instead.`, { state: 'failed', detail: view.detail })
-                  : refused('signin_failed', view, '', { detail: view.detail }));
-            }
+    let held = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (/** @type {string} */ chunk) => {
+      held += chunk;
+      // The runner's two lines are short. Anything longer is not them.
+      if (held.length > 16 * 1024) held = held.slice(-16 * 1024);
+      for (let at = held.indexOf('\n'); at >= 0; at = held.indexOf('\n')) {
+        const text = held.slice(0, at);
+        held = held.slice(at + 1);
+        /** @type {any} */
+        let said = null;
+        try {
+          said = JSON.parse(text);
+        } catch { /* not one of the runner's lines */ }
+        if (!said || typeof said !== 'object' || attempt.over) continue;
+        if (said.signin === 'code' && !attempt.code) {
+          const url = oneLine(said.url, 300);
+          const code = oneLine(said.code, 40);
+          const own = SIGNIN_PAGES[/** @type {keyof typeof SIGNIN_PAGES} */ (a.engine)];
+          // A FIRST LINE THAT IS NOT A PAGE AND A CODE ENDS THE ATTEMPT, IN
+          // WORDS. It was skipped without a word, and the start then waited
+          // out its 45 seconds and said the engine gave no code. The engine
+          // had: the runner took a piece of the page for a secret and cut
+          // it out, on every machine whose engine home already held a Codex
+          // sign-in, so nobody there could be signed in a second time and
+          // the refusal sent them to look at the wrong thing. What this box
+          // could not read is its own fault or its runner's, and it says
+          // which half it could not read. Neither half is repeated: what
+          // was given is not known to be anybody's page.
+          const unread = !url || !/^https:\/\/[^\s]+$/.test(url)
+            ? 'what it was given as the page does not begin https://'
+            : !code || !/^[A-Za-z0-9-]{4,40}$/.test(code)
+              ? 'what it was given as the code is not letters, digits and hyphens'
+              : null;
+          if (unread) {
+            log.warn(`engines: ${a.engine} sign-in for ${a.member}: the runner’s first line did not read as a page and a code (${unread}), so the attempt was ended`);
+            end('failed', { detail: `${a.box} could not read the page and the code it gave (${unread})` },
+              (view) => refused('unreadable_code', view, ` Nothing is waiting. That is a fault in fleetwright on ${a.box} and not at ${own.at}: update fleetwright on ${a.box} and start again, or paste a sign-in instead.`));
+            continue;
           }
+          // THE PAGE IS THE PROVIDER'S OWN, OR THE CODE GOES TO NOBODY
+          // (SIGNIN_PAGES). Any https page was passed on as this machine's
+          // word, signed by the sidecar and opened from a phone. The engine
+          // that named the page ran on the member's engine home, which
+          // that member's sessions write; OpenCode loads settings and
+          // plugins named there, and a plugin can answer for the sign-in.
+          // So a session could choose the page and the code a custodian was
+          // sent, under this box's name. The runner no longer starts the
+          // engine there and checks the page itself; this check stays, for
+          // whatever the container prints. The attempt is ended before
+          // anybody is answered with either.
+          if (url !== own.page) {
+            log.warn(`engines: ${a.engine} sign-in for ${a.member}: the page it named is not ${own.at}’s own, so the attempt was ended and its code given to nobody`);
+            end('failed', { detail: `its sign-in named a page that is not ${own.at}’s own, so ${a.box} stopped it and gave nobody the code` },
+              (view) => refused('wrong_page', view, ` Nothing is waiting. Whoever runs ${a.box} looks at what its session image runs as ${says(a.engine)} and at what is in ${whose(a.member)} engine home there (${a.volume}), before anybody starts again.`));
+            continue;
+          }
+          attempt.url = url;
+          attempt.code = code;
+          complaint = '';
+          answer(this.#view(a.key, a.box));
+        } else if (said.signin === 'done') {
+          const state = ['signed_in', 'expired', 'cancelled'].includes(said.state) ? String(said.state) : 'failed';
+          const had = Boolean(attempt.code);
+          const detail = state === 'failed' ? (oneLine(said.detail) ?? 'the engine gave no reason') : null;
+          const off = said.why === 'device_code_off';
+          // A sign-in the runner reports with no code ever given is not one.
+          // It ended before any code: that is the start's answer (`end`).
+          end(state === 'signed_in' && !had ? 'failed' : attempt.stopped && state !== 'signed_in' ? attempt.stopped : state, { detail: state === 'signed_in' && !had ? 'the runner reported a sign-in it gave no code for' : detail, who: cleanWho(said.who), heard: true },
+            (view) => (view.state !== 'failed'
+              ? view
+              : off
+                ? refusal('device_code_off', `${says(a.engine)} says device code sign-in is not turned on for this account or its workspace, in its words: ${inside(view.detail)}. Turn it on there, or paste a sign-in instead.`, { state: 'failed', detail: view.detail })
+                : refused('signin_failed', view, '', { detail: view.detail })));
         }
-      });
-      child.on('close', (/** @type {number|null} */ status) => {
-        if (attempt.over) return;
-        const had = Boolean(attempt.code);
-        if (attempt.stopped) end(attempt.stopped);
-        else end('failed', { detail: had ? 'the sign-in container stopped before it said how the sign-in ended' : `the sign-in container stopped before it gave a code${complaint ? `: ${complaint}` : ` (exit ${status ?? 'unknown'})`}` });
-        if (!had) {
-          const view = this.#view(a.key, a.box);
-          answer(attempt.stopped ? view : refused('signin_failed', view, '', { detail: view.detail }));
-        }
-      });
+      }
+    });
+    child.on('close', (/** @type {number|null} */ status) => {
+      if (attempt.over) return;
+      const had = Boolean(attempt.code);
+      // Before any code, the start's answer (`end`): as it stands when it was stopped, else refused.
+      if (attempt.stopped) end(attempt.stopped);
+      else end('failed', { detail: had ? 'the sign-in container stopped before it said how the sign-in ended' : `the sign-in container stopped before it gave a code${complaint ? `: ${complaint}` : ` (exit ${status ?? 'unknown'})`}` }, (view) => refused('signin_failed', view, '', { detail: view.detail }));
     });
   }
 
@@ -1153,7 +1170,10 @@ export class EngineSignins {
    * cancel, a sign out and this hub's own stop open for good: systemd then
    * killed a hub that could not exit. Nothing runs under the name once it is
    * removed, so an attempt that has not ended a little after that is ended
-   * here, by what ends one (#run, `end`).
+   * here, by what ends one (#run, `end`). That answers its start too, when
+   * no code had been given: it answered nobody, and whoever asked, a status
+   * asked meanwhile and a second start waited on it until the fleet gave up
+   * on this box and said it had not answered.
    *
    * @param {Attempt} live @param {'cancelled'|'lost'|'removed'} [as]
    */
