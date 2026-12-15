@@ -2641,6 +2641,78 @@ struct Fleet {
         let accountDropped: Bool
     }
 
+    /// A join token waiting to be used, as GET /api/join-tokens lists it: the
+    /// machine it will add and until when. Nothing of the token itself.
+    struct WaitingJoin: Codable, Identifiable, Hashable {
+        let id: String
+        let hostId: String
+        let runAs: String?
+        let expiresAt: Double
+    }
+
+    /// The join tokens waiting, or nil when this fleet offers none to make.
+    ///
+    /// NIL IS "NOT OFFERED", the C-2 answer: an older fleet answers 404 and a
+    /// failed request answers nothing, and either way Add a machine draws no
+    /// Set up a machine later rather than a section that errors on tap.
+    func joinTokens() async throws -> [WaitingJoin]? {
+        let (data, status) = try await exchange("GET", "/api/join-tokens", body: nil)
+        guard status == 200 else { return nil }
+        struct Reply: Codable { let ok: Bool?; let tokens: [WaitingJoin]? }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data), reply.ok == true else { return nil }
+        return reply.tokens
+    }
+
+    /// A join token just made, with the two ways to use it. `install` and
+    /// `cloudInit` are nil when the fleet publishes no installer, and when an
+    /// account was sent and not echoed (RunAs.dropped): a command that would
+    /// install the machine as somebody else is not shown (C-5).
+    struct MadeJoin {
+        let id: String
+        let token: String
+        let hostId: String
+        let runAs: String?
+        let expiresAt: Double
+        let install: String?
+        let cloudInit: String?
+    }
+
+    /// Make a join token for one new machine (POST /api/join-tokens). Its
+    /// refusals arrive as the fleet's own sentence, which is what this throws.
+    func makeJoinToken(hostId: String, hours: Int, runAs: String? = nil) async throws -> MadeJoin {
+        var body: [String: Any] = ["hostId": JoinToken.trimmed(hostId), "hours": hours]
+        let account = RunAs.trimmed(runAs ?? "")
+        if !account.isEmpty { body["runAs"] = account }
+        let data = try await post("/api/join-tokens", body: body)
+        struct Reply: Codable {
+            let ok: Bool?; let text: String?; let id: String?; let token: String?; let hostId: String?
+            let runAs: String?; let expiresAt: Double?; let install: String?; let cloudInit: String?
+        }
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        guard let token = reply.token, JoinToken.isToken(token), let id = reply.id, let name = reply.hostId, let until = reply.expiresAt else {
+            throw FleetError.message(reply.text ?? "Could not make a join token.")
+        }
+        let dropped = RunAs.dropped(sent: account.isEmpty ? nil : account, echoed: reply.runAs)
+        let install = dropped ? nil : JoinToken.checkedInstall(reply.install, token: token)
+        return MadeJoin(
+            id: id,
+            token: token,
+            hostId: name,
+            runAs: dropped ? nil : reply.runAs,
+            expiresAt: until,
+            install: install,
+            cloudInit: install == nil ? nil : JoinToken.cloudInit(reply: reply.cloudInit, install: install, token: token)
+        )
+    }
+
+    /// Cancel a waiting join token by its listed id. Answers the fleet's sentence when it refused.
+    func cancelJoinToken(id: String) async throws -> String? {
+        let (data, status) = try await exchange("DELETE", "/api/join-tokens/\(id)", body: nil)
+        if status == 200 { return nil }
+        struct Reply: Codable { let text: String? }
+        return (try? JSONDecoder().decode(Reply.self, from: data))?.text ?? "Could not cancel it."
+    }
+
     /// Remove a machine from the fleet. It is disconnected as well as revoked —
     /// a revoked host with a live socket is still in the fleet.
     /// Somebody the admin has let into this fleet.

@@ -9,6 +9,7 @@ import SwiftUI
 /// and the setup a route depends on lives under You, once.
 ///
 ///   A box you have           a pin, and the one line that installs and joins it
+///   A box nobody is at        a join token, made now and spent later (JoinTokenView)
 ///   A machine for a while    started from New session, with work already on it
 ///   A repository's workflow  a runner token, for a workflow started by hand
 ///
@@ -42,6 +43,11 @@ struct AddMachineView: View {
     /// cannot start one. Nil until asked as well, which draws neither answer.
     @State private var runnerRepo: String?
     @State private var runnersAnswered = false
+    /// The join tokens waiting, or nil when this fleet offers none (C-2:
+    /// an older fleet draws no section at all).
+    @State private var waitingJoins: [Fleet.WaitingJoin]?
+    /// A cancel the fleet refused, in its words.
+    @State private var joinResult = ""
 
     /// The account field's name, written once: shown above the field and given
     /// to it as its own label, which inside a Form iOS only reads aloud.
@@ -161,6 +167,47 @@ struct AddMachineView: View {
                 Text("A pairing code works once, for ten minutes, typed on the machine.")
             }
 
+            // SET UP A MACHINE LATER, beside the pin it stands in for: the
+            // same machine, joining with nobody there. Only where this fleet
+            // answers the list (C-2).
+            if let waiting = waitingJoins {
+                Section {
+                    NavigationLink(JoinToken.Words.open) { JoinTokenView(settings: settings) }
+                    if waiting.isEmpty {
+                        Text(JoinToken.Words.noneWaiting)
+                            .fleetType(.label)
+                            .foregroundStyle(Design.Palette.inkDim)
+                    } else {
+                        Text(JoinToken.Words.waiting)
+                            .fleetType(.label)
+                            .foregroundStyle(Design.Palette.inkDim)
+                        ForEach(waiting) { join in
+                            HStack(alignment: .firstTextBaseline, spacing: Design.Space.inside) {
+                                VStack(alignment: .leading, spacing: Design.Space.hair) {
+                                    Text(join.hostId)
+                                        .fleetType(.body)
+                                        .foregroundStyle(Design.Palette.ink)
+                                    Text(JoinToken.Words.until(Date(timeIntervalSince1970: join.expiresAt / 1000).formatted(date: .abbreviated, time: .shortened)))
+                                        .fleetType(.label)
+                                        .foregroundStyle(Design.Palette.inkDim)
+                                }
+                                Spacer(minLength: 0)
+                                Button(JoinToken.Words.cancel, role: .destructive) { Task { await cancelJoin(join.id) } }
+                                    .buttonStyle(.fleetQuiet)
+                                    .accessibilityLabel("\(JoinToken.Words.cancel) \(join.hostId)")
+                            }
+                        }
+                    }
+                    if !joinResult.isBlank {
+                        Text(joinResult).fleetType(.label).foregroundStyle(Design.Palette.bad)
+                    }
+                } header: {
+                    SectionHead(JoinToken.Words.section)
+                } footer: {
+                    Text(JoinToken.Words.explain)
+                }
+            }
+
             if runnersAnswered {
                 Section {
                     if let repo = runnerRepo {
@@ -193,6 +240,9 @@ struct AddMachineView: View {
         }
         .fleetPage()
         .navigationTitle("Add a machine")
+        // ON EVERY APPEARANCE, so a token made on the next screen is listed
+        // when the person comes back to this one.
+        .onAppear { Task { await loadJoins() } }
         .task {
             // NIL INSIDE A SUCCESS IS THE ANSWER "no runner repository"; a
             // failed request leaves the section undrawn rather than claiming
@@ -202,6 +252,22 @@ struct AddMachineView: View {
                 runnersAnswered = true
             }
         }
+    }
+
+    @MainActor
+    private func loadJoins() async {
+        waitingJoins = try? await Fleet(settings: settings).joinTokens()
+    }
+
+    @MainActor
+    private func cancelJoin(_ id: String) async {
+        joinResult = ""
+        do {
+            if let refused = try await Fleet(settings: settings).cancelJoinToken(id: id) { joinResult = refused }
+        } catch {
+            joinResult = error.localizedDescription
+        }
+        await loadJoins()
     }
 
     @MainActor
