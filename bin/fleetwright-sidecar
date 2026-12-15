@@ -784,11 +784,13 @@ async function afterEnrol(joined = false) {
     state: (probe.stdout || '').trim(),
     tty: Boolean(process.stdin.isTTY),
     quiet: process.env.FLEETWRIGHT_ENROL_QUIET === '1',
+    // The installer's started path, which starts this sidecar on its next line.
+    startsNext: process.env.FLEETWRIGHT_ENROL_STARTS === '1',
     maxBackoffMs: MAX_BACKOFF_MS,
     joined,
   });
 
-  console.log(`\n${step.text}`);
+  if (step.text) console.log(`\n${step.text}`);
   if (step.kind === 'connects-itself') console.log(`Watch it:  journalctl -u ${unit} -f`);
   if (step.kind !== 'offer-start') return;
 
@@ -825,11 +827,12 @@ async function afterEnrolOnMac(joined) {
     state: running ? 'active' : 'inactive',
     tty: Boolean(process.stdin.isTTY),
     quiet: process.env.FLEETWRIGHT_ENROL_QUIET === '1',
+    startsNext: process.env.FLEETWRIGHT_ENROL_STARTS === '1',
     maxBackoffMs: MAX_BACKOFF_MS,
     platform: 'darwin',
     joined,
   });
-  console.log(`\n${step.text}`);
+  if (step.text) console.log(`\n${step.text}`);
   if (step.kind === 'connects-itself') console.log(`Watch it:  tail -f /var/log/fleetwright-sidecar.log`);
   if (step.kind !== 'offer-start') return;
 
