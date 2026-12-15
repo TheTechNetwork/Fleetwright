@@ -1813,6 +1813,22 @@ rebuilt when its Containerfile or `proxy.mjs` changes, and a failed rebuild
 keeps the old image and is not tried again for an hour. A box that cannot
 build Round 2's image keeps tinyproxy's, which cannot run from the new line,
 so its launches are refused, not opened, until the build succeeds.
+
+Round 3 (protocol 30) added `FLEETWRIGHT_SANDBOX_EGRESS=observe`, which is
+**not a limit and does not bound misuse**: sessions go through the same
+per-person network and proxy, and the proxy lets through what a list would
+refuse, writing down why. What it still refuses under observe is every
+address refusal above: loopback, link-local, unspecified, multicast,
+podman's own network and any person's egress subnet, whether asked for by
+name or by address, so a session watched is still kept off another person's
+sessions and off the machine. A box reports `observe` as itself, never as
+Limited, and both phones say "Watched". A proxy that cannot watch (Round 2's
+image, on a box that cannot build Round 3's) refuses an observe launch
+rather than opening it. A changed list is now read by the running proxy
+(SIGHUP, with the files renamed into place) instead of replacing it, and,
+under the allowlist, a tunnel to a site taken off the list is closed when the list is read, so an
+added engine's sites no longer drop a person's open tunnels. What the
+proxies record of the sites sessions asked for, and who sees it, is G20.
 *Falsify:* `egressArgs` in `egress.js` empty under `allowlist`; `sandboxArgv`
 in `claude.js` not spreading it; `ensureEgress` giving two people one network;
 `judge` or `refusedAddress` in `sandbox/egress/proxy.mjs` letting through a
@@ -2662,6 +2678,7 @@ how long that makes the credential live. Closing it is the experiment in
 | **G17** | **built and tested against stand-ins; not run on a box.** The box holds every start in a tree to what its person signed in every signature mode, refuses without containment, checks the grant's seven days, tree, mode, depth, engines and exact member, runs a child only on the grant's signed engines narrowed by its own setting, keeps its own day's count in `spawn-count.json` (0600, read at boot, refusing when it cannot be read), scopes a read or stop to the tree's children by its own record, takes asks and tree fields only from the sidecar's own token, and lets one session ask six times a minute. `test/session-trees-host.test.js`, `test/session-trees-coordinator.test.js`, `test/intent-signature.test.js`, `test/signed-carry.test.js`. No session has started another on a real box. |
 | **G18** | **fixed.** Under `FLEETWRIGHT_SANDBOX_EGRESS=allowlist` a box refuses to start on any `FLEETWRIGHT_SANDBOX_ARGS` that would route a session around the limit, and with `FLEETWRIGHT_SANDBOX_ALLOW_UNSAFE_ARGS=1` starts open and reports `egressWhy: args`. `test/egress-config.test.js`, `test/sandbox-args.test.js`; the probe runs with the box's arguments (`test/egress-probe.test.js`). |
 | **G19** | **corrected in the docs; the code is unchanged.** SEC-CRED-2 states the Claude login's exception. Closing it is recommendations-review.md §2's experiment, which has not been run. |
+| **G20** | **built (protocol 30); measured in unit tests, and by the probe on rootless podman in CI (observe records a site and still refuses another person's address, egress.md "What is measured"); not yet on a box.** A box under the allowlist or observe keeps, for each person, which sites their sessions asked their proxy for (`egress/<tag>/seen.json`, `0600`, 512 sites a person, 30 days; [egress.md](./egress.md), "What is recorded"). A hostname is what a session asked for, so it can carry what a session read (a secret in a subdomain), and the record is metadata about a person's work. Bounded so: the sidecar sends `egressSeen` only to a coordinator that has shown it speaks 30; the coordinator keeps it only from a box that speaks 30, through one shape (`seenShape`: owner `person.<16 hex>` or `box`, known words only, no address of a person), in memory and never in storage, and puts none of it in an event, a log line, an export or the operator's view (`operatorView`); a person sees their own sessions' sites only from a machine that may act for them, whoever administers the machine sees every person's, and anybody else sees only whether it records. A client address is named as a session only when podman says that container is on the person's own network and its record is the same person's. Forgetting a person deletes their record on the box (`forget-person.js`); a forgotten session's name comes out of every site. Not stopped: root on the box, and the service account, read the file; the proxy's own log (podman's `k8s-file`, 4 MB, removed with the proxy) holds the same lines until it is replaced. `test/egress-coordinator.test.js`, `test/egress-seen.test.js`, `test/sidecar.test.js`. |
 
 ---
 
