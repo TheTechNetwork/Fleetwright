@@ -44,6 +44,7 @@ import { unsafeSandboxArgs } from '../core/sandbox-args.js';
 import { noteHealth } from '../core/update-confirm.js';
 import { hostOs, platformFacts } from '../core/platform.js';
 import { egressFact } from '../core/egress.js';
+import { EgressSeen } from '../core/egress-seen.js';
 import { renewProviderTokens } from '../core/keepalive.js';
 import { Machines } from '../core/machines.js';
 import { runnerAuthKind, saveRunnerLogin } from '../core/runner-login.js';
@@ -138,6 +139,12 @@ export class HttpAdapter {
     // sign-in ended.
     this.engineSignins = new EngineSignins(cfg);
     this.sessions.engineSignins = this.engineSignins;
+    // WHICH SITES EACH PERSON'S SESSIONS ASKED THEIR PROXY FOR
+    // (src/core/egress-seen.js), reported below as `egressSeen`. It reads
+    // nothing until index.js starts it, and only where sessions go through a
+    // proxy; a session forgotten is taken out of it.
+    this.egressSeen = new EgressSeen(cfg, sessions.registry);
+    this.sessions.onForgotten = (name) => this.egressSeen.forgetSession(name);
     // The machines this box makes out of its own containers. It does nothing
     // until it is asked, and the sidecar asks only where its operator turned
     // that on (src/core/machines.js).
@@ -213,6 +220,7 @@ export class HttpAdapter {
   async stop() {
     // A sign-in that is waiting does not outlive the hub that is waiting on it.
     await this.engineSignins.close();
+    this.egressSeen.stop();
     await new Promise((r) => (this.server ? this.server.close(() => r(null)) : r(null)));
   }
 
@@ -364,6 +372,11 @@ export class HttpAdapter {
         // and times, and nothing an engine said (engine-signin.js, report).
         // Null when the record cannot be read: cannot tell, never nobody.
         engineSignins: this.engineSignins.report(),
+        // THE SITES EACH PERSON'S SESSIONS ASKED THEIR PROXY FOR, per person
+        // by tag, and whether every proxy here records (egress-seen.js).
+        // Null on a box whose sessions go through no proxy. The sidecar sends
+        // it only to a coordinator that filters it (protocol 30).
+        egressSeen: this.egressSeen.report(),
         maxSessions: room.limit,
         free: room.free,
         capacity: { ceiling: room.ceiling, bound: room.bound, why: room.why },
@@ -928,7 +941,7 @@ export class HttpAdapter {
    * apps already render null as "not reported". Caught per field rather than
    * around the whole object so one bad file does not blank the others.
    *
-   * @returns {{ labels: { auto: string[], set: string[] }|null, channel: 'stable'|'rolling'|null, channelPinned: boolean|null, sandbox: { variant: string, image: string, pinned: boolean }|null, sandboxed: boolean, sandboxedWhy: UncontainedWhy|null, sandboxedAlso: UncontainedWhy[], houseRules: number|null, permissions: 'asks'|'bypassed', platform: ReturnType<typeof platformFacts>, egress: 'allowlist'|'open'|'none', egressSource: 'env'|'admins'|'default'|null, egressWhy: 'docker'|'args'|null }}
+   * @returns {{ labels: { auto: string[], set: string[] }|null, channel: 'stable'|'rolling'|null, channelPinned: boolean|null, sandbox: { variant: string, image: string, pinned: boolean }|null, sandboxed: boolean, sandboxedWhy: UncontainedWhy|null, sandboxedAlso: UncontainedWhy[], houseRules: number|null, permissions: 'asks'|'bypassed', platform: ReturnType<typeof platformFacts>, egress: 'allowlist'|'observe'|'open'|'none', egressSource: 'env'|'admins'|'default'|null, egressWhy: 'docker'|'args'|null }}
    */
   #hostFacts() {
     const cfg = this.cfg;
@@ -996,7 +1009,7 @@ export class HttpAdapter {
       // says so. Read from the environment and two stats, so never null.
       platform: platformFacts(cfg),
       // WHAT THIS BOX'S SESSIONS CAN REACH ON THE INTERNET (docs/egress.md):
-      // `allowlist`, `open`, or `none` where there is no container to limit
+      // `allowlist`, `observe`, `open`, or `none` where there is no container to limit
       // (egress.js egressFact). From configuration that cannot fail, so never
       // null here; a hub too old to say is the sidecar's null, which every
       // phone says as Unknown and never as open.

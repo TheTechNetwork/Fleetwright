@@ -81,6 +81,11 @@ export const MACHINE_IMAGE_NAME = 'Linux, with the fleet';
  * neither built nor offered on a box where every request for one would be
  * refused. It was built and offered there, and then refused, which is a
  * button for something that does not exist.
+ *
+ * ONLY UNDER THE ALLOWLIST, NOT UNDER OBSERVE: a watching machine limits
+ * nothing, so a machine made on it takes nothing away a session had. What
+ * such a machine reaches goes through no proxy and is not recorded, which
+ * docs/egress.md says where it lists what the record holds.
  */
 const BEHIND_ALLOWLIST = 'This machine keeps its sessions behind an egress allowlist, and a machine made on it would not be behind one. So none is made here.';
 /** What of a release a host runs from. Whichever of these a box has is copied in. */

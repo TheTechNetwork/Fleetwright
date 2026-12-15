@@ -86,7 +86,7 @@ import { runnerJobProblem, runnerJobRepoProblem, ownerAllowed, permissionsFor, m
 import { audienceOf } from '../minter/answer.js';
 import { CLAUDE_REFRESH_AHEAD_MS } from '../minter/claude-login.js';
 import { TREE_ID_RE, signedEngines } from '../protocol/spawn.js';
-import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS } from '../protocol/egress.js';
+import { EGRESS_FACTS, EGRESS_SOURCES, EGRESS_WHY, EGRESS_SESSION_FACTS, EGRESS_SEEN_PROTOCOL, seenShape } from '../protocol/egress.js';
 import { SpawnCount } from './spawn-count.js';
 import { FLEET_OPS, FLEET_WORDS, answerShape } from '../../core/hook-socket.js';
 import { NAME_RE as SESSION_NAME_RE } from '../../core/names.js';
@@ -118,6 +118,9 @@ const SILENT = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {
  * @property {string|null} egress  what its sessions start with on the internet (protocol/egress.js EGRESS_FACTS)
  * @property {string|null} egressSource  where that came from (EGRESS_SOURCES)
  * @property {string|null} egressWhy  why it is open when nobody chose open (EGRESS_WHY)
+ * @property {import('../protocol/egress.js').SeenReport|null} [egressSeen]  which sites its
+ *   sessions reached, held to seenShape and cut to what health carries; absent
+ *   from a hub that does not say
  */
 
 /**
@@ -314,6 +317,12 @@ export function factsFrom(state) {
     egress: oneOf(EGRESS_FACTS, state?.egress),
     egressSource: oneOf(EGRESS_SOURCES, state?.egressSource),
     egressWhy: oneOf(EGRESS_WHY, state?.egressWhy),
+    // WHICH SITES ITS SESSIONS REACHED (protocol 30), held to its shape and
+    // cut to SEEN_SITES_EACH a person and SEEN_BYTES_MAX in all, the ones a
+    // list does not allow kept first (seenShape, trimSeen). Absent from a hub
+    // that does not say, and null from one that says null: neither is "none
+    // reached".
+    ...(state && typeof state === 'object' && 'egressSeen' in state ? { egressSeen: seenShape(state.egressSeen) } : {}),
   };
 }
 
@@ -4267,6 +4276,12 @@ export class Sidecar {
         egress: this.facts?.egress ?? null,
         egressSource: this.facts?.egressSource ?? null,
         egressWhy: this.facts?.egressWhy ?? null,
+        // AND WHICH SITES ITS SESSIONS REACHED, ONLY TO A COORDINATOR THAT HAS
+        // SHOWN IT SPEAKS 30 (coordinatorSpeaks), which shows each person
+        // their own and keeps them out of storage and the operator's view.
+        // One from before would hand every member every hostname. Held back,
+        // the frame has none, which every screen reads as cannot tell.
+        ...(this.facts && 'egressSeen' in this.facts && (this.coordinatorSpeaks ?? 0) >= EGRESS_SEEN_PROTOCOL ? { egressSeen: this.facts.egressSeen } : {}),
         // WHAT THIS BOX OPENS FOR A PHONE'S WEB VIEW (docs/browse.md):
         // `sessions`, whether a session's own ports can be opened, which is
         // whether its sessions are contained; `web` and `hosts`, what its

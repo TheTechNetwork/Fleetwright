@@ -504,7 +504,12 @@ jobs:
       # one Claude needs reached, plain HTTP refused, no route and no names
       # outside, no network capability in a session and none at all in the
       # proxy, container root not this account (read from the host), and
-      # neither person able to reach the other. Every line is printed;
+      # neither person able to reach the other. And round 3's four: a list
+      # changed and read again by the running proxy without dropping a tunnel
+      # still allowed, a tunnel to a site taken off it closed, and the proxy
+      # started again watching (observe), letting an unlisted site through
+      # and recording it, and still refusing the other person's address.
+      # Every line is printed;
       # these are the lines docs/security.md quotes for G9 and G16, measured
       # here and not on a box. The proxy image is built from this checkout,
       # as a box builds it. Node for the script, at the version CI runs.

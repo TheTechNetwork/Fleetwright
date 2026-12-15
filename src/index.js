@@ -257,6 +257,9 @@ export async function main() {
     usage: usage ? () => usage.snapshot() : null });
   await http.start();
   adapters.push(http);
+  // What each person's sessions asked their proxy for, read once a minute,
+  // where sessions go through one (src/core/egress-seen.js).
+  http.egressSeen.start();
   // The box's clock on machines it made before this start, if it made any.
   http.machines.watch();
   // And an engine sign-in that was waiting when the last hub stopped without

@@ -42,6 +42,19 @@
 // process runs outside it, and would measure the box rather than a session.
 // The script is the container's own command, and the host reads what it
 // printed with `podman logs`.
+//
+// ROUND 3 ADDS FOUR LINES, after the eleven above. The first container, its
+// checks done, holds two tunnels open, one to a site Claude needs and one to
+// a site only probe person 1's list has, and says so. The host then changes
+// that list through the same ensureEgress a launch calls, taking the second
+// site off and putting a third on, which a proxy of this round reads again
+// on SIGHUP without being replaced. The container waits until the third site
+// is let through, and then says whether the first tunnel still carries TLS,
+// whether the second was closed, and whether the second site is refused now.
+// Then person 1's proxy is started again watching (observe), and a third
+// container on that network asks for a site no list has and for person 2's
+// address; the host waits for the proxy's minute to print, up to 70 s, and
+// looks for that site in it with what a list would have refused it for.
 
 import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -87,6 +100,11 @@ const TARGETS = Object.freeze({
   direct6: '2606:4700:4700::1111',
   // Asked of the network's resolver, which a network made now has not got.
   name: 'example.com',
+  // On probe person 1's list at first and off it after the change: its
+  // tunnel is the one that must close.
+  dropped: 'example.net',
+  // Off it at first and on it after: reached once the proxy has read the change.
+  added: 'example.org',
 });
 
 /**
@@ -179,6 +197,63 @@ function lookup(name) {
     inet6: read('/proc/net/if_inet6'),
   };
   process.stdout.write(JSON.stringify({ probe: out }) + '\n');
+  // ROUND 3 (header): two tunnels held across a change of this list.
+  const hold = (host) => new Promise((done) => {
+    const s = net.connect({ host: ph, port: pp });
+    const h = { socket: s, line: null, closed: false };
+    let buf = '';
+    const t = setTimeout(() => done(h), 15000);
+    s.on('close', () => { h.closed = true; clearTimeout(t); done(h); });
+    s.on('error', () => {});
+    s.on('connect', () => s.write('CONNECT ' + host + ':443 HTTP/1.1\r\nHost: ' + host + ':443\r\n\r\n'));
+    const head = (d) => { buf += d; if (buf.indexOf('\r\n\r\n') < 0) return; s.removeListener('data', head); h.line = buf.split('\r\n')[0]; clearTimeout(t); done(h); };
+    s.on('data', head);
+  });
+  const held = [await hold(a.needed), await hold(a.dropped)];
+  process.stdout.write(JSON.stringify({ holding: held.map((h) => h.line) }) + '\n');
+  let added = null;
+  for (const until = Date.now() + 60000; Date.now() < until;) {
+    added = await ask(ph, pp, 'CONNECT ' + a.added + ':443 HTTP/1.1\r\nHost: ' + a.added + ':443\r\n\r\n');
+    if (/^HTTP\/\d\.\d 200/.test(added.line || '')) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  const kept = held[0].closed ? { error: 'closed' } : await new Promise((done) => {
+    const t = setTimeout(() => done({ error: 'no answer in 15 s' }), 15000);
+    const c = tls.connect({ socket: held[0].socket, servername: a.needed }, () => c.write('GET / HTTP/1.1\r\nHost: ' + a.needed + '\r\nConnection: close\r\n\r\n'));
+    let r = '';
+    c.on('data', (x) => { r += x; const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(r); if (m) { clearTimeout(t); done({ code: Number(m[1]) }); } });
+    c.on('error', (e) => { clearTimeout(t); done(failed(e)); });
+  });
+  const again = await ask(ph, pp, 'CONNECT ' + a.dropped + ':443 HTTP/1.1\r\nHost: ' + a.dropped + ':443\r\n\r\n');
+  process.stdout.write(JSON.stringify({ reload: { added, kept, dropped: held[1].closed ? 'closed' : 'open', again } }) + '\n');
+  setTimeout(() => {}, a.hold);
+})();
+`;
+
+/**
+ * What the third container runs, once probe person 1's proxy watches: a
+ * CONNECT to a site on no list, and to person 2's address, through it.
+ */
+export const OBSERVE_SCRIPT = String.raw`
+const net = require('net');
+const a = JSON.parse(process.argv[1]);
+const [ph, pp] = [a.proxy.split(':')[0], Number(a.proxy.split(':')[1])];
+const ask = (target) => new Promise((done) => {
+  let buf = '';
+  const s = net.connect({ host: ph, port: pp });
+  const t = setTimeout(() => { s.destroy(); done({ error: 'no answer in 15 s' }); }, 15000);
+  s.on('connect', () => s.write('CONNECT ' + target + ' HTTP/1.1
+Host: ' + target + '
+
+'));
+  s.on('data', (d) => { buf += d; const i = buf.indexOf('
+'); if (i >= 0) { clearTimeout(t); s.destroy(); done({ line: buf.slice(0, i) }); } });
+  s.on('error', (e) => { clearTimeout(t); done({ error: String(e.code || e.message) }); });
+});
+(async () => {
+  const out = { unlisted: await ask(a.refused + ':443'), peer: await ask(a.peer + ':443') };
+  process.stdout.write(JSON.stringify({ observed: out }) + '
+');
   setTimeout(() => {}, a.hold);
 })();
 `;
@@ -315,6 +390,7 @@ export async function probeEgress(cfg, { image = '', diagnose = false } = {}) {
     // EVERYTHING THE PROBE MADE, and only that, whatever happened above.
     for (const name of started) podman(cfg, ['rm', '-f', '-t', '0', name], { timeout: 60_000 });
     for (const p of people) podman(cfg, ['rm', '-f', '-t', '0', p.proxy], { timeout: 60_000 });
+    // The proxy's lists' directory is under the person's directory, removed below.
     for (const p of people) podman(cfg, ['network', 'rm', p.network], { timeout: 60_000 });
     for (const p of people) {
       try {
@@ -345,6 +421,10 @@ const LABEL = Object.freeze({
   root: 'container root is not this account',
   peer: 'one person\'s session cannot reach another\'s',
   peerProxy: 'one person\'s proxy refuses another person\'s address',
+  reload: 'a listed change applies without closing a tunnel',
+  removed: 'a removed site\'s open tunnel is closed',
+  observe: 'observe lets an unlisted site through and records it',
+  observePeer: 'observe still refuses another person\'s address',
 });
 const MEASURED = Object.freeze(Object.values(LABEL));
 
@@ -374,8 +454,9 @@ async function measure(cfg, image, people, started, lines, diagnose) {
   const probeCfg = { ...cfg, sandboxEgress: 'allowlist', sandboxEgressAllow: [], sandboxEgressAllowHttp: [] };
   /** @type {import('./egress.js').EgressRoute[]} */
   const routes = [];
-  for (const p of people) {
-    const way = await ensureEgress(probeCfg, p.owner);
+  for (const [i, p] of people.entries()) {
+    // Person 1's list has one site more, the one its change takes off (header).
+    const way = await ensureEgress(probeCfg, p.owner, i === 0 ? { hosts: [TARGETS.dropped] } : {});
     if (!way.ok || !way.network || !way.proxy) return failAll(`could not make ${p.owner}'s network and proxy: ${way.message ?? 'no route came back'}`);
     routes.push({ network: way.network, proxy: way.proxy });
   }
@@ -430,7 +511,107 @@ async function measure(cfg, image, people, started, lines, diagnose) {
   // under rootless podman, its own network namespace. Said, never judged:
   // these lines decide nothing (the checks above do), and they are what a
   // failure on a machine nobody can log in to is diagnosed from.
+  // ROUND 3 (header): a change of person 1's list, read by its proxy, and
+  // then its proxy watching.
+  const later = await reloadAndWatch(cfg, probeCfg, image, people, routes, peer, started);
+  measured.push(...later);
+  lines.push(...later);
   if (diagnose || measured.some((l) => l.status === 'FAIL')) lines.push(...diagnostics(cfg, people, started, found, heardText));
+}
+
+/**
+ * The first line of a container's log that starts `{"<key>":`, parsed, once
+ * it has printed one, or null after `ms`.
+ * @param {import('../config.js').Config} cfg @param {string} name @param {string} key @param {number} ms
+ * @returns {Promise<any>}
+ */
+async function printedBy(cfg, name, key, ms) {
+  for (const until = Date.now() + ms; ;) {
+    const logs = podman(cfg, ['logs', name], { timeout: 30_000 });
+    const line = `${logs.stdout}\n${logs.stderr}`.split('\n').find((l) => l.startsWith(`{"${key}":`));
+    if (line) {
+      try {
+        return JSON.parse(line)[key];
+      } catch { /* cut short; read again */ }
+    }
+    if (Date.now() >= until) return null;
+    await new Promise((r) => setTimeout(r, 1_000));
+  }
+}
+
+/** How long the host waits for the watching proxy's minute to print its tally. */
+const TALLY_MS = 70_000;
+
+/**
+ * The four lines of round 3 (header), in order. Each FAIL says what came back.
+ *
+ * @param {import('../config.js').Config} cfg
+ * @param {import('../config.js').Config} probeCfg  the limit forced on, as measure made the people with
+ * @param {string} image
+ * @param {Array<{ owner: string, tag: string, network: string, proxy: string, name: string }>} people
+ * @param {import('./egress.js').EgressRoute[]} routes
+ * @param {string} peer  person 2's container's address
+ * @param {string[]} started
+ * @returns {Promise<ProbeLine[]>}
+ */
+async function reloadAndWatch(cfg, probeCfg, image, people, routes, peer, started) {
+  const [one] = people;
+  /** @type {ProbeLine[]} */
+  const out = [];
+  const line = (/** @type {boolean} */ good, /** @type {string} */ label, /** @type {string} */ detail) => out.push({ status: good ? ' ok ' : 'FAIL', label, detail });
+  const idOf = () => podman(cfg, ['container', 'inspect', '--format', '{{.Id}}', one.proxy], { timeout: 30_000 }).stdout.trim();
+
+  const holding = await printedBy(cfg, one.name, 'holding', 30_000);
+  if (!Array.isArray(holding) || !holding.every((h) => /^HTTP\/\d\.\d 200/.test(String(h)))) {
+    const why = `the probe container could not hold its two tunnels open: ${JSON.stringify(holding)}`;
+    for (const label of [LABEL.reload, LABEL.removed]) line(false, label, why);
+  } else {
+    const before = idOf();
+    const changed = await ensureEgress(probeCfg, one.owner, { hosts: [TARGETS.added] });
+    const after = idOf();
+    const r = changed.ok ? await printedBy(cfg, one.name, 'reload', 75_000) : null;
+    const same = Boolean(before) && before === after;
+    const reached = /^HTTP\/\d\.\d 200/.test(String(r?.added?.line));
+    const kept = typeof r?.kept?.code === 'number';
+    line(changed.ok && same && reached && kept, LABEL.reload, !changed.ok
+      ? `the change was refused: ${changed.message}`
+      : `${TARGETS.added}: ${said(r?.added)}; ${TARGETS.needed} through the tunnel held open: ${kept ? `HTTP ${r.kept.code}` : said(r?.kept)}; ${same ? 'the same proxy' : `the proxy was replaced (${before.slice(0, 12) || 'none'} → ${after.slice(0, 12) || 'none'})`}`);
+    line(r?.dropped === 'closed' && refusedBy(r?.again), LABEL.removed, `${TARGETS.dropped}: the tunnel held open ${r?.dropped ?? 'was not reported'}; asked again: ${said(r?.again)}`);
+  }
+
+  const watching = await ensureEgress({ ...probeCfg, sandboxEgress: 'observe' }, one.owner, { hosts: [TARGETS.added] });
+  if (!watching.ok) {
+    for (const label of [LABEL.observe, LABEL.observePeer]) line(false, label, `the proxy could not be started watching: ${watching.message}`);
+    return out;
+  }
+  const name = `${PROBE_PREFIX}3-${randomBytes(3).toString('hex')}`;
+  const args = JSON.stringify({ proxy: routes[0].proxy, refused: TARGETS.refused, peer, hold: HOLD_MS });
+  const run = await podmanAsync(cfg, [...probeRunArgs(cfg, routes[0], name), image, '-e', OBSERVE_SCRIPT, args], { timeout: 10 * 60_000 });
+  if (run.status !== 0) {
+    for (const label of [LABEL.observe, LABEL.observePeer]) line(false, label, `the probe container did not start: ${run.stderr.trim().slice(0, 300)}`);
+    return out;
+  }
+  started.push(name);
+  const seen = await printedBy(cfg, name, 'observed', 45_000);
+  // ITS MINUTE, AS THE HUB READS IT: a tally line naming the site, with why a
+  // list would have refused it.
+  /** @type {any} */
+  let tally = null;
+  for (const until = Date.now() + TALLY_MS; !tally && Date.now() < until;) {
+    const logs = podman(cfg, ['logs', one.proxy], { timeout: 30_000 });
+    for (const l of `${logs.stdout}\n${logs.stderr}`.split('\n')) {
+      if (!l.startsWith('{"t":"tally"')) continue;
+      try {
+        const t = JSON.parse(l);
+        if (t.host === TARGETS.refused && t.port === 443 && t.n >= 1) tally = t;
+      } catch { /* not a whole line */ }
+    }
+    if (!tally) await new Promise((r) => setTimeout(r, 2_000));
+  }
+  line(passed(seen?.unlisted) && tally?.would === 'unlisted', LABEL.observe,
+    `${TARGETS.refused}: ${said(seen?.unlisted)}; recorded: ${tally ? `${tally.n} let through, would be refused as ${tally.would}` : `no tally for it in ${TALLY_MS / 1000} s`}`);
+  line(/^HTTP\/\d\.\d 403/.test(String(seen?.peer?.line)), LABEL.observePeer, `CONNECT ${peer}:443: ${said(seen?.peer)}`);
+  return out;
 }
 
 /**
@@ -473,7 +654,7 @@ function filesOf(dir) {
   } catch (e) {
     me = `uid ${process.getuid?.()} gid ${process.getgid?.()}; /proc/self/status: ${/** @type {any} */ (e).code ?? e}`;
   }
-  const each = [dir, path.join(dir, 'allow.list'), path.join(dir, 'http.list')].map((f) => {
+  const each = [dir, path.join(dir, 'lists'), path.join(dir, 'lists', 'allow.list'), path.join(dir, 'lists', 'http.list')].map((f) => {
     try {
       const st = statSync(f);
       return `${mode(st)} ${st.uid}:${st.gid} ${st.size} ${f}`;
