@@ -566,7 +566,7 @@ struct FleetView: View {
                 }
             }
             .navigationDestination(item: $opened) { session in
-                SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session), machineEgress: machineEgress(session),
+                SessionView(fleet: fleet, initial: session, resumeKept: resumeKept(session), opensPorts: opensPorts(session), machineEgress: machineEgress(session), machineSeen: machineSeen(session),
                             onChange: { await refresh(keepStatus: true) })
                     // A NEW PAGE FOR A NEW SESSION. Beside the list (an iPad,
                     // an unfolded Duo) tapping another row put the other
@@ -846,6 +846,12 @@ struct FleetView: View {
     /// machine has not said.
     private func machineEgress(_ session: Fleet.Session) -> String? {
         fleetHosts.first { $0.hostId == session.hostId }?.health?.egress
+    }
+
+    /// The sites the session's machine says its sessions reached, for the
+    /// session's line (EgressSites.sessionLine). Nil where it has not said.
+    private func machineSeen(_ session: Fleet.Session) -> Fleet.HostHealth.EgressSeen? {
+        fleetHosts.first { $0.hostId == session.hostId }?.health?.egressSeen
     }
 
     /// Run one verb and quote what came back.

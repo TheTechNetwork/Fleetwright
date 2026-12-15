@@ -177,6 +177,12 @@ enum EgressWords {
 struct MachineEgressSection: View {
     let egress: String?
     let why: String?
+    /// For Sites reached (protocol 30): the machine's name, the sites it
+    /// reported, and whether this person administers it. Without a name
+    /// there is no row.
+    var machine: String? = nil
+    var seen: Fleet.HostHealth.EgressSeen? = nil
+    var administers = false
 
     var body: some View {
         Section {
@@ -198,6 +204,25 @@ struct MachineEgressSection: View {
             // reads as a change, not as a page that was always so.
             .animation(Design.Motion.change, value: egress)
             .animation(Design.Motion.change, value: why)
+            // SITES REACHED, only where sessions go through a proxy that
+            // could have recorded them (C-2): limited or watched. Its value
+            // is Unknown, Not recorded or None yet where there is no count
+            // to give, never zero (C-5).
+            if let machine, EgressSites.offered(egress) {
+                NavigationLink {
+                    SitesView(machine: machine, mode: egress, seen: seen, administers: administers)
+                } label: {
+                    LabeledContent(EgressSites.title) {
+                        Text(EgressSites.machineRow(mode: egress, seen: seen))
+                            .fleetType(.bodySmall)
+                            .foregroundStyle(seen == nil ? Design.Palette.inkDim : Design.Palette.ink)
+                            .contentTransition(.opacity)
+                    }
+                    .fleetType(.body)
+                    .frame(minHeight: 44)
+                }
+                .animation(Design.Motion.change, value: EgressSites.machineRow(mode: egress, seen: seen))
+            }
         } header: {
             SectionHead(EgressWords.heading)
         } footer: {
@@ -211,5 +236,295 @@ struct MachineEgressSection: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+}
+
+// MARK: - Sites reached (protocol 30)
+
+/// Which sites a machine's sessions asked its proxy for (docs/egress.md,
+/// "What is recorded"): the words, and how each is chosen. A machine's
+/// page has a row, Sites reached, under Internet for sessions; it opens the
+/// Sites page (EgressSites.swift), and each site opens its own. A session's
+/// page has a quiet line that opens the same list, for that session alone.
+/// Android says every one of these in Egress.kt, and
+/// test/egress-in-apps.test.js holds the two phones to the same words.
+///
+/// WHAT THE MACHINE SENDS (Fleet.HostHealth.EgressSeen): whether it records,
+/// when it last read its proxies, and for each person this phone may see,
+/// their sites. Each site says how often it was let through and refused,
+/// when, why it was last refused (SEEN_WHY), why a list would refuse it
+/// under observe (SEEN_WOULD), and why the lists allow it (ALLOWED_BY).
+///
+/// NIL IS UNKNOWN, NEVER "NONE REACHED" (C-5). A machine that has not said
+/// is Unknown, with the update that fixes it; one that cannot record says
+/// so; an empty record is "None yet". A word this phone does not know is
+/// Unknown, never the nearest word.
+///
+/// NOTHING HERE ALLOWS A SITE. Allowing one from a phone is the next round;
+/// until then the Site page says how it is done on the machine (C-2).
+enum EgressSites {
+    // MARK: The words (the same on Android)
+
+    /// E23: the machine page's row, and W1, the Sites page's title.
+    static let title = "Sites reached"
+    /// E27 to E29: the row's value when there is no count to give.
+    static let noneYet = "None yet"
+    static let unknown = "Unknown"
+    static let notRecorded = "Not recorded"
+
+    /// E24: "1 site" or "{n} sites".
+    static func sites(_ n: Int) -> String { n == 1 ? "1 site" : "\(n) sites" }
+    /// E25, E26: the row with what was blocked, or what a limit would block.
+    static func sitesBlocked(_ n: Int, _ b: Int) -> String { "\(sites(n)) · \(b) blocked" }
+    static func sitesWouldBlock(_ n: Int, _ b: Int) -> String { "\(sites(n)) · \(b) would be blocked" }
+
+    /// W2 to W5: what the list says first, by mode and what it holds.
+    static func blockedOf(_ machine: String, _ b: Int, _ n: Int) -> String {
+        n == 1 ? "\(machine) blocked the one site its sessions asked for." : "\(machine) blocked \(b) of the \(n) sites its sessions asked for."
+    }
+    static func letThroughAll(_ machine: String) -> String { "\(machine) let through every site its sessions asked for." }
+    static func wouldBlockOf(_ machine: String, _ b: Int, _ n: Int) -> String {
+        n == 1
+            ? "Nothing is blocked on \(machine) yet. A limit would block the one site its sessions asked for."
+            : "Nothing is blocked on \(machine) yet. A limit would block \(b) of the \(n) sites its sessions asked for."
+    }
+    static func wouldBlockNone(_ machine: String) -> String { "Nothing is blocked on \(machine) yet, and a limit would block none of the sites its sessions asked for." }
+    /// W6, W7: Unknown, and a machine that cannot record.
+    static func notSaid(_ machine: String) -> String { "\(machine) has not said which sites its sessions reached. Update fleetwright on it." }
+    static func cannotRecord(_ machine: String) -> String { "\(machine) is not recording sites: it could not build the part that records them. Whoever runs it can see why in its log." }
+    /// W8: nothing yet, for a person and for whoever runs the machine.
+    static func noneOfYours(_ machine: String) -> String { "No session of yours on \(machine) has asked for a site yet." }
+    static func noneAtAll(_ machine: String) -> String { "No session on \(machine) has asked for a site yet." }
+
+    /// W9 to W11: whose sessions each group is.
+    static let yours = "Your sessions"
+    static func theirs(_ who: String) -> String { "\(who)’s sessions" }
+    static let someoneElse = "Someone else’s sessions"
+    static let machineItself = "Started on the machine itself"
+
+    /// W13 to W16: a site's status.
+    static let allowed = "Allowed"
+    static let blocked = "Blocked"
+    static let wouldBlock = "Would be blocked"
+
+    /// W12: a row's line. "1 time" or "{n} times".
+    static func times(_ n: Int) -> String { n == 1 ? "1 time" : "\(n) times" }
+    static func rowLine(_ status: String, _ n: Int, _ ago: String) -> String { "\(status) · \(times(n)) · \(ago)" }
+    static func rowLinePlain(_ status: String, _ n: Int, _ ago: String) -> String { "\(status) · plain HTTP · \(times(n)) · \(ago)" }
+
+    /// W17, W18: what is not on the page.
+    static func moreKept(_ n: Int, _ machine: String) -> String {
+        n == 1 ? "1 more site is kept on \(machine) and not shown here." : "\(n) more sites are kept on \(machine) and not shown here."
+    }
+    static func notKept(_ n: Int) -> String {
+        n == 1 ? "1 more was reached and not kept: the record keeps 512 sites a person." : "\(n) more were reached and not kept: the record keeps 512 sites a person."
+    }
+    /// W19: when the machine last read its proxies.
+    static func asOf(_ time: String) -> String { "As of \(time)" }
+    /// W20, W21: how the list is made.
+    static let howMade = "How this list is made"
+    static let howMadeSays = "Each site is a name a session asked this machine’s proxy for. Sites are kept for 30 days after they were last asked for, and only you and the people who run this machine see the ones your sessions asked for. A tool that skips the proxy, like ssh, is not listed."
+
+    /// X1 to X16: a site's page.
+    static let statusLabel = "Status"
+    static let becauseRequired = "Always allowed: Claude needs it."
+    static let becauseDefault = "Allowed on every machine that limits sessions."
+    static let becauseEnv = "Allowed in this machine’s own settings."
+    static let becauseEngine = "Allowed for the engines these sessions use."
+    static let notListed = "Not on the list of sites sessions here may reach."
+    static let notListedPlain = "Not listed for plain HTTP here. Over HTTPS it is treated like any other site."
+    static func otherPort(_ port: Int) -> String { "Asked for on port \(port). Only port 443 is reached through this machine, and plain HTTP on port 80." }
+    static let byAddress = "Asked for by address. Only sites asked for by name can be allowed."
+    static let neverReached = "Its name leads to an address sessions are never let reach, such as this machine’s own or another person’s session."
+    static let noLongerAllowed = "No longer allowed here."
+    static let firstAsked = "First asked for"
+    static let lastAsked = "Last asked for"
+    static let letThrough = "Let through"
+    static let blockedTimes = "Blocked"
+    static let sessionsLabel = "Sessions"
+    /// X17 to X19: how to allow a site today, on the machine.
+    static let allowing = "Allowing it"
+    static func allowOnMachine(_ site: String) -> String { "On the machine, add \(site) to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW in /etc/fleetwright.env and restart fleetwright." }
+    static func allowPlainOnMachine(_ site: String) -> String { "On the machine, add \(site) to FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP in /etc/fleetwright.env and restart fleetwright." }
+
+    /// SL1 to SL3: a session's line.
+    static func sessionReached(_ n: Int) -> String { "Sites reached: \(n)" }
+    static func sessionBlocked(_ n: Int, _ b: Int) -> String { "Sites reached: \(n) · \(b) blocked" }
+    static func sessionWouldBlock(_ n: Int, _ b: Int) -> String { "Sites reached: \(n) · \(b) would be blocked" }
+
+    // MARK: Choosing
+
+    /// Whether a machine in this mode has a Sites reached row: only where
+    /// its sessions go through a proxy, which is what records them.
+    static func offered(_ mode: String?) -> Bool { mode == "allowlist" || mode == "observe" }
+
+    /// What a site is now, on a machine in `mode`.
+    enum Status: Hashable { case allowed, blocked, wouldBlock, unknown }
+
+    /// THE LAST ASK DECIDES. Refused at its last ask is Blocked, in either
+    /// mode (under observe that is only an address it never reaches).
+    /// Otherwise under the allowlist it was let through, and under observe
+    /// it was let through and would be refused by a list as it is now
+    /// (`would`), or not. Any other mode, or a site with no times, is
+    /// Unknown.
+    static func status(mode: String?, site: Fleet.HostHealth.EgressSeen.Site) -> Status {
+        guard let last = site.last else { return .unknown }
+        if let refused = site.lastRefused, refused >= last { return .blocked }
+        switch mode {
+        case "allowlist": return .allowed
+        case "observe": return wouldWord(site.would) == nil ? .allowed : .wouldBlock
+        default: return .unknown
+        }
+    }
+
+    static func statusWord(_ s: Status) -> String {
+        switch s {
+        case .allowed: return allowed
+        case .blocked: return blocked
+        case .wouldBlock: return wouldBlock
+        case .unknown: return unknown
+        }
+    }
+
+    /// A SEEN_WOULD word, or nil for none or one this phone does not know.
+    static func wouldWord(_ said: String?) -> String? {
+        switch said {
+        case "unlisted", "port", "ip-literal": return said
+        default: return nil
+        }
+    }
+
+    /// Whether the site is one a person could allow on the machine today: a
+    /// name, asked for on the port its kind uses, and not on the list.
+    static func unlisted(mode: String?, site: Fleet.HostHealth.EgressSeen.Site) -> Bool {
+        let s = status(mode: mode, site: site)
+        return (s == .blocked && site.why == "unlisted") || (s == .wouldBlock && site.would == "unlisted")
+    }
+
+    /// The one sentence that says why, by what the machine said, or nil
+    /// where it said nothing this phone can word. `machine` and `me` are
+    /// the next round's, which allows sites from a phone; they have no
+    /// sentence here yet and are said as nothing rather than as another.
+    static func reason(mode: String?, site: Fleet.HostHealth.EgressSeen.Site) -> String? {
+        let s = status(mode: mode, site: site)
+        let word = s == .blocked ? site.why : s == .wouldBlock ? site.would : nil
+        switch s {
+        case .blocked, .wouldBlock:
+            switch word {
+            case "unlisted": return site.kind == "http" ? notListedPlain : notListed
+            case "port": return otherPort(site.port)
+            case "ip-literal": return byAddress
+            case "loopback", "link-local", "unspecified", "multicast", "podman", "egress-subnet": return neverReached
+            case "removed": return noLongerAllowed
+            default: return nil
+            }
+        case .allowed:
+            switch site.allowedBy {
+            case "required": return becauseRequired
+            case "default": return becauseDefault
+            case "env": return becauseEnv
+            case "engine": return becauseEngine
+            case "machine", "me": return nil
+            default: return nil
+            }
+        case .unknown: return nil
+        }
+    }
+
+    /// The site as its page's title: its name, and its port where it is not
+    /// the one its kind uses.
+    static func siteTitle(_ site: Fleet.HostHealth.EgressSeen.Site) -> String {
+        let usual = site.kind == "http" ? 80 : 443
+        return site.port == usual ? site.host : "\(site.host):\(site.port)"
+    }
+
+    /// A row's line: what it is, how often (refused when it is Blocked,
+    /// let through otherwise), and how long ago it was last asked for.
+    static func rowLine(mode: String?, site: Fleet.HostHealth.EgressSeen.Site, now: Date = Date()) -> String {
+        let s = status(mode: mode, site: site)
+        let n = s == .blocked ? (site.refused ?? 0) : (site.n ?? 0)
+        let when = site.last.map { ago($0, now: now) } ?? unknown
+        return site.kind == "http" ? rowLinePlain(statusWord(s), n, when) : rowLine(statusWord(s), n, when)
+    }
+
+    /// The rest of a row's line after its status word, which a row draws
+    /// in the status's own tone (W12 without its first part).
+    static func rowRest(mode: String?, site: Fleet.HostHealth.EgressSeen.Site, now: Date = Date()) -> String {
+        let s = status(mode: mode, site: site)
+        let n = s == .blocked ? (site.refused ?? 0) : (site.n ?? 0)
+        let when = site.last.map { ago($0, now: now) } ?? unknown
+        return site.kind == "http" ? "plain HTTP · \(times(n)) · \(when)" : "\(times(n)) · \(when)"
+    }
+
+    /// Milliseconds since the epoch, as words: "2 hours ago".
+    static func ago(_ ms: Double, now: Date = Date()) -> String {
+        let f = RelativeDateTimeFormatter()
+        f.unitsStyle = .full
+        return f.localizedString(for: Date(timeIntervalSince1970: ms / 1000), relativeTo: now)
+    }
+
+    /// Blocked and would-be-blocked first, then the most recently asked for.
+    static func ordered(mode: String?, _ sites: [Fleet.HostHealth.EgressSeen.Site]) -> [Fleet.HostHealth.EgressSeen.Site] {
+        let rank: (Fleet.HostHealth.EgressSeen.Site) -> Int = { notAllowed(status(mode: mode, site: $0)) ? 0 : 1 }
+        return sites.sorted { a, b in
+            rank(a) != rank(b) ? rank(a) < rank(b) : (a.last ?? 0) > (b.last ?? 0)
+        }
+    }
+
+    /// The sites a list or a line counts: every entry this phone may see, or
+    /// one session's.
+    static func sitesSeen(_ seen: Fleet.HostHealth.EgressSeen, session: String? = nil) -> [Fleet.HostHealth.EgressSeen.Site] {
+        seen.people.flatMap(\.sites).filter { site in session.map { site.sessions.contains($0) } ?? true }
+    }
+
+    /// Blocked, or would be: what a header and a row count.
+    static func notAllowed(_ s: Status) -> Bool { s == .blocked || s == .wouldBlock }
+
+    /// How many sites, and how many of them are blocked (allowlist) or are
+    /// blocked or would be (observe).
+    static func counts(mode: String?, _ sites: [Fleet.HostHealth.EgressSeen.Site]) -> (n: Int, b: Int) {
+        (sites.count, sites.filter { notAllowed(status(mode: mode, site: $0)) }.count)
+    }
+
+    /// E23's value on the machine's page, by what the machine said.
+    static func machineRow(mode: String?, seen: Fleet.HostHealth.EgressSeen?) -> String {
+        guard let seen else { return unknown }
+        if seen.recording == false { return notRecorded }
+        let (n, b) = counts(mode: mode, sitesSeen(seen))
+        if n == 0 { return noneYet }
+        if b == 0 { return sites(n) }
+        return mode == "observe" ? sitesWouldBlock(n, b) : sitesBlocked(n, b)
+    }
+
+    /// The Sites page's first sentence: Unknown, not recording, nothing
+    /// yet, or what was blocked or would be.
+    static func header(machine: String, mode: String?, seen: Fleet.HostHealth.EgressSeen?, session: String? = nil, administers: Bool = false) -> String {
+        guard let seen else { return notSaid(machine) }
+        if seen.recording == false { return cannotRecord(machine) }
+        let (n, b) = counts(mode: mode, sitesSeen(seen, session: session))
+        if n == 0 { return administers ? noneAtAll(machine) : noneOfYours(machine) }
+        if mode == "observe" { return b == 0 ? wouldBlockNone(machine) : wouldBlockOf(machine, b, n) }
+        return b == 0 ? letThroughAll(machine) : blockedOf(machine, b, n)
+    }
+
+    /// Whose sessions a group is.
+    static func groupTitle(_ person: Fleet.HostHealth.EgressSeen.Person) -> String {
+        if person.you == true { return yours }
+        if person.owner == "box" { return machineItself }
+        if let who = person.who, !who.isEmpty { return theirs(who) }
+        return someoneElse
+    }
+
+    /// A session's line, or nil where nothing is drawn: the machine has
+    /// not said, does not record, or nothing here is of this session's
+    /// person (this person's own entry, or a site the session asked for in
+    /// an entry this person may see because they run the machine).
+    static func sessionLine(mode: String?, seen: Fleet.HostHealth.EgressSeen?, session: String) -> String? {
+        guard let seen, seen.recording == true else { return nil }
+        let mine = sitesSeen(seen, session: session)
+        guard !mine.isEmpty || seen.people.contains(where: { $0.you == true }) else { return nil }
+        let (n, b) = counts(mode: mode, mine)
+        if b == 0 { return sessionReached(n) }
+        return mode == "observe" ? sessionWouldBlock(n, b) : sessionBlocked(n, b)
     }
 }
