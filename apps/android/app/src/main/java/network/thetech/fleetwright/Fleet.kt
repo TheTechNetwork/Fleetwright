@@ -957,6 +957,14 @@ class Fleet(
         val egress: String? = null,
         val egressSource: String? = null,
         val egressWhy: String? = null,
+        /**
+         * Which sites this machine's sessions asked its proxy for (protocol
+         * 30, docs/egress.md, [EgressSites]), as this person may see them.
+         * NULL IS UNKNOWN, NEVER "NONE REACHED" (C-5): a machine older than
+         * 30, or one that has not said. Read leniently ([EgressSeen.parse]),
+         * so one site this phone cannot read never blanks the machine.
+         */
+        val egressSeen: EgressSeen? = null,
     ) {
         /**
          * The row's word for why it is not healthy ([ReasonWords.host]), or
@@ -5474,6 +5482,8 @@ class Fleet(
                     egress = Egress.word(Egress.FACTS, health?.takeIf { it.has("egress") && !it.isNull("egress") }?.optString("egress")),
                     egressSource = Egress.word(Egress.SOURCES, health?.takeIf { it.has("egressSource") && !it.isNull("egressSource") }?.optString("egressSource")),
                     egressWhy = Egress.word(Egress.WHYS, health?.takeIf { it.has("egressWhy") && !it.isNull("egressWhy") }?.optString("egressWhy")),
+                    // ABSENT AND NULL STAY NULL: Unknown, never "none reached".
+                    egressSeen = health?.takeIf { it.has("egressSeen") && !it.isNull("egressSeen") }?.optJSONObject("egressSeen")?.let(EgressSeen::parse),
                     // ABSENT STAYS NULL: cannot tell, never "signed out".
                     engineSignins = health?.optJSONArray("engineSignins")?.let { arr ->
                         (0 until arr.length()).mapNotNull { i ->
