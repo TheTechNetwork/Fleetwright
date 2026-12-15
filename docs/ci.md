@@ -228,8 +228,10 @@ A session that sits on a dialog nobody sees is a session doing nothing, and the
 dialog's wording is somebody else's to change: the trust question was reworded
 once and the watcher went blind to it (`src/fleet/host/prompt.js` has the
 story). `scripts/claude-dialog-check.mjs`, a step in `checks`, fetches the
-release this repository pins and reads its dialogs out of the binary, where
-the JavaScript is plain text. No session, no login, no secret.
+release this repository pins, runs it in tmux the way the fleet starts a
+session, makes it draw each dialog the fleet acts on, and hands every screen to
+the matchers the watcher runs on a real pane. No login, no key, no secret, and
+nothing that can bill.
 
 **Which release.** The one `mac-host.yml`, `ephemeral-mac.yml` and
 `sandbox/Containerfile` pin, read with the patterns of the Renovate manager
@@ -240,15 +242,57 @@ Linux host that runs sessions without the sandbox is not held to it:
 which updates itself, so such a box meets a reworded dialog before this check
 does. Only the session image turns the updater off.
 
+**Why a terminal.** The check used to read the dialogs out of the binary, where
+the JavaScript was plain text. From 2.1.339 the binary carries bytecode and no
+source: the strings survive, pooled, but which component says what and whether
+its options carry numbers do not, and #2046 failed with "the binary says it is
+an unknown version". A screen is also the better evidence: it is what the
+watcher reads, at the 80 by 24 a detached tmux session gets, captured as the
+hub's peek captures it.
+
+**How each one is drawn.** Two sessions side by side, under `env -i`, with a
+HOME, config dir, working directory and TMPDIR made for the run and removed
+after it. One opens in a folder nobody trusted: the workspace trust dialog. The
+other opens in a folder the config already trusts and, from its prompt, runs
+`/cd` to a folder nobody trusted (the move-directory dialog), `/cd` to a folder
+trusted only through its parent whose settings pre-approve a command (the
+project-settings dialog), and sends a message the model answers with a Bash
+command that needs permission (the Bash permission dialog). The model is a stub
+in the check's own process on 127.0.0.1; the one token Claude Code is given is
+a word the stub ignores. Every dialog is dismissed, never accepted. A run takes
+about ten seconds once the binary is on disk.
+
+**The network.** Where `unshare` can make a user and network namespace and `ip`
+can bring its loopback up, the whole run is inside one and there is no network
+at all. Where it cannot, every request but the stub's goes to a proxy at
+127.0.0.1:9, where nothing listens, and there is still nothing to authenticate
+with. The first line the check prints says which it was, and a GitHub run that
+was not isolated gets a notice.
+
 **What fails.** Each dialog in `DIALOGS` (`src/fleet/host/claude-dialogs.js`)
-is found by its title and read as a whole component, then held to three
-things: `readPrompt` reads it as the kind of question it is, the watcher's
-`AWAITING_RE` notices a session waiting on it, and a dialog the fleet claims
-to answer with a digit draws digits. A listed dialog that cannot be found
-fails too, as does a trust question drawn by a component nobody listed: a
-check that finds nothing has not passed. The output quotes what the dialog
-says now, which is where the fix starts: the matcher in `prompt.js` or
-`watcher.js`, or the entry in `DIALOGS` if Claude Code removed or retitled it.
+is found on its screen by its title and held to three things: `readPrompt`
+reads it as the kind of question it is, the watcher's `AWAITING_RE` notices a
+session waiting on it, and a dialog the fleet claims to answer offers a
+numbered choice for each of the fleet's buttons (`answerActions`). A listed
+dialog that never appears fails too, with the screen that stood there instead,
+as does a trust question in the binary's strings that no screen and no listed
+dialog accounts for: a check that saw nothing has not passed. Every screen is
+printed in the job log, folded, so a failure starts from what Claude Code drew:
+the matcher in `prompt.js` or `watcher.js`, or the entry in `DIALOGS` if Claude
+Code removed or retitled it.
+
+**What it cannot draw, and says so on every run.** Two dialogs need a login
+this check does not have, so they are reported as not checked, with a warning
+annotation, rather than passed over:
+
+- **Remote Control's trust line.** `claude remote-control` asks for a full
+  claude.ai login before it looks at the folder.
+- **The resume dialog.** Claude Code offers it only on a session it holds a
+  model-made summary of, behind a flag its servers send.
+
+For each, the check confirms that the words its matchers key on are still in
+the binary, and fails when they are gone. That says the dialog still exists and
+nothing about how it is drawn.
 
 **What the app cannot answer, on the pinned release,** and the check prints
 every time:
@@ -256,19 +300,19 @@ every time:
 | dialog | noticed | answerable from a notification |
 |---|---|---|
 | workspace trust ("Accessing workspace:") | yes, asked as "Do you trust the files in this folder?" | **no** — its two choices are drawn without numbers, so there is nothing to send |
-| Remote Control's trust line | yes, the same question | **no** — it takes `y` or `n` |
+| Remote Control's trust line | yes, the same question (not drawn by the check) | **no** — it takes `y` or `n` |
 | `/cd` ("Moving to a new directory:", "Now in a new directory:") | yes, as a session waiting, with no question of the fleet's own | **no** — no numbers, and no kind for it in the published vocabulary |
 | Bash permission | yes | yes |
-| resume | yes | yes |
+| resume | yes (not drawn by the check) | yes |
 
-What it cannot see is anything decided at run time. The Bash permission
+What one run cannot see is a layout it did not draw. The Bash permission
 dialog draws no question in one of its layouts (the one the source calls
 "fitted"); a session waiting on that is noticed through its permission hook
 (`src/core/activity.js`) where the session reports hooks, and not from the
 pane. The general permission dialog, unlike the Bash one, hides its numbers
 when its default is no, decided per request; then `readPrompt` finds no
-numbered options and offers no buttons, which is safe, and the check cannot
-see it.
+numbered options and offers no buttons, which is safe, and the check does not
+draw it.
 
 ### Unlisted dialogs, read by a model
 
@@ -281,7 +325,9 @@ pinned questions about its strings ([`decide.md`](decide.md)). A confident
 job summary, quoting the strings. It never fails the build: the model's label
 is a claim, and the deterministic check stays the gate. It posts no pull
 request comment, because this workflow's token is `contents: read` on purpose.
-On Claude Code 2.1.312 it reads 41 such components and flags none.
+On Claude Code 2.1.312 it reads 41 such components and flags none. From
+2.1.339 the binary has no source to walk, so it prints a notice saying it read
+nothing and stops, rather than reporting zero found.
 
 It needs two repository secrets, `CLOUDFLARE_ACCOUNT_ID` and
 `CLOUDFLARE_AI_TOKEN`, a token with **Account → Workers AI → Read** and nothing

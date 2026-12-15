@@ -328,16 +328,23 @@ jobs:
       # with the runtime. The release is the one mac-host.yml, ephemeral-mac.yml
       # and sandbox/Containerfile pin, read with Renovate's own patterns, so a
       # Renovate bump of Claude Code is checked on its own pull request. It
-      # fails when a trust, permission, resume or /cd dialog that release draws
-      # is one the fleet would miss or misread, or one it claims to answer and
-      # cannot. No credential and no session: the source is text in the binary.
+      # runs that release in tmux, makes it draw its trust, /cd and Bash
+      # permission dialogs, and fails when a screen is one the fleet would miss
+      # or misread, or one it claims to answer and cannot. The two it cannot
+      # draw without a login (Remote Control's trust line, resume) are warnings
+      # on every run, never a silent pass. No credential and nothing to bill:
+      # the model is a stub on 127.0.0.1, and the run is in a network namespace
+      # of its own where unshare can make one (docs/ci.md says which).
       #
-      # ABOUT 130 MB, ON EVERY RUN. `npm pack --ignore-scripts` fetches only the
+      # 150 TO 200 MB, ON EVERY RUN. `npm pack --ignore-scripts` fetches only the
       # linux-x64 package and runs no postinstall, and that package IS the
       # binary, so there is nothing smaller to fetch. Not cached: a cache would
       # move the same bytes from a different server, and miss on every
-      # Claude Code release, which is when this check matters.
+      # Claude Code release, which is when this check matters. Drawing the
+      # dialogs takes about ten seconds once it is on disk; the bound is for a
+      # CLI that hangs, which is a failure, not a wait.
       - name: Pinned Claude Code dialogs
+        timeout-minutes: 10
         run: node scripts/claude-dialog-check.mjs
 
       # AND THE DIALOGS NOBODY LISTED, read by the decision model
