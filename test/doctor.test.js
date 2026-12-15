@@ -143,11 +143,11 @@ async function box({ available = null, unit = null } = {}) {
  * seconds of nothing, reported as a timeout, from a deadlock between two halves
  * of one test.
  */
-function doctor(b, args = []) {
+function doctor(b, args = [], env = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['bin/fleetwright', 'doctor', ...args], {
       cwd: ROOT,
-      env: envFor(b),
+      env: { ...envFor(b), ...env },
     });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -285,6 +285,46 @@ test('doctor sees the fixture\'s tools, never the machine\'s', async (t) => {
   // These strings exist nowhere but the fixture's fake binaries.
   assert.match(out, /9\.9\.9 \(Claude Code\)/, out.slice(0, 900));
   assert.match(out, /drill@example\.com \(max\)/, out.slice(0, 900));
+});
+
+test('a vault box with no Claude login names the app’s steps first, and the command line second', async (t) => {
+  // THE ROW A REAL BOX PRINTED: "FAIL ... 0 from the fleet’s vaults; this
+  // command line runs as nobody: FLEETWRIGHT_OPERATOR is not set ...". Its
+  // owner read that as a step on the box. What the box needed was done on a
+  // phone: keep a Claude login under You › Credentials, then approve this
+  // machine under Machines (docs/first-session.md, "this is the step people
+  // miss"). FLEETWRIGHT_OPERATOR is about the box's own command line and
+  // nothing the fleet starts here.
+  const b = await box();
+  t.after(() => b.close());
+  // A vault box one person approved, whose vault holds no Claude login:
+  // exactly the state on that box.
+  const vault = path.join(b.state, 'vault');
+  mkdirSync(vault, { recursive: true });
+  writeFileSync(path.join(vault, '.vault-box'), '');
+  writeFileSync(path.join(vault, 'ann@example.com.json'), '{}');
+  // The sidecar's key, where its config says it is. The fingerprint is the
+  // one `fleetwright-sidecar identity` and the installer print for it, and
+  // the one the phones show as this machine's Key.
+  const key = path.join(b.work, 'host-key.json');
+  writeFileSync(key, JSON.stringify({ publicJwk: { kty: 'EC', crv: 'P-256', x: 'NQMYlrFTKIDdCIi9DgcXmBzFHjJiHK-Wbr3r34eWxdY', y: 'pAktOfK9PRCcyioTjUfGj6foLPHfGrchNPJXKwteV-A' } }));
+  const env = { FLEETWRIGHT_SIDECAR_ENV: path.join(b.work, 'no-sidecar.env'), FLEETWRIGHT_HOST_KEY: key, FLEETWRIGHT_OPERATOR: '' };
+  const row = (out) => out.split('\n').find((l) => l.includes('a Claude account to run sessions as')) || out;
+
+  const none = row((await doctor(b, [], env)).out);
+  assert.match(none, /^FAIL {2}a Claude account to run sessions as {2}— nobody’s vault gives this machine a Claude login/, none);
+  assert.match(none, /In the app: You › Credentials, keep your Claude login; then Machines › this machine › Approve, once its Key reads 66d11fd9a4167378\./, none);
+  // The command line second, and said to be only about the command line.
+  const app = none.indexOf('You › Credentials');
+  const local = none.indexOf('For sessions started from this box’s own command line, and only those: FLEETWRIGHT_OPERATOR is not set');
+  assert.ok(app > 0 && local > app, none);
+
+  // ONE LOGIN AND IT IS OK, and the command line's clause is a fact, not a
+  // second verdict: no steps to take in the app, nothing that reads as wrong.
+  writeFileSync(path.join(vault, 'ann@example.com.claude'), 'token');
+  const one = row((await doctor(b, [], env)).out);
+  assert.match(one, /^ ok {3}a Claude account to run sessions as {2}— 1 person’s vault gives this machine a Claude login, and a session runs as whoever starts it\. For sessions started from this box’s own command line, and only those: FLEETWRIGHT_OPERATOR is not set/, one);
+  assert.doesNotMatch(one, /You › Credentials|runs as nobody/, one);
 });
 
 test('a unit systemd has given up on is reported, and repaired in the right order', async (t) => {

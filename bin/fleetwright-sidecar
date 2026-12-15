@@ -21,7 +21,8 @@ import { loadConfig } from '../src/config.js';
 import { runningVersion } from '../src/fleet/host/running-version.js';
 import { Sidecar } from '../src/fleet/host/sidecar.js';
 import { recordCoordinatorReached } from '../src/fleet/host/evidence.js';
-import { loadOrCreateKey, enrol, proveIdentity, checkEnrolled, keyFingerprint, recordAssignedName, readAssignedName } from '../src/fleet/host/identity.js';
+import { loadOrCreateKey, enrol, proveIdentity, checkEnrolled, keyFingerprint, recordAssignedName, readAssignedName, readFingerprint } from '../src/fleet/host/identity.js';
+import { vaultLoginRemedy } from '../src/core/vault-store.js';
 import { StdioTransport } from '../src/fleet/host/transports/stdio.js';
 import { WebSocketTransport, MAX_BACKOFF_MS } from '../src/fleet/host/transports/websocket.js';
 import { spawnSync } from 'node:child_process';
@@ -882,8 +883,10 @@ async function doctor() {
         // THE REMEDY IN THE SAME LINE, and it is the vault's, not a login
         // on this box: keep a Claude login in the app, then approve this
         // machine from its page, which is the step docs/first-session.md
-        // says people miss.
-        ok('a Claude login for sessions', false, 'nobody’s vault gives this machine a Claude login, so the coordinator will place no session here. In the app: You › Credentials, keep your Claude login; then Machines › this machine › approve it, comparing the fingerprint with `fleetwright-sidecar identity`');
+        // says people miss. The same sentence `fleetwright doctor` prints
+        // (vaultLoginRemedy), with this box's own fingerprint when its key
+        // is there to read.
+        ok('a Claude login for sessions', false, vaultLoginRemedy(await readFingerprint(cfg.hostKeyFile)));
       }
       // The box's own login is a fact about its command line and nothing
       // else, so it is printed and never judged.

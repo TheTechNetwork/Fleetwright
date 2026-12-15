@@ -16,6 +16,13 @@ reaches TestFlight, Play and the GitHub release.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **`fleetwright doctor` on a box with no Claude login names the step in
+  the app.** Its line "a Claude account to run sessions as" led with
+  `FLEETWRIGHT_OPERATOR`, and a box's owner took that as the fix. It now
+  says what `fleetwright-sidecar doctor` says: keep your Claude login under
+  You › Credentials, then approve this machine under Machines, with its Key
+  to compare when doctor can read it. What the box's own command line runs
+  as comes after, as a note about that command line only.
 - **`fleetwright update` names the command that applies it.** An update
   that did not restart ended *restart to apply it*, and named no service and
   no command. It now says which release the box runs until
