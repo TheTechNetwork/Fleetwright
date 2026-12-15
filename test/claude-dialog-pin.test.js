@@ -1,25 +1,40 @@
-// The Claude Code release this repository pins, and the check that reads its
-// dialogs.
+// The Claude Code release this repository pins, and the check that makes it
+// draw its dialogs.
 //
 //   node --test test/claude-dialog-pin.test.js
 //
-// The binary itself is read by scripts/claude-dialog-check.mjs in CI, which
-// downloads it. What is tested here is which release that is, and the
-// decisions src/fleet/host/claude-dialogs.js makes about what it finds.
-//
-// THE COMPONENTS BELOW ARE WRITTEN BY HAND, in the shape the minified source
-// of Claude Code 2.1.310 has them: the same titles, sentences, labels and
-// props, around a body cut down to what the check reads. Claude Code's source
-// is not ours to commit, and the real binary is what CI runs against.
+// scripts/claude-dialog-check.mjs runs the real release in CI, which downloads
+// it. What is tested here is which release that is, what
+// src/fleet/host/claude-dialogs.js makes of a screen, and the check itself
+// driving a CLI in tmux: a stand-in that draws screens captured from
+// Claude Code 2.1.346 (test/fixtures/claude-2.1.346-*.txt) by this check.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { dialogProblems, DIALOGS } from '../src/fleet/host/claude-dialogs.js';
+import { DIALOGS, screenProblems, unlistedTrustQuestions } from '../src/fleet/host/claude-dialogs.js';
+import { AWAITING_RE } from '../src/fleet/host/watcher.js';
 import { claudeCodeVersion, PINNED_IN } from '../scripts/claude-dialog-check.mjs';
+
+const tmux = spawnSync('tmux', ['-V']).status === 0;
+const here = new URL('..', import.meta.url).pathname;
+/** @param {string} name */
+const fixture = (name) => readFileSync(path.join(here, 'test/fixtures', `claude-2.1.346-${name}.txt`), 'utf8');
+/** @param {string} name */
+const dialog = (name) => /** @type {import('../src/fleet/host/claude-dialogs.js').Dialog} */ (DIALOGS.find((d) => d.name === name));
+
+/** What 2.1.346 drew, by dialog. */
+const DRAWN = {
+  'the workspace trust dialog': fixture('trust'),
+  "/cd's move-directory dialog": fixture('cd-move'),
+  "/cd's project-settings dialog": fixture('cd-settings'),
+  'the worktree dialog': fixture('worktree'),
+  'the Bash permission dialog': fixture('bash'),
+};
 
 test('the release checked is the one the macOS hosts and the session image pin, read as Renovate reads it', () => {
   // One Renovate pull request bumps all three files, so a version that is
@@ -33,7 +48,6 @@ test('a pin that disagrees with the others is refused, by name', (t) => {
   // something one of them does not run.
   const root = mkdtempSync(path.join(tmpdir(), 'claude-pin-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const here = new URL('..', import.meta.url).pathname;
   for (const file of ['renovate.json', ...PINNED_IN]) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     copyFileSync(path.join(here, file), path.join(root, file));
@@ -43,86 +57,146 @@ test('a pin that disagrees with the others is refused, by name', (t) => {
   assert.throws(() => claudeCodeVersion(root), /sandbox\/Containerfile 0\.0\.1/);
 });
 
-const WORKSPACE_TRUST = String.raw`function Kt(h){let o=w(66);const Me=Na,dr="Accessing workspace:";let W=r(n,{children:["Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what","'","s in this folder first."]}),N=r(n,{children:["Claude Code","'","ll be able to read, edit, and execute files here."]});let Y=e(ir,{refuseInput:O,hideIndexes:!0,cancelFirst:!0,focus:"cancel",confirmLabel:"Yes, I trust this folder",cancelLabel:u?"No, continue without these permissions":"No, exit",onConfirm:U,onCancel:X});return e(Me,{color:"warning",title:dr,children:[W,N,Y]})}`;
-
-const RC_TRUST = String.raw`async function pe({dir:r,asker:e=N}){let i=` +
-  '`Error: Workspace not trusted. Please run \\`claude\\` in ${a} first to review and accept the workspace trust dialog.`' +
-  String.raw`,w=["",e.opening,` + '`Quick safety check: is this a project you created or one you trust? ${e.grant}`' + String.raw`],_=` +
-  '`Trust ${S}?`' + String.raw`;return await N6e(_,T)}`;
-
-const CD = String.raw`function H(h){let o=w(36),{directory:i,backstop:u}=h,c=u===void 0?!1:u;const D=c?"Now in a new directory:":"Moving to a new directory:";let x=c?e(n,{children:"Its settings declare project permission rules and/or additional directories. They apply only if you trust this directory explicitly (it is trusted through a parent directory so far)."}):r(Q,{children:[r(n,{children:["This session hasn","'","t worked here before. Is this a directory you created or one you trust?"]})]});const Z=c?"Yes, trust it and apply them":"Yes, move here",le=c?"No, keep them off":"No, stay put";let W=e(ir,{hideIndexes:!0,cancelFirst:!0,focus:"cancel",confirmLabel:Z,cancelLabel:le,onConfirm:z,onCancel:K});return e(Na,{color:"warning",title:D,children:[x,W]})}`;
-
-const BASH = String.raw`function Bk(h){let je=h.fitted,rr=h.where;return e(TI,{fitted:je,children:r(Ba,{title:je.isFitted?"Run command":rr===void 0?"Bash command":` +
-  '`Bash command (${rr})`' + String.raw`,children:[!je.isFitted&&e(n,{children:"Do you want to proceed?"}),e(Je,{options:kn,onChange:Hn,onCancel:er})]})})}`;
-
-const RESUME = String.raw`function m_e(h){let Z=w(22);const je=` + '`This session is ${Ce} old and ${Fe} tokens.`' +
-  String.raw`;let Ge=e(s,{children:e(n,{children:"Resuming the full session will consume a substantial portion of your usage limits. We recommend resuming from a summary."})});const et=H?"Resume from summary (instant, recommended)":"Resume from summary (recommended)";let yt={value:"continue",label:"Resume full session as-is"},Ct={value:"never",label:"Don't ask me again"};return r(we,{title:je,children:[Ge,e(Je,{options:[{value:"compact",label:et},yt,Ct]})]})}`;
-
-/** @param {string[]} parts */
-const binary = (...parts) => parts.join(';import"/$bunfs/root/chunk.js";\n');
-const PINNED = binary(WORKSPACE_TRUST, RC_TRUST, CD, BASH, RESUME);
-
-test('every dialog the pinned CLI draws is one the fleet notices and reads as what it is', () => {
-  const { problems, notes } = dialogProblems(PINNED);
-  assert.deepEqual(problems, []);
-  // And the ones it cannot answer are said out loud rather than passed over.
-  assert.equal(notes.filter((n) => /cannot be answered/.test(n)).length, DIALOGS.filter((d) => !d.answered).length, notes.join('\n'));
+test('every dialog 2.1.346 drew is one the fleet notices and reads as what it is', () => {
+  for (const [name, screen] of Object.entries(DRAWN)) {
+    const { problems, notes } = screenProblems(dialog(name), screen);
+    assert.deepEqual(problems, [], name);
+    // And the ones it cannot answer are said out loud rather than passed over.
+    assert.equal(notes.filter((n) => /cannot be answered/.test(n)).length, dialog(name).answered ? 0 : 1, name);
+  }
 });
 
-test('a reworded trust question fails, even while another dialog still asks the old one', () => {
-  // The miss the phrase list had: the Remote Control and /cd components both
-  // still say "…or one you trust?", so a check counting phrases found one and
-  // passed while the dialog every new session opens on had changed.
-  const reworded = WORKSPACE_TRUST.replace(
+test('a reworded trust question fails', () => {
+  // The miss that started all of this: the question changed, the title did
+  // not, and the watcher went blind to a dialog every new session opens on.
+  const reworded = DRAWN['the workspace trust dialog'].replace(
     'Quick safety check: Is this a project you created or one you trust?',
     'Before you start: do you know and trust what is in this folder?',
   );
-  const { problems } = dialogProblems(binary(reworded, RC_TRUST, CD, BASH, RESUME));
+  const { problems } = screenProblems(dialog('the workspace trust dialog'), reworded);
   assert.ok(problems.some((p) => /^The workspace trust dialog is not read as a trust question/.test(p)), problems.join('\n'));
 });
 
-test('a retitled /cd dialog fails rather than going unnoticed', () => {
-  const retitled = CD.replace('"Moving to a new directory:"', '"Change directory?"');
-  const { problems } = dialogProblems(binary(WORKSPACE_TRUST, RC_TRUST, retitled, BASH, RESUME));
-  assert.ok(problems.some((p) => /Cannot find \/cd's move-directory dialog/.test(p)), problems.join('\n'));
+test('a dialog that is not on the screen fails, and says what is', () => {
+  const retitled = DRAWN["/cd's move-directory dialog"].replace('Moving to a new directory:', 'Change directory?');
+  const { problems } = screenProblems(dialog("/cd's move-directory dialog"), retitled);
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.match(problems[0], /“Moving to a new directory:”\) is not on the screen/);
+  assert.match(problems[0], /Change directory\?/);
 });
 
-test('a trust question from a component nobody listed fails', () => {
-  const stranger = String.raw`function Zq(h){return e(Na,{title:"Opening a worktree:",children:e(n,{children:"Is this a worktree you created or one you trust?"})})}`;
-  const { problems } = dialogProblems(binary(PINNED, stranger));
-  assert.ok(problems.some((p) => /does not know asks “Is this a worktree you created or one you trust\?”/.test(p)), problems.join('\n'));
+test('a retitled worktree dialog fails, because its title is the only thing the watcher knows it by', () => {
+  // Its question is /cd's, which AWAITING_RE does not key on, and the hook
+  // last said working when EnterWorktree began. Retitled, a session held on
+  // it would read as working with a person needed, and nothing would say so.
+  const retitled = DRAWN['the worktree dialog'].replace('Claude Code wants to use a worktree of:', 'Use a worktree of this repository?');
+  assert.doesNotMatch(retitled, AWAITING_RE);
+  const { problems } = screenProblems(dialog('the worktree dialog'), retitled);
+  assert.equal(problems.length, 1, problems.join('\n'));
+  assert.match(problems[0], /“Claude Code wants to use a worktree of:”\) is not on the screen[^]*Use a worktree of this repository\?/);
 });
 
 test('a dialog the fleet answers with a digit, drawn without digits, fails', () => {
-  const hidden = BASH.replace('e(Je,{options:kn', 'e(Je,{hideIndexes:!0,options:kn');
-  const { problems } = dialogProblems(binary(WORKSPACE_TRUST, RC_TRUST, CD, hidden, RESUME));
-  assert.ok(problems.some((p) => /Bash permission dialog draws its options without numbers/.test(p)), problems.join('\n'));
+  const hidden = DRAWN['the Bash permission dialog'].replace(/^(\s*❯?\s*)\d\. /gm, '$1');
+  assert.notEqual(hidden, DRAWN['the Bash permission dialog']);
+  const { problems } = screenProblems(dialog('the Bash permission dialog'), hidden);
+  assert.ok(problems.some((p) => /Bash permission dialog offers no numbered choice/.test(p)), problems.join('\n'));
 });
 
-test('the resume dialog is found under either of the sentences it has been drawn with', () => {
-  // 2.1.330 reworded the sentence and dropped the third option. The anchor
-  // was the old sentence's first half, so the bump failed with "Cannot find
-  // the resume dialog" while the two options a session is answered by were
-  // exactly as before. What the wordings share names it on both.
-  const reworded = RESUME
-    .replace(
-      'Resuming the full session will consume a substantial portion of your usage limits. We recommend resuming from a summary.',
-      'Resuming the full session uses a lot of your usage limits. Resuming from a summary uses less.',
-    )
-    .replace(',Ct={value:"never",label:"Don\'t ask me again"}', '')
-    .replace('yt,Ct]', 'yt]');
-  assert.notEqual(reworded, RESUME);
-  assert.ok(!reworded.includes('ask me again') && !reworded.includes('will consume'));
-  assert.deepEqual(dialogProblems(binary(WORKSPACE_TRUST, RC_TRUST, CD, BASH, reworded)).problems, []);
-  // AND A SENTENCE THAT IS NOT ITS OWN ANY MORE still fails: the check must
-  // not have been loosened into finding the dialog by anything at all.
-  const gone = RESUME.replace('Resuming the full session will consume', 'Loading the whole conversation will consume');
-  const { problems } = dialogProblems(binary(WORKSPACE_TRUST, RC_TRUST, CD, BASH, gone));
-  assert.ok(problems.some((x) => /^Cannot find the resume dialog/.test(x)), problems.join('\n'));
+test('a trust question in the binary that no screen and no listed dialog says fails', () => {
+  // Bytecode keeps its strings pooled end to end, as here. The workspace
+  // trust question is on its screen, /cd's is on its own wrapped across two
+  // rows, and a worktree's is on none.
+  const pool = Buffer.from(
+    '\0\x07pull request #Quick safety check: Is this a project you created or one you trust? (Like your own code' +
+      "\0t worked here before. Is this a directory you created or one you trust?session keeps" +
+      '\0Opening a worktree:Is this a worktree you created or one you trust?Yes, open it',
+    'latin1',
+  );
+  const seen = [DRAWN['the workspace trust dialog'], DRAWN["/cd's move-directory dialog"]];
+  assert.deepEqual(unlistedTrustQuestions(pool, seen), ['Is this a worktree you created or one you trust?']);
 });
 
-test('a binary this cannot read fails closed', () => {
-  // Stripped, compressed, or bytecode only: no dialog found is not a pass.
-  const { problems } = dialogProblems('nothing about a dialog in here');
-  assert.equal(problems.filter((p) => /^Cannot find /.test(p)).length, DIALOGS.length, problems.join('\n'));
+/**
+ * A `claude` that draws what 2.1.346 drew, from the fixtures beside it, the
+ * way the real one gets there: the trust dialog in a folder its config does
+ * not trust, and from its prompt, the /cd dialogs, the worktree one and the
+ * Bash one.
+ *
+ * @param {string} dir
+ * @param {{ trust?: string, quitAt?: string, words?: string[] }} [how]
+ */
+function standIn(dir, how = {}) {
+  const words = how.words ?? ['Error: Workspace not trusted. Please run `claude` in ', 'Quick safety check: is this a project you created or one you trust?', 'Resuming the full session ', 'Resume from summary', 'Resume full session'];
+  writeFileSync(path.join(dir, 'trust.txt'), how.trust ?? DRAWN['the workspace trust dialog']);
+  writeFileSync(path.join(dir, 'cd-move.txt'), DRAWN["/cd's move-directory dialog"]);
+  writeFileSync(path.join(dir, 'cd-settings.txt'), DRAWN["/cd's project-settings dialog"]);
+  writeFileSync(path.join(dir, 'worktree.txt'), DRAWN['the worktree dialog']);
+  writeFileSync(path.join(dir, 'bash.txt'), DRAWN['the Bash permission dialog']);
+  writeFileSync(path.join(dir, 'prompt.txt'), ' Claude Code, a stand-in\n\n' + '─'.repeat(80) + '\n❯ \n' + '─'.repeat(80) + '\n');
+  const bin = path.join(dir, 'claude');
+  writeFileSync(
+    bin,
+    `#!/bin/bash
+# The strings a binary carries for the dialogs the check cannot draw:
+${words.map((w) => `# ${w}`).join('\n')}
+here="$(dirname "$0")"
+[ "$1" = --version ] && { echo '2.1.346 (Claude Code)'; exit 0; }
+draw() { printf '\\033[2J\\033[H'; cat "$here/$1.txt"; }
+grep -qF "\\"$PWD\\"" "$CLAUDE_CONFIG_DIR/.claude.json" || { draw trust; exec sleep 600; }
+draw prompt
+line=
+while IFS= read -rsn1 c; do
+  case "$c" in
+    $'\\e') draw prompt; line= ;;
+    '') case "$line" in
+          "/cd "*) t="\${line#/cd }"
+                   if [ -f "$t/.claude/settings.json" ]; then ${how.quitAt === 'cd-settings' ? 'exit 3' : 'draw cd-settings'}; else draw cd-move; fi ;;
+          "Use the worktree at "*) draw worktree ;;
+          *) draw bash ;;
+        esac
+        line= ;;
+    *) line+="$c" ;;
+  esac
+done
+`,
+  );
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+/** @param {string} bin */
+function runCheck(bin) {
+  return spawnSync(process.execPath, [path.join(here, 'scripts/claude-dialog-check.mjs')], {
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: { ...process.env, CLAUDE_BIN: bin, GITHUB_ACTIONS: '', GITHUB_STEP_SUMMARY: '' },
+  });
+}
+
+test('the check drives the CLI it is given in a terminal, and passes what draws every dialog right', { skip: !tmux && 'needs tmux' }, (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'claude-stand-in-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const r = runCheck(standIn(dir));
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+  // Each one drawn, from the session the fleet would see it in.
+  for (const name of Object.keys(DRAWN)) assert.match(r.stdout, new RegExp(`^--- ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}, as drawn by `, 'm'));
+  // And what it could not draw is said, every time.
+  assert.match(r.stdout, /NOT CHECKED: the Remote Control trust question/);
+  assert.match(r.stdout, /NOT CHECKED: the resume dialog/);
+});
+
+test('the check fails a CLI that misdraws one dialog, never draws another, and has lost the words of a third', { skip: !tmux && 'needs tmux' }, (t) => {
+  // A check that saw nothing has not passed: a CLI that quits before the
+  // project-settings dialog fails here rather than leaving it out.
+  const dir = mkdtempSync(path.join(tmpdir(), 'claude-stand-in-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const trust = DRAWN['the workspace trust dialog'].replace('Is this a project you created or one you trust?', 'Do you know this folder?');
+  const words = ['Error: Workspace not trusted. Please run `claude` in ', 'Quick safety check: is this a project you created or one you trust?', 'Resuming the full session '];
+  const r = runCheck(standIn(dir, { trust, quitAt: 'cd-settings', words }));
+  assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+  assert.match(r.stderr, /The workspace trust dialog is not read as a trust question/);
+  assert.match(r.stderr, /\/cd's project-settings dialog \(“Now in a new directory:”\) is not on the screen[^]*Claude Code exited with 3/);
+  assert.match(r.stderr, /The Bash permission dialog \(“Bash command”\) is not on the screen/);
+  assert.match(r.stderr, /The resume dialog is not drawn by this check, and the words its matchers key on are gone from the binary: “Resume from summary”, “Resume full session”/);
 });

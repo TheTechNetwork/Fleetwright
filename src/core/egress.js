@@ -45,9 +45,11 @@
 // and it holds no CAP_NET_ADMIN to add one through the proxy; the other side
 // has no route back either. The proxy is started with forwarding off in its
 // own namespace, said explicitly because a new namespace can inherit the
-// host's setting and a podman host has it on. And its filter is hostnames, so
-// a CONNECT to another network's address is refused like any other name
-// that is not on the list.
+// host's setting and a podman host has it on. And it lets through hostnames
+// on its list and never an address, so a CONNECT to another network's address
+// is refused like any other name that is not on the list; and a listed name
+// that answers an address on any egress network, podman's own or loopback is
+// refused as well (sandbox/egress/proxy.mjs, egressSpan below).
 //
 // IPv6 IS LEFT ON, AND MEASURED, NOT TURNED OFF. The networks have no IPv6
 // subnet, but netavark turns off only autoconf on a container's interface
@@ -84,7 +86,7 @@
 // choice is recorded nowhere but podman: a person's network, once it exists,
 // is read back with `podman network inspect`, and their proxy is always the
 // second address of whatever subnet it has. Every candidate is kept inside
-// the private ranges, which is what tinyproxy's Allow lines name.
+// the private ranges, which are the only clients the proxy answers.
 //
 // A BOX THAT ALREADY HAS `agent-egress` keeps it and stops using it: no new
 // session joins it, and nothing here removes it, because sessions started
@@ -94,12 +96,20 @@
 // sessions keep their way out until they restart onto their own.
 // `podman network rm agent-egress` once nothing is on it.
 //
-// The proxy is tinyproxy: CONNECT only, `FilterDefaultDeny`, a filter file of
-// exact hostnames, port 443 only. A CONNECT proxy does not terminate TLS, so
-// no CA bundle enters the container; the session needs HTTPS_PROXY and
-// nothing else — Claude Code "respects standard proxy environment variables"
-// and needs NODE_EXTRA_CA_CERTS only for TLS-inspection proxies, which this
-// is not. SOCKS is unsupported by the CLI, which is why the proxy is HTTP.
+// THE PROXY IS FLEETWRIGHT'S OWN, sandbox/egress/proxy.mjs, on Alpine's Node
+// with nothing else in its image. It answers CONNECT to port 443 for a host on
+// the person's allow.list, matched exactly, and plain HTTP only for a host on
+// their http.list, which FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP fills and is
+// empty unless a box sets it; everything else is a 403 and a JSON line on its
+// stdout. It replaced tinyproxy, whose `ConnectPort 443` limited CONNECT and
+// nothing else, so a plain GET to any listed site went through, and which had
+// to start as root and keep SETUID and SETGID to become nobody; this one
+// starts as 65534 and holds no capability at all (proxyRunArgs). A CONNECT
+// proxy does not terminate TLS, so no CA bundle enters the container; the
+// session needs HTTPS_PROXY and nothing else — Claude Code "respects standard
+// proxy environment variables" and needs NODE_EXTRA_CA_CERTS only for
+// TLS-inspection proxies, which this is not. SOCKS is unsupported by the CLI,
+// which is why the proxy is HTTP.
 //
 // WHAT THE LIST CANNOT OMIT, from Claude Code's network page: api.anthropic.com
 // for every request, and platform.claude.com for "OAuth token exchange,
@@ -117,9 +127,10 @@
 // `fleetwright doctor --egress` makes two throwaway people through this file,
 // with their networks and proxies, and checks from a container on each what
 // the paragraphs above claim: a site off the list refused, one on it reached,
-// no route around the proxy, no names resolved, no network capability, one
-// person unable to reach the other's session or to be let through to it by
-// their own proxy. CI runs the same probe on rootless Podman on every pull
+// plain HTTP refused, no route around the proxy, no names resolved, no
+// network capability in a session and none at all in the proxy, one person
+// unable to reach the other's session or to be let through to it by their
+// own proxy. CI runs the same probe on rootless Podman on every pull
 // request that changes it or what it runs on: these files, config.js and the
 // argument, user-namespace, podman and account code they call
 // (scripts/egress-smoke.mjs, .github/workflows/sandbox.yml).
@@ -130,7 +141,7 @@
 // chatgpt.com while the other's proxy refuses it is seen there too.
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { log } from '../log.js';
 import { ownerTag } from './accounts.js';
@@ -156,7 +167,7 @@ export const DEFAULT_SUBNET = '10.89.201.0/24';
 /** How many subnets are tried, counting up, before a box says it has none
  * free: enough for every person a box serves and the networks it already has. */
 const SUBNET_TRIES = 64;
-/** The ranges every person's subnet is kept inside, and that tinyproxy allows. */
+/** The ranges every person's subnet is kept inside, and whose clients the proxy answers. */
 const PRIVATE_RANGES = [['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16]];
 /** The label the proxy container carries, naming the config it was started
  * with — so a changed allowlist is a restart and an unchanged one is not. */
@@ -226,7 +237,7 @@ export function egressNetworkFor(owner) {
 
 /**
  * The i-th candidate subnet counted up from the configured one, or null once
- * the count leaves the private ranges tinyproxy is told to allow.
+ * the count leaves the private ranges the proxy answers.
  * @param {string} first @param {number} i
  */
 function candidateSubnet(first, i) {
@@ -250,9 +261,34 @@ function candidateSubnet(first, i) {
  * @returns {{ hosts: string[], refused: string[] }}
  */
 export function allowlistFor(cfg, more = []) {
+  return hostnames([...REQUIRED_HOSTS, ...DEFAULT_HOSTS, ...(cfg.sandboxEgressAllow ?? []), ...more]);
+}
+
+/**
+ * The sites a session may reach over plain HTTP as well:
+ * FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP, and nothing by default, validated as
+ * allowlistFor validates. Owner decision Q2 of the proxy round: a box whose
+ * sessions fetch Debian's packages from `http://deb.debian.org`, as
+ * `debian:13-slim` does, lists it here; every other box refuses plain HTTP.
+ *
+ * @param {{ sandboxEgressAllowHttp?: string[] }} cfg
+ * @returns {{ hosts: string[], refused: string[] }}
+ */
+export function plainHttpFor(cfg) {
+  return hostnames(cfg.sandboxEgressAllowHttp ?? []);
+}
+
+/**
+ * Names as the proxy's lists hold them: lowercased, validated as hostnames,
+ * deduplicated and sorted, so a list hashes the same whatever order
+ * somebody typed it in; and the ones that are not hostnames, to be warned of.
+ * @param {readonly unknown[]} names
+ */
+function hostnames(names) {
+  /** @type {string[]} */
   const refused = [];
-  const set = new Set([...REQUIRED_HOSTS, ...DEFAULT_HOSTS]);
-  for (const raw of [...(cfg.sandboxEgressAllow ?? []), ...more]) {
+  const set = new Set();
+  for (const raw of names) {
     const host = String(raw).trim().toLowerCase();
     if (!host) continue;
     if (!HOST_RE.test(host)) {
@@ -265,81 +301,43 @@ export function allowlistFor(cfg, more = []) {
 }
 
 /**
- * tinyproxy's configuration for one allowlist.
- *
- * CONNECT to 443 and nothing else: no plain HTTP through the proxy, because a
- * request the proxy could read is a request it could be made to rewrite, and
- * the CLI speaks TLS to everything on its list.
- *
- * EXACT HOSTNAMES, AS ANCHORED EXTENDED REGEXES (allowListText). This said
- * `FilterType fixed` and claimed exact matching, but tinyproxy knows only
- * `bre`, `ere` and `fnmatch`: 1.11's parser calls anything else a syntax error
- * and the proxy does not start, so an allowlisted box had no way out at all
- * (seventh audit), and had it started, its regexes match anywhere in the host.
- *
- * THE FILTER PATH IS QUOTED, for the same parser: conf.c reads `Filter` as a
- * double-quoted string, and an unquoted path is a syntax error on that line.
- * This wrote it bare until the proxy was first run on real podman (podman
- * 4.9.3, tinyproxy 1.11.3 from sandbox/egress/Containerfile), where it logged
- * "Syntax error on line 16", exited, and was restarted by `unless-stopped`
- * forever, so no allowlisted session had a way out; and each next launch saw
- * it not running and replaced it.
- *
- * NOBODY ONCE IT IS LISTENING. tinyproxy started as root drops to `User` and
- * `Group` itself (main.c change_user), after it has read this file, opened
- * its filter and bound its port, and before it answers anybody, so what
- * parses a session's bytes is a user that owns nothing in the container and,
- * under rootless podman, a subordinate uid on the host rather than the
- * service account container root is there. `nobody` is Alpine's own
- * (alpine-baselayout, 65534), inside the subordinate range install.sh gives
- * the service user. The two files are 0644 (ensureEgressNow), so a reload
- * as nobody still reads them. See proxyRunArgs for what it may do before it
- * drops.
+ * One of the proxy's lists as it reads it (sandbox/egress/proxy.mjs
+ * readList): a host per line, and nothing else. EXACT NAMES, matched whole by
+ * the proxy, where tinyproxy's filter was a file of regexes that had to be
+ * anchored and escaped by hand to mean the same.
  *
  * @param {string[]} hosts
- * @param {{ port?: number }} [opts]
  */
-export function proxyConfig(hosts, { port = PROXY_PORT } = {}) {
-  return [
-    '# Written by fleetwright. Edit FLEETWRIGHT_SANDBOX_EGRESS_ALLOW instead; this file is regenerated.',
-    `Port ${port}`,
-    'Listen 0.0.0.0',
-    'User nobody',
-    'Group nobody',
-    'Timeout 600',
-    'MaxClients 64',
-    'DisableViaHeader Yes',
-    'LogLevel Info',
-    // The internal networks are the only way to reach this listener, and
-    // they have no route in from anywhere else — but a proxy that answers
-    // anybody is still the wrong default, so the private ranges are named and
-    // nothing else is. candidateSubnet keeps every person's network inside
-    // them, which is what keeps these three lines right whatever was chosen.
-    'Allow 10.0.0.0/8',
-    'Allow 172.16.0.0/12',
-    'Allow 192.168.0.0/16',
-    'ConnectPort 443',
-    'FilterType ere',
-    'FilterCaseSensitive No',
-    'FilterURLs No',
-    'FilterDefaultDeny Yes',
-    'Filter "/etc/tinyproxy/allow.list"',
-    '',
-  ].join('\n');
+export function listText(hosts) {
+  return hosts.map((h) => `${h}\n`).join('');
 }
 
 /**
- * The filter file: one line per host, anchored at both ends and with its dots
- * escaped, so `api.anthropic.com` matches that host and not
- * `api.anthropic.com.attacker.net` or `apiXanthropic.com`. HOST_RE has already
- * kept everything but letters, digits, dots and hyphens out; every other
- * regex character is escaped all the same, so the line is a literal whatever
- * a later change lets through.
+ * The addresses every person's subnet is taken from, as the proxy is told
+ * them (AGENT_EGRESS_REFUSE): from the first candidate subnet to the end of
+ * the last one candidateSubnet allows, counted up from the configured first
+ * subnet, DEFAULT_SUBNET unless the box sets another. A listed name that
+ * answers one of these is refused, so no list reaches a session of anybody's
+ * (owner decision Q2 of the proxy round). '' when the setting is not a subnet,
+ * which ensureOwnerNetwork has already refused.
  *
- * @param {string[]} hosts
+ * @param {{ sandboxEgressSubnet?: string }} cfg
  */
-export function allowListText(hosts) {
-  return hosts.map((h) => `^${h.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}$\n`).join('');
+export function egressSpan(cfg) {
+  const first = cfg.sandboxEgressSubnet || DEFAULT_SUBNET;
+  let last = '';
+  try {
+    for (let i = 0; i < SUBNET_TRIES; i++) {
+      const subnet = candidateSubnet(first, i);
+      if (!subnet) break;
+      last = subnet;
+    }
+  } catch {
+    return '';
+  }
+  if (!last) return '';
+  const end = parseSubnet(last);
+  return `${intToIp(parseSubnet(first).start)}-${intToIp(end.start + end.size - 1)}`;
 }
 
 /**
@@ -477,11 +475,13 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   }
   const tag = ownerTag(owner);
   const dir = path.join(cfg.stateDir, 'egress', tag);
-  const conf = path.join(dir, 'tinyproxy.conf');
   const allow = path.join(dir, 'allow.list');
+  const plain = path.join(dir, 'http.list');
   const kept = keep ? hostsIn(allow) : [];
   const { hosts, refused } = allowlistFor(cfg, [...more, ...kept]);
   for (const r of refused) log.warn(`egress: ignoring "${r}" in FLEETWRIGHT_SANDBOX_EGRESS_ALLOW — not a hostname`);
+  const http = plainHttpFor(cfg);
+  for (const r of http.refused) log.warn(`egress: ignoring "${r}" in FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP — not a hostname`);
 
   // This person's network, once.
   const own = ensureOwnerNetwork(cfg, egressNetworkFor(owner));
@@ -490,18 +490,24 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
   const route = { network: leg.network, proxy: `${leg.ip}:${PROXY_PORT}` };
   const container = proxyContainerFor(owner);
 
-  // Their config on disk, and its hash — the label their container carries.
-  const confText = proxyConfig(hosts);
-  const allowText = allowListText(hosts);
-  const digest = createHash('sha256').update(confText).update('\n--\n').update(allowText).digest('hex').slice(0, 16);
+  // Their lists on disk, and a hash of both and of the addresses the proxy
+  // is told to refuse — the label their container carries, so a change to
+  // any of them is a new proxy.
+  const allowText = listText(hosts);
+  const httpText = listText(http.hosts);
+  const span = egressSpan(cfg);
+  const digest = createHash('sha256').update(allowText).update('\n--\n').update(httpText).update('\n--\n').update(span).digest('hex').slice(0, 16);
   try {
-    // Readable by anybody: tinyproxy reads them as container root, which
-    // under rootless podman is the service account itself, and reads them
-    // again as nobody on a reload (proxyConfig). Nothing here is secret: it
-    // is a list of public hostnames.
+    // Readable by anybody: the proxy reads them as 65534, which owns
+    // nothing, and under rootless podman the service account that wrote
+    // them is container root. Nothing here is secret: it is a list of
+    // public hostnames.
     mkdirSync(dir, { recursive: true, mode: 0o755 });
-    if (!existsSync(conf) || readFileSync(conf, 'utf8') !== confText) writeFileSync(conf, confText, { mode: 0o644 });
     if (!existsSync(allow) || readFileSync(allow, 'utf8') !== allowText) writeFileSync(allow, allowText, { mode: 0o644 });
+    if (!existsSync(plain) || readFileSync(plain, 'utf8') !== httpText) writeFileSync(plain, httpText, { mode: 0o644 });
+    // tinyproxy's config, from before the proxy was Fleetwright's own:
+    // nothing reads it now, and nothing should find it and think so.
+    rmSync(path.join(dir, 'tinyproxy.conf'), { force: true });
   } catch (e) {
     return { ok: false, message: `could not write the egress config under ${dir}: ${/** @type {Error} */ (e).message}` };
   }
@@ -600,6 +606,7 @@ async function ensureEgressNow(cfg, owner, { hosts: given = [], keep = false }) 
  */
 export function proxyRunArgs(cfg, owner, ip) {
   const dir = path.join(cfg.stateDir, 'egress', ownerTag(owner));
+  const span = egressSpan(cfg);
   return [
     // This person's internal network, at the address their sessions are
     // told, and the default one, which is the only way out.
@@ -608,23 +615,26 @@ export function proxyRunArgs(cfg, owner, ip) {
     // See "THE PROXY DOES NOT JOIN THEM UP" above.
     '--sysctl', 'net.ipv4.ip_forward=0',
     // THE ONE PROGRAM THAT PARSES SESSIONS' BYTES AND SITS ON THEIR ONLY WAY
-    // OUT, so it starts with as little as it can run on. Without a user
-    // namespace of its own, container root under rootless podman IS the
-    // service account, with podman's default capabilities. Now it holds
-    // SETUID and SETGID and nothing else, which is what it needs to become
-    // nobody (proxyConfig): its port is above 1024, and both its files are
-    // readable by anybody, so it needs no NET_BIND_SERVICE and no
-    // DAC_OVERRIDE. Its filesystem is read-only, because it writes nothing:
-    // no PidFile and no LogFile are configured, and it logs to podman. Podman
-    // still mounts a tmpfs on /tmp, /run and /dev/shm of a read-only
-    // container (--read-only-tmpfs, on by default), and nothing here asks
-    // for more. And nothing it runs can gain a privilege by exec.
+    // OUT, so it runs with nothing it does not use. Without a user namespace
+    // of its own, container root under rootless podman IS the service
+    // account, with podman's default capabilities. So it is 65534 from the
+    // start, as its image says too, and holds no capability at all: its port
+    // is above 1024 and both its lists are readable by anybody, so it needs
+    // no NET_BIND_SERVICE and no DAC_OVERRIDE, and unlike tinyproxy it never
+    // changes user, so it needs no SETUID or SETGID either. Its filesystem is
+    // read-only, because it writes nothing: it logs to podman. Podman still
+    // mounts a tmpfs on /tmp, /run and /dev/shm of a read-only container
+    // (--read-only-tmpfs, on by default), and nothing here asks for more. And
+    // nothing it runs can gain a privilege by exec.
     '--cap-drop=all',
-    '--cap-add=SETUID,SETGID',
+    '--user=65534:65534',
     '--read-only',
     '--security-opt=no-new-privileges',
-    '-v', `${path.join(dir, 'tinyproxy.conf')}:/etc/tinyproxy/tinyproxy.conf:ro`,
-    '-v', `${path.join(dir, 'allow.list')}:/etc/tinyproxy/allow.list:ro`,
+    // The addresses of every person's network, which it never connects to
+    // whatever a listed name answers (egressSpan).
+    ...(span ? ['-e', `AGENT_EGRESS_REFUSE=${span}`] : []),
+    '-v', `${path.join(dir, 'allow.list')}:/etc/agent-egress/allow.list:ro`,
+    '-v', `${path.join(dir, 'http.list')}:/etc/agent-egress/http.list:ro`,
     cfg.sandboxEgressImage,
   ];
 }
@@ -636,11 +646,10 @@ const SETTLE_MS = 5_000;
 /** How often it is looked at in that time. */
 const SETTLE_EVERY_MS = 200;
 /**
- * What tinyproxy prints once it is listening, at the `LogLevel Info` its
- * config sets (main.c: "Starting main loop. Accepting connections."). Seen,
- * the proxy is up at once; not seen, it is up once it has run the whole
- * SETTLE_MS without stopping, which is what a box whose log driver keeps
- * nothing readable gets.
+ * What the proxy prints once it is listening (sandbox/egress/proxy.mjs main),
+ * in the words tinyproxy used for it before. Seen, the proxy is up at once;
+ * not seen, it is up once it has run the whole SETTLE_MS without stopping,
+ * which is what a box whose log driver keeps nothing readable gets.
  */
 const LISTENING = /Accepting connections/;
 /** A container's state in one line; the error last, because it is free text. */
@@ -652,11 +661,12 @@ const STATE_FORMAT = '{{.State.Running}}|{{.RestartCount}}|{{.State.Status}}|{{.
  * stopping: under `unless-stopped` a proxy that dies at once is running again
  * a moment later, and is no more a way out for it.
  *
- * WHY IT DID NOT STAY UP is said in the words podman and tinyproxy have for
+ * WHY IT DID NOT STAY UP is said in the words podman and the proxy have for
  * it: the state, the exit code, podman's error, and the last lines it printed
- * on BOTH streams. tinyproxy keeps its log in memory until its log is open
- * and writes every failure before that to stderr (main.c, log.c), so a proxy
- * that died early has said why on stderr and nothing at all on stdout.
+ * on BOTH streams. The proxy says why it could not start on stderr, and its
+ * refusals on stdout (sandbox/egress/proxy.mjs); tinyproxy, before it, wrote
+ * every failure before its log was open to stderr alone, and reading stdout
+ * alone said it had printed nothing.
  *
  * @param {import('../config.js').Config} cfg
  * @param {string} container  its id, as `podman run -d` printed it
@@ -697,8 +707,11 @@ export function printed(r) {
 
 /**
  * The hosts an allow list on disk lets through, read back from the lines
- * allowListText wrote, or none when there is no such file. Only hostnames
- * come back: a line that does not read as one is left out.
+ * listText wrote, or none when there is no such file. Only hostnames come
+ * back: a line that does not read as one is left out. A list written for
+ * tinyproxy, an anchored and escaped regex per line, reads back as the same
+ * hosts, so a sign-in on a box that has just been upgraded keeps what that
+ * person's proxy let through.
  *
  * @param {string} file
  * @returns {string[]}
@@ -785,13 +798,15 @@ function usableNetwork(network, subnet) {
   }
 }
 
-/** The label a proxy image built here carries: the digest of the Containerfile it was built from. */
+/** The label a proxy image built here carries: the digest of the Containerfile and the program it was built from (ensureProxyImage). */
 const IMAGE_LABEL = 'agent-egress-containerfile';
+/** The proxy's program, beside its Containerfile, which copies it into the image. */
+const PROGRAM = 'proxy.mjs';
 /** How long a rebuild that failed, with an image to fall back on, is not tried again. */
 const REBUILD_RETRY_MS = 60 * 60_000;
 /**
  * When a rebuild last failed while an image built before was kept, by the
- * podman, the image and the Containerfile digest it was built for
+ * podman, the image and the digest it was built for
  * (ensureProxyImage). In memory: a hub that restarts tries once more.
  * @type {Map<string, number>}
  */
@@ -811,6 +826,16 @@ const failedRebuilds = new Map();
  * still has a proxy, and one whose old image cannot run says so when it
  * starts it (proxyStayedUp).
  *
+ * AND FROM THIS PROXY.MJS. The Containerfile copies the proxy's program in
+ * from beside it (PROGRAM), so the digest is of both: of the Containerfile
+ * alone, a change to the proxy alone was never built on a box that had an
+ * image, and its proxies ran the program from before until somebody removed
+ * the image by hand. The first image of the proxy that replaced tinyproxy
+ * is the case the paragraph above warns of: a box that cannot build it
+ * keeps tinyproxy's image, which cannot run from proxyRunArgs' line (its
+ * config is not where tinyproxy looks), so the launch is refused with what
+ * tinyproxy said, rather than started with no limit.
+ *
  * AND IS NOT TRIED AGAIN AT EVERY START. A box that cannot reach Alpine's
  * mirrors ran the failing build, up to its ten minutes, before every proxy
  * start, for ever. A rebuild that failed with an image to keep is tried
@@ -829,7 +854,12 @@ async function ensureProxyImage(cfg) {
   let want = '';
   if (local && existsSync(file)) {
     try {
-      want = createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16);
+      const program = path.join(path.dirname(file), PROGRAM);
+      // A Containerfile somewhere else with no proxy.mjs beside it is
+      // digested alone, as before: its build says what it lacks.
+      const hash = createHash('sha256').update(readFileSync(file));
+      if (existsSync(program)) hash.update('\n--\n').update(readFileSync(program));
+      want = hash.digest('hex').slice(0, 16);
     } catch { /* unreadable: an image already built is kept, and a build says why */ }
   }
   const have = podman(cfg, ['image', 'inspect', '--format', `{{.Id}}|{{index .Config.Labels "${IMAGE_LABEL}"}}`, image]);

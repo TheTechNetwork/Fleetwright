@@ -9,7 +9,10 @@ these are the two or three sentences somebody needs before opening the app.
 The top section is the version the apps are built at, and
 `test/version.test.js` refuses a release where those disagree.
 `scripts/release-notes.mjs` reads this file, so what is written here is what
-reaches TestFlight, Play and the GitHub release.
+reaches TestFlight, Play, the App Store and the GitHub release. The App Store
+gets the first 4,000 characters of the top section, and App Review rejects
+those for naming Android, so `test/store-listing.test.js` refuses Android in
+them, and in the first 4,000 of Next.
 
 ## Next
 
@@ -59,6 +62,18 @@ when that version is cut.
   first, as an update does, which is what moves root's copy. A box without
   the update helper still restarts, and says that its sidecar stays on the
   copy it has.
+- **Behind an egress allowlist, plain HTTP is refused unless you list the
+  site for it.** The proxy is now Fleetwright's own, in place of tinyproxy,
+  which forwarded a plain `http://` request to any site on the list. List
+  the sites sessions may still reach over plain HTTP in
+  `FLEETWRIGHT_SANDBOX_EGRESS_ALLOW_HTTP`; a session image that installs
+  Debian's packages needs `deb.debian.org` there. The proxy now holds no
+  capability, never connects a listed name to loopback, link-local or any
+  person's own network, and prints a line for every request it refuses
+  (`podman logs agent-egress-proxy-<tag>`). Each person's proxy is replaced
+  at their next launch, at the same address, so their running sessions'
+  open connections drop once. A machine that cannot build the new proxy
+  image refuses launches behind the allowlist until it can.
 
 ## 0.4.17 — 2026-12-14
 
