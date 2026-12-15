@@ -25,6 +25,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { readPrompt, answerActions, describePrompt, ANSWER_TITLES } from '../src/fleet/host/prompt.js';
 import { CoordinatorCore, promptForPush } from '../src/fleet/coordinator/core.js';
@@ -292,6 +293,10 @@ test('an answerable push reaches iOS with a category and Android without a tray 
   // app is consulted — which is why it is the default, since it survives a
   // force-stopped app — and it cannot carry actions. Android builds those in
   // onMessageReceived, which does not run once the tray has drawn the message.
+  //
+  // TO A PHONE WITH A KEY, because only a phone with a key is sent buttons
+  // (G15): one without gets the tray's notification and nothing a button acts
+  // on (push.test.js).
   /** @type {any[]} */
   const bodies = [];
   const pusher = fcmPusher(
@@ -309,23 +314,17 @@ test('an answerable push reaches iOS with a category and Android without a tray 
     },
   );
 
-  const device = [{ platform: 'android', token: 'a'.repeat(40) }];
-  await pusher.send(device, {
+  const { pushKey } = JSON.parse(readFileSync(new URL('./fixtures/parity/push-envelope.json', import.meta.url), 'utf8')).recipient;
+  await pusher.send([{ platform: 'android', token: 'a'.repeat(40), pushKey }], {
     title: 't', body: 'b', category: 'fleet.prompt.permission',
     data: { name: 'cc-brave-otter', event: 'session.awaiting-input' },
   });
-  await pusher.send(device, { title: 't', body: 'b', data: { name: 'cc-brave-otter', event: 'session.ended' } });
+  await pusher.send([{ platform: 'android', token: 'a'.repeat(40) }], { title: 't', body: 'b', data: { name: 'cc-brave-otter', event: 'session.ended' } });
 
   assert.equal(bodies[0].notification, undefined, 'the tray drew it, so the app never got to add buttons');
   assert.equal(bodies[0].apns.payload.aps.category, 'fleet.prompt.permission');
   assert.equal(bodies[0].android.priority, 'HIGH', 'a data-only message needs the wake');
-  // AND THE WORDS CAME WITH IT. Dropping the tray block is what takes the title
-  // and body away — the tray was the only thing reading them — so they move
-  // into data, with the category the app reads to know which two words its
-  // buttons say. Without this the notification arrives blank.
-  assert.equal(bodies[0].data.title, 't');
-  assert.equal(bodies[0].data.body, 'b');
-  assert.equal(bodies[0].data.category, 'fleet.prompt.permission');
+  assert.equal(bodies[0].data.category, 'fleet.prompt.permission', 'the app reads it to know which two words its buttons say');
   // AND NOTHING ELSE CHANGED. Every notification with nothing to answer keeps
   // the tray delivery it has always had, force-stopped app included.
   assert.deepEqual(bodies[1].notification, { title: 't', body: 'b' });

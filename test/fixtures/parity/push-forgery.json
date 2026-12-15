@@ -1,0 +1,180 @@
+{
+  "why": "Four presses of the first answer button (fleet.answer.a), and what each phone makes of them (docs/security.md, G15). `envelope` is what envelopeFor in src/fleet/push.js sealed for `message` at `sentAt` to the key in push-envelope.json, and `plaintext` is what it opens to; `now` is a minute later. For each case, `shown` is what iOS drew, `userInfo` what iOS hands the app on the press (the extension keeps the opened envelope under `keptAs`), `data` what an Android phone receives, and `keyOnRecord` whether the phone has a push key: on iOS whether a registration ever sent one, on Android whether its key can open anything. A phone answers only what opened under its own key and was shown in the envelope’s own words, and every field the answer acts on comes from inside it. test/push-forgery-parity.test.js holds this file to envelopeFor; NotificationAnswersTests.swift and NotificationAnswersTest.kt hold the phones to the verdicts. Made by test/helpers/make-push-forgery-vectors.mjs.",
+  "recipient": "push-envelope.json",
+  "keptAs": "sealed",
+  "action": "fleet.answer.a",
+  "sentAt": 1700000000000,
+  "now": 1700000060000,
+  "message": {
+    "title": "cc-brave-otter on deb132",
+    "body": "Do you want to run npm install?",
+    "category": "fleet.prompt.permission",
+    "data": {
+      "event": "session.awaiting-input",
+      "name": "cc-brave-otter",
+      "hostId": "deb132",
+      "url": "",
+      "promptId": "3f9a2c71",
+      "promptKind": "permission",
+      "answers": "a:1,b:3"
+    }
+  },
+  "envelope": "AXASKm4kN0_Zi4yH7KmTsaQEcRaZn30JW3wR81uquWEcaN9lBFsGlgsZU5puTRY9cpgwdOskq9rjHtTLyySzLLPqw9lEDIaHTmij_2-hgKdxInYK8HuRwi0-XKPepJtFuLvQCzBckCVDzaqOkBjcC-JrXORaLrzuCdruQ-bLWJn4eoQbcq15WCI-1XKdlLR_7V3yKPMmpq1vddhhlfEyncyOkU5VHyh8cR1A9JJlvSB2--R3HPeX4F3sR0EdnFRKJU3oyrE-J2kiDpAOA1xuINO4G7Kds-s0iPgz6WU9Al5b7K1D9WBAs-eHhGNGZavOxk2A-i-Ojn_ZCFelJgPXjCLQ21b9jcgHIJTh1EvxAM80HqfiezIJXZBI8QmLClL9wx1VfHJonvlaZmMsrvt5ABuVpnA0IjEQsMGe83O6b9hnRxqq6Cs0g1WTK_v44jtNwy9YxgK4mM7Gkqa3GqBHgvjbJoI1ez_uADw469EpB8TG8tR8hA6LigwhywTB2ASBoPPJJon0kn46AZGmPy8",
+  "plaintext": {
+    "title": "cc-brave-otter on deb132",
+    "body": "Do you want to run npm install?",
+    "data": {
+      "event": "session.awaiting-input",
+      "name": "cc-brave-otter",
+      "hostId": "deb132",
+      "url": "",
+      "promptId": "3f9a2c71",
+      "promptKind": "permission",
+      "answers": "a:1,b:3",
+      "sentAt": "1700000000000",
+      "category": "fleet.prompt.permission"
+    }
+  },
+  "cases": [
+    {
+      "name": "forged",
+      "why": "A push nobody sealed, sent without mutable-content so no extension runs, naming the clear answer category and a prompt id and digits read from a keyless phone. Even in the right words it answers nothing.",
+      "keyOnRecord": true,
+      "shown": {
+        "title": "cc-brave-otter on deb132",
+        "body": "Do you want to run npm install?",
+        "category": "fleet.prompt.permission"
+      },
+      "userInfo": {
+        "name": "cc-brave-otter",
+        "hostId": "deb132",
+        "promptId": "3f9a2c71",
+        "answers": "a:1,b:3",
+        "sentAt": "1700000000000"
+      },
+      "data": {
+        "name": "cc-brave-otter",
+        "hostId": "deb132",
+        "promptId": "3f9a2c71",
+        "answers": "a:1,b:3",
+        "sentAt": "1700000000000",
+        "category": "fleet.prompt.permission",
+        "title": "cc-brave-otter on deb132",
+        "body": "Do you want to run npm install?"
+      },
+      "ios": {
+        "verdict": "unverified"
+      },
+      "android": {
+        "verdict": "unverified"
+      }
+    },
+    {
+      "name": "replayed",
+      "why": "A genuine envelope, captured and sent again under other words. iOS drew the forger’s words, so it answers nothing. Android opens it and draws the sealed words, so what it shows is what the envelope says, and pressing answers the sealed question (the host still checks the prompt id against the live pane).",
+      "keyOnRecord": true,
+      "shown": {
+        "title": "deb132",
+        "body": "An update is ready. Allow this once to install it.",
+        "category": "fleet.prompt.permission"
+      },
+      "userInfo": {
+        "sealed": "AXASKm4kN0_Zi4yH7KmTsaQEcRaZn30JW3wR81uquWEcaN9lBFsGlgsZU5puTRY9cpgwdOskq9rjHtTLyySzLLPqw9lEDIaHTmij_2-hgKdxInYK8HuRwi0-XKPepJtFuLvQCzBckCVDzaqOkBjcC-JrXORaLrzuCdruQ-bLWJn4eoQbcq15WCI-1XKdlLR_7V3yKPMmpq1vddhhlfEyncyOkU5VHyh8cR1A9JJlvSB2--R3HPeX4F3sR0EdnFRKJU3oyrE-J2kiDpAOA1xuINO4G7Kds-s0iPgz6WU9Al5b7K1D9WBAs-eHhGNGZavOxk2A-i-Ojn_ZCFelJgPXjCLQ21b9jcgHIJTh1EvxAM80HqfiezIJXZBI8QmLClL9wx1VfHJonvlaZmMsrvt5ABuVpnA0IjEQsMGe83O6b9hnRxqq6Cs0g1WTK_v44jtNwy9YxgK4mM7Gkqa3GqBHgvjbJoI1ez_uADw469EpB8TG8tR8hA6LigwhywTB2ASBoPPJJon0kn46AZGmPy8"
+      },
+      "data": {
+        "e": "AXASKm4kN0_Zi4yH7KmTsaQEcRaZn30JW3wR81uquWEcaN9lBFsGlgsZU5puTRY9cpgwdOskq9rjHtTLyySzLLPqw9lEDIaHTmij_2-hgKdxInYK8HuRwi0-XKPepJtFuLvQCzBckCVDzaqOkBjcC-JrXORaLrzuCdruQ-bLWJn4eoQbcq15WCI-1XKdlLR_7V3yKPMmpq1vddhhlfEyncyOkU5VHyh8cR1A9JJlvSB2--R3HPeX4F3sR0EdnFRKJU3oyrE-J2kiDpAOA1xuINO4G7Kds-s0iPgz6WU9Al5b7K1D9WBAs-eHhGNGZavOxk2A-i-Ojn_ZCFelJgPXjCLQ21b9jcgHIJTh1EvxAM80HqfiezIJXZBI8QmLClL9wx1VfHJonvlaZmMsrvt5ABuVpnA0IjEQsMGe83O6b9hnRxqq6Cs0g1WTK_v44jtNwy9YxgK4mM7Gkqa3GqBHgvjbJoI1ez_uADw469EpB8TG8tR8hA6LigwhywTB2ASBoPPJJon0kn46AZGmPy8",
+        "category": "fleet.prompt.permission",
+        "title": "deb132",
+        "body": "An update is ready. Allow this once to install it."
+      },
+      "ios": {
+        "verdict": "unverified"
+      },
+      "android": {
+        "verdict": "answer",
+        "name": "cc-brave-otter",
+        "option": 1,
+        "promptId": "3f9a2c71",
+        "hostId": "deb132",
+        "drawn": {
+          "title": "cc-brave-otter on deb132",
+          "body": "Do you want to run npm install?"
+        }
+      }
+    },
+    {
+      "name": "genuine",
+      "why": "The genuine notification, opened, with clear fields beside it that name another session, box, prompt id and digits. It answers with the sealed ones.",
+      "keyOnRecord": true,
+      "shown": {
+        "title": "cc-brave-otter on deb132",
+        "body": "Do you want to run npm install?",
+        "category": "fleet.prompt.permission"
+      },
+      "userInfo": {
+        "name": "cc-quiet-heron",
+        "hostId": "other-box",
+        "promptId": "00000000",
+        "answers": "a:3,b:1",
+        "sentAt": "1700000060000",
+        "sealed": "AXASKm4kN0_Zi4yH7KmTsaQEcRaZn30JW3wR81uquWEcaN9lBFsGlgsZU5puTRY9cpgwdOskq9rjHtTLyySzLLPqw9lEDIaHTmij_2-hgKdxInYK8HuRwi0-XKPepJtFuLvQCzBckCVDzaqOkBjcC-JrXORaLrzuCdruQ-bLWJn4eoQbcq15WCI-1XKdlLR_7V3yKPMmpq1vddhhlfEyncyOkU5VHyh8cR1A9JJlvSB2--R3HPeX4F3sR0EdnFRKJU3oyrE-J2kiDpAOA1xuINO4G7Kds-s0iPgz6WU9Al5b7K1D9WBAs-eHhGNGZavOxk2A-i-Ojn_ZCFelJgPXjCLQ21b9jcgHIJTh1EvxAM80HqfiezIJXZBI8QmLClL9wx1VfHJonvlaZmMsrvt5ABuVpnA0IjEQsMGe83O6b9hnRxqq6Cs0g1WTK_v44jtNwy9YxgK4mM7Gkqa3GqBHgvjbJoI1ez_uADw469EpB8TG8tR8hA6LigwhywTB2ASBoPPJJon0kn46AZGmPy8"
+      },
+      "data": {
+        "name": "cc-quiet-heron",
+        "hostId": "other-box",
+        "promptId": "00000000",
+        "answers": "a:3,b:1",
+        "sentAt": "1700000060000",
+        "e": "AXASKm4kN0_Zi4yH7KmTsaQEcRaZn30JW3wR81uquWEcaN9lBFsGlgsZU5puTRY9cpgwdOskq9rjHtTLyySzLLPqw9lEDIaHTmij_2-hgKdxInYK8HuRwi0-XKPepJtFuLvQCzBckCVDzaqOkBjcC-JrXORaLrzuCdruQ-bLWJn4eoQbcq15WCI-1XKdlLR_7V3yKPMmpq1vddhhlfEyncyOkU5VHyh8cR1A9JJlvSB2--R3HPeX4F3sR0EdnFRKJU3oyrE-J2kiDpAOA1xuINO4G7Kds-s0iPgz6WU9Al5b7K1D9WBAs-eHhGNGZavOxk2A-i-Ojn_ZCFelJgPXjCLQ21b9jcgHIJTh1EvxAM80HqfiezIJXZBI8QmLClL9wx1VfHJonvlaZmMsrvt5ABuVpnA0IjEQsMGe83O6b9hnRxqq6Cs0g1WTK_v44jtNwy9YxgK4mM7Gkqa3GqBHgvjbJoI1ez_uADw469EpB8TG8tR8hA6LigwhywTB2ASBoPPJJon0kn46AZGmPy8",
+        "category": "fleet.prompt.permission"
+      },
+      "ios": {
+        "verdict": "answer",
+        "name": "cc-brave-otter",
+        "option": 1,
+        "promptId": "3f9a2c71",
+        "hostId": "deb132"
+      },
+      "android": {
+        "verdict": "answer",
+        "name": "cc-brave-otter",
+        "option": 1,
+        "promptId": "3f9a2c71",
+        "hostId": "deb132"
+      }
+    },
+    {
+      "name": "no key",
+      "why": "The genuine notification on a phone with no key on record. Nothing it could act on was sealed to it, so its buttons answer nothing.",
+      "keyOnRecord": false,
+      "shown": {
+        "title": "cc-brave-otter on deb132",
+        "body": "Do you want to run npm install?",
+        "category": "fleet.prompt.permission"
+      },
+      "userInfo": {
+        "name": "cc-quiet-heron",
+        "hostId": "other-box",
+        "promptId": "00000000",
+        "answers": "a:3,b:1",
+        "sentAt": "1700000060000",
+        "sealed": "AXASKm4kN0_Zi4yH7KmTsaQEcRaZn30JW3wR81uquWEcaN9lBFsGlgsZU5puTRY9cpgwdOskq9rjHtTLyySzLLPqw9lEDIaHTmij_2-hgKdxInYK8HuRwi0-XKPepJtFuLvQCzBckCVDzaqOkBjcC-JrXORaLrzuCdruQ-bLWJn4eoQbcq15WCI-1XKdlLR_7V3yKPMmpq1vddhhlfEyncyOkU5VHyh8cR1A9JJlvSB2--R3HPeX4F3sR0EdnFRKJU3oyrE-J2kiDpAOA1xuINO4G7Kds-s0iPgz6WU9Al5b7K1D9WBAs-eHhGNGZavOxk2A-i-Ojn_ZCFelJgPXjCLQ21b9jcgHIJTh1EvxAM80HqfiezIJXZBI8QmLClL9wx1VfHJonvlaZmMsrvt5ABuVpnA0IjEQsMGe83O6b9hnRxqq6Cs0g1WTK_v44jtNwy9YxgK4mM7Gkqa3GqBHgvjbJoI1ez_uADw469EpB8TG8tR8hA6LigwhywTB2ASBoPPJJon0kn46AZGmPy8"
+      },
+      "data": {
+        "name": "cc-quiet-heron",
+        "hostId": "other-box",
+        "promptId": "00000000",
+        "answers": "a:3,b:1",
+        "sentAt": "1700000060000",
+        "e": "AXASKm4kN0_Zi4yH7KmTsaQEcRaZn30JW3wR81uquWEcaN9lBFsGlgsZU5puTRY9cpgwdOskq9rjHtTLyySzLLPqw9lEDIaHTmij_2-hgKdxInYK8HuRwi0-XKPepJtFuLvQCzBckCVDzaqOkBjcC-JrXORaLrzuCdruQ-bLWJn4eoQbcq15WCI-1XKdlLR_7V3yKPMmpq1vddhhlfEyncyOkU5VHyh8cR1A9JJlvSB2--R3HPeX4F3sR0EdnFRKJU3oyrE-J2kiDpAOA1xuINO4G7Kds-s0iPgz6WU9Al5b7K1D9WBAs-eHhGNGZavOxk2A-i-Ojn_ZCFelJgPXjCLQ21b9jcgHIJTh1EvxAM80HqfiezIJXZBI8QmLClL9wx1VfHJonvlaZmMsrvt5ABuVpnA0IjEQsMGe83O6b9hnRxqq6Cs0g1WTK_v44jtNwy9YxgK4mM7Gkqa3GqBHgvjbJoI1ez_uADw469EpB8TG8tR8hA6LigwhywTB2ASBoPPJJon0kn46AZGmPy8",
+        "category": "fleet.prompt.permission"
+      },
+      "ios": {
+        "verdict": "unverified"
+      },
+      "android": {
+        "verdict": "unverified"
+      }
+    }
+  ]
+}

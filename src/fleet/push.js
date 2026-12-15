@@ -87,6 +87,39 @@ import { PUSH_RELAY_V1_UNTIL, pushBody, pushRelayFromEnv } from './relay/client.
  */
 
 /**
+ * The prefix both apps register their answer categories under. The kind is
+ * appended, because the words on the buttons differ by kind and a category is
+ * where iOS keeps them. core.js names its categories with it; here it is how a
+ * sender knows a category is one whose buttons answer (clearCategory).
+ */
+export const PROMPT_CATEGORY = 'fleet.prompt';
+
+/**
+ * The fields of a notification that a button acts on: which question, what
+ * kind, and the digit each button types. Sealed, or not sent (envelopeFor).
+ */
+const ANSWER_FIELDS = Object.freeze(['promptId', 'promptKind', 'answers']);
+
+/**
+ * The category a notification names beside its envelope, or nothing.
+ *
+ * AN ANSWER CATEGORY ONLY BESIDE A SEAL. The category is what makes iOS draw
+ * the buttons, and a phone with no key is sent nothing a button could act on
+ * (envelopeFor), so the buttons would answer nothing. The other categories
+ * stay: a pool's Reconnect and a holder's Let it in open the app, and Android
+ * reads a holder's category to know it has one to draw.
+ *
+ * @param {Wire} wire
+ * @param {PushMessage} message
+ * @returns {{ category?: string }}
+ */
+function clearCategory(wire, message) {
+  if (!message.category) return {};
+  if (!wire.encrypted && message.category.startsWith(`${PROMPT_CATEGORY}.`)) return {};
+  return { category: message.category };
+}
+
+/**
  * How long a provider may hold a notification before dropping it, in seconds.
  * An hour: long enough for a phone in a pocket on a train, short enough that a
  * question answered from a lock screen next morning is not one the host asked
@@ -99,10 +132,11 @@ export const PUSH_TTL_S = 3600;
  *
  * THE FALLBACK IS THE INTERESTING HALF. A device that registered a public key
  * gets an envelope and a deliberately empty-of-detail alert; one that did not —
- * an app installed before encryption existed, and there are some — gets the
- * plain title and body exactly as before. Refusing to send to it would be
- * choosing "no notification" over "a notification Apple can read", which is the
- * wrong trade for somebody waiting on a session.
+ * an app installed before encryption existed, an Android 11 phone, an iPhone
+ * whose keychain refused it — gets the plain title and body, and no buttons:
+ * nothing a button acts on goes out unsealed (below). Refusing to send to it
+ * would be choosing "no notification" over "a notification Apple can read",
+ * which is the wrong trade for somebody waiting on a session.
  *
  * THE FALLBACK TEXT IS SHOWN WHEN DECRYPTION FAILS, so it has to be a sentence
  * rather than a placeholder. An extension that times out, a phone restored from
@@ -122,8 +156,22 @@ export async function envelopeFor(device, message, { now = () => Date.now() } = 
   // longer live (#351). The app can refuse an old one; the providers' own
   // expiry below stops a late one being delivered at all. A string, because
   // FCM data values must be.
+  /** @type {Record<string, string>} */
   const data = { ...(message.data || {}), sentAt: String(now()) };
-  if (!device.pushKey) return { encrypted: false, title: message.title, body: message.body, data };
+  // A PHONE WITH NO KEY GETS NOTHING A BUTTON COULD ACT ON. What it is sent
+  // crosses Apple or Google, and a relay when there is one, in the clear, and
+  // an admin's phone is sent every session's: so a keyless phone was how a
+  // relay learned a live prompt id and its digits, and could then forge a
+  // push with buttons to a phone that has a key (docs/security.md, G15). The
+  // prompt id is a fingerprint of the screen, not a secret (prompt.js), so it
+  // proves nothing once it has been read on the way. Without them the
+  // notification still says what is being asked, and a tap opens the app,
+  // where the question is answered against what the session shows now. The
+  // answer category goes the same way, in the senders (clearCategory).
+  if (!device.pushKey) {
+    for (const field of ANSWER_FIELDS) delete data[field];
+    return { encrypted: false, title: message.title, body: message.body, data };
+  }
   // THE CATEGORY IS SEALED AS WELL, and it still rides in the clear beside
   // the envelope. The clear copy has to stay: iOS picks the buttons from
   // `aps.category` before anything has been opened, and a phone from before
@@ -187,7 +235,7 @@ export function logPusher(logger) {
  * @param {PushMessage} message
  */
 export function fcmMessage(wire, message) {
-  const category = message.category ? { category: message.category } : {};
+  const category = clearCategory(wire, message);
   // WAKE THE APP, on iOS, for a notification it has work behind
   // (PushMessage.wake); the alert still shows.
   const wake = message.wake ? { 'content-available': 1 } : {};
@@ -204,7 +252,7 @@ export function fcmMessage(wire, message) {
   // reads it before anything could be decrypted — said at length in
   // promptForPush() — and inside the envelope as well, where a phone
   // that opens it checks this copy against it (envelopeFor).
-  const appDraws = Boolean(message.category || message.drawnByApp);
+  const appDraws = Boolean(category.category || message.drawnByApp);
   const forTheApp = appDraws && !wire.encrypted
     ? { title: wire.title, body: wire.body }
     : {};
@@ -419,8 +467,9 @@ export function apnsAlert(wire, message, nowMs) {
         // them.
         //
         // Only when there is something to answer: a category with no
-        // answers behind it is two buttons that would do nothing.
-        ...(message.category ? { category: message.category } : {}),
+        // answers behind it is two buttons that would do nothing. So never an
+        // answer category for a phone with no key (clearCategory).
+        ...clearCategory(wire, message),
         // WAKE THE APP for a notification it has work behind (PushMessage.wake).
         ...(message.wake ? { 'content-available': 1 } : {}),
       },
