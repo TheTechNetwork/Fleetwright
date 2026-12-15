@@ -329,10 +329,11 @@ const LAN_WORDS = [
 ];
 
 test('both phones say every sentence about the machine’s own network in the same words', () => {
+  const LAN = new Set(LAN_WORDS);
   for (const [name, path] of [['iOS', IOS_FILE], ['Android', ANDROID_FILE]]) {
     const said = literals(source(path));
     for (const words of LAN_WORDS) assert.ok(said.has(words), `${name} does not say "${words}" in ${path}`);
-    assert.doesNotMatch([...said].filter((w) => LAN_WORDS.includes(w)).join('\n'), /—/, `${name}: a new sentence joins two clauses with a dash`);
+    assert.doesNotMatch([...said].filter((w) => LAN.has(w)).join('\n'), /—/, `${name}: a new sentence joins two clauses with a dash`);
   }
 });
 
