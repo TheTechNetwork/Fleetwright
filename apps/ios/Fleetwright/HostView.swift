@@ -602,6 +602,7 @@ struct HostView: View {
             MachineEgressSection(egress: health.egress, why: health.egressWhy,
                                  machine: hostId, seen: health.egressSeen, administers: mayAdminister,
                                  allow: EgressAllow.Machine(speaks: health.`protocol`, allowed: health.egressAllowed, runs: mayActOnBox),
+                                 lan: health.egressLan, mayTurnLan: mayActOnBox,
                                  settings: settings)
         }
     }

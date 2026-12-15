@@ -186,6 +186,12 @@ struct MachineEgressSection: View {
     /// For Allow (protocol 31): what the machine says of it, and the
     /// settings to ask it with.
     var allow: EgressAllow.Machine? = nil
+    /// For the machine's own network (protocol 33): the switch as the
+    /// machine reports it, nil where it does not, and whether this person
+    /// may turn it (they run the machine, and it takes box-wide changes
+    /// from them where it pins its admins).
+    var lan: Bool? = nil
+    var mayTurnLan = false
     var settings: Settings? = nil
 
     var body: some View {
@@ -226,6 +232,12 @@ struct MachineEgressSection: View {
                     .frame(minHeight: 44)
                 }
                 .animation(Design.Motion.change, value: EgressSites.machineRow(mode: egress, seen: seen))
+            }
+            // THE MACHINE'S OWN NETWORK (protocol 33), only where the machine
+            // says (C-5) and its sessions go through a proxy that could keep
+            // them off it; the switch only for whoever may turn it (C-2).
+            if let machine, let on = lan, EgressLan.shown(mode: egress, lan: on) {
+                MachineLanRow(machine: machine, on: on, mayTurn: mayTurnLan, settings: settings)
             }
         } header: {
             SectionHead(EgressWords.heading)
@@ -340,6 +352,10 @@ enum EgressSites {
     static func otherPort(_ port: Int) -> String { "Asked for on port \(port). Only port 443 is reached through this machine, and plain HTTP on port 80." }
     static let byAddress = "Asked for by address. Only sites asked for by name can be allowed."
     static let neverReached = "Its name leads to an address sessions are never let reach, such as this machine’s own or another person’s session."
+    /// X20 (protocol 33): refused for the machine's own network, not the list.
+    static let onOwnNetwork = "Its name leads to an address on this machine’s own network, which sessions here are refused unless whoever runs the machine lets them reach it."
+    /// W22: the same, in a row's line after its status word.
+    static let ownNetworkRow = "on this machine’s own network"
     static let noLongerAllowed = "No longer allowed here."
     static let firstAsked = "First asked for"
     static let lastAsked = "Last asked for"
@@ -420,6 +436,7 @@ enum EgressSites {
             case "ip-literal": return byAddress
             case "loopback", "link-local", "unspecified", "multicast", "podman", "egress-subnet": return neverReached
             case "removed": return noLongerAllowed
+            case "lan": return onOwnNetwork
             default: return nil
             }
         case .allowed:
@@ -448,7 +465,14 @@ enum EgressSites {
         let s = status(mode: mode, site: site)
         let n = s == .blocked ? (site.refused ?? 0) : (site.n ?? 0)
         let when = site.last.map { ago($0, now: now) } ?? unknown
-        return site.kind == "http" ? rowLinePlain(statusWord(s), n, when) : rowLine(statusWord(s), n, when)
+        let word = lanRefused(s, site) ? "\(statusWord(s)) · \(ownNetworkRow)" : statusWord(s)
+        return site.kind == "http" ? rowLinePlain(word, n, when) : rowLine(word, n, when)
+    }
+
+    /// Blocked at its last ask for the machine's own network (protocol 33):
+    /// a row says so after its status word, so nobody reads it as the list.
+    static func lanRefused(_ s: Status, _ site: Fleet.HostHealth.EgressSeen.Site) -> Bool {
+        s == .blocked && site.why == "lan"
     }
 
     /// The rest of a row's line after its status word, which a row draws
@@ -457,7 +481,8 @@ enum EgressSites {
         let s = status(mode: mode, site: site)
         let n = s == .blocked ? (site.refused ?? 0) : (site.n ?? 0)
         let when = site.last.map { ago($0, now: now) } ?? unknown
-        return site.kind == "http" ? "plain HTTP · \(times(n)) · \(when)" : "\(times(n)) · \(when)"
+        let rest = site.kind == "http" ? "plain HTTP · \(times(n)) · \(when)" : "\(times(n)) · \(when)"
+        return lanRefused(s, site) ? "\(ownNetworkRow) · \(rest)" : rest
     }
 
     /// Milliseconds since the epoch, as words: "2 hours ago".
@@ -709,5 +734,160 @@ enum EgressAllow {
     /// everybody's where they run the machine. Somebody else's own is theirs.
     static func mayStop(_ row: Row, machine: Machine) -> Bool {
         row.scope == .machine ? machine.runs : row.yours
+    }
+}
+
+// MARK: - The machine's own network (protocol 33)
+
+/// Whether a machine's sessions may reach its own network (docs/egress.md,
+/// "The machine's own network"): the words, and when the row and its switch
+/// are drawn. MachineLanRow draws them. Android's EgressLan in Egress.kt
+/// says the same, word for word (test/egress-in-apps.test.js).
+///
+/// OFF UNLESS WHOEVER RUNS THE MACHINE TURNS IT ON. A machine on 33 refuses
+/// a name that leads to its LAN, carrier-grade NAT and Tailscale addresses,
+/// or IPv6 unique local addresses, after the name is looked up; turned on,
+/// its sessions reach them through the same proxy. The switch is signed on
+/// this phone for that one request, never delegated (`egresslan`).
+///
+/// DRAWN ONLY WHERE THE MACHINE SAYS (C-5): it reports `egressLan` as true
+/// or false, and its sessions go through a proxy (allowlist or observe). A
+/// machine older than 33 says nothing and is shown nothing: it never kept
+/// its sessions off that network. THE SWITCH ONLY FOR WHOEVER MAY TURN IT
+/// (C-2): they run the machine, and it takes box-wide changes from them;
+/// everybody else sees On or Off, as a value.
+enum EgressLan {
+    /// The first protocol whose machines take `egresslan`.
+    static let since = 33
+
+    // MARK: The words (the same on Android)
+
+    /// L1: the row.
+    static let title = "Sessions may reach this network"
+    /// L2, L3: the value, for somebody who may not turn it.
+    static let on = "On"
+    static let off = "Off"
+    /// L4, L5: the line under it.
+    static let onSays = "Sessions here can reach the network this machine is on: its LAN, Tailscale and other private addresses."
+    static let offSays = "Sessions here are refused the network this machine is on: its LAN, Tailscale and other private addresses, even for a site allowed by name."
+    /// L6 to L8: the question before turning it on, which says what it opens.
+    static let askOnTitle = "Let sessions reach this network?"
+    static func askOn(_ machine: String) -> String {
+        "Every person’s sessions on \(machine), the ones running now included, will reach the devices on its network: your router, other computers, and anything with a private or Tailscale address. A site allowed by name that leads there is reached too."
+    }
+    static let turnOn = "Let them reach it"
+    /// L9 to L11: and before turning it off.
+    static let askOffTitle = "Keep sessions off this network?"
+    static func askOff(_ machine: String) -> String {
+        "Sessions on \(machine) will be refused its network again, and a connection to it that is open now is closed."
+    }
+    static let turnOff = "Keep them off"
+    /// L12: while the machine is asked.
+    static func asking(_ machine: String) -> String { "Asking \(machine)…" }
+
+    // MARK: Choosing
+
+    /// Whether the row is drawn: the machine said, and its sessions go
+    /// through a proxy, which is what keeps them off that network.
+    static func shown(mode: String?, lan: Bool?) -> Bool {
+        lan != nil && EgressSites.offered(mode)
+    }
+
+    /// The value and the line, for what the machine says.
+    static func value(_ on: Bool) -> String { on ? Self.on : Self.off }
+    static func says(_ on: Bool) -> String { on ? onSays : offSays }
+}
+
+/// The machine's own network, on its page under Sites reached: the switch
+/// for whoever may turn it, with the question before it is sent and the
+/// machine's answer under it, or the value for anybody else. It owns its
+/// busy flag (EgressAllowControl's shape), and shows the machine's answer as
+/// it said it: the switch moves when the machine says it took the change,
+/// never before (C-5).
+struct MachineLanRow: View {
+    let machine: String
+    /// What the machine reports.
+    let on: Bool
+    let mayTurn: Bool
+    let settings: Settings?
+    /// The way it was asked to go, while the question is open.
+    @State private var asked: Bool? = nil
+    /// What the machine said it took, until its next report says the same.
+    @State private var took: Bool? = nil
+    @State private var busy = false
+    @State private var message = ""
+    @State private var failed = false
+
+    private var now: Bool { took ?? on }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.hair) {
+            if mayTurn, settings != nil {
+                Toggle(isOn: Binding(get: { now }, set: { asked = $0 })) {
+                    Text(busy ? EgressLan.asking(machine) : EgressLan.title)
+                        .fleetType(.body)
+                }
+                .disabled(busy)
+                .frame(minHeight: 44)
+                .confirmationDialog(asked == true ? EgressLan.askOnTitle : EgressLan.askOffTitle,
+                                    isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }),
+                                    titleVisibility: .visible) {
+                    let to = asked ?? !now
+                    Button(to ? EgressLan.turnOn : EgressLan.turnOff, role: to ? .destructive : nil) { Task { await send(to) } }
+                } message: {
+                    Text(asked == true ? EgressLan.askOn(machine) : EgressLan.askOff(machine))
+                }
+            } else {
+                LabeledContent(EgressLan.title) {
+                    Text(EgressLan.value(now))
+                        .fleetType(.bodySmall)
+                        .foregroundStyle(Design.Palette.ink)
+                        .contentTransition(.opacity)
+                }
+                .fleetType(.body)
+                .frame(minHeight: 44)
+            }
+            Text(EgressLan.says(now))
+                .fleetType(.bodySmall)
+                .foregroundStyle(Design.Palette.inkDim)
+                .fixedSize(horizontal: false, vertical: true)
+                .contentTransition(.opacity)
+            if !message.isBlank {
+                Text(message)
+                    .fleetType(.label)
+                    .foregroundStyle(failed ? Design.Palette.bad : Design.Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // A CHANGE OF STATE MOVES, as a crossfade (docs/design-system.md,
+        // Motion): the line under the switch is news when it turns.
+        .animation(Design.Motion.change, value: now)
+        .onChange(of: on) { _, said in if took == said { took = nil } }
+    }
+
+    @MainActor
+    private func send(_ to: Bool) async {
+        guard let settings else { return }
+        asked = nil
+        busy = true
+        defer { busy = false }
+        withAnimation(Design.Motion.change) { message = "" }
+        var ok = false
+        var said = ""
+        do {
+            let reply = try await Fleet(settings: settings).egressLan(host: machine, on: to)
+            ok = reply.ok == true
+            said = reply.text.flatMap { $0.isBlank ? nil : $0 } ?? reply.refusalTitle
+        } catch {
+            said = error.localizedDescription
+        }
+        withAnimation(Design.Motion.change) {
+            failed = !ok
+            message = said
+            if ok { took = to }
+        }
     }
 }
