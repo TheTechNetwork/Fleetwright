@@ -103,6 +103,7 @@ on disk or in durable KV; "in flight" means in a process or on a wire.
 | **Member's or person's pasted `codex` / `copilot` item** (the fallback where device code is off; a person's own since protocol 25) | sealed at rest in the minter, in the member's vault, or the person's own; on a box approved for that vault that says it runs the engine, in `vault/<account>.json`, `0600` (a `codex` item on one machine only) | the minter; the box's service user; that member's or that person's own session, through its own socket, only when its engine home holds no sign-in | never from the vault: the engine renews the copy on the box | forget it in the member's Credentials; the box drops it on its next vault answer | the vault's list (`heldBy`); TurnEnded `auth` |
 | **API key for an engine** (`apikey:openrouter`, `apikey:ai-gateway`; a member's, or since protocol 25 a person's own; [api-engines.md](./api-engines.md)) | sealed at rest in the minter, in the vault it was kept in; on a box approved for that vault that asks for keys (`accepts` names `apikeys`, which it says while it offers a provider), with that vault's other items. Never in the engine home | the minter; the box's service user; the session it is for, through its own socket, for an engine that session names on that provider, and then only in that one process's environment | at the provider | forget it in Credentials; turn the provider off on the box (`boxengines`, or `FLEETWRIGHT_API_PROVIDERS`), after which the box hands it to no session; revoke it at the provider | the vault's list; TurnEnded `auth` when the provider no longer knows it. A person's own key is counted by no budget and asked about by nobody |
 | **Enrolment pin** | coordinator DO, **plaintext**, 10-min TTL. A host pin may carry the account the box will run as (`runAs`): letters, digits and `._-`, starting with a letter or `_`, at most 32, never `root`, `toor` or `fleetwright-sidecar`. The coordinator enforces that when it mints, the installer checks it again with the account's existence, uid and home on the machine, and the person who pastes the line is the point of consent: the account is in plain sight after `sudo` | the Worker | single-use, expires | expiry; `DELETE /api/enroll/{id}` by its minter or an admin; dropped when its minter is removed (`#forgetPerson`) | `outstanding()` (masked) |
+| **Join token** (`fwj_<12 hex>_<48 hex>`, made under Add a machine, Set up a machine later; [auth-and-join.md](./auth-and-join.md#join-tokens)) | coordinator DO (`joinTokens`), **hash only**: the id names it in a listing, the secret is held as its SHA-256; in flight in the mint's reply, once, and then wherever the person puts it: an install command, a deb preseed (`fleetwright/join-token`, cleared from debconf when read), a cloud-init document; on the machine, `join.json` beside the host key, `0600`, until the first answer spends it | the Worker, as a hash; whoever holds the copy the person made | none: single use, an hour, a day or a week (never more) | expiry; `DELETE /api/join-tokens/{id}` by its maker or an admin; dropped when its maker is removed (`#forgetPerson`) | `GET /api/join-tokens`; a second spend is refused, recorded as `host.refused` for its maker and the admins, and revokes the host the first spend admitted |
 | **Telegram bot token** (archived) | host env (`FLEETWRIGHT_TELEGRAM_TOKEN`), **read by nothing** | host service user | manual | delete the line | `fleetwright doctor` names it |
 | **GitHub App private key** | **nowhere in this system** (ASPIRATIONAL: waits for the broker) | — | regenerate at first use | delete in GitHub | — |
 | **APNs key, Firebase service account** (push) | push-apn-relay's Worker secrets, put there from this repository's Actions secrets by the deploy job, only while the variable `FLEETWRIGHT_PUSH_RELAY` is `1`; **leaving the coordinator**: its copies (`FLEETWRIGHT_APNS_*`, `FLEETWRIGHT_FCM_SERVICE_ACCOUNT`) are the fallback for the week after the move and are then deleted, from the Worker and from this repository's Actions secrets (`ci.md`). A fork's coordinator with apps of its own holds its own | push-apn-relay; until the deletion, the coordinator Worker too | a new key in the Apple Developer account or the Firebase console, put on push-apn-relay | revoke the old one at Apple or Google | none here; push-apn-relay keeps no delivery history |
@@ -155,6 +156,26 @@ refused, 401 with sign-in and 503 without (`test/no-admin-token.test.js`). The D
 sign-in settings or allowlist under an old name either (`test/fleet-do.test.js`),
 and the deploy's secret sync reads no `AGENT_FLEET_*` name
 (`.github/workflows/worker.yml`).
+
+**SEC-CRED-5** — A join token MUST admit at most one machine, under the one
+new name it was made for, before it is spent or expires, and MUST NOT be able
+to re-key, readmit or take over a machine already in the fleet. **What a leaked
+one costs:** whoever reads it before the machine does can add that one machine,
+by that name, as the person who made it, until the machine spends it or it
+expires (a week at most). Not another name, not a second machine, not an
+existing host, never the fleet. And it is noticed: the real machine always
+presents it too, so a second presentation is refused, recorded for the person
+who made it and the fleet's admins (`host.refused`), and the host the first
+spend admitted is revoked, because nothing can tell which of the two was the
+machine. The same key presented again is the same machine whose answer was
+lost, and is answered as the first time. A reusable or fleet-wide enrolment
+secret is refused by design (#357): Ansible gets N named tokens, never one for
+N machines.
+*Falsify:* `test/join-tokens.test.js` (one name, one spend, a second spend
+revokes, nothing stored holds the secret, a week at most, 20 per person and
+200 per fleet), `test/fleet-do.test.js` and `worker/test/live.test.js` (the
+spend needs no credential, the mint needs one, both survive an eviction), and
+`test/join-token-host.test.js` (the installer never prints it).
 
 ---
 
@@ -2738,6 +2759,7 @@ a `secret`-typed param appears in `SECRET_FROM`.
 | SEC-CRED-2 | Provider refresh tokens never reach a session; the Claude login's does, and says so |
 | SEC-CRED-3 | Credential files 0600/0700, re-checked on load |
 | SEC-CRED-4 | The Worker reads each secret under one name; a removed one stays removed |
+| SEC-CRED-5 | A join token adds one new machine under one name, once; a second spend is seen and undone |
 | SEC-ID-1 | OIDC: issuer checked before key fetch |
 | SEC-ID-2 | `email_verified` required; relay addresses refused with remedy |
 | SEC-ID-3 | `actor` is carried, not verified; not local authorisation |

@@ -19,6 +19,14 @@ them, and in the first 4,000 of Next.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **A machine can join with nobody there.** Machines › Add a machine › Set
+  up a machine later makes a join token for one new machine, by the name you
+  give it, for an hour, a day or a week, with the install command and its
+  cloud-init beside it to copy. The machine joins once, by itself, from the
+  command, cloud-init at first boot or a deb preseed, and keeps asking until
+  your fleet answers. A token used a second time takes the first machine back
+  out and says so. To test: make one for a new VM, put the cloud-init in its
+  user data, boot it, and watch it appear under Machines.
 - **`fleetwright doctor` on a box with no Claude login names the step in
   the app.** Its line "a Claude account to run sessions as" led with
   `FLEETWRIGHT_OPERATOR`, and a box's owner took that as the fix. It now

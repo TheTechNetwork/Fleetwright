@@ -458,6 +458,82 @@ stays unenrolled — the sidecar keeps connecting and getting refused until
 someone runs `fleetwright-sidecar enrol <pin>`, as the sidecar's account
 (`sudo -u fleetwright-sidecar`).
 
+### A machine nobody will be at: a join token
+
+A pin has to be typed within ten minutes. A machine that installs while
+nobody is there (an image build, cloud-init at first boot, Ansible, a deb
+preseed) takes a **join token** instead: one new machine, under the name it
+was made for, for an hour, a day or a week, spent once
+([`auth-and-join.md`](./auth-and-join.md#join-tokens)). Make one in the app
+(Machines › Add a machine › Set up a machine later), or over the API with a
+credential issued to somebody signed in:
+
+```sh
+curl -sX POST https://your-coordinator/api/join-tokens \
+  -H "authorization: Bearer $CREDENTIAL" \
+  -H 'content-type: application/json' -d '{"hostId":"build-3","hours":24}'
+# {"ok":true,"id":"…","token":"fwj_…","hostId":"build-3","runAs":null,"expiresAt":…,
+#  "install":"curl -fsSL https://your-coordinator/install | sudo FLEETWRIGHT_HOST_ID=build-3 FLEETWRIGHT_JOIN_TOKEN=fwj_… /bin/sh",
+#  "cloudInit":"#cloud-config\nruncmd:\n  - 'curl -fsSL … /bin/sh'\n"}
+```
+
+The reply is the only place the token is ever shown: the fleet keeps its
+hash. `hours` is 1 to 168 (a day when left out), and `runAs` names the
+account as it does for a pin. Anyone holding the token can add a machine by
+that name until it is spent or expires, so put it in that one machine's
+setup and never in an image other machines start from.
+
+**cloud-init**, as the reply's `cloudInit` gives it, for the machine's user
+data. runcmd runs as root after the network is up; if the fleet still cannot
+be reached, the sidecar keeps the token and asks again until it is answered:
+
+```yaml
+#cloud-config
+runcmd:
+  - 'curl -fsSL https://your-coordinator/install | FLEETWRIGHT_HOST_ID=build-3 FLEETWRIGHT_JOIN_TOKEN=fwj_… /bin/sh'
+```
+
+**Ansible**: one named token per machine, made where the play runs and spent
+on the machine it names. There is no token for many machines, by design:
+
+```yaml
+- hosts: new_boxes
+  gather_facts: false
+  tasks:
+    - name: Make this machine's join token
+      delegate_to: localhost
+      ansible.builtin.uri:
+        url: https://your-coordinator/api/join-tokens
+        method: POST
+        headers: { authorization: "Bearer {{ lookup('env', 'FLEETWRIGHT_CREDENTIAL') }}" }
+        body_format: json
+        body: { hostId: "{{ inventory_hostname }}", hours: 1 }
+      register: join
+      no_log: true
+
+    - name: Install and join
+      become: true
+      ansible.builtin.shell: curl -fsSL https://your-coordinator/install | /bin/sh
+      environment:
+        FLEETWRIGHT_HOST_ID: "{{ inventory_hostname }}"
+        FLEETWRIGHT_JOIN_TOKEN: "{{ join.json.token }}"
+      no_log: true
+```
+
+`no_log` keeps the token out of Ansible's output; the installer never prints
+it either. **A deb** takes it preseeded, and clears it from debconf once read:
+
+```sh
+echo 'fleetwright fleetwright/coordinator-url string https://your-coordinator' | debconf-set-selections
+echo 'fleetwright fleetwright/join-token password fwj_…' | debconf-set-selections
+```
+
+On a box that is already installed, `sudo fleetwright join your-coordinator
+--token fwj_…` spends it, or `fleetwright-sidecar enrol fwj_…` as the
+sidecar's account. Waiting tokens are listed under Set up a machine later,
+each with Cancel, and `GET /api/join-tokens` and `DELETE
+/api/join-tokens/{id}` do the same.
+
 It is idempotent. Re-run it after `git pull` and it will never overwrite a value
 that is already set — which also means the way to *change* an answer is to edit
 the env file, not to re-run.
