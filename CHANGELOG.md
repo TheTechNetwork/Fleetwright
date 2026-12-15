@@ -19,6 +19,17 @@ them, and in the first 4,000 of Next.
 Not in a release yet. This section moves under the next version's heading
 when that version is cut.
 
+- **A machine that stays, made from the phone on your own hypervisor.** A
+  Proxmox VE cluster's or Xen Orchestra pool's page now has *Lasting
+  machines*: *Make a lasting machine* makes a VM with nested virtualization
+  on, which joins your fleet like a machine you set up yourself, with the
+  sandbox, and stays until you delete it there. It is offered only where it
+  can work, and otherwise the page says why, with the commands to turn
+  nested virtualization on at a Proxmox VE node. Each machine's page now says
+  whether it can run microVMs, measured on the machine itself, and the
+  installer gives its service user `/dev/kvm` where there is one. Signed on
+  your phone, for your own hypervisor only. Experimental on XCP-ng.
+
 - **An answer button answers only a notification your phone can check as your
   fleet's.** Anything holding our push credentials, the push relay first among
   them, could send a phone a notification with answer buttons on it, and a
